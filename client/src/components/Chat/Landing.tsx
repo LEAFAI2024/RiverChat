@@ -4,7 +4,7 @@ import { easings } from '@react-spring/web';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { BirthdayIcon, TooltipAnchor, SplitText, useRemScale } from '@librechat/client';
 import { useChatContext, useAgentsMapContext, useAssistantsMapContext } from '~/Providers';
-import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
+import LeafIcon from '~/components/LeafIcon';
 import Description, { isHtmlDescription } from '~/components/ui/Description';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { getIconEndpoint, getEntity, getModelSpec } from '~/utils';
@@ -90,13 +90,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const descriptionIsHTML = isHtmlDescription(description);
   const selectedAgent =
     isAgent && conversation?.agent_id != null ? agentsMap?.[conversation.agent_id] : undefined;
-  const hasSelectedAssistant = conversation?.assistant_id != null;
-  const hasExplicitConversationIcon = Boolean(conversation?.iconURL);
-  const showLeafAssistantIcon =
-    !isTemporary &&
-    !isAgent &&
-    !hasSelectedAssistant &&
-    !hasExplicitConversationIcon;
+  const showLeafAssistantIcon = !isTemporary && !name;
 
   const customWelcome =
     typeof startupConfig?.interface?.customWelcome === 'string'
@@ -160,7 +154,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
                   <HatGlasses className="text-text-primary h-2/3 w-2/3" aria-hidden="true" />
                 </div>
               ) : showLeafAssistantIcon ? (
-                <AssistantFaceIcon className="size-full" size={40} />
+                <LeafIcon className="size-full rounded-full object-cover" size={40} />
               ) : (
                 <ConvoIcon
                   agentsMap={agentsMap}

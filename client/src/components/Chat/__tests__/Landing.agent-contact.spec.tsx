@@ -108,12 +108,11 @@ describe('Landing agent contact', () => {
     mockAssistantMap = undefined;
   });
 
-  it('uses the LEAF assistant face for the default landing screen', () => {
+  it('uses the LEAF logo for the default landing screen', () => {
     const { container } = renderLanding();
 
-    const icon = container.querySelector('svg[data-mood="neutral"]');
-    expect(icon).toBeInTheDocument();
-    expect(icon?.querySelector('rect')).toHaveAttribute('style', 'fill: var(--brand-leaf);');
+    expect(container.querySelector('img[src="/assets/leaf-chat-logo.jpg"]')).toBeInTheDocument();
+    expect(screen.queryByTestId('convo-icon')).not.toBeInTheDocument();
   });
 
   it('preserves the selected agent icon on the landing screen', () => {
@@ -136,21 +135,21 @@ describe('Landing agent contact', () => {
     expect(document.querySelector('svg[data-mood="neutral"]')).not.toBeInTheDocument();
   });
 
-  it('preserves an explicit conversation icon on the landing screen', () => {
+  it('uses the LEAF logo on the greeting even with a provider icon', () => {
     mockConversation = { endpoint: 'openAI', iconURL: 'https://example.com/custom.png' };
 
     renderLanding();
 
-    expect(screen.getByTestId('convo-icon')).toBeInTheDocument();
-    expect(document.querySelector('svg[data-mood="neutral"]')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('convo-icon')).not.toBeInTheDocument();
+    expect(document.querySelector('img[src="/assets/leaf-chat-logo.jpg"]')).toBeInTheDocument();
   });
 
-  it('uses the LEAF assistant face for a model-spec landing screen', () => {
+  it('uses the LEAF logo for a model-spec landing screen', () => {
     mockConversation = { endpoint: 'openAI', spec: 'custom-spec' };
 
     renderLanding();
 
-    expect(document.querySelector('svg[data-mood="neutral"]')).toBeInTheDocument();
+    expect(document.querySelector('img[src="/assets/leaf-chat-logo.jpg"]')).toBeInTheDocument();
     expect(screen.queryByTestId('convo-icon')).not.toBeInTheDocument();
   });
 
@@ -279,7 +278,7 @@ describe('Landing temporary chat empty state', () => {
 
     expect(screen.getByText('Welcome')).toBeInTheDocument();
     expect(screen.queryByText('Temporary Chat')).not.toBeInTheDocument();
-    expect(document.querySelector('svg[data-mood="neutral"]')).toBeInTheDocument();
+    expect(document.querySelector('img[src="/assets/leaf-chat-logo.jpg"]')).toBeInTheDocument();
   });
 });
 
@@ -308,7 +307,8 @@ describe('Landing heading', () => {
     expect(screen.getByText('Welcome')).toBeInTheDocument();
     expect(screen.queryByText('Data Analyst')).not.toBeInTheDocument();
     expect(screen.getByText('Answers SQL questions')).toBeInTheDocument();
-    expect(screen.getByTestId('convo-icon')).toBeInTheDocument();
+    expect(screen.queryByTestId('convo-icon')).not.toBeInTheDocument();
+    expect(document.querySelector('img[src="/assets/leaf-chat-logo.jpg"]')).toBeInTheDocument();
   });
 
   it('uses the configured welcome as the greeting heading', () => {
