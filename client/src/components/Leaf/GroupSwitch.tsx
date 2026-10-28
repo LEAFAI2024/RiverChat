@@ -1,8 +1,7 @@
 import { useEffect, useId, useState } from 'react';
+import { Ellipsis } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
-import { Ellipsis, ListTodo } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { PermissionTypes } from 'librechat-data-provider';
 import {
   Button,
   Checkbox,
@@ -23,21 +22,13 @@ import { currentContext } from '~/data-provider/Leaf/context';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { formatDisplayDateTime } from '~/utils/date';
-import { useFeatureAccess } from './FeatureAccess';
 import useLocalize from '~/hooks/useLocalize';
 import { sortLeafGroups } from './groupSort';
 import Drafts from './Drafts';
 
-type WorkToggle = { workOpen: boolean; onWorkOpenChange: (open: boolean) => void };
-
-function AccountGroupSwitch({
-  accountId,
-  workOpen,
-  onWorkOpenChange,
-}: { accountId: string } & WorkToggle) {
+function AccountGroupSwitch({ accountId }: { accountId: string }) {
   const localize = useLocalize();
   const navigate = useNavigate();
-  const canReadTasks = useFeatureAccess(PermissionTypes.LEAF_TASKS, true);
   const { conversationId } = useParams();
   const { context, refresh } = useLeafLifecycle(accountId);
   const selectRoom = useSelectLeafRoom(accountId);
@@ -189,7 +180,7 @@ function AccountGroupSwitch({
         >
           <SelectTrigger
             id="leaf-group-switch"
-            className="w-48 min-w-0 max-w-full"
+            className="w-48 max-w-full min-w-0"
             aria-label={localize('com_ui_leaf_group')}
           >
             <SelectValue placeholder={localize('com_ui_leaf_choose_group')} />
@@ -209,20 +200,6 @@ function AccountGroupSwitch({
             </SelectItem>
           </SelectContent>
         </Select>
-        {existingConversation && canReadTasks && (
-          <Button
-            type="button"
-            variant={workOpen ? 'secondary' : 'outline'}
-            size="sm"
-            aria-expanded={workOpen}
-            aria-controls="leaf-work-panel"
-            disabled={bindingPending}
-            onClick={() => onWorkOpenChange(!workOpen)}
-          >
-            <ListTodo className="mr-2 size-4" aria-hidden="true" />
-            {localize('com_ui_leaf_related_title')}
-          </Button>
-        )}
         <DropdownPopup
           portal={true}
           menuId={workspaceMenuId}
@@ -378,8 +355,8 @@ function AccountGroupSwitch({
   );
 }
 
-export default function GroupSwitch(props: WorkToggle) {
+export default function GroupSwitch() {
   const { user } = useAuthContext();
   if (user?.provider !== 'leaf') return null;
-  return <AccountGroupSwitch key={user.id} accountId={user.id} {...props} />;
+  return <AccountGroupSwitch key={user.id} accountId={user.id} />;
 }

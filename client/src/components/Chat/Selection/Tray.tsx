@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Button } from '@librechat/client';
+import { displayReferenceName } from './work';
 import type { SelectedReference, WorkReference } from './work';
 import { useWorkOrderDetail } from '~/data-provider/Leaf/workorders';
 import { useLeafSystemWorkTask } from '~/data-provider/Leaf/system';
@@ -242,7 +243,7 @@ export default function WorkSelectionTray() {
   const accountId = selection.accountId;
   return (
     <div
-      className="mx-auto flex max-h-24 w-full max-w-3xl flex-wrap items-center gap-2 overflow-y-auto px-4 py-2 text-sm xl:max-w-4xl"
+      className="mx-auto w-full max-w-3xl px-4 py-2 text-sm xl:max-w-4xl"
       {...(selection.references.length > 0
         ? {
             role: 'group' as const,
@@ -250,48 +251,58 @@ export default function WorkSelectionTray() {
           }
         : {})}
     >
-      {selection.references.length > 0 && (
-        <span className="text-text-secondary">
-          {localize('com_ui_leaf_selected_work_references')} ({selection.references.length})
-        </span>
-      )}
-      {selection.references.map((reference) => (
-        <span
-          key={referenceKey(reference)}
-          className="border-border-medium inline-flex max-w-full items-center rounded-md border"
-        >
+      <div className="flex max-h-[5.5rem] min-w-0 flex-wrap items-start gap-1 overflow-y-auto pr-1">
+        {selection.references.map((reference) => {
+          const name = displayReferenceName(reference.label);
+          const displayLabel =
+            reference.kind === 'whatsapp_chat'
+              ? name || localize('com_ui_leaf_search_whatsapp')
+              : reference.kind === 'group_user'
+                ? name || localize('com_ui_leaf_work_type_group_user')
+                : `${localize(workTypeLabel(reference))} #${reference.id}`;
+          return (
+            <span
+              key={referenceKey(reference)}
+              className="border-border-medium inline-flex max-w-full shrink-0 items-center rounded-md border"
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="max-w-[min(48vw,18rem)] shrink-0 whitespace-nowrap"
+                aria-label={`${localize('com_ui_leaf_remove_reference')}: ${displayLabel}`}
+                onClick={() => selection.remove(reference)}
+              >
+                <span className="truncate">{displayLabel}</span>
+                <span aria-hidden="true">×</span>
+              </Button>
+              {isEditableWorkReference(reference) && accountId && (
+                <div className="shrink-0 whitespace-nowrap">
+                  <SelectedWorkEditor reference={reference} accountId={accountId} active={false} />
+                </div>
+              )}
+            </span>
+          );
+        })}
+        {selection.references.length > 0 && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="max-w-full"
-            aria-label={`${localize('com_ui_leaf_remove_reference')}: ${reference.label}`}
-            onClick={() => selection.remove(reference)}
+            className="shrink-0 whitespace-nowrap"
+            onClick={selection.clear}
           >
-            <span className="truncate">
-              {reference.kind === 'whatsapp_chat'
-                ? `${reference.label} · ${reference.accountId}`
-                : `${localize(workTypeLabel(reference))} #${reference.id}`}
-            </span>
-            <span aria-hidden="true">×</span>
+            {localize('com_ui_leaf_clear_references')}
           </Button>
-          {isEditableWorkReference(reference) && accountId && (
-            <SelectedWorkEditor reference={reference} accountId={accountId} active={false} />
-          )}
-        </span>
-      ))}
-      {selection.references.length > 0 && (
-        <Button type="button" variant="ghost" size="sm" onClick={selection.clear}>
-          {localize('com_ui_leaf_clear_references')}
-        </Button>
-      )}
+        )}
+      </div>
       {selection.persistenceError && (
-        <span role="alert" className="text-text-secondary">
+        <span role="alert" className="text-text-secondary mt-1 block text-xs">
           {localize('com_ui_leaf_reply_recovery_unavailable')}
         </span>
       )}
       {selection.editorChangeBlocked && (
-        <span role="status" className="text-text-secondary">
+        <span role="status" className="text-text-secondary mt-1 block text-xs">
           {localize('com_ui_leaf_work_editor_switch_blocked')}
         </span>
       )}

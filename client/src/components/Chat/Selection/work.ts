@@ -24,6 +24,11 @@ export type WorkReferenceEvidence = {
   conflicts: string[];
 };
 
+/** Remove UUID-shaped source identifiers accidentally appended to user-facing names. */
+export function displayReferenceName(value: string): string {
+  return value.replace(/(?:\s*[·•|—-]\s*)?[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\s*$/i, '').trim();
+}
+
 export const MAX_WHATSAPP_REPLY_RECIPIENTS = 20;
 const MAX_WORK_REFERENCE_OUTPUT_LENGTH = 4 * 1024 * 1024;
 
@@ -575,10 +580,31 @@ export function selectableWorkReferences(evidence: WorkReferenceEvidence): WorkR
     .map(([, reference]) => reference);
 }
 
-/** References are shown next to the composer and sent as explicit IDs, never as guessed identities. */
+/** A readable, editable marker inserted into the draft when a search result is chosen. */
+export function selectedReferenceDraftText(reference: SelectedReference): string {
+  if (reference.kind === 'whatsapp_chat')
+    return `[WhatsApp chat: ${reference.label} · account ${reference.accountId} · chat ${reference.chatId}]`;
+  if (reference.kind === 'task')
+    return `[Task #${reference.id}: ${reference.label} · Group ${reference.groupId}]`;
+  if (reference.kind === 'subtask')
+    return `[Subtask #${reference.id}: ${reference.label} · Task #${reference.taskId} · Group ${reference.groupId}]`;
+  if (reference.kind === 'work_order')
+    return `[Work order #${reference.id}: ${reference.label} · Group ${reference.groupId}]`;
+  if (reference.kind === 'unit')
+    return `[Unit ${reference.label} · House ID ${reference.id} · Group ${reference.groupId}]`;
+  if (reference.kind === 'resident')
+    return `[Resident: ${reference.label} · ID ${reference.id} · House ID ${reference.houseId} · Group ${reference.groupId}]`;
+  return `[Contact: ${reference.label} · User ID ${reference.id} · Group ${reference.groupId}]`;
+}
+
+/** Selected references are sent as explicit IDs, never as guessed identities. */
 export function withSelectedReferences(text: string, references: SelectedReference[]): string {
   if (references.length === 0 || !text.trim()) return text;
-  const lines = references.map((reference) => {
+  const unrepresented = references.filter(
+    (reference) => !text.includes(selectedReferenceDraftText(reference)),
+  );
+  if (unrepresented.length === 0) return text;
+  const lines = unrepresented.map((reference) => {
     if (reference.kind === 'whatsapp_chat')
       return `- Personal WhatsApp account ${reference.accountId}, chat ${reference.chatId}`;
     if (reference.kind === 'task') return `- Group ${reference.groupId}, Task #${reference.id}`;

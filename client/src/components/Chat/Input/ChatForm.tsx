@@ -930,7 +930,6 @@ const ChatForm = memo(function ChatForm({
               onStartNewChat={startQueuedInNewChat}
             />
           )}
-          {index === 0 && <WorkSelectionTray />}
           {(project || codeWorkspace.visible) && (
             <div
               data-testid="composer-context-rail"
@@ -1010,6 +1009,7 @@ const ChatForm = memo(function ChatForm({
               )}
             >
               <TextareaHeader addedConvo={addedConvo} setAddedConvo={setAddedConvo} />
+              {index === 0 && <WorkSelectionTray />}
               <Tray
                 items={composerItems}
                 focusComposer={focusTextArea}

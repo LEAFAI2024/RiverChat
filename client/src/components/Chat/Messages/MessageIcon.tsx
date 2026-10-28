@@ -9,6 +9,7 @@ import Icon from '~/components/Endpoints/Icon';
 import { isImageURL } from '~/utils/icons';
 import { getIconEndpoint } from '~/utils';
 import { useAuthContext } from '~/hooks/AuthContext';
+import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
 
 type MessageIconProps = {
   iconData?: TMessageIcon;
@@ -70,7 +71,7 @@ const MessageIcon = memo(({ iconData, assistant, agent }: MessageIconProps) => {
   );
 
   if (user?.provider === 'leaf' && iconData?.isCreatedByUser !== true) {
-    return <img src="/assets/leaf-chat-logo.jpg" alt="" className="size-6 object-contain" />;
+    return <AssistantFaceIcon size={24} mood="neutral" className="size-6" />;
   }
 
   if (iconData?.isCreatedByUser !== true && isImageURL(iconURL)) {

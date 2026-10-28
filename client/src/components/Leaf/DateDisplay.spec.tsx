@@ -4,7 +4,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import type { ReactNode, ComponentProps } from 'react';
 import GroupSwitchComponent from './GroupSwitch';
 
-const GroupSwitch = () => <GroupSwitchComponent workOpen={false} onWorkOpenChange={jest.fn()} />;
+const GroupSwitch = () => <GroupSwitchComponent />;
 import Drafts from './Drafts';
 
 const mockTimestamp = new Date().toISOString();

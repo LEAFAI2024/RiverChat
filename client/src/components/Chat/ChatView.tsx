@@ -38,7 +38,7 @@ import { pendingApprovalActionFamily } from './approval/state';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { composerLiftFamily } from './Input/Composer/state';
 import { OwnerTextProvider } from './Messages/PrivateText';
-import { GroupSwitch, WorkPanel } from '~/components/Leaf';
+import { GroupSwitch } from '~/components/Leaf';
 import { useAuthContext } from '~/hooks/AuthContext';
 import FloatingAssistant from './Assistant/Floating';
 import { useLatestMessage } from '~/hooks/Messages';
@@ -116,11 +116,9 @@ function ChatView({
   /** The route is loading another conversation, or failed to. */
   routePending?: boolean;
 }) {
-  const [workOpen, setWorkOpen] = useState(false);
   const [isComposerFocused, setIsComposerFocused] = useState(false);
   const { conversationId } = useParams();
   const { user } = useAuthContext();
-  useEffect(() => setWorkOpen(false), [conversationId]);
   useEffect(() => setIsComposerFocused(false), [conversationId]);
   const localize = useLocalize();
   const rootSubmission = useAtomValue(submissionByIndex(index));
@@ -291,7 +289,7 @@ function ChatView({
                               />
                             </div>
                             {index === 0 && (
-                              <GroupSwitch workOpen={workOpen} onWorkOpenChange={setWorkOpen} />
+                              <GroupSwitch />
                             )}
                             {!isLandingPage && chatProjectId && (
                               <ProjectBadge projectId={chatProjectId} />
@@ -387,12 +385,6 @@ function ChatView({
                                 />
                                 {fullFooter && <Footer />}
                               </div>
-                              {index === 0 &&
-                                workOpen &&
-                                conversationId &&
-                                conversationId !== Constants.NEW_CONVO && (
-                                  <WorkPanel onClose={() => setWorkOpen(false)} />
-                                )}
                             </div>
                           </div>
                         </TraceSurface>

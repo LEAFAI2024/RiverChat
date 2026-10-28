@@ -127,6 +127,39 @@ function useOrderCacheLifetime(accountId: string) {
   return generation;
 }
 
+export function useWorkOrderSearch(
+  accountId: string,
+  groupId: string | undefined,
+  query: string,
+  offset: number,
+  snapshotToken?: string,
+) {
+  const generation = useOrderCacheLifetime(accountId);
+  return useQuery(
+    [QueryKeys.workOrders, accountId, groupId, 'search', query, offset, snapshotToken, generation],
+    async ({ signal }) => {
+      if (!groupId) throw new Error('WORK_ORDER_GROUP_INVALID');
+      const session = requireSession(accountId, groupId);
+      const result = await dataService.searchWorkOrders(groupId, {
+        query,
+        offset,
+        limit: 25,
+        ...(snapshotToken ? { snapshotToken } : {}),
+      });
+      if (signal?.aborted || !isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+      return result;
+    },
+    {
+      enabled:
+        !!accountId && !!groupId && !!query && isLeafSessionCurrent(captureLeafSession(accountId)),
+      retry: false,
+      cacheTime: 0,
+      keepPreviousData: false,
+      refetchOnWindowFocus: false,
+    },
+  );
+}
+
 export function useWorkOrderList(accountId: string, groupId: string) {
   const generation = useOrderCacheLifetime(accountId);
   return useQuery(

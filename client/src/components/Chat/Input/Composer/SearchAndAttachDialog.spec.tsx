@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { SelectedReference } from '../../Selection/work';
 import { WorkSelectionProvider, useWorkSelection } from '../../Selection/context';
@@ -6,6 +7,7 @@ import SearchAndAttachDialog from './SearchAndAttachDialog';
 
 const mockContacts = jest.fn();
 const mockTasks = jest.fn();
+const mockOrders = jest.fn();
 const mockAccounts = jest.fn();
 const mockChats = jest.fn();
 const mockLifecycle = jest.fn();
@@ -32,9 +34,25 @@ jest.mock('../../../../data-provider/Leaf/communityContacts', () => ({
 jest.mock('../../../../data-provider/Leaf/work', () => ({
   useLeafWorkTasks: (...args: unknown[]) => mockTasks(...args),
 }));
+jest.mock('../../../../data-provider/Leaf/workorders', () => ({
+  useWorkOrderSearch: (...args: unknown[]) => mockOrders(...args),
+}));
+jest.mock('../../../../data-provider/Leaf/session', () => ({
+  ...jest.requireActual('../../../../data-provider/Leaf/session'),
+  captureLeafSession: (accountId: string) => ({ accountId, generation: 1 }),
+  isLeafSessionCurrent: () => true,
+}));
 jest.mock('../../../../data-provider/Leaf/whatsapp', () => ({
   useWhatsAppAccounts: (...args: unknown[]) => mockAccounts(...args),
   useWhatsAppChats: (...args: unknown[]) => mockChats(...args),
+}));
+jest.mock('./SearchSourcePreview', () => ({
+  __esModule: true,
+  default: ({ reference, onClose }: { reference: SelectedReference; onClose: () => void }) => (
+    <button type="button" data-testid="source-preview" onClick={onClose}>
+      {reference.kind}
+    </button>
+  ),
 }));
 
 function SelectionSummary() {
@@ -59,11 +77,13 @@ function setup(seed?: SelectedReference | SelectedReference[]) {
   if (Array.isArray(seed)) references = seed;
   else if (seed) references = [seed];
   const view = render(
-    <WorkSelectionProvider>
-      <SearchAndAttachDialog open onOpenChange={onOpenChange} />
-      <SeedSelection references={references} />
-      <SelectionSummary />
-    </WorkSelectionProvider>,
+    <MemoryRouter>
+      <WorkSelectionProvider>
+        <SearchAndAttachDialog open onOpenChange={onOpenChange} />
+        <SeedSelection references={references} />
+        <SelectionSummary />
+      </WorkSelectionProvider>
+    </MemoryRouter>,
   );
   return { ...view, onOpenChange };
 }
@@ -75,6 +95,7 @@ beforeEach(() => {
   });
   mockContacts.mockReturnValue({ data: { items: [], sourceLimit: 100 }, isLoading: false });
   mockTasks.mockReturnValue({ isLoading: false, data: { tasks: [], page: { hasMore: false } } });
+  mockOrders.mockReturnValue({ isLoading: false, data: { orders: [], page: { hasMore: false } } });
   mockAccounts.mockReturnValue({
     isLoading: false,
     data: {
@@ -93,6 +114,186 @@ beforeEach(() => {
 });
 
 afterEach(() => jest.clearAllMocks());
+
+test('selects a work order from the authorized group search', async () => {
+  mockOrders.mockReturnValue({
+    isLoading: false,
+    data: {
+      orders: [{ id: 1201, groupId: '764', title: 'Door repair', status: 'pending' }],
+      page: { hasMore: false, snapshotToken: 'a'.repeat(64) },
+    },
+  });
+  setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Door' } });
+  fireEvent.click(await screen.findByText('Door repair'));
+  expect(screen.getByTestId('selected-references')).toHaveTextContent('system:work_order:1201');
+});
+
+test('passes the snapshot token to the next page and restarts after a changed snapshot', async () => {
+  const token = 'a'.repeat(64);
+  mockOrders.mockImplementation((_user, _group, _query, offset) =>
+    offset === 0
+      ? {
+          isLoading: false,
+          data: {
+            orders: [{ id: 1201, groupId: '764', title: 'Door repair', status: 'pending' }],
+            page: { hasMore: true, snapshotToken: token },
+          },
+        }
+      : {
+          isLoading: false,
+          error: {
+            isAxiosError: true,
+            response: { status: 409, data: { error_code: 'WORK_ORDER_SEARCH_SNAPSHOT_CHANGED' } },
+          },
+        },
+  );
+  setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Door' } });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_select Door repair' }));
+  expect(screen.getByRole('button', { name: /com_ui_add/ })).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_next' }));
+  expect(await screen.findByText('com_ui_leaf_work_order_search_changed')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /com_ui_add/ })).toBeNull();
+  expect(mockOrders).toHaveBeenCalledWith('leaf-account-1', '764', 'Door', 25, token);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_order_search_restart' }));
+  expect(mockOrders).toHaveBeenLastCalledWith('leaf-account-1', '764', 'Door', 0, undefined);
+});
+
+test('opens a work order preview and returns to the same search', async () => {
+  mockOrders.mockReturnValue({
+    isLoading: false,
+    data: {
+      orders: [{ id: 1201, groupId: '764', title: 'Door repair', status: 'pending' }],
+      sourceCompleteness: 'complete',
+      page: { hasMore: false, snapshotToken: 'a'.repeat(64) },
+    },
+  });
+  setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Door' } });
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'com_ui_leaf_search_preview_source: Door repair' }),
+  );
+  expect(screen.getByTestId('source-preview')).toHaveTextContent('work_order');
+  fireEvent.click(screen.getByTestId('source-preview'));
+  expect(screen.getByRole('searchbox')).toHaveValue('Door');
+});
+
+test('keeps the work order page and snapshot when returning from preview', async () => {
+  const token = 'b'.repeat(64);
+  mockOrders.mockImplementation((_user, _group, _query, offset) => ({
+    isLoading: false,
+    data: {
+      orders: [
+        {
+          id: offset === 0 ? 1201 : 1202,
+          groupId: '764',
+          title: offset === 0 ? 'Door repair' : 'Door replacement',
+          status: 'pending',
+        },
+      ],
+      sourceCompleteness: 'complete',
+      page: { hasMore: offset === 0, snapshotToken: token },
+    },
+  }));
+  setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Door' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_next' }));
+  fireEvent.click(
+    await screen.findByRole('button', {
+      name: 'com_ui_leaf_search_preview_source: Door replacement',
+    }),
+  );
+  fireEvent.click(screen.getByTestId('source-preview'));
+  expect(await screen.findByText('Door replacement')).toBeInTheDocument();
+  expect(mockOrders).toHaveBeenLastCalledWith('leaf-account-1', '764', 'Door', 25, token);
+});
+
+test('clears pending references when the LEAF session is locked', async () => {
+  mockOrders.mockReturnValue({
+    isLoading: false,
+    data: {
+      orders: [{ id: 1201, groupId: '764', title: 'Door repair' }],
+      page: { hasMore: false },
+    },
+  });
+  setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Door' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_select Door repair' }));
+  expect(screen.getByRole('button', { name: /com_ui_add/ })).toBeInTheDocument();
+  fireEvent(window, new Event('leaf:lock'));
+  expect(screen.queryByRole('button', { name: /com_ui_add/ })).toBeNull();
+  expect(screen.getByTestId('selected-references')).not.toHaveTextContent('system:work_order:1201');
+});
+
+test('keeps the task page when returning from preview', async () => {
+  mockTasks.mockImplementation((_user, _group, _query, offset) => ({
+    isLoading: false,
+    data: {
+      tasks: [
+        {
+          capture_id: `capture-${offset}`,
+          group_id: '764',
+          task_id: offset + 1,
+          name: offset ? 'Second task' : 'First task',
+        },
+      ],
+      page: { hasMore: offset === 0 },
+    },
+  }));
+  setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'task' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_next' }));
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'com_ui_leaf_search_preview_source: Second task' }),
+  );
+  fireEvent.click(screen.getByTestId('source-preview'));
+  expect(await screen.findByText('Second task')).toBeInTheDocument();
+  expect(mockTasks).toHaveBeenLastCalledWith('leaf-account-1', '764', 'task', 25);
+});
+
+test('can return from an empty task page after results shrink', async () => {
+  mockTasks.mockImplementation((_user, _group, _query, offset) => ({
+    isLoading: false,
+    data: {
+      tasks: offset
+        ? []
+        : [{ capture_id: 'capture-1', group_id: '764', task_id: 1, name: 'First task' }],
+      page: { hasMore: offset === 0 },
+    },
+  }));
+  setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'task' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_next' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_previous' }));
+  expect(await screen.findByText('First task')).toBeInTheDocument();
+  expect(mockTasks).toHaveBeenLastCalledWith('leaf-account-1', '764', 'task', 0);
+});
+
+test('searches a single-digit work order ID', async () => {
+  mockOrders.mockReturnValue({
+    isLoading: false,
+    data: {
+      orders: [{ id: 1, groupId: '764', title: 'Door repair', status: 'pending' }],
+      sourceCompleteness: 'complete',
+      page: { hasMore: false, snapshotToken: 'a'.repeat(64) },
+    },
+  });
+  setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '1' } });
+  expect(await screen.findByText('Door repair')).toBeInTheDocument();
+  expect(mockOrders).toHaveBeenLastCalledWith('leaf-account-1', '764', '1', 0, undefined);
+});
+
+test('reports incomplete captured work orders when there are no matches', async () => {
+  mockOrders.mockReturnValue({
+    isLoading: false,
+    data: { orders: [], sourceCompleteness: 'not_established', page: { hasMore: false } },
+  });
+  setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Door' } });
+  expect(await screen.findByText('com_ui_leaf_work_order_search_incomplete')).toBeInTheDocument();
+});
 
 test('searches community contacts in the active conversation group and attaches the exact source reference', async () => {
   mockContacts.mockReturnValue({
@@ -114,7 +315,7 @@ test('searches community contacts in the active conversation group and attaches 
   setup();
 
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'aaron' } });
-  const contact = await screen.findByRole('button', { name: /Aaron Tan/ });
+  const contact = await screen.findByText('Aaron Tan');
   expect(mockContacts).toHaveBeenCalledWith('user-1', '764');
   fireEvent.click(contact);
 
@@ -126,6 +327,7 @@ test('searches community contacts in the active conversation group and attaches 
 test('shows loading, empty, and error states for contact search', () => {
   mockContacts.mockReturnValue({ isLoading: true });
   setup();
+  fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_contacts' }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'aaron' } });
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
 
@@ -144,6 +346,7 @@ test('requires an explicit action before syncing a missing contact snapshot', ()
   const startSync = jest.fn();
   mockContacts.mockReturnValue({ missing: true, isSyncing: false, startSync });
   setup();
+  fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_contacts' }));
 
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'aaron' } });
 
@@ -165,7 +368,7 @@ test('searches captured Tasks with group provenance and preserves their capture 
 
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_tasks' }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'lift' } });
-  fireEvent.click(await screen.findByRole('button', { name: /Inspect lift/ }));
+  fireEvent.click(await screen.findByText('Inspect lift'));
 
   expect(mockTasks).toHaveBeenCalledWith('leaf-account-1', '764', 'lift', 0);
   expect(screen.getByTestId('selected-references')).toHaveTextContent(
@@ -178,12 +381,12 @@ test('shows loading, empty, and error states for Task search', () => {
   setup();
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_tasks' }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'lift' } });
-  expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
+  expect(screen.getByText('com_ui_loading')).toHaveAttribute('role', 'status');
 
   mockTasks.mockReturnValue({ isLoading: false, data: { tasks: [], page: { hasMore: false } } });
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_contacts' }));
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_tasks' }));
-  expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_search_no_results');
+  expect(screen.getAllByText('com_ui_leaf_search_no_results').length).toBeGreaterThan(0);
 
   mockTasks.mockReturnValue({ error: new Error('Task read failed'), isLoading: false });
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_contacts' }));
@@ -196,7 +399,7 @@ test('limits WhatsApp search to personal accounts and attaches the chosen chat i
 
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_whatsapp' }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Aaron' } });
-  fireEvent.click(await screen.findByRole('button', { name: /Aaron/ }));
+  fireEvent.click(await screen.findByText('Aaron'));
 
   await waitFor(() =>
     expect(mockChats).toHaveBeenCalledWith('user-1', 'personal-1', false, 'Aaron'),
@@ -223,7 +426,7 @@ test('keeps the dialog open and reports the WhatsApp recipient limit when a new 
 
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_whatsapp' }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'New' } });
-  fireEvent.click(await screen.findByRole('button', { name: /New chat/ }));
+  fireEvent.click(await screen.findByText('New chat'));
 
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_whatsapp_recipient_limit');
   expect(screen.getByRole('dialog')).toBeInTheDocument();
@@ -250,7 +453,7 @@ test('allows removing an already selected WhatsApp chat when the recipient limit
 
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_whatsapp' }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Aaron' } });
-  fireEvent.click(await screen.findByRole('button', { name: /Aaron/ }));
+  fireEvent.click(await screen.findByText('Aaron'));
 
   const references = JSON.parse(screen.getByTestId('selected-references').textContent ?? '[]');
   expect(references).toHaveLength(19);
@@ -278,7 +481,7 @@ test('supports selecting among personal WhatsApp accounts and excludes community
   expect(accountPicker).toHaveDisplayValue('Personal One');
   expect(screen.queryByRole('option', { name: 'Community' })).not.toBeInTheDocument();
   fireEvent.change(accountPicker, { target: { value: 'personal-2' } });
-  fireEvent.click(await screen.findByRole('button', { name: /Aaron/ }));
+  fireEvent.click(await screen.findByText('Aaron'));
 
   expect(mockChats).toHaveBeenCalledWith('user-1', 'personal-2', false, 'Aaron');
   expect(screen.getByTestId('selected-references')).toHaveTextContent(
@@ -334,7 +537,7 @@ test('rejects a contact from another group without replacing the existing select
   });
 
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'aaron' } });
-  fireEvent.click(await screen.findByRole('button', { name: /Aaron Tan/ }));
+  fireEvent.click(await screen.findByText('Aaron Tan'));
 
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_search_scope_conflict');
   expect(screen.getByTestId('selected-references')).toHaveTextContent('"groupId":"999"');
@@ -346,6 +549,7 @@ test('moves focus and selection across search tabs with arrow keys', () => {
   setup();
 
   const contactsTab = screen.getByRole('tab', { name: 'com_ui_leaf_search_contacts' });
+  fireEvent.click(contactsTab);
   contactsTab.focus();
   fireEvent.keyDown(contactsTab, { key: 'ArrowRight' });
 

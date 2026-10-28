@@ -62,13 +62,10 @@ describe('MessageIcon render cycles', () => {
     (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
   });
 
-  it('uses the LEAF brand for assistant messages in a LEAF session', () => {
+  it('uses the LEAF assistant face for messages in a LEAF session', () => {
     (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'leaf' } });
-    render(<MessageIcon iconData={baseIconData} agent={makeAgent()} />);
-    expect(screen.getByRole('img', { hidden: true })).toHaveAttribute(
-      'src',
-      '/assets/leaf-chat-logo.jpg',
-    );
+    const { container } = render(<MessageIcon iconData={baseIconData} agent={makeAgent()} />);
+    expect(container.querySelector('svg[data-mood="neutral"]')).toBeInTheDocument();
   });
 
   it('does not replace the user avatar with the LEAF brand', () => {

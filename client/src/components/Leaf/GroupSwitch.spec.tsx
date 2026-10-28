@@ -19,7 +19,7 @@ const mockBoundRoom = jest.fn();
 const mockLocalize = jest.fn(
   (key: string, _values?: { groups?: string; total?: string; id?: string; count?: number }) => key,
 );
-const GroupSwitch = () => <GroupSwitchComponent workOpen={false} onWorkOpenChange={jest.fn()} />;
+const GroupSwitch = () => <GroupSwitchComponent />;
 jest.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
   useParams: () => mockParams(),
@@ -206,12 +206,10 @@ describe('GroupSwitch shell', () => {
     mockRefresh.mockResolvedValue({ success: true });
     mockRefreshHook.mockReturnValue({ refresh: mockRefresh, error: null, isRefreshing: false });
   });
-  test('top work control opens the side panel without using workspace settings', () => {
+  test('saved chat does not show the removed Related work control', () => {
     mockParams.mockReturnValue({ conversationId: 'existing' });
-    const onWorkOpenChange = jest.fn();
-    render(<GroupSwitchComponent workOpen={false} onWorkOpenChange={onWorkOpenChange} />);
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_related_title' }));
-    expect(onWorkOpenChange).toHaveBeenCalledWith(true);
+    render(<GroupSwitchComponent />);
+    expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
   });
   test('new chat has no Related work control before it is saved', () => {
     render(<GroupSwitch />);
@@ -222,7 +220,6 @@ describe('GroupSwitch shell', () => {
     mockCanReadTasks.mockReturnValue(false);
     mockCanReadTasks.mockClear();
     render(<GroupSwitch />);
-    expect(mockCanReadTasks).toHaveBeenCalledWith(PermissionTypes.LEAF_TASKS, true);
     expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
   });
   test('lists groups in natural English order and preserves availability and selected IDs', async () => {
@@ -274,21 +271,15 @@ describe('GroupSwitch shell', () => {
     (pendingFlag) => {
       mockParams.mockReturnValue({ conversationId: 'existing' });
       mockBoundRoom.mockReturnValue({ data: undefined, error: null, [pendingFlag]: true });
-      const onWorkOpenChange = jest.fn();
-      const { rerender } = render(
-        <GroupSwitchComponent workOpen={false} onWorkOpenChange={onWorkOpenChange} />,
-      );
+      const { rerender } = render(<GroupSwitchComponent />);
       expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
       expect(screen.queryByText('com_ui_leaf_unscoped')).toBeNull();
       expect(screen.queryByText('com_ui_leaf_incomplete')).toBeNull();
       expect(screen.getByLabelText('group-select')).toBeDisabled();
       expect(screen.getByRole('button', { name: 'com_ui_leaf_workspace_actions' })).toBeDisabled();
-      const related = screen.getByRole('button', { name: 'com_ui_leaf_related_title' });
-      expect(related).toBeDisabled();
-      fireEvent.click(related);
+      expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
       fireEvent.change(screen.getByLabelText('group-select'), { target: { value: 'group:1' } });
       expect(mockSelect).not.toHaveBeenCalled();
-      expect(onWorkOpenChange).not.toHaveBeenCalled();
       mockBoundRoom.mockReturnValue({
         data: {
           type: 'single',
@@ -300,11 +291,11 @@ describe('GroupSwitch shell', () => {
         isLoading: false,
         isFetching: false,
       });
-      rerender(<GroupSwitchComponent workOpen={false} onWorkOpenChange={onWorkOpenChange} />);
+      rerender(<GroupSwitchComponent />);
       expect(screen.queryByText('com_ui_loading')).toBeNull();
       expect(screen.getByLabelText('group-select')).toBeEnabled();
       expect(screen.getByLabelText('group-select')).toHaveValue('group:1');
-      expect(related).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
     },
   );
   test.each(['missing', 'failed', 'revoked'])(
