@@ -128,9 +128,15 @@ it('does not let an unrelated stale project block the selected verified project'
 
 it('automatically provisions only the saved single-site room', async () => {
   const f = setup();
-  const response = await request(f.app).post('/rc/accounts/auto').set('Origin', 'http://localhost');
+  const response = await request(f.app)
+    .post('/rc/accounts/auto')
+    .set('Origin', 'http://localhost')
+    .send({ projectId: 'site' });
   expect(response.status).toBe(200);
-  expect(response.body).toEqual({ ok: true, value: 'ready' });
+  expect(response.body).toEqual({
+    ok: true,
+    value: { ok: true, status: 'ready', projectId: 'site' },
+  });
   expect(f.store.ensureForHolderProjects).toHaveBeenCalledWith(
     't',
     'b',
@@ -147,9 +153,41 @@ it('never provisions all sites when the saved room is multi-site', async () => {
     groupIds: ['site', 'other'],
     state: 'READY',
   });
-  const response = await request(f.app).post('/rc/accounts/auto').set('Origin', 'http://localhost');
-  expect(response.body).toEqual({ ok: true, value: 'project_required' });
+  const response = await request(f.app)
+    .post('/rc/accounts/auto')
+    .set('Origin', 'http://localhost')
+    .send({ projectId: 'site' });
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({ ok: false, error: 'RC_SELECTION_CHANGED' });
   expect(f.store.ensureForHolderProjects).not.toHaveBeenCalled();
+});
+
+it('does not provision when another tab has changed the saved site', async () => {
+  const f = setup();
+  f.foundation.getSavedRoom.mockResolvedValueOnce({
+    type: 'single',
+    groupIds: ['other'],
+    state: 'READY',
+  });
+  const response = await request(f.app)
+    .post('/rc/accounts/auto')
+    .set('Origin', 'http://localhost')
+    .send({ projectId: 'site' });
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({ ok: false, error: 'RC_SELECTION_CHANGED' });
+  expect(f.store.ensureForHolderProjects).not.toHaveBeenCalled();
+});
+it('maps a transactional late site change to a safe conflict', async () => {
+  const f = setup();
+  f.store.ensureForHolderProjects.mockRejectedValueOnce(
+    Object.assign(new Error('private database detail'), { code: 'RC_PROVISION_SELECTION_CHANGED' }),
+  );
+  const response = await request(f.app)
+    .post('/rc/accounts/auto')
+    .set('Origin', 'http://localhost')
+    .send({ projectId: 'site' });
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({ ok: false, error: 'RC_SELECTION_CHANGED' });
 });
 
 it('rejects cross-origin auto provisioning before accessing the session', async () => {

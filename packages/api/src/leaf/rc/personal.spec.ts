@@ -25,7 +25,9 @@ describe('personal RC accounts', () => {
       .fn()
       .mockImplementation(async (_actor, projectId) => projectId === 'site');
     const provision = jest.fn().mockResolvedValue(undefined);
-    const autoProvision = jest.fn().mockResolvedValue({ ok: true, status: 'ready' });
+    const autoProvision = jest
+      .fn()
+      .mockResolvedValue({ ok: true, status: 'ready', projectId: 'site' });
     const app = express();
     app.use(express.json());
     app.use(
@@ -142,15 +144,35 @@ describe('personal RC accounts', () => {
   });
   it('uses server session and returns selected-site auto setup status', async () => {
     const f = setup();
-    const result = await request(f.app).post('/rc/accounts/auto');
+    const result = await request(f.app).post('/rc/accounts/auto').send({ projectId: 'site' });
     expect(result.status).toBe(200);
-    expect(result.body).toEqual({ ok: true, value: 'ready' });
-    expect(f.autoProvision).toHaveBeenCalledWith(actor);
+    expect(result.body).toEqual({
+      ok: true,
+      value: { ok: true, status: 'ready', projectId: 'site' },
+    });
+    expect(f.autoProvision).toHaveBeenCalledWith(actor, 'site');
     expect(f.context).toHaveBeenCalledTimes(2);
   });
   it('does not claim automatic setup if the session changed', async () => {
     const f = setup();
     f.context.mockResolvedValueOnce(actor).mockResolvedValueOnce({ ...actor, sessionId: 'other' });
-    expect((await request(f.app).post('/rc/accounts/auto')).status).toBe(401);
+    expect(
+      (await request(f.app).post('/rc/accounts/auto').send({ projectId: 'site' })).status,
+    ).toBe(401);
+  });
+  it('rejects missing or extra auto context without touching the session', async () => {
+    const f = setup();
+    for (const body of [{}, { projectId: '' }, { projectId: 'site', extra: 'other' }]) {
+      expect((await request(f.app).post('/rc/accounts/auto').send(body)).status).toBe(400);
+    }
+    expect(f.context).not.toHaveBeenCalled();
+    expect(f.autoProvision).not.toHaveBeenCalled();
+  });
+  it('reports a changed selection as a conflict', async () => {
+    const f = setup();
+    f.autoProvision.mockResolvedValueOnce({ ok: false, error: 'RC_SELECTION_CHANGED' });
+    const result = await request(f.app).post('/rc/accounts/auto').send({ projectId: 'site' });
+    expect(result.status).toBe(409);
+    expect(result.body).toEqual({ ok: false, error: 'RC_SELECTION_CHANGED' });
   });
 });

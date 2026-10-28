@@ -30,6 +30,13 @@ export interface RcPool {
 const validId = (value: string): boolean =>
   typeof value === 'string' && value.length > 0 && value.length <= 256 && value.trim() === value;
 
+class RcProvisionSelectionChanged extends Error {
+  readonly code = 'RC_PROVISION_SELECTION_CHANGED';
+  constructor() {
+    super('RC_PROVISION_SELECTION_CHANGED');
+  }
+}
+
 interface RcRow {
   id: string;
   tenant_id: string;
@@ -102,7 +109,7 @@ export function createRcAccountStore(
             definition.groupIds.length !== 1 ||
             definition.groupIds[0] !== selectedProjectId
           )
-            throw new Error('RC_PROVISION_SELECTION_CHANGED');
+            throw new RcProvisionSelectionChanged();
         }
         const sessionHash = createHash('sha256').update(sessionId).digest('hex');
         const authorityParams = [tenantId, holderId, sessionHash];

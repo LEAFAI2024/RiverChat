@@ -13,20 +13,21 @@ interface Dependencies {
 }
 
 export type AutoProvisionResult =
-  | { ok: true; status: 'ready' | 'project_required' }
-  | { ok: false; error: 'RC_PROJECT_AUTHORITY_UNAVAILABLE' };
+  | { ok: true; status: 'ready'; projectId: string }
+  | { ok: false; error: 'RC_PROJECT_AUTHORITY_UNAVAILABLE' | 'RC_SELECTION_CHANGED' };
 
 /** Provision only the verified single site explicitly selected in the current workspace. */
 export function createRcAutoProvisioner(deps: Dependencies) {
-  return async (actor: AuthContext): Promise<AutoProvisionResult> => {
+  return async (actor: AuthContext, expectedProjectId: string): Promise<AutoProvisionResult> => {
     const room = await deps.readRoom(actor);
-    if (!room || room.type !== 'single') return { ok: true, status: 'project_required' };
+    if (!room || room.type !== 'single') return { ok: false, error: 'RC_SELECTION_CHANGED' };
     if (room.groupIds.length !== 1 || !room.groupIds[0] || room.state !== 'READY')
       return { ok: false, error: 'RC_PROJECT_AUTHORITY_UNAVAILABLE' };
     const projectId = room.groupIds[0];
+    if (projectId !== expectedProjectId) return { ok: false, error: 'RC_SELECTION_CHANGED' };
     if (!(await deps.verifyProject(actor, projectId)))
       return { ok: false, error: 'RC_PROJECT_AUTHORITY_UNAVAILABLE' };
     await deps.provision(actor, [projectId]);
-    return { ok: true, status: 'ready' };
+    return { ok: true, status: 'ready', projectId };
   };
 }
