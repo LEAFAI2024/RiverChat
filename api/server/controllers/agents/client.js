@@ -3487,6 +3487,7 @@ class AgentClient extends BaseClient {
       },
       req: this.options.req,
       res: this.options.res,
+      getRoleByName: db.getRoleByName,
       user: createSafeUser(this.options.req.user),
       tenantId: resolveRequestTenantId(this.options.req),
     });

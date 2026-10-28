@@ -9181,7 +9181,11 @@ describe('AgentClient - titleConvo', () => {
       await client.useMemory();
 
       expect(mockCreateMemoryProcessor).toHaveBeenCalledWith(
-        expect.objectContaining({ config: expect.objectContaining({ charLimit: 10 }) }),
+        expect.objectContaining({
+          config: expect.objectContaining({ charLimit: 10 }),
+          req: mockReq,
+          getRoleByName: require('~/models').getRoleByName,
+        }),
       );
     });
 

@@ -1,7 +1,14 @@
 import { Types } from 'mongoose';
 import { Run, Providers, GraphEvents } from '@librechat/agents';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
-import { Tools, MemoryScope, EModelEndpoint, AgentCapabilities } from 'librechat-data-provider';
+import {
+  Tools,
+  MemoryScope,
+  EModelEndpoint,
+  AgentCapabilities,
+  Permissions,
+  PermissionTypes,
+} from 'librechat-data-provider';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { RuntimeProviderName } from '@librechat/agents';
 import type { IUser } from '@librechat/data-schemas';
@@ -22,6 +29,7 @@ import {
   buildInlineMemoryContext,
 } from './memory';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { checkAccess } from '~/middleware/access';
 
 jest.mock('~/middleware/access', () => ({
   checkAccess: jest.fn().mockResolvedValue(true),
@@ -665,6 +673,8 @@ describe('createMemoryTool tokenLimit enforcement', () => {
       messageId: 'message-1',
       conversationId: 'conversation-1',
       config: { charLimit: 10 },
+      req: { user: { id: 'user-1', role: 'USER' }, config: { memory: {} } } as ServerRequest,
+      getRoleByName: jest.fn(),
       memoryMethods: {
         setMemory,
         deleteMemory: jest.fn(),
@@ -809,6 +819,170 @@ describe('createMemoryTool tokenLimit enforcement', () => {
     await tool.invoke({ key: 'k1' });
 
     expect(onWrite).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('automatic memory write authorization', () => {
+  afterEach(() => jest.mocked(checkAccess).mockResolvedValue(true));
+  it.each([
+    { use: false, create: true, update: true, write: false, remove: false },
+    { use: true, create: false, update: true, write: false, remove: true },
+    { use: true, create: true, update: false, write: false, remove: false },
+    { use: true, create: true, update: true, write: true, remove: true },
+  ])('enforces set and delete permissions: %p', async ({ use, create, update, write, remove }) => {
+    const setMemory = jest.fn().mockResolvedValue({ ok: true });
+    const deleteMemory = jest.fn().mockResolvedValue({ ok: true });
+    const request = {
+      user: { id: 'user-1', role: 'USER' },
+      config: { memory: {} },
+    } as ServerRequest;
+    const getRoleByName = jest.fn().mockResolvedValue({
+      permissions: {
+        [PermissionTypes.MEMORIES]: {
+          [Permissions.USE]: use,
+          [Permissions.CREATE]: create,
+          [Permissions.UPDATE]: update,
+        },
+      },
+    });
+    jest
+      .mocked(checkAccess)
+      .mockImplementation(jest.requireActual('~/middleware/access').checkAccess);
+    const [, runMemory] = await createMemoryProcessor({
+      req: request,
+      getRoleByName,
+      res: {} as Response,
+      userId: 'user-1',
+      messageId: 'message-1',
+      conversationId: 'conversation-1',
+      memoryMethods: {
+        setMemory,
+        deleteMemory,
+        getUserMemories: jest.fn().mockResolvedValue([]),
+        getFormattedMemories: jest
+          .fn()
+          .mockResolvedValue({ withKeys: '', withoutKeys: '', totalTokens: 0 }),
+      },
+    });
+    await runMemory!([]);
+    const [setTool, deleteTool] = (Run.create as jest.Mock).mock.calls[0][0].graphConfig.tools;
+    await setTool.invoke({ key: 'preference', value: 'example' });
+    await deleteTool.invoke({ key: 'preference' });
+    expect(setMemory).toHaveBeenCalledTimes(write ? 1 : 0);
+    expect(deleteMemory).toHaveBeenCalledTimes(remove ? 1 : 0);
+    expect(checkAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: request.user,
+        permissionType: PermissionTypes.MEMORIES,
+        permissions: [Permissions.USE, Permissions.CREATE, Permissions.UPDATE],
+        getRoleByName,
+      }),
+    );
+    expect(checkAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: request.user,
+        permissionType: PermissionTypes.MEMORIES,
+        permissions: [Permissions.USE, Permissions.UPDATE],
+        getRoleByName,
+      }),
+    );
+  });
+
+  it('checks current role permissions instead of the request role cache at tool execution', async () => {
+    const actualCheckAccess = jest.requireActual('~/middleware/access').checkAccess;
+    jest.mocked(checkAccess).mockImplementation(actualCheckAccess);
+    const request = {
+      user: { id: 'user-1', role: 'USER' },
+      config: { memory: {} },
+    } as ServerRequest;
+    let allowWrites = true;
+    const getRoleByName = jest.fn(async () => ({
+      permissions: {
+        [PermissionTypes.MEMORIES]: {
+          [Permissions.USE]: true,
+          [Permissions.CREATE]: allowWrites,
+          [Permissions.UPDATE]: allowWrites,
+        },
+      },
+    }));
+    const setMemory = jest.fn().mockResolvedValue({ ok: true });
+    await actualCheckAccess({
+      req: request,
+      user: request.user,
+      permissionType: PermissionTypes.MEMORIES,
+      permissions: [Permissions.USE],
+      getRoleByName,
+    });
+    const [, runMemory] = await createMemoryProcessor({
+      req: request,
+      getRoleByName: getRoleByName as never,
+      res: {} as Response,
+      userId: 'user-1',
+      messageId: 'message-1',
+      conversationId: 'conversation-1',
+      memoryMethods: {
+        setMemory,
+        deleteMemory: jest.fn(),
+        getUserMemories: jest.fn().mockResolvedValue([]),
+        getFormattedMemories: jest
+          .fn()
+          .mockResolvedValue({ withKeys: '', withoutKeys: '', totalTokens: 0 }),
+      },
+    });
+    await runMemory!([]);
+    const [setTool] = (Run.create as jest.Mock).mock.calls[0][0].graphConfig.tools;
+    allowWrites = false;
+    expect(await setTool.invoke({ key: 'preference', value: 'example' })).toContain(
+      'Not authorized',
+    );
+    expect(setMemory).not.toHaveBeenCalled();
+    expect(getRoleByName).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    'missing role lookup',
+    'wrong owner',
+    'memory disabled',
+    'opted out',
+    'permission service failure',
+  ])('fails closed without writing when %s', async (reason) => {
+    const setMemory = jest.fn();
+    const deleteMemory = jest.fn();
+    const request = {
+      user: {
+        id: reason === 'wrong owner' ? 'user-2' : 'user-1',
+        role: 'USER',
+        personalization: { memories: reason !== 'opted out' },
+      },
+      config: { memory: { disabled: reason === 'memory disabled' } },
+    } as ServerRequest;
+    if (reason === 'permission service failure') {
+      jest.mocked(checkAccess).mockRejectedValue(new Error('role lookup failed'));
+    }
+    const [, runMemory] = await createMemoryProcessor({
+      req: request,
+      getRoleByName: reason === 'missing role lookup' ? undefined : jest.fn(),
+      res: {} as Response,
+      userId: 'user-1',
+      messageId: 'message-1',
+      conversationId: 'conversation-1',
+      memoryMethods: {
+        setMemory,
+        deleteMemory,
+        getUserMemories: jest.fn().mockResolvedValue([]),
+        getFormattedMemories: jest
+          .fn()
+          .mockResolvedValue({ withKeys: '', withoutKeys: '', totalTokens: 0 }),
+      },
+    });
+    await runMemory!([]);
+    const [setTool, deleteTool] = (Run.create as jest.Mock).mock.calls[0][0].graphConfig.tools;
+    expect(await setTool.invoke({ key: 'preference', value: 'example' })).toContain(
+      'Not authorized',
+    );
+    expect(await deleteTool.invoke({ key: 'preference' })).toContain('Not authorized');
+    expect(setMemory).not.toHaveBeenCalled();
+    expect(deleteMemory).not.toHaveBeenCalled();
   });
 });
 

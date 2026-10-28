@@ -143,6 +143,7 @@ export const createMemoryTool = ({
   tokenCountsByKey,
   filters,
   onWrite,
+  authorize,
 }: {
   userId: string | ObjectId;
   /** Agent partition to write to; omit for the shared personal pool */
@@ -155,6 +156,7 @@ export const createMemoryTool = ({
   tokenCountsByKey?: ReadonlyMap<string, number>;
   filters?: FiltersConfig;
   onWrite?: () => void;
+  authorize?: () => Promise<boolean>;
 }): DynamicStructuredTool => {
   /** Running token total, advanced after each successful write. Writes are
    *  serialized through `writeChain` so multiple `set_memory` calls in one
@@ -171,6 +173,9 @@ export const createMemoryTool = ({
     async ({ key, value }) => {
       const run = async (): Promise<[string, MemoryArtifactRecord?]> => {
         try {
+          if (authorize && !(await authorize())) {
+            return ['Not authorized to write memories.', undefined];
+          }
           /** Mirror the REST memory routes' size guards so inline writes can't
            *  persist values the normal memory UI/API would reject. */
           if (key.length > MEMORY_KEY_CHAR_LIMIT) {
@@ -310,6 +315,7 @@ export const createDeleteMemoryTool = ({
   deleteMemory,
   validKeys,
   onWrite,
+  authorize,
 }: {
   userId: string | ObjectId;
   /** Agent partition to delete from; omit for the shared personal pool */
@@ -317,10 +323,14 @@ export const createDeleteMemoryTool = ({
   deleteMemory: MemoryMethods['deleteMemory'];
   validKeys?: string[];
   onWrite?: () => void;
+  authorize?: () => Promise<boolean>;
 }): DynamicStructuredTool => {
   return tool(
     async ({ key }) => {
       try {
+        if (authorize && !(await authorize())) {
+          return ['Not authorized to delete memories.', undefined];
+        }
         if (validKeys && validKeys.length > 0 && !validKeys.includes(key)) {
           logger.warn(
             `Memory Agent failed to delete memory: Invalid key "${key}". Must be one of: ${validKeys.join(
@@ -791,6 +801,7 @@ export async function processMemory({
   jobCreatedAt,
   user,
   tenantId,
+  authorizeWrite,
 }: {
   res: ServerResponse;
   setMemory: MemoryMethods['setMemory'];
@@ -823,6 +834,7 @@ export async function processMemory({
   jobCreatedAt?: number;
   user?: IUser;
   tenantId?: string;
+  authorizeWrite?: (permissions: Permissions[]) => Promise<boolean>;
 }): Promise<(TAttachment | null)[] | undefined> {
   try {
     signal?.throwIfAborted();
@@ -856,12 +868,15 @@ export async function processMemory({
       totalTokens,
       tokenCountsByKey,
       filters,
+      authorize: () =>
+        authorizeWrite?.([Permissions.CREATE, Permissions.UPDATE]) ?? Promise.resolve(false),
     });
     const deleteMemoryTool = createDeleteMemoryTool({
       userId,
       agentId,
       validKeys,
       deleteMemory,
+      authorize: () => authorizeWrite?.([Permissions.UPDATE]) ?? Promise.resolve(false),
     });
 
     const currentMemoryTokens = totalTokens;
@@ -1066,6 +1081,7 @@ export async function createMemoryProcessor({
   jobCreatedAt,
   user,
   tenantId,
+  getRoleByName,
 }: {
   res: ServerResponse;
   messageId: string;
@@ -1082,6 +1098,7 @@ export async function createMemoryProcessor({
   jobCreatedAt?: number;
   user?: IUser;
   tenantId?: string;
+  getRoleByName?: GetRoleByName;
 }): Promise<
   | [undefined, undefined]
   | [
@@ -1156,6 +1173,32 @@ export async function createMemoryProcessor({
           deleteMemory: memoryMethods.deleteMemory,
           user,
           tenantId,
+          authorizeWrite: async (permissions) => {
+            const request = req as ServerRequest | undefined;
+            if (
+              !request?.user ||
+              request.user.id?.toString() !== userId.toString() ||
+              request.user.personalization?.memories === false ||
+              !isMemoryEnabled(request.config?.memory) ||
+              !getRoleByName
+            ) {
+              return false;
+            }
+            try {
+              return await checkAccess({
+                user: request.user,
+                permissionType: PermissionTypes.MEMORIES,
+                permissions: [Permissions.USE, ...permissions],
+                getRoleByName,
+              });
+            } catch (error) {
+              logger.error(
+                '[memory] Automatic memory permission check failed',
+                getSafeErrorMetadata(error),
+              );
+              return false;
+            }
+          },
         });
       } catch (error) {
         logger.error('Memory Agent failed to process memory', getSafeErrorMetadata(error));
