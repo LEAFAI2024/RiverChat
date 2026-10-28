@@ -13,6 +13,7 @@ import {
   WhatsAppRegistryStore,
   bindLeafGroupIds,
   createRcAccountStore,
+  createRcAssignmentWriter,
 } from '@librechat/data-schemas';
 import type { AuditLogMethods, SystemCapability } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
@@ -104,7 +105,9 @@ import { LeafCompanyFormClient } from '../company-data/client';
 import { createLeafNativeUserProvisioner } from './provision';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
 import { WorkOrderSearchService } from '../workorders/search';
+import { createRcAdminWriteRouter } from '../rc/writeRouter';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
+import { withFreshCapability } from '../rc/freshCapability';
 import { createVoiceAdminRouter } from '../../voice/admin';
 import { createRcAdminReadRouter } from '../rc/readRouter';
 import { registerShutdownTask } from '../../app/shutdown';
@@ -393,7 +396,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30000,
   });
-  const rcStore = createRcAccountStore({
+  const rcPool = {
     connect: async () => {
       const client = await pool.connect();
       return {
@@ -407,25 +410,29 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         release: () => client.release(),
       };
     },
-  });
-  const rcAdminRouter = createRcAdminReadRouter({
-    resolveTrustedContext: async (request) => {
-      const access = options.whatsappCompanyLineAdmin;
-      if (!access) return null;
-      return access.resolveTrustedContext(request);
-    },
-    authorizeRead: async (request, context) => {
-      const user = (request as ServerRequest).user;
-      if (!options.handoffAdmin || !user?.id || !user.role || user.id !== context.actorUserId) {
-        return false;
-      }
-      return options.handoffAdmin.hasCapability(
-        { id: user.id, role: user.role, ...(user.tenantId ? { tenantId: user.tenantId } : {}) },
-        SystemCapabilities.READ_RC_ACCOUNTS,
-      );
-    },
-    listForManagement: (tenantId) => rcStore.listForManagement(tenantId),
-  });
+  };
+  const rcStore = createRcAccountStore(rcPool);
+  const rcAdminRouter = Router();
+  rcAdminRouter.use(
+    createRcAdminReadRouter({
+      resolveTrustedContext: async (request) => {
+        const access = options.whatsappCompanyLineAdmin;
+        if (!access) return null;
+        return access.resolveTrustedContext(request);
+      },
+      authorizeRead: async (request, context) => {
+        const user = (request as ServerRequest).user;
+        if (!options.handoffAdmin || !user?.id || !user.role || user.id !== context.actorUserId) {
+          return false;
+        }
+        return options.handoffAdmin.hasCapability(
+          { id: user.id, role: user.role, ...(user.tenantId ? { tenantId: user.tenantId } : {}) },
+          SystemCapabilities.READ_RC_ACCOUNTS,
+        );
+      },
+      listForManagement: (tenantId) => rcStore.listForManagement(tenantId),
+    }),
+  );
   const companyLineAdminEnabled = options.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED === 'true';
   const companyLineStore =
     companyLineAdminEnabled && options.whatsappCompanyLineAdmin
@@ -457,6 +464,44 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       endpoint: options.env.LEAF_ACCESS_MCP_URL,
     }),
   });
+  const rcWriter = createRcAssignmentWriter(rcPool);
+  rcAdminRouter.use(
+    createRcAdminWriteRouter({
+      resolveContext: async (request) => {
+        const access = options.whatsappCompanyLineAdmin;
+        if (!access) return null;
+        return access.resolveTrustedContext(request);
+      },
+      authorizeManage: async (request, context) => {
+        const user = (request as ServerRequest).user;
+        const admin = options.handoffAdmin;
+        if (!admin || !user?.id || !user.role || user.id !== context.actorUserId) return false;
+        return withFreshCapability(() =>
+          admin.hasCapability(
+            { id: user.id, role: user.role, ...(user.tenantId ? { tenantId: user.tenantId } : {}) },
+            SystemCapabilities.MANAGE_RC_ACCOUNTS,
+          ),
+        );
+      },
+      get: (tenantId, id) => rcStore.getById(tenantId, id),
+      findReceipt: (input) => rcWriter.findReceipt(input),
+      getRecipientLeafId: (tenantId, userId, projectId) =>
+        rcWriter.getRecipientLeafId(tenantId, userId, projectId),
+      verifyRecipient: async (tenantId, userId, leafUserId, projectId) => {
+        try {
+          return await foundation.verifyUserGroupAccess(
+            { tenantId, userId, leafUserId },
+            projectId,
+          );
+        } catch (error) {
+          if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
+            return false;
+          throw error;
+        }
+      },
+      write: (input) => rcWriter.write(input),
+    }),
+  );
   const bridge = new LeafLoginBridge({
     pool,
     leasePool,

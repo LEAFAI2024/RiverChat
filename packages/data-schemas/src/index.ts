@@ -6,6 +6,8 @@ export * from './schema';
 export * from './utils';
 export { createRcAccountStore } from './methods/rcAccounts';
 export type { RcAccount, RcManagementAccount, RcConnection, RcPool } from './methods/rcAccounts';
+export { createRcAssignmentWriter } from './methods/rcAssignmentWrite';
+export type { RcWriteIntent, RcWriteRequest, RcWriteResult } from './methods/rcAssignmentWrite';
 export { createWorkspaceMethods, workspaceMasterConversationId } from './methods/workspace';
 export { createTodoWakeMethods, createTodoWakeAgentLookup } from './methods/todoWake';
 export { createUserErasurePrincipalReader } from './methods/userErasure';

@@ -18,6 +18,8 @@ export const SystemCapabilities = {
   READ_USERS: 'read:users',
   /** Explicit grant for RC assignment metadata; does not grant access to RC content. */
   READ_RC_ACCOUNTS: 'read:rc_accounts',
+  /** Explicit RC assignment management grant; it does not grant content access. */
+  MANAGE_RC_ACCOUNTS: 'manage:rc_accounts',
   MANAGE_USERS: 'manage:users',
   READ_GROUPS: 'read:groups',
   MANAGE_GROUPS: 'manage:groups',
@@ -91,6 +93,7 @@ export type CapabilityCategory = {
 export const CapabilityImplications: Partial<Record<BaseSystemCapability, BaseSystemCapability[]>> =
   {
     [SystemCapabilities.MANAGE_USERS]: [SystemCapabilities.READ_USERS],
+    [SystemCapabilities.MANAGE_RC_ACCOUNTS]: [SystemCapabilities.READ_RC_ACCOUNTS],
     [SystemCapabilities.MANAGE_GROUPS]: [SystemCapabilities.READ_GROUPS],
     [SystemCapabilities.MANAGE_ROLES]: [SystemCapabilities.READ_ROLES],
     [SystemCapabilities.MANAGE_CONFIGS]: [SystemCapabilities.READ_CONFIGS],
@@ -228,6 +231,7 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
       SystemCapabilities.MANAGE_USERS,
       SystemCapabilities.READ_USERS,
       SystemCapabilities.READ_RC_ACCOUNTS,
+      SystemCapabilities.MANAGE_RC_ACCOUNTS,
     ],
   },
   {

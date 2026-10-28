@@ -53,6 +53,7 @@ describe('systemGrant methods', () => {
       const actual = grants.map((g) => g.capability).sort();
       expect(actual).toEqual(expected);
       expect(actual).toContain(SystemCapabilities.READ_RC_ACCOUNTS);
+      expect(actual).toContain(SystemCapabilities.MANAGE_RC_ACCOUNTS);
     });
 
     it('is idempotent — duplicate calls produce no extra documents', async () => {
@@ -71,19 +72,41 @@ describe('systemGrant methods', () => {
       const userId = new Types.ObjectId();
       const principals = [{ principalType: PrincipalType.USER, principalId: userId }];
       await methods.seedSystemGrants();
-      expect(await methods.hasCapabilityForPrincipals({
-        principals,
-        capability: SystemCapabilities.READ_RC_ACCOUNTS,
-      })).toBe(false);
+      expect(
+        await methods.hasCapabilityForPrincipals({
+          principals,
+          capability: SystemCapabilities.READ_RC_ACCOUNTS,
+        }),
+      ).toBe(false);
       await methods.grantCapability({
         principalType: PrincipalType.USER,
         principalId: userId,
         capability: SystemCapabilities.READ_RC_ACCOUNTS,
       });
-      expect(await methods.hasCapabilityForPrincipals({
-        principals,
-        capability: SystemCapabilities.READ_RC_ACCOUNTS,
-      })).toBe(true);
+      expect(
+        await methods.hasCapabilityForPrincipals({
+          principals,
+          capability: SystemCapabilities.READ_RC_ACCOUNTS,
+        }),
+      ).toBe(true);
+    });
+
+    it('seeds RC management for ADMIN but not for an ordinary user', async () => {
+      await methods.seedSystemGrants();
+      const admin = [{ principalType: PrincipalType.ROLE, principalId: SystemRoles.ADMIN }];
+      const user = [{ principalType: PrincipalType.USER, principalId: new Types.ObjectId() }];
+      expect(
+        await methods.hasCapabilityForPrincipals({
+          principals: admin,
+          capability: SystemCapabilities.MANAGE_RC_ACCOUNTS,
+        }),
+      ).toBe(true);
+      expect(
+        await methods.hasCapabilityForPrincipals({
+          principals: user,
+          capability: SystemCapabilities.MANAGE_RC_ACCOUNTS,
+        }),
+      ).toBe(false);
     });
 
     it('seeds platform-level grants (no tenantId field)', async () => {
