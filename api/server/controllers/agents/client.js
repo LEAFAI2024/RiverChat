@@ -3463,6 +3463,7 @@ class AgentClient extends BaseClient {
       validKeys: memoryConfig.validKeys,
       instructions: agent.instructions,
       llmConfig,
+      charLimit: memoryConfig.charLimit,
       tokenLimit: memoryConfig.tokenLimit,
     };
 

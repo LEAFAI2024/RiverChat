@@ -657,6 +657,40 @@ describe('Memory Agent Header Resolution', () => {
 });
 
 describe('createMemoryTool tokenLimit enforcement', () => {
+  it('enforces the configured character limit in automatic memory processing', async () => {
+    const setMemory = jest.fn().mockResolvedValue({ ok: true });
+    const [, runMemory] = await createMemoryProcessor({
+      res: {} as Response,
+      userId: 'user-1',
+      messageId: 'message-1',
+      conversationId: 'conversation-1',
+      config: { charLimit: 10 },
+      memoryMethods: {
+        setMemory,
+        deleteMemory: jest.fn(),
+        getUserMemories: jest.fn().mockResolvedValue([]),
+        getFormattedMemories: jest.fn().mockResolvedValue({
+          withKeys: '',
+          withoutKeys: '',
+          totalTokens: 0,
+        }),
+      },
+    });
+
+    expect(runMemory).toBeDefined();
+    await runMemory!([]);
+    const memoryTool = (Run.create as jest.Mock).mock.calls[0][0].graphConfig.tools[0];
+    const rejected = await memoryTool.invoke({ key: 'preference', value: 'eleven chars' });
+    expect(rejected).toContain('Value exceeds maximum length of 10 characters');
+    expect(setMemory).not.toHaveBeenCalled();
+    const accepted = await memoryTool.invoke({ key: 'preference', value: '0123456789' });
+    expect(accepted).toContain('Memory set for key');
+    expect(setMemory).toHaveBeenCalledTimes(1);
+    expect(setMemory).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-1', key: 'preference', value: '0123456789' }),
+    );
+  });
+
   it('serializes parallel set_memory calls so they cannot collectively exceed tokenLimit', async () => {
     const setMemory = jest.fn().mockResolvedValue({ ok: true });
     /** ~100 tokens; two of these (≈200) exceed the 150 limit, but each fits alone. */

@@ -62,6 +62,7 @@ export interface MemoryConfig {
   validKeys?: string[];
   instructions?: string;
   llmConfig?: Partial<LLMConfig>;
+  charLimit?: number;
   tokenLimit?: number;
 }
 
@@ -781,6 +782,7 @@ export async function processMemory({
   validKeys,
   instructions,
   llmConfig,
+  charLimit,
   tokenLimit,
   totalTokens = 0,
   tokenCountsByKey,
@@ -811,6 +813,7 @@ export async function processMemory({
     value?: string;
     summary?: string;
   }[];
+  charLimit?: number;
   tokenLimit?: number;
   totalTokens?: number;
   tokenCountsByKey?: ReadonlyMap<string, number>;
@@ -846,6 +849,7 @@ export async function processMemory({
     const memoryTool = createMemoryTool({
       userId,
       agentId,
+      charLimit,
       tokenLimit,
       setMemory,
       validKeys,
@@ -1090,7 +1094,7 @@ export async function createMemoryProcessor({
       ) => Promise<(TAttachment | null)[] | undefined>,
     ]
 > {
-  const { validKeys, instructions, llmConfig, tokenLimit } = config;
+  const { validKeys, instructions, llmConfig, charLimit, tokenLimit } = config;
   const finalInstructions = instructions || getDefaultInstructions(validKeys, tokenLimit);
 
   const [formatted, memoryEntries] = await Promise.all([
@@ -1137,6 +1141,7 @@ export async function createMemoryProcessor({
           validKeys,
           llmConfig,
           messageId,
+          charLimit,
           tokenLimit,
           streamId,
           jobCreatedAt,

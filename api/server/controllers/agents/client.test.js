@@ -9136,9 +9136,7 @@ describe('AgentClient - titleConvo', () => {
 
       await client.useMemory();
 
-      expect(mockCheckAccess).toHaveBeenCalledWith(
-        expect.objectContaining({ req: mockReq }),
-      );
+      expect(mockCheckAccess).toHaveBeenCalledWith(expect.objectContaining({ req: mockReq }));
       expect(mockLoadAgent).not.toHaveBeenCalled();
       expect(mockInitializeAgent).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -9168,6 +9166,22 @@ describe('AgentClient - titleConvo', () => {
           recordLinkedPromptUsage: false,
         }),
         expect.any(Object),
+      );
+    });
+
+    it('passes the configured character limit to automatic memory processing', async () => {
+      mockReq.config.memory.charLimit = 10;
+      mockCheckAccess.mockResolvedValue(true);
+      mockInitializeAgent.mockResolvedValue({ ...mockAgent, provider: EModelEndpoint.openAI });
+      mockCreateMemoryProcessor.mockResolvedValue([undefined, jest.fn()]);
+      client = new AgentClient(mockOptions);
+      client.conversationId = 'convo-123';
+      client.responseMessageId = 'response-123';
+
+      await client.useMemory();
+
+      expect(mockCreateMemoryProcessor).toHaveBeenCalledWith(
+        expect.objectContaining({ config: expect.objectContaining({ charLimit: 10 }) }),
       );
     });
 
