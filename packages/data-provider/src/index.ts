@@ -132,3 +132,4 @@ export * from './actionGovernance';
 export * from './nativeActionSource';
 export * from './workspace';
 export * from './actionConfig';
+export * from './rcAccounts';

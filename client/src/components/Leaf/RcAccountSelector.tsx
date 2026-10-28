@@ -11,6 +11,7 @@ type Labels = {
   unauthenticated: string;
   forbidden: string;
   unavailable: string;
+  syncRequired?: string;
   conflict: string;
   selectionUnavailable: string;
 };
@@ -75,8 +76,10 @@ export function RcAccountSelector({
   if (state.status !== 'ready') {
     return (
       <div ref={statusRef} tabIndex={-1} role={state.status === 'loading' ? 'status' : 'alert'}>
-        <span>{labels[state.status]}</span>
-        {(state.status === 'unavailable' || state.status === 'conflict') && (
+        <span>{labels[state.status] ?? labels.unavailable}</span>
+        {(state.status === 'unavailable' ||
+          state.status === 'conflict' ||
+          state.status === 'syncRequired') && (
           <button
             type="button"
             onClick={() => {

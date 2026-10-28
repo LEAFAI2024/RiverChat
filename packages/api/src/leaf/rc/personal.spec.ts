@@ -21,7 +21,7 @@ describe('personal RC accounts', () => {
     const context = jest.fn().mockResolvedValue(actor);
     const list = jest.fn().mockResolvedValue([account]);
     const verifyProjects = jest.fn().mockResolvedValue(['site']);
-    const eligibleProjects = jest.fn().mockResolvedValue(['site']);
+    const eligibleProjects = jest.fn().mockResolvedValue({ ok: true, projectIds: ['site'] });
     const provision = jest.fn().mockResolvedValue(undefined);
     const app = express();
     app.use(

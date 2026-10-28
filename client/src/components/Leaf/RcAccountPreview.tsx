@@ -1,6 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@librechat/client';
-import { apiBaseUrl, getTokenHeader } from 'librechat-data-provider';
+import {
+  QueryKeys,
+  apiBaseUrl,
+  getTokenHeader,
+  rcAccountsEndpoint,
+  rcEnsureEndpoint,
+} from 'librechat-data-provider';
 import {
   captureLeafSession,
   isLeafSessionCurrent,
@@ -9,7 +16,7 @@ import {
 import useLocalize from '~/hooks/useLocalize';
 import { RcAccountSelector } from './RcAccountSelector';
 import { parseRcAccountsResponse } from './rcAccountChoice';
-import type { RcSelection, RcSelectionState } from './rcAccountChoice';
+import type { RcSelection, RcSelectionState, RcSession } from './rcAccountChoice';
 import { rcSelectionContextPath, verifyRcSelectionContext } from './rcSelectionContext';
 import { requestRcPreview } from './rcPreviewTransport';
 
@@ -26,9 +33,18 @@ type CheckStatus =
 /** Preview only: this does not switch the chat, session, or grant resource access. */
 export default function RcAccountPreview({ accountId }: { accountId: string }) {
   const localize = useLocalize();
+  const queryClient = useQueryClient();
   const generation = useSyncExternalStore(
     subscribeLeafSession,
     () => captureLeafSession(accountId).generation,
+  );
+  const ensureAccounts = useMutation(
+    ({ session, signal }: { session: RcSession; signal: AbortSignal }) => {
+      if (signal.aborted || !isLeafSessionCurrent(session))
+        return Promise.resolve({ status: 401, body: null });
+      return requestRcPreview(rcEnsureEndpoint(), getTokenHeader(), signal, undefined, 'POST');
+    },
+    { mutationKey: [QueryKeys.leafRcEnsure, accountId, generation], cacheTime: 0 },
   );
   const session = { accountId, generation };
   const currentSession = isLeafSessionCurrent(session) ? session : null;
@@ -74,13 +90,10 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
     activeRequest.current = controller;
     publishState({ status: 'loading' });
     try {
-      const ensured = await requestRcPreview(
-        `${apiBaseUrl()}/api/auth/leaf/rc/accounts/ensure`,
-        getTokenHeader(),
-        controller.signal,
-        undefined,
-        'POST',
-      );
+      const ensured = await ensureAccounts.mutateAsync({
+        session: captured,
+        signal: controller.signal,
+      });
       if (
         controller.signal.aborted ||
         epoch.current !== requestId ||
@@ -88,13 +101,29 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
       )
         return;
       if (ensured.status !== 204) {
-        publishState(parseRcAccountsResponse(ensured.status, null, captured));
+        if (
+          ensured.status === 503 &&
+          typeof ensured.body === 'object' &&
+          ensured.body !== null &&
+          'error' in ensured.body &&
+          ensured.body.error === 'RC_PROJECT_AUTHORITY_UNAVAILABLE'
+        )
+          publishState({ status: 'syncRequired' });
+        else publishState(parseRcAccountsResponse(ensured.status, null, captured));
         return;
       }
-      const response = await requestRcPreview(
-        `${apiBaseUrl()}/api/auth/leaf/rc/accounts`,
-        getTokenHeader(),
-        controller.signal,
+      const key = [QueryKeys.leafRcAccounts, captured.accountId, captured.generation];
+      await queryClient.invalidateQueries(key);
+      if (
+        controller.signal.aborted ||
+        epoch.current !== requestId ||
+        !isLeafSessionCurrent(captured)
+      )
+        return;
+      const response = await queryClient.fetchQuery(
+        key,
+        () => requestRcPreview(rcAccountsEndpoint(), getTokenHeader(), controller.signal),
+        { staleTime: 0, cacheTime: 0, retry: false },
       );
       if (
         controller.signal.aborted ||
@@ -196,6 +225,7 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
               unauthenticated: localize('com_ui_rc_preview_signin'),
               forbidden: localize('com_ui_rc_preview_denied'),
               unavailable: localize('com_ui_rc_preview_unavailable'),
+              syncRequired: localize('com_ui_rc_sync_required'),
               conflict: localize('com_ui_rc_preview_conflict'),
               selectionUnavailable: localize('com_ui_rc_preview_selection_unavailable'),
             }}

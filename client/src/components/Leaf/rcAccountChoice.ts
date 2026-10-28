@@ -16,7 +16,13 @@ export type RcSelection = {
 export type RcSelectionState =
   | { status: 'ready'; accounts: readonly RcAccount[]; session: RcSession }
   | {
-      status: 'loading' | 'unauthenticated' | 'forbidden' | 'unavailable' | 'conflict';
+      status:
+        | 'loading'
+        | 'unauthenticated'
+        | 'forbidden'
+        | 'unavailable'
+        | 'conflict'
+        | 'syncRequired';
     };
 
 const validId = (value: unknown): value is string =>

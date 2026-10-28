@@ -103,6 +103,7 @@ it.each([
   f.foundation.listGroups.mockResolvedValue(groups);
   const result = await request(f.app).post('/rc/accounts/ensure');
   expect(result.status).toBe(503);
+  expect(result.body).toEqual({ ok: false, error: 'RC_PROJECT_AUTHORITY_UNAVAILABLE' });
   expect(f.store.ensureForHolderProjects).not.toHaveBeenCalled();
 });
 

@@ -44,8 +44,8 @@ export function createRcRuntimeRouter(deps: RcRuntimeDependencies): Router {
           !groups.length ||
           groups.some((group) => !group.snapshot || !['FRESH', 'CACHED'].includes(group.state))
         )
-          throw new Error('RC_PROJECT_AUTHORITY_UNAVAILABLE');
-        return groups.map((group) => group.groupId);
+          return { ok: false };
+        return { ok: true, projectIds: groups.map((group) => group.groupId) };
       },
       provision: (actor, projectIds) =>
         deps.store.ensureForHolderProjects(

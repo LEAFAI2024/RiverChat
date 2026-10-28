@@ -16,7 +16,9 @@ interface Dependencies {
   context(request: Request): Promise<AuthContext>;
   list(tenantId: string, userId: string): Promise<Account[]>;
   verifyProjects(context: AuthContext, projectIds: string[]): Promise<string[]>;
-  eligibleProjects(context: AuthContext): Promise<string[]>;
+  eligibleProjects(
+    context: AuthContext,
+  ): Promise<{ ok: true; projectIds: string[] } | { ok: false }>;
   provision(actor: AuthContext, projectIds: string[]): Promise<void>;
 }
 
@@ -90,7 +92,10 @@ export function createRcPersonalRouter(deps: Dependencies): Router {
   router.post('/accounts/ensure', deps.requireAuth, async (req, res) => {
     try {
       const actor = await deps.context(req);
-      const projectIds = await deps.eligibleProjects(actor);
+      const eligibility = await deps.eligibleProjects(actor);
+      if (!eligibility.ok)
+        return void res.status(503).json({ ok: false, error: 'RC_PROJECT_AUTHORITY_UNAVAILABLE' });
+      const projectIds = eligibility.projectIds;
       const permitted = await deps.verifyProjects(actor, projectIds);
       if (
         permitted.length !== projectIds.length ||
