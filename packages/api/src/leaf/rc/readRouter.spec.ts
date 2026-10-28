@@ -33,9 +33,16 @@ describe('RC metadata router', () => {
     const { app, listForManagement } = setup();
     const result = await request(app).get('/api/admin/rc-accounts?tenantId=tenant-b');
     expect(result.status).toBe(200);
-    expect(result.body).toEqual({ ok: true, value: [row] });
+    expect(result.body).toEqual({ ok: true, tenantId: 'tenant-a', value: [row] });
     expect(listForManagement).toHaveBeenCalledWith('tenant-a');
     expect(result.headers['cache-control']).toBe('no-store');
+  });
+
+  it('returns the trusted tenant even when no accounts exist', async () => {
+    const f = setup();
+    f.listForManagement.mockResolvedValueOnce([]);
+    const result = await request(f.app).get('/api/admin/rc-accounts?tenantId=tenant-b');
+    expect(result.body).toEqual({ ok: true, tenantId: 'tenant-a', value: [] });
   });
 
   it('preserves an empty project name returned by the source', async () => {

@@ -32,7 +32,13 @@ const id = z
   .min(1)
   .max(256)
   .refine((value) => value.trim() === value);
-const common = { projectId: id, toUserId: id.nullable(), requestId: id, reason: id };
+const common = {
+  expectedTenantId: id,
+  projectId: id,
+  toUserId: id.nullable(),
+  requestId: id,
+  reason: id,
+};
 const createSchema = z.object({ ...common, accountId: id }).strict();
 const assignSchema = z
   .object({
@@ -68,6 +74,8 @@ export function createRcAdminWriteRouter(deps: Dependencies): Router {
         if (!parsed.success || (operation === 'assign' && !id.safeParse(req.params.id).success))
           return void res.status(400).json({ ok: false, error: 'INVALID_RC_WRITE' });
         const data = parsed.data;
+        if (data.expectedTenantId !== context.tenantId)
+          return void res.status(409).json({ ok: false, error: 'RC_CONTEXT_CHANGED' });
         const accountId =
           operation === 'create' && 'accountId' in data ? data.accountId : req.params.id;
         const fromUserId = 'fromUserId' in data ? data.fromUserId : null;

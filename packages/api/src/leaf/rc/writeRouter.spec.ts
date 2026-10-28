@@ -5,6 +5,7 @@ import { createRcAdminWriteRouter } from './writeRouter';
 const context = { tenantId: 'tenant', actorUserId: 'admin' };
 const account = { tenantId: 'tenant', id: 'RC-003', projectId: 'site', holderId: 'A', version: 2 };
 const body = {
+  expectedTenantId: 'tenant',
   projectId: 'site',
   fromUserId: 'A',
   toUserId: 'B',
@@ -34,6 +35,7 @@ it('creates an unassigned account for an authorized manager', async () => {
   f.deps.write.mockResolvedValueOnce({ ok: true, replayed: false, resultingVersion: 0 });
   const response = await request(f.app).post('/admin/rc').send({
     accountId: 'RC-003',
+    expectedTenantId: 'tenant',
     projectId: 'site',
     toUserId: null,
     requestId: 'request',
@@ -58,8 +60,11 @@ it('uses the trusted tenant and checks recipient LEAF access before assignment',
   expect(response.status).toBe(200);
   expect(response.body).toEqual({ ok: true, replayed: false, resultingVersion: 3 });
   expect(f.deps.verifyRecipient).toHaveBeenCalledWith('tenant', 'B', 'leaf-B', 'site');
+  const writeBody = Object.fromEntries(
+    Object.entries(body).filter(([key]) => key !== 'expectedTenantId'),
+  );
   expect(f.deps.write).toHaveBeenCalledWith({
-    ...body,
+    ...writeBody,
     operation: 'assign',
     accountId: 'RC-003',
     tenantId: 'tenant',
@@ -67,6 +72,45 @@ it('uses the trusted tenant and checks recipient LEAF access before assignment',
     toLeafUserId: 'leaf-B',
   });
 });
+
+it.each(['create', 'assign'])(
+  'rejects %s when the expected tenant is missing, invalid or changed',
+  async (operation) => {
+    const f = setup();
+    const url = operation === 'create' ? '/admin/rc' : '/admin/rc/RC-003/assignment';
+    const data =
+      operation === 'create'
+        ? {
+            expectedTenantId: 'tenant',
+            accountId: 'RC-003',
+            projectId: 'site',
+            toUserId: null,
+            requestId: 'request',
+            reason: 'new role',
+          }
+        : body;
+    const withoutTenant = Object.fromEntries(
+      Object.entries(data).filter(([key]) => key !== 'expectedTenantId'),
+    );
+    expect((await request(f.app).post(url).send(withoutTenant)).status).toBe(400);
+    expect(
+      (
+        await request(f.app)
+          .post(url)
+          .send({ ...data, expectedTenantId: 42 })
+      ).status,
+    ).toBe(400);
+    const mismatch = await request(f.app)
+      .post(url)
+      .send({ ...data, expectedTenantId: 'other' });
+    expect(mismatch.status).toBe(409);
+    expect(mismatch.body).toEqual({ ok: false, error: 'RC_CONTEXT_CHANGED' });
+    expect(f.deps.findReceipt).not.toHaveBeenCalled();
+    expect(f.deps.get).not.toHaveBeenCalled();
+    expect(f.deps.getRecipientLeafId).not.toHaveBeenCalled();
+    expect(f.deps.write).not.toHaveBeenCalled();
+  },
+);
 
 it('checks management permission before returning a historical receipt', async () => {
   const f = setup();
@@ -122,4 +166,15 @@ it('does not expose underlying failures and rechecks admin rights before writing
   const response = await request(f.app).post('/admin/rc/RC-003/assignment').send(body);
   expect(response.status).toBe(503);
   expect(response.body).toEqual({ ok: false, error: 'RC_WRITE_UNAVAILABLE' });
+});
+
+it('does not write when the trusted tenant changes during assignment', async () => {
+  const f = setup();
+  f.deps.resolveContext
+    .mockResolvedValueOnce(context)
+    .mockResolvedValueOnce({ ...context, tenantId: 'other' });
+  const response = await request(f.app).post('/admin/rc/RC-003/assignment').send(body);
+  expect(response.status).toBe(403);
+  expect(response.body).toEqual({ ok: false, error: 'ACCESS_CHANGED' });
+  expect(f.deps.write).not.toHaveBeenCalled();
 });

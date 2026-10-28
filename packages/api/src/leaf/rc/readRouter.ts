@@ -66,6 +66,7 @@ export function createRcAdminReadRouter(deps: Dependencies): Router {
         throw new Error('INVALID_RC_STORE_RESULT');
       return void res.json({
         ok: true,
+        tenantId: context.tenantId,
         value: rows.map((row) => ({
           id: row.id,
           tenantId: row.tenantId,
