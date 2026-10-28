@@ -56,15 +56,43 @@ export function createRcAccountStore(pool: RcPool) {
       leafUserId: string,
       sessionId: string,
       projectIds: string[],
+      selectedProjectId?: string,
     ): Promise<void> {
       if (
         ![tenantId, holderId, leafUserId, sessionId, ...projectIds].every(validId) ||
-        new Set(projectIds).size !== projectIds.length
+        new Set(projectIds).size !== projectIds.length ||
+        (selectedProjectId !== undefined &&
+          (!validId(selectedProjectId) ||
+            projectIds.length !== 1 ||
+            projectIds[0] !== selectedProjectId))
       )
         throw new Error('INVALID_RC_PROVISION_CONTEXT');
       const connection = await pool.connect();
       try {
         await connection.query('BEGIN');
+        if (selectedProjectId !== undefined) {
+          // Same lock as workspace selection: its room cannot change during this transaction.
+          await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+            JSON.stringify(['leaf-foundation', tenantId, holderId]),
+          ]);
+          const selected = await connection.query<{
+            definition: { type?: unknown; groupIds?: unknown };
+          }>(
+            `SELECT definition FROM leaf_foundation.rooms
+             WHERE tenant_id=$1 AND river_user_id=$2 FOR SHARE`,
+            [tenantId, holderId],
+          );
+          const definition = selected.rows[0]?.definition;
+          if (
+            selected.rows.length !== 1 ||
+            !definition ||
+            definition.type !== 'single' ||
+            !Array.isArray(definition.groupIds) ||
+            definition.groupIds.length !== 1 ||
+            definition.groupIds[0] !== selectedProjectId
+          )
+            throw new Error('RC_PROVISION_SELECTION_CHANGED');
+        }
         const sessionHash = createHash('sha256').update(sessionId).digest('hex');
         const authorityParams = [tenantId, holderId, sessionHash];
         const bridgeSql = `SELECT leaf_user_id FROM leaf_foundation.bridge_sessions
