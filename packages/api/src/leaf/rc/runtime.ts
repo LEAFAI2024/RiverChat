@@ -6,16 +6,18 @@ import type { LeafLoginBridge } from '../login/bridge';
 import { FoundationError, validateContext } from '../foundation/types';
 import { createRcSelectionRouter } from './selection';
 import { createRcPersonalRouter } from './personal';
+import { createRcAutoProvisioner } from './auto';
 import { verifyRcProjects } from './projects';
 
 interface RcRuntimeDependencies {
   ready: Promise<void>;
+  publicOrigin: string;
   requireAuth: RequestHandler;
   isLeafUser(request: Request): boolean;
   getNativeUserId(request: Request): string;
   getSessionId(request: Request): string | undefined;
   bridge: Pick<LeafLoginBridge, 'context'>;
-  foundation: Pick<LeafFoundation, 'verifyUserGroupAccess' | 'listGroups'>;
+  foundation: Pick<LeafFoundation, 'verifyUserGroupAccess' | 'listGroups' | 'getSavedRoom'>;
   store: Pick<
     ReturnType<typeof createRcAccountStore>,
     'getById' | 'listForHolder' | 'ensureForHolderProjects'
@@ -25,6 +27,11 @@ interface RcRuntimeDependencies {
 /** Mount behind the host's existing LEAF feature gate. */
 export function createRcRuntimeRouter(deps: RcRuntimeDependencies): Router {
   const router = Router();
+  router.use((request, response, next) => {
+    if (request.method !== 'GET' && request.get('origin') !== deps.publicOrigin)
+      return void response.status(403).json({ ok: false, error: 'FORBIDDEN' });
+    next();
+  });
   const context = async (request: Request) => {
     await deps.ready;
     if (!deps.isLeafUser(request)) throw new FoundationError('SESSION_INVALID');
@@ -47,6 +54,21 @@ export function createRcRuntimeRouter(deps: RcRuntimeDependencies): Router {
           ['FRESH', 'CACHED'].includes(matches[0].state)
         );
       },
+      autoProvision: createRcAutoProvisioner({
+        readRoom: (actor) => deps.foundation.getSavedRoom(actor),
+        verifyProject: async (actor, projectId) => {
+          const permitted = await verifyRcProjects(deps.foundation, actor, [projectId]);
+          return permitted.length === 1 && permitted[0] === projectId;
+        },
+        provision: (actor, projectIds) =>
+          deps.store.ensureForHolderProjects(
+            actor.tenantId,
+            actor.riverUserId,
+            actor.leafUserId,
+            actor.sessionId,
+            projectIds,
+          ),
+      }),
       provision: (actor, projectIds) =>
         deps.store.ensureForHolderProjects(
           actor.tenantId,

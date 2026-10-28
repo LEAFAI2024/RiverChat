@@ -1601,6 +1601,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     '/rc',
     createRcRuntimeRouter({
       ready,
+      publicOrigin: publicOrigin.origin,
       requireAuth,
       isLeafUser: (request) => options.isLeafUser(request),
       getNativeUserId: (request) => options.getNativeUserId(request),

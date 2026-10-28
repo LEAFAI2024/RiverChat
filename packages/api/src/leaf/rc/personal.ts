@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type { Request, RequestHandler } from 'express';
 import type { AuthContext } from '../foundation/types';
+import type { AutoProvisionResult } from './auto';
 
 interface Account {
   id: string;
@@ -18,6 +19,7 @@ interface Dependencies {
   verifyProjects(context: AuthContext, projectIds: string[]): Promise<string[]>;
   eligibleProject(context: AuthContext, projectId: string): Promise<boolean>;
   provision(actor: AuthContext, projectIds: string[]): Promise<void>;
+  autoProvision(actor: AuthContext): Promise<AutoProvisionResult>;
 }
 
 const validId = (value: unknown): value is string =>
@@ -81,6 +83,26 @@ export function createRcPersonalRouter(deps: Dependencies): Router {
             version,
           })),
       });
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'SESSION_INVALID')
+        return void res.status(401).json({ ok: false, error: 'UNAUTHENTICATED' });
+      return void res.status(503).json({ ok: false, error: 'RC_ACCESS_UNAVAILABLE' });
+    }
+  });
+  router.post('/accounts/auto', deps.requireAuth, async (req, res) => {
+    try {
+      const actor = await deps.context(req);
+      const result = await deps.autoProvision(actor);
+      const current = await deps.context(req);
+      if (
+        current.tenantId !== actor.tenantId ||
+        current.riverUserId !== actor.riverUserId ||
+        current.leafUserId !== actor.leafUserId ||
+        current.sessionId !== actor.sessionId
+      )
+        return void res.status(401).json({ ok: false, error: 'UNAUTHENTICATED' });
+      if (!result.ok) return void res.status(503).json(result);
+      return void res.json({ ok: true, value: result.status });
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === 'SESSION_INVALID')
         return void res.status(401).json({ ok: false, error: 'UNAUTHENTICATED' });

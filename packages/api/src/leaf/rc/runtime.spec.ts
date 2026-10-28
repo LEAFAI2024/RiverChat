@@ -11,6 +11,9 @@ function setup(requireAuth: RequestHandler = (_req, _res, next) => next()) {
   const bridge = { context: jest.fn().mockResolvedValue(actor) };
   const foundation = {
     verifyUserGroupAccess: jest.fn().mockResolvedValue(true),
+    getSavedRoom: jest
+      .fn()
+      .mockResolvedValue({ type: 'single', groupIds: ['site'], state: 'READY' }),
     listGroups: jest
       .fn()
       .mockResolvedValue([{ groupId: 'site', state: 'FRESH', snapshot: { version: 'v1' } }]),
@@ -30,6 +33,7 @@ function setup(requireAuth: RequestHandler = (_req, _res, next) => next()) {
     '/rc',
     createRcRuntimeRouter({
       ready: Promise.resolve(),
+      publicOrigin: 'http://localhost',
       requireAuth,
       isLeafUser,
       getNativeUserId: () => 'b',
@@ -73,7 +77,10 @@ it('keeps personal list and selection routes on the same authenticated RC mount'
 
 it('creates an RC only for the selected verified project', async () => {
   const f = setup();
-  const result = await request(f.app).post('/rc/accounts/ensure').send({ projectId: 'site' });
+  const result = await request(f.app)
+    .post('/rc/accounts/ensure')
+    .set('Origin', 'http://localhost')
+    .send({ projectId: 'site' });
   expect(result.status).toBe(204);
   expect(f.foundation.listGroups).toHaveBeenCalledWith(actor);
   expect(f.store.ensureForHolderProjects).toHaveBeenCalledWith('t', 'b', 'leaf-b', 'session', [
@@ -91,7 +98,10 @@ it.each([
 ])('does not provision partial or unavailable project authority', async ({ groups }) => {
   const f = setup();
   f.foundation.listGroups.mockResolvedValue(groups);
-  const result = await request(f.app).post('/rc/accounts/ensure').send({ projectId: 'site' });
+  const result = await request(f.app)
+    .post('/rc/accounts/ensure')
+    .set('Origin', 'http://localhost')
+    .send({ projectId: 'site' });
   expect(result.status).toBe(503);
   expect(result.body).toEqual({ ok: false, error: 'RC_PROJECT_AUTHORITY_UNAVAILABLE' });
   expect(f.store.ensureForHolderProjects).not.toHaveBeenCalled();
@@ -104,11 +114,47 @@ it('does not let an unrelated stale project block the selected verified project'
     { groupId: 'other', state: 'STALE' },
   ]);
   expect(
-    (await request(f.app).post('/rc/accounts/ensure').send({ projectId: 'site' })).status,
+    (
+      await request(f.app)
+        .post('/rc/accounts/ensure')
+        .set('Origin', 'http://localhost')
+        .send({ projectId: 'site' })
+    ).status,
   ).toBe(204);
   expect(f.store.ensureForHolderProjects).toHaveBeenCalledWith('t', 'b', 'leaf-b', 'session', [
     'site',
   ]);
+});
+
+it('automatically provisions only the saved single-site room', async () => {
+  const f = setup();
+  const response = await request(f.app).post('/rc/accounts/auto').set('Origin', 'http://localhost');
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ ok: true, value: 'ready' });
+  expect(f.store.ensureForHolderProjects).toHaveBeenCalledWith('t', 'b', 'leaf-b', 'session', [
+    'site',
+  ]);
+});
+it('never provisions all sites when the saved room is multi-site', async () => {
+  const f = setup();
+  f.foundation.getSavedRoom.mockResolvedValueOnce({
+    type: 'all-group',
+    groupIds: ['site', 'other'],
+    state: 'READY',
+  });
+  const response = await request(f.app).post('/rc/accounts/auto').set('Origin', 'http://localhost');
+  expect(response.body).toEqual({ ok: true, value: 'project_required' });
+  expect(f.store.ensureForHolderProjects).not.toHaveBeenCalled();
+});
+
+it('rejects cross-origin auto provisioning before accessing the session', async () => {
+  const f = setup();
+  const response = await request(f.app)
+    .post('/rc/accounts/auto')
+    .set('Origin', 'https://other.example');
+  expect(response.status).toBe(403);
+  expect(f.bridge.context).not.toHaveBeenCalled();
+  expect(f.store.ensureForHolderProjects).not.toHaveBeenCalled();
 });
 
 it('rejects non-LEAF users and missing sessions before querying RC data', async () => {

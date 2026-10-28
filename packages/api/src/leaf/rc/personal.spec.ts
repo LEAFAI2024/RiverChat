@@ -25,6 +25,7 @@ describe('personal RC accounts', () => {
       .fn()
       .mockImplementation(async (_actor, projectId) => projectId === 'site');
     const provision = jest.fn().mockResolvedValue(undefined);
+    const autoProvision = jest.fn().mockResolvedValue({ ok: true, status: 'ready' });
     const app = express();
     app.use(express.json());
     app.use(
@@ -36,9 +37,10 @@ describe('personal RC accounts', () => {
         verifyProjects,
         eligibleProject,
         provision,
+        autoProvision,
       }),
     );
-    return { app, context, list, verifyProjects, eligibleProject, provision };
+    return { app, context, list, verifyProjects, eligibleProject, provision, autoProvision };
   };
 
   it('uses the server session and checks B project before returning metadata', async () => {
@@ -137,5 +139,18 @@ describe('personal RC accounts', () => {
       (await request(f.app).post('/rc/accounts/ensure').send({ projectId: 'site' })).status,
     ).toBe(204);
     expect(f.provision).toHaveBeenCalledWith(actor, ['site']);
+  });
+  it('uses server session and returns selected-site auto setup status', async () => {
+    const f = setup();
+    const result = await request(f.app).post('/rc/accounts/auto');
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({ ok: true, value: 'ready' });
+    expect(f.autoProvision).toHaveBeenCalledWith(actor);
+    expect(f.context).toHaveBeenCalledTimes(2);
+  });
+  it('does not claim automatic setup if the session changed', async () => {
+    const f = setup();
+    f.context.mockResolvedValueOnce(actor).mockResolvedValueOnce({ ...actor, sessionId: 'other' });
+    expect((await request(f.app).post('/rc/accounts/auto')).status).toBe(401);
   });
 });
