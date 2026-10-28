@@ -1,6 +1,7 @@
 export enum QueryKeys {
   leafRcAccounts = 'leafRcAccounts',
   leafRcEnsure = 'leafRcEnsure',
+  leafRcAuto = 'leafRcAuto',
   workspaceMaster = 'workspaceMaster',
   workspaceSettings = 'workspaceSettings',
   workspaceWindows = 'workspaceWindows',

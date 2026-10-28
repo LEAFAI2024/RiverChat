@@ -3,6 +3,7 @@ import { Button } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { LeafComposerProvider, NativeComposerBoundary } from './composer-provider';
 import { useLeafContext, useLeafRefresh } from './hooks';
+import RcAutoSetup from '~/components/Leaf/RcAutoSetup';
 import { canRecheckRemoteLeafLogin } from './session';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
@@ -53,7 +54,12 @@ function AccountLifecycle({ accountId, children }: { accountId: string; children
       </div>
     );
   } else {
-    content = <LeafComposerProvider context={context.data}>{children}</LeafComposerProvider>;
+    content = (
+      <>
+        <RcAutoSetup accountId={accountId} room={context.data.room} />
+        <LeafComposerProvider context={context.data}>{children}</LeafComposerProvider>
+      </>
+    );
   }
   return <LifecycleContext.Provider value={value}>{content}</LifecycleContext.Provider>;
 }

@@ -59,7 +59,6 @@ it('reads assigned accounts without creating any RC', async () => {
   renderPreview(client);
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_rc_preview_title' }));
   await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('ready'));
-  expect(screen.getByRole('status').textContent).toBe('com_ui_rc_setup_pending');
   expect(request).toHaveBeenCalledTimes(1);
   expect(request.mock.calls[0][0]).toBe('/api/auth/leaf/rc/accounts');
   expect(request.mock.calls[0][4]).toBeUndefined();

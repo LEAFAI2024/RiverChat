@@ -173,11 +173,6 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
       {open && (
         <div className="border-border-medium mt-2 rounded-lg border p-3">
           <p className="text-text-secondary mb-2">{localize('com_ui_rc_preview_note')}</p>
-          {state.status === 'ready' && (
-            <p role="status" className="text-text-secondary mb-2">
-              {localize('com_ui_rc_setup_pending')}
-            </p>
-          )}
           <RcAccountSelector
             state={state}
             selection={selection}
