@@ -15,8 +15,11 @@ interface RcRuntimeDependencies {
   getNativeUserId(request: Request): string;
   getSessionId(request: Request): string | undefined;
   bridge: Pick<LeafLoginBridge, 'context'>;
-  foundation: Pick<LeafFoundation, 'verifyUserGroupAccess'>;
-  store: Pick<ReturnType<typeof createRcAccountStore>, 'getById' | 'listForHolder'>;
+  foundation: Pick<LeafFoundation, 'verifyUserGroupAccess' | 'listGroups'>;
+  store: Pick<
+    ReturnType<typeof createRcAccountStore>,
+    'getById' | 'listForHolder' | 'ensureForHolderProjects'
+  >;
 }
 
 /** Mount behind the host's existing LEAF feature gate. */
@@ -35,6 +38,23 @@ export function createRcRuntimeRouter(deps: RcRuntimeDependencies): Router {
       context,
       list: (tenantId, userId) => deps.store.listForHolder(tenantId, userId),
       verifyProjects: (actor, projectIds) => verifyRcProjects(deps.foundation, actor, projectIds),
+      eligibleProjects: async (actor) => {
+        const groups = await deps.foundation.listGroups(actor);
+        if (
+          !groups.length ||
+          groups.some((group) => !group.snapshot || !['FRESH', 'CACHED'].includes(group.state))
+        )
+          throw new Error('RC_PROJECT_AUTHORITY_UNAVAILABLE');
+        return groups.map((group) => group.groupId);
+      },
+      provision: (actor, projectIds) =>
+        deps.store.ensureForHolderProjects(
+          actor.tenantId,
+          actor.riverUserId,
+          actor.leafUserId,
+          actor.sessionId,
+          projectIds,
+        ),
     }),
   );
   router.use(

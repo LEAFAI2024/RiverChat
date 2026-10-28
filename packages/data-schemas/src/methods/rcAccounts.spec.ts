@@ -28,6 +28,74 @@ describe('RC metadata store', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it('provisions at most one RC per eligible holder and project in one transaction', async () => {
+    query.mockImplementation(async (sql) =>
+      String(sql).includes('WITH eligible')
+        ? { rows: [{ id: 'RC-created-or-existing' }] }
+        : String(sql).includes('bridge_sessions')
+          ? { rows: [{ leaf_user_id: 'leaf' }] }
+          : String(sql).includes('leaf_foundation.sessions')
+            ? { rows: [{ session_hash: 'hash' }] }
+            : String(sql).includes('leaf_foundation.identities')
+              ? { rows: [{ leaf_user_id: 'leaf' }] }
+              : { rows: [] },
+    );
+    await createRcAccountStore(pool).ensureForHolderProjects(
+      'tenant',
+      'holder',
+      'leaf',
+      'session',
+      ['site-a', 'site-b'],
+    );
+    expect(query.mock.calls[0][0]).toBe('BEGIN');
+    const inserts = query.mock.calls.filter(([sql]) =>
+      String(sql).includes('INSERT INTO leaf_foundation.rc_accounts'),
+    );
+    expect(inserts).toHaveLength(2);
+    expect(inserts[0][0]).toContain('JOIN leaf_foundation.memberships');
+    expect(inserts[0][0]).toContain('NOT EXISTS (SELECT 1 FROM existing)');
+    expect(inserts[0][1]?.[2]).toBe('site-a');
+    expect(inserts[1][1]?.[2]).toBe('site-b');
+    expect(query.mock.calls[query.mock.calls.length - 1]?.[0]).toBe('COMMIT');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when a project is no longer backed by an active membership', async () => {
+    query.mockImplementation(async (sql) => {
+      if (String(sql).includes('bridge_sessions')) return { rows: [{ leaf_user_id: 'leaf' }] };
+      if (String(sql).includes('leaf_foundation.sessions'))
+        return { rows: [{ session_hash: 'hash' }] };
+      if (
+        String(sql).includes('leaf_foundation.identities') &&
+        !String(sql).includes('WITH eligible')
+      )
+        return { rows: [{ leaf_user_id: 'leaf' }] };
+      return { rows: [] };
+    });
+    await expect(
+      createRcAccountStore(pool).ensureForHolderProjects('tenant', 'holder', 'leaf', 'session', [
+        'site',
+      ]),
+    ).rejects.toThrow('RC_PROVISION_MEMBERSHIP_NOT_CONFIRMED');
+    expect(query.mock.calls[query.mock.calls.length - 1]?.[0]).toBe('ROLLBACK');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back if automatic RC provisioning fails', async () => {
+    const failure = new Error('database unavailable');
+    query
+      .mockResolvedValueOnce({ rows: [] })
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce({ rows: [] });
+    await expect(
+      createRcAccountStore(pool).ensureForHolderProjects('tenant', 'holder', 'leaf', 'session', [
+        'site',
+      ]),
+    ).rejects.toBe(failure);
+    expect(query.mock.calls[query.mock.calls.length - 1]?.[0]).toBe('ROLLBACK');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('returns null only when the requested assignment is absent', async () => {
     query.mockResolvedValueOnce({ rows: [] });
     expect(await createRcAccountStore(pool).getById('t', 'missing')).toBeNull();

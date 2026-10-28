@@ -21,6 +21,8 @@ describe('personal RC accounts', () => {
     const context = jest.fn().mockResolvedValue(actor);
     const list = jest.fn().mockResolvedValue([account]);
     const verifyProjects = jest.fn().mockResolvedValue(['site']);
+    const eligibleProjects = jest.fn().mockResolvedValue(['site']);
+    const provision = jest.fn().mockResolvedValue(undefined);
     const app = express();
     app.use(
       '/rc',
@@ -29,9 +31,11 @@ describe('personal RC accounts', () => {
         context,
         list,
         verifyProjects,
+        eligibleProjects,
+        provision,
       }),
     );
-    return { app, context, list, verifyProjects };
+    return { app, context, list, verifyProjects, eligibleProjects, provision };
   };
 
   it('uses the server session and checks B project before returning metadata', async () => {
@@ -47,11 +51,13 @@ describe('personal RC accounts', () => {
     expect(f.verifyProjects).toHaveBeenCalledWith(actor, ['site']);
   });
 
-  it('returns a genuine empty list without making an authority call', async () => {
+  it('rechecks the session before returning a genuine empty list', async () => {
     const f = setup();
-    f.list.mockResolvedValueOnce([]);
+    f.list.mockResolvedValue([]);
+    f.verifyProjects.mockResolvedValue([]);
     expect((await request(f.app).get('/rc/accounts')).body).toEqual({ ok: true, value: [] });
-    expect(f.verifyProjects).not.toHaveBeenCalled();
+    expect(f.verifyProjects).toHaveBeenCalledWith(actor, []);
+    expect(f.context).toHaveBeenCalledTimes(2);
   });
 
   it('never shows an assignment outside B project access', async () => {
@@ -99,5 +105,16 @@ describe('personal RC accounts', () => {
     const result = await request(f.app).get('/rc/accounts');
     expect(result.status).toBe(401);
     expect(result.body).toEqual({ ok: false, error: 'UNAUTHENTICATED' });
+  });
+
+  it('provisions distinct RCs only for server-verified project memberships', async () => {
+    const f = setup();
+    const result = await request(f.app)
+      .post('/rc/accounts/ensure')
+      .send({ projectIds: ['other'] });
+    expect(result.status).toBe(204);
+    expect(f.eligibleProjects).toHaveBeenCalledWith(actor);
+    expect(f.provision).toHaveBeenCalledWith(actor, ['site']);
+    expect(f.verifyProjects).toHaveBeenCalledWith(actor, ['site']);
   });
 });

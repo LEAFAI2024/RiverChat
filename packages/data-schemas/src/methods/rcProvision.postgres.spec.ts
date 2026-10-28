@@ -1,0 +1,244 @@
+import { Pool } from 'pg';
+import { createHash } from 'node:crypto';
+import { createRcAccountStore } from './rcAccounts';
+import { createRcAssignmentWriter } from './rcAssignmentWrite';
+
+const integration = process.env.RC_PROVISION_PG_TEST === '1' ? describe : describe.skip;
+integration('RC provisioning and handover in PostgreSQL', () => {
+  const pool = new Pool({
+    host: '127.0.0.1',
+    port: 55490,
+    user: 'rc_test',
+    password: 'isolated_test',
+    database: 'rc_test',
+    max: 8,
+  });
+  beforeAll(async () => {
+    await pool.query(`CREATE SCHEMA leaf_foundation;
+      CREATE TABLE leaf_foundation.identities (tenant_id text,river_user_id text,leaf_user_id text);
+      CREATE TABLE leaf_foundation.sessions (tenant_id text,river_user_id text,session_hash text,expires_at timestamptz,revoked_at timestamptz);
+      CREATE TABLE leaf_foundation.bridge_sessions (tenant_id text,river_user_id text,leaf_user_id text,session_hash text,expires_at timestamptz,revoked_at timestamptz);
+      CREATE TABLE leaf_foundation.memberships (tenant_id text,river_user_id text,group_id text,revoked_at timestamptz);
+      CREATE TABLE leaf_foundation.projects (tenant_id text,group_id text);
+      CREATE TABLE leaf_foundation.rc_accounts (tenant_id text,id text,project_id text,holder_id text,version integer NOT NULL DEFAULT 0,PRIMARY KEY (tenant_id,id));
+      CREATE TABLE leaf_foundation.rc_assignment_events (tenant_id text,request_id text,operation text,account_id text,project_id text,actor_id text,from_user_id text,to_user_id text,expected_version integer,resulting_version integer,reason text,PRIMARY KEY(tenant_id,request_id));
+      INSERT INTO leaf_foundation.identities VALUES ('t','A','leaf-A'),('t','B','leaf-B');
+      INSERT INTO leaf_foundation.memberships VALUES ('t','A','p',NULL),('t','B','p',NULL);
+      INSERT INTO leaf_foundation.projects VALUES ('t','p');`);
+    for (const user of ['A', 'B']) {
+      const digest = createHash('sha256').update(`session-${user}`).digest('hex');
+      await pool.query(
+        "INSERT INTO leaf_foundation.sessions VALUES ('t',$1,$2,clock_timestamp() + interval '1 hour',NULL)",
+        [user, digest],
+      );
+      await pool.query(
+        "INSERT INTO leaf_foundation.bridge_sessions VALUES ('t',$1,$2,$3,clock_timestamp() + interval '1 hour',NULL)",
+        [user, `leaf-${user}`, digest],
+      );
+    }
+  });
+  afterAll(async () => {
+    await pool.end();
+  });
+  it('serializes concurrent provisioning and preserves both RCs after handover', async () => {
+    const store = createRcAccountStore(pool);
+    await Promise.all(
+      Array.from({ length: 5 }, () =>
+        store.ensureForHolderProjects('t', 'A', 'leaf-A', 'session-A', ['p']),
+      ),
+    );
+    await Promise.all(
+      Array.from({ length: 5 }, () =>
+        store.ensureForHolderProjects('t', 'B', 'leaf-B', 'session-B', ['p']),
+      ),
+    );
+    const before = await pool.query<{ id: string; holder_id: string }>(
+      'SELECT id,holder_id FROM leaf_foundation.rc_accounts ORDER BY holder_id',
+    );
+    expect(before.rows).toHaveLength(2);
+    const writer = createRcAssignmentWriter(pool);
+    const [handover] = await Promise.all([
+      writer.write({
+        tenantId: 't',
+        requestId: 'handover',
+        operation: 'assign',
+        accountId: before.rows[0].id,
+        projectId: 'p',
+        actorId: 'admin',
+        fromUserId: 'A',
+        toUserId: 'B',
+        toLeafUserId: 'leaf-B',
+        expectedVersion: 0,
+        reason: 'handover',
+      }),
+      store.ensureForHolderProjects('t', 'B', 'leaf-B', 'session-B', ['p']),
+    ]);
+    expect(handover).toEqual({ ok: true, replayed: false, resultingVersion: 1 });
+    await Promise.all(
+      Array.from({ length: 5 }, () =>
+        store.ensureForHolderProjects('t', 'B', 'leaf-B', 'session-B', ['p']),
+      ),
+    );
+    const after = await pool.query(
+      'SELECT id FROM leaf_foundation.rc_accounts WHERE tenant_id=$1 AND project_id=$2 AND holder_id=$3',
+      ['t', 'p', 'B'],
+    );
+    expect(after.rows).toHaveLength(2);
+    await store.ensureForHolderProjects('t', 'A', 'leaf-A', 'session-A', ['p']);
+    const replacement = await pool.query(
+      'SELECT id FROM leaf_foundation.rc_accounts WHERE tenant_id=$1 AND holder_id=$2',
+      ['t', 'A'],
+    );
+    expect(replacement.rows).toHaveLength(1);
+    expect(replacement.rows[0].id).not.toBe(before.rows[0].id);
+  });
+  it('rejects a revoked session before creating anything', async () => {
+    await pool.query(
+      "UPDATE leaf_foundation.sessions SET revoked_at=clock_timestamp() WHERE river_user_id='A'",
+    );
+    const before = await pool.query(
+      'SELECT count(*)::integer AS count FROM leaf_foundation.rc_accounts',
+    );
+    await expect(
+      createRcAccountStore(pool).ensureForHolderProjects('t', 'A', 'leaf-A', 'session-A', ['p']),
+    ).rejects.toThrow('RC_PROVISION_SESSION_INVALID');
+    const after = await pool.query(
+      'SELECT count(*)::integer AS count FROM leaf_foundation.rc_accounts',
+    );
+    expect(after.rows[0].count).toBe(before.rows[0].count);
+  });
+  it('rolls back all projects if a membership is missing', async () => {
+    const digest = createHash('sha256').update('session-C').digest('hex');
+    await pool.query(
+      "INSERT INTO leaf_foundation.identities VALUES ('t','C','leaf-C'); INSERT INTO leaf_foundation.memberships VALUES ('t','C','p',NULL)",
+    );
+    await pool.query(
+      "INSERT INTO leaf_foundation.sessions VALUES ('t','C',$1,clock_timestamp() + interval '1 hour',NULL)",
+      [digest],
+    );
+    await pool.query(
+      "INSERT INTO leaf_foundation.bridge_sessions VALUES ('t','C','leaf-C',$1,clock_timestamp() + interval '1 hour',NULL)",
+      [digest],
+    );
+    await expect(
+      createRcAccountStore(pool).ensureForHolderProjects('t', 'C', 'leaf-C', 'session-C', [
+        'p',
+        'z',
+      ]),
+    ).rejects.toThrow('RC_PROVISION_MEMBERSHIP_NOT_CONFIRMED');
+    expect(
+      (await pool.query("SELECT id FROM leaf_foundation.rc_accounts WHERE holder_id='C'")).rows,
+    ).toHaveLength(0);
+  });
+  it('rolls back if the session expires while waiting for the provisioning lock', async () => {
+    const digest = createHash('sha256').update('session-D').digest('hex');
+    await pool.query(
+      "INSERT INTO leaf_foundation.identities VALUES ('t','D','leaf-D'); INSERT INTO leaf_foundation.memberships VALUES ('t','D','p',NULL)",
+    );
+    await pool.query(
+      "INSERT INTO leaf_foundation.sessions VALUES ('t','D',$1,clock_timestamp() + interval '2 seconds',NULL)",
+      [digest],
+    );
+    await pool.query(
+      "INSERT INTO leaf_foundation.bridge_sessions VALUES ('t','D','leaf-D',$1,clock_timestamp() + interval '2 seconds',NULL)",
+      [digest],
+    );
+    const blocker = await pool.connect();
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+        JSON.stringify(['rc-auto', 't', 'p', 'D']),
+      ]);
+      const provisioning = createRcAccountStore(pool).ensureForHolderProjects(
+        't',
+        'D',
+        'leaf-D',
+        'session-D',
+        ['p'],
+      );
+      const result = expect(provisioning).rejects.toThrow('RC_PROVISION_SESSION_INVALID');
+      let waiting = false;
+      for (let i = 0; i < 100; i++) {
+        const locks = await pool.query(
+          "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%pg_advisory_xact_lock%'",
+        );
+        if (locks.rows.length) {
+          waiting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(waiting).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 2100));
+      await blocker.query('COMMIT');
+      await result;
+      expect(
+        (await pool.query("SELECT id FROM leaf_foundation.rc_accounts WHERE holder_id='D'")).rows,
+      ).toHaveLength(0);
+    } finally {
+      await blocker.query('ROLLBACK');
+      blocker.release();
+    }
+  });
+  it('serializes concurrent logout with provisioning without deadlock', async () => {
+    const digest = createHash('sha256').update('session-E').digest('hex');
+    await pool.query(
+      "INSERT INTO leaf_foundation.identities VALUES ('t','E','leaf-E'); INSERT INTO leaf_foundation.memberships VALUES ('t','E','p',NULL)",
+    );
+    await pool.query(
+      "INSERT INTO leaf_foundation.sessions VALUES ('t','E',$1,clock_timestamp() + interval '1 hour',NULL)",
+      [digest],
+    );
+    await pool.query(
+      "INSERT INTO leaf_foundation.bridge_sessions VALUES ('t','E','leaf-E',$1,clock_timestamp() + interval '1 hour',NULL)",
+      [digest],
+    );
+    const blocker = await pool.connect();
+    const logout = await pool.connect();
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+        JSON.stringify(['rc-auto', 't', 'p', 'E']),
+      ]);
+      const provisioning = createRcAccountStore(pool).ensureForHolderProjects(
+        't',
+        'E',
+        'leaf-E',
+        'session-E',
+        ['p'],
+      );
+      let waiting = false;
+      for (let i = 0; i < 100; i++) {
+        const locks = await pool.query(
+          "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%pg_advisory_xact_lock%'",
+        );
+        if (locks.rows.length) {
+          waiting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(waiting).toBe(true);
+      const revoke = (async () => {
+        await logout.query('BEGIN');
+        await logout.query(
+          "UPDATE leaf_foundation.bridge_sessions SET revoked_at=clock_timestamp() WHERE river_user_id='E'",
+        );
+        await logout.query(
+          "UPDATE leaf_foundation.sessions SET revoked_at=clock_timestamp() WHERE river_user_id='E'",
+        );
+        await logout.query('COMMIT');
+      })();
+      await blocker.query('COMMIT');
+      await Promise.all([provisioning, revoke]);
+      await expect(
+        createRcAccountStore(pool).ensureForHolderProjects('t', 'E', 'leaf-E', 'session-E', ['p']),
+      ).rejects.toThrow('RC_PROVISION_SESSION_INVALID');
+    } finally {
+      await blocker.query('ROLLBACK');
+      await logout.query('ROLLBACK');
+      blocker.release();
+      logout.release();
+    }
+  });
+});

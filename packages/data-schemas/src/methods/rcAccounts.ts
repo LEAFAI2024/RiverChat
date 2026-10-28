@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from 'node:crypto';
+
 /** Plain interfaces keep database-specific types out of the API contract. */
 export interface RcAccount {
   id: string;
@@ -25,6 +27,9 @@ export interface RcPool {
   connect(): Promise<RcConnection>;
 }
 
+const validId = (value: string): boolean =>
+  typeof value === 'string' && value.length > 0 && value.length <= 256 && value.trim() === value;
+
 interface RcRow {
   id: string;
   tenant_id: string;
@@ -44,6 +49,91 @@ const toAccount = (row: RcRow): RcAccount => ({
 /** Reads RC assignment metadata scoped to the supplied tenant. */
 export function createRcAccountStore(pool: RcPool) {
   return {
+    /** Idempotently provisions one distinct RC for each eligible project membership. */
+    async ensureForHolderProjects(
+      tenantId: string,
+      holderId: string,
+      leafUserId: string,
+      sessionId: string,
+      projectIds: string[],
+    ): Promise<void> {
+      if (
+        ![tenantId, holderId, leafUserId, sessionId, ...projectIds].every(validId) ||
+        new Set(projectIds).size !== projectIds.length
+      )
+        throw new Error('INVALID_RC_PROVISION_CONTEXT');
+      const connection = await pool.connect();
+      try {
+        await connection.query('BEGIN');
+        const sessionHash = createHash('sha256').update(sessionId).digest('hex');
+        const authorityParams = [tenantId, holderId, sessionHash];
+        const bridgeSql = `SELECT leaf_user_id FROM leaf_foundation.bridge_sessions
+          WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3
+            AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR SHARE`;
+        const sessionSql = `SELECT session_hash FROM leaf_foundation.sessions
+          WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3
+            AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR SHARE`;
+        const checkAuthority = async () => {
+          const bridge = await connection.query<{ leaf_user_id: string }>(
+            bridgeSql,
+            authorityParams,
+          );
+          if (bridge.rows.length !== 1 || bridge.rows[0].leaf_user_id !== leafUserId)
+            throw new Error('RC_PROVISION_SESSION_INVALID');
+          const session = await connection.query<{ session_hash: string }>(
+            sessionSql,
+            authorityParams,
+          );
+          if (session.rows.length !== 1) throw new Error('RC_PROVISION_SESSION_INVALID');
+        };
+        await checkAuthority();
+        const identity = await connection.query<{ leaf_user_id: string }>(
+          `SELECT leaf_user_id FROM leaf_foundation.identities
+           WHERE tenant_id=$1 AND river_user_id=$2 AND leaf_user_id=$3 FOR SHARE`,
+          [tenantId, holderId, leafUserId],
+        );
+        if (identity.rows.length !== 1) throw new Error('RC_PROVISION_SESSION_INVALID');
+        for (const projectId of [...projectIds].sort()) {
+          await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+            JSON.stringify(['rc-auto', tenantId, projectId, holderId]),
+          ]);
+          const ensured = await connection.query<{ id: string }>(
+            `WITH eligible AS (
+               SELECT 1
+               FROM leaf_foundation.identities i
+               JOIN leaf_foundation.memberships m USING (tenant_id,river_user_id)
+               JOIN leaf_foundation.projects p ON p.tenant_id=m.tenant_id AND p.group_id=m.group_id
+               WHERE i.tenant_id=$1 AND i.river_user_id=$4 AND m.group_id=$3
+                 AND m.revoked_at IS NULL
+               LIMIT 1 FOR SHARE OF i,m
+             ), existing AS (
+               SELECT rc.id FROM leaf_foundation.rc_accounts rc
+               WHERE rc.tenant_id=$1 AND rc.project_id=$3 AND rc.holder_id=$4
+                 AND EXISTS (SELECT 1 FROM eligible)
+               ORDER BY rc.id LIMIT 1
+             ), inserted AS (
+               INSERT INTO leaf_foundation.rc_accounts (tenant_id,id,project_id,holder_id,version)
+               SELECT $1,$2,$3,$4,0 WHERE EXISTS (SELECT 1 FROM eligible)
+                 AND NOT EXISTS (SELECT 1 FROM existing)
+               RETURNING id
+             )
+             SELECT id FROM inserted
+             UNION ALL
+             SELECT id FROM existing WHERE NOT EXISTS (SELECT 1 FROM inserted)`,
+            [tenantId, `RC-${randomUUID()}`, projectId, holderId],
+          );
+          if (ensured.rows.length !== 1 || !validId(ensured.rows[0].id))
+            throw new Error('RC_PROVISION_MEMBERSHIP_NOT_CONFIRMED');
+        }
+        await checkAuthority();
+        await connection.query('COMMIT');
+      } catch (error) {
+        await connection.query('ROLLBACK');
+        throw error;
+      } finally {
+        connection.release();
+      }
+    },
     /** Returns null only when the tenant-scoped assignment does not exist. */
     async getById(tenantId: string, rcId: string): Promise<RcAccount | null> {
       const connection = await pool.connect();

@@ -9,12 +9,18 @@ const assignment = { tenantId: 't', id: 'RC-003', projectId: 'site', holderId: '
 
 function setup(requireAuth: RequestHandler = (_req, _res, next) => next()) {
   const bridge = { context: jest.fn().mockResolvedValue(actor) };
-  const foundation = { verifyUserGroupAccess: jest.fn().mockResolvedValue(true) };
+  const foundation = {
+    verifyUserGroupAccess: jest.fn().mockResolvedValue(true),
+    listGroups: jest
+      .fn()
+      .mockResolvedValue([{ groupId: 'site', state: 'FRESH', snapshot: { version: 'v1' } }]),
+  };
   const store = {
     getById: jest.fn().mockResolvedValue(assignment),
     listForHolder: jest
       .fn()
       .mockResolvedValue([{ ...assignment, holderName: null, projectName: 'Site' }]),
+    ensureForHolderProjects: jest.fn().mockResolvedValue(undefined),
   };
   const isLeafUser = jest.fn().mockReturnValue(true);
   const getSessionId = jest.fn().mockReturnValue('session');
@@ -62,6 +68,42 @@ it('keeps personal list and selection routes on the same authenticated RC mount'
     { tenantId: 't', userId: 'b', leafUserId: 'leaf-b' },
     'site',
   );
+});
+
+it('creates per-project RC assignments from the authenticated memberships, not request data', async () => {
+  const f = setup();
+  const result = await request(f.app)
+    .post('/rc/accounts/ensure')
+    .send({
+      projectIds: ['attacker-project'],
+      holderId: 'other-user',
+    });
+  expect(result.status).toBe(204);
+  expect(f.foundation.listGroups).toHaveBeenCalledWith(actor);
+  expect(f.store.ensureForHolderProjects).toHaveBeenCalledWith('t', 'b', 'leaf-b', 'session', [
+    'site',
+  ]);
+  expect(f.foundation.verifyUserGroupAccess).toHaveBeenCalledWith(
+    { tenantId: 't', userId: 'b', leafUserId: 'leaf-b' },
+    'site',
+  );
+});
+
+it.each([
+  { groups: [] },
+  { groups: [{ groupId: 'site', state: 'STALE', snapshot: { version: 'v1' } }] },
+  {
+    groups: [
+      { groupId: 'site', state: 'FRESH', snapshot: { version: 'v1' } },
+      { groupId: 'other', state: 'SYNC_REQUIRED' },
+    ],
+  },
+])('does not provision partial or unavailable project authority', async ({ groups }) => {
+  const f = setup();
+  f.foundation.listGroups.mockResolvedValue(groups);
+  const result = await request(f.app).post('/rc/accounts/ensure');
+  expect(result.status).toBe(503);
+  expect(f.store.ensureForHolderProjects).not.toHaveBeenCalled();
 });
 
 it('rejects non-LEAF users and missing sessions before querying RC data', async () => {

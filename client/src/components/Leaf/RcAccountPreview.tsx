@@ -74,6 +74,23 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
     activeRequest.current = controller;
     publishState({ status: 'loading' });
     try {
+      const ensured = await requestRcPreview(
+        `${apiBaseUrl()}/api/auth/leaf/rc/accounts/ensure`,
+        getTokenHeader(),
+        controller.signal,
+        undefined,
+        'POST',
+      );
+      if (
+        controller.signal.aborted ||
+        epoch.current !== requestId ||
+        !isLeafSessionCurrent(captured)
+      )
+        return;
+      if (ensured.status !== 204) {
+        publishState(parseRcAccountsResponse(ensured.status, ensured.body, captured));
+        return;
+      }
       const response = await requestRcPreview(
         `${apiBaseUrl()}/api/auth/leaf/rc/accounts`,
         getTokenHeader(),

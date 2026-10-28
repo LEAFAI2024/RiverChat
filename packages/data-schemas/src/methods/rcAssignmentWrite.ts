@@ -134,6 +134,14 @@ export function createRcAssignmentWriter(pool: RcPool) {
         await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
           JSON.stringify([input.tenantId, input.requestId]),
         ]);
+        const holders = [input.fromUserId, input.toUserId].filter(
+          (id): id is string => id !== null,
+        );
+        for (const holder of [...new Set(holders)].sort()) {
+          await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+            JSON.stringify(['rc-auto', input.tenantId, input.projectId, holder]),
+          ]);
+        }
         const previous = await connection.query<Receipt>(
           `SELECT operation,account_id,project_id,actor_id,from_user_id,to_user_id,
                   expected_version,resulting_version,reason

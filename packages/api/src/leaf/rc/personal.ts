@@ -16,6 +16,8 @@ interface Dependencies {
   context(request: Request): Promise<AuthContext>;
   list(tenantId: string, userId: string): Promise<Account[]>;
   verifyProjects(context: AuthContext, projectIds: string[]): Promise<string[]>;
+  eligibleProjects(context: AuthContext): Promise<string[]>;
+  provision(actor: AuthContext, projectIds: string[]): Promise<void>;
 }
 
 const validId = (value: unknown): value is string =>
@@ -44,7 +46,6 @@ export function createRcPersonalRouter(deps: Dependencies): Router {
         );
       const rows = await deps.list(actor.tenantId, actor.riverUserId);
       if (!valid(rows)) throw new Error('INVALID_ACCOUNT_STORE_RESULT');
-      if (!rows.length) return void res.json({ ok: true, value: [] });
       const projects = [...new Set(rows.map((row) => row.projectId))];
       const permitted = await deps.verifyProjects(actor, projects);
       if (
@@ -80,6 +81,33 @@ export function createRcPersonalRouter(deps: Dependencies): Router {
             version,
           })),
       });
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'SESSION_INVALID')
+        return void res.status(401).json({ ok: false, error: 'UNAUTHENTICATED' });
+      return void res.status(503).json({ ok: false, error: 'RC_ACCESS_UNAVAILABLE' });
+    }
+  });
+  router.post('/accounts/ensure', deps.requireAuth, async (req, res) => {
+    try {
+      const actor = await deps.context(req);
+      const projectIds = await deps.eligibleProjects(actor);
+      const permitted = await deps.verifyProjects(actor, projectIds);
+      if (
+        permitted.length !== projectIds.length ||
+        new Set(permitted).size !== projectIds.length ||
+        permitted.some((id) => !projectIds.includes(id))
+      )
+        return void res.status(403).json({ ok: false, error: 'FORBIDDEN' });
+      await deps.provision(actor, permitted);
+      const current = await deps.context(req);
+      if (
+        current.tenantId !== actor.tenantId ||
+        current.riverUserId !== actor.riverUserId ||
+        current.leafUserId !== actor.leafUserId ||
+        current.sessionId !== actor.sessionId
+      )
+        return void res.status(401).json({ ok: false, error: 'UNAUTHENTICATED' });
+      return void res.status(204).end();
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === 'SESSION_INVALID')
         return void res.status(401).json({ ok: false, error: 'UNAUTHENTICATED' });
