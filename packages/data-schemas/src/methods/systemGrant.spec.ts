@@ -52,6 +52,7 @@ describe('systemGrant methods', () => {
       const expected = Object.values(SystemCapabilities).sort();
       const actual = grants.map((g) => g.capability).sort();
       expect(actual).toEqual(expected);
+      expect(actual).toContain(SystemCapabilities.READ_RC_ACCOUNTS);
     });
 
     it('is idempotent — duplicate calls produce no extra documents', async () => {
@@ -64,6 +65,25 @@ describe('systemGrant methods', () => {
         principalId: SystemRoles.ADMIN,
       });
       expect(count).toBe(Object.values(SystemCapabilities).length);
+    });
+
+    it('allows RC metadata access only after an explicit grant', async () => {
+      const userId = new Types.ObjectId();
+      const principals = [{ principalType: PrincipalType.USER, principalId: userId }];
+      await methods.seedSystemGrants();
+      expect(await methods.hasCapabilityForPrincipals({
+        principals,
+        capability: SystemCapabilities.READ_RC_ACCOUNTS,
+      })).toBe(false);
+      await methods.grantCapability({
+        principalType: PrincipalType.USER,
+        principalId: userId,
+        capability: SystemCapabilities.READ_RC_ACCOUNTS,
+      });
+      expect(await methods.hasCapabilityForPrincipals({
+        principals,
+        capability: SystemCapabilities.READ_RC_ACCOUNTS,
+      })).toBe(true);
     });
 
     it('seeds platform-level grants (no tenantId field)', async () => {

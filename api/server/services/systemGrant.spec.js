@@ -71,6 +71,7 @@ describe('SystemGrant methods', () => {
       const capabilities = grants.map((g) => g.capability).sort();
       const expected = Object.values(SystemCapabilities).sort();
       expect(capabilities).toEqual(expected);
+      expect(capabilities).toContain(SystemCapabilities.READ_RC_ACCOUNTS);
     });
 
     it('is idempotent — calling twice does not duplicate grants', async () => {

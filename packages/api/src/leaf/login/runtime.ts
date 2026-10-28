@@ -7,10 +7,12 @@ import {
   actionGovernanceConfigSchema,
 } from 'librechat-data-provider';
 import {
+  SystemCapabilities,
   WhatsAppAccessStore,
   WhatsAppCompanyPolicyStore,
   WhatsAppRegistryStore,
   bindLeafGroupIds,
+  createRcAccountStore,
 } from '@librechat/data-schemas';
 import type { AuditLogMethods, SystemCapability } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
@@ -111,6 +113,7 @@ import { AccessRightClient } from '../foundation/client';
 import { LeafSystemWorkSync } from '../work/system-sync';
 import { WorkOrderService } from '../workorders/service';
 import { LeafConversationStore } from './conversations';
+import { createRcAdminReadRouter } from '../rc/readRouter';
 import { createContactsRouter } from '../contacts/http';
 import { LeafFoundation } from '../foundation/service';
 import { executeAuthorizedWorkSql } from '../work/sql';
@@ -275,6 +278,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   voiceAdminRouter: Router;
   whatsappCompanyLineAdminRouter: Router;
   actionGovernanceAdminRouter: Router;
+  rcAdminRouter: Router;
   whatsAppActionTerminalHandler?: WhatsAppActionTerminalHandler;
   offboardWhatsAppPlatformUser: (
     tenantId: string,
@@ -315,6 +319,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       voiceAdminRouter: Router(),
       whatsappCompanyLineAdminRouter: Router(),
       actionGovernanceAdminRouter: Router(),
+      rcAdminRouter: Router().use((_req, res) => {
+        res.status(503).json({ ok: false, error: 'RC_STORAGE_UNAVAILABLE' });
+      }),
       offboardWhatsAppPlatformUser: async () => {
         throw new FoundationError('WHATSAPP_COMPANY_LINE_ADMIN_UNAVAILABLE');
       },
@@ -384,6 +391,39 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     max: 10,
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30000,
+  });
+  const rcStore = createRcAccountStore({
+    connect: async () => {
+      const client = await pool.connect();
+      return {
+        query: async <T extends object>(
+          sql: string,
+          parameters?: readonly (string | number | null)[],
+        ) => {
+          const result = await client.query<T>(sql, parameters ? [...parameters] : undefined);
+          return { rows: result.rows };
+        },
+        release: () => client.release(),
+      };
+    },
+  });
+  const rcAdminRouter = createRcAdminReadRouter({
+    resolveTrustedContext: async (request) => {
+      const access = options.whatsappCompanyLineAdmin;
+      if (!access) return null;
+      return access.resolveTrustedContext(request);
+    },
+    authorizeRead: async (request, context) => {
+      const user = (request as ServerRequest).user;
+      if (!options.handoffAdmin || !user?.id || !user.role || user.id !== context.actorUserId) {
+        return false;
+      }
+      return options.handoffAdmin.hasCapability(
+        { id: user.id, role: user.role, ...(user.tenantId ? { tenantId: user.tenantId } : {}) },
+        SystemCapabilities.READ_RC_ACCOUNTS,
+      );
+    },
+    listForManagement: (tenantId) => rcStore.listForManagement(tenantId),
   });
   const companyLineAdminEnabled = options.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED === 'true';
   const companyLineStore =
@@ -1721,6 +1761,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }),
     whatsappCompanyLineAdminRouter,
     actionGovernanceAdminRouter,
+    rcAdminRouter,
     whatsAppActionTerminalHandler: whatsAppActions?.terminalHandler,
     offboardWhatsAppPlatformUser: async (tenantId, platformUserId, changedByUserId) => {
       const store = companyLineStore;

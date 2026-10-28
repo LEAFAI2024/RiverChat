@@ -16,6 +16,8 @@ import type { TCustomConfig } from 'librechat-data-provider';
 export const SystemCapabilities = {
   ACCESS_ADMIN: 'access:admin',
   READ_USERS: 'read:users',
+  /** Explicit grant for RC assignment metadata; does not grant access to RC content. */
+  READ_RC_ACCOUNTS: 'read:rc_accounts',
   MANAGE_USERS: 'manage:users',
   READ_GROUPS: 'read:groups',
   MANAGE_GROUPS: 'manage:groups',
@@ -222,7 +224,11 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
   {
     key: 'users',
     labelKey: 'com_cap_cat_users',
-    capabilities: [SystemCapabilities.MANAGE_USERS, SystemCapabilities.READ_USERS],
+    capabilities: [
+      SystemCapabilities.MANAGE_USERS,
+      SystemCapabilities.READ_USERS,
+      SystemCapabilities.READ_RC_ACCOUNTS,
+    ],
   },
   {
     key: 'groups',
