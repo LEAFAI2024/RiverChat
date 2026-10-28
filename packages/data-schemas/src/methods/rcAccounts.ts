@@ -97,7 +97,7 @@ export function createRcAccountStore(pool: RcPool) {
           await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
             JSON.stringify(['rc-auto', tenantId, projectId, holderId]),
           ]);
-          const ensured = await connection.query<{ id: string }>(
+          const ensured = await connection.query<{ id: string | null; ambiguous: boolean }>(
             `WITH eligible AS (
                SELECT 1
                FROM leaf_foundation.identities i
@@ -107,22 +107,46 @@ export function createRcAccountStore(pool: RcPool) {
                  AND m.revoked_at IS NULL
                LIMIT 1 FOR SHARE OF i,m
              ), existing AS (
-               SELECT rc.id FROM leaf_foundation.rc_accounts rc
+               SELECT rc.id FROM leaf_foundation.rc_auto_origins origin
+               JOIN leaf_foundation.rc_accounts rc
+                 ON rc.tenant_id=origin.tenant_id AND rc.id=origin.account_id
+               WHERE origin.tenant_id=$1 AND origin.project_id=$3 AND origin.user_id=$4
+                 AND rc.project_id=$3 AND rc.holder_id=$4 AND EXISTS (SELECT 1 FROM eligible)
+             ), ambiguous AS (
+               SELECT 1 FROM leaf_foundation.rc_accounts rc
                WHERE rc.tenant_id=$1 AND rc.project_id=$3 AND rc.holder_id=$4
-                 AND EXISTS (SELECT 1 FROM eligible)
-               ORDER BY rc.id LIMIT 1
+                 AND NOT EXISTS (SELECT 1 FROM existing)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM leaf_foundation.rc_assignment_events e
+                   WHERE e.tenant_id=rc.tenant_id AND e.account_id=rc.id
+                     AND e.project_id=rc.project_id AND e.operation='assign'
+                     AND e.to_user_id=$4 AND e.resulting_version=rc.version
+                 )
              ), inserted AS (
                INSERT INTO leaf_foundation.rc_accounts (tenant_id,id,project_id,holder_id,version)
                SELECT $1,$2,$3,$4,0 WHERE EXISTS (SELECT 1 FROM eligible)
-                 AND NOT EXISTS (SELECT 1 FROM existing)
+                 AND NOT EXISTS (SELECT 1 FROM existing) AND NOT EXISTS (SELECT 1 FROM ambiguous)
                RETURNING id
+             ), recorded AS (
+               INSERT INTO leaf_foundation.rc_auto_origins (tenant_id,project_id,user_id,account_id)
+               SELECT $1,$3,$4,id FROM inserted
+               ON CONFLICT (tenant_id,project_id,user_id) DO UPDATE SET account_id=EXCLUDED.account_id
+               RETURNING account_id AS id
              )
-             SELECT id FROM inserted
+             SELECT id, false AS ambiguous FROM recorded
              UNION ALL
-             SELECT id FROM existing WHERE NOT EXISTS (SELECT 1 FROM inserted)`,
+             SELECT id, false AS ambiguous FROM existing WHERE NOT EXISTS (SELECT 1 FROM inserted)
+             UNION ALL
+             SELECT NULL, true AS ambiguous FROM ambiguous LIMIT 1`,
             [tenantId, `RC-${randomUUID()}`, projectId, holderId],
           );
-          if (ensured.rows.length !== 1 || !validId(ensured.rows[0].id))
+          if (ensured.rows.length === 1 && ensured.rows[0].ambiguous)
+            throw new Error('RC_PROVISION_ORIGIN_UNKNOWN');
+          if (
+            ensured.rows.length !== 1 ||
+            typeof ensured.rows[0].id !== 'string' ||
+            !validId(ensured.rows[0].id)
+          )
             throw new Error('RC_PROVISION_MEMBERSHIP_NOT_CONFIRMED');
         }
         await checkAuthority();

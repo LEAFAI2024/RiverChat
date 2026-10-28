@@ -1,4 +1,6 @@
 import { Pool } from 'pg';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRcAccountStore } from './rcAccounts';
 import { createRcAssignmentWriter } from './rcAssignmentWrite';
@@ -25,6 +27,7 @@ integration('RC provisioning and handover in PostgreSQL', () => {
       INSERT INTO leaf_foundation.identities VALUES ('t','A','leaf-A'),('t','B','leaf-B');
       INSERT INTO leaf_foundation.memberships VALUES ('t','A','p',NULL),('t','B','p',NULL);
       INSERT INTO leaf_foundation.projects VALUES ('t','p');`);
+    await pool.query(readFileSync(join(__dirname, 'rcAutoOrigins.sql'), 'utf8'));
     for (const user of ['A', 'B']) {
       const digest = createHash('sha256').update(`session-${user}`).digest('hex');
       await pool.query(
@@ -36,6 +39,58 @@ integration('RC provisioning and handover in PostgreSQL', () => {
         [user, `leaf-${user}`, digest],
       );
     }
+  });
+  it('creates a distinct original RC after an incoming handover, once under concurrency', async () => {
+    const digest = createHash('sha256').update('session-F').digest('hex');
+    await pool.query(`INSERT INTO leaf_foundation.identities VALUES ('t','F','leaf-F');
+      INSERT INTO leaf_foundation.memberships VALUES ('t','F','p',NULL);
+      INSERT INTO leaf_foundation.rc_accounts VALUES ('t','inherited-F','p','F',1);
+      INSERT INTO leaf_foundation.rc_assignment_events VALUES ('t','F-incoming','assign','inherited-F','p','admin','A','F',0,1,'handover');`);
+    await pool.query(
+      "INSERT INTO leaf_foundation.sessions VALUES ('t','F',$1,clock_timestamp() + interval '1 hour',NULL)",
+      [digest],
+    );
+    await pool.query(
+      "INSERT INTO leaf_foundation.bridge_sessions VALUES ('t','F','leaf-F',$1,clock_timestamp() + interval '1 hour',NULL)",
+      [digest],
+    );
+    const store = createRcAccountStore(pool);
+    await Promise.all(
+      Array.from({ length: 5 }, () =>
+        store.ensureForHolderProjects('t', 'F', 'leaf-F', 'session-F', ['p']),
+      ),
+    );
+    const result = await pool.query(
+      "SELECT id FROM leaf_foundation.rc_accounts WHERE tenant_id='t' AND holder_id='F' ORDER BY id",
+    );
+    expect(result.rows).toHaveLength(2);
+    expect(result.rows.some((row) => row.id === 'inherited-F')).toBe(true);
+    const origin = await pool.query(
+      "SELECT account_id FROM leaf_foundation.rc_auto_origins WHERE tenant_id='t' AND project_id='p' AND user_id='F'",
+    );
+    expect(origin.rows).toHaveLength(1);
+    expect(origin.rows[0].account_id).not.toBe('inherited-F');
+  });
+  it('does not guess the origin of an existing legacy account', async () => {
+    const digest = createHash('sha256').update('session-G').digest('hex');
+    await pool.query(`INSERT INTO leaf_foundation.identities VALUES ('t','G','leaf-G');
+      INSERT INTO leaf_foundation.memberships VALUES ('t','G','p',NULL);
+      INSERT INTO leaf_foundation.rc_accounts VALUES ('t','legacy-G','p','G',0);`);
+    await pool.query(
+      "INSERT INTO leaf_foundation.sessions VALUES ('t','G',$1,clock_timestamp() + interval '1 hour',NULL)",
+      [digest],
+    );
+    await pool.query(
+      "INSERT INTO leaf_foundation.bridge_sessions VALUES ('t','G','leaf-G',$1,clock_timestamp() + interval '1 hour',NULL)",
+      [digest],
+    );
+    await expect(
+      createRcAccountStore(pool).ensureForHolderProjects('t', 'G', 'leaf-G', 'session-G', ['p']),
+    ).rejects.toThrow('RC_PROVISION_ORIGIN_UNKNOWN');
+    const result = await pool.query(
+      "SELECT id FROM leaf_foundation.rc_accounts WHERE tenant_id='t' AND holder_id='G'",
+    );
+    expect(result.rows).toEqual([{ id: 'legacy-G' }]);
   });
   afterAll(async () => {
     await pool.end();
@@ -53,7 +108,7 @@ integration('RC provisioning and handover in PostgreSQL', () => {
       ),
     );
     const before = await pool.query<{ id: string; holder_id: string }>(
-      'SELECT id,holder_id FROM leaf_foundation.rc_accounts ORDER BY holder_id',
+      "SELECT id,holder_id FROM leaf_foundation.rc_accounts WHERE holder_id IN ('A','B') ORDER BY holder_id",
     );
     expect(before.rows).toHaveLength(2);
     const writer = createRcAssignmentWriter(pool);
