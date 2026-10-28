@@ -44,6 +44,22 @@ const toAccount = (row: RcRow): RcAccount => ({
 /** Reads RC assignment metadata scoped to the supplied tenant. */
 export function createRcAccountStore(pool: RcPool) {
   return {
+    /** Returns null only when the tenant-scoped assignment does not exist. */
+    async getById(tenantId: string, rcId: string): Promise<RcAccount | null> {
+      const connection = await pool.connect();
+      try {
+        const result = await connection.query<RcRow>(
+          `SELECT id,tenant_id,project_id,holder_id,version
+           FROM leaf_foundation.rc_accounts
+           WHERE tenant_id=$1 AND id=$2`,
+          [tenantId, rcId],
+        );
+        if (result.rows.length > 1) throw new Error('DUPLICATE_RC_ASSIGNMENT');
+        return result.rows.length === 0 ? null : toAccount(result.rows[0]);
+      } finally {
+        connection.release();
+      }
+    },
     async listForHolder(tenantId: string, holderId: string): Promise<RcManagementAccount[]> {
       const connection = await pool.connect();
       try {

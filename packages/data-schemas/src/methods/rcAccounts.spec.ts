@@ -12,6 +12,43 @@ describe('RC metadata store', () => {
     pool = { connect: async () => ({ query, release }) as RcConnection };
   });
 
+  it('reads one assignment using both tenant and RC ID', async () => {
+    query.mockResolvedValueOnce({
+      rows: [{ id: 'rc', tenant_id: 't', project_id: 'p', holder_id: 'b', version: 2 }],
+    });
+    expect(await createRcAccountStore(pool).getById('t', 'rc')).toEqual({
+      id: 'rc',
+      tenantId: 't',
+      projectId: 'p',
+      holderId: 'b',
+      version: 2,
+    });
+    expect(query.mock.calls[0][0]).toContain('WHERE tenant_id=$1 AND id=$2');
+    expect(query.mock.calls[0][1]).toEqual(['t', 'rc']);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns null only when the requested assignment is absent', async () => {
+    query.mockResolvedValueOnce({ rows: [] });
+    expect(await createRcAccountStore(pool).getById('t', 'missing')).toBeNull();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates assignment lookup failure and releases the connection', async () => {
+    const failure = new Error('database unavailable');
+    query.mockRejectedValueOnce(failure);
+    await expect(createRcAccountStore(pool).getById('t', 'rc')).rejects.toBe(failure);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects duplicate assignments rather than selecting an arbitrary record', async () => {
+    query.mockResolvedValueOnce({ rows: [{ id: 'rc' }, { id: 'rc' }] });
+    await expect(createRcAccountStore(pool).getById('t', 'rc')).rejects.toThrow(
+      'DUPLICATE_RC_ASSIGNMENT',
+    );
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('scopes personal accounts to the current tenant and holder', async () => {
     query.mockResolvedValueOnce({
       rows: [
