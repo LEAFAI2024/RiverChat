@@ -131,9 +131,14 @@ it('automatically provisions only the saved single-site room', async () => {
   const response = await request(f.app).post('/rc/accounts/auto').set('Origin', 'http://localhost');
   expect(response.status).toBe(200);
   expect(response.body).toEqual({ ok: true, value: 'ready' });
-  expect(f.store.ensureForHolderProjects).toHaveBeenCalledWith('t', 'b', 'leaf-b', 'session', [
+  expect(f.store.ensureForHolderProjects).toHaveBeenCalledWith(
+    't',
+    'b',
+    'leaf-b',
+    'session',
+    ['site'],
     'site',
-  ]);
+  );
 });
 it('never provisions all sites when the saved room is multi-site', async () => {
   const f = setup();

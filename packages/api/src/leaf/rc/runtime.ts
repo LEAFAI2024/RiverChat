@@ -67,6 +67,7 @@ export function createRcRuntimeRouter(deps: RcRuntimeDependencies): Router {
             actor.leafUserId,
             actor.sessionId,
             projectIds,
+            projectIds[0],
           ),
       }),
       provision: (actor, projectIds) =>
