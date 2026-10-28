@@ -21,9 +21,12 @@ describe('personal RC accounts', () => {
     const context = jest.fn().mockResolvedValue(actor);
     const list = jest.fn().mockResolvedValue([account]);
     const verifyProjects = jest.fn().mockResolvedValue(['site']);
-    const eligibleProjects = jest.fn().mockResolvedValue({ ok: true, projectIds: ['site'] });
+    const eligibleProject = jest
+      .fn()
+      .mockImplementation(async (_actor, projectId) => projectId === 'site');
     const provision = jest.fn().mockResolvedValue(undefined);
     const app = express();
+    app.use(express.json());
     app.use(
       '/rc',
       createRcPersonalRouter({
@@ -31,11 +34,11 @@ describe('personal RC accounts', () => {
         context,
         list,
         verifyProjects,
-        eligibleProjects,
+        eligibleProject,
         provision,
       }),
     );
-    return { app, context, list, verifyProjects, eligibleProjects, provision };
+    return { app, context, list, verifyProjects, eligibleProject, provision };
   };
 
   it('uses the server session and checks B project before returning metadata', async () => {
@@ -107,14 +110,32 @@ describe('personal RC accounts', () => {
     expect(result.body).toEqual({ ok: false, error: 'UNAUTHENTICATED' });
   });
 
-  it('provisions distinct RCs only for server-verified project memberships', async () => {
+  it('provisions only the selected server-verified project', async () => {
     const f = setup();
-    const result = await request(f.app)
-      .post('/rc/accounts/ensure')
-      .send({ projectIds: ['other'] });
+    const result = await request(f.app).post('/rc/accounts/ensure').send({ projectId: 'site' });
     expect(result.status).toBe(204);
-    expect(f.eligibleProjects).toHaveBeenCalledWith(actor);
+    expect(f.eligibleProject).toHaveBeenCalledWith(actor, 'site');
     expect(f.provision).toHaveBeenCalledWith(actor, ['site']);
     expect(f.verifyProjects).toHaveBeenCalledWith(actor, ['site']);
+  });
+  it('rejects absent, extra and unpermitted project selections without creating accounts', async () => {
+    const f = setup();
+    for (const body of [{}, { projectId: 'site', tenantId: 'other' }]) {
+      const result = await request(f.app).post('/rc/accounts/ensure').send(body);
+      expect(result.status).toBe(400);
+    }
+    const unavailable = await request(f.app)
+      .post('/rc/accounts/ensure')
+      .send({ projectId: 'other' });
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body.error).toBe('RC_PROJECT_AUTHORITY_UNAVAILABLE');
+    expect(f.provision).not.toHaveBeenCalled();
+  });
+  it('never provisions other eligible projects when one is selected', async () => {
+    const f = setup();
+    expect(
+      (await request(f.app).post('/rc/accounts/ensure').send({ projectId: 'site' })).status,
+    ).toBe(204);
+    expect(f.provision).toHaveBeenCalledWith(actor, ['site']);
   });
 });

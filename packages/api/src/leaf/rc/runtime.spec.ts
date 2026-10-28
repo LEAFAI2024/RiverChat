@@ -25,6 +25,7 @@ function setup(requireAuth: RequestHandler = (_req, _res, next) => next()) {
   const isLeafUser = jest.fn().mockReturnValue(true);
   const getSessionId = jest.fn().mockReturnValue('session');
   const app = express();
+  app.use(express.json());
   app.use(
     '/rc',
     createRcRuntimeRouter({
@@ -70,14 +71,9 @@ it('keeps personal list and selection routes on the same authenticated RC mount'
   );
 });
 
-it('creates per-project RC assignments from the authenticated memberships, not request data', async () => {
+it('creates an RC only for the selected verified project', async () => {
   const f = setup();
-  const result = await request(f.app)
-    .post('/rc/accounts/ensure')
-    .send({
-      projectIds: ['attacker-project'],
-      holderId: 'other-user',
-    });
+  const result = await request(f.app).post('/rc/accounts/ensure').send({ projectId: 'site' });
   expect(result.status).toBe(204);
   expect(f.foundation.listGroups).toHaveBeenCalledWith(actor);
   expect(f.store.ensureForHolderProjects).toHaveBeenCalledWith('t', 'b', 'leaf-b', 'session', [
@@ -92,19 +88,27 @@ it('creates per-project RC assignments from the authenticated memberships, not r
 it.each([
   { groups: [] },
   { groups: [{ groupId: 'site', state: 'STALE', snapshot: { version: 'v1' } }] },
-  {
-    groups: [
-      { groupId: 'site', state: 'FRESH', snapshot: { version: 'v1' } },
-      { groupId: 'other', state: 'SYNC_REQUIRED' },
-    ],
-  },
 ])('does not provision partial or unavailable project authority', async ({ groups }) => {
   const f = setup();
   f.foundation.listGroups.mockResolvedValue(groups);
-  const result = await request(f.app).post('/rc/accounts/ensure');
+  const result = await request(f.app).post('/rc/accounts/ensure').send({ projectId: 'site' });
   expect(result.status).toBe(503);
   expect(result.body).toEqual({ ok: false, error: 'RC_PROJECT_AUTHORITY_UNAVAILABLE' });
   expect(f.store.ensureForHolderProjects).not.toHaveBeenCalled();
+});
+
+it('does not let an unrelated stale project block the selected verified project', async () => {
+  const f = setup();
+  f.foundation.listGroups.mockResolvedValue([
+    { groupId: 'site', state: 'FRESH', snapshot: { version: 'v1' } },
+    { groupId: 'other', state: 'STALE' },
+  ]);
+  expect(
+    (await request(f.app).post('/rc/accounts/ensure').send({ projectId: 'site' })).status,
+  ).toBe(204);
+  expect(f.store.ensureForHolderProjects).toHaveBeenCalledWith('t', 'b', 'leaf-b', 'session', [
+    'site',
+  ]);
 });
 
 it('rejects non-LEAF users and missing sessions before querying RC data', async () => {

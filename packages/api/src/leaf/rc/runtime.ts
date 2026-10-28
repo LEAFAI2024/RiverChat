@@ -38,14 +38,14 @@ export function createRcRuntimeRouter(deps: RcRuntimeDependencies): Router {
       context,
       list: (tenantId, userId) => deps.store.listForHolder(tenantId, userId),
       verifyProjects: (actor, projectIds) => verifyRcProjects(deps.foundation, actor, projectIds),
-      eligibleProjects: async (actor) => {
+      eligibleProject: async (actor, projectId) => {
         const groups = await deps.foundation.listGroups(actor);
-        if (
-          !groups.length ||
-          groups.some((group) => !group.snapshot || !['FRESH', 'CACHED'].includes(group.state))
-        )
-          return { ok: false };
-        return { ok: true, projectIds: groups.map((group) => group.groupId) };
+        const matches = groups.filter((group) => group.groupId === projectId);
+        return (
+          matches.length === 1 &&
+          !!matches[0].snapshot &&
+          ['FRESH', 'CACHED'].includes(matches[0].state)
+        );
       },
       provision: (actor, projectIds) =>
         deps.store.ensureForHolderProjects(
