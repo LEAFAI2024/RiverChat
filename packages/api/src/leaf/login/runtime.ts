@@ -93,7 +93,6 @@ import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { createLeafReportGenerationTool } from '../mcp/report-generation';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
-import { FoundationError, validateContext } from '../foundation/types';
 import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
@@ -110,18 +109,17 @@ import { createVoiceAdminRouter } from '../../voice/admin';
 import { createRcAdminReadRouter } from '../rc/readRouter';
 import { registerShutdownTask } from '../../app/shutdown';
 import { VoiceSettingsStore } from '../../voice/settings';
-import { createRcSelectionRouter } from '../rc/selection';
 import { createActionPrincipalGuard } from './principal';
 import { AccessRightClient } from '../foundation/client';
 import { LeafSystemWorkSync } from '../work/system-sync';
 import { WorkOrderService } from '../workorders/service';
 import { LeafConversationStore } from './conversations';
-import { createRcPersonalRouter } from '../rc/personal';
 import { createContactsRouter } from '../contacts/http';
 import { LeafFoundation } from '../foundation/service';
 import { executeAuthorizedWorkSql } from '../work/sql';
+import { FoundationError } from '../foundation/types';
+import { createRcRuntimeRouter } from '../rc/runtime';
 import { createVoiceRouter } from '../../voice/http';
-import { verifyRcProjects } from '../rc/projects';
 import { LeafWorkService } from '../work/service';
 import { LeafWorkClient } from '../work/client';
 import { allowLeafGeneration } from './guards';
@@ -1552,41 +1550,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   };
   const router = Router();
   router.use(createLeafFeatureRouteGate(requireAuth, options));
-  const rcContext = async (request: Request): Promise<AuthContext> => {
-    await ready;
-    if (!options.isLeafUser(request)) throw new FoundationError('SESSION_INVALID');
-    const sessionId = getLeafRequestSessionId(request);
-    if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
-    return bridge.context(options.getNativeUserId(request), sessionId);
-  };
   router.use(
     '/rc',
-    createRcPersonalRouter({
+    createRcRuntimeRouter({
+      ready,
       requireAuth,
-      context: rcContext,
-      list: (tenantId, userId) => rcStore.listForHolder(tenantId, userId),
-      verifyProjects: (actor, projectIds) => verifyRcProjects(foundation, actor, projectIds),
-    }),
-  );
-  router.use(
-    '/rc',
-    createRcSelectionRouter({
-      requireAuth,
-      context: rcContext,
-      getById: (tenantId, id) => rcStore.getById(tenantId, id),
-      canAccessProject: async (actor, projectId) => {
-        validateContext(actor);
-        try {
-          return await foundation.verifyUserGroupAccess(
-            { tenantId: actor.tenantId, userId: actor.riverUserId, leafUserId: actor.leafUserId },
-            projectId,
-          );
-        } catch (error) {
-          if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
-            return false;
-          throw error;
-        }
-      },
+      isLeafUser: (request) => options.isLeafUser(request),
+      getNativeUserId: (request) => options.getNativeUserId(request),
+      getSessionId: getLeafRequestSessionId,
+      bridge,
+      foundation,
+      store: rcStore,
     }),
   );
   router.use(

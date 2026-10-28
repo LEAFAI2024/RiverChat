@@ -1,0 +1,87 @@
+import express from 'express';
+import request from 'supertest';
+import type { RequestHandler } from 'express';
+import { FoundationError } from '../foundation/types';
+import { createRcRuntimeRouter } from './runtime';
+
+const actor = { tenantId: 't', riverUserId: 'b', leafUserId: 'leaf-b', sessionId: 'session' };
+const assignment = { tenantId: 't', id: 'RC-003', projectId: 'site', holderId: 'b', version: 2 };
+
+function setup(requireAuth: RequestHandler = (_req, _res, next) => next()) {
+  const bridge = { context: jest.fn().mockResolvedValue(actor) };
+  const foundation = { verifyUserGroupAccess: jest.fn().mockResolvedValue(true) };
+  const store = {
+    getById: jest.fn().mockResolvedValue(assignment),
+    listForHolder: jest
+      .fn()
+      .mockResolvedValue([{ ...assignment, holderName: null, projectName: 'Site' }]),
+  };
+  const isLeafUser = jest.fn().mockReturnValue(true);
+  const getSessionId = jest.fn().mockReturnValue('session');
+  const app = express();
+  app.use(
+    '/rc',
+    createRcRuntimeRouter({
+      ready: Promise.resolve(),
+      requireAuth,
+      isLeafUser,
+      getNativeUserId: () => 'b',
+      getSessionId,
+      bridge,
+      foundation,
+      store,
+    }),
+  );
+  return { app, bridge, foundation, store, isLeafUser, getSessionId };
+}
+
+it('enforces the host authentication handler on both routes', async () => {
+  const f = setup((_req, res) => {
+    res.sendStatus(401);
+  });
+  expect((await request(f.app).get('/rc/accounts')).status).toBe(401);
+  expect((await request(f.app).get('/rc/accounts/RC-003/context?version=2')).status).toBe(401);
+  expect(f.bridge.context).not.toHaveBeenCalled();
+  expect(f.store.listForHolder).not.toHaveBeenCalled();
+  expect(f.store.getById).not.toHaveBeenCalled();
+});
+
+it('keeps personal list and selection routes on the same authenticated RC mount', async () => {
+  const f = setup();
+  const list = await request(f.app).get('/rc/accounts');
+  expect(list.status).toBe(200);
+  expect(list.body.value).toEqual([
+    { id: 'RC-003', projectId: 'site', projectName: 'Site', version: 2 },
+  ]);
+  const selected = await request(f.app).get('/rc/accounts/RC-003/context?version=2');
+  expect(selected.status).toBe(200);
+  expect(selected.body.value).toEqual({ id: 'RC-003', projectId: 'site', version: 2 });
+  expect(f.bridge.context).toHaveBeenCalledWith('b', 'session');
+  expect(f.store.getById).toHaveBeenCalledWith('t', 'RC-003');
+  expect(f.foundation.verifyUserGroupAccess).toHaveBeenCalledWith(
+    { tenantId: 't', userId: 'b', leafUserId: 'leaf-b' },
+    'site',
+  );
+});
+
+it('rejects non-LEAF users and missing sessions before querying RC data', async () => {
+  const f = setup();
+  f.isLeafUser.mockReturnValueOnce(false);
+  expect((await request(f.app).get('/rc/accounts/RC-003/context?version=2')).status).toBe(401);
+  f.getSessionId.mockReturnValueOnce(undefined);
+  expect((await request(f.app).get('/rc/accounts/RC-003/context?version=2')).status).toBe(401);
+  expect(f.bridge.context).not.toHaveBeenCalled();
+  expect(f.store.getById).not.toHaveBeenCalled();
+});
+
+it('preserves denied membership and unavailable LEAF errors', async () => {
+  const f = setup();
+  f.foundation.verifyUserGroupAccess.mockRejectedValueOnce(
+    new FoundationError('ACCESS_NO_GROUP_ACCESS'),
+  );
+  expect((await request(f.app).get('/rc/accounts/RC-003/context?version=2')).status).toBe(403);
+  f.foundation.verifyUserGroupAccess.mockRejectedValueOnce(new Error('private detail'));
+  const unavailable = await request(f.app).get('/rc/accounts/RC-003/context?version=2');
+  expect(unavailable.status).toBe(503);
+  expect(unavailable.body).toEqual({ ok: false, error: 'RC_ACCESS_UNAVAILABLE' });
+});

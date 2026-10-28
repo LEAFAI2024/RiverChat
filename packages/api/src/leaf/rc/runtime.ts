@@ -1,0 +1,61 @@
+import { Router } from 'express';
+import type { createRcAccountStore } from '@librechat/data-schemas';
+import type { Request, RequestHandler } from 'express';
+import type { LeafFoundation } from '../foundation/service';
+import type { LeafLoginBridge } from '../login/bridge';
+import { FoundationError, validateContext } from '../foundation/types';
+import { createRcSelectionRouter } from './selection';
+import { createRcPersonalRouter } from './personal';
+import { verifyRcProjects } from './projects';
+
+interface RcRuntimeDependencies {
+  ready: Promise<void>;
+  requireAuth: RequestHandler;
+  isLeafUser(request: Request): boolean;
+  getNativeUserId(request: Request): string;
+  getSessionId(request: Request): string | undefined;
+  bridge: Pick<LeafLoginBridge, 'context'>;
+  foundation: Pick<LeafFoundation, 'verifyUserGroupAccess'>;
+  store: Pick<ReturnType<typeof createRcAccountStore>, 'getById' | 'listForHolder'>;
+}
+
+/** Mount behind the host's existing LEAF feature gate. */
+export function createRcRuntimeRouter(deps: RcRuntimeDependencies): Router {
+  const router = Router();
+  const context = async (request: Request) => {
+    await deps.ready;
+    if (!deps.isLeafUser(request)) throw new FoundationError('SESSION_INVALID');
+    const sessionId = deps.getSessionId(request);
+    if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+    return deps.bridge.context(deps.getNativeUserId(request), sessionId);
+  };
+  router.use(
+    createRcPersonalRouter({
+      requireAuth: deps.requireAuth,
+      context,
+      list: (tenantId, userId) => deps.store.listForHolder(tenantId, userId),
+      verifyProjects: (actor, projectIds) => verifyRcProjects(deps.foundation, actor, projectIds),
+    }),
+  );
+  router.use(
+    createRcSelectionRouter({
+      requireAuth: deps.requireAuth,
+      context,
+      getById: (tenantId, id) => deps.store.getById(tenantId, id),
+      canAccessProject: async (actor, projectId) => {
+        validateContext(actor);
+        try {
+          return await deps.foundation.verifyUserGroupAccess(
+            { tenantId: actor.tenantId, userId: actor.riverUserId, leafUserId: actor.leafUserId },
+            projectId,
+          );
+        } catch (error) {
+          if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
+            return false;
+          throw error;
+        }
+      },
+    }),
+  );
+  return router;
+}
