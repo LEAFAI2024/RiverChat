@@ -86,7 +86,7 @@ describe('getRoleByName cache is scoped to the active tenant', () => {
 
     const roleA = await runAs(TENANT_A, () => getRoleByName(ROLE_NAME));
     expect(usePromptsPermission(roleA)).toBe(true);
-    expect(cache.store.size).toBeGreaterThan(0);
+    expect(cache.store.size).toBe(0);
 
     const roleB = await runAs(TENANT_B, () => getRoleByName(ROLE_NAME));
     expect(usePromptsPermission(roleB)).toBe(false);
@@ -95,32 +95,41 @@ describe('getRoleByName cache is scoped to the active tenant', () => {
     expect(usePromptsPermission(roleAAgain)).toBe(true);
   });
 
-  it('appends the tenant id to the cache key', async () => {
+  it('does not populate the process-local role cache', async () => {
     await seedRole(TENANT_A, true);
     await seedRole(TENANT_B, false);
 
     await runAs(TENANT_A, () => getRoleByName(ROLE_NAME));
     await runAs(TENANT_B, () => getRoleByName(ROLE_NAME));
 
-    expect(cache.store.has(`${ROLE_NAME}:${TENANT_A}`)).toBe(true);
-    expect(cache.store.has(`${ROLE_NAME}:${TENANT_B}`)).toBe(true);
+    expect(cache.store.has(`${ROLE_NAME}:${TENANT_A}`)).toBe(false);
+    expect(cache.store.has(`${ROLE_NAME}:${TENANT_B}`)).toBe(false);
     expect(cache.store.has(ROLE_NAME)).toBe(false);
   });
 
-  it('serves the cached value within the same tenant without a second DB read', async () => {
+  it('reads the database even if a local cache has stale permissions', async () => {
     await seedRole(TENANT_A, true);
 
     const first = await runAs(TENANT_A, () => getRoleByName(ROLE_NAME));
     expect(usePromptsPermission(first)).toBe(true);
 
+    await runAs(TENANT_A, () =>
+      Role.updateOne({ name: ROLE_NAME }, { $set: { 'permissions.PROMPTS.USE': false } }),
+    );
+    cache.store.set(`${ROLE_NAME}:${TENANT_A}`, first);
     const findOneSpy = jest.spyOn(Role, 'findOne');
     const second = await runAs(TENANT_A, () => getRoleByName(ROLE_NAME));
-    expect(usePromptsPermission(second)).toBe(true);
-    expect(findOneSpy).not.toHaveBeenCalled();
+    expect(usePromptsPermission(second)).toBe(false);
+    expect(findOneSpy).toHaveBeenCalled();
+    await runAs(TENANT_A, () =>
+      Role.updateOne({ name: ROLE_NAME }, { $set: { 'permissions.PROMPTS.USE': true } }),
+    );
+    cache.store.set(`${ROLE_NAME}:${TENANT_A}`, second);
+    expect(usePromptsPermission(await runAs(TENANT_A, () => getRoleByName(ROLE_NAME)))).toBe(true);
     findOneSpy.mockRestore();
   });
 
-  it('uses the unscoped key when no tenant context is active (single-tenant)', async () => {
+  it('reads without a cache when no tenant context is active (single-tenant)', async () => {
     const previousDefault = process.env.DEFAULT_TENANT_ID;
     delete process.env.DEFAULT_TENANT_ID;
     try {
@@ -128,7 +137,7 @@ describe('getRoleByName cache is scoped to the active tenant', () => {
 
       const role = await getRoleByName(ROLE_NAME);
       expect(usePromptsPermission(role)).toBe(true);
-      expect(cache.store.has(ROLE_NAME)).toBe(true);
+      expect(cache.store.has(ROLE_NAME)).toBe(false);
       expect(cache.store.has(`${ROLE_NAME}:${TENANT_A}`)).toBe(false);
     } finally {
       if (previousDefault === undefined) {

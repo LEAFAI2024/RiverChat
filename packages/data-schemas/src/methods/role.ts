@@ -661,12 +661,9 @@ export function createRoleMethods(
                 { new: true, upsert: true, setDefaultsOnInsert: true },
               );
             } catch (error) {
-              if (!(
-                error &&
-                typeof error === 'object' &&
-                'code' in error &&
-                error.code === 11000
-              )) {
+              if (
+                !(error && typeof error === 'object' && 'code' in error && error.code === 11000)
+              ) {
                 throw error;
               }
               role = await Role.findOne({ name: roleName });
@@ -777,7 +774,7 @@ export function createRoleMethods(
         `Role cache coordination is unavailable for "${roleName}"; reading authoritative MongoDB data without cache`,
       );
     }
-    if (cache && canUseSharedCache) {
+    if (cache && canUseSharedCache && cache.crossProcess) {
       try {
         const cachedRole = await cache.get(cacheKey);
         if (cachedRole) {
@@ -866,7 +863,9 @@ export function createRoleMethods(
       return role as unknown as IRole;
     };
 
-    if (!cache || !canUseSharedCache) {
+    // Local caches cannot observe role changes made by other processes or maintenance tools.
+    // Read the authoritative tenant-scoped document to avoid retaining stale permissions.
+    if (!cache || !canUseSharedCache || !cache.crossProcess) {
       return readFromMongo(false);
     }
 

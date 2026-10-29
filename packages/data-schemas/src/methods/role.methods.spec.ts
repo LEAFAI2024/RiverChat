@@ -241,40 +241,28 @@ describe('findRolesByNames', () => {
 });
 
 describe('getRoleByName - cache failures', () => {
-  it('logs cache read failures and returns the authoritative MongoDB role', async () => {
+  it('does not consult a process-local cache for role reads', async () => {
     const stored = await Role.create({
       name: 'cache-read-failure',
       description: 'MongoDB value',
       permissions: {},
     });
-    const failure = new Error('role cache read failed');
-    mockCache.get.mockRejectedValueOnce(failure);
-
     const role = await getRoleByName(stored.name);
 
     expect(role.description).toBe('MongoDB value');
-    expect(mockLogger.error).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to read role cache'),
-      failure,
-    );
+    expect(mockCache.get).not.toHaveBeenCalled();
   });
 
-  it('logs cache fill failures and still returns MongoDB data', async () => {
+  it('does not fill a process-local cache on role reads', async () => {
     const stored = await Role.create({
       name: 'cache-fill-failure',
       description: 'MongoDB value',
       permissions: {},
     });
-    const failure = new Error('role cache fill failed');
-    mockCache.set.mockRejectedValueOnce(failure);
-
     const role = await getRoleByName(stored.name);
 
     expect(role.description).toBe('MongoDB value');
-    expect(mockLogger.error).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to fill role cache'),
-      failure,
-    );
+    expect(mockCache.set).not.toHaveBeenCalled();
   });
 
   it('continues to reject when the MongoDB lookup fails', async () => {
@@ -943,6 +931,7 @@ describe('initializeRoles', () => {
     const roles = useRoleCache();
     await Role.create({ name: SystemRoles.ADMIN, permissions: {} });
     const stale = await getRoleByName(SystemRoles.ADMIN);
+    roles.set(SystemRoles.ADMIN, stale);
     roles.set(`${SystemRoles.ADMIN}:other-tenant`, stale);
 
     await tenantStorage.run({ tenantId: 'role-cache-test' }, async () => {
@@ -2330,39 +2319,25 @@ describe('updateRoleByName - cache on rename', () => {
 
     const roleReadBack = await getRoleByName('editor');
     expect(roleReadBack.description).toBe('After');
-    expect(roles.get('editor')?.description).toBe('After');
+    expect(roles.has('editor')).toBe(false);
   });
 
-  it('does not let a pre-update cache read overwrite the committed role', async () => {
-    await Role.create({ name: 'editor', description: 'Before', permissions: {} });
+  it('reads the committed role even if a process-local cache becomes stale', async () => {
+    const stored = await Role.create({ name: 'editor', description: 'Before', permissions: {} });
     const roles = new Map<string, IRole>();
-    let signalStaleWriteStarted!: () => void;
-    let allowStaleWrite!: () => void;
-    const staleWriteStarted = new Promise<void>((resolve) => {
-      signalStaleWriteStarted = resolve;
-    });
-    const staleWriteGate = new Promise<void>((resolve) => {
-      allowStaleWrite = resolve;
-    });
     mockCache.get.mockImplementation(async (key: string) => roles.get(key));
     mockCache.delete.mockImplementation(async (key: string) => roles.delete(key));
     mockCache.set.mockImplementation(async (key: string, role: IRole | null) => {
-      if (role?.description === 'Before') {
-        signalStaleWriteStarted();
-        await staleWriteGate;
-      }
       if (role) {
         roles.set(key, role);
       }
     });
 
-    const staleRead = getRoleByName('editor');
-    await staleWriteStarted;
-    const update = updateRoleByName('editor', { description: 'After' });
-    allowStaleWrite();
-    await Promise.all([staleRead, update]);
-
-    expect(roles.get(scopedCacheKey('editor'))?.description).toBe('After');
+    await updateRoleByName('editor', { description: 'After' });
+    roles.set(scopedCacheKey('editor'), stored.toObject() as IRole);
+    const readsBefore = mockCache.get.mock.calls.length;
+    expect((await getRoleByName('editor')).description).toBe('After');
+    expect(mockCache.get).toHaveBeenCalledTimes(readsBefore);
   });
 });
 
