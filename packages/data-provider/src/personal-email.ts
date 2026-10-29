@@ -1,13 +1,3 @@
-export interface PersonalEmailConnectInput {
-  username: string;
-  appPassword: string;
-}
-
-export interface PersonalEmailConnectResponse {
-  connected: true;
-  emailAddress: string;
-}
-
 export interface PersonalEmailMailboxesResponse {
   emailAddress: string;
   mailboxes: Array<{ id: number; name: string; specialRole?: string | null }>;
@@ -26,3 +16,5 @@ export interface PersonalEmailMessagesResponse {
 export interface PersonalEmailMessageDetail {
   html: string;
 }
+
+export const PERSONAL_EMAIL_BINDING_CHANNEL = 'librechat-personal-email-binding';

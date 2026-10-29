@@ -73,5 +73,6 @@ describe('NextcloudAccess', () => {
     expect(mockMutationHook).toHaveBeenNthCalledWith(2, 'NEXTCLOUD_FILES', expect.any(Object));
     expect(mockMutationHook).toHaveBeenNthCalledWith(3, 'NEXTCLOUD_CALENDAR', expect.any(Object));
     expect(screen.getByText('com_ui_company_mailboxes_title')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_personal_email_admin_title')).toBeInTheDocument();
   });
 });

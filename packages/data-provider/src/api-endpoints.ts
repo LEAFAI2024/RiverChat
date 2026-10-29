@@ -683,7 +683,7 @@ export const toolFavorite = (itemType: string, itemId: string) =>
 export const roles = () => `${BASE_URL}/api/roles`;
 export const adminRoles = () => `${BASE_URL}/api/admin/roles`;
 export const adminCompanyMailboxes = () => `${BASE_URL}/api/admin/company-mailboxes`;
-export const personalEmailAccount = () => `${BASE_URL}/api/personal-email/account`;
+export const adminPersonalEmailAccount = () => `${BASE_URL}/api/personal-email/admin/account`;
 export const personalEmailMailboxes = () => `${BASE_URL}/api/personal-email/mailboxes`;
 export const personalEmailMessages = (mailboxId: number) =>
   `${BASE_URL}/api/personal-email/messages?mailboxId=${encodeURIComponent(String(mailboxId))}`;

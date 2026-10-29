@@ -36,6 +36,8 @@ import type {
   NextcloudFileResourceInput,
   UpdateNextcloudFileResourceInput,
 } from './nextcloudFileResource';
+import { createPersonalEmailBindingMethods } from './personalEmailBinding';
+import type { PersonalEmailBindingMethods } from './personalEmailBinding';
 export { createScheduleMCPConsentStorage } from './scheduleConsent';
 export type { ScheduleMCPConsentStorage, ScheduleConsentSnapshot } from './scheduleConsent';
 import type {
@@ -377,6 +379,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   NotebookMethods &
   CompanyMailboxMethods &
   NextcloudFileResourceMethods &
+  PersonalEmailBindingMethods &
   TodoMethods &
   WorkHandoffMethods &
   WorkHandoffDraftMethods &
@@ -620,6 +623,7 @@ export function createMethods(
     ...createToolApprovalGrantMethods(mongoose),
     ...createCompanyMailboxMethods(mongoose),
     ...createNextcloudFileResourceMethods(mongoose),
+    ...createPersonalEmailBindingMethods(mongoose),
     ...createSessionMethods(mongoose),
     ...createTokenMethods(mongoose),
     ...createTokenListMethods(mongoose),

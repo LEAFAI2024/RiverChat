@@ -4,6 +4,7 @@ import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
 import { createNextcloudFileResourceModel } from './nextcloudFileResource';
 import { createScheduleModel, createScheduleRunModel } from './schedule';
 import { getTenantIndexMigrationHint } from '~/migrations/tenantIndexes';
+import { createPersonalEmailBindingModel } from './personalEmailBinding';
 import { createSkillSyncCredentialModel } from './skillSyncCredential';
 import { createOpenIDRefreshFlightModel } from './openidRefreshFlight';
 import { createAgentTriggerUserPurgeModel } from './triggerUserPurge';
@@ -97,6 +98,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   SkillSyncCredential: ReturnType<typeof createSkillSyncCredentialModel>;
   CompanyMailbox: ReturnType<typeof createCompanyMailboxModel>;
   NextcloudFileResource: ReturnType<typeof createNextcloudFileResourceModel>;
+  PersonalEmailBinding: ReturnType<typeof createPersonalEmailBindingModel>;
   SkillSyncStatus: ReturnType<typeof createSkillSyncStatusModel>;
   ConversationTag: ReturnType<typeof createConversationTagModel>;
   SharedLink: ReturnType<typeof createSharedLinkModel>;
@@ -158,6 +160,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     SkillSyncCredential: createSkillSyncCredentialModel(mongoose),
     CompanyMailbox: createCompanyMailboxModel(mongoose),
     NextcloudFileResource: createNextcloudFileResourceModel(mongoose),
+    PersonalEmailBinding: createPersonalEmailBindingModel(mongoose),
     SkillSyncStatus: createSkillSyncStatusModel(mongoose),
     ConversationTag: createConversationTagModel(mongoose),
     SharedLink: createSharedLinkModel(mongoose),

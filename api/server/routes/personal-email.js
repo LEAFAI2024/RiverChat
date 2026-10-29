@@ -1,44 +1,54 @@
 const express = require('express');
 const {
   createPersonalEmailHandlers,
+  createAdminPersonalEmailHandler,
+  createAdminPersonalEmailRemoveHandler,
   encryptCredential,
   decryptCredential,
 } = require('@librechat/api');
-const { logger, tenantStorage } = require('@librechat/data-schemas');
+const { logger, tenantStorage, SystemCapabilities } = require('@librechat/data-schemas');
+const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
 const { getAppConfig } = require('~/server/services/Config');
 
 const router = express.Router();
-const authPluginKey = 'nextcloud-personal-email';
 const handlers = createPersonalEmailHandlers({
   withTenantContext: (tenantId, next) => tenantStorage.run({ tenantId }, next),
   getRoleByName: db.getRoleByName,
+  findBinding: db.findPersonalEmailBinding,
   getEmailUrl: async () =>
     (await getAppConfig({ baseOnly: true })).interfaceConfig?.nextcloud?.emailUrl,
-  findCredential: async (userId, pluginKey, field) => {
-    const auth = await db.findOnePluginAuth({ userId, pluginKey, authField: field });
-    return auth?.value ?? null;
-  },
-  saveCredential: async (userId, pluginKey, field, value) => {
-    await db.updatePluginAuth({ userId, pluginKey, authField: field, value });
-  },
-  deleteCredential: async (userId) => {
-    await db.deletePluginAuth({ userId, pluginKey: authPluginKey, all: true });
-  },
-  encrypt: encryptCredential,
   decrypt: decryptCredential,
+  logError: (message, metadata) => logger.error(message, metadata),
+});
+const assignOwner = createAdminPersonalEmailHandler({
+  getEmailUrl: async () =>
+    (await getAppConfig({ baseOnly: true })).interfaceConfig?.nextcloud?.emailUrl,
+  findOwnerById: db.getUserById,
+  encrypt: encryptCredential,
+  request: fetch,
+  assign: db.assignPersonalEmailBinding,
+  logError: (message, metadata) => logger.error(message, metadata),
+});
+const removeOwner = createAdminPersonalEmailRemoveHandler({
+  remove: db.removePersonalEmailBinding,
   logError: (message, metadata) => logger.error(message, metadata),
 });
 
 router.use(handlers.noStore, requireJwtAuth, handlers.tenantContext);
 router.post(
-  '/account',
-  handlers.checkAccess,
-  handlers.requireVerifiedOwnerBinding,
-  handlers.connect,
+  '/admin/account/remove',
+  requireCapability(SystemCapabilities.ACCESS_ADMIN),
+  requireCapability(SystemCapabilities.MANAGE_USERS),
+  removeOwner,
 );
-router.delete('/account', handlers.checkAccess, handlers.disconnect);
+router.post(
+  '/admin/account',
+  requireCapability(SystemCapabilities.ACCESS_ADMIN),
+  requireCapability(SystemCapabilities.MANAGE_USERS),
+  assignOwner,
+);
 router.get(
   '/mailboxes',
   handlers.checkAccess,

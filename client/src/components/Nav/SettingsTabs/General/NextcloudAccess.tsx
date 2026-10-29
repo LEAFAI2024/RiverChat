@@ -5,6 +5,7 @@ import { useUpdateNextcloudRolePermissionsMutation } from '~/data-provider';
 import NextcloudFileResources from './NextcloudFileResources';
 import { AdminSettingsDialog } from '~/components/ui';
 import CompanyMailboxes from './CompanyMailboxes';
+import PersonalEmailOwner from './PersonalEmailOwner';
 import { useLocalize } from '~/hooks';
 
 const permissions: PermissionConfig[] = [
@@ -67,6 +68,7 @@ export default function NextcloudAccess() {
       <p className="text-text-secondary text-xs">{localize('com_ui_nextcloud_access_notice')}</p>
       <CompanyMailboxes />
       <NextcloudFileResources />
+      <PersonalEmailOwner />
     </div>
   );
 }

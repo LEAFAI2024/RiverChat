@@ -174,6 +174,8 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  assignPersonalEmailOwner = 'assignPersonalEmailOwner',
+  removePersonalEmailOwner = 'removePersonalEmailOwner',
   submitWorkOrder = 'submitWorkOrder',
   createTodo = 'createTodo',
   createNotebook = 'createNotebook',

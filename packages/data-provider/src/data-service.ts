@@ -1,7 +1,5 @@
 import type { AxiosResponse } from 'axios';
 import type {
-  PersonalEmailConnectInput,
-  PersonalEmailConnectResponse,
   PersonalEmailMailboxesResponse,
   PersonalEmailMessageDetail,
   PersonalEmailMessagesResponse,
@@ -136,14 +134,17 @@ import type {
   WorkspacePage,
 } from './workspace';
 
-export function connectPersonalEmail(
-  input: PersonalEmailConnectInput,
-): Promise<PersonalEmailConnectResponse> {
-  return request.post(endpoints.personalEmailAccount(), input);
+export function assignPersonalEmailOwner(input: {
+  ownerId: string;
+  nextcloudUserId: string;
+  username: string;
+  appPassword: string;
+}): Promise<{ success: true }> {
+  return request.post(endpoints.adminPersonalEmailAccount(), input);
 }
 
-export function disconnectPersonalEmail(): Promise<{ connected: false }> {
-  return request.delete(endpoints.personalEmailAccount());
+export function removePersonalEmailOwner(input: { ownerId: string; nextcloudUserId: string }): Promise<{ success: true }> {
+  return request.post(`${endpoints.adminPersonalEmailAccount()}/remove`, input);
 }
 
 export function listPersonalEmailMailboxes(): Promise<PersonalEmailMailboxesResponse> {

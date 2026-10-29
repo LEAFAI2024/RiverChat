@@ -2,8 +2,6 @@ import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
-const AUTH_PLUGIN_KEY = 'nextcloud-personal-email';
-const AUTH_FIELD = 'credentials';
 const MAX_RESPONSE_BYTES = 2_000_000;
 
 type ActorRequest = Request & {
@@ -12,12 +10,14 @@ type ActorRequest = Request & {
     tenantId?: string;
     role?: string;
   };
+  personalEmail?: { emailUrl: string; credentials: Credentials };
 };
 
 type Credentials = { username: string; appPassword: string };
 type MailboxSummary = {
   databaseId: number;
   name: string;
+  shared: boolean;
   specialRole?: string | number | null;
 };
 type MessageSummary = {
@@ -34,15 +34,11 @@ export interface PersonalEmailDeps {
     permissions?: Partial<Record<PermissionTypes, Partial<Record<Permissions, boolean>>>>;
   } | null>;
   getEmailUrl: () => Promise<string | undefined>;
-  findCredential: (userId: string, pluginKey: string, authField: string) => Promise<string | null>;
-  saveCredential: (
-    userId: string,
-    pluginKey: string,
-    authField: string,
-    value: string,
-  ) => Promise<void>;
-  deleteCredential: (userId: string, pluginKey: string, authField: string) => Promise<void>;
-  encrypt: (value: string) => Promise<string>;
+  findBinding: (tenantId: string, ownerId: string) => Promise<{
+    serverKey: string;
+    nextcloudUserId: string;
+    encryptedCredential: string;
+  } | null>;
   decrypt: (value: string) => Promise<string>;
   request?: (input: URL | RequestInfo, init?: RequestInit) => Promise<globalThis.Response>;
   logError: (message: string, metadata?: ReturnType<typeof getSafeErrorMetadata>) => void;
@@ -121,23 +117,253 @@ async function readBoundedBody(response: globalThis.Response): Promise<string> {
   }
 }
 
+/** Resolve the authenticated Nextcloud user ID, which may differ from the login name. */
+export async function verifyPersonalEmailIdentity(
+  emailUrl: string,
+  credentials: Credentials,
+  expectedUserId: string,
+  request: (input: URL | RequestInfo, init?: RequestInit) => Promise<globalThis.Response>,
+): Promise<string> {
+  if (!expectedUserId.trim() || expectedUserId !== expectedUserId.trim()) {
+    throw new Error('PERSONAL_EMAIL_OWNER_ID_REQUIRED');
+  }
+  const url = emailApiBase(emailUrl);
+  url.pathname = `${url.pathname.slice(0, -'/index.php/apps/mail/api'.length)}/ocs/v1.php/cloud/user`;
+  url.searchParams.set('format', 'json');
+  const response = await request(url, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      'OCS-APIRequest': 'true',
+      Authorization: encodeBasicAuth(credentials),
+    },
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (response.status === 401 || response.status === 403) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(response.status === 401 ? 'NEXTCLOUD_EMAIL_AUTH_FAILED' : 'NEXTCLOUD_EMAIL_ACCESS_DENIED');
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('PERSONAL_EMAIL_IDENTITY_VERIFICATION_FAILED');
+  }
+  const body = await readBoundedBody(response);
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    throw new Error('PERSONAL_EMAIL_IDENTITY_RESPONSE_INVALID');
+  }
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    !('ocs' in data) ||
+    typeof data.ocs !== 'object' ||
+    data.ocs === null ||
+    !('meta' in data.ocs) ||
+    typeof data.ocs.meta !== 'object' ||
+    data.ocs.meta === null ||
+    !('status' in data.ocs.meta) ||
+    data.ocs.meta.status !== 'ok' ||
+    !('statuscode' in data.ocs.meta) ||
+    data.ocs.meta.statuscode !== 100 ||
+    !('data' in data.ocs) ||
+    typeof data.ocs.data !== 'object' ||
+    data.ocs.data === null ||
+    !('id' in data.ocs.data) ||
+    typeof data.ocs.data.id !== 'string' ||
+    !data.ocs.data.id.trim() ||
+    data.ocs.data.id !== data.ocs.data.id.trim()
+  ) {
+    throw new Error('PERSONAL_EMAIL_IDENTITY_RESPONSE_INVALID');
+  }
+  if (data.ocs.data.id !== expectedUserId) {
+    throw new Error('PERSONAL_EMAIL_OWNER_MISMATCH');
+  }
+  return data.ocs.data.id;
+}
+
+export interface PersonalEmailOwnerDeps {
+  getEmailUrl: () => Promise<string | undefined>;
+  findOwnerById: (ownerId: string) => Promise<{ tenantId?: string } | null>;
+  encrypt: (value: string) => Promise<string>;
+  request: (input: URL | RequestInfo, init?: RequestInit) => Promise<globalThis.Response>;
+  /** Must atomically enforce uniqueness for the server/user and tenant/owner pairs. */
+  assign: (binding: {
+    tenantId: string;
+    ownerId: string;
+    serverKey: string;
+    nextcloudUserId: string;
+    encryptedCredential: string;
+  }) => Promise<'created' | 'conflict'>;
+}
+
+export async function assignPersonalEmailOwner(
+  deps: PersonalEmailOwnerDeps,
+  input: {
+    tenantId: string;
+    ownerId: string;
+    nextcloudUserId: string;
+    username: string;
+    appPassword: string;
+  },
+): Promise<{ ok: true } | { ok: false; code: 'OWNER_NOT_FOUND' | 'BINDING_CONFLICT' }> {
+  const { tenantId, ownerId, nextcloudUserId, username, appPassword } = input;
+  if (
+    !tenantId.trim() ||
+    tenantId !== tenantId.trim() ||
+    !ownerId.trim() ||
+    ownerId !== ownerId.trim() ||
+    !nextcloudUserId.trim() ||
+    nextcloudUserId !== nextcloudUserId.trim() ||
+    !username.trim() ||
+    username !== username.trim() ||
+    !appPassword.trim() ||
+    username.length > 320 ||
+    appPassword.length > 512
+  ) {
+    throw new Error('PERSONAL_EMAIL_BINDING_INPUT_INVALID');
+  }
+  const owner = await deps.findOwnerById(ownerId);
+  if (!owner || owner.tenantId !== tenantId) {
+    return { ok: false, code: 'OWNER_NOT_FOUND' };
+  }
+  const emailUrl = await deps.getEmailUrl();
+  if (!emailUrl) throw new Error('NEXTCLOUD_EMAIL_URL_NOT_CONFIGURED');
+  const serverKey = emailApiBase(emailUrl).toString();
+  const credentials = { username, appPassword };
+  await verifyPersonalEmailIdentity(emailUrl, credentials, nextcloudUserId, deps.request);
+  const encryptedCredential = await deps.encrypt(JSON.stringify(credentials));
+  if (!encryptedCredential) throw new Error('PERSONAL_EMAIL_ENCRYPTION_FAILED');
+  const result = await deps.assign({
+    tenantId,
+    ownerId,
+    serverKey,
+    nextcloudUserId,
+    encryptedCredential,
+  });
+  if (result === 'conflict') return { ok: false, code: 'BINDING_CONFLICT' };
+  if (result !== 'created') throw new Error('PERSONAL_EMAIL_BINDING_RESULT_INVALID');
+  return { ok: true };
+}
+
+export function createAdminPersonalEmailHandler(
+  deps: PersonalEmailOwnerDeps & {
+    logError: (message: string, metadata?: ReturnType<typeof getSafeErrorMetadata>) => void;
+  },
+): (req: ActorRequest, res: Response) => Promise<Response> {
+  return async (req: ActorRequest, res: Response) => {
+    const tenantId = req.user?.tenantId;
+    if (!tenantId?.trim() || !req.user?._id) {
+      return res.status(403).json({ success: false, error_code: 'TENANT_CONTEXT_REQUIRED' });
+    }
+    const body = req.body;
+    if (
+      typeof body !== 'object' ||
+      body === null ||
+      typeof body.ownerId !== 'string' ||
+      !/^[a-f\d]{24}$/i.test(body.ownerId) ||
+      typeof body.nextcloudUserId !== 'string' ||
+      typeof body.username !== 'string' ||
+      typeof body.appPassword !== 'string'
+    ) {
+      return res
+        .status(400)
+        .json({ success: false, error_code: 'PERSONAL_EMAIL_BINDING_INPUT_INVALID' });
+    }
+    try {
+      const result = await assignPersonalEmailOwner(deps, {
+        tenantId,
+        ownerId: body.ownerId.toLowerCase(),
+        nextcloudUserId: body.nextcloudUserId,
+        username: body.username,
+        appPassword: body.appPassword,
+      });
+      if (!result.ok) return res.status(409).json({ success: false, error_code: result.code });
+      return res.status(201).json({ success: true });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'PERSONAL_EMAIL_BINDING_INPUT_INVALID') {
+        return res.status(400).json({ success: false, error_code: error.message });
+      }
+      if (error instanceof Error && error.message === 'PERSONAL_EMAIL_OWNER_MISMATCH') {
+        return res.status(409).json({ success: false, error_code: error.message });
+      }
+      deps.logError('[personalEmail] Owner assignment failed', getSafeErrorMetadata(error));
+      return res
+        .status(502)
+        .json({ success: false, error_code: 'PERSONAL_EMAIL_ASSIGNMENT_FAILED' });
+    }
+  };
+}
+
+export function createAdminPersonalEmailRemoveHandler(deps: {
+  remove: (tenantId: string, ownerId: string, nextcloudUserId: string) => Promise<boolean>;
+  logError: (message: string, metadata?: ReturnType<typeof getSafeErrorMetadata>) => void;
+}): (req: ActorRequest, res: Response) => Promise<Response> {
+  return async (req: ActorRequest, res: Response) => {
+    const tenantId = req.user?.tenantId;
+    if (!tenantId?.trim() || !req.user?._id) {
+      return res.status(403).json({ success: false, error_code: 'TENANT_CONTEXT_REQUIRED' });
+    }
+    const { ownerId, nextcloudUserId } = req.body ?? {};
+    if (typeof ownerId !== 'string' || !/^[a-f\d]{24}$/i.test(ownerId) ||
+      typeof nextcloudUserId !== 'string' || !nextcloudUserId.trim() || nextcloudUserId !== nextcloudUserId.trim()) {
+      return res.status(400).json({ success: false, error_code: 'PERSONAL_EMAIL_BINDING_INPUT_INVALID' });
+    }
+    try {
+      if (!(await deps.remove(tenantId, ownerId.toLowerCase(), nextcloudUserId))) {
+        return res.status(404).json({ success: false, error_code: 'PERSONAL_EMAIL_BINDING_NOT_FOUND' });
+      }
+      return res.status(200).json({ success: true });
+    } catch (error) {
+      deps.logError('[personalEmail] Owner removal failed', getSafeErrorMetadata(error));
+      return res.status(502).json({ success: false, error_code: 'PERSONAL_EMAIL_REMOVAL_FAILED' });
+    }
+  };
+}
+
 export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
   noStore: (req: Request, res: Response, next: NextFunction) => void;
   tenantContext: (req: ActorRequest, res: Response, next: NextFunction) => unknown;
   checkAccess: (req: ActorRequest, res: Response, next: NextFunction) => Promise<unknown>;
-  requireVerifiedOwnerBinding: (req: Request, res: Response) => unknown;
-  connect: (req: ActorRequest, res: Response) => Promise<unknown>;
-  disconnect: (req: ActorRequest, res: Response) => Promise<unknown>;
+  requireVerifiedOwnerBinding: (req: ActorRequest, res: Response, next: NextFunction) => Promise<unknown>;
   listMailboxes: (req: ActorRequest, res: Response) => Promise<unknown>;
   listMessages: (req: ActorRequest, res: Response) => Promise<unknown>;
   getMessage: (req: ActorRequest, res: Response) => Promise<unknown>;
 } {
   const request = deps.request ?? fetch;
 
-  function requireVerifiedOwnerBinding(_req: Request, res: Response) {
-    return res
-      .status(503)
-      .json({ success: false, error_code: 'PERSONAL_EMAIL_OWNER_BINDING_UNAVAILABLE' });
+  async function requireVerifiedOwnerBinding(req: ActorRequest, res: Response, next: NextFunction) {
+    const tenantId = req.user?.tenantId;
+    const ownerId = req.user?._id?.toString();
+    if (!tenantId?.trim() || !ownerId?.trim()) {
+      return res.status(403).json({ success: false, error_code: 'PERSONAL_EMAIL_OWNER_REQUIRED' });
+    }
+    try {
+      const [emailUrl, binding] = await Promise.all([deps.getEmailUrl(), deps.findBinding(tenantId, ownerId)]);
+      if (!emailUrl) return res.status(503).json({ success: false, error_code: 'NEXTCLOUD_EMAIL_URL_NOT_CONFIGURED' });
+      if (!binding) return res.status(409).json({ success: false, error_code: 'PERSONAL_EMAIL_NOT_CONNECTED' });
+      if (emailApiBase(emailUrl).toString() !== binding.serverKey) {
+        return res.status(403).json({ success: false, error_code: 'PERSONAL_EMAIL_OWNER_MISMATCH' });
+      }
+      const credentials = parseCredentials(await deps.decrypt(binding.encryptedCredential));
+      await verifyPersonalEmailIdentity(emailUrl, credentials, binding.nextcloudUserId, request);
+      req.personalEmail = { emailUrl, credentials };
+      return next();
+    } catch (error) {
+      if (error instanceof Error && error.message === 'PERSONAL_EMAIL_OWNER_MISMATCH') {
+        return res.status(403).json({ success: false, error_code: 'PERSONAL_EMAIL_OWNER_MISMATCH' });
+      }
+      if (error instanceof Error && error.message === 'NEXTCLOUD_EMAIL_AUTH_FAILED') {
+        return res.status(409).json({ success: false, error_code: 'NEXTCLOUD_EMAIL_AUTH_FAILED' });
+      }
+      if (error instanceof Error && error.message === 'NEXTCLOUD_EMAIL_ACCESS_DENIED') {
+        return res.status(403).json({ success: false, error_code: 'NEXTCLOUD_EMAIL_ACCESS_DENIED' });
+      }
+      deps.logError('[personalEmail] Owner verification failed', getSafeErrorMetadata(error));
+      return res.status(502).json({ success: false, error_code: 'PERSONAL_EMAIL_OWNER_VERIFICATION_FAILED' });
+    }
   }
 
   function noStore(_req: Request, res: Response, next: NextFunction): void {
@@ -169,12 +395,6 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
       deps.logError('[personalEmail] Role lookup failed', getSafeErrorMetadata(error));
       return res.status(500).json({ success: false, error_code: 'EMAIL_ROLE_LOOKUP_FAILED' });
     }
-  }
-
-  async function getCredentials(userId: string): Promise<Credentials | null> {
-    const ciphertext = await deps.findCredential(userId, AUTH_PLUGIN_KEY, AUTH_FIELD);
-    if (ciphertext === null) return null;
-    return parseCredentials(await deps.decrypt(ciphertext));
   }
 
   async function nextcloudRequest<T>(
@@ -222,6 +442,12 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
     const accounts = await nextcloudRequest<
       Array<{ accountId?: number; email?: string; isDelegated?: boolean }>
     >(emailUrl, credentials, 'accounts');
+    if (!Array.isArray(accounts) || accounts.some((account) =>
+      !account || typeof account.isDelegated !== 'boolean' ||
+      (account.isDelegated === false && (!Number.isSafeInteger(account.accountId) || typeof account.email !== 'string' || !account.email.trim())),
+    )) {
+      throw new Error('PERSONAL_EMAIL_ACCOUNT_RESPONSE_INVALID');
+    }
     const owned = accounts.filter(
       (account) =>
         account.isDelegated === false &&
@@ -246,6 +472,7 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
         (item) =>
           !Number.isSafeInteger(item.databaseId) ||
           typeof item.name !== 'string' ||
+          typeof item.shared !== 'boolean' ||
           (item.specialRole != null &&
             typeof item.specialRole !== 'string' &&
             !(typeof item.specialRole === 'number' && item.specialRole === 0)),
@@ -253,7 +480,7 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
     ) {
       throw new Error('NEXTCLOUD_EMAIL_MAILBOXES_INVALID');
     }
-    return { account, mailboxes: response.mailboxes };
+    return { account, mailboxes: response.mailboxes.filter((mailbox) => !mailbox.shared) };
   }
 
   function normalizeSpecialRole(role: string | number | null | undefined): string | undefined {
@@ -268,68 +495,6 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
     );
   }
 
-  async function connect(req: ActorRequest, res: Response) {
-    const userId = actorId(req, res);
-    if (typeof userId !== 'string') return userId;
-    const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
-    const appPassword = typeof req.body?.appPassword === 'string' ? req.body.appPassword : '';
-    if (!username || username.length > 320 || !appPassword.trim() || appPassword.length > 512) {
-      return res.status(400).json({ success: false, error_code: 'EMAIL_CREDENTIALS_REQUIRED' });
-    }
-    try {
-      const emailUrl = await deps.getEmailUrl();
-      if (!emailUrl)
-        return res
-          .status(503)
-          .json({ success: false, error_code: 'NEXTCLOUD_EMAIL_URL_NOT_CONFIGURED' });
-      const credentials = { username, appPassword };
-      let account: Awaited<ReturnType<typeof resolveOwnedAccount>>;
-      try {
-        account = await resolveOwnedAccount(emailUrl, credentials);
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          error.message === 'PERSONAL_EMAIL_ACCOUNT_SELECTION_REQUIRED'
-        ) {
-          return res
-            .status(409)
-            .json({ success: false, error_code: 'PERSONAL_EMAIL_ACCOUNT_SELECTION_REQUIRED' });
-        }
-        throw error;
-      }
-      const encrypted = await deps.encrypt(JSON.stringify(credentials));
-      await deps.saveCredential(userId, AUTH_PLUGIN_KEY, AUTH_FIELD, encrypted);
-      return res.status(200).json({ connected: true, emailAddress: account.email });
-    } catch (error) {
-      if (error instanceof Error && error.message === 'NEXTCLOUD_EMAIL_AUTH_FAILED') {
-        return res.status(409).json({ success: false, error_code: 'NEXTCLOUD_EMAIL_AUTH_FAILED' });
-      }
-      if (error instanceof Error && error.message === 'NEXTCLOUD_EMAIL_ACCESS_DENIED') {
-        return res
-          .status(403)
-          .json({ success: false, error_code: 'NEXTCLOUD_EMAIL_ACCESS_DENIED' });
-      }
-      deps.logError('[personalEmail] Connection verification failed', getSafeErrorMetadata(error));
-      return res
-        .status(502)
-        .json({ success: false, error_code: 'NEXTCLOUD_EMAIL_CONNECTION_FAILED' });
-    }
-  }
-
-  async function disconnect(req: ActorRequest, res: Response) {
-    const userId = actorId(req, res);
-    if (typeof userId !== 'string') return userId;
-    try {
-      await deps.deleteCredential(userId, AUTH_PLUGIN_KEY, AUTH_FIELD);
-      return res.status(200).json({ connected: false });
-    } catch (error) {
-      deps.logError('[personalEmail] Disconnect failed', getSafeErrorMetadata(error));
-      return res
-        .status(500)
-        .json({ success: false, error_code: 'PERSONAL_EMAIL_DISCONNECT_FAILED' });
-    }
-  }
-
   async function listMessages(req: ActorRequest, res: Response) {
     const userId = actorId(req, res);
     if (typeof userId !== 'string') return userId;
@@ -338,10 +503,7 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
       return res.status(400).json({ success: false, error_code: 'EMAIL_MAILBOX_CONTEXT_REQUIRED' });
     }
     try {
-      const [emailUrl, credentials] = await Promise.all([
-        deps.getEmailUrl(),
-        getCredentials(userId),
-      ]);
+      const { emailUrl, credentials } = req.personalEmail ?? {};
       if (!emailUrl)
         return res
           .status(503)
@@ -421,10 +583,7 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
       return res.status(400).json({ success: false, error_code: 'EMAIL_MESSAGE_CONTEXT_INVALID' });
     }
     try {
-      const [emailUrl, credentials] = await Promise.all([
-        deps.getEmailUrl(),
-        getCredentials(userId),
-      ]);
+      const { emailUrl, credentials } = req.personalEmail ?? {};
       if (!emailUrl)
         return res
           .status(503)
@@ -473,10 +632,7 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
     const userId = actorId(req, res);
     if (typeof userId !== 'string') return userId;
     try {
-      const [emailUrl, credentials] = await Promise.all([
-        deps.getEmailUrl(),
-        getCredentials(userId),
-      ]);
+      const { emailUrl, credentials } = req.personalEmail ?? {};
       if (!emailUrl)
         return res
           .status(503)
@@ -493,6 +649,9 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
         })),
       });
     } catch (error) {
+      if (error instanceof Error && error.message === 'PERSONAL_EMAIL_ACCOUNT_SELECTION_REQUIRED') {
+        return res.status(409).json({ success: false, error_code: 'PERSONAL_EMAIL_ACCOUNT_SELECTION_REQUIRED' });
+      }
       if (error instanceof Error && error.message === 'NEXTCLOUD_EMAIL_AUTH_FAILED') {
         return res.status(409).json({ success: false, error_code: 'NEXTCLOUD_EMAIL_AUTH_FAILED' });
       }
@@ -513,8 +672,6 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
     tenantContext,
     checkAccess,
     requireVerifiedOwnerBinding,
-    connect,
-    disconnect,
     listMailboxes,
     listMessages,
     getMessage,
