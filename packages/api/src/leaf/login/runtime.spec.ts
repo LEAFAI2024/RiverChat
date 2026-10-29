@@ -4,8 +4,8 @@ import cookieParser from 'cookie-parser';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { createServer as createHttpServer } from 'node:http';
-import { WhatsAppActionOutbox } from '@librechat/data-schemas';
 import { createServer as createTcpServer, connect } from 'node:net';
+import { tenantStorage, WhatsAppActionOutbox } from '@librechat/data-schemas';
 import {
   PermissionTypes,
   roleDefaults,
@@ -1297,6 +1297,116 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
       ).toHaveLength(2);
     } finally {
       await fixture.dispose();
+    }
+  });
+});
+
+describe('RC reassigned work-chat message mutation authorization', () => {
+  const conversationId = '59fa5b32-0131-4cb4-82de-99e1c3a00a09';
+
+  async function createFixture(holderId: string) {
+    const fixture = await createWorkRuntimeFixture(() => false);
+    fixture.request.headers = {};
+    fixture.request.method = 'PUT';
+    const binding = {
+      tenant_id: 'runtime-test-tenant',
+      conversation_id: conversationId,
+      rc_id: 'rc-1',
+      project_id: '901',
+      source_user_id: 'authenticated-river-user-42',
+      storage_owner_id: 'original-owner-a',
+      creation_token: null,
+    };
+    const connection = {
+      query: jest.fn(
+        async (sql: string, parameters?: readonly (string | number | null)[]) => {
+          if (sql.includes('rc_conversation_bindings')) {
+            expect(parameters).toEqual(['runtime-test-tenant', conversationId]);
+            return { rows: [binding] };
+          }
+          if (sql.includes('rc_accounts')) {
+            expect(parameters).toEqual(['runtime-test-tenant', 'rc-1']);
+            return {
+              rows: [
+                {
+                  id: 'rc-1',
+                  tenant_id: 'runtime-test-tenant',
+                  project_id: '901',
+                  holder_id: holderId,
+                  version: 1,
+                },
+              ],
+            };
+          }
+          throw new Error(`UNEXPECTED_RC_AUTH_QUERY: ${sql}`);
+        },
+      ),
+      release: jest.fn(),
+    };
+    const connect = jest
+      .spyOn(Pool.prototype, 'connect')
+      .mockImplementation(async () => connection as never);
+    const groupAccess = jest
+      .spyOn(LeafFoundation.prototype, 'verifyUserGroupAccess')
+      .mockResolvedValue(true);
+    return {
+      fixture,
+      connection,
+      restore: () => {
+        groupAccess.mockRestore();
+        connect.mockRestore();
+      },
+    };
+  }
+
+  const authorize = (test: Awaited<ReturnType<typeof createFixture>>, response: Response) =>
+    tenantStorage.run(
+      { tenantId: 'runtime-test-tenant', userId: 'native-account-42' },
+      async () =>
+        test.fixture.runtime.authorizeMessageMutation(
+          test.fixture.request,
+          response,
+          conversationId,
+        ),
+    );
+
+  it('derives the mutation storage owner only from the verified RC conversation binding', async () => {
+    const test = await createFixture('authenticated-river-user-42');
+    const response = createRuntimeErrorResponse();
+    try {
+      await expect(authorize(test, response)).resolves.toBe(true);
+      expect(response.locals.leafMessageStorageOwnerId).toBe('original-owner-a');
+      expect(response.locals.leafScope).toEqual({ type: 'single', groupIds: ['901'] });
+      expect(test.connection.query).toHaveBeenCalledWith(
+        expect.stringContaining('FROM leaf_foundation.rc_conversation_bindings'),
+        ['runtime-test-tenant', conversationId],
+      );
+      expect(test.connection.query).toHaveBeenCalledWith(
+        expect.stringContaining('FROM leaf_foundation.rc_accounts'),
+        ['runtime-test-tenant', 'rc-1'],
+      );
+    } finally {
+      test.restore();
+      await test.fixture.dispose();
+    }
+  });
+
+  it('rejects an actor who is no longer the current RC holder without assigning a storage owner', async () => {
+    const test = await createFixture('different-river-user');
+    const response = createRuntimeErrorResponse();
+    try {
+      await expect(
+        authorize(test, response),
+      ).resolves.toBe(false);
+      expect(response.status).toHaveBeenCalledWith(403);
+      expect(response.locals.leafMessageStorageOwnerId).toBeUndefined();
+      expect(test.connection.query).toHaveBeenCalledWith(
+        expect.stringContaining('FROM leaf_foundation.rc_accounts'),
+        ['runtime-test-tenant', 'rc-1'],
+      );
+    } finally {
+      test.restore();
+      await test.fixture.dispose();
     }
   });
 });
