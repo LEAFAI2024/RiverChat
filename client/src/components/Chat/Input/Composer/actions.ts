@@ -39,7 +39,7 @@ export function getComposerActionState({
   return {
     showVoiceStart,
     showVoiceUnavailable,
-    showSend: hasDraft || (!voiceActive && !showVoiceStart),
+    showSend: hasDraft || (!voiceActive && !showVoiceStart && !showVoiceUnavailable),
     showNativeMic: speechEnabled && !voiceActive && (!hasDraft || dictationBusy),
   };
 }

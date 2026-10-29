@@ -71,7 +71,7 @@ describe('composer voice and send controls', () => {
     expect(getComposerActionState({ ...base, voiceAvailable: false })).toEqual({
       showVoiceStart: false,
       showVoiceUnavailable: true,
-      showSend: true,
+      showSend: false,
       showNativeMic: true,
     });
   });
