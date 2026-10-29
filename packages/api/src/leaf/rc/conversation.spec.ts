@@ -22,7 +22,7 @@ const binding = {
   sourceUserId: 'user-a',
 };
 const request = { get: (name: string) => (name === 'X-LEAF-RC-ID' ? 'rc-a' : '1') } as Request;
-const requestWithoutSelection = { get: () => undefined } as Request;
+const requestWithoutSelection = { get: () => undefined } as unknown as Request;
 
 it('requires a new RC chat to use exactly the assigned single Group', () => {
   expect(matchesRcProjectScope({ type: 'single', groupIds: ['project-a'] }, 'project-a')).toBe(true);
