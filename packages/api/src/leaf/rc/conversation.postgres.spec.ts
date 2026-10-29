@@ -120,7 +120,7 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
     );
     // The legacy owner cannot be inferred from RiverChat identity, so it must stay out of
     // ordinary native history until a verified storage owner is available.
-    await expect(store.listInaccessibleIds(actor)).resolves.toContain(legacyConversationId);
+    await expect(store.listInaccessibleIds(actor, 'native-user-a')).resolves.toContain(legacyConversationId);
   });
   beforeEach(async () => {
     await pool.query(
@@ -327,6 +327,7 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       },
       listStorageBindingsForActor: store.listStorageBindingsForActor,
       listInaccessibleIds: store.listInaccessibleIds,
+      getNativeUserId: () => 'native-user-a',
     });
     const history = createLeafHistory({
       ready: Promise.resolve(),
@@ -364,6 +365,38 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       .set('X-LEAF-RC-ID', 'rc-a')
       .set('X-LEAF-RC-VERSION', '1')
       .expect(403);
+
+    // Simulate a binding retained from another native owner after reassignment.
+    // No native Mongo data is touched by this fixture.
+    await pool.query(
+      'UPDATE leaf_foundation.rc_conversation_bindings SET storage_owner_id=$1 WHERE tenant_id=$2 AND conversation_id=$3',
+      ['native-user-b', actor.tenantId, second.conversationId],
+    );
+    const personalId = randomUUID();
+    await pool.query(
+      'INSERT INTO leaf_foundation.conversations (tenant_id,river_user_id,conversation_id,definition) VALUES ($1,$2,$3,$4::jsonb)',
+      [actor.tenantId, actor.riverUserId, personalId, JSON.stringify({ type: 'single', groupIds: ['project-a'] })],
+    );
+    // A matching UUID from another tenant must not exclude this user's own chat.
+    await pool.query(
+      "INSERT INTO leaf_foundation.rc_accounts VALUES ('other-tenant','other-rc','other-project','other-user',1)",
+    );
+    await pool.query(
+      'INSERT INTO leaf_foundation.conversations (tenant_id,river_user_id,conversation_id,definition) VALUES ($1,$2,$3,$4::jsonb)',
+      ['other-tenant', 'other-user', personalId, JSON.stringify({ type: 'single', groupIds: ['other-project'] })],
+    );
+    await pool.query(
+      `INSERT INTO leaf_foundation.rc_conversation_bindings
+       (tenant_id,conversation_id,rc_id,project_id,source_user_id,storage_owner_id)
+       VALUES ($1,$2,$3,$4,$5,$6)`,
+      ['other-tenant', personalId, 'other-rc', 'other-project', 'other-user', 'other-native-owner'],
+    );
+    const unselected = await request(app).get('/history').expect(200);
+    expect(unselected.body.ids).toContain(first.conversationId);
+    expect(unselected.body.ids).toContain(personalId);
+    expect(unselected.body.ids).not.toContain(second.conversationId);
+    await request(app).get(`/history/${second.conversationId}`).expect(403);
+    await request(app).get(`/history/${personalId}`).expect(200);
   });
 
   it('removes token-matched provenance before its parent conversation', async () => {
@@ -434,16 +467,16 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       'native-user-b',
     );
     if (!holderChat) throw new Error('NEW_HOLDER_CHAT_NOT_CREATED');
-    await expect(store.listInaccessibleIds(actor)).resolves.toContain(binding.conversationId);
-    await expect(store.listInaccessibleIds(actorB)).resolves.not.toContain(binding.conversationId);
-    await expect(store.listInaccessibleIds(actorB)).resolves.not.toContain(
+    await expect(store.listInaccessibleIds(actor, 'native-user-a')).resolves.toContain(binding.conversationId);
+    await expect(store.listInaccessibleIds(actorB, 'native-user-b')).resolves.toContain(binding.conversationId);
+    await expect(store.listInaccessibleIds(actorB, 'native-user-b')).resolves.not.toContain(
       holderChat.conversationId,
     );
     await pool.query(
       "UPDATE leaf_foundation.memberships SET revoked_at=clock_timestamp() WHERE tenant_id='test-tenant' AND river_user_id='user-b' AND group_id='project-a'",
     );
     await expect(store.listStorageBindingsForActor(actorB, 'rc-a', 2)).resolves.toBeNull();
-    await expect(store.listInaccessibleIds(actorB)).resolves.toContain(binding.conversationId);
+    await expect(store.listInaccessibleIds(actorB, 'native-user-b')).resolves.toContain(binding.conversationId);
     await pool.query(
       "UPDATE leaf_foundation.memberships SET revoked_at=NULL WHERE tenant_id='test-tenant' AND river_user_id='user-b' AND group_id='project-a'",
     );
@@ -455,7 +488,7 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       "UPDATE leaf_foundation.sessions SET revoked_at=clock_timestamp() WHERE tenant_id='test-tenant' AND river_user_id='user-b'",
     );
     await expect(store.listStorageBindingsForActor(actorB, 'rc-a', 2)).resolves.toBeNull();
-    await expect(store.listInaccessibleIds(actorB)).resolves.toContain(holderChat.conversationId);
+    await expect(store.listInaccessibleIds(actorB, 'native-user-b')).resolves.toContain(holderChat.conversationId);
   });
 
   it('preserves the winning binding when a concurrent same-owner create compensates', async () => {

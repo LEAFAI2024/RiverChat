@@ -22,6 +22,7 @@ function setup() {
       ],
     ),
     listInaccessibleIds: jest.fn(async () => ['chat-b']),
+    getNativeUserId: jest.fn(() => 'native-user-a'),
   };
   return { deps, restrict: createRcHistoryRestriction(deps) };
 }
@@ -50,7 +51,7 @@ it('keeps only currently inaccessible RC chats out of ordinary history', async (
     mode: 'exclude',
     scopeKey: 'unselected',
   });
-  expect(deps.listInaccessibleIds).toHaveBeenCalledWith(actor);
+  expect(deps.listInaccessibleIds).toHaveBeenCalledWith(actor, 'native-user-a');
   expect(deps.listStorageBindingsForActor).not.toHaveBeenCalled();
 });
 

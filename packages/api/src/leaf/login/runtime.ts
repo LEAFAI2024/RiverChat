@@ -968,7 +968,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     conversationId: string,
     isNew: boolean,
     protocol: number,
-    allowRcWorkMessageMutation = false,
   ): Promise<boolean> => {
     if (!allowLeafGeneration(req, res, protocol, options.env)) return false;
     if (!options.isLeafUser(req)) return true;
@@ -976,7 +975,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     bindLeafFeatureAuthorizer(res, authorizeFeature);
     let rcOwner: AuthContext | undefined;
     let rcStorageOwnerId: string | null | undefined;
-    let rcProjectId: string | undefined;
     let rcCreationAttempted = false;
     let rcCreationToken: string | undefined;
     try {
@@ -1004,7 +1002,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           const verified = await verifyRcConversation(req, conversationId);
           if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
           rcStorageOwnerId = verified.binding.storageOwnerId;
-          rcProjectId = verified.binding.projectId;
         }
       } else {
         if (!hasBodyRcSelection && (rcId === undefined || rcVersion === undefined))
@@ -1037,23 +1034,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           const verified = await verifyRcConversation(req, conversationId);
           if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
           rcStorageOwnerId = verified.binding.storageOwnerId;
-          rcProjectId = verified.binding.projectId;
         }
       }
       if (
         rcStorageOwnerId !== undefined &&
         !isRcNativeStorageOwner(rcStorageOwnerId, options.getNativeUserId(req))
       ) {
-        if (!allowRcWorkMessageMutation || !rcProjectId) {
-          throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-        }
-        // Keep the authenticated actor as B; the verified binding supplies only
-        // the Mongo owner for this direct message mutation. Generation and resume
-        // keep the default fail-closed path.
-        res.locals.leafMessageStorageOwnerId = rcStorageOwnerId;
-        res.locals.leafScope = { type: 'single', groupIds: [rcProjectId] };
-        bindLeafGroupIds([rcProjectId]);
-        return true;
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
       }
       res.locals.leafScope = await conversations.capture(
         owner,
@@ -2001,7 +1988,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     authorizeMessageMutation: async (req, res, conversationId) => {
       if (req.method !== 'PUT' && req.method !== 'DELETE') return false;
       const protocol = req.get('X-LibreChat-Generation-Protocol') === '2' ? 2 : 1;
-      return captureConversation(req, res, conversationId, false, protocol, true);
+      return captureConversation(req, res, conversationId, false, protocol);
     },
     captureConversation,
     releaseNewConversation: async (req, conversationId) => {
@@ -2054,6 +2041,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         ...rcAuthorization,
         listStorageBindingsForActor: rcConversations.listStorageBindingsForActor,
         listInaccessibleIds: rcConversations.listInaccessibleIds,
+        getNativeUserId: options.getNativeUserId,
       }),
       getNativeUserId: options.getNativeUserId,
       isLeafUser: options.isLeafUser,

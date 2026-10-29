@@ -110,10 +110,13 @@ export function createRcConversationStore(pool: RcPool) {
       }
     },
     /** Lists RC chats the actor may not include in ordinary native history. */
-    async listInaccessibleIds(actorInput: RcConversationActor): Promise<string[]> {
+    async listInaccessibleIds(
+      actorInput: RcConversationActor,
+      nativeUserId: string,
+    ): Promise<string[]> {
       const actor = Object.freeze({ ...actorInput });
       if (
-        ![actor.tenantId, actor.riverUserId, actor.leafUserId].every(validId) ||
+        ![actor.tenantId, actor.riverUserId, actor.leafUserId, nativeUserId].every(validId) ||
         !/^[a-f0-9]{64}$/.test(actor.sessionId)
       )
         throw new Error('INVALID_RC_CONVERSATION_CONTEXT');
@@ -149,7 +152,7 @@ export function createRcConversationStore(pool: RcPool) {
         );
         return result.rows
           .filter(
-            (row) => !validId(row.storage_owner_id ?? '') || row.actor_is_authorized !== true,
+            (row) => row.storage_owner_id !== nativeUserId || row.actor_is_authorized !== true,
           )
           .map((row) => row.conversation_id);
       } finally {

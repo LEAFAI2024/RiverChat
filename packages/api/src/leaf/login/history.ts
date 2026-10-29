@@ -7,6 +7,7 @@ import { getLeafRequestSessionId } from './session';
 
 interface HistoryLease {
   context: AuthContext;
+  nativeUserId: string;
   conversationIds: string[];
   scopeKey: string;
   storageBindings: { conversationId: string; storageOwnerId: string }[];
@@ -78,13 +79,15 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
     await options.ready;
     const sessionId = getLeafRequestSessionId(req);
     if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
-    const context = await options.bridge.context(options.getNativeUserId(req), sessionId);
+    const nativeUserId = options.getNativeUserId(req);
+    const context = await options.bridge.context(nativeUserId, sessionId);
     const [groupIds, restricted] = await Promise.all([
       options.conversations.readableIds(context),
       options.restrictIds?.(req, context),
     ]);
+    if (options.getNativeUserId(req) !== nativeUserId) throw new FoundationError('SESSION_INVALID');
     if (!options.restrictIds)
-      return { context, conversationIds: groupIds, scopeKey: 'legacy', storageBindings: [] };
+      return { context, nativeUserId, conversationIds: groupIds, scopeKey: 'legacy', storageBindings: [] };
     if (
       !restricted ||
       !restricted.scopeKey ||
@@ -92,19 +95,29 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
       !['include', 'exclude'].includes(restricted.mode)
     )
       throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-    const allowed = new Set(restricted.ids);
-    const storageBindings = restricted.storageBindings ?? [];
+    const allBindings = restricted.storageBindings ?? [];
+    const foreignIds = new Set(
+      allBindings
+        .filter(({ storageOwnerId }) => storageOwnerId !== nativeUserId)
+        .map(({ conversationId }) => conversationId),
+    );
+    const allowed = new Set(restricted.ids.filter((id) => !foreignIds.has(id)));
+    const storageBindings = allBindings.filter(
+      ({ storageOwnerId }) => storageOwnerId === nativeUserId,
+    );
     const authorizedIds = new Set(storageBindings.map(({ conversationId }) => conversationId));
-    const conversationIds = groupIds.filter((id) =>
-      restricted.mode === 'include' ? allowed.has(id) : !allowed.has(id),
+    const conversationIds = groupIds.filter(
+      (id) =>
+        !foreignIds.has(id) && (restricted.mode === 'include' ? allowed.has(id) : !allowed.has(id)),
     );
     if (restricted.mode === 'include') {
-      for (const id of restricted.ids) {
+      for (const id of allowed) {
         if (authorizedIds.has(id) && !conversationIds.includes(id)) conversationIds.push(id);
       }
     }
     return {
       context,
+      nativeUserId,
       conversationIds,
       scopeKey: restricted.scopeKey,
       storageBindings,
@@ -138,7 +151,7 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
       if (!lease || !lease.conversationIds.includes(conversationId)) return undefined;
       return (
         lease.storageBindings.find((binding) => binding.conversationId === conversationId)
-          ?.storageOwnerId ?? options.getNativeUserId(req)
+          ?.storageOwnerId ?? lease.nativeUserId
       );
     },
     permits: (req, res, conversationId) => {
@@ -157,6 +170,7 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
         const current = await read(req);
         if (
           JSON.stringify(current.context) !== JSON.stringify(lease.context) ||
+          current.nativeUserId !== lease.nativeUserId ||
           current.scopeKey !== lease.scopeKey ||
           JSON.stringify(current.conversationIds) !== JSON.stringify(lease.conversationIds)
         ) {

@@ -10,7 +10,8 @@ interface Dependencies extends ActiveRcDependencies {
     rcId: string,
     version: number,
   ): Promise<{ conversationId: string; storageOwnerId: string }[] | null>;
-  listInaccessibleIds(actor: AuthContext): Promise<string[]>;
+  listInaccessibleIds(actor: AuthContext, nativeUserId: string): Promise<string[]>;
+  getNativeUserId(request: Request): string;
 }
 
 /** Produces a restriction for an RC-only route; the caller must enforce it on each read. */
@@ -39,7 +40,7 @@ export function createRcHistoryRestriction(deps: Dependencies) {
     const rcId = request.get('X-LEAF-RC-ID');
     const rawVersion = request.get('X-LEAF-RC-VERSION');
     if (rcId === undefined && rawVersion === undefined) {
-      const ids = await deps.listInaccessibleIds(current);
+      const ids = await deps.listInaccessibleIds(current, deps.getNativeUserId(request));
       return { ids, mode: 'exclude', scopeKey: 'unselected' };
     }
     if (rcId === undefined || rawVersion === undefined)

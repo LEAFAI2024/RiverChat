@@ -151,16 +151,18 @@ it('excludes legacy or malformed storage owners from ordinary history', async ()
       { conversation_id: 'trim', storage_owner_id: '\towner\n', actor_is_authorized: true },
       { conversation_id: 'long', storage_owner_id: 'x'.repeat(257), actor_is_authorized: true },
       { conversation_id: 'revoked', storage_owner_id: storageOwnerId, actor_is_authorized: false },
+      { conversation_id: 'prior-owner', storage_owner_id: 'another-native-owner', actor_is_authorized: true },
       { conversation_id: 'authorized', storage_owner_id: storageOwnerId, actor_is_authorized: true },
     ],
   });
 
-  await expect(f.store.listInaccessibleIds(actor)).resolves.toEqual([
+  await expect(f.store.listInaccessibleIds(actor, storageOwnerId)).resolves.toEqual([
     'legacy',
     'empty',
     'trim',
     'long',
     'revoked',
+    'prior-owner',
   ]);
   expect(f.query).toHaveBeenCalledWith(
     expect.stringContaining('actor_is_authorized'),

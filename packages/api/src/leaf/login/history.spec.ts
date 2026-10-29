@@ -5,6 +5,8 @@ import { FoundationError } from '../foundation/types';
 import { createLeafHistory } from './history';
 import { LEAF_SESSION_COOKIE } from './http';
 
+jest.mock('./http', () => ({ LEAF_SESSION_COOKIE: 'leaf_bridge' }));
+
 const compiled: {
   createLeafHistory: typeof createLeafHistory;
   LeafFoundationError: typeof FoundationError;
@@ -30,10 +32,12 @@ describe('native history authorization and late publication', () => {
   let readableIds: jest.Mock;
   let restrictIds: jest.Mock;
   let reportFailure: jest.Mock;
+  let nativeUserId: string;
   let app: express.Express;
 
   beforeEach(() => {
     ids = ['bound-a'];
+    nativeUserId = 'native-a';
     revoked = false;
     failure = false;
     nativeRead = jest.fn(async () => ['synthetic native data']);
@@ -56,7 +60,7 @@ describe('native history authorization and late publication', () => {
       bridge: { context },
       conversations: { readableIds },
       restrictIds,
-      getNativeUserId: () => 'native-a',
+      getNativeUserId: () => nativeUserId,
       isLeafUser: (req) => req.get('principal') !== 'local',
       reportFailure,
     });
@@ -89,6 +93,13 @@ describe('native history authorization and late publication', () => {
       const storageOwnerId = history.storageOwnerId(req, res, req.params.id);
       if (await history.verify(req, res)) res.json({ storageOwnerId });
     });
+    app.get('/switch-owner/:id', async (req, res) => {
+      if (!history.permits(req, res, req.params.id)) return;
+      nativeUserId = 'native-b';
+      const storageOwnerId = history.storageOwnerId(req, res, req.params.id);
+      await nativeRead(storageOwnerId);
+      if (await history.verify(req, res)) res.json({ storageOwnerId });
+    });
   });
 
   it('publishes only after acquiring and rechecking the same authenticated scope', async () => {
@@ -114,7 +125,7 @@ describe('native history authorization and late publication', () => {
     await request(app).get('/rc-b-chat').expect(403);
   });
 
-  it('uses the server-bound native owner for a transferred work chat while retaining current actor auth', async () => {
+  it('does not expose another native owner chat solely because an RC was assigned', async () => {
     restrictIds.mockResolvedValue({
       ids: ['old-owner-chat'],
       scopeKey: 'rc-transfer-with-owner',
@@ -122,8 +133,23 @@ describe('native history authorization and late publication', () => {
       storageBindings: [{ conversationId: 'old-owner-chat', storageOwnerId: 'native-owner-a' }],
     });
     const response = await request(app).get('/owner/old-owner-chat');
-    expect(response.status).toBe(200);
-    expect(response.body).toEqual({ storageOwnerId: 'native-owner-a' });
+    expect(response.status).toBe(403);
+  });
+
+  it('retains the current owner chat while excluding a transferred owner even if the group list contains both', async () => {
+    ids = ['own-chat', 'old-owner-chat'];
+    restrictIds.mockResolvedValue({
+      ids: [...ids],
+      scopeKey: 'mixed-owner-rc',
+      mode: 'include',
+      storageBindings: [
+        { conversationId: 'own-chat', storageOwnerId: 'native-a' },
+        { conversationId: 'old-owner-chat', storageOwnerId: 'native-owner-a' },
+      ],
+    });
+    expect((await request(app).get('/')).body.allowed).toEqual(['own-chat']);
+    expect((await request(app).get('/owner/own-chat')).body).toEqual({ storageOwnerId: 'native-a' });
+    expect((await request(app).get('/old-owner-chat')).status).toBe(403);
   });
 
   it('does not publish data if the RC restriction changes during the native read', async () => {
@@ -137,6 +163,23 @@ describe('native history authorization and late publication', () => {
     expect(response.status).toBe(403);
     expect(response.body).not.toHaveProperty('result');
     expect(response.body.error_code).toBe('HISTORY_SCOPE_CHANGED');
+  });
+
+  it('does not publish a read after the native user changes even if bridge context appears unchanged', async () => {
+    nativeRead.mockImplementationOnce(async () => {
+      nativeUserId = 'native-b';
+      return ['must not publish'];
+    });
+    const response = await request(app).get('/');
+    expect(response.status).toBe(403);
+    expect(response.body.result).toBeUndefined();
+  });
+
+  it('never selects a newly switched native user as the storage owner during a pending read', async () => {
+    const response = await request(app).get('/switch-owner/bound-a');
+    expect(nativeRead).toHaveBeenCalledWith('native-a');
+    expect(response.status).toBe(403);
+    expect(response.body.storageOwnerId).toBeUndefined();
   });
 
   it('rejects an invalid missing RC restriction instead of falling back to Group history', async () => {

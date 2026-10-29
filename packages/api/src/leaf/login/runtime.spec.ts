@@ -1370,13 +1370,13 @@ describe('RC reassigned work-chat message mutation authorization', () => {
         ),
     );
 
-  it('derives the mutation storage owner only from the verified RC conversation binding', async () => {
+  it('rejects mutation of a prior native owner chat after RC reassignment', async () => {
     const test = await createFixture('authenticated-river-user-42');
     const response = createRuntimeErrorResponse();
     try {
-      await expect(authorize(test, response)).resolves.toBe(true);
-      expect(response.locals.leafMessageStorageOwnerId).toBe('original-owner-a');
-      expect(response.locals.leafScope).toEqual({ type: 'single', groupIds: ['901'] });
+      await expect(authorize(test, response)).resolves.toBe(false);
+      expect(response.status).toHaveBeenCalledWith(403);
+      expect(response.locals.leafMessageStorageOwnerId).toBeUndefined();
       expect(test.connection.query).toHaveBeenCalledWith(
         expect.stringContaining('FROM leaf_foundation.rc_conversation_bindings'),
         ['runtime-test-tenant', conversationId],
