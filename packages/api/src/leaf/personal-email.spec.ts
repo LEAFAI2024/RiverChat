@@ -9,7 +9,7 @@ import {
 } from './personal-email';
 
 const actorId = '0123456789abcdef01234567';
-const account = { accountId: 17, email: 'owner@example.com', isDelegated: false };
+const account = { accountId: 17, emailAddress: 'owner@example.com', isDelegated: false };
 const mailbox = { databaseId: 31, name: 'INBOX', specialRole: 'inbox', shared: false };
 
 function setup(request?: jest.Mock) {
@@ -118,7 +118,7 @@ describe('personal Nextcloud email', () => {
   });
 
   it('reports multiple non-delegated accounts without selecting one', async () => {
-    const request = jest.fn().mockResolvedValue(new Response(JSON.stringify([account, { ...account, accountId: 18, email: 'second@example.com' }])));
+    const request = jest.fn().mockResolvedValue(new Response(JSON.stringify([account, { ...account, accountId: 18, emailAddress: 'second@example.com' }])));
     const { handlers, req, res } = setup(request);
     await handlers.listMailboxes(req as never, res as never);
     expect(res.status).toHaveBeenCalledWith(409);
@@ -127,7 +127,7 @@ describe('personal Nextcloud email', () => {
   });
 
   it('does not select an account when another account has unknown ownership', async () => {
-    const request = jest.fn().mockResolvedValue(new Response(JSON.stringify([account, { accountId: 18, email: 'second@example.com' }])));
+    const request = jest.fn().mockResolvedValue(new Response(JSON.stringify([account, { accountId: 18, emailAddress: 'second@example.com' }])));
     const { handlers, req, res } = setup(request);
     await handlers.listMailboxes(req as never, res as never);
     expect(res.status).toHaveBeenCalledWith(502);
@@ -483,14 +483,43 @@ describe('personal Nextcloud email', () => {
     const { handlers, req, res } = setup();
     await handlers.listMailboxes(req as never, res as never);
     expect(res.json).toHaveBeenCalledWith({
-      emailAddress: account.email,
+      emailAddress: account.emailAddress,
       mailboxes: [{ id: mailbox.databaseId, name: mailbox.name, specialRole: 'inbox' }],
     });
   });
 
   it.each([
+    { accountId: 17, isDelegated: false },
+    { accountId: 17, isDelegated: false, emailAddress: '   ' },
+    { accountId: 17, isDelegated: false, emailAddress: 123 },
+    { accountId: 17, isDelegated: false, email: 'owner@example.com' },
+  ])('rejects an owned account without a valid emailAddress %#', async (invalidAccount) => {
+    const request = jest.fn(async () => new Response(JSON.stringify([invalidAccount])));
+    const { handlers, req, res } = setup(request);
+    await handlers.listMailboxes(req as never, res as never);
+    expect(res.status).toHaveBeenCalledWith(502);
+    expect(res.json).toHaveBeenCalledWith({ success: false, error_code: 'PERSONAL_EMAIL_MAILBOXES_FAILED' });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('requests mailboxes only for the owned account when a delegated account exists', async () => {
+    const request = jest.fn(async (input: URL | RequestInfo) => {
+      const url = new URL(input.toString());
+      if (url.pathname.endsWith('/accounts')) {
+        return new Response(JSON.stringify([{ accountId: 99, isDelegated: true }, account]));
+      }
+      expect(url.searchParams.get('accountId')).toBe(String(account.accountId));
+      return new Response(JSON.stringify({ mailboxes: [mailbox] }));
+    });
+    const { handlers, req, res } = setup(request);
+    await handlers.listMailboxes(req as never, res as never);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it.each([
     [{ ...account, isDelegated: true }],
-    [{ accountId: account.accountId, email: account.email }],
+    [{ accountId: account.accountId, emailAddress: account.emailAddress }],
   ])('rejects delegated or unverified account ownership %#', async (accounts) => {
     const request = jest.fn(async () => new Response(JSON.stringify(accounts)));
     const { handlers, req, res } = setup(request);
@@ -519,7 +548,7 @@ describe('personal Nextcloud email', () => {
     });
     const { handlers, req, res } = setup(request);
     await handlers.listMailboxes(req as never, res as never);
-    expect(res.json).toHaveBeenCalledWith({ emailAddress: account.email, mailboxes: [{ id: 31, name: 'INBOX', specialRole: 'inbox' }] });
+    expect(res.json).toHaveBeenCalledWith({ emailAddress: account.emailAddress, mailboxes: [{ id: 31, name: 'INBOX', specialRole: 'inbox' }] });
     req.query.mailboxId = '44';
     await handlers.listMessages(req as never, res as never);
     expect(res.status).toHaveBeenCalledWith(403);

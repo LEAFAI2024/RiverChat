@@ -485,11 +485,11 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
 
   async function resolveOwnedAccount(emailUrl: string, credentials: Credentials) {
     const accounts = await nextcloudRequest<
-      Array<{ accountId?: number; email?: string; isDelegated?: boolean }>
+      Array<{ accountId?: number; emailAddress?: string; isDelegated?: boolean }>
     >(emailUrl, credentials, 'accounts');
     if (!Array.isArray(accounts) || accounts.some((account) =>
       !account || typeof account.isDelegated !== 'boolean' ||
-      (account.isDelegated === false && (!Number.isSafeInteger(account.accountId) || typeof account.email !== 'string' || !account.email.trim())),
+      (account.isDelegated === false && (!Number.isSafeInteger(account.accountId) || typeof account.emailAddress !== 'string' || !account.emailAddress.trim())),
     )) {
       throw new Error('PERSONAL_EMAIL_ACCOUNT_RESPONSE_INVALID');
     }
@@ -497,7 +497,7 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
       (account) =>
         account.isDelegated === false &&
         Number.isSafeInteger(account.accountId) &&
-        typeof account.email === 'string',
+        typeof account.emailAddress === 'string',
     );
     if (owned.length !== 1) throw new Error('PERSONAL_EMAIL_ACCOUNT_SELECTION_REQUIRED');
     return owned[0];
@@ -686,7 +686,7 @@ export function createPersonalEmailHandlers(deps: PersonalEmailDeps): {
         return res.status(409).json({ success: false, error_code: 'PERSONAL_EMAIL_NOT_CONNECTED' });
       const { account, mailboxes } = await getOwnedMailboxes(emailUrl, credentials);
       return res.status(200).json({
-        emailAddress: account.email,
+        emailAddress: account.emailAddress,
         mailboxes: mailboxes.map(({ databaseId, name, specialRole }) => ({
           id: databaseId,
           name,
