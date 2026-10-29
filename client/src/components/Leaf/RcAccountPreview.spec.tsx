@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import RcAccountPreview from './RcAccountPreview';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { leafRcSelectionQueryKey } from '~/data-provider/Leaf/requestRoom';
 import { requestRcPreview } from './rcPreviewTransport';
+import RcAccountPreview from './RcAccountPreview';
 
 jest.mock('@librechat/client', () => ({
   Button: ({
@@ -27,8 +28,35 @@ jest.mock('~/data-provider/Leaf/session', () => ({
 }));
 jest.mock('./rcPreviewTransport', () => ({ requestRcPreview: jest.fn() }));
 jest.mock('./RcAccountSelector', () => ({
-  RcAccountSelector: ({ state }: { state: { status: string } }) => (
-    <div data-testid="state">{state.status}</div>
+  RcAccountSelector: ({
+    state,
+    onSelect,
+  }: {
+    state: { status: string; accounts?: { id: string; version: number }[] };
+    onSelect: (selection: {
+      rcId: string;
+      assignmentVersion: number;
+      session: { accountId: string; generation: number };
+    }) => void;
+  }) => (
+    <>
+      <div data-testid="state">{state.status}</div>
+      {state.accounts?.map((account) => (
+        <button
+          key={account.id}
+          type="button"
+          onClick={() =>
+            onSelect({
+              rcId: account.id,
+              assignmentVersion: account.version,
+              session: { accountId: 'account', generation: 1 },
+            })
+          }
+        >
+          Select {account.id}
+        </button>
+      ))}
+    </>
   ),
 }));
 
@@ -63,6 +91,71 @@ it('reads assigned accounts without creating any RC', async () => {
   expect(request.mock.calls[0][0]).toBe('/api/auth/leaf/rc/accounts');
   expect(request.mock.calls[0][4]).toBeUndefined();
   expect(client.getMutationCache().getAll()).toHaveLength(0);
+});
+it('publishes only a context-confirmed selection into this tab QueryClient', async () => {
+  request
+    .mockResolvedValueOnce({
+      status: 200,
+      body: {
+        ok: true,
+        value: [{ id: 'rc-existing', projectId: 'site', projectName: 'Site', version: 3 }],
+      },
+    })
+    .mockResolvedValueOnce({
+      status: 200,
+      body: { ok: true, value: { id: 'rc-existing', projectId: 'site', version: 3 } },
+    });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderPreview(client);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_rc_preview_title' }));
+  await screen.findByRole('button', { name: 'Select rc-existing' });
+  fireEvent.click(screen.getByRole('button', { name: 'Select rc-existing' }));
+  await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('ready'));
+  await waitFor(() =>
+    expect(client.getQueryData(leafRcSelectionQueryKey('account'))).toEqual({
+      id: 'rc-existing',
+      version: 3,
+      accountId: 'account',
+      sessionGeneration: 1,
+    }),
+  );
+  expect(request.mock.calls[1][0]).toBe(
+    '/api/auth/leaf/rc/accounts/rc-existing/context?version=3',
+  );
+});
+it('removes a confirmed selection when the refreshed assignment version is stale', async () => {
+  request
+    .mockResolvedValueOnce({
+      status: 200,
+      body: {
+        ok: true,
+        value: [{ id: 'rc-existing', projectId: 'site', projectName: 'Site', version: 3 }],
+      },
+    })
+    .mockResolvedValueOnce({
+      status: 200,
+      body: { ok: true, value: { id: 'rc-existing', projectId: 'site', version: 3 } },
+    })
+    .mockResolvedValueOnce({
+      status: 200,
+      body: {
+        ok: true,
+        value: [{ id: 'rc-existing', projectId: 'site', projectName: 'Site', version: 4 }],
+      },
+    });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderPreview(client);
+  const toggle = screen.getByRole('button', { name: 'com_ui_rc_preview_title' });
+  fireEvent.click(toggle);
+  await screen.findByRole('button', { name: 'Select rc-existing' });
+  fireEvent.click(screen.getByRole('button', { name: 'Select rc-existing' }));
+  await waitFor(() => expect(client.getQueryData(leafRcSelectionQueryKey('account'))).toBeDefined());
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+  await waitFor(() =>
+    expect(client.getQueryData(leafRcSelectionQueryKey('account'))).toBeUndefined(),
+  );
 });
 it('reports an unauthorized list request without exposing accounts', async () => {
   request.mockResolvedValueOnce({ status: 403, body: null });

@@ -2,10 +2,16 @@ import { webcrypto } from 'node:crypto';
 import { QueryClient } from '@tanstack/react-query';
 import { QueryKeys } from 'librechat-data-provider';
 import type { CachedLeafContext } from './cache';
+import { getLeafRequestRoom, leafRcSelectionQueryKey } from './requestRoom';
 import { leafCache } from './cache';
-import { getLeafRequestRoom } from './requestRoom';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+let mockSessionGeneration = 1;
+jest.mock('./session', () => ({
+  captureLeafSession: (accountId: string) => ({ accountId, generation: mockSessionGeneration }),
+  isLeafSessionCurrent: (session: { accountId: string; generation: number }) =>
+    session.accountId === 'A' && session.generation === mockSessionGeneration,
+}));
 const user = { id: 'A', provider: 'leaf' };
 function context(groupId = '1'): CachedLeafContext {
   return {
@@ -40,6 +46,7 @@ function context(groupId = '1'): CachedLeafContext {
 describe('tab-local first-binding request selection', () => {
   let client: QueryClient;
   beforeEach(async () => {
+    mockSessionGeneration = 1;
     client = new QueryClient();
     leafCache.lock();
     await leafCache.unlock(
@@ -60,6 +67,46 @@ describe('tab-local first-binding request selection', () => {
     expect(getLeafRequestRoom(otherTab, user)).toEqual({ type: 'single', groupIds: ['2'] });
     expect(fetch).not.toHaveBeenCalled();
     otherTab.clear();
+  });
+  test('confirmed selection is isolated to its tab QueryClient', () => {
+    const otherTab = new QueryClient();
+    const selection = { id: 'rc-1', version: 7, accountId: 'A', sessionGeneration: 1 };
+    client.setQueryData(leafRcSelectionQueryKey('A'), selection);
+    expect(getLeafRequestRoom(client, user)).toEqual({
+      type: 'single',
+      groupIds: ['1'],
+      rcSelection: { id: 'rc-1', version: 7 },
+    });
+    expect(getLeafRequestRoom(otherTab, user)).toEqual({ type: 'single', groupIds: ['1'] });
+    otherTab.clear();
+  });
+  test('omits absent or stale tab selection and captures a detached payload hint', () => {
+    expect(getLeafRequestRoom(client, user)).toEqual({ type: 'single', groupIds: ['1'] });
+    client.setQueryData(leafRcSelectionQueryKey('A'), {
+      id: 'rc-old',
+      version: 2,
+      accountId: 'A',
+      sessionGeneration: 0,
+    });
+    expect(getLeafRequestRoom(client, user)).toEqual({ type: 'single', groupIds: ['1'] });
+    client.setQueryData(leafRcSelectionQueryKey('A'), {
+      id: 'rc-1',
+      version: 7,
+      accountId: 'A',
+      sessionGeneration: 1,
+    });
+    const payload = { leafRoom: getLeafRequestRoom(client, user) };
+    client.setQueryData(leafRcSelectionQueryKey('A'), {
+      id: 'rc-2',
+      version: 8,
+      accountId: 'A',
+      sessionGeneration: 1,
+    });
+    expect(payload.leafRoom).toEqual({
+      type: 'single',
+      groupIds: ['1'],
+      rcSelection: { id: 'rc-1', version: 7 },
+    });
   });
   test('returns detached selection so subsequent preference changes cannot drift request retries', () => {
     const value = context();

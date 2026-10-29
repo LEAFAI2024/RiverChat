@@ -157,6 +157,8 @@ export interface LeafCompleteReceivedHandoffResult {
 export interface LeafRoomRequest {
   type: 'single' | 'all-group';
   groupIds: string[];
+  /** Selection hint for a first conversation binding; never an authorization grant. */
+  rcSelection?: { id: string; version: number };
 }
 export interface LeafRoom extends LeafRoomRequest {
   state: 'READY' | 'REVOKED' | 'STALE' | 'SYNC_REQUIRED';

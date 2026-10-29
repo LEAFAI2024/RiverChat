@@ -1,18 +1,19 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@librechat/client';
+import { useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, apiBaseUrl, getTokenHeader, rcAccountsEndpoint } from 'librechat-data-provider';
+import type { RcSelection, RcSelectionState, RcSession } from './rcAccountChoice';
 import {
   captureLeafSession,
   isLeafSessionCurrent,
   subscribeLeafSession,
 } from '~/data-provider/Leaf/session';
-import useLocalize from '~/hooks/useLocalize';
-import { RcAccountSelector } from './RcAccountSelector';
-import { parseRcAccountsResponse } from './rcAccountChoice';
-import type { RcSelection, RcSelectionState, RcSession } from './rcAccountChoice';
 import { rcSelectionContextPath, verifyRcSelectionContext } from './rcSelectionContext';
+import { leafRcSelectionQueryKey } from '~/data-provider/Leaf/requestRoom';
+import { parseRcAccountsResponse } from './rcAccountChoice';
+import { RcAccountSelector } from './RcAccountSelector';
 import { requestRcPreview } from './rcPreviewTransport';
+import useLocalize from '~/hooks/useLocalize';
 
 type CheckStatus =
   | 'idle'
@@ -54,6 +55,9 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
     setSelection(null);
     setStatus('idle');
   }, []);
+  const clearConfirmedSelection = useCallback(() => {
+    queryClient.removeQueries(leafRcSelectionQueryKey(accountId));
+  }, [accountId, queryClient]);
   useLayoutEffect(() => {
     retire();
     setOpen(false);
@@ -63,7 +67,7 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
       epoch.current += 1;
       activeRequest.current?.abort();
     };
-  }, [accountId, generation, retire]);
+  }, [accountId, generation, retire, clearConfirmedSelection]);
   const load = async () => {
     retire();
     const captured = captureLeafSession(accountId);
@@ -95,18 +99,49 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
         !isLeafSessionCurrent(captured)
       )
         return;
-      publishState(parseRcAccountsResponse(response.status, response.body, captured));
+      const nextState = parseRcAccountsResponse(response.status, response.body, captured);
+      publishState(nextState);
+      const confirmed = queryClient.getQueryData<{
+        id: string;
+        version: number;
+        accountId: string;
+        sessionGeneration: number;
+      }>(leafRcSelectionQueryKey(accountId));
+      if (
+        confirmed &&
+        (nextState.status !== 'ready' ||
+          nextState.session.generation !== confirmed.sessionGeneration ||
+          !nextState.accounts.some(
+            (account) => account.id === confirmed.id && account.version === confirmed.version,
+          ))
+      ) {
+        clearConfirmedSelection();
+        selectedRef.current = null;
+        setSelection(null);
+      } else if (confirmed && nextState.status === 'ready') {
+        const restored: RcSelection = {
+          rcId: confirmed.id,
+          assignmentVersion: confirmed.version,
+          session: captured,
+        };
+        selectedRef.current = restored;
+        setSelection(restored);
+        setStatus('confirmed');
+      }
     } catch {
       if (
         !controller.signal.aborted &&
         epoch.current === requestId &&
         isLeafSessionCurrent(captured)
-      )
+      ) {
+        clearConfirmedSelection();
         publishState({ status: 'unavailable' });
+      }
     }
   };
   const choose = async (next: RcSelection) => {
     retire();
+    clearConfirmedSelection();
     const captured = captureLeafSession(accountId);
     const requestId = epoch.current;
     const controller = new AbortController();
@@ -145,11 +180,22 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
     ) {
       selectedRef.current = null;
       setSelection(null);
+      clearConfirmedSelection();
       publishState({ status: result.status });
       setStatus('idle');
       return;
     }
     setStatus(result.status);
+    if (result.status === 'confirmed') {
+      queryClient.setQueryData(leafRcSelectionQueryKey(accountId), {
+        id: result.context.id,
+        version: result.context.version,
+        accountId: captured.accountId,
+        sessionGeneration: captured.generation,
+      });
+    } else {
+      clearConfirmedSelection();
+    }
   };
   return (
     <div className="px-3 py-1 text-sm">
