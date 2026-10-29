@@ -1,4 +1,5 @@
 import type { LeafFoundation } from '../foundation/service';
+import { FoundationError } from '../foundation/types';
 import { verifyRcProjects } from './projects';
 
 describe('RC project verification', () => {
@@ -28,18 +29,19 @@ describe('RC project verification', () => {
     }
     expect(verifyUserGroupAccess).not.toHaveBeenCalled();
   });
-  it('fails closed if group access is unavailable or not verified', async () => {
+  it('excludes denied projects but fails closed if group access cannot be checked', async () => {
     const verifyUserGroupAccess = jest
       .fn()
-      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new FoundationError('ACCESS_NO_GROUP_ACCESS'))
+      .mockResolvedValueOnce(true)
       .mockRejectedValueOnce(new Error('offline'));
     const foundation = { verifyUserGroupAccess } as unknown as Pick<
       LeafFoundation,
       'verifyUserGroupAccess'
     >;
-    await expect(verifyRcProjects(foundation, actor, ['site'])).rejects.toThrow(
-      'RC_ACCESS_UNAVAILABLE',
-    );
+    await expect(verifyRcProjects(foundation, actor, ['denied-site', 'allowed-site'])).resolves.toEqual([
+      'allowed-site',
+    ]);
     await expect(verifyRcProjects(foundation, actor, ['site'])).rejects.toThrow('offline');
   });
   it('limits concurrent site checks to three', async () => {
@@ -60,15 +62,17 @@ describe('RC project verification', () => {
     expect(maximum).toBe(3);
     expect(verifyUserGroupAccess).toHaveBeenCalledTimes(4);
   });
-  it('does not start a later batch after an unverified site', async () => {
+  it('continues checking later batches after a denied site', async () => {
     const verifyUserGroupAccess = jest.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
     const foundation = { verifyUserGroupAccess } as unknown as Pick<
       LeafFoundation,
       'verifyUserGroupAccess'
     >;
-    await expect(
-      verifyRcProjects(foundation, actor, ['one', 'two', 'three', 'four']),
-    ).rejects.toThrow('RC_ACCESS_UNAVAILABLE');
-    expect(verifyUserGroupAccess).toHaveBeenCalledTimes(3);
+    await expect(verifyRcProjects(foundation, actor, ['one', 'two', 'three', 'four'])).resolves.toEqual([
+      'two',
+      'three',
+      'four',
+    ]);
+    expect(verifyUserGroupAccess).toHaveBeenCalledTimes(4);
   });
 });

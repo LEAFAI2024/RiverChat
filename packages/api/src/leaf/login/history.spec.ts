@@ -28,6 +28,7 @@ describe('native history authorization and late publication', () => {
   let nativeRead: jest.Mock;
   let context: jest.Mock;
   let readableIds: jest.Mock;
+  let restrictIds: jest.Mock;
   let reportFailure: jest.Mock;
   let app: express.Express;
 
@@ -45,10 +46,12 @@ describe('native history authorization and late publication', () => {
       if (failure) throw new Error('Synthetic database failure');
       return [...ids];
     });
+    restrictIds = jest.fn(async () => ({ ids: [...ids], scopeKey: 'test-rc', mode: 'include' as const }));
     const history = implementation.createLeafHistory({
       ready: Promise.resolve(),
       bridge: { context },
       conversations: { readableIds },
+      restrictIds,
       getNativeUserId: () => 'native-a',
       isLeafUser: (req) => req.get('principal') !== 'local',
       reportFailure,
@@ -85,6 +88,66 @@ describe('native history authorization and late publication', () => {
     expect(response.body.allowed).toEqual(['bound-a']);
     expect(nativeRead).toHaveBeenCalledWith(['bound-a']);
     expect(context).toHaveBeenCalledTimes(2);
+  });
+
+  it('intersects an RC restriction with group access before querying native history', async () => {
+    ids = ['rc-a-chat', 'rc-b-chat'];
+    restrictIds.mockResolvedValue({
+      ids: ['rc-a-chat', 'not-group-authorized'],
+      scopeKey: 'rc-a',
+      mode: 'include',
+    });
+    const response = await request(app).get('/');
+    expect(response.status).toBe(200);
+    expect(response.body.allowed).toEqual(['rc-a-chat']);
+    expect(nativeRead).toHaveBeenCalledWith(['rc-a-chat']);
+    await request(app).get('/rc-b-chat').expect(403);
+  });
+
+  it('does not publish data if the RC restriction changes during the native read', async () => {
+    ids = ['rc-a-chat', 'rc-b-chat'];
+    restrictIds.mockResolvedValue({ ids: ['rc-a-chat'], scopeKey: 'rc-a', mode: 'include' });
+    nativeRead.mockImplementation(async () => {
+      restrictIds.mockResolvedValue({ ids: ['rc-b-chat'], scopeKey: 'rc-b', mode: 'include' });
+      return ['stale synthetic data'];
+    });
+    const response = await request(app).get('/');
+    expect(response.status).toBe(403);
+    expect(response.body).not.toHaveProperty('result');
+    expect(response.body.error_code).toBe('HISTORY_SCOPE_CHANGED');
+  });
+
+  it('rejects an invalid missing RC restriction instead of falling back to Group history', async () => {
+    restrictIds.mockResolvedValue(undefined);
+    await request(app).get('/').expect(403);
+    expect(nativeRead).not.toHaveBeenCalled();
+  });
+
+  it('rejects a changed RC selection even when the allowed ID set is unchanged', async () => {
+    restrictIds.mockResolvedValue({ ids: [], scopeKey: 'rc-a', mode: 'include' });
+    nativeRead.mockImplementation(async () => {
+      restrictIds.mockResolvedValue({ ids: [], scopeKey: 'rc-b', mode: 'include' });
+      return ['stale synthetic data'];
+    });
+    const response = await request(app).get('/').expect(403);
+    expect(response.body.error_code).toBe('HISTORY_SCOPE_CHANGED');
+  });
+
+  it('fails closed when RC authorization fails before a native read', async () => {
+    restrictIds.mockRejectedValue(new Error('synthetic restriction failure'));
+    const response = await request(app).get('/').expect(503);
+    expect(response.body.error_code).toBe('LEAF_HISTORY_FAILED');
+    expect(nativeRead).not.toHaveBeenCalled();
+  });
+
+  it('does not publish native data if RC authorization fails during recheck', async () => {
+    nativeRead.mockImplementation(async () => {
+      restrictIds.mockRejectedValue(new Error('synthetic restriction failure'));
+      return ['stale synthetic data'];
+    });
+    const response = await request(app).get('/').expect(503);
+    expect(response.body).not.toHaveProperty('result');
+    expect(response.body.error_code).toBe('LEAF_HISTORY_FAILED');
   });
 
   it('exposes exact current LEAF visibility to workspace consumers without substituting native access', async () => {

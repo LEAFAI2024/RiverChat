@@ -51,8 +51,7 @@ export function createRcPersonalRouter(deps: Dependencies): Router {
       const projects = [...new Set(rows.map((row) => row.projectId))];
       const permitted = await deps.verifyProjects(actor, projects);
       if (
-        permitted.length !== projects.length ||
-        new Set(permitted).size !== projects.length ||
+        new Set(permitted).size !== permitted.length ||
         permitted.some((id) => !projects.includes(id))
       )
         throw new Error('INVALID_AUTHORITY_RESULT');

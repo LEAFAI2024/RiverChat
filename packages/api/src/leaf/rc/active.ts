@@ -81,9 +81,24 @@ export function createActiveRcVerifier(deps: ActiveRcDependencies) {
   };
 }
 
-/** Headers select a candidate only; no header value is identity or resource authorization. */
+/** Request selection is a candidate only; it is never identity or resource authorization. */
 export function createActiveRcResolver(deps: ActiveRcDependencies) {
   const verify = createActiveRcVerifier(deps);
-  return (request: Request): Promise<ActiveRcResult> =>
-    verify(request, request.get('X-LEAF-RC-ID'), request.get('X-LEAF-RC-VERSION'));
+  return (request: Request): Promise<ActiveRcResult> => {
+    const headerId = request.get('X-LEAF-RC-ID');
+    const headerVersion = request.get('X-LEAF-RC-VERSION');
+    const bodySelection = request.body?.leafRoom?.rcSelection as
+      | { id?: unknown; version?: unknown }
+      | undefined;
+    if (bodySelection === undefined) return verify(request, headerId, headerVersion);
+    if (
+      !bodySelection ||
+      typeof bodySelection.id !== 'string' ||
+      !Number.isSafeInteger(bodySelection.version) ||
+      (headerId !== undefined && headerId !== bodySelection.id) ||
+      (headerVersion !== undefined && headerVersion !== String(bodySelection.version))
+    )
+      return Promise.resolve({ ok: false, error: 'INVALID_SELECTION' });
+    return verify(request, bodySelection.id, String(bodySelection.version));
+  };
 }

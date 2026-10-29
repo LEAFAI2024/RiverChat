@@ -8,6 +8,7 @@ import { getLeafRequestSessionId } from './session';
 interface HistoryLease {
   context: AuthContext;
   conversationIds: string[];
+  scopeKey: string;
 }
 
 export interface LeafHistory {
@@ -23,6 +24,11 @@ interface HistoryOptions {
   ready: Promise<void>;
   bridge: Pick<LeafLoginBridge, 'context'>;
   conversations: Pick<LeafConversationStore, 'readableIds'>;
+  /** Optional additional request-scoped restriction, never an authorization grant. */
+  restrictIds?: (
+    req: Request,
+    context: AuthContext,
+  ) => Promise<{ ids: string[]; scopeKey: string; mode: 'include' | 'exclude' }>;
   getNativeUserId: (req: Request) => string;
   isLeafUser: (req: Request) => boolean;
   reportFailure: (code: string) => void;
@@ -63,7 +69,26 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
     const sessionId = getLeafRequestSessionId(req);
     if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
     const context = await options.bridge.context(options.getNativeUserId(req), sessionId);
-    return { context, conversationIds: await options.conversations.readableIds(context) };
+    const [groupIds, restricted] = await Promise.all([
+      options.conversations.readableIds(context),
+      options.restrictIds?.(req, context),
+    ]);
+    if (!options.restrictIds) return { context, conversationIds: groupIds, scopeKey: 'legacy' };
+    if (
+      !restricted ||
+      !restricted.scopeKey ||
+      !Array.isArray(restricted.ids) ||
+      !['include', 'exclude'].includes(restricted.mode)
+    )
+      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    const allowed = new Set(restricted.ids);
+    return {
+      context,
+      conversationIds: groupIds.filter((id) =>
+        restricted.mode === 'include' ? allowed.has(id) : !allowed.has(id),
+      ),
+      scopeKey: restricted.scopeKey,
+    };
   };
   const failure = (res: Response, error: Error): false => {
     const code = error instanceof FoundationError ? error.code : 'LEAF_HISTORY_FAILED';
@@ -102,6 +127,7 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
         const current = await read(req);
         if (
           JSON.stringify(current.context) !== JSON.stringify(lease.context) ||
+          current.scopeKey !== lease.scopeKey ||
           JSON.stringify(current.conversationIds) !== JSON.stringify(lease.conversationIds)
         ) {
           return reject(res, 'HISTORY_SCOPE_CHANGED');

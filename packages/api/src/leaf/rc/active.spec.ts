@@ -13,7 +13,15 @@ function fixture() {
   };
   const resolve = createActiveRcResolver(deps);
   const app = express();
+  app.use(express.json());
   app.get('/resource', async (req, res) => {
+    try {
+      res.json(await resolve(req));
+    } catch {
+      res.status(503).json({ error: 'unavailable' });
+    }
+  });
+  app.post('/resource', async (req, res) => {
     try {
       res.json(await resolve(req));
     } catch {
@@ -24,6 +32,30 @@ function fixture() {
     request(app).get('/resource').set('X-LEAF-RC-ID', 'RC-003').set('X-LEAF-RC-VERSION', '2');
   return { deps, app, get };
 }
+
+it('resolves an RC selection from the submitted leaf room as a non-authoritative hint', async () => {
+  const f = fixture();
+  const response = await request(f.app)
+    .post('/resource')
+    .send({ leafRoom: { rcSelection: { id: 'RC-003', version: 2 } } });
+  expect(response.body).toEqual({ ok: true, value: { id: 'RC-003', projectId: 'p1', version: 2 } });
+  expect(f.deps.getById).toHaveBeenCalledWith('t1', 'RC-003');
+  expect(f.deps.canAccessProject).toHaveBeenCalledWith(actor, 'p1');
+});
+
+it('rejects a stale body version or disagreement between body and headers', async () => {
+  const f = fixture();
+  const stale = await request(f.app)
+    .post('/resource')
+    .send({ leafRoom: { rcSelection: { id: 'RC-003', version: 1 } } });
+  expect(stale.body).toEqual({ ok: false, error: 'RC_ASSIGNMENT_CHANGED' });
+  const mismatch = await request(f.app)
+    .post('/resource')
+    .set('X-LEAF-RC-ID', 'RC-003')
+    .set('X-LEAF-RC-VERSION', '2')
+    .send({ leafRoom: { rcSelection: { id: 'RC-OTHER', version: 2 } } });
+  expect(mismatch.body).toEqual({ ok: false, error: 'INVALID_SELECTION' });
+});
 
 it('uses trusted session, holder and project rather than caller-supplied actor or project', async () => {
   const f = fixture();

@@ -10,17 +10,24 @@ export async function verifyRcProjects(
 ): Promise<string[]> {
   validateContext(actor);
   // Match the foundation's existing three-group refresh concurrency.
+  const permitted: string[] = [];
   for (let start = 0; start < projectIds.length; start += 3) {
     const batch = projectIds.slice(start, start + 3);
     const checks = await Promise.all(
-      batch.map((groupId) =>
-        foundation.verifyUserGroupAccess(
-          { tenantId: actor.tenantId, userId: actor.riverUserId, leafUserId: actor.leafUserId },
-          groupId,
-        ),
-      ),
+      batch.map(async (groupId) => {
+        try {
+          return await foundation.verifyUserGroupAccess(
+            { tenantId: actor.tenantId, userId: actor.riverUserId, leafUserId: actor.leafUserId },
+            groupId,
+          );
+        } catch (error) {
+          if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
+            return false;
+          throw error;
+        }
+      }),
     );
-    if (checks.some((allowed) => !allowed)) throw new FoundationError('RC_ACCESS_UNAVAILABLE');
+    checks.forEach((allowed, index) => allowed && permitted.push(batch[index]));
   }
-  return projectIds;
+  return permitted;
 }

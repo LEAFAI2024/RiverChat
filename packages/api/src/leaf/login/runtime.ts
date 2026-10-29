@@ -1,5 +1,6 @@
 import { Pool } from 'pg';
 import { Router } from 'express';
+import { randomUUID } from 'node:crypto';
 import {
   Permissions,
   PermissionTypes,
@@ -13,6 +14,7 @@ import {
   WhatsAppRegistryStore,
   bindLeafGroupIds,
   createRcAccountStore,
+  createRcConversationStore,
   createRcAssignmentWriter,
 } from '@librechat/data-schemas';
 import type { AuditLogMethods, SystemCapability } from '@librechat/data-schemas';
@@ -84,6 +86,7 @@ import {
   workOrderReadPermission,
 } from '../workorders/permissions';
 import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
+import { createRcConversationVerifier, matchesRcProjectScope } from '../rc/conversation';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
@@ -94,6 +97,7 @@ import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { createLeafReportGenerationTool } from '../mcp/report-generation';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
+import { FoundationError, validateContext } from '../foundation/types';
 import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
@@ -110,6 +114,7 @@ import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import { withFreshCapability } from '../rc/freshCapability';
 import { createVoiceAdminRouter } from '../../voice/admin';
 import { createRcAdminReadRouter } from '../rc/readRouter';
+import { createRcHistoryRestriction } from '../rc/history';
 import { registerShutdownTask } from '../../app/shutdown';
 import { VoiceSettingsStore } from '../../voice/settings';
 import { createActionPrincipalGuard } from './principal';
@@ -120,8 +125,8 @@ import { LeafConversationStore } from './conversations';
 import { createContactsRouter } from '../contacts/http';
 import { LeafFoundation } from '../foundation/service';
 import { executeAuthorizedWorkSql } from '../work/sql';
-import { FoundationError } from '../foundation/types';
 import { createRcRuntimeRouter } from '../rc/runtime';
+import { createActiveRcResolver } from '../rc/active';
 import { createVoiceRouter } from '../../voice/http';
 import { LeafWorkService } from '../work/service';
 import { LeafWorkClient } from '../work/client';
@@ -414,6 +419,33 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   const rcStore = createRcAccountStore(rcPool, (connection, actor, projectId) =>
     foundation.selectedSnapshotUsable(connection, actor, projectId),
   );
+  const rcConversations = createRcConversationStore(rcPool);
+  const rcCreationTokens = new WeakMap<Request, Map<string, string>>();
+  const rcAuthorization = {
+    context: async (request: Request) => {
+      const sessionId = getLeafRequestSessionId(request);
+      if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+      return bridge.context(options.getNativeUserId(request), sessionId);
+    },
+    getById: (tenantId: string, id: string) => rcStore.getById(tenantId, id),
+    canAccessProject: async (actor: AuthContext, projectId: string) => {
+      try {
+        validateContext(actor);
+        return await foundation.verifyUserGroupAccess(
+          { tenantId: actor.tenantId, userId: actor.riverUserId, leafUserId: actor.leafUserId },
+          projectId,
+        );
+      } catch (error) {
+        if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS') return false;
+        throw error;
+      }
+    },
+  };
+  const resolveActiveRc = createActiveRcResolver(rcAuthorization);
+  const verifyRcConversation = createRcConversationVerifier({
+    ...rcAuthorization,
+    findBinding: rcConversations.findBinding,
+  });
   const rcAdminRouter = Router();
   rcAdminRouter.use(
     createRcAdminReadRouter({
@@ -924,6 +956,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     if (!options.isLeafUser(req)) return true;
     const authorizeFeature = createLeafFeatureAuthorizer(req, options);
     bindLeafFeatureAuthorizer(res, authorizeFeature);
+    let rcOwner: AuthContext | undefined;
+    let rcCreationAttempted = false;
+    let rcCreationToken: string | undefined;
     try {
       await ready;
       await prepareLeafRequestSession(
@@ -937,6 +972,49 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       const sessionId = getLeafRequestSessionId(req);
       if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
       const owner = await bridge.context(options.getNativeUserId(req), sessionId);
+      rcOwner = owner;
+      const rcId = req.get('X-LEAF-RC-ID');
+      const rcVersion = req.get('X-LEAF-RC-VERSION');
+      const hasBodyRcSelection = req.body?.leafRoom?.rcSelection !== undefined;
+      const hasRcSelection =
+        rcId !== undefined || rcVersion !== undefined || hasBodyRcSelection;
+      const binding = await rcConversations.findBinding(owner.tenantId, conversationId);
+      if (!hasRcSelection) {
+        if (isNew && binding) throw new FoundationError('CONVERSATION_SCOPE_CONFLICT');
+        if (!isNew && binding) {
+          const verified = await verifyRcConversation(req, conversationId);
+          if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        }
+      } else {
+        if (!hasBodyRcSelection && (rcId === undefined || rcVersion === undefined))
+          throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        const selection = await resolveActiveRc(req);
+        if (!selection.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        if (isNew) {
+          if (binding) throw new FoundationError('CONVERSATION_SCOPE_CONFLICT');
+          if (!matchesRcProjectScope(req.body?.leafRoom, selection.value.projectId))
+            throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+          rcCreationAttempted = true;
+          rcCreationToken = randomUUID();
+          let requestTokens = rcCreationTokens.get(req);
+          if (!requestTokens) {
+            requestTokens = new Map();
+            rcCreationTokens.set(req, requestTokens);
+          }
+          requestTokens.set(conversationId, rcCreationToken);
+          const created = await rcConversations.createNew(
+            owner,
+            selection.value.id,
+            selection.value.version,
+            conversationId,
+            rcCreationToken,
+          );
+          if (!created) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        } else {
+          const verified = await verifyRcConversation(req, conversationId);
+          if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        }
+      }
       res.locals.leafScope = await conversations.capture(
         owner,
         conversationId,
@@ -946,6 +1024,22 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       bindLeafGroupIds(res.locals.leafScope.groupIds);
       return true;
     } catch (error) {
+      if (rcCreationAttempted && rcOwner) {
+        try {
+          if (!rcCreationToken) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+          const released = await rcConversations.releaseNew(
+            rcOwner.tenantId,
+            rcOwner.riverUserId,
+            conversationId,
+            rcCreationToken,
+          );
+          if (!released) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        } catch {
+          reportFailureSafely(options.reportFailure, 'LEAF_RC_BINDING_COMPENSATION_FAILED');
+        } finally {
+          rcCreationTokens.get(req)?.delete(conversationId);
+        }
+      }
       const code = error instanceof FoundationError ? error.code : 'LEAF_CONVERSATION_SCOPE_FAILED';
       reportFailureSafely(options.reportFailure, code);
       res.setHeader('X-LibreChat-Generation-Protocol', String(protocol));
@@ -1870,7 +1964,31 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       const sessionId = getLeafRequestSessionId(req);
       if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
       const owner = await bridge.context(options.getNativeUserId(req), sessionId);
-      await conversations.releaseNew(owner, conversationId);
+      const creationToken = rcCreationTokens.get(req)?.get(conversationId);
+      if (creationToken) {
+        try {
+          if (
+            !(await rcConversations.releaseNew(
+              owner.tenantId,
+              owner.riverUserId,
+              conversationId,
+              creationToken,
+            ))
+          )
+            throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        } finally {
+          rcCreationTokens.get(req)?.delete(conversationId);
+        }
+      } else {
+        if (
+          !(await rcConversations.releaseUnboundNew(
+            owner.tenantId,
+            owner.riverUserId,
+            conversationId,
+          ))
+        )
+          throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      }
     },
     addConversationWorkContext,
     resolveWorkspaceWakeAuthority: async (nativeUserId, sessionHash) => {
@@ -1887,6 +2005,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       ready,
       bridge,
       conversations,
+      restrictIds: createRcHistoryRestriction({
+        ...rcAuthorization,
+        listForActor: rcConversations.listForActor,
+        listInaccessibleIds: rcConversations.listInaccessibleIds,
+      }),
       getNativeUserId: options.getNativeUserId,
       isLeafUser: options.isLeafUser,
       reportFailure: options.reportFailure,

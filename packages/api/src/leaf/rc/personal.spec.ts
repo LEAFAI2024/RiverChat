@@ -67,13 +67,22 @@ describe('personal RC accounts', () => {
     expect(f.context).toHaveBeenCalledTimes(2);
   });
 
-  it('never shows an assignment outside B project access', async () => {
+  it('omits an assignment outside B project access while returning allowed assignments', async () => {
     const f = setup();
     f.verifyProjects.mockResolvedValueOnce([]);
-    expect((await request(f.app).get('/rc/accounts')).body).toEqual({
-      ok: false,
-      error: 'RC_ACCESS_UNAVAILABLE',
-    });
+    expect((await request(f.app).get('/rc/accounts')).body).toEqual({ ok: true, value: [] });
+  });
+
+  it('keeps allowed RC choices when one assigned project is no longer accessible', async () => {
+    const f = setup();
+    const other = { ...account, id: 'RC-004', projectId: 'site-2', projectName: 'Site 2' };
+    f.list.mockResolvedValue([account, other]);
+    f.verifyProjects.mockResolvedValue(['site']);
+    const result = await request(f.app).get('/rc/accounts');
+    expect(result.status).toBe(200);
+    expect(result.body.value).toEqual([
+      { id: 'RC-003', projectId: 'site', projectName: 'Site', version: 2 },
+    ]);
   });
 
   it('does not return results if authority is unavailable or a tenant is wrong', async () => {
