@@ -30,6 +30,12 @@ import type { TodoMethods } from './todo';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
 import { createScheduleMCPConsentStorage } from './scheduleConsent';
 import { createCompanyMailboxMethods } from './companyMailbox';
+import { createNextcloudFileResourceMethods } from './nextcloudFileResource';
+import type {
+  NextcloudFileResourceMethods,
+  NextcloudFileResourceInput,
+  UpdateNextcloudFileResourceInput,
+} from './nextcloudFileResource';
 export { createScheduleMCPConsentStorage } from './scheduleConsent';
 export type { ScheduleMCPConsentStorage, ScheduleConsentSnapshot } from './scheduleConsent';
 import type {
@@ -370,6 +376,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   AgentQueuedTurnMethods &
   NotebookMethods &
   CompanyMailboxMethods &
+  NextcloudFileResourceMethods &
   TodoMethods &
   WorkHandoffMethods &
   WorkHandoffDraftMethods &
@@ -612,6 +619,7 @@ export function createMethods(
     ...createWorkspaceMethods(mongoose),
     ...createToolApprovalGrantMethods(mongoose),
     ...createCompanyMailboxMethods(mongoose),
+    ...createNextcloudFileResourceMethods(mongoose),
     ...createSessionMethods(mongoose),
     ...createTokenMethods(mongoose),
     ...createTokenListMethods(mongoose),
@@ -769,6 +777,9 @@ export type {
   CompanyMailboxGroup,
   CompanyMailboxGroupDetails,
   CompanyMailboxGroupMember,
+  NextcloudFileResourceMethods,
+  NextcloudFileResourceInput,
+  UpdateNextcloudFileResourceInput,
   TodoMethods,
   AgentTriggerProducerLeaseStatus,
   AgentEventActorReceiptMetric,

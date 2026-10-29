@@ -12,6 +12,7 @@ import {
   WhatsAppAccessStore,
   WhatsAppCompanyPolicyStore,
   WhatsAppRegistryStore,
+  LeafProjectDirectoryStore,
   bindLeafGroupIds,
   createRcAccountStore,
   createRcConversationStore,
@@ -290,6 +291,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   workIdPushRouter: Router;
   voiceAdminRouter: Router;
   whatsappCompanyLineAdminRouter: Router;
+  listNextcloudProjects: (tenantId: string) => Promise<Array<{ groupId: string; name: string }>>;
+  listNextcloudProjectMembers: (
+    tenantId: string,
+    projectId: string,
+  ) => Promise<Array<{ userId: string; name: string; email: string }>>;
+  isNextcloudProjectMember: (
+    req: Request,
+    tenantId: string,
+    projectId: string,
+    riverUserId: string,
+  ) => Promise<boolean>;
   actionGovernanceAdminRouter: Router;
   rcAdminRouter: Router;
   whatsAppActionTerminalHandler?: WhatsAppActionTerminalHandler;
@@ -336,6 +348,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       workIdPushRouter: Router(),
       voiceAdminRouter: Router(),
       whatsappCompanyLineAdminRouter: Router(),
+      listNextcloudProjects: async () => {
+        throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
+      },
+      listNextcloudProjectMembers: async () => {
+        throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
+      },
+      isNextcloudProjectMember: async () => {
+        throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
+      },
       actionGovernanceAdminRouter: Router(),
       rcAdminRouter: Router().use((_req, res) => {
         res.status(503).json({ ok: false, error: 'RC_STORAGE_UNAVAILABLE' });
@@ -417,6 +438,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30000,
   });
+  const nextcloudProjectDirectory = new LeafProjectDirectoryStore(pool);
   const rcPool = {
     connect: async () => {
       const client = await pool.connect();
@@ -1960,6 +1982,31 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       reportFailure: options.reportFailure,
     }),
     whatsappCompanyLineAdminRouter,
+    listNextcloudProjects: async (tenantId) => {
+      await ready;
+      const trustedTenantId = required('LEAF_TENANT_ID');
+      if (tenantId !== trustedTenantId) throw new FoundationError('SESSION_INVALID');
+      return nextcloudProjectDirectory.listProjects(trustedTenantId);
+    },
+    listNextcloudProjectMembers: async (tenantId, projectId) => {
+      await ready;
+      const trustedTenantId = required('LEAF_TENANT_ID');
+      if (tenantId !== trustedTenantId) throw new FoundationError('SESSION_INVALID');
+      return nextcloudProjectDirectory.listMembers(trustedTenantId, projectId);
+    },
+    isNextcloudProjectMember: async (req, tenantId, projectId, riverUserId) => {
+      await ready;
+      const trustedTenantId = required('LEAF_TENANT_ID');
+      if (tenantId !== trustedTenantId || !options.isLeafUser(req)) return false;
+      const sessionId = getLeafRequestSessionId(req);
+      if (typeof sessionId !== 'string') return false;
+      const actor = await bridge.context(options.getNativeUserId(req), sessionId);
+      if (actor.tenantId !== trustedTenantId || actor.riverUserId !== riverUserId) return false;
+      return foundation.verifyUserGroupAccess(
+        { tenantId: actor.tenantId, userId: actor.riverUserId, leafUserId: actor.leafUserId },
+        projectId,
+      );
+    },
     actionGovernanceAdminRouter,
     rcAdminRouter,
     whatsAppActionTerminalHandler: whatsAppActions?.terminalHandler,

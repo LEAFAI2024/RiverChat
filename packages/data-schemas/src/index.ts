@@ -123,6 +123,8 @@ export {
   digestMCPAuthorityValue,
 } from './methods';
 export { WorkHandoffConflictError } from './methods';
+export type { NextcloudFileResourceInput } from './methods/nextcloudFileResource';
+export type { NextcloudFileResourceRecord } from './types/nextcloudFileResource';
 export { WorkHandoffClaimNotCurrentError, WorkHandoffDraftConflictError } from './methods';
 export type { WorkHandoffDraftMethods } from './methods';
 export type {
@@ -205,6 +207,14 @@ export {
   WHATSAPP_COMPANY_ACCESS_SCHEMA,
   companyLineAccessSql,
 } from './methods/whatsappAccess';
+export {
+  LeafProjectDirectoryError,
+  LeafProjectDirectoryStore,
+} from './methods/leafProjectDirectory';
+export type {
+  LeafProjectDirectoryEntry,
+  LeafProjectDirectoryMember,
+} from './methods/leafProjectDirectory';
 export type {
   WhatsAppProjectLine,
   WhatsAppProjectLineWrite,

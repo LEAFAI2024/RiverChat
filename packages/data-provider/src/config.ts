@@ -4285,6 +4285,18 @@ export const configSchema = z.object({
     })),
   notebook: notebookConfigSchema,
   workspace: workspaceConfigSchema.default(() => workspaceConfigSchema.parse({})),
+  /** Bounds the server-side WebDAV directory reads used by the native Files workspace. */
+  nextcloudFiles: z
+    .object({
+      requestTimeoutMs: z.number().int().min(1_000).max(60_000).default(15_000),
+      maxDirectoryResponseBytes: z.number().int().min(65_536).max(8_388_608).default(2_097_152),
+      /** Maximum size buffered for a preview or download from the assigned Nextcloud folder. */
+      maxFileBytes: z.number().int().min(65_536).max(52_428_800).default(10_485_760),
+      /** Explicit private Nextcloud host:port exemptions for trusted on-prem deployments. */
+      allowedAddresses: z.array(z.string()).default([]),
+    })
+    .strict()
+    .default({}),
   secureImageLinks: z.boolean().optional(),
   imageOutputType: z.nativeEnum(EImageOutputType).default(EImageOutputType.PNG),
   conversationList: conversationListConfigSchema.default(() =>

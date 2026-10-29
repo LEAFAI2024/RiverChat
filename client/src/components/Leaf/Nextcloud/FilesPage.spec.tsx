@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import FilesPage from './FilesPage';
 
 let mockAllowed = true;
+jest.mock('./FilesWorkspace', () => () => <div>{'Files workspace'}</div>);
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({
     roles: { MANAGER: {} },
@@ -23,14 +24,13 @@ beforeEach(() => {
   mockAllowed = true;
 });
 
-it('composes only the Files native layout through the shared guarded shell', () => {
+it('opens the Files workspace through the shared guarded shell', () => {
   render(
     <MemoryRouter initialEntries={['/nextcloud/files']}>
       <FilesPage />
     </MemoryRouter>,
   );
-  expect(screen.getByRole('heading', { name: 'com_ui_nextcloud_files' })).toBeInTheDocument();
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_native_api_unavailable');
+  expect(screen.getByText('Files workspace')).toBeInTheDocument();
   expect(document.querySelector('iframe')).toBeNull();
 });
 

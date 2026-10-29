@@ -558,6 +558,75 @@ async function createWorkRuntimeFixture(
   };
 }
 
+describe('Nextcloud Files project access', () => {
+  it('binds the request to the LEAF session and verifies current access', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true);
+    const context = jest.spyOn(LeafLoginBridge.prototype, 'context').mockResolvedValue({
+      tenantId: 'runtime-test-tenant',
+      riverUserId: 'authenticated-river-user-42',
+      leafUserId: '61',
+      sessionId: 'b'.repeat(64),
+    });
+    const verify = jest
+      .spyOn(LeafFoundation.prototype, 'verifyUserGroupAccess')
+      .mockResolvedValue(true);
+    try {
+      const { runtime, request } = fixture;
+      await expect(
+        runtime.isNextcloudProjectMember(
+          request,
+          'runtime-test-tenant',
+          '764',
+          'authenticated-river-user-42',
+        ),
+      ).resolves.toBe(true);
+      expect(verify).toHaveBeenCalledWith(
+        {
+          tenantId: 'runtime-test-tenant',
+          userId: 'authenticated-river-user-42',
+          leafUserId: '61',
+        },
+        '764',
+      );
+      verify.mockResolvedValueOnce(false);
+      await expect(
+        runtime.isNextcloudProjectMember(
+          request,
+          'runtime-test-tenant',
+          '764',
+          'authenticated-river-user-42',
+        ),
+      ).resolves.toBe(false);
+      verify.mockClear();
+      await expect(
+        runtime.isNextcloudProjectMember(
+          request,
+          'other-tenant',
+          '764',
+          'authenticated-river-user-42',
+        ),
+      ).resolves.toBe(false);
+      await expect(
+        runtime.isNextcloudProjectMember(request, 'runtime-test-tenant', '764', 'other-user'),
+      ).resolves.toBe(false);
+      expect(verify).not.toHaveBeenCalled();
+      context.mockRejectedValueOnce(new Error('LEAF unavailable'));
+      await expect(
+        runtime.isNextcloudProjectMember(
+          request,
+          'runtime-test-tenant',
+          '764',
+          'authenticated-river-user-42',
+        ),
+      ).rejects.toThrow('LEAF unavailable');
+    } finally {
+      context.mockRestore();
+      verify.mockRestore();
+      await fixture.dispose();
+    }
+  });
+});
+
 describe('governed WhatsApp fresh role authorization', () => {
   it.each(['READ', 'UPDATE', 'lookup_failure'] as const)(
     'rechecks %s after admission before any source, fence or sender',

@@ -1,6 +1,7 @@
 import { createAgentQueuedTurnModel, createAgentQueuedTurnSequenceModel } from './queuedTurn';
 import { createMemoryCoreCaptureModel, createMemoryCoreOwnerModel } from './memorycore';
 import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
+import { createNextcloudFileResourceModel } from './nextcloudFileResource';
 import { createScheduleModel, createScheduleRunModel } from './schedule';
 import { getTenantIndexMigrationHint } from '~/migrations/tenantIndexes';
 import { createSkillSyncCredentialModel } from './skillSyncCredential';
@@ -95,6 +96,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   SkillUploadIntent: ReturnType<typeof createSkillUploadIntentModel>;
   SkillSyncCredential: ReturnType<typeof createSkillSyncCredentialModel>;
   CompanyMailbox: ReturnType<typeof createCompanyMailboxModel>;
+  NextcloudFileResource: ReturnType<typeof createNextcloudFileResourceModel>;
   SkillSyncStatus: ReturnType<typeof createSkillSyncStatusModel>;
   ConversationTag: ReturnType<typeof createConversationTagModel>;
   SharedLink: ReturnType<typeof createSharedLinkModel>;
@@ -155,6 +157,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     SkillUploadIntent: createSkillUploadIntentModel(mongoose),
     SkillSyncCredential: createSkillSyncCredentialModel(mongoose),
     CompanyMailbox: createCompanyMailboxModel(mongoose),
+    NextcloudFileResource: createNextcloudFileResourceModel(mongoose),
     SkillSyncStatus: createSkillSyncStatusModel(mongoose),
     ConversationTag: createConversationTagModel(mongoose),
     SharedLink: createSharedLinkModel(mongoose),

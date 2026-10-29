@@ -26,7 +26,7 @@ it('keeps every route adapter behind the shared access gate', () => {
 });
 
 it('passes the connection state to a module only after shared access checks', () => {
-  const content = jest.fn(() => <p>Module content</p>);
+  const content = jest.fn(() => <p>{'Module content'}</p>);
   render(
     <MemoryRouter initialEntries={['/nextcloud/email']}>
       <NextcloudWorkspace>{content}</NextcloudWorkspace>
@@ -41,7 +41,7 @@ it('passes the connection state to a module only after shared access checks', ()
 
 it('does not instantiate module content when shared access is denied', () => {
   mockHasAccess.mockReturnValue(false);
-  const content = jest.fn(() => <p>Protected module</p>);
+  const content = jest.fn(() => <p>{'Protected module'}</p>);
   render(
     <MemoryRouter initialEntries={['/nextcloud/email']}>
       <NextcloudWorkspace>{content}</NextcloudWorkspace>
@@ -67,6 +67,7 @@ jest.mock('~/hooks/Roles/useHasAccess', () => ({
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: (...args: unknown[]) => mockGetStartupConfig(...args),
 }));
+jest.mock('./FilesWorkspace', () => () => <div>{'Files workspace'}</div>);
 
 beforeEach(() => {
   mockHasAccess.mockReturnValue(true);
@@ -111,7 +112,6 @@ it('uses the compact header only for Email, preserving Files and Calendar header
 
 it.each([
   ['/nextcloud/email', 'NEXTCLOUD_EMAIL', 'com_ui_nextcloud_email'],
-  ['/nextcloud/files', 'NEXTCLOUD_FILES', 'com_ui_nextcloud_files'],
   ['/nextcloud/calendar', 'NEXTCLOUD_CALENDAR', 'com_ui_nextcloud_calendar'],
 ])('renders a native %s page and never frames Nextcloud', (path, permissionType, titleKey) => {
   mockGetStartupConfig.mockReturnValue({
@@ -139,6 +139,36 @@ it.each([
   expect(document.querySelector('iframe')).not.toBeInTheDocument();
   expect(mockHasAccess).toHaveBeenCalledWith({ permissionType, permission: 'USE' });
   expect(mockHasAccess).toHaveBeenCalledWith({ permissionType, permission: 'READ' });
+});
+
+it('renders the files workspace on the files route after permission checks', () => {
+  render(
+    <MemoryRouter initialEntries={['/nextcloud/files']}>
+      <NextcloudWorkspace />
+    </MemoryRouter>,
+  );
+
+  expect(screen.getByText('Files workspace')).toBeInTheDocument();
+  expect(mockHasAccess).toHaveBeenCalledWith({
+    permissionType: 'NEXTCLOUD_FILES',
+    permission: 'USE',
+  });
+  expect(mockHasAccess).toHaveBeenCalledWith({
+    permissionType: 'NEXTCLOUD_FILES',
+    permission: 'READ',
+  });
+});
+
+it('does not render the files workspace without read permission', () => {
+  mockHasAccess.mockReturnValueOnce(true).mockReturnValueOnce(false);
+  render(
+    <MemoryRouter initialEntries={['/nextcloud/files']}>
+      <NextcloudWorkspace />
+    </MemoryRouter>,
+  );
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
+  expect(screen.queryByText('Files workspace')).not.toBeInTheDocument();
 });
 
 it('shows a setup warning in the native page when its app URL is missing', () => {

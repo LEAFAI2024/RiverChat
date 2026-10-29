@@ -120,6 +120,8 @@ export const AUDIT_ACTIONS = [
   'company_mailbox.created',
   'company_mailbox.updated',
   'company_mailbox.grants_changed',
+  'nextcloud_files_resource.created',
+  'nextcloud_files_resource.updated',
   'passkey.registered',
   'passkey.removed',
   /** Reads of the audit log itself and retention purges. */
@@ -171,6 +173,8 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'company_mailbox.created': 'credential',
   'company_mailbox.updated': 'credential',
   'company_mailbox.grants_changed': 'credential',
+  'nextcloud_files_resource.created': 'credential',
+  'nextcloud_files_resource.updated': 'credential',
   'passkey.registered': 'auth',
   'passkey.removed': 'auth',
   'audit.read': 'audit',

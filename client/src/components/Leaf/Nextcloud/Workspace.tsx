@@ -8,6 +8,7 @@ import { WorkspaceHeader, ConnectionNotice } from './WorkspacePrimitives';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { useGetStartupConfig } from '~/data-provider';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
+import FilesWorkspace from './FilesWorkspace';
 
 const appByPath = {
   '/nextcloud/email': {
@@ -98,6 +99,15 @@ export default function NextcloudWorkspace({
       <div className="p-4">
         <Alert variant="warning">{localize('com_ui_leaf_feature_denied')}</Alert>
       </div>
+    );
+  }
+
+  if (app.permissionType === PermissionTypes.NEXTCLOUD_FILES) {
+    return (
+      <main className="flex h-full min-h-0 flex-col">
+        <WorkspaceHeader title={app.titleKey} icon={AppIcon} localize={localize} />
+        <FilesWorkspace />
+      </main>
     );
   }
 

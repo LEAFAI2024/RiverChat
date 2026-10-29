@@ -11,6 +11,8 @@ const adminRcAccounts = require('./admin/rc-accounts');
 const adminActionGovernance = require('./admin/action-governance');
 const adminCompanyMailboxes = require('./admin/company-mailboxes');
 const companyEmail = require('./company-email');
+const adminNextcloudFiles = require('./admin/nextcloud-files');
+const nextcloudFiles = require('./nextcloud-files');
 const adminLangfuse = require('./admin/langfuse');
 const adminGrants = require('./admin/grants');
 const adminGroups = require('./admin/groups');
@@ -72,6 +74,8 @@ module.exports = {
   adminActionGovernance,
   adminCompanyMailboxes,
   companyEmail,
+  adminNextcloudFiles,
+  nextcloudFiles,
   adminLangfuse,
   adminGrants,
   adminGroups,
