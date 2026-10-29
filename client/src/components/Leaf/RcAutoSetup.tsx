@@ -13,6 +13,7 @@ import {
   isLeafSessionCurrent,
   subscribeLeafSession,
 } from '~/data-provider/Leaf/session';
+import { refreshCurrentLeafRcSelection } from '~/data-provider/Leaf/selection';
 import useLocalize from '~/hooks/useLocalize';
 
 type Room = { type: 'single' | 'all-group'; groupIds: string[]; state: string } | null;
@@ -78,6 +79,7 @@ export default function RcAutoSetup({ accountId, room }: { accountId: string; ro
           return;
         }
         await client.invalidateQueries([QueryKeys.leafRcAccounts, accountId, generation]);
+        await refreshCurrentLeafRcSelection(client, accountId, controller.signal);
       })
       .catch(() => {
         if (current()) setFailure('failure');

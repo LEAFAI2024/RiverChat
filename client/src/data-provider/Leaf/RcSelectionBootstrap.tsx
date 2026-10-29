@@ -1,8 +1,8 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { getTokenHeader, rcSelectionEndpoint, requestRcAccount } from 'librechat-data-provider';
 import { captureLeafSession, isLeafSessionCurrent, subscribeLeafSession } from './session';
 import { leafRcSelectionQueryKey } from './requestRoom';
+import { refreshLeafRcSelection } from './selection';
 
 /** Loads a server-verified selection into the tab request context; this renders no UI. */
 export default function RcSelectionBootstrap({ accountId }: { accountId: string }) {
@@ -19,40 +19,9 @@ export default function RcSelectionBootstrap({ accountId }: { accountId: string 
     if (!isLeafSessionCurrent(session)) return;
     const controller = new AbortController();
 
-    void requestRcAccount(rcSelectionEndpoint(), getTokenHeader(), controller.signal)
-      .then(({ status, body }) => {
-        if (controller.signal.aborted || !isLeafSessionCurrent(session)) return;
-        const response = body as {
-          ok?: unknown;
-          value?: {
-            state?: unknown;
-            selection?: { id?: unknown; version?: unknown };
-          };
-        } | null;
-        const saved = response?.value?.selection;
-        if (
-          status === 200 &&
-          response?.ok === true &&
-          (response.value?.state === 'auto' || response.value?.state === 'selected') &&
-          typeof saved?.id === 'string' &&
-          saved.id.length > 0 &&
-          typeof saved.version === 'number' &&
-          Number.isSafeInteger(saved.version) &&
-          saved.version >= 0
-        ) {
-          queryClient.setQueryData(key, {
-            id: saved.id,
-            version: saved.version,
-            accountId: session.accountId,
-            sessionGeneration: session.generation,
-          });
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted && isLeafSessionCurrent(session)) {
-          queryClient.removeQueries(key);
-        }
-      });
+    void refreshLeafRcSelection(queryClient, session, controller.signal).catch(() => {
+      // The key was cleared above; leave failures empty without erasing a newer refresh.
+    });
 
     return () => controller.abort();
   }, [accountId, generation, queryClient]);

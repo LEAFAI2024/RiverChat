@@ -15,6 +15,7 @@ jest.mock('librechat-data-provider', () => ({
   QueryKeys: { leafRcAuto: 'leafRcAuto', leafRcAccounts: 'leafRcAccounts' },
   getTokenHeader: () => 'secret-token',
   rcAutoEndpoint: () => '/api/auth/leaf/rc/accounts/auto',
+  rcSelectionEndpoint: () => '/api/auth/leaf/rc/accounts/selection',
   requestRcAccount: jest.fn(),
 }));
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
@@ -43,12 +44,23 @@ it('automatically requests setup for one selected site', async () => {
   request.mockResolvedValueOnce({
     status: 200,
     body: { ok: true, value: { status: 'ready', projectId: 'site' } },
+  }).mockResolvedValueOnce({
+    status: 200,
+    body: {
+      ok: true,
+      value: {
+        state: 'auto',
+        selection: { id: 'rc-site', projectId: 'site', version: 1 },
+      },
+    },
   });
   renderSetup(oneSite);
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   expect(request.mock.calls[0][0]).toBe('/api/auth/leaf/rc/accounts/auto');
   expect(request.mock.calls[0][4]).toBe('POST');
   expect(request.mock.calls[0][5]).toEqual({ projectId: 'site' });
+  expect(request.mock.calls[1][0]).toBe('/api/auth/leaf/rc/accounts/selection');
+  expect(request.mock.calls[1][4]).toBeUndefined();
   expect(screen.queryByRole('alert')).toBeNull();
 });
 it('does not accept a response for a different site', async () => {
@@ -94,6 +106,16 @@ it('shows a retryable failure and retries without leaking a token into mutation 
     .mockResolvedValueOnce({
       status: 200,
       body: { ok: true, value: { status: 'ready', projectId: 'site' } },
+    })
+    .mockResolvedValueOnce({
+      status: 200,
+      body: {
+        ok: true,
+        value: {
+          state: 'auto',
+          selection: { id: 'rc-site', projectId: 'site', version: 1 },
+        },
+      },
     });
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   renderSetup(oneSite, client);

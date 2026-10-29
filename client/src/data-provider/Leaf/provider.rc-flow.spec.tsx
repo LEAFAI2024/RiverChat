@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { requestRcAccount } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { leafRcSelectionQueryKey } from './requestRoom';
@@ -32,24 +32,38 @@ jest.mock('./composer-provider', () => ({
 it('requests RC setup after LEAF context is ready, rechecks on site switch and stops on logout', async () => {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   const request = jest.mocked(requestRcAccount);
-  request.mockImplementation(async (path, _token, _signal, _fetcher, method, body) => ({
-    status: 200,
-    body: path.endsWith('/selection')
-      ? {
+  let selectionReads = 0;
+  let resolveInitialSelection!: (value: { status: number; body: unknown }) => void;
+  request.mockImplementation(async (path, _token, _signal, _fetcher, method, body) => {
+    if (path.endsWith('/selection')) {
+      selectionReads += 1;
+      if (selectionReads === 1) {
+        return new Promise((resolve) => {
+          resolveInitialSelection = resolve;
+        });
+      }
+      return {
+        status: 200,
+        body: {
           ok: true,
           value: {
             state: 'auto',
             selection: { id: 'rc-one', projectId: 'one', projectName: 'One', version: 2 },
           },
-        }
-      : {
-          ok: true,
-          value: {
-            status: 'ready',
-            projectId: body && 'projectId' in body ? body.projectId : 'one',
-          },
         },
-  }));
+      };
+    }
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        value: {
+          status: 'ready',
+          projectId: body && 'projectId' in body ? body.projectId : 'one',
+        },
+      },
+    };
+  });
   mockActive = true;
   mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'leaf', id: 'B' } });
   mockContext.mockReturnValue({
@@ -64,9 +78,19 @@ it('requests RC setup after LEAF context is ready, rechecks on site switch and s
     </QueryClientProvider>
   );
   const view = render(renderTree());
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
   expect(request.mock.calls.some((call) => call[4] === 'POST')).toBe(true);
   expect(request.mock.calls.some((call) => call[0].endsWith('/selection'))).toBe(true);
+  expect(selectionReads).toBe(2);
+  expect(client.getQueryData(leafRcSelectionQueryKey('B'))).toEqual({
+    id: 'rc-one',
+    version: 2,
+    accountId: 'B',
+    sessionGeneration: 1,
+  });
+  await act(async () => {
+    resolveInitialSelection({ status: 200, body: { ok: true, value: { state: 'none' } } });
+  });
   expect(client.getQueryData(leafRcSelectionQueryKey('B'))).toEqual({
     id: 'rc-one',
     version: 2,
@@ -78,11 +102,11 @@ it('requests RC setup after LEAF context is ready, rechecks on site switch and s
     data: { room: { type: 'single', groupIds: ['two'], state: 'READY' } },
   });
   view.rerender(renderTree());
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(5));
   mockActive = false;
   mockAuth.mockReturnValue({ isAuthenticated: false, user: null });
   view.rerender(renderTree());
-  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenCalledTimes(5);
 });
 
 it('keeps the existing authorized RC selected and reports auto-setup failure', async () => {
