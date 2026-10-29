@@ -1,3 +1,5 @@
+import express from 'express';
+import request from 'supertest';
 import { Pool } from 'pg';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -8,7 +10,10 @@ import { createRcConversationStore } from '../../../../data-schemas/src/methods/
 import { createRcAccountStore } from '../../../../data-schemas/src/methods/rcAccounts';
 import { getIsolatedPostgresTestDatabaseURL } from '../login/postgres-test-guard';
 import { LeafConversationStore } from '../login/conversations';
+import { createLeafHistory } from '../login/history';
+import { LEAF_SESSION_COOKIE } from '../login/http';
 import { createRcConversationVerifier } from './conversation';
+import { createRcHistoryRestriction } from './history';
 import { bootstrapSQL } from '../foundation/migration';
 
 const url = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL);
@@ -271,6 +276,94 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
     await expect(
       store.listStorageBindingsForActor({ ...actor, riverUserId: 'user-b' }, 'rc-a', 1),
     ).resolves.toBeNull();
+  });
+
+  it('limits the actual history middleware to the selected RC in one project', async () => {
+    const first = await store.createNew(
+      actor,
+      'rc-a',
+      1,
+      randomUUID(),
+      randomUUID(),
+      'native-user-a',
+    );
+    const second = await store.createNew(
+      actor,
+      'rc-b',
+      1,
+      randomUUID(),
+      randomUUID(),
+      'native-user-a',
+    );
+    if (!first || !second) throw new Error('SYNTHETIC_BINDING_NOT_CREATED');
+    const foundation = {
+      listGroupsForHistory: async () => [{ groupId: 'project-a', snapshot: {}, state: 'FRESH' }],
+    } as unknown as LeafFoundation;
+    const conversations = new LeafConversationStore(pool, foundation);
+    const restrictIds = createRcHistoryRestriction({
+      context: async () => actor,
+      getById: async (tenantId, id) => {
+        const result = await pool.query(
+          'SELECT * FROM leaf_foundation.rc_accounts WHERE tenant_id=$1 AND id=$2',
+          [tenantId, id],
+        );
+        const row = result.rows[0];
+        return row
+          ? {
+              id: row.id,
+              tenantId: row.tenant_id,
+              projectId: row.project_id,
+              holderId: row.holder_id,
+              version: row.version,
+            }
+          : null;
+      },
+      canAccessProject: async (context, projectId) => {
+        const result = await pool.query(
+          'SELECT 1 FROM leaf_foundation.memberships WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3 AND revoked_at IS NULL',
+          [context.tenantId, context.riverUserId, projectId],
+        );
+        return result.rowCount === 1;
+      },
+      listStorageBindingsForActor: store.listStorageBindingsForActor,
+      listInaccessibleIds: store.listInaccessibleIds,
+    });
+    const history = createLeafHistory({
+      ready: Promise.resolve(),
+      bridge: { context: async () => actor },
+      conversations,
+      restrictIds,
+      getNativeUserId: () => 'native-user-a',
+      isLeafUser: () => true,
+      reportFailure: () => undefined,
+    });
+    const app = express();
+    app.use((req, _res, next) => {
+      req.cookies = { [LEAF_SESSION_COOKIE]: session };
+      next();
+    });
+    app.use(history.prepare);
+    app.get('/history', async (req, res) => {
+      const ids = history.ids(res);
+      if (await history.verify(req, res)) res.json({ ids });
+    });
+    app.get('/history/:id', async (req, res) => {
+      if (!history.permits(req, res, req.params.id)) return;
+      if (await history.verify(req, res)) res.json({ id: req.params.id });
+    });
+    const get = (id: string) =>
+      request(app).get('/history').set('X-LEAF-RC-ID', id).set('X-LEAF-RC-VERSION', '1');
+    const a = await get('rc-a').expect(200);
+    expect(a.body.ids).toContain(first.conversationId);
+    expect(a.body.ids).not.toContain(second.conversationId);
+    const b = await get('rc-b').expect(200);
+    expect(b.body.ids).toContain(second.conversationId);
+    expect(b.body.ids).not.toContain(first.conversationId);
+    await request(app)
+      .get(`/history/${second.conversationId}`)
+      .set('X-LEAF-RC-ID', 'rc-a')
+      .set('X-LEAF-RC-VERSION', '1')
+      .expect(403);
   });
 
   it('removes token-matched provenance before its parent conversation', async () => {
