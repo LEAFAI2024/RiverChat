@@ -175,6 +175,91 @@ integration('RC provisioning with real foundation snapshots', () => {
       ).rows,
     ).toEqual([{ id: 'existing-rc' }]);
   });
+  it('persists a choice between two assigned RCs and removes a revoked site from selection', async () => {
+    const holder = {
+      tenantId: 'rc-multi-isolated',
+      riverUserId: 'multi-owner',
+      leafUserId: '5',
+      sessionId: randomBytes(32).toString('hex'),
+    };
+    await foundation.bindSession(
+      holder,
+      {
+        leafUserId: holder.leafUserId,
+        email: 'multi@example.invalid',
+        name: '',
+        memberships: [
+          { groupId: '1', name: 'One', roles: ['ROLE_COMMUNITY_MANAGER'] },
+          { groupId: '2', name: 'Two', roles: ['ROLE_COMMUNITY_MANAGER'] },
+        ],
+      },
+      new Date(Date.now() + 3600000),
+    );
+    await pool.query(
+      "INSERT INTO leaf_foundation.bridge_sessions VALUES ($1,$2,$3,$4,clock_timestamp() + interval '1 hour',NULL)",
+      [
+        holder.tenantId,
+        holder.riverUserId,
+        holder.leafUserId,
+        createHash('sha256').update(holder.sessionId).digest('hex'),
+      ],
+    );
+    await foundation.refresh(holder, 'login', { requestId: randomUUID() });
+    await pool.query(
+      `INSERT INTO leaf_foundation.rc_accounts (tenant_id,id,project_id,holder_id,version)
+       VALUES ($1,'first-rc','1',$2,1),($1,'second-rc','2',$2,1)`,
+      [holder.tenantId, holder.riverUserId],
+    );
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/rc',
+      createRcRuntimeRouter({
+        ready: Promise.resolve(),
+        publicOrigin: 'http://localhost',
+        requireAuth: (_req, _res, next) => next(),
+        isLeafUser: () => true,
+        getNativeUserId: () => holder.riverUserId,
+        getSessionId: () => holder.sessionId,
+        bridge: { context: async () => holder },
+        foundation,
+        store,
+      }),
+    );
+    const list = await request(app).get('/rc/accounts');
+    expect(list.status).toBe(200);
+    expect(list.body.value.map((value: { id: string }) => value.id)).toEqual([
+      'first-rc',
+      'second-rc',
+    ]);
+    expect((await request(app).get('/rc/accounts/selection')).body.value).toEqual({
+      state: 'required',
+    });
+    const select = await request(app)
+      .put('/rc/accounts/selection')
+      .set('Origin', 'http://localhost')
+      .send({ id: 'second-rc', version: 1 });
+    expect(select.status).toBe(200);
+    const restored = await request(app).get('/rc/accounts/selection');
+    expect(restored.body.value).toMatchObject({
+      state: 'selected',
+      selection: { id: 'second-rc', projectId: '2' },
+    });
+    await pool.query(
+      `UPDATE leaf_foundation.memberships SET revoked_at=clock_timestamp()
+       WHERE tenant_id=$1 AND river_user_id=$2 AND group_id='2'`,
+      [holder.tenantId, holder.riverUserId],
+    );
+    const after = await request(app).get('/rc/accounts/selection');
+    expect(after.status).toBe(200);
+    expect(after.body.value).toMatchObject({
+      state: 'auto',
+      selection: { id: 'first-rc', projectId: '1' },
+    });
+    expect(
+      (await request(app).get('/rc/accounts')).body.value.map((value: { id: string }) => value.id),
+    ).toEqual(['first-rc']);
+  });
   it('uses valid real snapshots for multiple projects and rejects corrupt snapshots', async () => {
     await store.ensureForHolderProjects(
       actor.tenantId,
