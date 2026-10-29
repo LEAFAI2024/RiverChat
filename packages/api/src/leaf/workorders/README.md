@@ -25,7 +25,7 @@ Shared exports are in `packages/data-provider/src/workorders.ts` and its index:
 - `WorkOrderInput`: agreed optional input fields. POST additionally requires
   `title`. PATCH supports only `title`, `content`, `status`, `priority`, `date`,
   `due_date`; classification and attachment changes are rejected.
-- `WorkOrderMutationResponse`: `{submitted:true,sourceMessage,workOrderId?}`.
+- `WorkOrderMutationResponse`: `{submitted:true,sourceMessage,workOrderId?,snapshotRefreshed,snapshotRefreshError?}`. After a confirmed PMS mutation, the API exact-reads the changed Work Order from PMS and refreshes the shared SQL snapshot. A failed or unavailable snapshot refresh is reported separately and does not repeat the PMS write. A created Work Order must return its source ID before exact refresh can run.
 - `WorkOrderCreateRequest`, `WorkOrderUpdateRequest`, `WorkOrderErrorResponse`
   express the narrower server contracts. Create also permits the officially
   published `photo_name` and `photo_mime`; `photo_size` and `ai_subtasks_id`

@@ -1662,6 +1662,21 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       : null,
     foundation,
     bridge,
+    workIdPush
+      ? async (_owner, groupId, workOrderId) => {
+          const refreshed = await workIdPush.refresh({
+            id_group: groupId,
+            new_wo_list: [workOrderId],
+          });
+          return (
+            refreshed.status === 'completed' &&
+            refreshed.items.length === 1 &&
+            refreshed.items[0].kind === 'work_order' &&
+            refreshed.items[0].id === workOrderId &&
+            refreshed.items[0].status === 'updated'
+          );
+        }
+      : undefined,
   );
   const workOrderSearch = new WorkOrderSearchService(
     foundation,

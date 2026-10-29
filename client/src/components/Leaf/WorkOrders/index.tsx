@@ -291,7 +291,11 @@ function AssigneePanel({
       </fieldset>
       {blocked && <p role="status">{localize('com_ui_wo_assignment_save_first')}</p>}
       {assign.isLoading && <p role="status">{localize('com_ui_wo_assigning')}</p>}
-      {assign.isSuccess && <p role="status">{localize('com_ui_wo_assignment_confirmed')}</p>}
+      {assign.isSuccess && assign.data.snapshotRefreshed === false ? (
+        <p role="status">{localize('com_ui_wo_submitted_sync_pending')}</p>
+      ) : (
+        assign.isSuccess && <p role="status">{localize('com_ui_wo_assignment_confirmed')}</p>
+      )}
       {assign.isError && (
         <p role="alert">
           {localize(unknown ? 'com_ui_wo_assignment_unknown' : 'com_ui_wo_assignment_error')}
@@ -959,7 +963,11 @@ function WorkOrderEditorForm({
               {localize(unknown ? 'com_ui_wo_submit_unknown' : 'com_ui_wo_submit_error')}
             </p>
           )}
-          {submit.isSuccess && <p role="status">{localize('com_ui_wo_submitted')}</p>}
+          {submit.isSuccess && submit.data.snapshotRefreshed === false ? (
+            <p role="status">{localize('com_ui_wo_submitted_sync_pending')}</p>
+          ) : (
+            submit.isSuccess && <p role="status">{localize('com_ui_wo_submitted')}</p>
+          )}
           <div className="flex gap-3">
             <Button
               type="submit"

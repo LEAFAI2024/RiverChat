@@ -336,7 +336,7 @@ function verifiedResult(value: unknown, groupId: string, tool: string) {
 export function parseWorkOrderMutation(
   messages: string[],
   expectedId?: number,
-): WorkOrderMutationResponse {
+): Omit<WorkOrderMutationResponse, 'snapshotRefreshed' | 'snapshotRefreshError'> {
   const sourceMessage = 'Work Order change was confirmed by the source.';
   const success = z
     .object({
@@ -379,6 +379,11 @@ export class WorkOrderService {
     private readonly remote: Pick<LeafRemoteClient, 'call'> | null,
     private readonly foundation: Pick<LeafFoundation, 'createScope' | 'listGroups'>,
     private readonly bridge: Pick<LeafLoginBridge, 'refresh' | 'context'>,
+    private readonly refreshSnapshot?: (
+      owner: AuthContext,
+      groupId: string,
+      workOrderId: number,
+    ) => Promise<boolean>,
   ) {}
 
   private async readAuthority(
@@ -670,9 +675,43 @@ export class WorkOrderService {
     } catch {
       throw new WorkOrderError('WORK_ORDER_WRITE_OUTCOME_UNKNOWN');
     }
-    return parseWorkOrderMutation(
+    const mutation = parseWorkOrderMutation(
       result.result.content.map((part) => part.text),
       expectedId,
     );
+    const workOrderId = mutation.workOrderId ?? expectedId;
+    if (workOrderId === undefined) {
+      return {
+        ...mutation,
+        snapshotRefreshed: false,
+        snapshotRefreshError: 'WORK_ORDER_ID_NOT_RETURNED',
+      };
+    }
+    if (!this.refreshSnapshot) {
+      return {
+        ...mutation,
+        workOrderId,
+        snapshotRefreshed: false,
+        snapshotRefreshError: 'WORK_ORDER_SNAPSHOT_REFRESH_UNAVAILABLE',
+      };
+    }
+    try {
+      const snapshotRefreshed = await this.refreshSnapshot(owner, groupId, workOrderId);
+      return {
+        ...mutation,
+        workOrderId,
+        snapshotRefreshed,
+        ...(!snapshotRefreshed
+          ? { snapshotRefreshError: 'WORK_ORDER_SNAPSHOT_REFRESH_FAILED' as const }
+          : {}),
+      };
+    } catch {
+      return {
+        ...mutation,
+        workOrderId,
+        snapshotRefreshed: false,
+        snapshotRefreshError: 'WORK_ORDER_SNAPSHOT_REFRESH_FAILED',
+      };
+    }
   }
 }

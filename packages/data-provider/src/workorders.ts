@@ -96,6 +96,11 @@ export interface WorkOrderMutationResponse {
   submitted: true;
   sourceMessage: string;
   workOrderId?: number;
+  snapshotRefreshed?: boolean;
+  snapshotRefreshError?:
+    | 'WORK_ORDER_ID_NOT_RETURNED'
+    | 'WORK_ORDER_SNAPSHOT_REFRESH_FAILED'
+    | 'WORK_ORDER_SNAPSHOT_REFRESH_UNAVAILABLE';
 }
 
 export interface WorkOrderSubcategoryOption {
@@ -229,6 +234,14 @@ export const workOrderMutationResponseSchema: z.ZodType<WorkOrderMutationRespons
   submitted: z.literal(true),
   sourceMessage: z.string().min(1),
   workOrderId: z.number().int().positive().safe().optional(),
+  snapshotRefreshed: z.boolean().optional(),
+  snapshotRefreshError: z
+    .enum([
+      'WORK_ORDER_ID_NOT_RETURNED',
+      'WORK_ORDER_SNAPSHOT_REFRESH_FAILED',
+      'WORK_ORDER_SNAPSHOT_REFRESH_UNAVAILABLE',
+    ])
+    .optional(),
 });
 
 export const workOrderCategoryOptionSchema: z.ZodType<WorkOrderCategoryOption> = z.object({

@@ -25,6 +25,7 @@ jest.mock('~/hooks/Roles/useHasAccess', () => ({
 jest.mock('~/utils', () => jest.requireActual('../../../../../packages/client/src/utils/utils'));
 jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('../../../../../packages/client/src/components/OriginalDialog'),
   ...jest.requireActual('../../../../../packages/client/src/components/Button'),
   ...jest.requireActual('../../../../../packages/client/src/components/Input'),
   ...jest.requireActual('../../../../../packages/client/src/components/Label'),

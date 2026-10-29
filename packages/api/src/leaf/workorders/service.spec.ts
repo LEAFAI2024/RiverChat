@@ -89,7 +89,7 @@ const sourceAccess = (): AccessPayload => ({
   ],
 });
 
-function harness(responses: string[]) {
+function harness(responses: string[], refreshSnapshot = jest.fn(async () => true)) {
   const requests: Array<{ name: string; arguments: object }> = [];
   const fetchExternal = Object.assign(
     async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -151,8 +151,9 @@ function harness(responses: string[]) {
     ),
     { createScope, listGroups: async () => groups },
     { refresh, context },
+    refreshSnapshot,
   );
-  return { service, requests, groups, createScope, refresh, payload };
+  return { service, requests, groups, createScope, refresh, payload, refreshSnapshot };
 }
 
 describe('WorkOrders source parser and real remote client with external HTTP fixtures', () => {
@@ -355,13 +356,17 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
   });
 
   test('manual submit refreshes authority and sends no synthesized fields', async () => {
-    const { service, requests, refresh } = harness(['{"success":true,"id_work_order":1165}']);
+    const { service, requests, refresh, refreshSnapshot } = harness([
+      '{"success":true,"id_work_order":1165}',
+    ]);
     expect(await service.submit(owner, '764', { title: 'User entered title' })).toEqual({
       submitted: true,
       sourceMessage: 'Work Order change was confirmed by the source.',
       workOrderId: 1165,
+      snapshotRefreshed: true,
     });
     expect(refresh).toHaveBeenCalledWith(owner, 'high-risk', expect.any(String));
+    expect(refreshSnapshot).toHaveBeenCalledWith(owner, '764', 1165);
     expect(requests).toEqual([
       { name: 'create_work_order', arguments: { id_group: 764, title: 'User entered title' } },
     ]);
@@ -371,13 +376,56 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
   });
 
   test('accepts the observedAt envelope for a successful write response', async () => {
-    const { service, requests } = harness(['{"success":true,"id_work_order":1165}']);
+    const { service, requests, refreshSnapshot } = harness([
+      '{"success":true,"id_work_order":1165}',
+    ]);
     await expect(service.submit(owner, '764', { title: 'User entered title' })).resolves.toEqual({
       submitted: true,
       sourceMessage: 'Work Order change was confirmed by the source.',
       workOrderId: 1165,
+      snapshotRefreshed: true,
     });
     expect(requests).toHaveLength(1);
+    expect(refreshSnapshot).toHaveBeenCalledWith(owner, '764', 1165);
+  });
+
+  test('reports confirmed PMS write separately when exact snapshot refresh fails', async () => {
+    const refreshSnapshot = jest.fn(async () => false);
+    const { service } = harness(['{"success":true,"id_work_order":1165}'], refreshSnapshot);
+
+    await expect(service.submit(owner, '764', { title: 'User entered title' })).resolves.toEqual({
+      submitted: true,
+      sourceMessage: 'Work Order change was confirmed by the source.',
+      workOrderId: 1165,
+      snapshotRefreshed: false,
+      snapshotRefreshError: 'WORK_ORDER_SNAPSHOT_REFRESH_FAILED',
+    });
+    expect(refreshSnapshot).toHaveBeenCalledWith(owner, '764', 1165);
+  });
+
+  test('uses the requested exact ID to refresh an updated Work Order when PMS omits it', async () => {
+    const refreshSnapshot = jest.fn(async () => true);
+    const { service } = harness([summary, '{"success":true}'], refreshSnapshot);
+
+    await expect(
+      service.submit(owner, '764', { status: 'in_progress' }, '1016'),
+    ).resolves.toMatchObject({
+      workOrderId: 1016,
+      snapshotRefreshed: true,
+    });
+    expect(refreshSnapshot).toHaveBeenCalledWith(owner, '764', 1016);
+  });
+
+  test('does not claim snapshot refresh for a created Work Order without a returned ID', async () => {
+    const refreshSnapshot = jest.fn(async () => true);
+    const { service } = harness(['{"success":true}'], refreshSnapshot);
+
+    await expect(service.submit(owner, '764', { title: 'User entered title' })).resolves.toMatchObject({
+      submitted: true,
+      snapshotRefreshed: false,
+      snapshotRefreshError: 'WORK_ORDER_ID_NOT_RETURNED',
+    });
+    expect(refreshSnapshot).not.toHaveBeenCalled();
   });
 
   test.each([undefined, '1016'])(
@@ -413,6 +461,8 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
       const { service, requests } = harness(['{"success":true}']);
       expect(await service.submit(owner, '764', { title: 'Fixture', ...dates })).toMatchObject({
         submitted: true,
+        snapshotRefreshed: false,
+        snapshotRefreshError: 'WORK_ORDER_ID_NOT_RETURNED',
       });
       expect(requests[0].arguments).toEqual({ id_group: 764, title: 'Fixture', ...dates });
     },
@@ -517,6 +567,7 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
       submitted: true,
       sourceMessage: 'Work Order change was confirmed by the source.',
       workOrderId: 1165,
+      snapshotRefreshed: true,
     });
     expect(JSON.stringify(result)).not.toContain('private source detail');
     expect(requests).toHaveLength(1);
