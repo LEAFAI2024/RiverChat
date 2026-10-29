@@ -9,6 +9,21 @@ CREATE TABLE IF NOT EXISTS leaf_foundation.identities (
   email text NOT NULL, name text NOT NULL, verified_at timestamptz NOT NULL,
   PRIMARY KEY (tenant_id, river_user_id), UNIQUE (tenant_id, leaf_user_id)
 );
+CREATE TABLE IF NOT EXISTS leaf_foundation.rc_accounts (
+  tenant_id text NOT NULL, id text NOT NULL, project_id text NOT NULL, holder_id text,
+  version integer NOT NULL DEFAULT 0 CHECK (version >= 0),
+  PRIMARY KEY (tenant_id, id)
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.rc_selection_preferences (
+  tenant_id text NOT NULL, river_user_id text NOT NULL, rc_id text NOT NULL,
+  version integer NOT NULL CHECK (version >= 0),
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (tenant_id, river_user_id),
+  FOREIGN KEY (tenant_id, river_user_id)
+    REFERENCES leaf_foundation.identities (tenant_id, river_user_id) ON DELETE CASCADE,
+  FOREIGN KEY (tenant_id, rc_id)
+    REFERENCES leaf_foundation.rc_accounts (tenant_id, id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS leaf_foundation.identity_leases (
   tenant_id text NOT NULL, leaf_user_id text NOT NULL, generation bigint NOT NULL,
   PRIMARY KEY (tenant_id,leaf_user_id)
@@ -73,4 +88,5 @@ INSERT INTO leaf_foundation.migrations (version) VALUES (1) ON CONFLICT DO NOTHI
 INSERT INTO leaf_foundation.migrations (version) VALUES (2) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (3) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (4) ON CONFLICT DO NOTHING;
+INSERT INTO leaf_foundation.migrations (version) VALUES (5) ON CONFLICT DO NOTHING;
 `;

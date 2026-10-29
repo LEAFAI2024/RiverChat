@@ -9,6 +9,7 @@ import { createRcAccountStore } from '../../../../data-schemas/src/methods/rcAcc
 import { getIsolatedPostgresTestDatabaseURL } from '../login/postgres-test-guard';
 import { LeafConversationStore } from '../login/conversations';
 import { createRcConversationVerifier } from './conversation';
+import { bootstrapSQL } from '../foundation/migration';
 
 const url = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL);
 const integration = url ? describe : describe.skip;
@@ -45,7 +46,7 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
     if (result.rows[0]?.db !== 'leaf_foundation_test') throw new Error('UNSAFE_TEST_DATABASE');
     await pool.query(`CREATE SCHEMA leaf_foundation;
       CREATE TABLE leaf_foundation.identities (tenant_id text, river_user_id text, leaf_user_id text, PRIMARY KEY(tenant_id,river_user_id));
-      CREATE TABLE leaf_foundation.memberships (tenant_id text, river_user_id text, group_id text, revoked_at timestamptz);
+      CREATE TABLE leaf_foundation.memberships (tenant_id text, river_user_id text, group_id text, revoked_at timestamptz, PRIMARY KEY (tenant_id,river_user_id,group_id));
       CREATE TABLE leaf_foundation.sessions (tenant_id text, river_user_id text, session_hash text, expires_at timestamptz, revoked_at timestamptz);
       CREATE TABLE leaf_foundation.bridge_sessions (tenant_id text, river_user_id text, leaf_user_id text, session_hash text, expires_at timestamptz, revoked_at timestamptz);
       CREATE TABLE leaf_foundation.rc_accounts (tenant_id text, id text, project_id text, holder_id text, version integer, PRIMARY KEY (tenant_id,id));
@@ -81,11 +82,7 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       '../../../../data-schemas/src/methods/rcConversationCreationToken.sql',
     );
     await pool.query(readFileSync(migrationPath, 'utf8'));
-    const selectionMigration = path.resolve(
-      __dirname,
-      '../../../../data-schemas/src/methods/rcSelectionPreferences.sql',
-    );
-    await pool.query(readFileSync(selectionMigration, 'utf8'));
+    await pool.query(bootstrapSQL);
     const legacyBinding = await store.findBinding(actor.tenantId, legacyConversationId);
     if (!legacyBinding || legacyBinding.creationToken !== null)
       throw new Error('LEGACY_BINDING_MIGRATION_INVALID');

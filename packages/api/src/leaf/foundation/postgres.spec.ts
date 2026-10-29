@@ -87,6 +87,26 @@ integration('durable PostgreSQL foundation', () => {
     remote.mockClear();
   });
 
+  test('bootstrap creates the RC account preference schema idempotently', async () => {
+    const before = await pool.query<{ version: number }>(
+      'SELECT version FROM leaf_foundation.migrations WHERE version=5',
+    );
+    const tables = await pool.query<{ accounts: string | null; preferences: string | null }>(
+      `SELECT to_regclass('leaf_foundation.rc_accounts') AS accounts,
+              to_regclass('leaf_foundation.rc_selection_preferences') AS preferences`,
+    );
+    expect(before.rows).toEqual([{ version: 5 }]);
+    expect(tables.rows[0]).toEqual({
+      accounts: 'leaf_foundation.rc_accounts',
+      preferences: 'leaf_foundation.rc_selection_preferences',
+    });
+    await replica.bootstrap();
+    const after = await pool.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM leaf_foundation.migrations WHERE version=5',
+    );
+    expect(after.rows).toEqual([{ count: '1' }]);
+  });
+
   test('persists observed PMS Projects independently from each User membership response', async () => {
     const before = await pool.query<{ group_id: string; source_name: string }>(
       `SELECT group_id,source_name FROM leaf_foundation.projects WHERE tenant_id=$1 ORDER BY group_id`,
