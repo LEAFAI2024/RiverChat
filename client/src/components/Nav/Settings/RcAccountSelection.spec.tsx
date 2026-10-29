@@ -1,45 +1,35 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { hasDuplicateRcAccountLabels, rcAccountLabel } from '~/components/Leaf/rcAccountChoice';
 import { leafRcSelectionQueryKey } from '~/data-provider/Leaf/requestRoom';
 import { requestRcPreview } from '~/components/Leaf/rcPreviewTransport';
-import { rcAccountLabel } from '~/components/Leaf/rcAccountChoice';
 import RcAccountSelection from './RcAccountSelection';
 
-it('distinguishes multiple RC accounts in one project without displaying their IDs', () => {
+it('flags same-project RC accounts without inventing display identities', () => {
   const accounts = [
     { id: 'private-rc-a', projectId: 'site', projectName: 'Hillcrest', version: 1 },
     { id: 'private-rc-b', projectId: 'site', projectName: 'Hillcrest', version: 2 },
   ];
-  expect(accounts.map((account) => rcAccountLabel(account, accounts))).toEqual([
-    'Hillcrest · Account 1',
-    'Hillcrest · Account 2',
+  expect(accounts.map((account) => rcAccountLabel(account))).toEqual(['Hillcrest', 'Hillcrest']);
+  expect([...accounts].reverse().map((account) => rcAccountLabel(account))).toEqual([
+    'Hillcrest',
+    'Hillcrest',
   ]);
-  expect(
-    [...accounts].reverse().map((account) => rcAccountLabel(account, [...accounts].reverse())),
-  ).toEqual(['Hillcrest · Account 2', 'Hillcrest · Account 1']);
-  expect(accounts.map((account) => rcAccountLabel(account, accounts)).join(' ')).not.toMatch(
-    /private-rc/,
-  );
+  expect(hasDuplicateRcAccountLabels(accounts)).toBe(true);
+  expect(accounts.map((account) => rcAccountLabel(account)).join(' ')).not.toMatch(/private-rc/);
 });
 
-it('gives unnamed projects stable human-readable labels without exposing identifiers', () => {
+it('does not invent labels for projects whose names are missing', () => {
   const accounts = [
     { id: 'opaque-b', projectId: 'project-b', projectName: null, version: 1 },
     { id: 'opaque-a2', projectId: 'project-a', projectName: '', version: 2 },
     { id: 'opaque-a1', projectId: 'project-a', projectName: null, version: 1 },
   ];
-  expect(accounts.map((account) => rcAccountLabel(account, accounts))).toEqual([
-    'Project 2',
-    'Project 1 · Account 2',
-    'Project 1 · Account 1',
-  ]);
+  expect(accounts.map((account) => rcAccountLabel(account))).toEqual([null, null, null]);
+  expect(hasDuplicateRcAccountLabels(accounts)).toBe(true);
   const reordered = [...accounts].reverse();
-  expect(reordered.map((account) => rcAccountLabel(account, reordered))).toEqual([
-    'Project 1 · Account 1',
-    'Project 1 · Account 2',
-    'Project 2',
-  ]);
-  expect(accounts.map((account) => rcAccountLabel(account, accounts)).join(' ')).not.toMatch(
+  expect(reordered.map((account) => rcAccountLabel(account))).toEqual([null, null, null]);
+  expect(accounts.map((account) => rcAccountLabel(account)).join(' ')).not.toMatch(
     /opaque|project-/,
   );
 });
@@ -60,7 +50,11 @@ jest.mock('librechat-data-provider', () => ({
   rcSelectionEndpoint: () => '/api/auth/leaf/rc/accounts/selection',
   rcEnsureEndpoint: () => '/api/auth/leaf/rc/accounts/ensure',
 }));
-jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
+jest.mock('~/hooks/useLocalize', () => ({
+  __esModule: true,
+  default: () => (key: string, params?: Record<string, string>) =>
+    params ? `${key}:${JSON.stringify(params)}` : key,
+}));
 let mockSessionCurrent = true;
 let mockUserId = 'account';
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: mockUserId } }) }));
@@ -137,7 +131,7 @@ it('uses a readable project label without showing technical account identifiers'
       projectName: null,
       version: 1,
     }),
-  ).toBe('Project 1');
+  ).toBeNull();
 });
 it('uses the server-selected sole project without exposing a selector', async () => {
   request.mockResolvedValueOnce({
@@ -163,7 +157,29 @@ it('uses the server-selected sole project without exposing a selector', async ()
     sessionGeneration: 1,
   });
   await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull());
+  expect(await screen.findByText('com_ui_rc_active_selection:{"project":"Site"}')).toBeTruthy();
   expect(screen.queryByRole('combobox')).toBeNull();
+});
+it('shows an active RC without leaking its ID when the project name is absent', async () => {
+  request.mockResolvedValueOnce({
+    status: 200,
+    body: {
+      ok: true,
+      value: {
+        state: 'auto',
+        selection: {
+          id: 'random-private-uuid',
+          projectId: 'private-project-id',
+          projectName: null,
+          version: 1,
+        },
+      },
+    },
+  });
+  renderSelection();
+  expect(await screen.findByText('com_ui_rc_active_selection_unlabeled')).toBeTruthy();
+  expect(document.body).not.toHaveTextContent('random-private-uuid');
+  expect(document.body).not.toHaveTextContent('private-project-id');
 });
 it('requires an explicit selection when multiple projects are available', async () => {
   request

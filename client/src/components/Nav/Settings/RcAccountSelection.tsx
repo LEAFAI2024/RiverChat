@@ -121,6 +121,7 @@ export default function RcAccountSelection() {
   const currentSession = isLeafSessionCurrent(session) ? session : null;
   const [state, setState] = useState<RcSelectionState>({ status: 'loading' });
   const [selection, setSelection] = useState<RcSelection | null>(null);
+  const [activeProjectName, setActiveProjectName] = useState<string | null>(null);
   const [status, setStatus] = useState<CheckStatus>('idle');
   const epoch = useRef(0);
   const activeRequest = useRef<AbortController | null>(null);
@@ -134,6 +135,7 @@ export default function RcAccountSelection() {
     activeRequest.current?.abort();
     activeRequest.current = null;
     setSelection(null);
+    setActiveProjectName(null);
     setStatus('idle');
   }, []);
   const clearConfirmedSelection = useCallback(() => {
@@ -184,7 +186,7 @@ export default function RcAccountSelection() {
         ok?: unknown;
         value?: {
           state?: unknown;
-          selection?: { id?: unknown; version?: unknown };
+          selection?: { id?: unknown; version?: unknown; projectName?: unknown };
         };
       } | null;
       if (preference.status !== 200 || body?.ok !== true || !body.value) {
@@ -203,6 +205,7 @@ export default function RcAccountSelection() {
         saved.version >= 0;
       if (preferenceState === 'none') {
         clearConfirmedSelection();
+        setActiveProjectName(null);
         publishState({ status: 'ready', accounts: [], session: captured });
         return;
       }
@@ -215,6 +218,12 @@ export default function RcAccountSelection() {
           session: captured,
         };
         setSelection(restored);
+        const savedProjectName = saved?.projectName;
+        setActiveProjectName(
+          typeof savedProjectName === 'string' && savedProjectName.trim()
+            ? savedProjectName.trim()
+            : null,
+        );
         setStatus('confirmed');
         queryClient.setQueryData(leafRcSelectionQueryKey(accountId), {
           id: savedId,
@@ -245,6 +254,12 @@ export default function RcAccountSelection() {
         return;
       const nextState = parseRcAccountsResponse(accounts.status, accounts.body, captured);
       publishState(nextState);
+      if (nextState.status === 'ready' && validSaved) {
+        const current = nextState.accounts.find(
+          (account) => account.id === saved?.id && account.version === saved?.version,
+        );
+        setActiveProjectName(current?.projectName?.trim() || null);
+      }
       if (
         nextState.status !== 'ready' ||
         (validSaved &&
@@ -334,7 +349,7 @@ export default function RcAccountSelection() {
     });
   };
   chooseRef.current = choose;
-  if (state.status === 'ready' && state.accounts.length <= 1) return null;
+  if (state.status === 'ready' && state.accounts.length === 0 && !selection) return null;
   return (
     <section className="flex flex-col gap-3 text-sm" aria-labelledby="leaf-rc-selection-title">
       <div>
@@ -363,9 +378,21 @@ export default function RcAccountSelection() {
             syncRequired: localize('com_ui_rc_sync_required'),
             conflict: localize('com_ui_rc_selection_conflict'),
             selectionUnavailable: localize('com_ui_rc_selection_stale'),
+            ambiguous: localize('com_ui_rc_selection_label_unavailable'),
+            unlabeled: localize('com_ui_rc_selection_name_unavailable'),
           }}
         />
       )}
+      {state.status === 'ready' &&
+        state.accounts.length <= 1 &&
+        selection &&
+        (activeProjectName ? (
+          <p role="status">
+            {localize('com_ui_rc_active_selection', { project: activeProjectName })}
+          </p>
+        ) : (
+          <p role="status">{localize('com_ui_rc_active_selection_unlabeled')}</p>
+        ))}
       {state.status !== 'ready' && (
         <div role={state.status === 'loading' ? 'status' : 'alert'}>
           {localize(selectionStateMessage(state.status))}

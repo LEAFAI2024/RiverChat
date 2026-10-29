@@ -75,33 +75,14 @@ export function parseRcAccountsResponse(
   return { status: 'ready', accounts, session: { ...session } };
 }
 
-export function rcAccountLabel(
-  account: RcAccount,
-  accounts: readonly RcAccount[] = [account],
-): string {
+export function rcAccountLabel(account: RcAccount): string | null {
   const projectName = account.projectName?.trim();
-  const displayName = projectName || `Project ${unnamedProjectNumber(account, accounts)}`;
-  const matching = accounts
-    .filter((candidate) =>
-      projectName
-        ? candidate.projectName?.trim() === projectName
-        : !candidate.projectName?.trim() && candidate.projectId === account.projectId,
-    )
-    .sort((left, right) => left.id.localeCompare(right.id));
-  if (matching.length <= 1) return displayName;
-  const accountNumber = matching.findIndex((candidate) => candidate.id === account.id) + 1;
-  return `${displayName} · Account ${accountNumber}`;
+  return projectName || null;
 }
 
-function unnamedProjectNumber(account: RcAccount, accounts: readonly RcAccount[]): number {
-  const projectIds = [
-    ...new Set(
-      accounts
-        .filter((candidate) => !candidate.projectName?.trim())
-        .map((candidate) => candidate.projectId),
-    ),
-  ].sort((left, right) => left.localeCompare(right));
-  return projectIds.indexOf(account.projectId) + 1;
+export function hasDuplicateRcAccountLabels(accounts: readonly RcAccount[]): boolean {
+  const labels = accounts.map((account) => rcAccountLabel(account));
+  return new Set(labels).size !== labels.length;
 }
 
 /** Resolve only an entry from the current authorized list; never invent a version. */

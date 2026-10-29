@@ -1,6 +1,11 @@
 import { useEffect, useRef } from 'react';
 import type { RcSelection, RcSelectionState, RcSession } from './rcAccountChoice';
-import { isRcSelectionValid, rcAccountLabel, resolveRcChoice } from './rcAccountChoice';
+import {
+  hasDuplicateRcAccountLabels,
+  isRcSelectionValid,
+  rcAccountLabel,
+  resolveRcChoice,
+} from './rcAccountChoice';
 
 type Labels = {
   title: string;
@@ -14,6 +19,8 @@ type Labels = {
   syncRequired?: string;
   conflict: string;
   selectionUnavailable: string;
+  ambiguous: string;
+  unlabeled: string;
 };
 
 /**
@@ -108,6 +115,12 @@ export function RcAccountSelector({
       </div>
     );
   const selected = valid ? selection?.rcId : '';
+  const accountLabels = state.accounts.map((account) => rcAccountLabel(account));
+  const labelCounts = new Map<string, number>();
+  for (const label of accountLabels) {
+    const visibleLabel = label ?? labels.unlabeled;
+    labelCounts.set(visibleLabel, (labelCounts.get(visibleLabel) ?? 0) + 1);
+  }
   return (
     <div>
       <label>
@@ -129,13 +142,25 @@ export function RcAccountSelector({
           <option value="" disabled>
             {labels.placeholder}
           </option>
-          {state.accounts.map((account) => (
-            <option key={account.id} value={account.id}>
-              {rcAccountLabel(account, state.accounts)}
-            </option>
-          ))}
+          {state.accounts.map((account) => {
+            const label = rcAccountLabel(account) ?? labels.unlabeled;
+            return (
+              <option
+                key={account.id}
+                value={account.id}
+                disabled={(labelCounts.get(label) ?? 0) > 1}
+              >
+                {label}
+              </option>
+            );
+          })}
         </select>
       </label>
+      {hasDuplicateRcAccountLabels(state.accounts) && (
+        <p role="alert" className="text-text-secondary">
+          {labels.ambiguous}
+        </p>
+      )}
       {selection && !valid && <span role="alert">{labels.selectionUnavailable}</span>}
     </div>
   );
