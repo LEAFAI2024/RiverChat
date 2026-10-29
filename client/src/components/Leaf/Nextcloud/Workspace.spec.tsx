@@ -80,6 +80,35 @@ beforeEach(() => {
   });
 });
 
+it('uses the compact header only for Email, preserving Files and Calendar headers', () => {
+  const { unmount } = render(
+    <MemoryRouter initialEntries={['/nextcloud/email']}>
+      <NextcloudWorkspace />
+    </MemoryRouter>,
+  );
+  expect(
+    screen.getByRole('heading', { name: 'com_ui_nextcloud_email' }).closest('header'),
+  ).toHaveClass('py-2');
+  unmount();
+  const calendar = render(
+    <MemoryRouter initialEntries={['/nextcloud/calendar']}>
+      <NextcloudWorkspace />
+    </MemoryRouter>,
+  );
+  expect(
+    screen.getByRole('heading', { name: 'com_ui_nextcloud_calendar' }).closest('header'),
+  ).toHaveClass('py-4');
+  calendar.unmount();
+  render(
+    <MemoryRouter initialEntries={['/nextcloud/files']}>
+      <NextcloudWorkspace />
+    </MemoryRouter>,
+  );
+  expect(
+    screen.getByRole('heading', { name: 'com_ui_nextcloud_files' }).closest('header'),
+  ).toHaveClass('py-4');
+});
+
 it.each([
   ['/nextcloud/email', 'NEXTCLOUD_EMAIL', 'com_ui_nextcloud_email'],
   ['/nextcloud/files', 'NEXTCLOUD_FILES', 'com_ui_nextcloud_files'],

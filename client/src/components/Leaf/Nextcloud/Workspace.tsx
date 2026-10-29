@@ -131,7 +131,12 @@ export default function NextcloudWorkspace({
 
   return (
     <main className="flex h-full min-h-0 flex-col">
-      <WorkspaceHeader title={app.titleKey} icon={AppIcon} localize={localize} />
+      <WorkspaceHeader
+        title={app.titleKey}
+        icon={AppIcon}
+        localize={localize}
+        compact={app.titleKey === 'com_ui_nextcloud_email'}
+      />
       {children ? (
         children(connection)
       ) : (

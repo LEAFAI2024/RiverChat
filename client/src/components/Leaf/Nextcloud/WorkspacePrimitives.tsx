@@ -12,16 +12,22 @@ export function WorkspaceHeader({
   title,
   icon: Icon,
   localize,
+  compact = false,
 }: {
   title: TranslationKeys;
   icon: typeof Mail;
   localize: ReturnType<typeof useLocalize>;
+  compact?: boolean;
 }) {
   return (
-    <header className="border-border-light flex shrink-0 items-center justify-between gap-4 border-b px-6 py-4">
-      <div className="flex min-w-0 items-center gap-3">
+    <header
+      className={`border-border-light flex shrink-0 items-center justify-between border-b ${compact ? 'gap-3 px-4 py-2' : 'gap-4 px-6 py-4'}`}
+    >
+      <div className={`flex min-w-0 items-center ${compact ? 'gap-2' : 'gap-3'}`}>
         <Icon className="text-text-secondary size-5 shrink-0" aria-hidden="true" />
-        <h1 className="truncate text-xl font-semibold">{localize(title)}</h1>
+        <h1 className={`truncate font-semibold ${compact ? 'text-lg' : 'text-xl'}`}>
+          {localize(title)}
+        </h1>
       </div>
       <span className="text-text-secondary hidden text-sm sm:inline">
         {localize('com_ui_nextcloud_native_label')}
