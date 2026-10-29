@@ -70,6 +70,7 @@ describe('tab-local first-binding request selection', () => {
   });
   test('confirmed selection is isolated to its tab QueryClient', () => {
     const otherTab = new QueryClient();
+    otherTab.setQueryData([QueryKeys.leafContext, 'A'], context('2'));
     const selection = { id: 'rc-1', version: 7, accountId: 'A', sessionGeneration: 1 };
     client.setQueryData(leafRcSelectionQueryKey('A'), selection);
     expect(getLeafRequestRoom(client, user)).toEqual({
@@ -77,7 +78,7 @@ describe('tab-local first-binding request selection', () => {
       groupIds: ['1'],
       rcSelection: { id: 'rc-1', version: 7 },
     });
-    expect(getLeafRequestRoom(otherTab, user)).toEqual({ type: 'single', groupIds: ['1'] });
+    expect(getLeafRequestRoom(otherTab, user)).toEqual({ type: 'single', groupIds: ['2'] });
     otherTab.clear();
   });
   test('omits absent or stale tab selection and captures a detached payload hint', () => {
