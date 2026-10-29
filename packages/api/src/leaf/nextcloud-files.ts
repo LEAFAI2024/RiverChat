@@ -108,8 +108,10 @@ function parseDavEntries(xml: string, requestUrl: URL, davRoot: URL): DavEntry[]
   if (!root || root.namespaceURI !== 'DAV:' || root.localName !== 'multistatus') fail();
   const entries: DavEntry[] = [];
   const paths = new Set<string>();
-  const rootPath = davRoot.pathname.endsWith('/') ? davRoot.pathname : `${davRoot.pathname}/`;
-  const requestPath = `${requestUrl.pathname.replace(/\/+$/, '')}/`;
+  const canonicalPath = (path: string) =>
+    path.split('/').map((segment) => encodeURIComponent(decodeURIComponent(segment))).join('/');
+  const rootPath = `${canonicalPath(davRoot.pathname).replace(/\/+$/, '')}/`;
+  const requestPath = `${canonicalPath(requestUrl.pathname).replace(/\/+$/, '')}/`;
   let foundDirectory = false;
   const responses = davChildren(root, 'response');
   if (responses.length === 0) fail();
@@ -139,7 +141,8 @@ function parseDavEntries(xml: string, requestUrl: URL, davRoot: URL): DavEntry[]
     if (resourceTypes.length !== 1) fail();
     const entryUrl = new URL(href, requestUrl);
     if (entryUrl.origin !== requestUrl.origin) fail();
-    const entryPath = `${entryUrl.pathname.replace(/\/+$/, '')}/`;
+    const canonicalEntry = canonicalPath(entryUrl.pathname);
+    const entryPath = `${canonicalEntry.replace(/\/+$/, '')}/`;
     if (entryPath === requestPath) {
       if (foundDirectory) fail();
       if (
@@ -153,10 +156,10 @@ function parseDavEntries(xml: string, requestUrl: URL, davRoot: URL): DavEntry[]
       foundDirectory = true;
       continue;
     }
-    if (!entryUrl.pathname.startsWith(requestPath) || !entryUrl.pathname.startsWith(rootPath))
+    if (!canonicalEntry.startsWith(requestPath) || !canonicalEntry.startsWith(rootPath))
       fail();
-    if (entryUrl.pathname.slice(requestPath.length).replace(/\/+$/, '').includes('/')) fail();
-    const relativeEncoded = entryUrl.pathname.slice(rootPath.length).replace(/^\/+|\/+$/g, '');
+    if (canonicalEntry.slice(requestPath.length).replace(/\/+$/, '').includes('/')) fail();
+    const relativeEncoded = canonicalEntry.slice(rootPath.length).replace(/^\/+|\/+$/g, '');
     if (!relativeEncoded) continue;
     const segments = relativeEncoded.split('/').map(decodeURIComponent);
     if (

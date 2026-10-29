@@ -116,6 +116,59 @@ describe('Nextcloud Files handlers', () => {
     jest.mocked(dns.lookup).mockReset();
   });
 
+  it('accepts equivalent DAV paths with a literal at-sign and percent encoding', async () => {
+    const root = '/nextcloud/remote.php/dav/files/user@example.com/Shared/';
+    const body = `<d:multistatus xmlns:d="DAV:"><d:response><d:href>${root}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:response><d:href>${root}report.txt</d:href><d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`;
+    const fetcher = jest.fn().mockResolvedValue(new Response(body, { status: 207 }));
+    const context = setup({
+      fetcher,
+      findNextcloudFileResourceForProject: jest.fn().mockResolvedValue({ ...resource, username: 'user@example.com' }),
+    });
+    await context.handlers.listEntries(context.req as never, context.res);
+    expect(context.status).toHaveBeenCalledWith(200);
+    expect(context.json).toHaveBeenCalledWith(expect.objectContaining({ entries: [expect.objectContaining({ path: 'report.txt' })] }));
+  });
+
+  it.each([
+    '/nextcloud/remote.php/dav/files/user@example.com/Other/file.txt',
+    '/nextcloud/remote.php/dav/files/user@example.com/Shared/sub/file.txt',
+    '/nextcloud/remote.php/dav/files/user@example.com/Shared/report%2fsecret',
+    'https://other.example.com/nextcloud/remote.php/dav/files/user@example.com/Shared/file.txt',
+  ])('rejects out-of-scope DAV href with an encoded account %#', async (href) => {
+    const root = '/nextcloud/remote.php/dav/files/user@example.com/Shared/';
+    const body = `<multistatus xmlns="DAV:"><response><href>${root}</href><propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat></response><response><href>${href}</href><propstat><prop><resourcetype/></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>`;
+    const context = setup({
+      fetcher: jest.fn().mockResolvedValue(new Response(body, { status: 207 })),
+      findNextcloudFileResourceForProject: jest.fn().mockResolvedValue({ ...resource, username: 'user@example.com' }),
+    });
+    await context.handlers.listEntries(context.req as never, context.res);
+    expect(context.status).toHaveBeenCalledWith(502);
+  });
+
+  it('rejects equivalent encoded duplicate DAV entries', async () => {
+    const root = '/nextcloud/remote.php/dav/files/user@example.com/Shared/';
+    const item = (href: string) => `<response><href>${href}</href><propstat><prop><resourcetype/></prop><status>HTTP/1.1 200 OK</status></propstat></response>`;
+    const body = `<multistatus xmlns="DAV:"><response><href>${root}</href><propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat></response>${item(`${root}report%40example.txt`)}${item(`${root}report@example.txt`)}</multistatus>`;
+    const context = setup({
+      fetcher: jest.fn().mockResolvedValue(new Response(body, { status: 207 })),
+      findNextcloudFileResourceForProject: jest.fn().mockResolvedValue({ ...resource, username: 'user@example.com' }),
+    });
+    await context.handlers.listEntries(context.req as never, context.res);
+    expect(context.status).toHaveBeenCalledWith(502);
+  });
+
+  it('keeps a double-encoded separator filename unsupported with an encoded account', async () => {
+    const root = '/nextcloud/remote.php/dav/files/user@example.com/Shared/';
+    const body = `<multistatus xmlns="DAV:"><response><href>${root}</href><propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat></response><response><href>${root}report%252Fsecret</href><propstat><prop><resourcetype/></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>`;
+    const context = setup({
+      fetcher: jest.fn().mockResolvedValue(new Response(body, { status: 207 })),
+      findNextcloudFileResourceForProject: jest.fn().mockResolvedValue({ ...resource, username: 'user@example.com' }),
+    });
+    await context.handlers.listEntries(context.req as never, context.res);
+    expect(context.status).toHaveBeenCalledWith(200);
+    expect(context.json).toHaveBeenCalledWith(expect.objectContaining({ entries: [expect.objectContaining({ path: 'report%2Fsecret', unsupported: true })] }));
+  });
+
   it('does not expose a listing if membership is revoked while reading', async () => {
     const isProjectMember = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     const context = setup({ isProjectMember });
