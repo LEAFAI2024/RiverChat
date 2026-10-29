@@ -92,6 +92,7 @@ INSERT INTO leaf_foundation.migrations (version) VALUES (5) ON CONFLICT DO NOTHI
 DO $$
 BEGIN
   IF to_regclass('leaf_foundation.rc_conversation_bindings') IS NOT NULL THEN
+    -- Existing rows have no trustworthy native owner; leave NULL and exclude them from history.
     ALTER TABLE leaf_foundation.rc_conversation_bindings
       ADD COLUMN IF NOT EXISTS storage_owner_id text;
     INSERT INTO leaf_foundation.migrations (version) VALUES (6) ON CONFLICT DO NOTHING;

@@ -132,7 +132,7 @@ it('looks up provenance within the trusted tenant and preserves absence and fail
   const conversationId = '59fa5b32-0131-4cb4-82de-99e1c3a00a09';
   expect(await f.store.findBinding('tenant', conversationId)).toBeNull();
   expect(f.query).toHaveBeenCalledWith(
-    expect.stringContaining('WHERE tenant_id=$1 AND conversation_id=$2'),
+    expect.stringContaining('WHERE b.tenant_id=$1 AND b.conversation_id=$2'),
     ['tenant', conversationId],
   );
   f.query.mockRejectedValueOnce(new Error('database unavailable'));
@@ -140,6 +140,37 @@ it('looks up provenance within the trusted tenant and preserves absence and fail
     'database unavailable',
   );
   expect(f.release).toHaveBeenCalledTimes(2);
+});
+
+it('excludes legacy or malformed storage owners from ordinary history', async () => {
+  const f = fixture();
+  f.query.mockResolvedValueOnce({
+    rows: [
+      { conversation_id: 'legacy', storage_owner_id: null, actor_is_authorized: true },
+      { conversation_id: 'empty', storage_owner_id: '', actor_is_authorized: true },
+      { conversation_id: 'trim', storage_owner_id: '\towner\n', actor_is_authorized: true },
+      { conversation_id: 'long', storage_owner_id: 'x'.repeat(257), actor_is_authorized: true },
+      { conversation_id: 'revoked', storage_owner_id: storageOwnerId, actor_is_authorized: false },
+      { conversation_id: 'authorized', storage_owner_id: storageOwnerId, actor_is_authorized: true },
+    ],
+  });
+
+  await expect(f.store.listInaccessibleIds(actor)).resolves.toEqual([
+    'legacy',
+    'empty',
+    'trim',
+    'long',
+    'revoked',
+  ]);
+  expect(f.query).toHaveBeenCalledWith(
+    expect.stringContaining('actor_is_authorized'),
+    [
+      actor.tenantId,
+      actor.riverUserId,
+      actor.leafUserId,
+      createHash('sha256').update(actor.sessionId).digest('hex'),
+    ],
+  );
 });
 
 it('reads legacy bindings without a creation token but never treats them as a cleanup match', async () => {

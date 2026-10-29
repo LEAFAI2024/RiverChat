@@ -86,7 +86,7 @@ it.each([
   { rcId: 'rc-b' },
   { projectId: 'project-b' },
   { sourceUserId: '' },
-  { sourceUserId: 'user-b' },
+  { sourceUserId: ' user-b ' },
   { tenantId: 'tenant-b' },
   { conversationId: 'conversation-b' },
 ])('rejects a mismatched binding %p', async (change) => {

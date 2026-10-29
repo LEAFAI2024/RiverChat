@@ -109,7 +109,7 @@ export function createRcConversationStore(pool: RcPool) {
         connection.release();
       }
     },
-    /** Lists bound chats the authenticated actor may not include in ordinary history. */
+    /** Lists RC chats the actor may not include in ordinary native history. */
     async listInaccessibleIds(actorInput: RcConversationActor): Promise<string[]> {
       const actor = Object.freeze({ ...actorInput });
       if (
@@ -120,9 +120,12 @@ export function createRcConversationStore(pool: RcPool) {
       const sessionHash = createHash('sha256').update(actor.sessionId).digest('hex');
       const connection = await pool.connect();
       try {
-        const result = await connection.query<{ conversation_id: string }>(
-          `SELECT b.conversation_id FROM leaf_foundation.rc_conversation_bindings b
-           WHERE b.tenant_id=$1 AND NOT EXISTS (
+        const result = await connection.query<{
+          conversation_id: string;
+          storage_owner_id: string | null;
+          actor_is_authorized: boolean;
+        }>(
+          `SELECT b.conversation_id,b.storage_owner_id,EXISTS (
              SELECT 1 FROM leaf_foundation.rc_accounts r
              JOIN leaf_foundation.identities i
                ON i.tenant_id=r.tenant_id AND i.river_user_id=r.holder_id
@@ -139,10 +142,16 @@ export function createRcConversationStore(pool: RcPool) {
                AND s.expires_at>clock_timestamp() AND bs.expires_at>clock_timestamp()
                AND NOT EXISTS (SELECT 1 FROM leaf_foundation.identities other
                  WHERE other.leaf_user_id=i.leaf_user_id AND other.tenant_id<>i.tenant_id)
-           ) ORDER BY b.conversation_id`,
+           ) AS actor_is_authorized
+           FROM leaf_foundation.rc_conversation_bindings b
+           WHERE b.tenant_id=$1 ORDER BY b.conversation_id`,
           [actor.tenantId, actor.riverUserId, actor.leafUserId, sessionHash],
         );
-        return result.rows.map((row) => row.conversation_id);
+        return result.rows
+          .filter(
+            (row) => !validId(row.storage_owner_id ?? '') || row.actor_is_authorized !== true,
+          )
+          .map((row) => row.conversation_id);
       } finally {
         connection.release();
       }

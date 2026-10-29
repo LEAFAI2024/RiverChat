@@ -113,6 +113,9 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       "INSERT INTO leaf_foundation.bridge_sessions VALUES ($1,$2,$3,$4,clock_timestamp()+interval '1 hour',NULL)",
       [actor.tenantId, actor.riverUserId, actor.leafUserId, hash],
     );
+    // The legacy owner cannot be inferred from RiverChat identity, so it must stay out of
+    // ordinary native history until a verified storage owner is available.
+    await expect(store.listInaccessibleIds(actor)).resolves.toContain(legacyConversationId);
   });
   beforeEach(async () => {
     await pool.query(

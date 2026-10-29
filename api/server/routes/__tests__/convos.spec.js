@@ -4,6 +4,7 @@ const mockLeafHistoryPermits = jest.fn(() => true);
 const mockLeafHistoryVerify = jest.fn(async () => true);
 const mockLeafHistoryIds = jest.fn(() => undefined);
 const mockLeafStorageBindings = jest.fn(() => undefined);
+const mockLeafStorageOwnerId = jest.fn((req) => req.user?.id);
 const mockLeafBoundConversationIds = [];
 const mockLeafExistingConversation = jest.fn((_req, _res, next) => next());
 const mockSubagentTranscriptRead = jest.fn((_req, res) =>
@@ -15,12 +16,16 @@ jest.mock('~/server/services/leaf', () => ({
     prepare: (_req, _res, next) => next(),
     ids: (...args) => mockLeafHistoryIds(...args),
     storageBindings: (...args) => mockLeafStorageBindings(...args),
+    storageOwnerId: (...args) => mockLeafStorageOwnerId(...args),
     permits: (...args) => mockLeafHistoryPermits(...args),
     verify: (...args) => mockLeafHistoryVerify(...args),
   },
   existingConversation: (...args) => mockLeafExistingConversation(...args),
 }));
 jest.mock('~/server/services/PermissionService', () => ({ checkPermission: jest.fn() }));
+jest.mock('~/server/controllers/workspace', () => ({
+  protectMaster: (_req, _res, next) => next(),
+}));
 
 const MOCKS = '../__test-utils__/convos-route-mocks';
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
@@ -66,6 +71,7 @@ jest.mock('@librechat/api', () =>
     extractConversationTitleContent: jest.fn(() => []),
     contentFilterBlockResponse: jest.fn(),
     isContentFilterError: jest.fn((error) => error?.code === 'content_filter_block'),
+    resolveNativeRequestTenantId: jest.fn((req) => req.user?.tenantId),
   }),
 );
 jest.mock('@librechat/data-schemas', () => require(MOCKS).dataSchemas());
@@ -162,6 +168,7 @@ describe('Convos Routes', () => {
     mockLeafHistoryVerify.mockResolvedValue(true);
     mockLeafHistoryIds.mockReturnValue(undefined);
     mockLeafStorageBindings.mockReturnValue(undefined);
+    mockLeafStorageOwnerId.mockImplementation((req) => req.user?.id);
     mockLeafBoundConversationIds.length = 0;
     mockLeafExistingConversation.mockImplementation((req, _res, next) => {
       mockLeafBoundConversationIds.push(req.params.streamId);
