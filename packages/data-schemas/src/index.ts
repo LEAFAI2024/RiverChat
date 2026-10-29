@@ -123,7 +123,10 @@ export {
   digestMCPAuthorityValue,
 } from './methods';
 export { WorkHandoffConflictError } from './methods';
-export type { NextcloudFileResourceInput } from './methods/nextcloudFileResource';
+export type {
+  NextcloudFileResourceInput,
+  NextcloudFilesAudit,
+} from './methods/nextcloudFileResource';
 export type { NextcloudFileResourceRecord } from './types/nextcloudFileResource';
 export { WorkHandoffClaimNotCurrentError, WorkHandoffDraftConflictError } from './methods';
 export type { WorkHandoffDraftMethods } from './methods';

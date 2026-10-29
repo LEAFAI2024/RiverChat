@@ -78,6 +78,7 @@ export default function NextcloudFileResources() {
           })
         : dataService.createAdminNextcloudFileResource(input),
     {
+      retry: false,
       onSuccess: async () => {
         await queryClient.invalidateQueries([QueryKeys.adminNextcloudFiles]);
         setDraft(null);
@@ -94,20 +95,48 @@ export default function NextcloudFileResources() {
           }
         )?.response?.data;
         const committed = response?.committed === true;
-        if (committed) {
+        const definitive = [
+          'NEXTCLOUD_FILES_PROJECT_INVALID',
+          'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED',
+          'NEXTCLOUD_FILES_RESOURCE_REVISION_CONFLICT',
+          'NEXTCLOUD_FILES_SERVER_PASSWORD_REQUIRED',
+          'NEXTCLOUD_FILES_RESOURCE_INPUT_INVALID',
+          'NEXTCLOUD_FILES_RESOURCE_ID_INVALID',
+          'NEXTCLOUD_FILES_RESOURCE_NOT_FOUND',
+          'TENANT_CONTEXT_REQUIRED',
+          'AUTHENTICATED_ACTOR_REQUIRED',
+          'NEXTCLOUD_FILES_RESOURCE_CREATE_FAILED',
+          'NEXTCLOUD_FILES_RESOURCE_UPDATE_FAILED',
+        ];
+        const uncertain = !response?.error_code || !definitive.includes(response.error_code);
+        if (
+          committed ||
+          uncertain ||
+          response?.error_code === 'NEXTCLOUD_FILES_RESOURCE_REVISION_CONFLICT'
+        ) {
           await queryClient.invalidateQueries([QueryKeys.adminNextcloudFiles]);
+        }
+        if (committed || uncertain) {
           setDraft(null);
           setEditing(null);
         }
         let message:
           | 'com_ui_nextcloud_files_resource_save_failed'
           | 'com_ui_nextcloud_files_resource_saved_audit_warning'
+          | 'com_ui_nextcloud_files_save_uncertain'
           | 'com_ui_nextcloud_files_project_not_observed'
+          | 'com_ui_nextcloud_files_project_already_assigned'
+          | 'com_ui_nextcloud_files_resource_revision_conflict'
           | 'com_ui_nextcloud_files_server_password_required' =
           'com_ui_nextcloud_files_resource_save_failed';
         if (committed) message = 'com_ui_nextcloud_files_resource_saved_audit_warning';
+        else if (uncertain) message = 'com_ui_nextcloud_files_save_uncertain';
         else if (response?.error_code === 'NEXTCLOUD_FILES_PROJECT_INVALID')
           message = 'com_ui_nextcloud_files_project_not_observed';
+        else if (response?.error_code === 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED')
+          message = 'com_ui_nextcloud_files_project_already_assigned';
+        else if (response?.error_code === 'NEXTCLOUD_FILES_RESOURCE_REVISION_CONFLICT')
+          message = 'com_ui_nextcloud_files_resource_revision_conflict';
         else if (response?.error_code === 'NEXTCLOUD_FILES_SERVER_PASSWORD_REQUIRED')
           message = 'com_ui_nextcloud_files_server_password_required';
         showToast({

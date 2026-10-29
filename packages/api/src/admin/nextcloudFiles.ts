@@ -3,14 +3,15 @@ import { logger } from '@librechat/data-schemas';
 import type {
   NextcloudFileResourceRecord,
   NextcloudFileResourceInput,
+  NextcloudFilesAudit,
 } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { ServerRequest } from '~/types/http';
-import type { RecordAuditEntry } from './audit';
 import { hasControlCharacters, isSafeNextcloudPath } from '~/leaf/nextcloudFilesPath';
 import { createNextcloudFilesCryptography } from './nextcloudFilesCrypto';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { createAdminAuditEmitter } from './audit';
+import { getAuditActor } from './audit';
+import { buildAuditContext } from './context';
 
 const projectIdSchema = z.string().regex(/^[1-9]\d{0,15}$/);
 const objectIdSchema = z.string().regex(/^[\da-f]{24}$/i);
@@ -68,34 +69,37 @@ type AdminNextcloudFilesHandlers = {
 
 export interface AdminNextcloudFilesDeps {
   withTenantContext: (tenantId: string, next: NextFunction) => unknown;
-  createNextcloudFileResource: (
+  createAuditedNextcloudFileResource: (
     input: NextcloudFileResourceInput,
+    audit: NextcloudFilesAudit,
   ) => Promise<NextcloudFileResourceRecord>;
   listNextcloudFileResources: (tenantId: string) => Promise<NextcloudFileResourceRecord[]>;
   findNextcloudFileResourceById: (
     tenantId: string,
     id: string,
   ) => Promise<NextcloudFileResourceRecord | null>;
-  updateNextcloudFileResource: (input: {
-    id: string;
-    tenantId: string;
-    expectedRevision: number;
-    updatedBy: string;
-    fields: Partial<
-      Pick<
-        NextcloudFileResourceRecord,
-        | 'projectId'
-        | 'serverUrl'
-        | 'displayName'
-        | 'username'
-        | 'rootPath'
-        | 'credentialPresent'
-        | 'active'
-      >
-    > & { encryptedAppPassword?: string };
-  }) => Promise<NextcloudFileResourceRecord | null>;
+  updateAuditedNextcloudFileResource: (
+    input: {
+      id: string;
+      tenantId: string;
+      expectedRevision: number;
+      updatedBy: string;
+      fields: Partial<
+        Pick<
+          NextcloudFileResourceRecord,
+          | 'projectId'
+          | 'serverUrl'
+          | 'displayName'
+          | 'username'
+          | 'rootPath'
+          | 'credentialPresent'
+          | 'active'
+        >
+      > & { encryptedAppPassword?: string };
+    },
+    audit: NextcloudFilesAudit,
+  ) => Promise<NextcloudFileResourceRecord | null>;
   listLeafProjects: (tenantId: string) => Promise<Project[]>;
-  recordAuditEntry?: RecordAuditEntry;
 }
 
 function tenantIdOf(req: ServerRequest): string | undefined {
@@ -116,12 +120,6 @@ export function createAdminNextcloudFilesHandlers(
   deps: AdminNextcloudFilesDeps,
   env: Pick<NodeJS.ProcessEnv, 'CREDS_KEY'>,
 ): AdminNextcloudFilesHandlers {
-  const emitAudit = createAdminAuditEmitter({
-    recordAuditEntry: deps.recordAuditEntry,
-    failClosed: true,
-    logPrefix: '[adminNextcloudFiles]',
-  });
-
   function tenantContext(req: ServerRequest, res: Response, next: NextFunction) {
     const tenantId = tenantIdOf(req);
     if (!tenantId) return fail(res, 403, 'TENANT_CONTEXT_REQUIRED');
@@ -166,50 +164,57 @@ export function createAdminNextcloudFilesHandlers(
     if (!tenantId) return fail(res, 403, 'TENANT_CONTEXT_REQUIRED');
     if (!actorId) return fail(res, 401, 'AUTHENTICATED_ACTOR_REQUIRED');
     if (!parsed.success) return fail(res, 400, 'NEXTCLOUD_FILES_RESOURCE_INPUT_INVALID');
-    if (!deps.recordAuditEntry) return fail(res, 503, 'NEXTCLOUD_FILES_AUDIT_UNAVAILABLE');
+    const actor = getAuditActor(req);
+    if (!actor) return fail(res, 401, 'AUTHENTICATED_ACTOR_REQUIRED');
+    let writeStarted = false;
     try {
       const projects = await deps.listLeafProjects(tenantId);
       if (!projects.some(({ groupId }) => groupId === parsed.data.projectId)) {
         return fail(res, 400, 'NEXTCLOUD_FILES_PROJECT_INVALID');
       }
       const { appPassword, reason, ...fields } = parsed.data;
-      const resource = await deps.createNextcloudFileResource({
-        ...fields,
-        tenantId,
-        encryptedAppPassword: createNextcloudFilesCryptography(env.CREDS_KEY ?? '').encrypt(
-          appPassword,
-        ),
-        active: true,
-        revision: 1,
-        createdBy: actorId,
-        updatedBy: actorId,
-      });
-      try {
-        await emitAudit(req, {
+      const encryptedAppPassword = createNextcloudFilesCryptography(env.CREDS_KEY ?? '').encrypt(
+        appPassword,
+      );
+      writeStarted = true;
+      const resource = await deps.createAuditedNextcloudFileResource(
+        {
+          ...fields,
+          tenantId,
+          encryptedAppPassword,
+          active: true,
+          revision: 1,
+          createdBy: actorId,
+          updatedBy: actorId,
+        },
+        {
           action: 'nextcloud_files_resource.created',
-          target: { type: 'nextcloud_files_resource', id: resource.id, name: resource.displayName },
-          metadata: { projectId: resource.projectId, credentialRegistered: true, reason },
-        });
-      } catch (error) {
-        logger.error(
-          '[adminNextcloudFiles] create audit failed after commit',
-          getSafeErrorMetadata(error),
-        );
-        return res.status(503).json({
-          success: false,
-          error_code: 'NEXTCLOUD_FILES_AUDIT_FAILED_AFTER_COMMIT',
-          committed: true,
-          resource,
-        });
-      }
+          actor: { type: 'user', id: actorId, name: actor.name },
+          tenantId,
+          context: buildAuditContext(req),
+          metadata: { projectId: fields.projectId, credentialRegistered: true, reason },
+        },
+      );
       return res.status(201).json({ resource });
     } catch (error) {
       logger.error('[adminNextcloudFiles] create failed', getSafeErrorMetadata(error));
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED'
+      ) {
+        return fail(res, 409, 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED');
+      }
       return fail(
         res,
-        isDuplicate(error) ? 409 : 500,
-        isDuplicate(error)
-          ? 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED'
+        503,
+        writeStarted &&
+          !(
+            error instanceof Error &&
+            'code' in error &&
+            error.code === 'NEXTCLOUD_FILES_TRANSACTION_ABORTED'
+          )
+          ? 'NEXTCLOUD_FILES_SAVE_UNCERTAIN'
           : 'NEXTCLOUD_FILES_RESOURCE_CREATE_FAILED',
       );
     }
@@ -225,7 +230,9 @@ export function createAdminNextcloudFilesHandlers(
     if (typeof id !== 'string' || !objectIdSchema.safeParse(id).success)
       return fail(res, 400, 'NEXTCLOUD_FILES_RESOURCE_ID_INVALID');
     if (!parsed.success) return fail(res, 400, 'NEXTCLOUD_FILES_RESOURCE_INPUT_INVALID');
-    if (!deps.recordAuditEntry) return fail(res, 503, 'NEXTCLOUD_FILES_AUDIT_UNAVAILABLE');
+    const actor = getAuditActor(req);
+    if (!actor) return fail(res, 401, 'AUTHENTICATED_ACTOR_REQUIRED');
+    let writeStarted = false;
     try {
       const current = await deps.findNextcloudFileResourceById(tenantId, id);
       if (!current) return fail(res, 404, 'NEXTCLOUD_FILES_RESOURCE_NOT_FOUND');
@@ -240,58 +247,63 @@ export function createAdminNextcloudFilesHandlers(
         if (!projects.some(({ groupId }) => groupId === fields.projectId))
           return fail(res, 400, 'NEXTCLOUD_FILES_PROJECT_INVALID');
       }
-      const updated = await deps.updateNextcloudFileResource({
-        id,
-        tenantId,
-        expectedRevision,
-        updatedBy: actorId,
-        fields: {
-          ...fields,
-          ...(appPassword
-            ? {
-                encryptedAppPassword: createNextcloudFilesCryptography(env.CREDS_KEY ?? '').encrypt(
-                  appPassword,
-                ),
-                credentialPresent: true,
-              }
-            : {}),
+      const encryptedAppPassword = appPassword
+        ? createNextcloudFilesCryptography(env.CREDS_KEY ?? '').encrypt(appPassword)
+        : undefined;
+      writeStarted = true;
+      const updated = await deps.updateAuditedNextcloudFileResource(
+        {
+          id,
+          tenantId,
+          expectedRevision,
+          updatedBy: actorId,
+          fields: {
+            ...fields,
+            ...(encryptedAppPassword
+              ? {
+                  encryptedAppPassword,
+                  credentialPresent: true,
+                }
+              : {}),
+          },
         },
-      });
-      if (!updated) return fail(res, 409, 'NEXTCLOUD_FILES_RESOURCE_REVISION_CONFLICT');
-      try {
-        await emitAudit(req, {
+        {
           action: 'nextcloud_files_resource.updated',
-          target: { type: 'nextcloud_files_resource', id: updated.id, name: updated.displayName },
-          metadata: { projectId: updated.projectId, credentialUpdated: !!appPassword, reason },
-        });
-      } catch (error) {
-        logger.error(
-          '[adminNextcloudFiles] update audit failed after commit',
-          getSafeErrorMetadata(error),
-        );
-        return res.status(503).json({
-          success: false,
-          error_code: 'NEXTCLOUD_FILES_AUDIT_FAILED_AFTER_COMMIT',
-          committed: true,
-          resource: updated,
-        });
-      }
+          actor: { type: 'user', id: actorId, name: actor.name },
+          tenantId,
+          context: buildAuditContext(req),
+          metadata: {
+            projectId: fields.projectId ?? current.projectId,
+            credentialUpdated: !!appPassword,
+            reason,
+          },
+        },
+      );
+      if (!updated) return fail(res, 409, 'NEXTCLOUD_FILES_RESOURCE_REVISION_CONFLICT');
       return res.status(200).json({ resource: updated });
     } catch (error) {
       logger.error('[adminNextcloudFiles] update failed', getSafeErrorMetadata(error));
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED'
+      ) {
+        return fail(res, 409, 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED');
+      }
       return fail(
         res,
-        isDuplicate(error) ? 409 : 500,
-        isDuplicate(error)
-          ? 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED'
+        503,
+        writeStarted &&
+          !(
+            error instanceof Error &&
+            'code' in error &&
+            error.code === 'NEXTCLOUD_FILES_TRANSACTION_ABORTED'
+          )
+          ? 'NEXTCLOUD_FILES_SAVE_UNCERTAIN'
           : 'NEXTCLOUD_FILES_RESOURCE_UPDATE_FAILED',
       );
     }
   }
 
   return { tenantContext, list, listProjects, create, update };
-}
-
-function isDuplicate(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
 }

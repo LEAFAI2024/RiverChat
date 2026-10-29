@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createAuditLogModel } from '~/models/auditLog';
 import { createNextcloudFileResourceModel } from '~/models/nextcloudFileResource';
 import { createNextcloudFileResourceMethods } from './nextcloudFileResource';
 
@@ -13,6 +14,7 @@ describe('Nextcloud file resource methods', () => {
     mongoServer = await MongoMemoryServer.create();
     await mongoose.connect(mongoServer.getUri());
     resourceModel = createNextcloudFileResourceModel(mongoose);
+    createAuditLogModel(mongoose);
     await resourceModel.init();
     methods = createNextcloudFileResourceMethods(mongoose);
   });
@@ -21,6 +23,7 @@ describe('Nextcloud file resource methods', () => {
     await mongoose.disconnect();
     await mongoServer.stop();
     delete mongoose.models.NextcloudFileResource;
+    delete mongoose.models.AuditLog;
   });
 
   beforeEach(async () => {
@@ -69,5 +72,31 @@ describe('Nextcloud file resource methods', () => {
     await expect(methods.createNextcloudFileResource(record)).rejects.toMatchObject({
       code: 11000,
     });
+  });
+
+  it('does not create a resource when transactions are unsupported', async () => {
+    await expect(
+      methods.createAuditedNextcloudFileResource(
+        {
+          tenantId: 'tenant-a',
+          projectId: '764',
+          serverUrl: 'https://files.example.com',
+          displayName: 'Files',
+          username: 'service',
+          encryptedAppPassword: 'ciphertext',
+          rootPath: '/',
+          active: true,
+          revision: 1,
+          createdBy: actorId,
+          updatedBy: actorId,
+        },
+        {
+          action: 'nextcloud_files_resource.created',
+          tenantId: 'tenant-a',
+          actor: { type: 'user', id: actorId, name: 'Test administrator' },
+        },
+      ),
+    ).rejects.toThrow();
+    expect(await resourceModel.countDocuments({})).toBe(0);
   });
 });

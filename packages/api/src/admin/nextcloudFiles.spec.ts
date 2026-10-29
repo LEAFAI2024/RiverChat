@@ -32,12 +32,11 @@ function setup(overrides: Partial<AdminNextcloudFilesDeps> = {}) {
   const res = { status, json } as unknown as Response;
   const deps: AdminNextcloudFilesDeps = {
     withTenantContext: jest.fn((_tenantId, next) => next()),
-    createNextcloudFileResource: jest.fn().mockResolvedValue(resource),
+    createAuditedNextcloudFileResource: jest.fn().mockResolvedValue(resource),
     listNextcloudFileResources: jest.fn().mockResolvedValue([resource]),
     findNextcloudFileResourceById: jest.fn().mockResolvedValue(resource),
-    updateNextcloudFileResource: jest.fn().mockResolvedValue(resource),
+    updateAuditedNextcloudFileResource: jest.fn().mockResolvedValue(resource),
     listLeafProjects: jest.fn().mockResolvedValue([{ groupId: '764', name: 'Hillcrest' }]),
-    recordAuditEntry: jest.fn().mockResolvedValue(null),
     ...overrides,
   };
   return {
@@ -53,9 +52,47 @@ function setup(overrides: Partial<AdminNextcloudFilesDeps> = {}) {
 }
 
 describe('admin Nextcloud Files resource handlers', () => {
-  it('reports an audit failure after a committed create without claiming the mutation was rolled back', async () => {
+  it.each(['create', 'update'] as const)(
+    'reports a confirmed aborted %s as a failure',
+    async (operation) => {
+      const aborted = Object.assign(new Error('aborted'), {
+        code: 'NEXTCLOUD_FILES_TRANSACTION_ABORTED',
+      });
+      const context = setup({
+        createAuditedNextcloudFileResource: jest.fn().mockRejectedValue(aborted),
+        updateAuditedNextcloudFileResource: jest.fn().mockRejectedValue(aborted),
+      });
+      context.req.params = { id: context.resource.id };
+      context.req.body =
+        operation === 'create'
+          ? {
+              projectId: '764',
+              serverUrl: 'https://files.example.com',
+              displayName: 'Files',
+              username: 'service',
+              rootPath: '/Shared',
+              appPassword: 'secret',
+              reason: 'Register',
+            }
+          : { expectedRevision: 1, active: false, reason: 'Update' };
+      await context.handlers[operation](context.req, context.res);
+      expect(context.status).toHaveBeenCalledWith(503);
+      expect(context.json).toHaveBeenCalledWith({
+        success: false,
+        error_code:
+          operation === 'create'
+            ? 'NEXTCLOUD_FILES_RESOURCE_CREATE_FAILED'
+            : 'NEXTCLOUD_FILES_RESOURCE_UPDATE_FAILED',
+      });
+    },
+  );
+  it('reports a rolled-back duplicate Project as a conflict', async () => {
     const context = setup({
-      recordAuditEntry: jest.fn().mockRejectedValue(new Error('audit unavailable')),
+      createAuditedNextcloudFileResource: jest.fn().mockRejectedValue(
+        Object.assign(new Error('Project already assigned'), {
+          code: 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED',
+        }),
+      ),
     });
     context.req.body = {
       projectId: '764',
@@ -67,38 +104,33 @@ describe('admin Nextcloud Files resource handlers', () => {
       reason: 'Register',
     } as typeof context.req.body;
     await context.handlers.create(context.req, context.res);
-    expect(context.deps.createNextcloudFileResource).toHaveBeenCalledTimes(1);
-    expect(context.status).toHaveBeenCalledWith(503);
-    expect(context.json).toHaveBeenCalledWith(
-      expect.objectContaining({
-        error_code: 'NEXTCLOUD_FILES_AUDIT_FAILED_AFTER_COMMIT',
-        committed: true,
-      }),
-    );
-    expect(context.deps.recordAuditEntry).toHaveBeenCalledWith(expect.anything(), {
-      failClosed: true,
+    expect(context.status).toHaveBeenCalledWith(409);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED',
     });
   });
-
-  it('reports an audit failure after a committed update without claiming rollback', async () => {
+  it('reports an uncertain transaction result without claiming a commit', async () => {
     const context = setup({
-      recordAuditEntry: jest.fn().mockRejectedValue(new Error('audit unavailable')),
+      createAuditedNextcloudFileResource: jest
+        .fn()
+        .mockRejectedValue(new Error('transaction failed')),
     });
-    context.req.params = { id: context.resource.id };
     context.req.body = {
-      expectedRevision: 1,
-      active: false,
-      reason: 'Disable',
+      projectId: '764',
+      serverUrl: 'https://files.example.com',
+      displayName: 'Files',
+      username: 'service',
+      rootPath: '/Shared',
+      appPassword: 'secret',
+      reason: 'Register',
     } as typeof context.req.body;
-    await context.handlers.update(context.req, context.res);
-    expect(context.deps.updateNextcloudFileResource).toHaveBeenCalledTimes(1);
+    await context.handlers.create(context.req, context.res);
     expect(context.status).toHaveBeenCalledWith(503);
-    expect(context.json).toHaveBeenCalledWith(
-      expect.objectContaining({
-        error_code: 'NEXTCLOUD_FILES_AUDIT_FAILED_AFTER_COMMIT',
-        committed: true,
-      }),
-    );
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'NEXTCLOUD_FILES_SAVE_UNCERTAIN',
+    });
   });
   it('does not prevent startup without a key and fails closed when registering a credential', async () => {
     const context = setup();
@@ -113,8 +145,68 @@ describe('admin Nextcloud Files resource handlers', () => {
       reason: 'Register',
     } as typeof context.req.body;
     await handlers.create(context.req, context.res);
-    expect(context.status).toHaveBeenCalledWith(500);
-    expect(context.deps.createNextcloudFileResource).not.toHaveBeenCalled();
+    expect(context.status).toHaveBeenCalledWith(503);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'NEXTCLOUD_FILES_RESOURCE_CREATE_FAILED',
+    });
+    expect(context.deps.createAuditedNextcloudFileResource).not.toHaveBeenCalled();
+  });
+  it('reports an update read failure before any write', async () => {
+    const context = setup({
+      findNextcloudFileResourceById: jest.fn().mockRejectedValue(new Error('offline')),
+    });
+    context.req.params = { id: context.resource.id };
+    context.req.body = {
+      expectedRevision: 1,
+      active: false,
+      reason: 'Disable',
+    } as typeof context.req.body;
+    await context.handlers.update(context.req, context.res);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'NEXTCLOUD_FILES_RESOURCE_UPDATE_FAILED',
+    });
+    expect(context.deps.updateAuditedNextcloudFileResource).not.toHaveBeenCalled();
+  });
+  it('reports an uncertain update transaction result without claiming a commit', async () => {
+    const context = setup({
+      updateAuditedNextcloudFileResource: jest.fn().mockRejectedValue(new Error('offline')),
+    });
+    context.req.params = { id: context.resource.id };
+    context.req.body = {
+      expectedRevision: 1,
+      active: false,
+      reason: 'Disable',
+    } as typeof context.req.body;
+    await context.handlers.update(context.req, context.res);
+    expect(context.status).toHaveBeenCalledWith(503);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'NEXTCLOUD_FILES_SAVE_UNCERTAIN',
+    });
+    expect(context.deps.updateAuditedNextcloudFileResource).toHaveBeenCalledTimes(1);
+  });
+  it('reports a rolled-back duplicate Project on update as a conflict', async () => {
+    const context = setup({
+      updateAuditedNextcloudFileResource: jest.fn().mockRejectedValue(
+        Object.assign(new Error('Project already assigned'), {
+          code: 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED',
+        }),
+      ),
+    });
+    context.req.params = { id: context.resource.id };
+    context.req.body = {
+      expectedRevision: 1,
+      active: false,
+      reason: 'Update',
+    } as typeof context.req.body;
+    await context.handlers.update(context.req, context.res);
+    expect(context.status).toHaveBeenCalledWith(409);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED',
+    });
   });
   it('allows deactivation of an existing Project resource even if the directory no longer lists it', async () => {
     const context = setup({ listLeafProjects: jest.fn().mockResolvedValue([]) });
@@ -127,8 +219,9 @@ describe('admin Nextcloud Files resource handlers', () => {
     } as typeof context.req.body;
     await context.handlers.update(context.req, context.res);
     expect(context.status).toHaveBeenCalledWith(200);
-    expect(context.deps.updateNextcloudFileResource).toHaveBeenCalledWith(
+    expect(context.deps.updateAuditedNextcloudFileResource).toHaveBeenCalledWith(
       expect.objectContaining({ fields: expect.objectContaining({ active: false }) }),
+      expect.anything(),
     );
     expect(context.deps.listLeafProjects).not.toHaveBeenCalled();
   });
@@ -143,7 +236,7 @@ describe('admin Nextcloud Files resource handlers', () => {
     } as typeof context.req.body;
     await context.handlers.update(context.req, context.res);
     expect(context.status).toHaveBeenCalledWith(400);
-    expect(context.deps.updateNextcloudFileResource).not.toHaveBeenCalled();
+    expect(context.deps.updateAuditedNextcloudFileResource).not.toHaveBeenCalled();
   });
   it('requires a new credential before changing the server URL', async () => {
     const context = setup();
@@ -161,7 +254,7 @@ describe('admin Nextcloud Files resource handlers', () => {
       success: false,
       error_code: 'NEXTCLOUD_FILES_SERVER_PASSWORD_REQUIRED',
     });
-    expect(context.deps.updateNextcloudFileResource).not.toHaveBeenCalled();
+    expect(context.deps.updateAuditedNextcloudFileResource).not.toHaveBeenCalled();
   });
 
   it('encrypts a replacement credential when changing the server URL', async () => {
@@ -176,7 +269,7 @@ describe('admin Nextcloud Files resource handlers', () => {
 
     await context.handlers.update(context.req, context.res);
 
-    const saved = (context.deps.updateNextcloudFileResource as jest.Mock).mock.calls[0][0];
+    const saved = (context.deps.updateAuditedNextcloudFileResource as jest.Mock).mock.calls[0][0];
     expect(saved.fields.serverUrl).toBe('https://other.example.com');
     expect(saved.fields.encryptedAppPassword).toBeDefined();
     expect(saved.fields.encryptedAppPassword).not.toContain('replacement-secret');
@@ -194,7 +287,7 @@ describe('admin Nextcloud Files resource handlers', () => {
     await context.handlers.update(context.req, context.res);
 
     expect(context.status).toHaveBeenCalledWith(200);
-    const saved = (context.deps.updateNextcloudFileResource as jest.Mock).mock.calls[0][0];
+    const saved = (context.deps.updateAuditedNextcloudFileResource as jest.Mock).mock.calls[0][0];
     expect(saved.fields.encryptedAppPassword).toBeUndefined();
   });
 
@@ -211,7 +304,7 @@ describe('admin Nextcloud Files resource handlers', () => {
     await context.handlers.update(context.req, context.res);
 
     expect(context.status).toHaveBeenCalledWith(400);
-    expect(context.deps.updateNextcloudFileResource).not.toHaveBeenCalled();
+    expect(context.deps.updateAuditedNextcloudFileResource).not.toHaveBeenCalled();
   });
 
   it('rejects a stale revision before changing the destination or credential', async () => {
@@ -227,7 +320,7 @@ describe('admin Nextcloud Files resource handlers', () => {
     await context.handlers.update(context.req, context.res);
 
     expect(context.status).toHaveBeenCalledWith(409);
-    expect(context.deps.updateNextcloudFileResource).not.toHaveBeenCalled();
+    expect(context.deps.updateAuditedNextcloudFileResource).not.toHaveBeenCalled();
   });
 
   it('encrypts credentials and never returns the plaintext or ciphertext', async () => {
@@ -244,7 +337,7 @@ describe('admin Nextcloud Files resource handlers', () => {
 
     await context.handlers.create(context.req, context.res);
 
-    const saved = (context.deps.createNextcloudFileResource as jest.Mock).mock.calls[0][0];
+    const saved = (context.deps.createAuditedNextcloudFileResource as jest.Mock).mock.calls[0][0];
     expect(saved.encryptedAppPassword).not.toBe('sensitive-password');
     expect(JSON.stringify(context.json.mock.calls[0][0])).not.toContain('sensitive-password');
     expect(JSON.stringify(context.json.mock.calls[0][0])).not.toContain(saved.encryptedAppPassword);
@@ -264,7 +357,7 @@ describe('admin Nextcloud Files resource handlers', () => {
     await context.handlers.create(context.req, context.res);
 
     expect(context.status).toHaveBeenCalledWith(400);
-    expect(context.deps.createNextcloudFileResource).not.toHaveBeenCalled();
+    expect(context.deps.createAuditedNextcloudFileResource).not.toHaveBeenCalled();
   });
 
   it('rejects double-encoded traversal roots before persistence', async () => {
@@ -282,7 +375,7 @@ describe('admin Nextcloud Files resource handlers', () => {
     await context.handlers.create(context.req, context.res);
 
     expect(context.status).toHaveBeenCalledWith(400);
-    expect(context.deps.createNextcloudFileResource).not.toHaveBeenCalled();
+    expect(context.deps.createAuditedNextcloudFileResource).not.toHaveBeenCalled();
   });
 
   it('rejects usernames that can corrupt HTTP Basic authentication', async () => {
@@ -300,6 +393,6 @@ describe('admin Nextcloud Files resource handlers', () => {
     await context.handlers.create(context.req, context.res);
 
     expect(context.status).toHaveBeenCalledWith(400);
-    expect(context.deps.createNextcloudFileResource).not.toHaveBeenCalled();
+    expect(context.deps.createAuditedNextcloudFileResource).not.toHaveBeenCalled();
   });
 });

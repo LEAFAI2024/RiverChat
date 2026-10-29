@@ -43,15 +43,21 @@ resource records according to the operator's existing data-retention procedure.
 
 ## QC follow-up
 
-Files resource changes follow the existing Company Mailbox handler's explicit
-post-commit audit-failure contract: the mutation is already persisted when audit is
-attempted, and a failed audit returns 503 with `committed: true`; the UI tells the
-administrator not to retry blindly. See `packages/api/src/admin/companyMailboxes.ts`
-and its audit-failure tests. This is **not** an atomic or fail-closed mutation: the
-resource may exist or change without a durable audit record. The shared audit emitter
-only propagates writer failures; it does not roll back a prior mutation. A transactional
-audit-and-resource write or an approved pre-mutation intent protocol would be a separate
-contract and deployment decision; do not present the current behavior as satisfying it.
+Files resource create and update now write the resource and its audit entry in one
+MongoDB transaction. Audit failure aborts the transaction; a MongoDB deployment that
+does not support transactions cannot perform these changes. An assistant performed a
+read-only `db.hello()` on the production MongoDB and reported `setName: rs0` and
+`isWritablePrimary: true`; this does not verify application connectivity or acceptance.
+The default standalone Compose MongoDB does not support these transactions and requires
+a replica-set-capable configuration before these writes can work. The active-Project unique
+index and expected revision protect repeated create/update attempts while the original
+resource remains active and the original revision is reused, respectively. They are not
+a durable idempotency key: a later create after deactivation, or an update resubmitted
+with a fresh revision, can repeat an operation. An unknown commit
+or network result is not presented as a confirmed failure: the UI closes the form,
+refreshes the list and asks the administrator to verify the current state before
+retrying. This cannot confirm whether an in-flight request will commit after the refresh.
+Existing Company Mailbox behavior is unchanged.
 
 The Project directory contains LEAF-observed Project records, including historical
 observations, not a complete authoritative Project inventory. Absence from this list

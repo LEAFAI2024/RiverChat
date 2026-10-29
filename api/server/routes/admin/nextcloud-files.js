@@ -16,12 +16,11 @@ router.use(requireJwtAuth, requireCapability(SystemCapabilities.ACCESS_ADMIN));
 const handlers = createAdminNextcloudFilesHandlers(
   {
     withTenantContext: (tenantId, next) => tenantStorage.run({ tenantId }, next),
-    createNextcloudFileResource: db.createNextcloudFileResource,
+    createAuditedNextcloudFileResource: db.createAuditedNextcloudFileResource,
     listNextcloudFileResources: db.listNextcloudFileResources,
     findNextcloudFileResourceById: db.findNextcloudFileResourceById,
-    updateNextcloudFileResource: db.updateNextcloudFileResource,
+    updateAuditedNextcloudFileResource: db.updateAuditedNextcloudFileResource,
     listLeafProjects: leaf.listNextcloudProjects,
-    recordAuditEntry: db.recordAuditEntry,
   },
   { CREDS_KEY: process.env.CREDS_KEY },
 );

@@ -143,6 +143,82 @@ it('explains an unobserved Project without inventing a replacement', async () =>
   expect(screen.getByLabelText('com_ui_nextcloud_files_project')).toHaveValue('764');
 });
 
+it.each([
+  { response: { data: { error_code: 'NEXTCLOUD_FILES_SAVE_UNCERTAIN' } } },
+  new Error('connection lost'),
+  { response: { data: { error_code: 'INTERNAL_SERVER_ERROR' } } },
+])('does not automatically retry an unconfirmed create', async (failure) => {
+  mockCreateResource.mockRejectedValueOnce(failure);
+  renderPage();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_nextcloud_files_add_resource' }));
+  await screen.findByRole('option', { name: 'Hillcrest' });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_project'), {
+    target: { value: '764' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_resource_name'), {
+    target: { value: 'Files' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_server_url'), {
+    target: { value: 'https://cloud.example.com' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_username'), {
+    target: { value: 'service' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_app_password'), {
+    target: { value: 'secret' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_change_reason'), {
+    target: { value: 'Register' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+  await waitFor(() =>
+    expect(mockShowToast).toHaveBeenCalledWith({
+      status: 'error',
+      message: 'com_ui_nextcloud_files_save_uncertain',
+    }),
+  );
+  expect(mockCreateResource).toHaveBeenCalledTimes(1);
+  expect(screen.queryByLabelText('com_ui_nextcloud_files_app_password')).toBeNull();
+  expect(mockListResources.mock.calls.length).toBeGreaterThan(1);
+});
+
+it('keeps the create form open for an already assigned Project', async () => {
+  mockCreateResource.mockRejectedValueOnce({
+    response: { data: { error_code: 'NEXTCLOUD_FILES_PROJECT_ALREADY_ASSIGNED' } },
+  });
+  renderPage();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_nextcloud_files_add_resource' }));
+  await screen.findByRole('option', { name: 'Hillcrest' });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_project'), {
+    target: { value: '764' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_resource_name'), {
+    target: { value: 'Files' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_server_url'), {
+    target: { value: 'https://cloud.example.com' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_username'), {
+    target: { value: 'service' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_app_password'), {
+    target: { value: 'secret' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_change_reason'), {
+    target: { value: 'Register' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+  await waitFor(() =>
+    expect(mockShowToast).toHaveBeenCalledWith({
+      status: 'error',
+      message: 'com_ui_nextcloud_files_project_already_assigned',
+    }),
+  );
+  expect(mockCreateResource).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText('com_ui_nextcloud_files_project')).toHaveValue('764');
+  expect(screen.getByLabelText('com_ui_nextcloud_files_app_password')).toHaveValue('secret');
+});
+
 it('loads additional Project pages and allows selecting a later Project', async () => {
   mockListProjects
     .mockResolvedValueOnce({
@@ -447,4 +523,160 @@ it('preserves an assigned Project outside the loaded page when editing and savin
       expectedRevision: 3,
     }),
   );
+});
+
+it('keeps the draft after a confirmed update failure', async () => {
+  mockListResources.mockResolvedValue({
+    resources: [
+      {
+        id: 'files-1',
+        projectId: '764',
+        displayName: 'Files',
+        serverUrl: 'https://cloud.example.com',
+        username: 'service',
+        rootPath: '/',
+        active: true,
+        revision: 3,
+      },
+    ],
+  });
+  mockUpdateResource.mockRejectedValueOnce({
+    response: { data: { error_code: 'NEXTCLOUD_FILES_RESOURCE_UPDATE_FAILED' } },
+  });
+  renderPage();
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_edit' }));
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_resource_name'), {
+    target: { value: 'Draft name' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_change_reason'), {
+    target: { value: 'Update' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+  await waitFor(() =>
+    expect(mockShowToast).toHaveBeenCalledWith({
+      status: 'error',
+      message: 'com_ui_nextcloud_files_resource_save_failed',
+    }),
+  );
+  expect(screen.getByLabelText('com_ui_nextcloud_files_resource_name')).toHaveValue('Draft name');
+  expect(screen.getByLabelText('com_ui_nextcloud_files_change_reason')).toHaveValue('Update');
+});
+
+it('keeps the edited draft and explains a revision conflict', async () => {
+  mockListResources.mockResolvedValue({
+    resources: [
+      {
+        id: 'files-1',
+        projectId: '764',
+        displayName: 'Files',
+        serverUrl: 'https://cloud.example.com',
+        username: 'service',
+        rootPath: '/',
+        active: true,
+        revision: 3,
+      },
+    ],
+  });
+  mockUpdateResource.mockRejectedValueOnce({
+    response: { data: { error_code: 'NEXTCLOUD_FILES_RESOURCE_REVISION_CONFLICT' } },
+  });
+  renderPage();
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_edit' }));
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_resource_name'), {
+    target: { value: 'Draft name' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_change_reason'), {
+    target: { value: 'Update' },
+  });
+  mockListResources.mockResolvedValue({
+    resources: [
+      {
+        id: 'files-1',
+        projectId: '764',
+        displayName: 'Latest',
+        serverUrl: 'https://cloud.example.com',
+        username: 'service',
+        rootPath: '/',
+        active: true,
+        revision: 4,
+      },
+    ],
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+  await waitFor(() =>
+    expect(mockShowToast).toHaveBeenCalledWith({
+      status: 'error',
+      message: 'com_ui_nextcloud_files_resource_revision_conflict',
+    }),
+  );
+  expect(screen.getByLabelText('com_ui_nextcloud_files_resource_name')).toHaveValue('Draft name');
+  expect(screen.getByLabelText('com_ui_nextcloud_files_change_reason')).toHaveValue('Update');
+  expect(mockUpdateResource).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText('Latest')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_edit' }));
+  expect(screen.getByLabelText('com_ui_nextcloud_files_resource_name')).toHaveValue('Latest');
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_change_reason'), {
+    target: { value: 'Retry' },
+  });
+  mockUpdateResource.mockResolvedValueOnce({ resource: { id: 'files-1' } });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+  await waitFor(() => expect(mockUpdateResource).toHaveBeenCalledTimes(2));
+  expect(mockUpdateResource).toHaveBeenLastCalledWith(
+    'files-1',
+    expect.objectContaining({ expectedRevision: 4 }),
+  );
+});
+
+it('closes an uncertain update and refreshes state without repeating the write', async () => {
+  mockListResources.mockResolvedValue({
+    resources: [
+      {
+        id: 'files-1',
+        projectId: '764',
+        displayName: 'Files',
+        serverUrl: 'https://cloud.example.com',
+        username: 'service',
+        rootPath: '/',
+        active: true,
+        revision: 3,
+      },
+    ],
+  });
+  mockUpdateResource.mockRejectedValueOnce({
+    response: { data: { error_code: 'NEXTCLOUD_FILES_SAVE_UNCERTAIN' } },
+  });
+  const page = renderPage();
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_edit' }));
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_change_reason'), {
+    target: { value: 'Update' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+  await waitFor(() =>
+    expect(mockShowToast).toHaveBeenCalledWith({
+      status: 'error',
+      message: 'com_ui_nextcloud_files_save_uncertain',
+    }),
+  );
+  expect(mockUpdateResource).toHaveBeenCalledTimes(1);
+  expect(screen.queryByLabelText('com_ui_nextcloud_files_change_reason')).toBeNull();
+  expect(mockListResources.mock.calls.length).toBeGreaterThan(1);
+  mockListResources.mockResolvedValue({
+    resources: [
+      {
+        id: 'files-1',
+        projectId: '764',
+        displayName: 'Files after reload',
+        serverUrl: 'https://cloud.example.com',
+        username: 'service',
+        rootPath: '/',
+        active: false,
+        revision: 4,
+      },
+    ],
+  });
+  page.unmount();
+  renderPage();
+  expect(await screen.findByText('Files after reload')).toBeInTheDocument();
+  expect(mockUpdateResource).toHaveBeenCalledTimes(1);
 });
