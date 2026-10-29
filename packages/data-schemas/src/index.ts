@@ -4,6 +4,14 @@ export * from './common';
 export * from './crypto';
 export * from './schema';
 export * from './utils';
+export {
+  companyCapturedAccess,
+  assertWhatsAppEngineSource,
+  bootstrapWhatsAppSendActor,
+  recordWhatsAppSendActor,
+  matchesWhatsAppSendActor,
+} from './methods/whatsappCapture';
+export type { WhatsAppManualActorScope } from './methods/whatsappCapture';
 export { createRcAccountStore } from './methods/rcAccounts';
 export type {
   RcAccount,

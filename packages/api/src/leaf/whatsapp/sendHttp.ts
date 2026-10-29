@@ -3,12 +3,14 @@ import { Router } from 'express';
 import type { WhatsAppSendResult } from 'librechat-data-provider';
 import type { Request, RequestHandler } from 'express';
 import type { Pool, PoolClient } from 'pg';
+import type { WhatsAppOperationAccess, WhatsAppResolvedOperation } from './operation';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import type { WhatsAppSendProvider } from './sendProvider';
 import type { WhatsAppUploads } from './uploads';
 import { whatsappApprovalInputSchema, whatsappSendInputSchema } from './sendProvider';
 import { WhatsAppManualSend, WhatsAppSendNotDispatchedError } from './send';
 import { FoundationError } from '../foundation/types';
+import { sameOperationAccess } from './operation';
 
 export interface WhatsAppSendHttpOptions {
   pool: Pool;
@@ -27,7 +29,18 @@ export interface WhatsAppSendHttpOptions {
     accountId: string,
     client?: PoolClient,
   ) => Promise<WhatsAppBinding>;
-  assertReady: (binding: WhatsAppBinding) => Promise<void>;
+  resolveOperation?: (
+    owner: WhatsAppOwner,
+    accountId: string,
+    write: boolean,
+    client?: PoolClient,
+    companyAdminAuthorized?: boolean,
+  ) => Promise<WhatsAppResolvedOperation>;
+  assertReady: (
+    binding: WhatsAppBinding,
+    actor?: WhatsAppOwner,
+    access?: WhatsAppOperationAccess,
+  ) => Promise<void>;
   withForward?: (
     binding: WhatsAppBinding,
     authorize: (client: PoolClient) => Promise<void>,
@@ -43,6 +56,7 @@ export interface WhatsAppSendHttpOptions {
 }
 
 function statusFor(code: string): number {
+  if (code === 'WHATSAPP_COMPANY_SEND_OPTION_UNSUPPORTED') return 400;
   if (code === 'WHATSAPP_NATIVE_APPROVAL_REQUIRED') return 403;
   if (code === 'SESSION_INVALID') return 401;
   if (
@@ -164,10 +178,15 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
     const owner = await options.context(req);
     if (!z.string().uuid().safeParse(req.params.accountId).success)
       throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
-    const binding = await options.resolveBinding(owner, req.params.accountId);
+    const resolved: WhatsAppResolvedOperation = options.resolveOperation
+      ? await options.resolveOperation(owner, req.params.accountId, req.method !== 'GET')
+      : { binding: await options.resolveBinding(owner, req.params.accountId) };
+    const { binding, access } = resolved;
     if (
       binding.tenantId !== owner.tenantId ||
-      binding.riverUserId !== owner.riverUserId ||
+      (access
+        ? access.actor.tenantId !== owner.tenantId || access.actor.riverUserId !== owner.riverUserId
+        : binding.riverUserId !== owner.riverUserId) ||
       binding.accountId !== req.params.accountId
     )
       throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
@@ -175,20 +194,25 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
       const current = await options.context(req, client);
       if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
         throw new FoundationError('SESSION_INVALID');
-      const active = await options.resolveBinding(current, binding.accountId, client);
+      const activeOperation: WhatsAppResolvedOperation = options.resolveOperation
+        ? await options.resolveOperation(current, binding.accountId, req.method !== 'GET', client)
+        : { binding: await options.resolveBinding(current, binding.accountId, client) };
+      const active = activeOperation.binding;
       if (
         active.tenantId !== binding.tenantId ||
         active.riverUserId !== binding.riverUserId ||
         active.accountId !== binding.accountId ||
-        active.storePath !== binding.storePath
+        active.storePath !== binding.storePath ||
+        !sameOperationAccess(access, activeOperation.access)
       )
         throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      await access?.assertAccount(client);
       if (req.method !== 'GET') await options.authorizeWrite(req, owner, client);
       if (req.method !== 'GET')
         await options.assertLegacySourceWritable?.(req, owner, binding.accountId, client);
     };
     if (bootstrap) await initialize();
-    return { binding, authorize };
+    return { binding, authorize, access, actor: owner };
   };
   router.get(
     '/approved-replies',
@@ -223,7 +247,8 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
         throw new FoundationError('WHATSAPP_NATIVE_APPROVAL_REQUIRED');
       const parsed = whatsappApprovalInputSchema.safeParse(req.body);
       if (!parsed.success) throw new FoundationError('WHATSAPP_APPROVAL_INPUT_INVALID');
-      const { binding, authorize } = await account(req);
+      const { binding, authorize, access } = await account(req);
+      if (access) throw new FoundationError('WHATSAPP_NATIVE_APPROVAL_REQUIRED');
       return service.registerApproval(binding, parsed.data, authorize);
     }),
   );
@@ -237,7 +262,8 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
         })
         .safeParse(req.query);
       if (!parsed.success) throw new FoundationError('WHATSAPP_APPROVAL_INPUT_INVALID');
-      const { binding, authorize } = await account(req);
+      const { binding, authorize, access } = await account(req);
+      if (access) throw new FoundationError('WHATSAPP_APPROVAL_NOT_FOUND');
       return service.approval(binding, parsed.data, authorize);
     }),
   );
@@ -262,7 +288,8 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
         .strict()
         .safeParse(req.query);
       if (!parsed.success) throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
-      const { binding, authorize } = await account(req, false);
+      const { binding, authorize, access } = await account(req, false);
+      if (access) throw new FoundationError('WHATSAPP_COMPANY_SEND_OPTION_UNSUPPORTED');
       return service.preview(binding, parsed.data, authorize);
     }),
   );
@@ -273,7 +300,9 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
       if (!parsed.success) throw new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_INPUT_INVALID');
       if (parsed.data.approvedReply && (await options.isGovernedAiEnabled?.()) === true)
         throw new FoundationError('WHATSAPP_NATIVE_APPROVAL_REQUIRED');
-      const { binding, authorize } = await account(req);
+      const { binding, authorize, access, actor } = await account(req);
+      if (access && parsed.data.forward)
+        throw new WhatsAppSendNotDispatchedError('WHATSAPP_COMPANY_SEND_OPTION_UNSUPPORTED');
       if (parsed.data.forward) {
         if (!options.withForward)
           throw new WhatsAppSendNotDispatchedError('WHATSAPP_FORWARD_OPERATION_NOT_CONFIGURED');
@@ -283,14 +312,21 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
           service.send(binding, parsed.data, authorize, assertReady),
         );
       }
-      return service.send(binding, parsed.data, authorize, options.assertReady);
+      return service.send(
+        binding,
+        parsed.data,
+        authorize,
+        (current) => options.assertReady(current, actor, access),
+        undefined,
+        access,
+      );
     }),
   );
   router.get(
     '/accounts/:accountId/sends/:clientRequestId',
     handle(async (req) => {
-      const { binding, authorize } = await account(req);
-      return service.status(binding, req.params.clientRequestId, authorize);
+      const { binding, authorize, access } = await account(req);
+      return service.status(binding, req.params.clientRequestId, authorize, access);
     }),
   );
   return router;

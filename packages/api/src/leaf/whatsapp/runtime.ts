@@ -4,12 +4,16 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   WhatsAppAccessStore,
+  WhatsAppAccessError,
+  companyCapturedAccess,
+  assertWhatsAppEngineSource,
   WhatsAppCompanyPolicyStore,
   WhatsAppEnrollmentStore,
 } from '@librechat/data-schemas';
 import type { WhatsAppCompanySetup, WhatsAppSyncResponse } from 'librechat-data-provider';
 import type { PoolClient } from 'pg';
 import type { WhatsAppCompanyLineDataScope } from '../whatsapp-company-lines/line-data';
+import type { WhatsAppOperationAccess, WhatsAppResolvedOperation } from './operation';
 import type { WhatsAppCompanyLineSummary } from '../whatsapp-company-lines/store';
 import type { WhatsAppUploadTypeDetector } from './uploadSecurity';
 import type { AssignedCompanyLineAction } from './assignedSend';
@@ -20,11 +24,11 @@ import {
   parseWacliPhoneIdentityObservation,
   confirmWhatsAppPhoneIdentity,
 } from '../whatsapp-company-lines/providerIdentity';
+import { parseWhatsAppBindings, ownedWhatsAppBinding, canonicalWhatsAppSource } from './bindings';
 import { assertLegacyWhatsAppSourceWritable } from '../whatsapp-company-lines/migration-store';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { WhatsAppCompanyLineDataStore } from '../whatsapp-company-lines/line-data';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
-import { parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
 import { createWhatsAppConnectionRouter } from './connectionHttp';
 import { createAssignedCompanyLineSender } from './assignedSend';
 import { createWhatsAppSummaryRouter } from './summaryHttp';
@@ -312,6 +316,63 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       client,
       companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId, client),
     );
+  const resolveSendOperation = async (
+    actor: WhatsAppOwner,
+    id: string,
+    _write: boolean,
+    client?: PoolClient,
+  ): Promise<WhatsAppResolvedOperation> => {
+    if (!(await companyLineStore.isCompanyProviderAccountReference(actor.tenantId, id, client))) {
+      return { binding: ownedWhatsAppBinding(await resolveBindings(client), actor, id) };
+    }
+    const assigned = await companyLineStore.listDirectAssignedLines(actor.tenantId, actor.riverUserId, client);
+    const matches = assigned.filter(({ line }) =>
+      line.lifecycle === 'active' && line.phoneIdentity?.evidence.providerAccountReference === id,
+    );
+    const candidates = (await resolveBindings(client)).filter(
+      (binding) => binding.tenantId === actor.tenantId && binding.accountId === id,
+    );
+    if (matches.length !== 1 || candidates.length !== 1) {
+      throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    }
+    const binding = Object.freeze({ ...candidates[0], companyLine: true as const });
+    const line = matches[0].line;
+    const scope = { tenantId: actor.tenantId, lineId: line.lineId,
+      identityGeneration: line.identityGeneration, providerAccountReference: id };
+    const assertSource = (connection: PoolClient) => assertWhatsAppEngineSource(connection, {
+      tenantId: binding.tenantId, storageOwnerId: binding.riverUserId, accountId: binding.accountId,
+      sourceAccountReference: binding.storePath, canonicalSourceReference: canonicalWhatsAppSource(binding),
+    });
+    const access: WhatsAppOperationAccess = {
+      actor, lineId: line.lineId, identityGeneration: line.identityGeneration, gui: true,
+      async assertAccount(connection) {
+        const current = await resolveSendOperation(actor, id, true, connection);
+        if (current.binding.riverUserId !== binding.riverUserId ||
+            current.binding.storePath !== binding.storePath ||
+            current.access?.lineId !== line.lineId ||
+            current.access.identityGeneration !== line.identityGeneration) {
+          throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+        }
+        await assertSource(connection);
+      },
+      async assertChat(connection, chatId) {
+        await assertSource(connection);
+        try {
+          await companyCapturedAccess(connection, scope, actor.riverUserId, chatId, undefined, false, true);
+        } catch (error) {
+          if (error instanceof WhatsAppAccessError && error.code === 'WHATSAPP_ACCESS_DENIED') {
+            throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+          }
+          throw error;
+        }
+      },
+      async messageSender(connection, chatId, messageId) {
+        await assertSource(connection);
+        return companyCapturedAccess(connection, scope, actor.riverUserId, chatId, messageId, false, true);
+      },
+    };
+    return { binding, access: Object.freeze(access) };
+  };
   const resolvePairingBinding = (owner: WhatsAppOwner, id: string, client?: PoolClient) =>
     resolveCompanyOrPersonalBinding(
       owner,
@@ -789,10 +850,11 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         ...options,
         assertLegacySourceWritable,
         resolveBinding,
+        resolveOperation: resolveSendOperation,
         uploads,
         service: sendService,
         initialize: initializeSend,
-        assertReady: (binding) => connections.assertReady(binding),
+        assertReady: (binding, _actor, access) => connections.assertReady(binding, undefined, access),
         withForward: (binding, authorize, run) => connections.withForward(binding, authorize, run),
         provider: sendProvider!,
       }),

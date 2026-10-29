@@ -527,6 +527,40 @@ export class WhatsAppCompanyLineStore {
     }
   }
 
+  async listDirectAssignedLines(
+    tenantId: string,
+    platformUserId: string,
+    suppliedClient?: PostgresClient,
+  ): Promise<WhatsAppCompanyLineSummary[]> {
+    requireTenantId(tenantId);
+    if (!platformUserId || platformUserId.trim() !== platformUserId) {
+      throw new WhatsAppCompanyLineError('INVALID_PLATFORM_USER_ID');
+    }
+    const client = suppliedClient ?? (await this.pool.connect());
+    try {
+      const rows = await client.query<LineRow>(
+        `${lineSelect}
+          JOIN leaf_whatsapp_company.number_user_assignments assignment
+            ON assignment.tenant_id=l.tenant_id AND assignment.line_id=l.line_id
+          WHERE l.tenant_id=$1 AND assignment.user_id=$2 AND g.lifecycle='active'
+            AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.identity_generations newer
+              WHERE newer.tenant_id=g.tenant_id AND newer.line_id=g.line_id
+                AND newer.generation>g.generation)
+            AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users offboard
+              WHERE offboard.tenant_id=l.tenant_id AND offboard.platform_user_id=$2)
+          ORDER BY l.line_id,g.generation DESC`,
+        [tenantId, platformUserId],
+      );
+      const mapped = rows.rows.map((row) => this.summary(row));
+      if (new Set(mapped.map(({ line }) => line.lineId)).size !== mapped.length) {
+        throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+      }
+      return mapped;
+    } finally {
+      if (!suppliedClient) client.release();
+    }
+  }
+
   async listAssignedLines(
     tenantId: string,
     platformUserId: string,

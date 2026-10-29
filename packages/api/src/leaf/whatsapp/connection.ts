@@ -10,6 +10,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppConnectionConfig, ConnectionEvent } from './connectionProcess';
 import type { ConnectionAuthorize, ConnectionRecord } from './connectionRegistry';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
+import type { WhatsAppOperationAccess } from './operation';
 import {
   WhatsAppEventDecoder,
   assertWhatsAppStorePath,
@@ -21,6 +22,7 @@ import {
 import { WhatsAppConnectionRegistry, connectionCreateSchema } from './connectionRegistry';
 import { ownedWhatsAppBinding, parseWhatsAppBindings } from './bindings';
 import { FoundationError } from '../foundation/types';
+import { operationOwner } from './operation';
 
 export interface WhatsAppConnectionsOptions {
   pool: Pool;
@@ -299,11 +301,23 @@ export class WhatsAppConnections {
   }
 
   /** Sender requires an active provider-confirmed receiver, not merely a saved session. */
-  async assertReady(binding: WhatsAppBinding, client?: PoolClient): Promise<void> {
+  async assertReady(binding: WhatsAppBinding, client?: PoolClient, access?: WhatsAppOperationAccess): Promise<void> {
     if (this.jobs.get(binding.accountId)?.stopping)
       throw new FoundationError('WHATSAPP_CONNECTION_NOT_READY');
-    const current = await this.owned(binding, binding.accountId, client);
-    if (current.storePath !== binding.storePath)
+    let current: WhatsAppBinding;
+    if (access) {
+      operationOwner(binding, access);
+      const connection = client ?? (await this.options.pool.connect());
+      try {
+        await access.assertAccount(connection);
+      } finally {
+        if (!client) connection.release();
+      }
+      current = binding;
+    } else {
+      current = await this.owned(binding, binding.accountId, client);
+    }
+    if (current.storePath !== binding.storePath || current.riverUserId !== binding.riverUserId || current.tenantId !== binding.tenantId || current.accountId !== binding.accountId)
       throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
     const record = await this.registry.get(current, client);
     if (!record?.authenticated || !record.state.desiredRunning || !record.state.verifiedConnected)

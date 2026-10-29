@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { test, before, after, beforeEach, afterEach, mock } from 'node:test';
 import type { ActionLogItem } from 'librechat-data-provider';
 import type { AddressInfo } from 'node:net';
@@ -33,6 +33,7 @@ let runtime: ReturnType<typeof createWhatsAppRuntime>;
 let tenantId: string, lineId: string, accountId: string;
 let engine: WhatsAppBinding;
 const actorId = 'synthetic-current-holder';
+let activeActorId = actorId;
 const groupId = '764';
 const chatId = '60123456789@s.whatsapp.net';
 let dispatched = 0;
@@ -111,7 +112,10 @@ async function createLine(assigned = true) {
     storePath: join('/tmp/synthetic-wa', account),
     timeZone: 'UTC',
   };
+  await mkdir(binding.storePath, { recursive: true, mode: 0o700 });
+  await writeFile(join(binding.storePath, 'wacli.db'), 'synthetic');
   await store.ensureAccount(binding, 'off');
+  await store.claimSource(binding, account, join(binding.storePath, 'wacli.db'));
   await store.capture(binding, account, {
     sourceCursor: 1,
     removals: [],
@@ -130,6 +134,12 @@ async function createLine(assigned = true) {
     (account_id,tenant_id,river_user_id,label,store_path,time_zone,registered,authenticated,desired_running,phase,lease_token,lease_until)
     VALUES ($1,$2,$3,$4,$5,'UTC',true,true,true,'connected',$6,clock_timestamp()+interval '1 hour')`,
     [account, tenantId, binding.riverUserId, binding.label, binding.storePath, randomUUID()],
+  );
+  await pool.query(
+    `INSERT INTO leaf_whatsapp_company.chats
+      (tenant_id,line_id,identity_generation,chat_id,title,is_group)
+     VALUES ($1,$2,1,$3,'Synthetic conversation',false)`,
+    [tenantId, id, chatId],
   );
   return { id, account, binding };
 }
@@ -206,6 +216,7 @@ before(async () => {
 });
 beforeEach(async () => {
   tenantId = randomUUID();
+  activeActorId = actorId;
   dispatched = 0;
   seenStorageOwner = undefined;
   failAfterDispatch = false;
@@ -229,7 +240,7 @@ beforeEach(async () => {
     env: baseEnv,
     publicOrigin: 'http://synthetic.test',
     requireAuth: (_req, _res, next) => next(),
-    context: async () => ({ tenantId, riverUserId: actorId }),
+    context: async () => ({ tenantId, riverUserId: activeActorId }),
     authorizeWrite: async () => {},
     reportFailure: () => {},
     findNativeUser: async () => null,
@@ -271,6 +282,175 @@ test('new holder sends through actual runtime using original engine storage and 
     null,
   );
 });
+
+test('manual HTTP send uses the assigned holder while preserving the engine owner', async () => {
+  const app = express().use(express.json()).use(runtime.router);
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise<void>((resolve) => {
+      if (server.listening) resolve();
+      else server.once('listening', resolve);
+    });
+    const address = server.address() as AddressInfo;
+    const clientRequestId = randomUUID();
+    const response = await fetch(`http://127.0.0.1:${address.port}/accounts/${accountId}/send`, {
+      method: 'POST',
+      headers: { origin: 'http://synthetic.test', 'content-type': 'application/json' },
+      body: JSON.stringify({ clientRequestId, chatId, text: 'Synthetic manual send' }),
+    });
+    const body = (await response.json()) as { status?: string; error_code?: string };
+    assert.equal(response.status, 200, body.error_code);
+    assert.equal(body.status, 'sent');
+    assert.equal(dispatched, 1);
+    assert.equal(seenStorageOwner, engine.riverUserId);
+    const result = await pool.query<{ river_user_id: string; actor_user_id: string }>(
+      `SELECT river_user_id,actor_user_id FROM leaf_whatsapp.manual_sends
+       WHERE tenant_id=$1 AND account_id=$2 AND client_request_id=$3`,
+      [tenantId, accountId, clientRequestId],
+    );
+    assert.equal(result.rows.length, 1);
+    assert.equal(result.rows[0].river_user_id, engine.riverUserId);
+    assert.equal(result.rows[0].actor_user_id, actorId);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
+test('manual HTTP send rejects a number assigned to another user before dispatch', async () => {
+  const other = await createLine(false);
+  const app = express().use(express.json()).use(runtime.router);
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise<void>((resolve) => {
+      if (server.listening) resolve();
+      else server.once('listening', resolve);
+    });
+    const address = server.address() as AddressInfo;
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/accounts/${other.account}/send`,
+      {
+        method: 'POST',
+        headers: { origin: 'http://synthetic.test', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          clientRequestId: randomUUID(),
+          chatId,
+          text: 'Synthetic manual send',
+        }),
+      },
+    );
+    const body = (await response.json()) as { error_code?: string };
+    assert.equal(body.error_code, 'WHATSAPP_ACCOUNT_NOT_FOUND');
+    assert.notEqual(response.status, 200);
+    assert.equal(dispatched, 0);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
+test('handover does not expose the previous holder request ID or repeat an uncertain send', async () => {
+  const app = express().use(express.json()).use(runtime.router);
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise<void>((resolve) => {
+      if (server.listening) resolve();
+      else server.once('listening', resolve);
+    });
+    const address = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${address.port}/accounts/${accountId}`;
+    const priorId = randomUUID();
+    const send = (id: string) =>
+      fetch(`${url}/send?sendRecovery=prior-request-id-v1`, {
+        method: 'POST',
+        headers: { origin: 'http://synthetic.test', 'content-type': 'application/json' },
+        body: JSON.stringify({ clientRequestId: id, chatId, text: 'Synthetic uncertain send' }),
+      });
+    failAfterDispatch = true;
+    const original = await send(priorId);
+    assert.notEqual(original.status, 200);
+    assert.equal(dispatched, 1);
+    const replay = await send(priorId);
+    const replayBody = (await replay.json()) as { error_code?: string };
+    assert.equal(replayBody.error_code, 'WHATSAPP_SEND_UNCERTAIN');
+    assert.equal(dispatched, 1);
+    const sameHolderDuplicate = await send(randomUUID());
+    const sameHolderBody = (await sameHolderDuplicate.json()) as {
+      error_code?: string;
+      client_request_id?: string;
+    };
+    assert.equal(sameHolderBody.error_code, 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN');
+    assert.equal(sameHolderBody.client_request_id, priorId);
+    assert.equal(dispatched, 1);
+    await pool.query(
+      'UPDATE leaf_whatsapp_company.number_user_assignments SET user_id=$3 WHERE tenant_id=$1 AND line_id=$2',
+      [tenantId, lineId, 'synthetic-next-holder'],
+    );
+    activeActorId = 'synthetic-next-holder';
+    const status = await fetch(`${url}/sends/${priorId}`);
+    assert.notEqual(status.status, 200);
+    const statusBody = (await status.json()) as { error_code?: string };
+    assert.equal(statusBody.error_code, 'WHATSAPP_SEND_NOT_FOUND');
+    const duplicate = await send(randomUUID());
+    const body = (await duplicate.json()) as { error_code?: string; client_request_id?: string };
+    assert.equal(body.error_code, 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN');
+    assert.equal(body.client_request_id, undefined);
+    assert.equal(dispatched, 1);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
+for (const scenario of ['missing-chat', 'wrong-source', 'stopped-connection'] as const) {
+  test(`manual HTTP send refuses ${scenario} before provider dispatch`, async () => {
+    if (scenario === 'missing-chat') {
+      await pool.query(
+        'DELETE FROM leaf_whatsapp_company.chats WHERE tenant_id=$1 AND line_id=$2',
+        [tenantId, lineId],
+      );
+    } else if (scenario === 'wrong-source') {
+      await pool.query(
+        'UPDATE leaf_whatsapp.accounts SET canonical_source_ref=$3 WHERE tenant_id=$1 AND account_id=$2',
+        [tenantId, accountId, `/tmp/synthetic-wa/${accountId}/wrong-source.db`],
+      );
+    } else {
+      await pool.query(
+        'UPDATE leaf_whatsapp.connections SET desired_running=false WHERE account_id=$1',
+        [accountId],
+      );
+    }
+    const app = express().use(express.json()).use(runtime.router);
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await new Promise<void>((resolve) => {
+        if (server.listening) resolve();
+        else server.once('listening', resolve);
+      });
+      const address = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${address.port}/accounts/${accountId}/send`, {
+        method: 'POST',
+        headers: { origin: 'http://synthetic.test', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          clientRequestId: randomUUID(),
+          chatId,
+          text: 'Synthetic manual send',
+        }),
+      });
+      const body = (await response.json()) as { error_code?: string };
+      assert.notEqual(response.status, 200);
+      assert.ok(body.error_code);
+      assert.equal(dispatched, 0);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  });
+}
 test('a company line assigned to another holder is inaccessible even inside the same Project', async () => {
   const other = await createLine(false);
   await assert.rejects(
