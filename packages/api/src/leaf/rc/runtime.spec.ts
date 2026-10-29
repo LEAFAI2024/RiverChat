@@ -20,6 +20,8 @@ function setup(requireAuth: RequestHandler = (_req, _res, next) => next()) {
   };
   const store = {
     getById: jest.fn().mockResolvedValue(assignment),
+    getSelectionPreference: jest.fn().mockResolvedValue(null),
+    setSelectionPreference: jest.fn().mockResolvedValue(true),
     listForHolder: jest
       .fn()
       .mockResolvedValue([{ ...assignment, holderName: null, projectName: 'Site' }]),
@@ -73,6 +75,26 @@ it('keeps personal list and selection routes on the same authenticated RC mount'
     { tenantId: 't', userId: 'b', leafUserId: 'leaf-b' },
     'site',
   );
+});
+
+it('wires the authenticated server-side RC preference endpoint to persistent storage', async () => {
+  const f = setup();
+  const selected = await request(f.app)
+    .put('/rc/accounts/selection')
+    .set('Origin', 'http://localhost')
+    .send({ id: 'RC-003', version: 2 });
+  expect(selected.status).toBe(200);
+  expect(selected.body.value).toEqual({
+    id: 'RC-003',
+    projectId: 'site',
+    projectName: 'Site',
+    version: 2,
+  });
+  expect(f.store.setSelectionPreference).toHaveBeenCalledWith('t', 'b', 'RC-003', 2);
+  expect((await request(f.app).get('/rc/accounts/selection')).body.value).toEqual({
+    state: 'auto',
+    selection: { id: 'RC-003', projectId: 'site', projectName: 'Site', version: 2 },
+  });
 });
 
 it('creates an RC only for the selected verified project', async () => {

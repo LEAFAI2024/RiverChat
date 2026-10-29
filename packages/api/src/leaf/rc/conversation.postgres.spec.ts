@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Request } from 'express';
 import type { LeafFoundation } from '../foundation/service';
 import { createRcConversationStore } from '../../../../data-schemas/src/methods/rcConversations';
+import { createRcAccountStore } from '../../../../data-schemas/src/methods/rcAccounts';
 import { getIsolatedPostgresTestDatabaseURL } from '../login/postgres-test-guard';
 import { LeafConversationStore } from '../login/conversations';
 import { createRcConversationVerifier } from './conversation';
@@ -38,11 +39,12 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
     },
   };
   const store = createRcConversationStore(adapter);
+  const accountStore = createRcAccountStore(adapter);
   beforeAll(async () => {
     const result = await pool.query<{ db: string }>('SELECT current_database() AS db');
     if (result.rows[0]?.db !== 'leaf_foundation_test') throw new Error('UNSAFE_TEST_DATABASE');
     await pool.query(`CREATE SCHEMA leaf_foundation;
-      CREATE TABLE leaf_foundation.identities (tenant_id text, river_user_id text, leaf_user_id text);
+      CREATE TABLE leaf_foundation.identities (tenant_id text, river_user_id text, leaf_user_id text, PRIMARY KEY(tenant_id,river_user_id));
       CREATE TABLE leaf_foundation.memberships (tenant_id text, river_user_id text, group_id text, revoked_at timestamptz);
       CREATE TABLE leaf_foundation.sessions (tenant_id text, river_user_id text, session_hash text, expires_at timestamptz, revoked_at timestamptz);
       CREATE TABLE leaf_foundation.bridge_sessions (tenant_id text, river_user_id text, leaf_user_id text, session_hash text, expires_at timestamptz, revoked_at timestamptz);
@@ -62,6 +64,7 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
     )`);
     const hash = createHash('sha256').update(session).digest('hex');
     await pool.query(`INSERT INTO leaf_foundation.identities VALUES ('test-tenant','user-a','leaf-a');
+      INSERT INTO leaf_foundation.identities VALUES ('test-tenant','user-c','leaf-c');
       INSERT INTO leaf_foundation.memberships VALUES ('test-tenant','user-a','project-a',NULL);
       INSERT INTO leaf_foundation.rc_accounts VALUES ('test-tenant','rc-a','project-a','user-a',1),('test-tenant','rc-b','project-a','user-a',1);`);
     await pool.query(
@@ -78,6 +81,11 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       '../../../../data-schemas/src/methods/rcConversationCreationToken.sql',
     );
     await pool.query(readFileSync(migrationPath, 'utf8'));
+    const selectionMigration = path.resolve(
+      __dirname,
+      '../../../../data-schemas/src/methods/rcSelectionPreferences.sql',
+    );
+    await pool.query(readFileSync(selectionMigration, 'utf8'));
     const legacyBinding = await store.findBinding(actor.tenantId, legacyConversationId);
     if (!legacyBinding || legacyBinding.creationToken !== null)
       throw new Error('LEGACY_BINDING_MIGRATION_INVALID');
@@ -103,6 +111,31 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
   });
   afterAll(async () => {
     await pool.end();
+  });
+
+  it('persists selection per tenant/user and rejects stale assignment versions', async () => {
+    await pool.query(
+      "INSERT INTO leaf_foundation.rc_selection_preferences (tenant_id,river_user_id,rc_id,version) VALUES ('test-tenant','user-a','rc-a',1)",
+    );
+    await expect(accountStore.getSelectionPreference('test-tenant', 'user-a')).resolves.toEqual({
+      rcId: 'rc-a',
+      version: 1,
+    });
+    await expect(
+      accountStore.setSelectionPreference('test-tenant', 'user-a', 'rc-b', 1),
+    ).resolves.toBe(true);
+    await expect(accountStore.getSelectionPreference('test-tenant', 'user-a')).resolves.toEqual({
+      rcId: 'rc-b',
+      version: 1,
+    });
+    await expect(accountStore.getSelectionPreference('test-tenant', 'user-c')).resolves.toBeNull();
+    await expect(
+      accountStore.setSelectionPreference('test-tenant', 'user-a', 'rc-b', 99),
+    ).resolves.toBe(false);
+    await expect(accountStore.getSelectionPreference('test-tenant', 'user-a')).resolves.toEqual({
+      rcId: 'rc-b',
+      version: 1,
+    });
   });
 
   it('rejects RC B for an RC A conversation even when both use the same project', async () => {

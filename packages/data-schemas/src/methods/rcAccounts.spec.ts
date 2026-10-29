@@ -28,6 +28,46 @@ describe('RC metadata store', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it('reads an RC preference only for the authenticated tenant and holder', async () => {
+    query.mockResolvedValueOnce({ rows: [{ rc_id: 'rc-a', version: 3 }] });
+    await expect(createRcAccountStore(pool).getSelectionPreference('tenant-a', 'user-a')).resolves.toEqual({
+      rcId: 'rc-a',
+      version: 3,
+    });
+    expect(query.mock.calls[0][0]).toContain(
+      'WHERE tenant_id=$1 AND river_user_id=$2',
+    );
+    expect(query.mock.calls[0][1]).toEqual(['tenant-a', 'user-a']);
+  });
+
+  it('saves an RC preference only while the exact assignment version is current', async () => {
+    query.mockImplementation(async (sql) =>
+      String(sql).includes('SELECT project_id')
+        ? { rows: [{ project_id: 'site-a' }] }
+        : String(sql).includes('INSERT INTO leaf_foundation.rc_selection_preferences')
+          ? { rows: [{ rc_id: 'rc-a' }] }
+          : { rows: [] },
+    );
+    await expect(
+      createRcAccountStore(pool).setSelectionPreference('tenant-a', 'user-a', 'rc-a', 3),
+    ).resolves.toBe(true);
+    expect(query.mock.calls[0][0]).toBe('BEGIN');
+    expect(query.mock.calls[1][0]).toContain('holder_id=$3 AND version=$4 FOR SHARE');
+    expect(query.mock.calls[1][1]).toEqual(['tenant-a', 'rc-a', 'user-a', 3]);
+    expect(query.mock.calls.at(-1)?.[0]).toBe('COMMIT');
+  });
+
+  it('does not save a preference for a stale or reassigned RC', async () => {
+    query.mockImplementation(async (sql) =>
+      String(sql) === 'BEGIN' ? { rows: [] } : { rows: [] },
+    );
+    await expect(
+      createRcAccountStore(pool).setSelectionPreference('tenant-a', 'user-a', 'rc-a', 2),
+    ).resolves.toBe(false);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query.mock.calls[2][0]).toBe('ROLLBACK');
+  });
+
   it('provisions at most one RC per eligible holder and project in one transaction', async () => {
     query.mockImplementation(async (sql) =>
       String(sql).includes('WITH eligible')

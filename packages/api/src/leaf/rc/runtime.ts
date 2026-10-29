@@ -20,7 +20,11 @@ interface RcRuntimeDependencies {
   foundation: Pick<LeafFoundation, 'verifyUserGroupAccess' | 'listGroups' | 'getSavedRoom'>;
   store: Pick<
     ReturnType<typeof createRcAccountStore>,
-    'getById' | 'listForHolder' | 'ensureForHolderProjects'
+    | 'getById'
+    | 'listForHolder'
+    | 'ensureForHolderProjects'
+    | 'getSelectionPreference'
+    | 'setSelectionPreference'
   >;
 }
 
@@ -44,6 +48,10 @@ export function createRcRuntimeRouter(deps: RcRuntimeDependencies): Router {
       requireAuth: deps.requireAuth,
       context,
       list: (tenantId, userId) => deps.store.listForHolder(tenantId, userId),
+      getById: (tenantId, id) => deps.store.getById(tenantId, id),
+      getSelection: (tenantId, userId) => deps.store.getSelectionPreference(tenantId, userId),
+      setSelection: (tenantId, userId, rcId, version) =>
+        deps.store.setSelectionPreference(tenantId, userId, rcId, version),
       verifyProjects: (actor, projectIds) => verifyRcProjects(deps.foundation, actor, projectIds),
       eligibleProject: async (actor, projectId) => {
         const groups = await deps.foundation.listGroups(actor);

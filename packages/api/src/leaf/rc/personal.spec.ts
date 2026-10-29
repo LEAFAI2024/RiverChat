@@ -20,6 +20,15 @@ describe('personal RC accounts', () => {
   const setup = () => {
     const context = jest.fn().mockResolvedValue(actor);
     const list = jest.fn().mockResolvedValue([account]);
+    const getById = jest.fn().mockResolvedValue({
+      id: account.id,
+      tenantId: account.tenantId,
+      projectId: account.projectId,
+      holderId: account.holderId,
+      version: account.version,
+    });
+    const getSelection = jest.fn().mockResolvedValue(null);
+    const setSelection = jest.fn().mockResolvedValue(true);
     const verifyProjects = jest.fn().mockResolvedValue(['site']);
     const eligibleProject = jest
       .fn()
@@ -36,14 +45,136 @@ describe('personal RC accounts', () => {
         requireAuth: (_req, _res, next) => next(),
         context,
         list,
+        getById,
+        getSelection,
+        setSelection,
         verifyProjects,
         eligibleProject,
         provision,
         autoProvision,
       }),
     );
-    return { app, context, list, verifyProjects, eligibleProject, provision, autoProvision };
+    return {
+      app,
+      context,
+      list,
+      getById,
+      getSelection,
+      setSelection,
+      verifyProjects,
+      eligibleProject,
+      provision,
+      autoProvision,
+    };
   };
+
+  it('auto-selects the only accessible RC without storing a preference', async () => {
+    const f = setup();
+    const result = await request(f.app).get('/rc/accounts/selection');
+    expect(result.status).toBe(200);
+    expect(result.body.value).toEqual({
+      state: 'auto',
+      selection: {
+        id: account.id,
+        projectId: account.projectId,
+        projectName: account.projectName,
+        version: account.version,
+      },
+    });
+    expect(f.getSelection).not.toHaveBeenCalled();
+  });
+
+  it('requires a choice when multiple accessible RCs exist and restores a valid saved choice', async () => {
+    const f = setup();
+    const second = { ...account, id: 'RC-004', projectId: 'site-2', projectName: 'Site 2' };
+    f.list.mockResolvedValue([account, second]);
+    f.verifyProjects.mockResolvedValue(['site', 'site-2']);
+    expect((await request(f.app).get('/rc/accounts/selection')).body.value).toEqual({
+      state: 'required',
+    });
+    f.getSelection.mockResolvedValue({ rcId: second.id, version: second.version });
+    f.getById.mockResolvedValueOnce({
+      id: second.id,
+      tenantId: second.tenantId,
+      projectId: second.projectId,
+      holderId: second.holderId,
+      version: second.version,
+    });
+    expect((await request(f.app).get('/rc/accounts/selection')).body.value).toEqual({
+      state: 'selected',
+      selection: {
+        id: second.id,
+        projectId: second.projectId,
+        projectName: second.projectName,
+        version: second.version,
+      },
+    });
+  });
+
+  it('does not restore a saved preference after assignment version changes', async () => {
+    const f = setup();
+    f.list.mockResolvedValue([account, { ...account, id: 'RC-004' }]);
+    f.verifyProjects.mockResolvedValue(['site']);
+    f.getSelection.mockResolvedValue({ rcId: account.id, version: account.version - 1 });
+    expect((await request(f.app).get('/rc/accounts/selection')).body.value).toEqual({
+      state: 'required',
+    });
+  });
+
+  it('revalidates the selected assignment without rereading the full RC list', async () => {
+    const f = setup();
+    f.getById.mockResolvedValueOnce(null);
+    const result = await request(f.app).get('/rc/accounts/selection');
+    expect(result.status).toBe(409);
+    expect(result.body).toEqual({ ok: false, error: 'RC_ASSIGNMENT_CHANGED' });
+    expect(f.list).toHaveBeenCalledTimes(1);
+    expect(f.getById).toHaveBeenCalledWith(actor.tenantId, account.id);
+  });
+
+  it('saves only an assigned, accessible RC selection for the authenticated user', async () => {
+    const f = setup();
+    const result = await request(f.app)
+      .put('/rc/accounts/selection')
+      .send({ id: account.id, version: account.version });
+    expect(result.status).toBe(200);
+    expect(result.body.value).toEqual({
+      id: account.id,
+      projectId: account.projectId,
+      projectName: account.projectName,
+      version: account.version,
+    });
+    expect(f.getById).toHaveBeenCalledWith(actor.tenantId, account.id);
+    expect(f.setSelection).toHaveBeenCalledWith(
+      actor.tenantId,
+      actor.riverUserId,
+      account.id,
+      account.version,
+    );
+  });
+
+  it('rejects malformed, stale, unassigned, or inaccessible selection writes', async () => {
+    const f = setup();
+    for (const body of [
+      {},
+      { id: account.id, version: '2' },
+      { id: account.id, version: account.version, tenantId: 'other' },
+    ])
+      expect((await request(f.app).put('/rc/accounts/selection').send(body)).status).toBe(400);
+    expect(f.setSelection).not.toHaveBeenCalled();
+    f.getById.mockResolvedValueOnce(null);
+    expect(
+      (await request(f.app)
+        .put('/rc/accounts/selection')
+        .send({ id: account.id, version: account.version })).status,
+    ).toBe(409);
+    f.verifyProjects.mockResolvedValueOnce([]);
+    expect(
+      (await request(f.app)
+        .put('/rc/accounts/selection')
+        .send({ id: account.id, version: account.version })).status,
+    ).toBe(403);
+    expect(f.setSelection).not.toHaveBeenCalled();
+  });
 
   it('uses the server session and checks B project before returning metadata', async () => {
     const f = setup();

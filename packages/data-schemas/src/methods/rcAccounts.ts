@@ -15,6 +15,11 @@ export interface RcManagementAccount extends RcAccount {
   projectName: string | null;
 }
 
+export interface RcSelectionPreference {
+  rcId: string;
+  version: number;
+}
+
 export interface RcConnection {
   query<T extends object>(
     sql: string,
@@ -233,6 +238,72 @@ export function createRcAccountStore(
         );
         if (result.rows.length > 1) throw new Error('DUPLICATE_RC_ASSIGNMENT');
         return result.rows.length === 0 ? null : toAccount(result.rows[0]);
+      } finally {
+        connection.release();
+      }
+    },
+    async getSelectionPreference(
+      tenantId: string,
+      holderId: string,
+    ): Promise<RcSelectionPreference | null> {
+      if (![tenantId, holderId].every(validId)) throw new Error('INVALID_RC_SELECTION_OWNER');
+      const connection = await pool.connect();
+      try {
+        const result = await connection.query<{ rc_id: string; version: number }>(
+          `SELECT rc_id,version FROM leaf_foundation.rc_selection_preferences
+           WHERE tenant_id=$1 AND river_user_id=$2`,
+          [tenantId, holderId],
+        );
+        if (result.rows.length > 1) throw new Error('DUPLICATE_RC_SELECTION_PREFERENCE');
+        if (result.rows.length === 0) return null;
+        const row = result.rows[0];
+        if (!validId(row.rc_id) || !Number.isSafeInteger(row.version) || row.version < 0)
+          throw new Error('INVALID_RC_SELECTION_PREFERENCE');
+        return { rcId: row.rc_id, version: row.version };
+      } finally {
+        connection.release();
+      }
+    },
+    async setSelectionPreference(
+      tenantId: string,
+      holderId: string,
+      rcId: string,
+      version: number,
+    ): Promise<boolean> {
+      if (
+        ![tenantId, holderId, rcId].every(validId) ||
+        !Number.isSafeInteger(version) ||
+        version < 0
+      )
+        throw new Error('INVALID_RC_SELECTION_PREFERENCE');
+      const connection = await pool.connect();
+      try {
+        await connection.query('BEGIN');
+        const assignment = await connection.query<{ project_id: string }>(
+          `SELECT project_id FROM leaf_foundation.rc_accounts
+           WHERE tenant_id=$1 AND id=$2 AND holder_id=$3 AND version=$4 FOR SHARE`,
+          [tenantId, rcId, holderId, version],
+        );
+        if (assignment.rows.length !== 1) {
+          await connection.query('ROLLBACK');
+          return false;
+        }
+        const saved = await connection.query<{ rc_id: string }>(
+          `INSERT INTO leaf_foundation.rc_selection_preferences
+             (tenant_id,river_user_id,rc_id,version,updated_at)
+           VALUES ($1,$2,$3,$4,clock_timestamp())
+           ON CONFLICT (tenant_id,river_user_id) DO UPDATE SET
+             rc_id=EXCLUDED.rc_id,version=EXCLUDED.version,updated_at=EXCLUDED.updated_at
+           RETURNING rc_id`,
+          [tenantId, holderId, rcId, version],
+        );
+        if (saved.rows.length !== 1 || saved.rows[0].rc_id !== rcId)
+          throw new Error('RC_SELECTION_PREFERENCE_NOT_SAVED');
+        await connection.query('COMMIT');
+        return true;
+      } catch (error) {
+        await connection.query('ROLLBACK');
+        throw error;
       } finally {
         connection.release();
       }

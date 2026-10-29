@@ -5,7 +5,13 @@ export * from './crypto';
 export * from './schema';
 export * from './utils';
 export { createRcAccountStore } from './methods/rcAccounts';
-export type { RcAccount, RcManagementAccount, RcConnection, RcPool } from './methods/rcAccounts';
+export type {
+  RcAccount,
+  RcManagementAccount,
+  RcConnection,
+  RcPool,
+  RcSelectionPreference,
+} from './methods/rcAccounts';
 export { createRcAssignmentWriter } from './methods/rcAssignmentWrite';
 export type { RcWriteIntent, RcWriteRequest, RcWriteResult } from './methods/rcAssignmentWrite';
 export { createRcConversationStore } from './methods/rcConversations';
