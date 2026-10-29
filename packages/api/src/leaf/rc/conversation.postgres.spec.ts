@@ -440,6 +440,18 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       holderChat.conversationId,
     );
     await pool.query(
+      "UPDATE leaf_foundation.memberships SET revoked_at=clock_timestamp() WHERE tenant_id='test-tenant' AND river_user_id='user-b' AND group_id='project-a'",
+    );
+    await expect(store.listStorageBindingsForActor(actorB, 'rc-a', 2)).resolves.toBeNull();
+    await expect(store.listInaccessibleIds(actorB)).resolves.toContain(binding.conversationId);
+    await pool.query(
+      "UPDATE leaf_foundation.memberships SET revoked_at=NULL WHERE tenant_id='test-tenant' AND river_user_id='user-b' AND group_id='project-a'",
+    );
+    await expect(store.listStorageBindingsForActor(actorB, 'rc-a', 2)).resolves.toContainEqual({
+      conversationId: binding.conversationId,
+      storageOwnerId: 'native-user-a',
+    });
+    await pool.query(
       "UPDATE leaf_foundation.sessions SET revoked_at=clock_timestamp() WHERE tenant_id='test-tenant' AND river_user_id='user-b'",
     );
     await expect(store.listStorageBindingsForActor(actorB, 'rc-a', 2)).resolves.toBeNull();
