@@ -1,10 +1,13 @@
 import { Pool } from 'pg';
+import express from 'express';
+import request from 'supertest';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createRcAccountStore } from '../../../../data-schemas/src/methods/rcAccounts';
 import { LeafFoundation, MAX_CACHE_AGE_MS } from './service';
 import { accessFixture } from './fixtures';
+import { createRcRuntimeRouter } from '../rc/runtime';
 
 const integration = process.env.RC_PROVISION_PG_TEST === '1' ? describe : describe.skip;
 integration('RC provisioning with real foundation snapshots', () => {
@@ -84,6 +87,75 @@ integration('RC provisioning with real foundation snapshots', () => {
   });
   afterAll(async () => {
     await pool.end();
+  });
+  it('lists and selects an existing account even when unknown origin blocks auto provisioning', async () => {
+    const existing = {
+      tenantId: 'rc-existing-isolated',
+      riverUserId: 'existing-owner',
+      leafUserId: '4',
+      sessionId: randomBytes(32).toString('hex'),
+    };
+    await foundation.bindSession(
+      existing,
+      {
+        leafUserId: existing.leafUserId,
+        email: 'existing@example.invalid',
+        name: '',
+        memberships: [{ groupId: '1', name: 'One', roles: ['ROLE_COMMUNITY_MANAGER'] }],
+      },
+      new Date(Date.now() + 3600000),
+    );
+    await pool.query(
+      "INSERT INTO leaf_foundation.bridge_sessions VALUES ($1,$2,$3,$4,clock_timestamp() + interval '1 hour',NULL)",
+      [
+        existing.tenantId,
+        existing.riverUserId,
+        existing.leafUserId,
+        createHash('sha256').update(existing.sessionId).digest('hex'),
+      ],
+    );
+    await foundation.refresh(existing, 'login', { requestId: randomUUID() });
+    await foundation.selectRoom(existing, { type: 'single', groupIds: ['1'] });
+    await pool.query(
+      'INSERT INTO leaf_foundation.rc_accounts (tenant_id,id,project_id,holder_id,version) VALUES ($1,$2,$3,$4,1)',
+      [existing.tenantId, 'existing-rc', '1', existing.riverUserId],
+    );
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/rc',
+      createRcRuntimeRouter({
+        ready: Promise.resolve(),
+        publicOrigin: 'http://localhost',
+        requireAuth: (_req, _res, next) => next(),
+        isLeafUser: () => true,
+        getNativeUserId: () => existing.riverUserId,
+        getSessionId: () => existing.sessionId,
+        bridge: { context: async () => existing },
+        foundation,
+        store,
+      }),
+    );
+    const list = await request(app).get('/rc/accounts');
+    expect(list.status).toBe(200);
+    expect(list.body.value.map((value: { id: string }) => value.id)).toEqual(['existing-rc']);
+    const selected = await request(app).get('/rc/accounts/selection');
+    expect(selected.status).toBe(200);
+    expect(selected.body.value).toMatchObject({ state: 'auto', selection: { id: 'existing-rc' } });
+    const attempted = await request(app)
+      .post('/rc/accounts/auto')
+      .set('Origin', 'http://localhost')
+      .send({ projectId: '1' });
+    expect(attempted.status).toBe(503);
+    expect(attempted.body).toEqual({ ok: false, error: 'RC_ACCESS_UNAVAILABLE' });
+    const after = await request(app).get('/rc/accounts/selection');
+    expect(after.status).toBe(200);
+    expect(after.body.value).toMatchObject({ state: 'auto', selection: { id: 'existing-rc' } });
+    const rows = await pool.query(
+      'SELECT id FROM leaf_foundation.rc_accounts WHERE tenant_id=$1 AND holder_id=$2',
+      [existing.tenantId, existing.riverUserId],
+    );
+    expect(rows.rows).toEqual([{ id: 'existing-rc' }]);
   });
   it('uses valid real snapshots for multiple projects and rejects corrupt snapshots', async () => {
     await store.ensureForHolderProjects(
