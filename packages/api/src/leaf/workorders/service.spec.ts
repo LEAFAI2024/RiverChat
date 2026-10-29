@@ -390,7 +390,7 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
   });
 
   test('reports confirmed PMS write separately when exact snapshot refresh fails', async () => {
-    const refreshSnapshot = jest.fn(async () => false);
+    const refreshSnapshot = jest.fn().mockResolvedValue(false);
     const { service } = harness(['{"success":true,"id_work_order":1165}'], refreshSnapshot);
 
     await expect(service.submit(owner, '764', { title: 'User entered title' })).resolves.toEqual({
@@ -400,7 +400,22 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
       snapshotRefreshed: false,
       snapshotRefreshError: 'WORK_ORDER_SNAPSHOT_REFRESH_FAILED',
     });
+    expect(refreshSnapshot).toHaveBeenCalledTimes(2);
     expect(refreshSnapshot).toHaveBeenCalledWith(owner, '764', 1165);
+  });
+
+  test('retries a failed exact snapshot read without repeating the PMS mutation', async () => {
+    const refreshSnapshot = jest.fn().mockRejectedValueOnce(new Error('TEMPORARY_READ_FAILURE'));
+    refreshSnapshot.mockResolvedValueOnce(true);
+    const { service, requests } = harness(['{"success":true,"id_work_order":1165}'], refreshSnapshot);
+
+    await expect(service.submit(owner, '764', { title: 'User entered title' })).resolves.toMatchObject({
+      submitted: true,
+      workOrderId: 1165,
+      snapshotRefreshed: true,
+    });
+    expect(refreshSnapshot).toHaveBeenCalledTimes(2);
+    expect(requests).toHaveLength(1);
   });
 
   test('uses the requested exact ID to refresh an updated Work Order when PMS omits it', async () => {

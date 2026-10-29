@@ -206,7 +206,12 @@ it('applies a reviewed AI Work Order proposal through the real editor and existi
     },
     workDraftMessage(target, fields),
   ];
-  update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: 1164 });
+  update.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Updated',
+    workOrderId: 1164,
+    snapshotRefreshed: true,
+  });
   setup(order, false, false, false, false, messages);
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_draft_apply' }));
   expect(screen.getByLabelText('com_ui_wo_description')).toHaveValue(fields.content);
@@ -218,7 +223,12 @@ it('applies a reviewed AI Work Order proposal through the real editor and existi
 it('applies an AI schedule to an order with unreturned dates without submitting other fields', async () => {
   const fields = { date: '2026-10-27', due_date: '2026-10-28' };
   const messages = [workDraftMessage({ kind: 'work_order', groupId: '764', id: order.id }, fields)];
-  update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: order.id });
+  update.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Updated',
+    workOrderId: order.id,
+    snapshotRefreshed: true,
+  });
   setup(order, false, false, false, false, messages);
   expect(screen.queryByLabelText('com_ui_wo_start')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_draft_apply' }));
@@ -233,7 +243,12 @@ it('applies only the requested due date and preserves the existing start and des
   const messages = [
     workDraftMessage({ kind: 'work_order', groupId: '764', id: order.id }, { due_date: '' }),
   ];
-  update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: order.id });
+  update.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Updated',
+    workOrderId: order.id,
+    snapshotRefreshed: true,
+  });
   setup(
     { ...order, date: '2026-10-27', dueDate: '2026-10-28', content: 'Keep this description' },
     false,
@@ -276,7 +291,12 @@ it.each(['2026-10-27 10:15:00', '2026-10-27T23:15:00-05:00'])(
         { due_date: '2026-10-27' },
       ),
     ];
-    update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: order.id });
+    update.mockResolvedValue({
+      submitted: true,
+      sourceMessage: 'Updated',
+      workOrderId: order.id,
+      snapshotRefreshed: true,
+    });
     setup({ ...order, date }, false, false, false, false, messages);
     expect(screen.getByLabelText('com_ui_wo_start')).toHaveValue('2026-10-27');
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_draft_apply' }));
@@ -468,6 +488,7 @@ it('submits a new work order without an extra approval screen', async () => {
     submitted: true,
     sourceMessage: '{"success":true,"id_work_order":1200}',
     workOrderId: 1200,
+    snapshotRefreshed: true,
   });
   setup();
   fireEvent.change(screen.getByLabelText('com_ui_wo_name'), {
@@ -486,6 +507,16 @@ it('submits a new work order without an extra approval screen', async () => {
   expect(await screen.findByText('com_ui_wo_submitted')).toBeVisible();
   expect(screen.queryByText('{"success":true,"id_work_order":1200}')).not.toBeInTheDocument();
   expect(screen.queryByText('Approve')).not.toBeInTheDocument();
+});
+
+it('does not claim local sync when a legacy API omits the snapshot result', async () => {
+  create.mockResolvedValue({ submitted: true, sourceMessage: 'Created', workOrderId: 1200 });
+  setup();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Site inspection' } });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
+
+  expect(await screen.findByText('com_ui_wo_sync_status_unknown')).toBeVisible();
+  expect(screen.queryByText('com_ui_wo_submitted')).not.toBeInTheDocument();
 });
 
 it.each(['', '   '])(
@@ -509,6 +540,7 @@ it('edits the title without sending missing original description or dates', asyn
     submitted: true,
     sourceMessage: 'Work order updated successfully.',
     workOrderId: 1164,
+    snapshotRefreshed: true,
   });
   setup(order);
   expect(screen.queryByLabelText('com_ui_wo_description')).not.toBeInTheDocument();
@@ -748,7 +780,12 @@ it('returns to a valid page when a refresh shrinks the returned dataset', async 
 });
 
 it('creates with explicit source classification and clears the child when the parent changes', async () => {
-  create.mockResolvedValue({ submitted: true, sourceMessage: 'Created', workOrderId: 1200 });
+  create.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Created',
+    workOrderId: 1200,
+    snapshotRefreshed: true,
+  });
   setup();
   await waitFor(() =>
     expect(screen.getByRole('combobox', { name: 'com_ui_wo_category' })).toBeEnabled(),
@@ -767,8 +804,18 @@ it('creates with explicit source classification and clears the child when the pa
 });
 
 it('submits selected parent and child IDs, then independently assigns the confirmed new ID', async () => {
-  create.mockResolvedValue({ submitted: true, sourceMessage: 'Created', workOrderId: 1200 });
-  assign.mockResolvedValue({ submitted: true, sourceMessage: 'Assigned', workOrderId: 1200 });
+  create.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Created',
+    workOrderId: 1200,
+    snapshotRefreshed: true,
+  });
+  assign.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Assigned',
+    workOrderId: 1200,
+    snapshotRefreshed: true,
+  });
   setup();
   await waitFor(() =>
     expect(screen.getByRole('combobox', { name: 'com_ui_wo_category' })).toBeEnabled(),
@@ -795,6 +842,18 @@ it('submits selected parent and child IDs, then independently assigns the confir
   expect(create).toHaveBeenCalledTimes(1);
 });
 
+it('does not claim local sync when a legacy API omits the assignment snapshot result', async () => {
+  assign.mockResolvedValue({ submitted: true, sourceMessage: 'Assigned', workOrderId: order.id });
+  setup(order);
+  await screen.findByRole('checkbox', { name: 'Alice (7)' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
+
+  expect(await screen.findByText('com_ui_wo_sync_status_unknown')).toBeVisible();
+  expect(screen.queryByText('com_ui_wo_assignment_confirmed')).not.toBeInTheDocument();
+});
+
 it('searches eligible users immediately without guessing current assignment fields', async () => {
   assignees.mockResolvedValue({
     ...source,
@@ -815,7 +874,12 @@ it('searches eligible users immediately without guessing current assignment fiel
 });
 
 it('keeps a confirmed update separate from a rejected assignment and sends no missing source fields', async () => {
-  update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: 1164 });
+  update.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Updated',
+    workOrderId: 1164,
+    snapshotRefreshed: true,
+  });
   assign.mockRejectedValue({
     response: { data: { success: false, write_allowed: false, error_code: 'NOT_ALLOWED' } },
   });
@@ -893,13 +957,13 @@ it('does not turn failed assignment reads into an empty list or permit replacing
 
 it('allows title-only creation when categories fail but never supplies an invented category', async () => {
   categories.mockRejectedValue(new Error('CATEGORY_READ_FAILED'));
-  create.mockResolvedValue({ submitted: true, sourceMessage: 'Created' });
+  create.mockResolvedValue({ submitted: true, sourceMessage: 'Created', snapshotRefreshed: false });
   setup();
   await screen.findByText('com_ui_wo_metadata_error');
   expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeEnabled();
   fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Unclassified' } });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
-  await screen.findByText('com_ui_wo_submitted');
+  await screen.findByText('com_ui_wo_submitted_sync_pending');
   expect(create).toHaveBeenCalledWith('764', { title: 'Unclassified' });
   expect(screen.getByText('com_ui_wo_assignment_id_required')).toBeVisible();
   expect(screen.getByRole('button', { name: 'com_ui_wo_submit' })).toBeDisabled();
@@ -911,7 +975,12 @@ it('preserves assignment selection and the update receipt across a detail source
     sourceReadAt: '2026-10-07T09:01:00Z',
     order: { ...order, title: 'Changed title' },
   });
-  update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: 1164 });
+  update.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Updated',
+    workOrderId: 1164,
+    snapshotRefreshed: true,
+  });
   setup(undefined, false, true);
   await screen.findByRole('checkbox', { name: 'Alice (7)' });
   fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));

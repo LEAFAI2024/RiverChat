@@ -293,6 +293,8 @@ function AssigneePanel({
       {assign.isLoading && <p role="status">{localize('com_ui_wo_assigning')}</p>}
       {assign.isSuccess && assign.data.snapshotRefreshed === false ? (
         <p role="status">{localize('com_ui_wo_submitted_sync_pending')}</p>
+      ) : assign.isSuccess && assign.data.snapshotRefreshed !== true ? (
+        <p role="status">{localize('com_ui_wo_sync_status_unknown')}</p>
       ) : (
         assign.isSuccess && <p role="status">{localize('com_ui_wo_assignment_confirmed')}</p>
       )}
@@ -965,6 +967,8 @@ function WorkOrderEditorForm({
           )}
           {submit.isSuccess && submit.data.snapshotRefreshed === false ? (
             <p role="status">{localize('com_ui_wo_submitted_sync_pending')}</p>
+          ) : submit.isSuccess && submit.data.snapshotRefreshed !== true ? (
+            <p role="status">{localize('com_ui_wo_sync_status_unknown')}</p>
           ) : (
             submit.isSuccess && <p role="status">{localize('com_ui_wo_submitted')}</p>
           )}

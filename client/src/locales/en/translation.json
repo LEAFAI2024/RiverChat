@@ -4384,6 +4384,7 @@
   "com_ui_wo_submit_error": "Submission was not confirmed. Your changes are still here. Check PMS before submitting again to avoid duplicates.",
   "com_ui_wo_submitted": "PMS confirmed your submission.",
   "com_ui_wo_submitted_sync_pending": "PMS confirmed the change, but the local work-order data has not refreshed yet. Refresh the work order before relying on its displayed status.",
+  "com_ui_wo_sync_status_unknown": "PMS confirmed the change, but this server did not report whether local work-order data refreshed. Refresh the work order before relying on its displayed status.",
   "com_ui_wo_submitting": "Submitting to PMS…",
   "com_ui_wo_submit": "Submit Work Order",
   "com_ui_wo_update": "Update Work Order",

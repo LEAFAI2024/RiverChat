@@ -695,23 +695,20 @@ export class WorkOrderService {
         snapshotRefreshError: 'WORK_ORDER_SNAPSHOT_REFRESH_UNAVAILABLE',
       };
     }
-    try {
-      const snapshotRefreshed = await this.refreshSnapshot(owner, groupId, workOrderId);
-      return {
-        ...mutation,
-        workOrderId,
-        snapshotRefreshed,
-        ...(!snapshotRefreshed
-          ? { snapshotRefreshError: 'WORK_ORDER_SNAPSHOT_REFRESH_FAILED' as const }
-          : {}),
-      };
-    } catch {
-      return {
-        ...mutation,
-        workOrderId,
-        snapshotRefreshed: false,
-        snapshotRefreshError: 'WORK_ORDER_SNAPSHOT_REFRESH_FAILED',
-      };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        if (await this.refreshSnapshot(owner, groupId, workOrderId)) {
+          return { ...mutation, workOrderId, snapshotRefreshed: true };
+        }
+      } catch {
+        // Retry the idempotent exact read once; never repeat the confirmed PMS mutation.
+      }
     }
+    return {
+      ...mutation,
+      workOrderId,
+      snapshotRefreshed: false,
+      snapshotRefreshError: 'WORK_ORDER_SNAPSHOT_REFRESH_FAILED',
+    };
   }
 }
