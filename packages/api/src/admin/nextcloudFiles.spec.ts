@@ -53,9 +53,56 @@ function setup(overrides: Partial<AdminNextcloudFilesDeps> = {}) {
 }
 
 describe('admin Nextcloud Files resource handlers', () => {
+  it('reports an audit failure after a committed create without claiming the mutation was rolled back', async () => {
+    const context = setup({
+      recordAuditEntry: jest.fn().mockRejectedValue(new Error('audit unavailable')),
+    });
+    context.req.body = {
+      projectId: '764',
+      serverUrl: 'https://files.example.com',
+      displayName: 'Files',
+      username: 'service',
+      rootPath: '/Shared',
+      appPassword: 'secret',
+      reason: 'Register',
+    } as typeof context.req.body;
+    await context.handlers.create(context.req, context.res);
+    expect(context.deps.createNextcloudFileResource).toHaveBeenCalledTimes(1);
+    expect(context.status).toHaveBeenCalledWith(503);
+    expect(context.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error_code: 'NEXTCLOUD_FILES_AUDIT_FAILED_AFTER_COMMIT',
+        committed: true,
+      }),
+    );
+    expect(context.deps.recordAuditEntry).toHaveBeenCalledWith(expect.anything(), {
+      failClosed: true,
+    });
+  });
+
+  it('reports an audit failure after a committed update without claiming rollback', async () => {
+    const context = setup({
+      recordAuditEntry: jest.fn().mockRejectedValue(new Error('audit unavailable')),
+    });
+    context.req.params = { id: context.resource.id };
+    context.req.body = {
+      expectedRevision: 1,
+      active: false,
+      reason: 'Disable',
+    } as typeof context.req.body;
+    await context.handlers.update(context.req, context.res);
+    expect(context.deps.updateNextcloudFileResource).toHaveBeenCalledTimes(1);
+    expect(context.status).toHaveBeenCalledWith(503);
+    expect(context.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error_code: 'NEXTCLOUD_FILES_AUDIT_FAILED_AFTER_COMMIT',
+        committed: true,
+      }),
+    );
+  });
   it('does not prevent startup without a key and fails closed when registering a credential', async () => {
     const context = setup();
-    const handlers = createAdminNextcloudFilesHandlers(context.deps, {});
+    const handlers = createAdminNextcloudFilesHandlers(context.deps, { CREDS_KEY: '' });
     context.req.body = {
       projectId: '764',
       serverUrl: 'https://files.example.com',

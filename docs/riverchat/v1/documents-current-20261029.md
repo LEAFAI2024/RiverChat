@@ -40,3 +40,31 @@ membership revocation, administrator provisioning, tenant isolation, real DAV li
 and preview against an authorized test environment before release. Roll back the batch
 commit to restore the disconnected Files shell; preserve any provisioned encrypted
 resource records according to the operator's existing data-retention procedure.
+
+## QC follow-up
+
+Files resource changes follow the existing Company Mailbox handler's explicit
+post-commit audit-failure contract: the mutation is already persisted when audit is
+attempted, and a failed audit returns 503 with `committed: true`; the UI tells the
+administrator not to retry blindly. See `packages/api/src/admin/companyMailboxes.ts`
+and its audit-failure tests. This is **not** an atomic or fail-closed mutation: the
+resource may exist or change without a durable audit record. The shared audit emitter
+only propagates writer failures; it does not roll back a prior mutation. A transactional
+audit-and-resource write or an approved pre-mutation intent protocol would be a separate
+contract and deployment decision; do not present the current behavior as satisfying it.
+
+The Project directory contains LEAF-observed Project records, including historical
+observations, not a complete authoritative Project inventory. Absence from this list
+does not establish that a Project does not exist. The admin screen explains the limit
+and recommends having a current member refresh LEAF membership before retrying; this
+cannot guarantee that every Project will appear.
+
+Files list refresh failures close the selected preview, revoking its object URL on
+unmount; a later successful retry does not reopen the old selection.
+
+QC verification: 29 focused client tests and 15 admin handler tests passed. Client
+typecheck passed. The full API typecheck remains blocked by unrelated baseline errors;
+the prior batch's missing-key test also had an API type error, corrected in this
+follow-up by passing an explicit empty key. Scoped ESLint and import sorting passed.
+The `origin/dev` static check was started but interrupted; no branch-wide pass is
+claimed. Lighthouse and live provider checks were not run.

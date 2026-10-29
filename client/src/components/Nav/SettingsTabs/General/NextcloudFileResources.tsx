@@ -102,9 +102,12 @@ export default function NextcloudFileResources() {
         let message:
           | 'com_ui_nextcloud_files_resource_save_failed'
           | 'com_ui_nextcloud_files_resource_saved_audit_warning'
+          | 'com_ui_nextcloud_files_project_not_observed'
           | 'com_ui_nextcloud_files_server_password_required' =
           'com_ui_nextcloud_files_resource_save_failed';
         if (committed) message = 'com_ui_nextcloud_files_resource_saved_audit_warning';
+        else if (response?.error_code === 'NEXTCLOUD_FILES_PROJECT_INVALID')
+          message = 'com_ui_nextcloud_files_project_not_observed';
         else if (response?.error_code === 'NEXTCLOUD_FILES_SERVER_PASSWORD_REQUIRED')
           message = 'com_ui_nextcloud_files_server_password_required';
         showToast({
@@ -157,6 +160,9 @@ export default function NextcloudFileResources() {
         <h3 className="font-semibold">{localize('com_ui_nextcloud_files_resources')}</h3>
         <p className="text-text-secondary mt-1 text-sm">
           {localize('com_ui_nextcloud_files_resources_description')}
+        </p>
+        <p className="text-text-secondary mt-1 text-sm">
+          {localize('com_ui_nextcloud_files_projects_observed_only')}
         </p>
       </div>
       {resources.isLoading && <p role="status">{localize('com_ui_loading')}</p>}

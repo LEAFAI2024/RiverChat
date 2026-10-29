@@ -211,6 +211,34 @@ it('does not restore an old selection when permission is revoked and granted aga
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+it('revokes the preview after a failed background authorization refresh and does not restore it', async () => {
+  URL.revokeObjectURL = jest.fn();
+  jest.mocked(dataService.getNextcloudFileContent).mockResolvedValue({
+    data: new Blob(['private'], { type: 'text/plain' }),
+  } as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <FilesWorkspace />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Minutes.pdf' }));
+  await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled());
+  expect(screen.getByRole('dialog')).toBeInTheDocument();
+  jest.mocked(dataService.listNextcloudFiles).mockRejectedValueOnce({
+    response: { status: 403, data: { error_code: 'NEXTCLOUD_FILES_PROJECT_ACCESS_DENIED' } },
+  });
+  await act(async () => {
+    await client.refetchQueries(['files', 'u1', '764', '']);
+  });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:unused');
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_group_access_denied');
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  await screen.findByRole('button', { name: 'Minutes.pdf' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 it.each(['USE', 'READ'])('does not request Files metadata when %s is denied', (permission) => {
   mockDeniedPermission = permission;
   const client = new QueryClient();

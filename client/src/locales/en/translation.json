@@ -3795,6 +3795,8 @@
   "com_ui_nextcloud_files_project": "Project",
   "com_ui_nextcloud_files_select_project": "Select a Project",
   "com_ui_nextcloud_files_projects_failed": "Project list could not be loaded.",
+  "com_ui_nextcloud_files_projects_observed_only": "This list contains only Projects observed by the LEAF sync and may be incomplete. If a Project is missing, ask a current Project member to sign in and refresh their LEAF membership, then reload this list.",
+  "com_ui_nextcloud_files_project_not_observed": "This Project is not in the observed LEAF directory. Ask a current Project member to sign in and refresh their LEAF membership, then reload the Project list and retry.",
   "com_ui_nextcloud_files_projects_more_failed": "More Projects could not be loaded.",
   "com_ui_nextcloud_files_projects_empty_page": "The Project list returned an unexpected empty page. Please retry.",
   "com_ui_nextcloud_files_resource_name": "Resource name",

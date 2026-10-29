@@ -148,6 +148,7 @@ export default function FilesWorkspace() {
     user?.id,
     activeProjectId,
     fileQuery.data?.resource.id,
+    fileQuery.isError,
     canUse,
     canRead,
     roleLoadFailed,
@@ -316,6 +317,7 @@ export default function FilesWorkspace() {
         )}
       </div>
       {selection &&
+        !fileQuery.isError &&
         selection.userId === user.id &&
         selection.projectId === activeProjectId &&
         selection.resourceId === fileQuery.data?.resource.id && (

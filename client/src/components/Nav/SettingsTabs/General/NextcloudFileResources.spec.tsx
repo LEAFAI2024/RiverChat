@@ -7,6 +7,7 @@ const mockListResources = jest.fn();
 const mockListProjects = jest.fn();
 const mockCreateResource = jest.fn();
 const mockUpdateResource = jest.fn();
+const mockShowToast = jest.fn();
 
 jest.mock('librechat-data-provider', () => ({
   QueryKeys: {
@@ -36,7 +37,7 @@ jest.mock('@librechat/client', () => {
       React.createElement('input', props),
     Label: (props: React.LabelHTMLAttributes<HTMLLabelElement>) =>
       React.createElement('label', props),
-    useToastContext: () => ({ showToast: jest.fn() }),
+    useToastContext: () => ({ showToast: mockShowToast }),
   };
 });
 
@@ -65,6 +66,7 @@ beforeEach(() => {
 it('registers a Project resource and sends the App Password only on save', async () => {
   renderPage();
 
+  expect(screen.getByText('com_ui_nextcloud_files_projects_observed_only')).toBeInTheDocument();
   expect(await screen.findByText('com_ui_nextcloud_files_resources_empty')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_nextcloud_files_add_resource' }));
   fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_project'), {
@@ -104,6 +106,41 @@ it('registers a Project resource and sends the App Password only on save', async
   await waitFor(() =>
     expect(screen.queryByLabelText('com_ui_nextcloud_files_app_password')).toBeNull(),
   );
+});
+
+it('explains an unobserved Project without inventing a replacement', async () => {
+  mockCreateResource.mockRejectedValue({
+    response: { data: { error_code: 'NEXTCLOUD_FILES_PROJECT_INVALID' } },
+  });
+  renderPage();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_nextcloud_files_add_resource' }));
+  await screen.findByRole('option', { name: 'Hillcrest' });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_project'), {
+    target: { value: '764' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_resource_name'), {
+    target: { value: 'Files' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_server_url'), {
+    target: { value: 'https://cloud.example.com' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_username'), {
+    target: { value: 'service' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_app_password'), {
+    target: { value: 'secret' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_nextcloud_files_change_reason'), {
+    target: { value: 'Register' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+  await waitFor(() =>
+    expect(mockShowToast).toHaveBeenCalledWith({
+      status: 'error',
+      message: 'com_ui_nextcloud_files_project_not_observed',
+    }),
+  );
+  expect(screen.getByLabelText('com_ui_nextcloud_files_project')).toHaveValue('764');
 });
 
 it('loads additional Project pages and allows selecting a later Project', async () => {
