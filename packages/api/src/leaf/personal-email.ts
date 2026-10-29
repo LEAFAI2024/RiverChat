@@ -45,7 +45,12 @@ export interface PersonalEmailDeps {
 }
 
 function emailApiBase(emailUrl: string): URL {
-  const configured = new URL(emailUrl);
+  let configured: URL;
+  try {
+    configured = new URL(emailUrl);
+  } catch {
+    throw new Error('NEXTCLOUD_EMAIL_URL_INVALID');
+  }
   if (
     configured.protocol !== 'https:' ||
     configured.username ||
@@ -148,7 +153,15 @@ export async function verifyPersonalEmailIdentity(
     await response.body?.cancel();
     throw new Error('PERSONAL_EMAIL_IDENTITY_VERIFICATION_FAILED');
   }
-  const body = await readBoundedBody(response);
+  let body: string;
+  try {
+    body = await readBoundedBody(response);
+  } catch (error) {
+    if (error instanceof Error && (error.message === 'NEXTCLOUD_EMAIL_RESPONSE_INVALID' || error.message === 'NEXTCLOUD_EMAIL_RESPONSE_TOO_LARGE')) {
+      throw error;
+    }
+    throw new Error('PERSONAL_EMAIL_IDENTITY_READ_FAILED');
+  }
   let data: unknown;
   try {
     data = JSON.parse(body);
@@ -273,7 +286,28 @@ export function createAdminPersonalEmailHandler(
         .json({ success: false, error_code: 'PERSONAL_EMAIL_BINDING_INPUT_INVALID' });
     }
     try {
-      const result = await assignPersonalEmailOwner(deps, {
+      const trace = async <T>(stage: string, operation: () => Promise<T>): Promise<T> => {
+        try {
+          return await operation();
+        } catch (error) {
+          deps.logError(`[personalEmail] Assignment stage failed: ${stage}`);
+          throw error;
+        }
+      };
+      const result = await assignPersonalEmailOwner({
+        ...deps,
+        findOwnerById: (id) => trace('owner lookup', () => deps.findOwnerById(id)),
+        getEmailUrl: () => trace('configuration lookup', () => deps.getEmailUrl()),
+        encrypt: (value) => trace('credential encryption', () => deps.encrypt(value)),
+        assign: (binding) => trace('binding storage', () => deps.assign(binding)),
+        request: (url, init) => trace('Nextcloud request', async () => {
+          const response = await deps.request(url, init);
+          if (!response.ok) {
+            deps.logError(`[personalEmail] Nextcloud identity HTTP status: ${response.status}`);
+          }
+          return response;
+        }),
+      }, {
         tenantId,
         ownerId: body.ownerId.toLowerCase(),
         nextcloudUserId: body.nextcloudUserId,
@@ -288,6 +322,17 @@ export function createAdminPersonalEmailHandler(
       }
       if (error instanceof Error && error.message === 'PERSONAL_EMAIL_OWNER_MISMATCH') {
         return res.status(409).json({ success: false, error_code: error.message });
+      }
+      const safeCodes = new Set([
+        'NEXTCLOUD_EMAIL_URL_NOT_CONFIGURED', 'NEXTCLOUD_EMAIL_URL_INVALID',
+        'NEXTCLOUD_EMAIL_AUTH_FAILED', 'NEXTCLOUD_EMAIL_ACCESS_DENIED',
+        'PERSONAL_EMAIL_IDENTITY_VERIFICATION_FAILED', 'PERSONAL_EMAIL_IDENTITY_RESPONSE_INVALID',
+        'PERSONAL_EMAIL_IDENTITY_READ_FAILED',
+        'NEXTCLOUD_EMAIL_RESPONSE_INVALID', 'NEXTCLOUD_EMAIL_RESPONSE_TOO_LARGE',
+        'PERSONAL_EMAIL_ENCRYPTION_FAILED', 'PERSONAL_EMAIL_BINDING_RESULT_INVALID',
+      ]);
+      if (error instanceof Error && safeCodes.has(error.message)) {
+        deps.logError(`[personalEmail] Assignment diagnostic: ${error.message}`);
       }
       deps.logError('[personalEmail] Owner assignment failed', getSafeErrorMetadata(error));
       return res

@@ -168,6 +168,38 @@ describe('personal Nextcloud email', () => {
     expect(JSON.stringify(logError.mock.calls)).not.toContain('test-password');
     expect(assign).not.toHaveBeenCalled();
   });
+  it.each([
+    ['missing configuration', { getEmailUrl: jest.fn().mockResolvedValue(undefined) }, 'NEXTCLOUD_EMAIL_URL_NOT_CONFIGURED'],
+    ['invalid configuration', { getEmailUrl: jest.fn().mockResolvedValue('sensitive-invalid-url') }, 'NEXTCLOUD_EMAIL_URL_INVALID'],
+    ['rejected credentials', { request: jest.fn().mockResolvedValue(new Response(null, { status: 401 })) }, 'NEXTCLOUD_EMAIL_AUTH_FAILED'],
+    ['forbidden credentials', { request: jest.fn().mockResolvedValue(new Response('private-response', { status: 403 })) }, 'NEXTCLOUD_EMAIL_ACCESS_DENIED'],
+    ['invalid identity response', { request: jest.fn().mockResolvedValue(new Response('private-response')) }, 'PERSONAL_EMAIL_IDENTITY_RESPONSE_INVALID'],
+    ['network failure', { request: jest.fn().mockRejectedValue(new Error('private-response')) }, 'Nextcloud request'],
+    ['interrupted response', { request: jest.fn().mockImplementation(async () => new Response(new ReadableStream({ start(controller) { controller.error(new Error('private-response')); } }))) }, 'PERSONAL_EMAIL_IDENTITY_READ_FAILED'],
+    ['database failure', { assign: jest.fn().mockRejectedValue(new Error('private database detail')) }, 'binding storage'],
+  ])('logs safe diagnostics for %s without exposing credentials', async (_name, overrides, diagnostic) => {
+    const logError = jest.fn();
+    const handler = createAdminPersonalEmailHandler({
+      getEmailUrl: jest.fn().mockResolvedValue('https://cloud.example.com/apps/mail'),
+      findOwnerById: jest.fn().mockResolvedValue({ tenantId: 'tenant' }),
+      encrypt: jest.fn().mockResolvedValue('encrypted-value'),
+      request: jest.fn().mockResolvedValue(new Response(JSON.stringify({ ocs: { meta: { status: 'ok', statuscode: 100 }, data: { id: 'owner' } } }))),
+      assign: jest.fn().mockResolvedValue('created'),
+      ...overrides,
+      logError,
+    });
+    const { req, res } = setup();
+    await handler({ ...req, body: { ownerId: actorId, nextcloudUserId: 'owner', username: 'alias', appPassword: 'test-password' } } as never, res as never);
+    expect(res.status).toHaveBeenCalledWith(502);
+    expect(JSON.stringify(logError.mock.calls)).toContain(diagnostic);
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('test-password');
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('private database detail');
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('sensitive-invalid-url');
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('private-response');
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('encrypted-value');
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('alias');
+    expect(JSON.stringify(logError.mock.calls)).not.toContain(Buffer.from('alias:test-password').toString('base64'));
+  });
   it('verifies a designated owner before encrypting and atomically assigning credentials', async () => {
     const deps: PersonalEmailOwnerDeps = {
       getEmailUrl: jest.fn().mockResolvedValue('https://cloud.example.com/apps/mail'),
