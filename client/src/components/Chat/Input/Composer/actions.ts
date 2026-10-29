@@ -27,9 +27,18 @@ export function getComposerActionState({
     !hasDraft &&
     !isSubmitting &&
     !composerLocked;
+  const showVoiceUnavailable =
+    hasVoiceAccess &&
+    !voiceAvailable &&
+    !voiceActive &&
+    !voiceBusy &&
+    !hasDraft &&
+    !isSubmitting &&
+    !composerLocked;
 
   return {
     showVoiceStart,
+    showVoiceUnavailable,
     showSend: hasDraft || (!voiceActive && !showVoiceStart),
     showNativeMic: speechEnabled && !voiceActive && (!hasDraft || dictationBusy),
   };

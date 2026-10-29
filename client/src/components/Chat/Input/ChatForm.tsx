@@ -774,7 +774,9 @@ const ChatForm = memo(function ChatForm({
 
     return (
       <>
-        {(naturalVoice?.active || composerActionState.showVoiceStart) && (
+        {(naturalVoice?.active ||
+          composerActionState.showVoiceStart ||
+          composerActionState.showVoiceUnavailable) && (
           <NaturalVoiceButton conversationId={conversationId} />
         )}
         {messageAction}

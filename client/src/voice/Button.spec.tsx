@@ -57,14 +57,17 @@ it('keeps the button neutral before a call starts', () => {
   expect(button.querySelector('svg')).toBeInTheDocument();
 });
 
-it('does not show a start control when role or group access is unavailable', () => {
+it('shows a disabled start control with its safe reason when voice context is unavailable', () => {
   mockUseNaturalVoice.mockReturnValue({
     ...voiceControls,
     active: false,
     available: false,
+    unavailableReason: 'com_ui_voice_requires_group',
   });
   render(<NaturalVoiceButton conversationId="ordinary-room" />);
-  expect(screen.queryByRole('button', { name: translations.com_ui_voice_start })).toBeNull();
+  const button = screen.getByRole('button', { name: translations.com_ui_voice_start });
+  expect(button).toBeDisabled();
+  expect(button).toHaveAttribute('title', translations.com_ui_voice_requires_group);
 });
 
 it('preserves the original TTS test-room button', () => {

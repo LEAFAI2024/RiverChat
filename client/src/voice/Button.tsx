@@ -45,8 +45,13 @@ function VoiceWaveformIcon({
 export default function NaturalVoiceButton({ conversationId }: { conversationId?: string | null }) {
   const voice = useNaturalVoice();
   const localize = useLocalize();
-  if (!voice || (!voice.active && !voice.available)) return null;
+  if (!voice) return null;
   const label = localize(voice.active ? 'com_ui_voice_end' : 'com_ui_voice_start');
+  let title: string | undefined;
+  if (voice.active) title = voice.status;
+  else if (!voice.available) {
+    title = localize(voice.unavailableReason ?? 'com_ui_natural_voice_unavailable');
+  }
   const recordingTest = isVoiceRecordingTestConversation(conversationId);
   let buttonVariant: 'voice-connecting' | 'voice-listening' | undefined;
   if (!recordingTest && voice.active) {
@@ -66,7 +71,7 @@ export default function NaturalVoiceButton({ conversationId }: { conversationId?
       disabled={voice.busy || (!voice.active && !voice.available)}
       aria-label={label}
       aria-pressed={voice.listening}
-      title={voice.active ? voice.status : undefined}
+      title={title}
       variant={buttonVariant}
     >
       {voice.active ? (
