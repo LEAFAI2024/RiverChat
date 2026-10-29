@@ -128,7 +128,14 @@ it('shows a retryable failure and retries without leaking a token into mutation 
   });
   expect(screen.getByRole('alert')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(request.mock.calls.filter((call) => call[0] === '/api/auth/leaf/rc/accounts/auto'))
+      .toHaveLength(2),
+  );
+  await waitFor(() =>
+    expect(request.mock.calls.filter((call) => call[0] === '/api/auth/leaf/rc/accounts/selection'))
+      .toHaveLength(1),
+  );
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 });
 it('does not show the previous account failure after its session expires', async () => {
@@ -156,6 +163,15 @@ it('ignores a late failure after switching to another site', async () => {
   request.mockResolvedValueOnce({
     status: 200,
     body: { ok: true, value: { status: 'ready', projectId: 'other' } },
+  }).mockResolvedValueOnce({
+    status: 200,
+    body: {
+      ok: true,
+      value: {
+        state: 'auto',
+        selection: { id: 'rc-other', projectId: 'other', version: 1 },
+      },
+    },
   });
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   const view = renderSetup(oneSite, client);
@@ -166,7 +182,7 @@ it('ignores a late failure after switching to another site', async () => {
       <RcAutoSetup accountId="user" room={{ ...oneSite, groupIds: ['other'] }} />
     </QueryClientProvider>,
   );
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
   expect(oldSignal.aborted).toBe(true);
   await act(async () => {
     finishOld({ status: 409, body: { ok: false, error: 'RC_SELECTION_CHANGED' } });
