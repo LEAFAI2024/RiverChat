@@ -1,4 +1,4 @@
-import { render, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { requestRcAccount } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { leafRcSelectionQueryKey } from './requestRoom';
@@ -83,4 +83,45 @@ it('requests RC setup after LEAF context is ready, rechecks on site switch and s
   mockAuth.mockReturnValue({ isAuthenticated: false, user: null });
   view.rerender(renderTree());
   expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('keeps the existing authorized RC selected and reports auto-setup failure', async () => {
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const request = jest.mocked(requestRcAccount);
+  request.mockImplementation(async (path) =>
+    path.endsWith('/selection')
+      ? {
+          status: 200,
+          body: {
+            ok: true,
+            value: {
+              state: 'auto',
+              selection: { id: 'existing-rc', projectId: 'one', projectName: 'One', version: 2 },
+            },
+          },
+        }
+      : { status: 503, body: { ok: false, error: 'RC_ACCESS_UNAVAILABLE' } },
+  );
+  mockActive = true;
+  mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'leaf', id: 'B' } });
+  mockContext.mockReturnValue({
+    locked: false,
+    data: { room: { type: 'single', groupIds: ['one'], state: 'READY' } },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <LeafLifecycleProvider>
+        <div data-testid="content" />
+      </LeafLifecycleProvider>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('com_ui_rc_auto_failed'));
+  await waitFor(() =>
+    expect(client.getQueryData(leafRcSelectionQueryKey('B'))).toEqual({
+      id: 'existing-rc',
+      version: 2,
+      accountId: 'B',
+      sessionGeneration: 1,
+    }),
+  );
 });
