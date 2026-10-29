@@ -17,6 +17,8 @@ jest.mock('~/components/Leaf/RcAutoSetup', () => ({
   __esModule: true,
   default: (props: object) => { mockSetup(props); return null; },
 }));
+// The separate provider.rc-flow suite exercises the real selection bootstrap.
+jest.mock('./RcSelectionBootstrap', () => ({ __esModule: true, default: () => null }));
 
 it('mounts one RC setup for the authenticated LEAF context and follows the selected site', () => {
   mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'leaf', id: 'B' } });
