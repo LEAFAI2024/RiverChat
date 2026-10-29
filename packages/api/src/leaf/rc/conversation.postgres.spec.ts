@@ -51,6 +51,13 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       CREATE TABLE leaf_foundation.bridge_sessions (tenant_id text, river_user_id text, leaf_user_id text, session_hash text, expires_at timestamptz, revoked_at timestamptz);
       CREATE TABLE leaf_foundation.rc_accounts (tenant_id text, id text, project_id text, holder_id text, version integer, PRIMARY KEY (tenant_id,id));
       CREATE TABLE leaf_foundation.conversations (tenant_id text, river_user_id text, conversation_id uuid, definition jsonb, PRIMARY KEY (tenant_id,river_user_id,conversation_id));`);
+    // The foundation bootstrap may run before the RC binding migration. In that
+    // order version 6 must remain pending until the binding table exists.
+    await pool.query(bootstrapSQL);
+    const migrationBeforeBinding = await pool.query<{ version: number }>(
+      'SELECT version FROM leaf_foundation.migrations WHERE version=6',
+    );
+    expect(migrationBeforeBinding.rows).toEqual([]);
     await pool.query(`CREATE TABLE leaf_foundation.rc_conversation_bindings (
       tenant_id text NOT NULL,
       conversation_id uuid NOT NULL,
@@ -84,6 +91,7 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       '../../../../data-schemas/src/methods/rcConversationCreationToken.sql',
     );
     await pool.query(readFileSync(migrationPath, 'utf8'));
+    // A subsequent bootstrap applies the owner migration after the table is ready.
     await pool.query(bootstrapSQL);
     const migratedLegacyOwner = await pool.query<{ storage_owner_id: string | null }>(
       'SELECT storage_owner_id FROM leaf_foundation.rc_conversation_bindings WHERE tenant_id=$1 AND conversation_id=$2',
