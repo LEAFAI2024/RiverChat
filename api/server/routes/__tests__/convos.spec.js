@@ -2,6 +2,8 @@ const express = require('express');
 const request = require('supertest');
 const mockLeafHistoryPermits = jest.fn(() => true);
 const mockLeafHistoryVerify = jest.fn(async () => true);
+const mockLeafHistoryIds = jest.fn(() => undefined);
+const mockLeafStorageBindings = jest.fn(() => undefined);
 const mockLeafBoundConversationIds = [];
 const mockLeafExistingConversation = jest.fn((_req, _res, next) => next());
 const mockSubagentTranscriptRead = jest.fn((_req, res) =>
@@ -11,7 +13,8 @@ const mockSubagentTranscriptRead = jest.fn((_req, res) =>
 jest.mock('~/server/services/leaf', () => ({
   history: {
     prepare: (_req, _res, next) => next(),
-    ids: () => undefined,
+    ids: (...args) => mockLeafHistoryIds(...args),
+    storageBindings: (...args) => mockLeafStorageBindings(...args),
     permits: (...args) => mockLeafHistoryPermits(...args),
     verify: (...args) => mockLeafHistoryVerify(...args),
   },
@@ -157,6 +160,8 @@ describe('Convos Routes', () => {
     jest.clearAllMocks();
     mockLeafHistoryPermits.mockReturnValue(true);
     mockLeafHistoryVerify.mockResolvedValue(true);
+    mockLeafHistoryIds.mockReturnValue(undefined);
+    mockLeafStorageBindings.mockReturnValue(undefined);
     mockLeafBoundConversationIds.length = 0;
     mockLeafExistingConversation.mockImplementation((req, _res, next) => {
       mockLeafBoundConversationIds.push(req.params.streamId);
@@ -2071,6 +2076,40 @@ describe('Convos Routes', () => {
         expect.objectContaining({ search: undefined }),
       );
     });
+  });
+
+  it('does not expose the native owner of an authorized transferred work chat', async () => {
+    const { getConvosByCursor } = require('~/models');
+    mockLeafHistoryIds.mockReturnValue(['transferred-chat', 'current-chat']);
+    mockLeafStorageBindings.mockReturnValue([
+      { conversationId: 'transferred-chat', storageOwnerId: 'original-owner' },
+      { conversationId: 'current-chat', storageOwnerId: 'test-user-123' },
+    ]);
+    getConvosByCursor.mockResolvedValue({
+      conversations: [
+        { conversationId: 'transferred-chat', user: 'original-owner', title: 'Work' },
+        { conversationId: 'current-chat', user: 'test-user-123', title: 'Personal' },
+      ],
+      nextCursor: null,
+    });
+
+    const response = await request(app).get('/api/convos').set('x-test-leaf', '1');
+
+    expect(response.status).toBe(200);
+    expect(response.body.conversations).toEqual([
+      { conversationId: 'transferred-chat', title: 'Work' },
+      { conversationId: 'current-chat', user: 'test-user-123', title: 'Personal' },
+    ]);
+    expect(getConvosByCursor).toHaveBeenCalledWith(
+      'test-user-123',
+      expect.objectContaining({
+        allowedConversationIds: ['transferred-chat', 'current-chat'],
+        allowedConversationOwners: [
+          { conversationId: 'transferred-chat', storageOwnerId: 'original-owner' },
+          { conversationId: 'current-chat', storageOwnerId: 'test-user-123' },
+        ],
+      }),
+    );
   });
 
   describe('GET / pinned filter', () => {

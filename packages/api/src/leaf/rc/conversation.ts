@@ -10,6 +10,18 @@ interface Dependencies extends ActiveRcDependencies {
 
 type Result = { ok: true; binding: RcConversationBinding } | Extract<ActiveRcResult, { ok: false }>;
 
+/** RC authorization belongs to the current actor; native writes remain with their stored owner. */
+export function isRcNativeStorageOwner(
+  storageOwnerId: string | null,
+  nativeUserId: string,
+): boolean {
+  return (
+    typeof storageOwnerId === 'string' &&
+    storageOwnerId.length > 0 &&
+    storageOwnerId === nativeUserId
+  );
+}
+
 /** A new RC chat must use the single Group verified for that RC assignment. */
 export function matchesRcProjectScope(room: unknown, projectId: string): boolean {
   if (typeof room !== 'object' || room === null) return false;
@@ -67,10 +79,12 @@ export function createRcConversationVerifier(deps: Dependencies) {
       !currentBinding ||
       currentBinding.tenantId !== after.tenantId ||
       currentBinding.conversationId !== conversationId ||
-      currentBinding.sourceUserId !== after.riverUserId ||
       typeof currentBinding.sourceUserId !== 'string' ||
       currentBinding.sourceUserId.length === 0 ||
       currentBinding.sourceUserId.trim() !== currentBinding.sourceUserId ||
+      typeof currentBinding.storageOwnerId !== 'string' ||
+      currentBinding.storageOwnerId.length === 0 ||
+      currentBinding.storageOwnerId.trim() !== currentBinding.storageOwnerId ||
       currentBinding.rcId !== selection.value.id ||
       currentBinding.projectId !== selection.value.projectId ||
       currentBinding.creationToken !== binding.creationToken

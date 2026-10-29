@@ -68,10 +68,12 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       INSERT INTO leaf_foundation.identities VALUES ('test-tenant','user-c','leaf-c');
       INSERT INTO leaf_foundation.memberships VALUES ('test-tenant','user-a','project-a',NULL);
       INSERT INTO leaf_foundation.rc_accounts VALUES ('test-tenant','rc-a','project-a','user-a',1),('test-tenant','rc-b','project-a','user-a',1);`);
-    await pool.query(
-      'INSERT INTO leaf_foundation.conversations VALUES ($1,$2,$3,$4::jsonb)',
-      [actor.tenantId, actor.riverUserId, legacyConversationId, JSON.stringify({ type: 'single', groupIds: ['project-a'] })],
-    );
+    await pool.query('INSERT INTO leaf_foundation.conversations VALUES ($1,$2,$3,$4::jsonb)', [
+      actor.tenantId,
+      actor.riverUserId,
+      legacyConversationId,
+      JSON.stringify({ type: 'single', groupIds: ['project-a'] }),
+    ]);
     await pool.query(
       `INSERT INTO leaf_foundation.rc_conversation_bindings (tenant_id,conversation_id,rc_id,project_id,source_user_id)
        VALUES ($1,$2,'rc-a','project-a',$3)`,
@@ -83,6 +85,15 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
     );
     await pool.query(readFileSync(migrationPath, 'utf8'));
     await pool.query(bootstrapSQL);
+    const migratedLegacyOwner = await pool.query<{ storage_owner_id: string | null }>(
+      'SELECT storage_owner_id FROM leaf_foundation.rc_conversation_bindings WHERE tenant_id=$1 AND conversation_id=$2',
+      [actor.tenantId, legacyConversationId],
+    );
+    expect(migratedLegacyOwner.rows).toEqual([{ storage_owner_id: null }]);
+    const ownerMigration = await pool.query<{ version: number }>(
+      'SELECT version FROM leaf_foundation.migrations WHERE version=6',
+    );
+    expect(ownerMigration.rows).toEqual([{ version: 6 }]);
     const legacyBinding = await store.findBinding(actor.tenantId, legacyConversationId);
     if (!legacyBinding || legacyBinding.creationToken !== null)
       throw new Error('LEGACY_BINDING_MIGRATION_INVALID');
@@ -136,7 +147,14 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
   });
 
   it('rejects RC B for an RC A conversation even when both use the same project', async () => {
-    const binding = await store.createNew(actor, 'rc-a', 1, randomUUID(), randomUUID());
+    const binding = await store.createNew(
+      actor,
+      'rc-a',
+      1,
+      randomUUID(),
+      randomUUID(),
+      'native-user-a',
+    );
     expect(binding?.conversationId).toMatch(/^[0-9a-f-]{36}$/);
     const verify = createRcConversationVerifier({
       context: async () => actor,
@@ -168,7 +186,13 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
     const request = (id?: string) =>
       ({
         get: (name: string) =>
-          name === 'X-LEAF-RC-ID' ? id : name === 'X-LEAF-RC-VERSION' ? (id ? '1' : undefined) : undefined,
+          name === 'X-LEAF-RC-ID'
+            ? id
+            : name === 'X-LEAF-RC-VERSION'
+              ? id
+                ? '1'
+                : undefined
+              : undefined,
       }) as Request;
     await expect(verify(request('rc-a'), binding!.conversationId)).resolves.toMatchObject({
       ok: true,
@@ -193,8 +217,22 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
   });
 
   it('exposes that existing group-scoped history includes both RCs in the same project', async () => {
-    const first = await store.createNew(actor, 'rc-a', 1, randomUUID(), randomUUID());
-    const second = await store.createNew(actor, 'rc-b', 1, randomUUID(), randomUUID());
+    const first = await store.createNew(
+      actor,
+      'rc-a',
+      1,
+      randomUUID(),
+      randomUUID(),
+      'native-user-a',
+    );
+    const second = await store.createNew(
+      actor,
+      'rc-b',
+      1,
+      randomUUID(),
+      randomUUID(),
+      'native-user-a',
+    );
     if (!first || !second) throw new Error('SYNTHETIC_BINDING_NOT_CREATED');
     const foundation = {
       listGroupsForHistory: async () => [{ groupId: 'project-a', snapshot: {}, state: 'FRESH' }],
@@ -202,21 +240,38 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
     const history = new LeafConversationStore(pool, foundation);
     const ids = await history.readableIds(actor);
     expect(ids).toEqual(expect.arrayContaining([first.conversationId, second.conversationId]));
-    const selectedA = await store.listForActor(actor, 'rc-a', 1);
-    const selectedB = await store.listForActor(actor, 'rc-b', 1);
-    expect(selectedA).toContain(first.conversationId);
-    expect(selectedA).not.toContain(second.conversationId);
-    expect(selectedB).toContain(second.conversationId);
-    expect(selectedB).not.toContain(first.conversationId);
-    await expect(store.listForActor(actor, 'rc-a', 2)).resolves.toBeNull();
+    const selectedA = await store.listStorageBindingsForActor(actor, 'rc-a', 1);
+    const selectedB = await store.listStorageBindingsForActor(actor, 'rc-b', 1);
+    expect(selectedA).toContainEqual({
+      conversationId: first.conversationId,
+      storageOwnerId: 'native-user-a',
+    });
+    expect(selectedA).not.toContainEqual(
+      expect.objectContaining({ conversationId: second.conversationId }),
+    );
+    expect(selectedB).toContainEqual({
+      conversationId: second.conversationId,
+      storageOwnerId: 'native-user-a',
+    });
+    expect(selectedB).not.toContainEqual(
+      expect.objectContaining({ conversationId: first.conversationId }),
+    );
+    await expect(store.listStorageBindingsForActor(actor, 'rc-a', 2)).resolves.toBeNull();
     await expect(
-      store.listForActor({ ...actor, riverUserId: 'user-b' }, 'rc-a', 1),
+      store.listStorageBindingsForActor({ ...actor, riverUserId: 'user-b' }, 'rc-a', 1),
     ).resolves.toBeNull();
   });
 
   it('removes token-matched provenance before its parent conversation', async () => {
     const creationToken = randomUUID();
-    const binding = await store.createNew(actor, 'rc-a', 1, randomUUID(), creationToken);
+    const binding = await store.createNew(
+      actor,
+      'rc-a',
+      1,
+      randomUUID(),
+      creationToken,
+      'native-user-a',
+    );
     if (!binding) throw new Error('SYNTHETIC_BINDING_NOT_CREATED');
     await expect(
       store.releaseNew(actor.tenantId, 'other-user', binding.conversationId, creationToken),
@@ -234,7 +289,14 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
   });
 
   it('restricts candidate IDs to the currently assigned holder and session', async () => {
-    const binding = await store.createNew(actor, 'rc-a', 1, randomUUID(), randomUUID());
+    const binding = await store.createNew(
+      actor,
+      'rc-a',
+      1,
+      randomUUID(),
+      randomUUID(),
+      'native-user-a',
+    );
     if (!binding) throw new Error('SYNTHETIC_BINDING_NOT_CREATED');
     const sessionB = 'b'.repeat(64);
     const actorB = { ...actor, riverUserId: 'user-b', leafUserId: 'leaf-b', sessionId: sessionB };
@@ -249,22 +311,34 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
       "INSERT INTO leaf_foundation.bridge_sessions VALUES ($1,$2,$3,$4,clock_timestamp()+interval '1 hour',NULL)",
       [actorB.tenantId, actorB.riverUserId, actorB.leafUserId, hashB],
     );
-    await expect(store.listForActor(actorB, 'rc-a', 1)).resolves.toBeNull();
+    await expect(store.listStorageBindingsForActor(actorB, 'rc-a', 1)).resolves.toBeNull();
     await pool.query(
       "UPDATE leaf_foundation.rc_accounts SET holder_id='user-b',version=2 WHERE tenant_id='test-tenant' AND id='rc-a'",
     );
-    await expect(store.listForActor(actor, 'rc-a', 1)).resolves.toBeNull();
-    await expect(store.listForActor(actorB, 'rc-a', 1)).resolves.toBeNull();
-    await expect(store.listForActor(actorB, 'rc-a', 2)).resolves.not.toContain(binding.conversationId);
-    const holderChat = await store.createNew(actorB, 'rc-a', 2, randomUUID(), randomUUID());
+    await expect(store.listStorageBindingsForActor(actor, 'rc-a', 1)).resolves.toBeNull();
+    await expect(store.listStorageBindingsForActor(actorB, 'rc-a', 1)).resolves.toBeNull();
+    await expect(store.listStorageBindingsForActor(actorB, 'rc-a', 2)).resolves.toContainEqual({
+      conversationId: binding.conversationId,
+      storageOwnerId: 'native-user-a',
+    });
+    const holderChat = await store.createNew(
+      actorB,
+      'rc-a',
+      2,
+      randomUUID(),
+      randomUUID(),
+      'native-user-b',
+    );
     if (!holderChat) throw new Error('NEW_HOLDER_CHAT_NOT_CREATED');
     await expect(store.listInaccessibleIds(actor)).resolves.toContain(binding.conversationId);
-    await expect(store.listInaccessibleIds(actorB)).resolves.toContain(binding.conversationId);
-    await expect(store.listInaccessibleIds(actorB)).resolves.not.toContain(holderChat.conversationId);
+    await expect(store.listInaccessibleIds(actorB)).resolves.not.toContain(binding.conversationId);
+    await expect(store.listInaccessibleIds(actorB)).resolves.not.toContain(
+      holderChat.conversationId,
+    );
     await pool.query(
       "UPDATE leaf_foundation.sessions SET revoked_at=clock_timestamp() WHERE tenant_id='test-tenant' AND river_user_id='user-b'",
     );
-    await expect(store.listForActor(actorB, 'rc-a', 2)).resolves.toBeNull();
+    await expect(store.listStorageBindingsForActor(actorB, 'rc-a', 2)).resolves.toBeNull();
     await expect(store.listInaccessibleIds(actorB)).resolves.toContain(holderChat.conversationId);
   });
 
@@ -273,8 +347,8 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
     const tokenA = randomUUID();
     const tokenB = randomUUID();
     const attempts = await Promise.allSettled([
-      store.createNew(actor, 'rc-a', 1, conversationId, tokenA),
-      store.createNew(actor, 'rc-a', 1, conversationId, tokenB),
+      store.createNew(actor, 'rc-a', 1, conversationId, tokenA, 'native-user-a'),
+      store.createNew(actor, 'rc-a', 1, conversationId, tokenB, 'native-user-a'),
     ]);
     const winner = attempts.flatMap((attempt) =>
       attempt.status === 'fulfilled' && attempt.value !== null ? [attempt.value] : [],
@@ -289,10 +363,12 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
 
   it('locks before releasing an unbound Group scope and refuses an RC-bound scope', async () => {
     const unboundId = randomUUID();
-    await pool.query(
-      'INSERT INTO leaf_foundation.conversations VALUES ($1,$2,$3,$4::jsonb)',
-      [actor.tenantId, actor.riverUserId, unboundId, JSON.stringify({ type: 'single', groupIds: ['project-a'] })],
-    );
+    await pool.query('INSERT INTO leaf_foundation.conversations VALUES ($1,$2,$3,$4::jsonb)', [
+      actor.tenantId,
+      actor.riverUserId,
+      unboundId,
+      JSON.stringify({ type: 'single', groupIds: ['project-a'] }),
+    ]);
     await expect(
       store.releaseUnboundNew(actor.tenantId, actor.riverUserId, unboundId),
     ).resolves.toBe(true);
@@ -302,7 +378,14 @@ integration('RC conversation binding with isolated PostgreSQL', () => {
     );
     expect(unbound.rowCount).toBe(0);
 
-    const bound = await store.createNew(actor, 'rc-a', 1, randomUUID(), randomUUID());
+    const bound = await store.createNew(
+      actor,
+      'rc-a',
+      1,
+      randomUUID(),
+      randomUUID(),
+      'native-user-a',
+    );
     if (!bound) throw new Error('SYNTHETIC_BINDING_NOT_CREATED');
     await expect(
       store.releaseUnboundNew(actor.tenantId, actor.riverUserId, bound.conversationId),

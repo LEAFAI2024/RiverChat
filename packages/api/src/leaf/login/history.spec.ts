@@ -46,7 +46,11 @@ describe('native history authorization and late publication', () => {
       if (failure) throw new Error('Synthetic database failure');
       return [...ids];
     });
-    restrictIds = jest.fn(async () => ({ ids: [...ids], scopeKey: 'test-rc', mode: 'include' as const }));
+    restrictIds = jest.fn(async () => ({
+      ids: [...ids],
+      scopeKey: 'test-rc',
+      mode: 'include' as const,
+    }));
     const history = implementation.createLeafHistory({
       ready: Promise.resolve(),
       bridge: { context },
@@ -80,6 +84,11 @@ describe('native history authorization and late publication', () => {
       const result = await nativeRead();
       if (await history.verify(req, res)) res.json({ result });
     });
+    app.get('/owner/:id', async (req, res) => {
+      if (!history.permits(req, res, req.params.id)) return;
+      const storageOwnerId = history.storageOwnerId(req, res, req.params.id);
+      if (await history.verify(req, res)) res.json({ storageOwnerId });
+    });
   });
 
   it('publishes only after acquiring and rechecking the same authenticated scope', async () => {
@@ -91,7 +100,7 @@ describe('native history authorization and late publication', () => {
   });
 
   it('intersects an RC restriction with group access before querying native history', async () => {
-    ids = ['rc-a-chat', 'rc-b-chat'];
+    ids = ['rc-a-chat', 'rc-b-chat', 'unclassified-personal-chat'];
     restrictIds.mockResolvedValue({
       ids: ['rc-a-chat', 'not-group-authorized'],
       scopeKey: 'rc-a',
@@ -100,8 +109,21 @@ describe('native history authorization and late publication', () => {
     const response = await request(app).get('/');
     expect(response.status).toBe(200);
     expect(response.body.allowed).toEqual(['rc-a-chat']);
+    expect(response.body.allowed).not.toContain('unclassified-personal-chat');
     expect(nativeRead).toHaveBeenCalledWith(['rc-a-chat']);
     await request(app).get('/rc-b-chat').expect(403);
+  });
+
+  it('uses the server-bound native owner for a transferred work chat while retaining current actor auth', async () => {
+    restrictIds.mockResolvedValue({
+      ids: ['old-owner-chat'],
+      scopeKey: 'rc-transfer-with-owner',
+      mode: 'include',
+      storageBindings: [{ conversationId: 'old-owner-chat', storageOwnerId: 'native-owner-a' }],
+    });
+    const response = await request(app).get('/owner/old-owner-chat');
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ storageOwnerId: 'native-owner-a' });
   });
 
   it('does not publish data if the RC restriction changes during the native read', async () => {

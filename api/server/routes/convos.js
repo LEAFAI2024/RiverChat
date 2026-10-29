@@ -365,6 +365,7 @@ router.get('/', async (req, res) => {
       return res.status(400).json({ error: filterError });
     }
 
+    const storageBindings = leafHistory.storageBindings(res);
     const result = await db.getConvosByCursor(req.user.id, {
       cursor,
       limit,
@@ -377,9 +378,27 @@ router.get('/', async (req, res) => {
       projectId,
       ...filters,
       allowedConversationIds: leafHistory.ids(res),
+      allowedConversationOwners: storageBindings,
     });
     if (!(await leafHistory.verify(req, res))) return;
-    res.status(200).json(result);
+    const transferredIds = new Set(
+      (storageBindings ?? [])
+        .filter(({ storageOwnerId }) => storageOwnerId !== req.user.id)
+        .map(({ conversationId }) => conversationId),
+    );
+    const visibleResult = {
+      ...result,
+      conversations: result.conversations.map((conversation) => {
+        if (!transferredIds.has(conversation.conversationId)) return conversation;
+        const visibleConversation =
+          typeof conversation.toObject === 'function'
+            ? conversation.toObject()
+            : { ...conversation };
+        delete visibleConversation.user;
+        return visibleConversation;
+      }),
+    };
+    res.status(200).json(visibleResult);
   } catch (error) {
     logger.error('Error fetching conversations', error);
     res.status(500).json({ error: 'Error fetching conversations' });
@@ -437,11 +456,16 @@ router.get(
 router.get('/:conversationId', async (req, res) => {
   const { conversationId } = req.params;
   if (!leafHistory.permits(req, res, conversationId)) return;
-  const convo = await db.getConvo(req.user.id, conversationId);
+  const storageOwnerId = leafHistory.storageOwnerId(req, res, conversationId);
+  if (!storageOwnerId) return res.status(403).end();
+  const convo = await db.getConvo(storageOwnerId, conversationId);
   if (!(await leafHistory.verify(req, res))) return;
 
   if (convo && convo.subagentThread == null) {
-    res.status(200).json(convo);
+    const visibleConversation =
+      typeof convo.toObject === 'function' ? convo.toObject() : { ...convo };
+    delete visibleConversation.user;
+    res.status(200).json(visibleConversation);
   } else {
     res.status(404).end();
   }

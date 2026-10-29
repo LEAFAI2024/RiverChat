@@ -9020,6 +9020,44 @@ describe('Conversation Operations', () => {
       await Conversation.deleteMany({ user });
     });
 
+    it('lists an explicitly authorized storage-owner pair without widening owner access', async () => {
+      const transferred = await Conversation.create({
+        conversationId: uuidv4(),
+        user: 'original-owner',
+        title: 'Transferred work chat',
+        endpoint: EModelEndpoint.openAI,
+      });
+      const privateChat = await Conversation.create({
+        conversationId: uuidv4(),
+        user: 'original-owner',
+        title: 'Private chat',
+        endpoint: EModelEndpoint.openAI,
+      });
+      const currentUserChat = await Conversation.create({
+        conversationId: uuidv4(),
+        user: 'current-holder',
+        title: 'Current user chat',
+        endpoint: EModelEndpoint.openAI,
+      });
+
+      const result = await getConvosByCursor('current-holder', {
+        allowedConversationIds: [
+          transferred.conversationId,
+          privateChat.conversationId,
+          currentUserChat.conversationId,
+        ],
+        allowedConversationOwners: [
+          { conversationId: transferred.conversationId, storageOwnerId: 'original-owner' },
+        ],
+      });
+
+      expect(result.conversations.map(({ conversationId }) => conversationId).sort()).toEqual(
+        [transferred.conversationId, currentUserChat.conversationId].sort(),
+      );
+      await Conversation.deleteMany({ user: 'original-owner' });
+      await Conversation.deleteMany({ user: 'current-holder' });
+    });
+
     it('keeps only conversations updated at or after the cutoff', async () => {
       const recent = await makeConvo({ title: 'recent', updatedAt: new Date() });
       await makeConvo({ title: 'stale', updatedAt: new Date(Date.now() - 30 * day) });

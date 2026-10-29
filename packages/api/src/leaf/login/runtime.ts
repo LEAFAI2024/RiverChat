@@ -78,6 +78,11 @@ import {
   remoteDefinitions,
 } from '../mcp/tools';
 import {
+  createRcConversationVerifier,
+  isRcNativeStorageOwner,
+  matchesRcProjectScope,
+} from '../rc/conversation';
+import {
   createAdministrativeHandoffControls,
   createAdministrativeHandoffListControls,
 } from '../handoff/admin';
@@ -86,7 +91,6 @@ import {
   workOrderReadPermission,
 } from '../workorders/permissions';
 import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
-import { createRcConversationVerifier, matchesRcProjectScope } from '../rc/conversation';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
@@ -226,7 +230,8 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
   }
 }
 export interface LeafRuntimeOptions
-  extends LeafFeatureDependencies,
+  extends
+    LeafFeatureDependencies,
     Pick<
       LeafHttpOptions,
       | 'requireAuth'
@@ -353,6 +358,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           if (req.method !== 'GET' || allowLeafGeneration(req, res, undefined, options.env)) next();
         },
         ids: () => undefined,
+        storageBindings: () => undefined,
+        storageOwnerId: (req) => options.getNativeUserId(req),
         permits: (req, res) => allowLeafGeneration(req, res, undefined, options.env),
         verify: async (req, res) => allowLeafGeneration(req, res, undefined, options.env),
       },
@@ -436,7 +443,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           projectId,
         );
       } catch (error) {
-        if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS') return false;
+        if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
+          return false;
         throw error;
       }
     },
@@ -957,6 +965,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     const authorizeFeature = createLeafFeatureAuthorizer(req, options);
     bindLeafFeatureAuthorizer(res, authorizeFeature);
     let rcOwner: AuthContext | undefined;
+    let rcStorageOwnerId: string | null | undefined;
     let rcCreationAttempted = false;
     let rcCreationToken: string | undefined;
     try {
@@ -976,14 +985,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       const rcId = req.get('X-LEAF-RC-ID');
       const rcVersion = req.get('X-LEAF-RC-VERSION');
       const hasBodyRcSelection = req.body?.leafRoom?.rcSelection !== undefined;
-      const hasRcSelection =
-        rcId !== undefined || rcVersion !== undefined || hasBodyRcSelection;
+      const hasRcSelection = rcId !== undefined || rcVersion !== undefined || hasBodyRcSelection;
       const binding = await rcConversations.findBinding(owner.tenantId, conversationId);
       if (!hasRcSelection) {
         if (isNew && binding) throw new FoundationError('CONVERSATION_SCOPE_CONFLICT');
         if (!isNew && binding) {
           const verified = await verifyRcConversation(req, conversationId);
           if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+          rcStorageOwnerId = verified.binding.storageOwnerId;
         }
       } else {
         if (!hasBodyRcSelection && (rcId === undefined || rcVersion === undefined))
@@ -1008,13 +1017,21 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             selection.value.version,
             conversationId,
             rcCreationToken,
+            options.getNativeUserId(req),
           );
           if (!created) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+          rcStorageOwnerId = created.storageOwnerId;
         } else {
           const verified = await verifyRcConversation(req, conversationId);
           if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+          rcStorageOwnerId = verified.binding.storageOwnerId;
         }
       }
+      if (
+        rcStorageOwnerId !== undefined &&
+        !isRcNativeStorageOwner(rcStorageOwnerId, options.getNativeUserId(req))
+      )
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
       res.locals.leafScope = await conversations.capture(
         owner,
         conversationId,
@@ -2007,7 +2024,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       conversations,
       restrictIds: createRcHistoryRestriction({
         ...rcAuthorization,
-        listForActor: rcConversations.listForActor,
+        listStorageBindingsForActor: rcConversations.listStorageBindingsForActor,
         listInaccessibleIds: rcConversations.listInaccessibleIds,
       }),
       getNativeUserId: options.getNativeUserId,

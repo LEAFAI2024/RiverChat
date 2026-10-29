@@ -1,5 +1,9 @@
 import type { Request } from 'express';
-import { createRcConversationVerifier, matchesRcProjectScope } from './conversation';
+import {
+  createRcConversationVerifier,
+  isRcNativeStorageOwner,
+  matchesRcProjectScope,
+} from './conversation';
 
 const actor = {
   tenantId: 'tenant-a',
@@ -20,13 +24,24 @@ const binding = {
   rcId: 'rc-a',
   projectId: 'project-a',
   sourceUserId: 'user-a',
+  storageOwnerId: 'native-owner-a',
 };
 const request = { get: (name: string) => (name === 'X-LEAF-RC-ID' ? 'rc-a' : '1') } as Request;
 const requestWithoutSelection = { get: () => undefined } as unknown as Request;
 
+it('allows native writes only when the authenticated native owner matches the bound owner', () => {
+  expect(isRcNativeStorageOwner('native-owner-a', 'native-owner-a')).toBe(true);
+  expect(isRcNativeStorageOwner('native-owner-a', 'native-owner-b')).toBe(false);
+  expect(isRcNativeStorageOwner(null, 'native-owner-b')).toBe(false);
+});
+
 it('requires a new RC chat to use exactly the assigned single Group', () => {
-  expect(matchesRcProjectScope({ type: 'single', groupIds: ['project-a'] }, 'project-a')).toBe(true);
-  expect(matchesRcProjectScope({ type: 'single', groupIds: ['project-b'] }, 'project-a')).toBe(false);
+  expect(matchesRcProjectScope({ type: 'single', groupIds: ['project-a'] }, 'project-a')).toBe(
+    true,
+  );
+  expect(matchesRcProjectScope({ type: 'single', groupIds: ['project-b'] }, 'project-a')).toBe(
+    false,
+  );
   expect(matchesRcProjectScope({ type: 'all-group', groupIds: ['project-a'] }, 'project-a')).toBe(
     false,
   );
@@ -83,15 +98,26 @@ it.each([
   });
 });
 
-it('denies a new holder access to the previous holder\'s private conversation', async () => {
+it('allows the current RC holder to access only the explicitly bound work conversation', async () => {
   const { deps, verify } = setup();
   deps.context.mockResolvedValue({ ...actor, riverUserId: 'user-b', leafUserId: 'leaf-b' });
   deps.getById.mockResolvedValue({ ...assignment, holderId: 'user-b', version: 1 });
   await expect(verify(request, 'conversation-a')).resolves.toEqual({
-    ok: false,
-    error: 'FORBIDDEN',
+    ok: true,
+    binding,
   });
   expect(deps.canAccessProject).toHaveBeenCalled();
+});
+
+it('keeps the original native storage owner separate from the current RC holder', async () => {
+  const { deps, verify } = setup();
+  deps.context.mockResolvedValue({ ...actor, riverUserId: 'user-b', leafUserId: 'leaf-b' });
+  deps.getById.mockResolvedValue({ ...assignment, holderId: 'user-b', version: 1 });
+  const result = await verify(request, 'conversation-a');
+  expect(result).toMatchObject({
+    ok: true,
+    binding: { sourceUserId: 'user-a', storageOwnerId: 'native-owner-a' },
+  });
 });
 
 it('denies the new holder when their LEAF project access is missing', async () => {

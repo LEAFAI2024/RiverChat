@@ -5,7 +5,11 @@ import { FoundationError } from '../foundation/types';
 import { createActiveRcResolver } from './active';
 
 interface Dependencies extends ActiveRcDependencies {
-  listForActor(actor: AuthContext, rcId: string, version: number): Promise<string[] | null>;
+  listStorageBindingsForActor(
+    actor: AuthContext,
+    rcId: string,
+    version: number,
+  ): Promise<{ conversationId: string; storageOwnerId: string }[] | null>;
   listInaccessibleIds(actor: AuthContext): Promise<string[]>;
 }
 
@@ -14,7 +18,12 @@ export function createRcHistoryRestriction(deps: Dependencies) {
   return async (
     request: Request,
     historyActor: AuthContext,
-  ): Promise<{ ids: string[]; scopeKey: string; mode: 'include' | 'exclude' }> => {
+  ): Promise<{
+    ids: string[];
+    scopeKey: string;
+    mode: 'include' | 'exclude';
+    storageBindings?: { conversationId: string; storageOwnerId: string }[];
+  }> => {
     const context = async (req: Request) => {
       const current = await deps.context(req);
       if (
@@ -38,12 +47,23 @@ export function createRcHistoryRestriction(deps: Dependencies) {
     const resolve = createActiveRcResolver({ ...deps, context });
     const selected = await resolve(request);
     if (!selected.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-    const ids = await deps.listForActor(current, selected.value.id, selected.value.version);
-    if (ids === null) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    const storageBindings = await deps.listStorageBindingsForActor(
+      current,
+      selected.value.id,
+      selected.value.version,
+    );
+    if (storageBindings === null) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    const ids = storageBindings.map(({ conversationId }) => conversationId);
     return {
       ids,
       mode: 'include',
-      scopeKey: JSON.stringify([selected.value.id, selected.value.projectId, selected.value.version]),
+      scopeKey: JSON.stringify([
+        selected.value.id,
+        selected.value.projectId,
+        selected.value.version,
+        storageBindings,
+      ]),
+      storageBindings,
     };
   };
 }

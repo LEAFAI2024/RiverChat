@@ -435,6 +435,8 @@ export interface ConversationMethods {
       sortDirection?: string;
       projectId?: string;
       allowedConversationIds?: string[];
+      /** Owner/conversation pairs explicitly authorized by a server-side work-chat binding. */
+      allowedConversationOwners?: { conversationId: string; storageOwnerId: string }[];
       updatedAfter?: Date;
       createdAfter?: Date;
       endpoints?: string[];
@@ -566,10 +568,7 @@ export interface ConversationMethods {
     checkpoint: IAgentEventActorReconciliation['checkpoint'];
     expectedActionAdmitted?: boolean;
     resolution:
-      | 'checkpoint_verified'
-      | 'action_compensated'
-      | 'history_repaired'
-      | 'invocation_abandoned';
+      'checkpoint_verified' | 'action_compensated' | 'history_repaired' | 'invocation_abandoned';
   }): Promise<boolean>;
   clearAgentEventActorReconciliation(input: {
     user: string;
@@ -669,8 +668,10 @@ export interface ConversationMethods {
   archiveAllConvos(user: string): Promise<{ archivedCount: number }>;
 }
 
-export interface ConversationMethodDeps
-  extends Pick<MessageMethods, 'getMessages' | 'deleteMessages'> {
+export interface ConversationMethodDeps extends Pick<
+  MessageMethods,
+  'getMessages' | 'deleteMessages'
+> {
   searchMessages?: MessageMethods['searchMessages'];
   deleteAgentQueuedTurns?: (
     user: string,
@@ -1712,10 +1713,7 @@ export function createConversationMethods(
     checkpoint: IAgentEventActorReconciliation['checkpoint'];
     expectedActionAdmitted?: boolean;
     resolution:
-      | 'checkpoint_verified'
-      | 'action_compensated'
-      | 'history_repaired'
-      | 'invocation_abandoned';
+      'checkpoint_verified' | 'action_compensated' | 'history_repaired' | 'invocation_abandoned';
   }): Promise<boolean> {
     if (input.checkpoint.threadId !== input.conversationId) {
       throw new Error('Event actor reconciliation changed its logical thread');
@@ -2018,8 +2016,7 @@ export function createConversationMethods(
     const cutoff = new Date(now.getTime() - AGENT_EVENT_ACTOR_RECEIPT_RETENTION_MS);
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const Delivery = mongoose.models.AgentTriggerDelivery as
-      | Model<IAgentTriggerDeliveryDocument>
-      | undefined;
+      Model<IAgentTriggerDeliveryDocument> | undefined;
     if (Delivery == null) {
       return 0;
     }
@@ -3696,6 +3693,7 @@ export function createConversationMethods(
       sortDirection = 'desc',
       projectId,
       allowedConversationIds,
+      allowedConversationOwners,
       updatedAfter,
       createdAfter,
       endpoints,
@@ -3712,6 +3710,7 @@ export function createConversationMethods(
       sortDirection?: string;
       projectId?: string;
       allowedConversationIds?: string[];
+      allowedConversationOwners?: { conversationId: string; storageOwnerId: string }[];
       updatedAfter?: Date;
       createdAfter?: Date;
       endpoints?: string[];
@@ -3726,7 +3725,27 @@ export function createConversationMethods(
     const pageSize = Number.isFinite(limit)
       ? Math.min(Math.max(Math.trunc(limit), 1), MAX_CONVO_PAGE_SIZE)
       : DEFAULT_CONVO_PAGE_SIZE;
-    const filters: FilterQuery<IConversation>[] = [{ user } as FilterQuery<IConversation>];
+    const validOwnerPairs =
+      allowedConversationOwners?.filter(
+        (pair) =>
+          typeof pair?.conversationId === 'string' &&
+          pair.conversationId.length > 0 &&
+          typeof pair.storageOwnerId === 'string' &&
+          pair.storageOwnerId.length > 0,
+      ) ?? [];
+    const filters: FilterQuery<IConversation>[] = [
+      validOwnerPairs.length > 0
+        ? {
+            $or: [
+              { user },
+              ...validOwnerPairs.map(({ conversationId, storageOwnerId }) => ({
+                user: storageOwnerId,
+                conversationId,
+              })),
+            ],
+          }
+        : ({ user } as FilterQuery<IConversation>),
+    ];
     if (allowedConversationIds !== undefined) {
       filters.push({ conversationId: { $in: allowedConversationIds } });
     }

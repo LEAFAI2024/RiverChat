@@ -10,6 +10,7 @@ const actor = {
 };
 const conversationId = '59fa5b32-0131-4cb4-82de-99e1c3a00a09';
 const creationToken = '876b5996-e7e6-4bc1-b14d-a165a997da3b';
+const storageOwnerId = 'native-owner-B';
 
 function fixture() {
   const query = jest.fn(
@@ -28,13 +29,21 @@ function fixture() {
 
 it('binds a fresh server-generated conversation and single project in one transaction', async () => {
   const f = fixture();
-  const result = await f.store.createNew(actor, 'RC-003', 2, conversationId, creationToken);
+  const result = await f.store.createNew(
+    actor,
+    'RC-003',
+    2,
+    conversationId,
+    creationToken,
+    storageOwnerId,
+  );
   expect(result).toEqual({
     tenantId: 'tenant',
     conversationId,
     rcId: 'RC-003',
     projectId: 'site',
     sourceUserId: 'B',
+    storageOwnerId,
     creationToken,
   });
   const check = f.query.mock.calls.find(([sql]) => sql.includes('SELECT r.project_id'));
@@ -59,7 +68,15 @@ it('binds a fresh server-generated conversation and single project in one transa
   const binding = f.query.mock.calls.find(([sql]) =>
     sql.includes('INSERT INTO leaf_foundation.rc_conversation_bindings'),
   );
-  expect(binding?.[1]).toEqual(['tenant', result?.conversationId, 'RC-003', 'site', 'B', creationToken]);
+  expect(binding?.[1]).toEqual([
+    'tenant',
+    result?.conversationId,
+    'RC-003',
+    'site',
+    'B',
+    storageOwnerId,
+    creationToken,
+  ]);
   expect(f.query.mock.calls[f.query.mock.calls.length - 1]?.[0]).toBe('COMMIT');
   expect(f.release).toHaveBeenCalledTimes(1);
 });
@@ -67,7 +84,9 @@ it('binds a fresh server-generated conversation and single project in one transa
 it('returns unavailable without creating scope or binding if the current RC/session check fails', async () => {
   const f = fixture();
   f.query.mockResolvedValue({ rows: [] });
-  expect(await f.store.createNew(actor, 'RC-003', 2, conversationId, creationToken)).toBeNull();
+  expect(
+    await f.store.createNew(actor, 'RC-003', 2, conversationId, creationToken, storageOwnerId),
+  ).toBeNull();
   expect(f.query.mock.calls.some(([sql]) => sql.startsWith('INSERT'))).toBe(false);
   expect(f.query.mock.calls[f.query.mock.calls.length - 1]?.[0]).toBe('ROLLBACK');
 });
@@ -80,9 +99,9 @@ it('rolls back native scope when provenance insert fails', async () => {
       throw new Error('synthetic failure');
     return previous!(sql);
   });
-  await expect(f.store.createNew(actor, 'RC-003', 2, conversationId, creationToken)).rejects.toThrow(
-    'synthetic failure',
-  );
+  await expect(
+    f.store.createNew(actor, 'RC-003', 2, conversationId, creationToken, storageOwnerId),
+  ).rejects.toThrow('synthetic failure');
   expect(f.query.mock.calls[f.query.mock.calls.length - 1]?.[0]).toBe('ROLLBACK');
   expect(f.release).toHaveBeenCalledTimes(1);
 });
@@ -90,10 +109,21 @@ it('rolls back native scope when provenance insert fails', async () => {
 it('rejects malformed identities, sessions and versions before opening a connection', async () => {
   const f = fixture();
   await expect(
-    f.store.createNew({ ...actor, sessionId: 'invalid' }, 'RC-003', 2, conversationId, creationToken),
+    f.store.createNew(
+      { ...actor, sessionId: 'invalid' },
+      'RC-003',
+      2,
+      conversationId,
+      creationToken,
+      storageOwnerId,
+    ),
   ).rejects.toThrow();
-  await expect(f.store.createNew(actor, 'RC-003', -1, conversationId, creationToken)).rejects.toThrow();
-  await expect(f.store.createNew(actor, 'RC-003', 2, 'not-a-uuid', creationToken)).rejects.toThrow();
+  await expect(
+    f.store.createNew(actor, 'RC-003', -1, conversationId, creationToken, storageOwnerId),
+  ).rejects.toThrow();
+  await expect(
+    f.store.createNew(actor, 'RC-003', 2, 'not-a-uuid', creationToken, storageOwnerId),
+  ).rejects.toThrow();
   expect(f.query).not.toHaveBeenCalled();
 });
 
@@ -122,6 +152,7 @@ it('reads legacy bindings without a creation token but never treats them as a cl
         rc_id: 'RC-003',
         project_id: 'site',
         source_user_id: 'B',
+        storage_owner_id: null,
         creation_token: null,
       },
     ],
@@ -151,6 +182,7 @@ it('does not accept a binding returned for a different tenant', async () => {
         rc_id: 'RC-003',
         project_id: 'site',
         source_user_id: 'B',
+        storage_owner_id: null,
         creation_token: creationToken,
       },
     ],
@@ -167,7 +199,9 @@ it('does not release a binding owned by another source user', async () => {
       ? { rows: [{ source_user_id: 'other-user', creation_token: creationToken }] }
       : { rows: [] },
   );
-  await expect(f.store.releaseNew('tenant', 'B', conversationId, creationToken)).resolves.toBe(false);
+  await expect(f.store.releaseNew('tenant', 'B', conversationId, creationToken)).resolves.toBe(
+    false,
+  );
   expect(f.query.mock.calls.map(([sql]) => sql)).toContain('ROLLBACK');
   expect(f.query.mock.calls.some(([sql]) => sql.startsWith('DELETE'))).toBe(false);
 });
@@ -179,19 +213,22 @@ it('releases only the matching binding and parent scope in one transaction', asy
       ? { rows: [{ source_user_id: 'B', creation_token: creationToken }] }
       : { rows: [] },
   );
-  await expect(f.store.releaseNew('tenant', 'B', conversationId, creationToken)).resolves.toBe(true);
-  expect(f.query.mock.calls.find(([sql]) => sql.includes('DELETE FROM leaf_foundation.rc_conversation_bindings'))?.[1]).toEqual([
-    'tenant',
-    conversationId,
-    'B',
-    creationToken,
-  ]);
+  await expect(f.store.releaseNew('tenant', 'B', conversationId, creationToken)).resolves.toBe(
+    true,
+  );
+  expect(
+    f.query.mock.calls.find(([sql]) =>
+      sql.includes('DELETE FROM leaf_foundation.rc_conversation_bindings'),
+    )?.[1],
+  ).toEqual(['tenant', conversationId, 'B', creationToken]);
   expect(f.query.mock.calls[f.query.mock.calls.length - 1]?.[0]).toBe('COMMIT');
 });
 
 it('does not delete an unrelated Group conversation when no RC binding exists', async () => {
   const f = fixture();
-  await expect(f.store.releaseNew('tenant', 'B', conversationId, creationToken)).resolves.toBe(true);
+  await expect(f.store.releaseNew('tenant', 'B', conversationId, creationToken)).resolves.toBe(
+    true,
+  );
   expect(f.query.mock.calls.some(([sql]) => sql.startsWith('DELETE'))).toBe(false);
   expect(f.query.mock.calls[f.query.mock.calls.length - 1]?.[0]).toBe('COMMIT');
 });
@@ -204,7 +241,9 @@ it('does not release a same-owner binding created by a concurrent request', asyn
       ? { rows: [{ source_user_id: 'B', creation_token: winningToken }] }
       : { rows: [] },
   );
-  await expect(f.store.releaseNew('tenant', 'B', conversationId, creationToken)).resolves.toBe(false);
+  await expect(f.store.releaseNew('tenant', 'B', conversationId, creationToken)).resolves.toBe(
+    false,
+  );
   expect(f.query.mock.calls.some(([sql]) => sql.startsWith('DELETE'))).toBe(false);
   expect(f.query.mock.calls[f.query.mock.calls.length - 1]?.[0]).toBe('ROLLBACK');
 });
@@ -217,9 +256,12 @@ it('releases an unbound Group scope only after locking its parent row', async ()
       : { rows: [] },
   );
   await expect(f.store.releaseUnboundNew('tenant', 'B', conversationId)).resolves.toBe(true);
-  const parentLock = f.query.mock.calls.findIndex(([sql]) => sql.includes('FROM leaf_foundation.conversations'));
-  const bindingCheck = f.query.mock.calls.findIndex(([sql]) =>
-    sql.includes('FROM leaf_foundation.rc_conversation_bindings') && sql.startsWith('SELECT'),
+  const parentLock = f.query.mock.calls.findIndex(([sql]) =>
+    sql.includes('FROM leaf_foundation.conversations'),
+  );
+  const bindingCheck = f.query.mock.calls.findIndex(
+    ([sql]) =>
+      sql.includes('FROM leaf_foundation.rc_conversation_bindings') && sql.startsWith('SELECT'),
   );
   expect(parentLock).toBeGreaterThan(-1);
   expect(f.query.mock.calls[parentLock]?.[0]).toContain('FOR UPDATE');
@@ -230,7 +272,8 @@ it('releases an unbound Group scope only after locking its parent row', async ()
 it('refuses to release a Group scope once an RC binding exists', async () => {
   const f = fixture();
   f.query.mockImplementation(async (sql) => {
-    if (sql.includes('FROM leaf_foundation.conversations')) return { rows: [{ conversation_id: conversationId }] };
+    if (sql.includes('FROM leaf_foundation.conversations'))
+      return { rows: [{ conversation_id: conversationId }] };
     if (sql.includes('FROM leaf_foundation.rc_conversation_bindings') && sql.startsWith('SELECT'))
       return { rows: [{ conversation_id: conversationId }] };
     return { rows: [] };

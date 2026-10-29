@@ -14,7 +14,14 @@ export interface RcConversationBinding {
   rcId: string;
   projectId: string;
   sourceUserId: string;
+  /** Native LibreChat data owner at creation; this is not the current authenticated actor. */
+  storageOwnerId: string | null;
   creationToken: string | null;
+}
+
+export interface RcConversationStorageBinding {
+  conversationId: string;
+  storageOwnerId: string;
 }
 
 const validId = (value: string): boolean =>
@@ -56,15 +63,12 @@ async function selectedProject(
  */
 export function createRcConversationStore(pool: RcPool) {
   return {
-    /** Returns candidate IDs bound to the selected RC, or null for an invalid assignment.
-     * This point-in-time lookup does not authorize later reads or writes. Callers must verify
-     * live project access and enforce authorization at the consuming operation's boundary.
-     */
-    async listForActor(
+    /** Lists only bound conversations with a persisted native owner for a currently authorized RC. */
+    async listStorageBindingsForActor(
       actorInput: RcConversationActor,
       rcId: string,
       version: number,
-    ): Promise<string[] | null> {
+    ): Promise<RcConversationStorageBinding[] | null> {
       const actor = Object.freeze({ ...actorInput });
       if (
         ![actor.tenantId, actor.riverUserId, actor.leafUserId, rcId].every(validId) ||
@@ -81,14 +85,23 @@ export function createRcConversationStore(pool: RcPool) {
           await connection.query('ROLLBACK');
           return null;
         }
-        const bindings = await connection.query<{ conversation_id: string }>(
-          `SELECT conversation_id FROM leaf_foundation.rc_conversation_bindings
-           WHERE tenant_id=$1 AND rc_id=$2 AND project_id=$3 AND source_user_id=$4
+        const bindings = await connection.query<{
+          conversation_id: string;
+          storage_owner_id: string | null;
+        }>(
+          `SELECT conversation_id,storage_owner_id
+           FROM leaf_foundation.rc_conversation_bindings
+           WHERE tenant_id=$1 AND rc_id=$2 AND project_id=$3 AND storage_owner_id IS NOT NULL
            ORDER BY conversation_id`,
-          [actor.tenantId, rcId, projectId, actor.riverUserId],
+          [actor.tenantId, rcId, projectId],
         );
         await connection.query('COMMIT');
-        return bindings.rows.map((row) => row.conversation_id);
+        return bindings.rows.map((row) => {
+          const storageOwnerId = row.storage_owner_id;
+          if (!validId(row.conversation_id) || !storageOwnerId || !validId(storageOwnerId))
+            throw new Error('INVALID_RC_CONVERSATION_STORAGE_BINDING');
+          return { conversationId: row.conversation_id, storageOwnerId };
+        });
       } catch (error) {
         await connection.query('ROLLBACK');
         throw error;
@@ -120,7 +133,7 @@ export function createRcConversationStore(pool: RcPool) {
              JOIN leaf_foundation.bridge_sessions bs
                ON bs.tenant_id=s.tenant_id AND bs.river_user_id=s.river_user_id AND bs.session_hash=s.session_hash
              WHERE r.tenant_id=b.tenant_id AND r.id=b.rc_id AND r.project_id=b.project_id
-               AND r.holder_id=$2 AND b.source_user_id=$2
+               AND r.holder_id=$2
                AND i.leaf_user_id=$3 AND bs.leaf_user_id=$3 AND s.session_hash=$4
                AND m.revoked_at IS NULL AND s.revoked_at IS NULL AND bs.revoked_at IS NULL
                AND s.expires_at>clock_timestamp() AND bs.expires_at>clock_timestamp()
@@ -154,10 +167,13 @@ export function createRcConversationStore(pool: RcPool) {
           rc_id: string;
           project_id: string;
           source_user_id: string;
+          storage_owner_id: string | null;
           creation_token: string | null;
         }>(
-          `SELECT tenant_id,conversation_id,rc_id,project_id,source_user_id,creation_token
-           FROM leaf_foundation.rc_conversation_bindings WHERE tenant_id=$1 AND conversation_id=$2`,
+          `SELECT b.tenant_id,b.conversation_id,b.rc_id,b.project_id,b.source_user_id,
+                  b.storage_owner_id,b.creation_token
+           FROM leaf_foundation.rc_conversation_bindings b
+           WHERE b.tenant_id=$1 AND b.conversation_id=$2`,
           [tenantId, conversationId],
         );
         if (result.rows.length > 1) throw new Error('AMBIGUOUS_RC_CONVERSATION_BINDING');
@@ -167,6 +183,7 @@ export function createRcConversationStore(pool: RcPool) {
           row.tenant_id !== tenantId ||
           row.conversation_id !== conversationId ||
           ![row.rc_id, row.project_id, row.source_user_id].every(validId) ||
+          (row.storage_owner_id !== null && !validId(row.storage_owner_id)) ||
           (row.creation_token !== null &&
             !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
               row.creation_token,
@@ -179,6 +196,7 @@ export function createRcConversationStore(pool: RcPool) {
           rcId: row.rc_id,
           projectId: row.project_id,
           sourceUserId: row.source_user_id,
+          storageOwnerId: row.storage_owner_id,
           creationToken: row.creation_token,
         };
       } finally {
@@ -191,10 +209,12 @@ export function createRcConversationStore(pool: RcPool) {
       version: number,
       conversationId: string,
       creationToken: string,
+      storageOwnerId: string,
     ): Promise<RcConversationBinding | null> {
       const actor = Object.freeze({ ...actorInput });
       if (
         ![actor.tenantId, actor.riverUserId, actor.leafUserId, rcId].every(validId) ||
+        !validId(storageOwnerId) ||
         !/^[a-f0-9]{64}$/.test(actor.sessionId) ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
           conversationId,
@@ -221,9 +241,17 @@ export function createRcConversationStore(pool: RcPool) {
           [actor.tenantId, actor.riverUserId, conversationId, definition],
         );
         await connection.query(
-          `INSERT INTO leaf_foundation.rc_conversation_bindings (tenant_id,conversation_id,rc_id,project_id,source_user_id,creation_token)
-           VALUES ($1,$2,$3,$4,$5,$6)`,
-          [actor.tenantId, conversationId, rcId, projectId, actor.riverUserId, creationToken],
+          `INSERT INTO leaf_foundation.rc_conversation_bindings (tenant_id,conversation_id,rc_id,project_id,source_user_id,storage_owner_id,creation_token)
+           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [
+            actor.tenantId,
+            conversationId,
+            rcId,
+            projectId,
+            actor.riverUserId,
+            storageOwnerId,
+            creationToken,
+          ],
         );
         await connection.query('COMMIT');
         return {
@@ -232,6 +260,7 @@ export function createRcConversationStore(pool: RcPool) {
           rcId,
           projectId,
           sourceUserId: actor.riverUserId,
+          storageOwnerId,
           creationToken,
         };
       } catch (error) {

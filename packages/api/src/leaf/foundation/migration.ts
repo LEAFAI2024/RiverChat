@@ -89,4 +89,12 @@ INSERT INTO leaf_foundation.migrations (version) VALUES (2) ON CONFLICT DO NOTHI
 INSERT INTO leaf_foundation.migrations (version) VALUES (3) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (4) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (5) ON CONFLICT DO NOTHING;
+DO $$
+BEGIN
+  IF to_regclass('leaf_foundation.rc_conversation_bindings') IS NOT NULL THEN
+    ALTER TABLE leaf_foundation.rc_conversation_bindings
+      ADD COLUMN IF NOT EXISTS storage_owner_id text;
+    INSERT INTO leaf_foundation.migrations (version) VALUES (6) ON CONFLICT DO NOTHING;
+  END IF;
+END $$;
 `;

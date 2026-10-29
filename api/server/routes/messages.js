@@ -491,11 +491,15 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
     const { conversationId } = req.params;
     const validation = req.messageRequestValidation;
     if (validation.shouldFetchMessages && !leafHistory.permits(req, res, conversationId)) return;
+    const storageOwnerId = validation.shouldFetchMessages
+      ? leafHistory.storageOwnerId(req, res, conversationId)
+      : undefined;
+    if (validation.shouldFetchMessages && !storageOwnerId) return res.status(403).end();
     const previewToolCalls = prepareToolCallPreviews(req, toolCallPreviewDeps);
     // This intentionally starts a user-scoped read before validation resolves;
     // the response remains gated on validation success below.
     const messagesPromise = validation.shouldFetchMessages
-      ? db.getMessages({ conversationId, user: req.user.id }, CLIENT_MESSAGE_SELECT).then(
+      ? db.getMessages({ conversationId, user: storageOwnerId }, CLIENT_MESSAGE_SELECT).then(
           (messages) => ({ messages }),
           (error) => ({ error }),
         )
@@ -568,8 +572,10 @@ router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) =
   try {
     const { conversationId, messageId } = req.params;
     if (!leafHistory.permits(req, res, conversationId)) return;
+    const storageOwnerId = leafHistory.storageOwnerId(req, res, conversationId);
+    if (!storageOwnerId) return res.status(403).end();
     const message = await db.getMessages(
-      { conversationId, messageId, user: req.user.id },
+      { conversationId, messageId, user: storageOwnerId },
       CLIENT_MESSAGE_SELECT,
     );
     if (!message) {
