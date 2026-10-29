@@ -35,7 +35,7 @@ export default function PersonalEmailPanel({ userId }: { userId: string }) {
       setMailboxId(null);
       setMessageId(null);
       setBlockedCode(null);
-      void queryClient.invalidateQueries({ queryKey: [QueryKeys.personalEmailMailboxes, userId] });
+      void queryClient.resetQueries({ queryKey: [QueryKeys.personalEmailMailboxes, userId] });
     };
     return () => channel.close();
   }, [queryClient, userId]);
@@ -73,12 +73,12 @@ export default function PersonalEmailPanel({ userId }: { userId: string }) {
     },
   );
 
-  const notConnected = errorCode(mailboxesQuery.error) === 'PERSONAL_EMAIL_NOT_CONNECTED';
   const accountSelectionRequired = errorCode(mailboxesQuery.error) === 'PERSONAL_EMAIL_ACCOUNT_SELECTION_REQUIRED';
   const currentBlock = [mailboxesQuery.error, messages.error, selectedMessage.error]
     .map(errorCode)
     .find(
       (code) =>
+        code === 'PERSONAL_EMAIL_NOT_CONNECTED' ||
         code === 'NEXTCLOUD_EMAIL_AUTH_FAILED' ||
         code === 'NEXTCLOUD_EMAIL_ACCESS_DENIED' ||
         code === 'PERSONAL_EMAIL_OWNER_MISMATCH' ||
@@ -86,9 +86,15 @@ export default function PersonalEmailPanel({ userId }: { userId: string }) {
         code === 'PERSONAL_EMAIL_MAILBOX_ACCESS_DENIED',
     );
   useEffect(() => {
-    if (currentBlock) setBlockedCode(currentBlock);
-  }, [currentBlock]);
-  const accountNeedsReconnect = Boolean(blockedCode || currentBlock);
+    if (!currentBlock) return;
+    setBlockedCode(currentBlock);
+    queryClient.removeQueries({ queryKey: [QueryKeys.personalEmailMessages, userId] });
+    queryClient.removeQueries({ queryKey: [QueryKeys.personalEmailMessage, userId] });
+    setMailboxId(null);
+    setMessageId(null);
+  }, [currentBlock, queryClient, userId]);
+  const notConnected = (blockedCode || currentBlock) === 'PERSONAL_EMAIL_NOT_CONNECTED';
+  const accountNeedsReconnect = Boolean(blockedCode || currentBlock) && !notConnected;
   const connectionWarning =
     (blockedCode || currentBlock) === 'NEXTCLOUD_EMAIL_AUTH_FAILED'
       ? 'com_ui_personal_email_auth_failed'
@@ -100,7 +106,7 @@ export default function PersonalEmailPanel({ userId }: { userId: string }) {
     setMessageId(null);
     setMailboxId(null);
     setBlockedCode(null);
-    void mailboxesQuery.refetch();
+    void queryClient.resetQueries({ queryKey: [QueryKeys.personalEmailMailboxes, userId] });
   }
 
   return (
@@ -110,7 +116,7 @@ export default function PersonalEmailPanel({ userId }: { userId: string }) {
           <h2 className="text-lg font-semibold">{localize('com_ui_personal_email_title')}</h2>
           <p className="text-text-secondary text-sm">{localize('com_ui_personal_email_scope')}</p>
         </div>
-        {!accountNeedsReconnect && !mailboxesQuery.isError && mailboxesQuery.data?.emailAddress && (
+        {!notConnected && !accountNeedsReconnect && !mailboxesQuery.isError && mailboxesQuery.data?.emailAddress && (
           <span className="text-text-secondary text-sm">{mailboxesQuery.data.emailAddress}</span>
         )}
       </header>
@@ -139,7 +145,7 @@ export default function PersonalEmailPanel({ userId }: { userId: string }) {
           </Button>
         </Alert>
       )}
-      {mailboxesQuery.data && !mailboxesQuery.isError && !accountNeedsReconnect && (
+      {mailboxesQuery.data && !mailboxesQuery.isError && !notConnected && !accountNeedsReconnect && (
         <div className="grid min-h-0 flex-1 gap-2 md:grid-cols-[minmax(14rem,0.8fr)_minmax(0,1.2fr)]">
           <section
             aria-label={localize('com_ui_personal_email_messages')}

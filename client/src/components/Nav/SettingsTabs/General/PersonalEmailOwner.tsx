@@ -35,7 +35,7 @@ export default function PersonalEmailOwner() {
       setRemoved(false);
       notifyChange();
     },
-    onError: () => setResult('error'),
+    onError: () => { setRemoved(false); setResult('error'); },
     onSettled: () => setAppPassword(''),
   });
   const removal = useMutation(dataService.removePersonalEmailOwner, {

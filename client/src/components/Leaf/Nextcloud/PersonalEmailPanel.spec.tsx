@@ -1,5 +1,5 @@
 import { dataService } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import PersonalEmailPanel from './PersonalEmailPanel';
 
@@ -18,8 +18,7 @@ jest.mock('librechat-data-provider', () => ({
   },
 }));
 
-function renderPanel() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPanel(client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return render(
     <QueryClientProvider client={client}>
       <PersonalEmailPanel userId="actor" />
@@ -43,6 +42,47 @@ it('explains when an administrator has not assigned an owner', async () => {
   });
   renderPanel();
   expect(await screen.findByText('com_ui_personal_email_admin_required')).toBeInTheDocument();
+});
+
+it.each(['messages', 'body'])('clears previously viewed mail when the %s query reports disconnected and safely retries', async (source) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const disconnected = { response: { data: { error_code: 'PERSONAL_EMAIL_NOT_CONNECTED' } } };
+  jest.mocked(dataService.listPersonalEmailMailboxes).mockResolvedValue({
+    emailAddress: 'owner@example.com', mailboxes: [{ id: 31, name: 'INBOX' }],
+  });
+  jest.mocked(dataService.listPersonalEmailMessages).mockResolvedValue({
+    messages: [{ id: 9, subject: 'Old message', from: [], sentAt: 1 }],
+  });
+  jest.mocked(dataService.getPersonalEmailMessage).mockResolvedValue({ html: '<p>Old body</p>' });
+  renderPanel(client);
+  fireEvent.click(await screen.findByRole('button', { name: /Old message/ }));
+  expect(await screen.findByText('Old body')).toBeInTheDocument();
+
+  const key = source === 'messages' ? 'personalEmailMessages' : 'personalEmailMessage';
+  if (source === 'messages') {
+    jest.mocked(dataService.listPersonalEmailMessages).mockRejectedValueOnce(disconnected);
+  } else {
+    jest.mocked(dataService.getPersonalEmailMessage).mockRejectedValueOnce(disconnected);
+  }
+  await act(async () => { await client.refetchQueries({ queryKey: [key, 'actor'] }); });
+  expect(await screen.findByText('com_ui_personal_email_admin_required')).toBeInTheDocument();
+  expect(screen.queryByText('Old message')).not.toBeInTheDocument();
+  expect(screen.queryByText('Old body')).not.toBeInTheDocument();
+  await waitFor(() => expect(client.getQueryData([key, 'actor', 31, ...(source === 'body' ? [9] : [])])).toBeUndefined());
+
+  jest.mocked(dataService.listPersonalEmailMessages).mockResolvedValue({ messages: [] });
+  jest.mocked(dataService.listPersonalEmailMailboxes).mockRejectedValueOnce(disconnected);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  await waitFor(() => {
+    expect(dataService.listPersonalEmailMailboxes).toHaveBeenCalledTimes(2);
+    expect(client.getQueryState(['personalEmailMailboxes', 'actor'])?.status).toBe('error');
+    expect(screen.getByText('com_ui_personal_email_admin_required')).toBeInTheDocument();
+  });
+  expect(screen.queryByText('Old message')).not.toBeInTheDocument();
+  expect(screen.queryByText('Old body')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  expect(await screen.findByText('com_ui_nextcloud_email_inbox_empty')).toBeInTheDocument();
+  expect(screen.queryByText('Old body')).not.toBeInTheDocument();
 });
 
 it('explains that multiple owned accounts are unsupported', async () => {
