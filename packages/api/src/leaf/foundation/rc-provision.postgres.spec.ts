@@ -156,6 +156,24 @@ integration('RC provisioning with real foundation snapshots', () => {
       [existing.tenantId, existing.riverUserId],
     );
     expect(rows.rows).toEqual([{ id: 'existing-rc' }]);
+    await pool.query(
+      `UPDATE leaf_foundation.memberships SET revoked_at=clock_timestamp()
+       WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3`,
+      [existing.tenantId, existing.riverUserId, '1'],
+    );
+    const revokedList = await request(app).get('/rc/accounts');
+    expect(revokedList.status).toBe(200);
+    expect(revokedList.body).toEqual({ ok: true, value: [] });
+    const revokedSelection = await request(app).get('/rc/accounts/selection');
+    expect(revokedSelection.status).toBe(200);
+    expect(revokedSelection.body.value).toEqual({ state: 'none' });
+    expect(
+      (
+        await pool.query('SELECT id FROM leaf_foundation.rc_accounts WHERE tenant_id=$1', [
+          existing.tenantId,
+        ])
+      ).rows,
+    ).toEqual([{ id: 'existing-rc' }]);
   });
   it('uses valid real snapshots for multiple projects and rejects corrupt snapshots', async () => {
     await store.ensureForHolderProjects(
