@@ -3,6 +3,7 @@ import { apiBaseUrl } from './api-endpoints';
 export const rcAccountsEndpoint = (): string => `${apiBaseUrl()}/api/auth/leaf/rc/accounts`;
 export const rcEnsureEndpoint = (): string => `${rcAccountsEndpoint()}/ensure`;
 export const rcAutoEndpoint = (): string => `${rcAccountsEndpoint()}/auto`;
+export const rcSelectionEndpoint = (): string => `${rcAccountsEndpoint()}/selection`;
 
 export type RcAccountTransportResult = { status: number; body: unknown };
 
@@ -11,8 +12,8 @@ export async function requestRcAccount(
   token: string | undefined,
   signal: AbortSignal,
   fetcher: typeof fetch = fetch,
-  method: 'GET' | 'POST' = 'GET',
-  body?: { projectId: string },
+  method: 'GET' | 'POST' | 'PUT' = 'GET',
+  body?: { projectId: string } | { id: string; version: number },
 ): Promise<RcAccountTransportResult> {
   if (!token) return { status: 401, body: null };
   const url = new URL(path, window.location.href);

@@ -3,6 +3,7 @@ import { Button } from '@librechat/client';
 import { LeafComposerStatus } from '~/data-provider/Leaf/composer-provider';
 import { RefreshFailure } from '~/data-provider/Leaf/lifecycle';
 import { useLeafLifecycle } from '~/data-provider/Leaf';
+import RcAccountSelection from './RcAccountSelection';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -40,6 +41,7 @@ export default function LeafAccessStatus() {
 
   return (
     <div className="text-text-primary flex flex-col gap-3 text-sm">
+      <RcAccountSelection />
       <p className="text-text-secondary">{localize('com_ui_leaf_settings_description')}</p>
       {failedGroups.length > 0 && (
         <div role="alert" className="flex flex-col gap-2">

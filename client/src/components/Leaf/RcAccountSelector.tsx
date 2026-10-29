@@ -131,7 +131,7 @@ export function RcAccountSelector({
           </option>
           {state.accounts.map((account) => (
             <option key={account.id} value={account.id}>
-              {rcAccountLabel(account)}
+              {rcAccountLabel(account, state.accounts)}
             </option>
           ))}
         </select>

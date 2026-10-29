@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef } from 'react';
 import { Button } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { LeafComposerProvider, NativeComposerBoundary } from './composer-provider';
+import RcSelectionBootstrap from './RcSelectionBootstrap';
 import { useLeafContext, useLeafRefresh } from './hooks';
 import RcAutoSetup from '~/components/Leaf/RcAutoSetup';
 import { canRecheckRemoteLeafLogin } from './session';
@@ -57,6 +58,7 @@ function AccountLifecycle({ accountId, children }: { accountId: string; children
     content = (
       <>
         <RcAutoSetup accountId={accountId} room={context.data.room} />
+        <RcSelectionBootstrap accountId={accountId} />
         <LeafComposerProvider context={context.data}>{children}</LeafComposerProvider>
       </>
     );

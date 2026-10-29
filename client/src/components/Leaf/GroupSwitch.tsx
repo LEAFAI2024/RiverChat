@@ -25,7 +25,6 @@ import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
 import { sortLeafGroups } from './groupSort';
 import Drafts from './Drafts';
-import RcAccountPreview from './RcAccountPreview';
 
 function AccountGroupSwitch({ accountId }: { accountId: string }) {
   const localize = useLocalize();
@@ -342,7 +341,6 @@ function AccountGroupSwitch({ accountId }: { accountId: string }) {
           </div>
         </fieldset>
       )}
-      <RcAccountPreview accountId={accountId} />
       {bindingPending && <p role="status">{localize('com_ui_loading')}</p>}
       {existingConversation && !bindingPending && !room && (
         <p role="alert">{localize('com_ui_leaf_unscoped')}</p>
