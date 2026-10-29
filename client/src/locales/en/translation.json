@@ -5039,7 +5039,7 @@
   "com_ui_whatsapp_send_all": "Approve and send all included messages",
   "com_ui_whatsapp_send_cancelled": "You cancelled this message. It was not sent.",
   "com_ui_whatsapp_working": "I'm working on your WhatsApp request.",
-  "com_ui_nextcloud_native_label": "RiverChat native workspace",
+  "com_ui_nextcloud_native_label": "native workspace",
   "com_ui_nextcloud_data_not_connected": "Data connection is not available",
   "com_ui_nextcloud_empty_data_explanation": "This is an empty state, not a live mailbox or file listing. Connect the Nextcloud API to load real data here."
 }
