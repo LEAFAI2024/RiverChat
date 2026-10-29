@@ -230,8 +230,7 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
   }
 }
 export interface LeafRuntimeOptions
-  extends
-    LeafFeatureDependencies,
+  extends LeafFeatureDependencies,
     Pick<
       LeafHttpOptions,
       | 'requireAuth'
@@ -309,6 +308,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   ) => Promise<{ leafUserId: string; readableConversationIds: string[] }>;
   authorizeWhatsAppTranscription: (request: Request, accountId: string) => Promise<void>;
   canUseOpenAIModel: (request: Request, model: string) => Promise<boolean>;
+  authorizeMessageMutation: (
+    req: Request,
+    res: Response,
+    conversationId: string,
+  ) => Promise<boolean>;
   captureConversation: (
     req: Request,
     res: Response,
@@ -344,6 +348,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         throw new FoundationError('WHATSAPP_TRANSCRIPTION_UNAVAILABLE');
       },
       canUseOpenAIModel: async () => false,
+      authorizeMessageMutation: async (req, res, _conversationId) => {
+        if (req.method !== 'PUT' && req.method !== 'DELETE') return false;
+        const protocol = req.get('X-LibreChat-Generation-Protocol') === '2' ? 2 : 1;
+        return allowLeafGeneration(req, res, protocol, options.env);
+      },
       logout: (_req, _res, next) => next(),
       existingConversation: (req, res, next) => {
         const protocol = req.get('X-LibreChat-Generation-Protocol') === '2' ? 2 : 1;
@@ -959,6 +968,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     conversationId: string,
     isNew: boolean,
     protocol: number,
+    allowRcWorkMessageMutation = false,
   ): Promise<boolean> => {
     if (!allowLeafGeneration(req, res, protocol, options.env)) return false;
     if (!options.isLeafUser(req)) return true;
@@ -966,6 +976,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     bindLeafFeatureAuthorizer(res, authorizeFeature);
     let rcOwner: AuthContext | undefined;
     let rcStorageOwnerId: string | null | undefined;
+    let rcProjectId: string | undefined;
     let rcCreationAttempted = false;
     let rcCreationToken: string | undefined;
     try {
@@ -993,6 +1004,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           const verified = await verifyRcConversation(req, conversationId);
           if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
           rcStorageOwnerId = verified.binding.storageOwnerId;
+          rcProjectId = verified.binding.projectId;
         }
       } else {
         if (!hasBodyRcSelection && (rcId === undefined || rcVersion === undefined))
@@ -1025,13 +1037,24 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           const verified = await verifyRcConversation(req, conversationId);
           if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
           rcStorageOwnerId = verified.binding.storageOwnerId;
+          rcProjectId = verified.binding.projectId;
         }
       }
       if (
         rcStorageOwnerId !== undefined &&
         !isRcNativeStorageOwner(rcStorageOwnerId, options.getNativeUserId(req))
-      )
-        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      ) {
+        if (!allowRcWorkMessageMutation || !rcProjectId) {
+          throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        }
+        // Keep the authenticated actor as B; the verified binding supplies only
+        // the Mongo owner for this direct message mutation. Generation and resume
+        // keep the default fail-closed path.
+        res.locals.leafMessageStorageOwnerId = rcStorageOwnerId;
+        res.locals.leafScope = { type: 'single', groupIds: [rcProjectId] };
+        bindLeafGroupIds([rcProjectId]);
+        return true;
+      }
       res.locals.leafScope = await conversations.capture(
         owner,
         conversationId,
@@ -1975,6 +1998,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     logout,
     authorizeWhatsAppTranscription,
     canUseOpenAIModel: options.canUseOpenAIModel ?? (async () => false),
+    authorizeMessageMutation: async (req, res, conversationId) => {
+      if (req.method !== 'PUT' && req.method !== 'DELETE') return false;
+      const protocol = req.get('X-LibreChat-Generation-Protocol') === '2' ? 2 : 1;
+      return captureConversation(req, res, conversationId, false, protocol, true);
+    },
     captureConversation,
     releaseNewConversation: async (req, conversationId) => {
       await ready;

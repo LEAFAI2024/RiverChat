@@ -1055,6 +1055,23 @@ describe('Message Operations', () => {
       expect(updatedMessage?.text).toBe('Updated text');
     });
 
+    it('constrains an owner-authorized update to the specified conversation when provided', async () => {
+      const conversationId = uuidv4();
+      await saveMessage(mockCtx, { ...mockMessageData, conversationId });
+
+      await expect(
+        updateMessage(mockCtx.userId, {
+          messageId: 'msg123',
+          conversationId: uuidv4(),
+          text: 'Must not update another conversation',
+        }),
+      ).rejects.toThrow('Message not found or user not authorized.');
+
+      const stored = await Message.findOne({ messageId: 'msg123', user: mockCtx.userId });
+      expect(stored?.conversationId).toBe(conversationId);
+      expect(stored?.text).toBe('Hello, world!');
+    });
+
     it('atomically merges provenance from concurrent edits to distinct fields', async () => {
       await saveMessage(mockCtx, {
         ...mockMessageData,

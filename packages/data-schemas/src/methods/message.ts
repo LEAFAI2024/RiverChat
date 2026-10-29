@@ -2544,14 +2544,22 @@ export function createMessageMethods(
     metadata?: { context?: string },
   ) {
     try {
-      const { messageId, ...update } = message;
+      const { messageId, conversationId, ...update } = message;
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
-      const updatedMessage = await writeMessage({ messageId, user: userId }, update, {
-        upsert: false,
-        unsetPrivateText: Object.prototype.hasOwnProperty.call(update, 'text'),
-      });
+      const updatedMessage = await writeMessage(
+        {
+          messageId,
+          user: userId,
+          ...(typeof conversationId === 'string' ? { conversationId } : {}),
+        },
+        update,
+        {
+          upsert: false,
+          unsetPrivateText: Object.prototype.hasOwnProperty.call(update, 'text'),
+        },
+      );
 
       if (!updatedMessage) {
         throw new Error('Message not found or user not authorized.');

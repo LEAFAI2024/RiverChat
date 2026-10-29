@@ -4,11 +4,23 @@ const request = require('supertest');
 const { v4: uuidv4 } = require('uuid');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
+jest.mock('~/server/services/leaf', () => ({
+  authorizeMessageMutation: jest.fn(async () => true),
+  history: {
+    prepare: (_req, _res, next) => next(),
+    ids: () => undefined,
+    permits: () => true,
+    verify: async () => true,
+  },
+}));
+
 jest.mock('@librechat/agents', () => ({
   sleep: jest.fn(),
 }));
 
 jest.mock('@librechat/api', () => ({
+  createMessageListHandler: jest.fn(() => (_req, _res, next) => next()),
+  resolveNativeRequestTenantId: jest.fn(() => undefined),
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   rejectToolCallPreviewWrites: (_req, _res, next) => next(),
@@ -18,6 +30,12 @@ jest.mock('@librechat/api', () => ({
   inspectContent: jest.fn(() => null),
   extractFeedbackContent: jest.fn(() => []),
   extractStoredMessageContent: jest.fn(() => []),
+  assertStoredMessageMutationAllowed: jest.fn(),
+  assertChatMutationAllowed: jest.fn(),
+  mergeQuotedTextForCount: jest.fn((text) => text),
+  mergeUserSubmittedPaths: jest.fn((paths, path) => [...(paths ?? []), path]),
+  applyForcedRetention: jest.fn(),
+  isContentFilterError: jest.fn(() => false),
   contentFilterBlockResponse: jest.fn(),
   unescapeLaTeX: jest.fn((x) => x),
   countTokens: jest.fn().mockResolvedValue(10),
@@ -182,7 +200,8 @@ describe('deleteMessages – model-level IDOR prevention', () => {
 
 describe('DELETE /:conversationId/:messageId – route handler', () => {
   let app;
-  const { deleteMessages } = require('~/models');
+  const { deleteMessages, getMessages, updateMessage } = require('~/models');
+  const { authorizeMessageMutation } = require('~/server/services/leaf');
 
   const authenticatedUserId = 'user-owner-123';
 
@@ -192,7 +211,10 @@ describe('DELETE /:conversationId/:messageId – route handler', () => {
     app = express();
     app.use(express.json());
     app.use((req, res, next) => {
-      req.user = { id: authenticatedUserId };
+      req.user = {
+        id: req.get('x-test-leaf') === 'true' ? 'current-holder-b' : authenticatedUserId,
+        ...(req.get('x-test-leaf') === 'true' ? { provider: 'leaf' } : {}),
+      };
       next();
     });
     app.use('/api/messages', messagesRouter);
@@ -236,5 +258,65 @@ describe('DELETE /:conversationId/:messageId – route handler', () => {
     expect(response.status).toBe(500);
     expect(response.body).toEqual({ error: 'Internal server error' });
   });
+
+  it('uses the authorized native storage owner for a reassigned work-chat deletion', async () => {
+    authorizeMessageMutation.mockImplementationOnce(async (_req, res, conversationId) => {
+      expect(conversationId).toBe('convo-1');
+      res.locals.leafMessageStorageOwnerId = 'original-owner-a';
+      return true;
+    });
+    deleteMessages.mockResolvedValue({ deletedCount: 1 });
+
+    await request(app).delete('/api/messages/convo-1/msg-1').set('x-test-leaf', 'true').expect(204);
+
+    expect(deleteMessages).toHaveBeenCalledWith({
+      messageId: 'msg-1',
+      conversationId: 'convo-1',
+      user: 'original-owner-a',
+    });
+  });
+
+  it('does not delete a reassigned work-chat message when actor authorization fails', async () => {
+    authorizeMessageMutation.mockImplementationOnce(async (_req, res) => {
+      res.status(403).json({ error_code: 'CONVERSATION_SCOPE_NOT_USABLE', write_allowed: false });
+      return false;
+    });
+
+    await request(app).delete('/api/messages/convo-1/msg-1').set('x-test-leaf', 'true').expect(403);
+
+    expect(deleteMessages).not.toHaveBeenCalled();
+  });
+
+  it('scopes reassigned work-chat edits to the authorized owner and conversation', async () => {
+    authorizeMessageMutation.mockImplementationOnce(async (_req, res, conversationId) => {
+      expect(conversationId).toBe('convo-1');
+      res.locals.leafMessageStorageOwnerId = 'original-owner-a';
+      return true;
+    });
+    getMessages.mockResolvedValueOnce([
+      {
+        messageId: 'msg-1',
+        conversationId: 'convo-1',
+        user: 'original-owner-a',
+        content: [{ type: 'text', text: 'before' }],
+        isCreatedByUser: true,
+      },
+    ]);
+    updateMessage.mockResolvedValueOnce({ messageId: 'msg-1', text: 'after' });
+
+    await request(app)
+      .put('/api/messages/convo-1/msg-1')
+      .set('x-test-leaf', 'true')
+      .send({ text: 'after', model: 'gpt-4o' })
+      .expect(200);
+
+    expect(getMessages).toHaveBeenCalledWith(
+      { messageId: 'msg-1', conversationId: 'convo-1', user: 'original-owner-a' },
+      expect.any(String),
+    );
+    expect(updateMessage).toHaveBeenCalledWith(
+      'original-owner-a',
+      expect.objectContaining({ messageId: 'msg-1', text: 'after' }),
+    );
+  });
 });
-jest.mock('~/server/services/leaf', () => require('../__test-utils__/leaf-history-local'));

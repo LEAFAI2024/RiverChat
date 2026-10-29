@@ -79,7 +79,7 @@ const readToolCallPart = createToolCallPartHandler({
 });
 const messageMutationMiddleware = [
   validateMessageReq,
-  requireLeafMessageConversationBinding,
+  authorizeStoredMessageMutation,
   configMiddleware,
 ];
 const storedMessageMutationMiddleware = [
@@ -132,6 +132,16 @@ async function requireLeafMessageConversationBinding(req, res, next) {
     if (await verifyLeafMessageConversationBinding(req, res, req.params.conversationId)) {
       return next();
     }
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function authorizeStoredMessageMutation(req, res, next) {
+  delete res.locals.leafMessageStorageOwnerId;
+  try {
+    const continued = await leaf.authorizeMessageMutation(req, res, req.params.conversationId);
+    if (continued) return next();
   } catch (error) {
     return next(error);
   }
@@ -598,9 +608,10 @@ router.get(
 router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req, res) => {
   try {
     const { conversationId, messageId } = req.params;
+    const storageOwnerId = res.locals.leafMessageStorageOwnerId ?? req.user.id;
     const message = (
       await db.getMessages(
-        { messageId, user: req.user.id },
+        { messageId, conversationId, user: storageOwnerId },
         'conversationId content tokenCount quotes isCreatedByUser userSubmittedPaths',
       )
     )?.[0];
@@ -615,7 +626,7 @@ router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req,
     if (index !== undefined && (typeof index !== 'number' || index < 0)) {
       return res.status(400).json({ error: 'Invalid index' });
     }
-    const reqCtx = { userId: req?.user?.id, interfaceConfig: req?.config?.interfaceConfig };
+    const reqCtx = { userId: storageOwnerId, interfaceConfig: req?.config?.interfaceConfig };
 
     if (index === undefined) {
       assertStoredMessageMutationAllowed(req.config?.filters, { text });
@@ -634,8 +645,9 @@ router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req,
         quotes: message.isCreatedByUser === true ? message.quotes : undefined,
       });
       const tokenCount = await countTokens(textToCount, model);
-      const result = await db.updateMessage(req?.user?.id, {
+      const result = await db.updateMessage(storageOwnerId, {
         messageId,
+        conversationId,
         text,
         tokenCount,
         userSubmittedPaths: mergeUserSubmittedPaths(message.userSubmittedPaths, '/text'),
@@ -693,8 +705,9 @@ router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req,
       tokenCount = Math.max(0, tokenCount - oldTokenCount) + newTokenCount;
     }
 
-    const result = await db.updateMessage(req?.user?.id, {
+    const result = await db.updateMessage(storageOwnerId, {
       messageId,
+      conversationId,
       content: updatedContent,
       tokenCount,
       userSubmittedPaths: mergeUserSubmittedPaths(
@@ -787,14 +800,15 @@ router.put(
 router.delete(
   '/:conversationId/:messageId',
   validateMessageReq,
-  requireLeafMessageConversationBinding,
+  authorizeStoredMessageMutation,
   async (req, res) => {
     try {
       const { conversationId, messageId } = req.params;
+      const storageOwnerId = res.locals.leafMessageStorageOwnerId ?? req.user.id;
       if (await rejectSubagentThreadWrite(req, res, conversationId)) {
         return;
       }
-      await db.deleteMessages({ messageId, conversationId, user: req.user.id });
+      await db.deleteMessages({ messageId, conversationId, user: storageOwnerId });
       res.status(204).send();
     } catch (error) {
       logger.error('Error deleting message:', error);

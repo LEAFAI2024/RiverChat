@@ -5,6 +5,10 @@ function requireLocal(req) {
 }
 
 module.exports = {
+  authorizeMessageMutation: jest.fn(async (req) => {
+    requireLocal(req);
+    return true;
+  }),
   history: {
     prepare: (req, _res, next) => {
       requireLocal(req);
