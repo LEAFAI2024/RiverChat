@@ -6,10 +6,14 @@ let mockAllowed = true;
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({
     roles: { MANAGER: {} },
-    user: { role: 'MANAGER' },
+    user: { id: 'actor', role: 'MANAGER' },
     roleLoadFailed: false,
   }),
   useLocalize: () => (key: string) => key,
+}));
+jest.mock('./PersonalEmailPanel', () => ({
+  __esModule: true,
+  default: ({ userId }: { userId: string }) => <div>{`Private panel ${userId}`}</div>,
 }));
 jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => mockAllowed }));
 jest.mock('~/data-provider', () => ({
@@ -30,7 +34,7 @@ it('composes only the Email native layout through the shared guarded shell', () 
     </MemoryRouter>,
   );
   expect(screen.getByRole('heading', { name: 'com_ui_nextcloud_email' })).toBeInTheDocument();
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_native_api_unavailable');
+  expect(screen.getByText('Private panel actor')).toBeInTheDocument();
   expect(document.querySelector('iframe')).toBeNull();
 });
 

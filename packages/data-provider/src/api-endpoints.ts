@@ -683,6 +683,12 @@ export const toolFavorite = (itemType: string, itemId: string) =>
 export const roles = () => `${BASE_URL}/api/roles`;
 export const adminRoles = () => `${BASE_URL}/api/admin/roles`;
 export const adminCompanyMailboxes = () => `${BASE_URL}/api/admin/company-mailboxes`;
+export const personalEmailAccount = () => `${BASE_URL}/api/personal-email/account`;
+export const personalEmailMailboxes = () => `${BASE_URL}/api/personal-email/mailboxes`;
+export const personalEmailMessages = (mailboxId: number) =>
+  `${BASE_URL}/api/personal-email/messages?mailboxId=${encodeURIComponent(String(mailboxId))}`;
+export const personalEmailMessage = (mailboxId: number, messageId: number) =>
+  `${BASE_URL}/api/personal-email/messages/${encodeURIComponent(String(messageId))}?mailboxId=${encodeURIComponent(String(mailboxId))}`;
 export const adminCompanyMailbox = (id: string) =>
   `${adminCompanyMailboxes()}/${encodeURIComponent(id)}`;
 export const adminNextcloudFiles = () => `${BASE_URL}/api/admin/nextcloud-files`;
