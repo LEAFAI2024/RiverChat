@@ -323,7 +323,7 @@ integration('RC provisioning and handover in PostgreSQL', () => {
     );
     expect(result.rows).toEqual([{ id: 'legacy-G' }]);
   });
-  it('does not create a duplicate after a first assignment with unknown origin', async () => {
+  it('accepts an existing first assignment without creating a duplicate or inventing an origin', async () => {
     const digest = createHash('sha256').update('session-L').digest('hex');
     await pool.query(`INSERT INTO leaf_foundation.identities VALUES ('t','L','leaf-L');
       INSERT INTO leaf_foundation.memberships VALUES ('t','L','p',NULL);
@@ -345,10 +345,26 @@ integration('RC provisioning and handover in PostgreSQL', () => {
         'session-L',
         ['p'],
       ),
-    ).rejects.toThrow('RC_PROVISION_ORIGIN_UNKNOWN');
+    ).resolves.toBeUndefined();
+    await expect(
+      createRcAccountStore(pool, async () => true).ensureForHolderProjects(
+        't',
+        'L',
+        'leaf-L',
+        'session-L',
+        ['p'],
+      ),
+    ).resolves.toBeUndefined();
     expect(
       (await pool.query("SELECT id FROM leaf_foundation.rc_accounts WHERE holder_id='L'")).rows,
     ).toEqual([{ id: 'initial-L' }]);
+    expect(
+      (
+        await pool.query(
+          "SELECT account_id FROM leaf_foundation.rc_auto_origins WHERE tenant_id='t' AND user_id='L'",
+        )
+      ).rows,
+    ).toEqual([]);
   });
   it('preserves each RC origin when A creates a replacement before B and C take over', async () => {
     for (const user of ['M', 'N', 'P']) {

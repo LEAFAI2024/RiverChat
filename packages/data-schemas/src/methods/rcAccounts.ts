@@ -177,6 +177,21 @@ export function createRcAccountStore(
                  ON rc.tenant_id=origin.tenant_id AND rc.id=origin.account_id
                WHERE origin.tenant_id=$1 AND origin.project_id=$3 AND origin.user_id=$4
                  AND rc.project_id=$3 AND rc.holder_id=$4 AND EXISTS (SELECT 1 FROM eligible)
+               UNION
+               SELECT rc.id FROM leaf_foundation.rc_accounts rc
+               JOIN leaf_foundation.rc_assignment_events e
+                 ON e.tenant_id=rc.tenant_id AND e.account_id=rc.id AND e.project_id=rc.project_id
+               WHERE rc.tenant_id=$1 AND rc.project_id=$3 AND rc.holder_id=$4
+                 AND rc.version=1 AND e.operation='assign' AND e.from_user_id IS NULL
+                 AND e.to_user_id=$4 AND e.resulting_version=rc.version
+                 AND EXISTS (SELECT 1 FROM eligible)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM leaf_foundation.rc_auto_origins own
+                   JOIN leaf_foundation.rc_accounts current_rc
+                     ON current_rc.tenant_id=own.tenant_id AND current_rc.id=own.account_id
+                   WHERE own.tenant_id=$1 AND own.project_id=$3 AND own.user_id=$4
+                     AND current_rc.project_id=$3 AND current_rc.holder_id=$4
+                 )
              ), ambiguous AS (
                SELECT 1 FROM leaf_foundation.rc_accounts rc
                WHERE rc.tenant_id=$1 AND rc.project_id=$3 AND rc.holder_id=$4
