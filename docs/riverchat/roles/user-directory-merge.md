@@ -23,7 +23,11 @@ The adapter coordinates only participating versions; it cannot stop old writers 
 process-local caches. The deployment owner must establish and verify writer quiescence, cache
 lifecycle, backup and rollback before any actual migration. ACL and system grants retain their
 native scope; tenant grant reads also include platform grants, so verify the intended effective
-rights separately before rollout. These conditions are not established by isolated tests.
+rights separately before rollout. An isolated test also found that, when tenant isolation strict
+mode is off, an unscoped identity can match an ACL from another tenant by resource ID: the tenant
+plugin passes unscoped queries through. This behavior exists before and after role consolidation;
+base-to-LEAF ACL isolation is therefore not established. These conditions are not established by
+isolated tests.
 
 ## Operator migration
 
