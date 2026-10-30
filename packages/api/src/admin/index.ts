@@ -42,3 +42,5 @@ export type { AdminUsageDeps } from './usage';
 export type { CascadeStep, CascadeOutcome } from './cascade';
 export type { AdminCodeEnvironmentDeps } from './code';
 export type { AdminAuditEmitter, AdminAuditEvent, RecordAuditEntry } from './audit';
+
+export { sendRoleReadError } from './roleReadError';

@@ -188,7 +188,7 @@ it.each(['allow', 'deny-todo', 'deny-agent', 'revoked'] as const)(
       const expected = errors[result];
       await expect(execute()).rejects.toThrow(expected);
       expect(getLeafRequestSessionId(req)).toBeUndefined();
-      await expect(roleScope(req)).rejects.toThrow('LEAF_ROLE_SCOPE_IDENTITY_INVALID');
+      await expect(roleScope(req)).rejects.toThrow('LEAF_ROLE_SCOPE_SESSION_INVALID');
     }
   },
 );

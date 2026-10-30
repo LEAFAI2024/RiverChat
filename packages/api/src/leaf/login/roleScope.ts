@@ -86,11 +86,12 @@ export function createVerifiedLeafRoleScopeResolver(deps: LeafRoleScopeDependenc
       !validId(userId) ||
       !validId(sourceId) ||
       (user.id && user._id && user.id !== user._id.toString()) ||
-      (Object.prototype.hasOwnProperty.call(user, 'tenantId') && user.tenantId !== tenantId) ||
-      typeof sessionId !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(sessionId)
+      (Object.prototype.hasOwnProperty.call(user, 'tenantId') && user.tenantId !== tenantId)
     ) {
       throw new FoundationError('LEAF_ROLE_SCOPE_IDENTITY_INVALID');
+    }
+    if (typeof sessionId !== 'string' || !/^[a-f0-9]{64}$/.test(sessionId)) {
+      throw new FoundationError('LEAF_ROLE_SCOPE_SESSION_INVALID');
     }
     const existing = bindings.get(req);
     if (existing) {

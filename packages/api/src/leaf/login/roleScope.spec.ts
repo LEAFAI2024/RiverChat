@@ -160,7 +160,7 @@ describe('verified LEAF role scope', () => {
         delete req.cookies.leaf_bridge;
       },
     ],
-  ])('rejects %s before resolving a session', async (_name, mutate) => {
+  ])('rejects %s before resolving a session', async (name, mutate) => {
     const req = request();
     mutate(req);
     const bridge = jest.fn(async () => context);
@@ -168,7 +168,11 @@ describe('verified LEAF role scope', () => {
       tenantId: 'leaf-tenant',
       resolveContext: bridge,
     });
-    await expect(resolve(req)).rejects.toThrow('LEAF_ROLE_SCOPE_IDENTITY_INVALID');
+    await expect(resolve(req)).rejects.toThrow(
+      name.includes('cookie')
+        ? 'LEAF_ROLE_SCOPE_SESSION_INVALID'
+        : 'LEAF_ROLE_SCOPE_IDENTITY_INVALID',
+    );
     expect(bridge).not.toHaveBeenCalled();
   });
 
@@ -416,7 +420,7 @@ describe('verified LEAF role scope', () => {
       await startedRead;
     });
     finish({ name: 'USER' } as IRole);
-    await expect(pending).rejects.toThrow('LEAF_ROLE_SCOPE_IDENTITY_INVALID');
+    await expect(pending).rejects.toThrow('LEAF_ROLE_SCOPE_SESSION_INVALID');
   });
 
   it('rejects invalid tenant configuration', () => {
@@ -457,7 +461,7 @@ describe('verified LEAF role scope', () => {
         req.body.agentContinuationAdmission.claimId = 'other-claim';
       }),
     ).rejects.toThrow('LEAF_ROLE_SCOPE_IDENTITY_CHANGED');
-    await expect(resolve(req)).rejects.toThrow('LEAF_ROLE_SCOPE_IDENTITY_INVALID');
+    await expect(resolve(req)).rejects.toThrow('LEAF_ROLE_SCOPE_SESSION_INVALID');
     const another = queuedRequest();
     await expect(
       resolve.withQueuedSession(another, sessionId, async () => {
@@ -477,6 +481,6 @@ describe('verified LEAF role scope', () => {
         resolve.withQueuedSession(req, sessionId, async () => undefined),
       ),
     ).rejects.toThrow('LEAF_ROLE_SCOPE_SESSION_INVALID');
-    await expect(resolve(req)).rejects.toThrow('LEAF_ROLE_SCOPE_IDENTITY_INVALID');
+    await expect(resolve(req)).rejects.toThrow('LEAF_ROLE_SCOPE_SESSION_INVALID');
   });
 });
