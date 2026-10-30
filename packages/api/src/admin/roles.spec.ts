@@ -102,6 +102,10 @@ function createDeps(overrides: Partial<AdminRolesDeps> = {}): AdminRolesDeps {
     listUsersByRole: jest.fn().mockResolvedValue([]),
     countUsersByRole: jest.fn().mockResolvedValue(0),
     listUsersByRoleId: jest.fn().mockResolvedValue([]),
+    countUsersByRoleId: jest.fn().mockResolvedValue(2),
+    roleAllowsMemberScope: jest
+      .fn()
+      .mockImplementation(async (roleId, tenantId) => tenantId === 'tenant-2'),
     countRolesByNameInScope: jest.fn().mockResolvedValue(1),
     countUsersByRoleInScope: jest.fn().mockResolvedValue(2),
     deleteConfig: jest.fn().mockResolvedValue(null),
@@ -2366,6 +2370,11 @@ describe('createAdminRolesHandlers', () => {
                   }),
                 ),
           countUsersByRoleInScope: jest.fn().mockResolvedValue(scenario === 'last admin' ? 1 : 2),
+          roleAllowsMemberScope: jest
+            .fn()
+            .mockImplementation(async (_id, scope) => scope === 'tenant-2')
+            .mockResolvedValueOnce(scenario !== 'wrong user tenant')
+            .mockResolvedValueOnce(scenario !== 'wrong USER scope'),
         });
         const { req, res, status } = createReqRes({
           params: { roleId: role._id.toString(), userId: validUserId },
@@ -2393,7 +2402,7 @@ describe('createAdminRolesHandlers', () => {
       const deps = createDeps({
         getRoleById: jest.fn().mockResolvedValue(role),
         listUsersByRoleId: jest.fn().mockResolvedValue([mockUser({ tenantId: 'tenant-2' })]),
-        countUsersByRoleInScope: jest.fn().mockResolvedValue(1),
+        countUsersByRoleId: jest.fn().mockResolvedValue(1),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status, json } = createReqRes({ params: { roleId: role._id.toString() } });
@@ -2404,7 +2413,7 @@ describe('createAdminRolesHandlers', () => {
         limit: 50,
         offset: 0,
       });
-      expect(deps.countUsersByRoleInScope).toHaveBeenCalledWith('editor', 'tenant-2');
+      expect(deps.countUsersByRoleId).toHaveBeenCalledWith(role._id.toString());
       expect(status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith({
         members: [expect.objectContaining({ userId: validUserId })],

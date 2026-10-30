@@ -20,6 +20,7 @@ const mockRecordCollectedUsage = jest
 
 jest.mock('~/models', () => ({
   initializeMessageBudget: jest.fn(),
+  initializeUserRoleDirectory: jest.fn(),
   spendTokens: (...args) => mockSpendTokens(...args),
   spendStructuredTokens: (...args) => mockSpendStructuredTokens(...args),
   getMultiplier: mockGetMultiplier,

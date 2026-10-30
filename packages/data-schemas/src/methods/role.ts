@@ -11,6 +11,8 @@ import {
   removeNullishValues,
 } from 'librechat-data-provider';
 import type { ClientSession, Model, Types } from 'mongoose';
+import type { UserRoleDirectoryReader } from './roleDirectory';
+import { createRoleDirectory } from './roleDirectory';
 import type { CacheStore, IRole, IUser } from '~/types';
 import { scopedCacheKey, getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { isValidObjectIdString } from '~/utils/objectId';
@@ -201,7 +203,7 @@ function requireRoleCacheErrors(cache: CacheStore | undefined): void {
   }
 }
 
-async function invalidateRoleCache(
+async function invalidateRoleCacheKeys(
   cache: CacheStore | undefined,
   roleNames: string[],
 ): Promise<void> {
@@ -213,7 +215,7 @@ async function invalidateRoleCache(
     throw new Error('Role cache does not support key invalidation');
   }
 
-  for (const key of new Set(roleNames.map(scopedCacheKey))) {
+  for (const key of new Set(roleNames)) {
     const deleted = await cache.delete(key);
     if (deleted !== true) {
       const remaining = await cache.get(key);
@@ -240,32 +242,37 @@ async function fenceRoleDocumentsForMembershipChange(
   roleNames: string[],
   requiredTargetName: string,
   tenantId: string | null,
+  directory: ReturnType<typeof createRoleDirectory>,
 ): Promise<void> {
-  const uniqueNames = [...new Set(roleNames)];
   const Role = mongoose.models.Role as Model<IRole>;
-  // `User.role` stores a name, so its meaning is scoped by the user's tenant.
-  // Fencing same-named Role documents from other tenants would make an unrelated
-  // tenant's membership mutation conflict with this transaction.
-  const roleDocuments = (await Role.find({ name: { $in: uniqueNames }, tenantId })
-    .select('_id name __v')
-    .session(session)
-    .lean()
-    .exec()) as Array<Pick<IRole, '_id' | 'name'> & { __v?: number }>;
-
-  if (!roleDocuments.some(({ name }) => name === requiredTargetName)) {
+  let targetFound = false;
+  for (const name of [...new Set(roleNames)].sort()) {
+    await directory.run(
+      name,
+      async () => {
+        const scope = (await directory.resolve(name, { tenantId: tenantId ?? undefined })) ?? null;
+        const role = await Role.findOne({ name, tenantId: scope })
+          .select('_id name __v')
+          .session(session)
+          .lean()
+          .exec();
+        if (!role) return;
+        if (name === requiredTargetName) targetFound = true;
+        const result = await Role.updateOne(
+          { _id: role._id, ...roleVersionFilter(role.__v) },
+          { $inc: { __v: 1 } },
+          { session },
+        ).exec();
+        if (result.matchedCount !== 1)
+          throw new RoleConflictError(
+            `Role "${role.name}" changed concurrently; reload and retry.`,
+          );
+      },
+      { tenantId: tenantId ?? undefined },
+    );
+  }
+  if (!targetFound)
     throw new RoleConflictError(`Cannot assign users to missing role "${requiredTargetName}"`);
-  }
-
-  for (const role of roleDocuments.sort((left, right) => left.name.localeCompare(right.name))) {
-    const result = await Role.updateOne(
-      { _id: role._id, ...roleVersionFilter(role.__v) },
-      { $inc: { __v: 1 } },
-      { session },
-    ).exec();
-    if (result.matchedCount !== 1) {
-      throw new RoleConflictError(`Role "${role.name}" changed concurrently; reload and retry.`);
-    }
-  }
 }
 
 export class RoleConflictError extends Error {
@@ -278,6 +285,7 @@ export class RoleConflictError extends Error {
 export interface RoleDeps {
   /** Returns a cache store for the given key. Injected from getLogStores. */
   getCache?: (key: string) => CacheStore | undefined;
+  getUserRoleDirectory?: UserRoleDirectoryReader;
 }
 
 export function createRoleMethods(
@@ -355,11 +363,33 @@ export function createRoleMethods(
     roleId: Types.ObjectId | string,
     options?: { limit?: number; offset?: number },
   ) => Promise<IUser[]>;
+  countUsersByRoleId: (roleId: Types.ObjectId | string) => Promise<number>;
+  roleAllowsMemberScope: (
+    roleId: Types.ObjectId | string,
+    tenantId: string | null,
+  ) => Promise<boolean>;
   countRolesByNameInScope: (roleName: string, tenantId: string | null) => Promise<number>;
   countUsersByRole: (roleName: string) => Promise<number>;
   countUsersByRoleInScope: (roleName: string, tenantId: string | null) => Promise<number>;
 } {
+  const directory = createRoleDirectory(deps.getUserRoleDirectory);
   const localRoleCacheLocks = new Map<string, Promise<void>>();
+
+  async function roleCacheKeys(roleNames: string[]): Promise<string[]> {
+    const keys = roleNames.map(scopedCacheKey);
+    for (const name of roleNames) {
+      keys.push(await directory.key(name));
+      if (await directory.mapped(name)) keys.push(name);
+    }
+    return [...new Set(keys)].sort();
+  }
+
+  async function invalidateRoleCache(
+    cache: CacheStore | undefined,
+    roleNames: string[],
+  ): Promise<void> {
+    return invalidateRoleCacheKeys(cache, await roleCacheKeys(roleNames));
+  }
 
   async function withLocalRoleCacheLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
     const previous = localRoleCacheLocks.get(key) ?? Promise.resolve();
@@ -386,7 +416,7 @@ export function createRoleMethods(
     roleNames: string[],
     operation: (assertLockOwnership?: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
-    const keys = [...new Set(roleNames.map(scopedCacheKey))].sort();
+    const keys = await roleCacheKeys(roleNames);
     const runWithDistributedLocks = async (): Promise<T> => {
       if (cache?.crossProcess && (!cache.acquireLock || !cache.releaseLock || !cache.renewLock)) {
         throw new RoleCacheCoordinationError(
@@ -639,132 +669,138 @@ export function createRoleMethods(
   async function initializeRoles(): Promise<void> {
     const Role = mongoose.models.Role as Model<IRole>;
 
-    const tenantId = getTenantId();
-    const roleTenantId = tenantId && tenantId !== SYSTEM_TENANT_ID ? tenantId : null;
     for (const roleName of [SystemRoles.ADMIN, SystemRoles.USER]) {
-      const roleFilter = { name: roleName, tenantId: roleTenantId };
-      const cache = deps.getCache?.(CacheKeys.ROLES);
-      await runRoleCacheMutation(
-        cache,
-        [roleName],
-        async (assertLockOwnership) => {
-          // Strict mode hides off-schema SHARED_GLOBAL and won't $unset it on save; migrate it via the raw driver.
-          // eslint-disable-next-line no-restricted-syntax -- Role is a global (non-tenant) collection; raw read is required to see the off-schema field.
-          const legacyDoc = await Role.collection.findOne(roleFilter);
-          if (legacyDoc?.permissions) {
-            const set: Record<string, unknown> = {};
-            const unset: Record<string, ''> = {};
-            for (const permType of ['PROMPTS', 'AGENTS']) {
-              const block = legacyDoc.permissions[permType];
-              if (block && 'SHARED_GLOBAL' in block) {
-                if (!('SHARE' in block)) {
-                  set[`permissions.${permType}.SHARE`] = block.SHARED_GLOBAL;
+      await directory.run(roleName, async () => {
+        const tenantId = getTenantId();
+        const roleTenantId = tenantId && tenantId !== SYSTEM_TENANT_ID ? tenantId : null;
+        const roleFilter = { name: roleName, tenantId: roleTenantId };
+        const cache = deps.getCache?.(CacheKeys.ROLES);
+        await runRoleCacheMutation(
+          cache,
+          [roleName],
+          async (assertLockOwnership) => {
+            // Strict mode hides off-schema SHARED_GLOBAL and won't $unset it on save; migrate it via the raw driver.
+            // eslint-disable-next-line no-restricted-syntax -- Role is a global (non-tenant) collection; raw read is required to see the off-schema field.
+            const legacyDoc = await Role.collection.findOne(roleFilter);
+            if (legacyDoc?.permissions) {
+              const set: Record<string, unknown> = {};
+              const unset: Record<string, ''> = {};
+              for (const permType of ['PROMPTS', 'AGENTS']) {
+                const block = legacyDoc.permissions[permType];
+                if (block && 'SHARED_GLOBAL' in block) {
+                  if (!('SHARE' in block)) {
+                    set[`permissions.${permType}.SHARE`] = block.SHARED_GLOBAL;
+                  }
+                  unset[`permissions.${permType}.SHARED_GLOBAL`] = '';
                 }
-                unset[`permissions.${permType}.SHARED_GLOBAL`] = '';
               }
-            }
-            if (Object.keys(unset).length) {
-              const update: Record<string, unknown> = {
-                $unset: unset,
-                $inc: { __v: 1 },
-              };
-              if (Object.keys(set).length) {
-                update.$set = set;
-              }
-              await assertLockOwnership?.();
-              // eslint-disable-next-line no-restricted-syntax -- Role is a global (non-tenant) collection; raw $unset is required to drop the off-schema field.
-              const migrationResult = await Role.collection.updateOne(
-                { _id: legacyDoc._id, ...roleVersionFilter(legacyDoc.__v) },
-                update,
-              );
-              if (migrationResult.matchedCount !== 1) {
-                throw new RoleCacheCoordinationError(
-                  `Role "${roleName}" changed during legacy permission migration; retry initialization`,
+              if (Object.keys(unset).length) {
+                const update: Record<string, unknown> = {
+                  $unset: unset,
+                  $inc: { __v: 1 },
+                };
+                if (Object.keys(set).length) {
+                  update.$set = set;
+                }
+                await assertLockOwnership?.();
+                // eslint-disable-next-line no-restricted-syntax -- Role is a global (non-tenant) collection; raw $unset is required to drop the off-schema field.
+                const migrationResult = await Role.collection.updateOne(
+                  { _id: legacyDoc._id, ...roleVersionFilter(legacyDoc.__v) },
+                  update,
                 );
-              }
-            }
-          }
-          let role = await Role.findOne(roleFilter);
-          let userLegacyDoc;
-          if (roleName === SystemRoles.USER && role) {
-            if (legacyDoc?._id.equals(role._id)) {
-              userLegacyDoc = legacyDoc;
-            } else {
-              // eslint-disable-next-line no-restricted-syntax -- The model query above scoped this exact system-role _id; the raw read is only to see the legacy off-schema permissions.
-              userLegacyDoc = await Role.collection.findOne({ _id: role._id });
-            }
-          }
-          const rawUserPermissions = userLegacyDoc?.permissions;
-          const defaultPerms = roleDefaults[roleName].permissions;
-
-          if (!role) {
-            try {
-              await assertLockOwnership?.();
-              role = await Role.findOneAndUpdate(
-                roleFilter,
-                { $setOnInsert: { ...roleDefaults[roleName], description: '' } },
-                { new: true, upsert: true, setDefaultsOnInsert: true },
-              );
-            } catch (error) {
-              if (
-                !(error && typeof error === 'object' && 'code' in error && error.code === 11000)
-              ) {
-                throw error;
-              }
-              role = await Role.findOne(roleFilter);
-              if (!role) {
-                throw error;
-              }
-            }
-          } else {
-            if (role.description == null) {
-              role.description = '';
-            }
-            const permissions = role.toObject()?.permissions ?? {};
-            role.permissions = role.permissions || {};
-            const mutablePermissions = role.permissions as unknown as Record<
-              string,
-              Record<string, boolean>
-            >;
-            for (const permType of Object.keys(defaultPerms) as Array<keyof typeof defaultPerms>) {
-              const defaultBlock = defaultPerms[permType] as Record<string, boolean>;
-              const retainedActions = userLegacyDoc
-                ? legacyUserFeatureActions[permType as keyof typeof legacyUserFeatureActions]
-                : undefined;
-              if (
-                retainedActions &&
-                !Object.prototype.hasOwnProperty.call(rawUserPermissions ?? {}, permType)
-              ) {
-                const retainedBlock = { ...defaultBlock };
-                for (const action of retainedActions) retainedBlock[action] = true;
-                mutablePermissions[permType] = retainedBlock as Record<string, boolean>;
-                continue;
-              }
-              const existingBlock = (
-                retainedActions ? rawUserPermissions?.[permType] : permissions[permType]
-              ) as Record<string, boolean> | null | undefined;
-              if (existingBlock == null) {
-                mutablePermissions[permType] = defaultBlock;
-                continue;
-              }
-              const mergedBlock: Record<string, boolean> = { ...existingBlock };
-              for (const field of Object.keys(defaultBlock)) {
-                if (mergedBlock[field] == null) {
-                  mergedBlock[field] = defaultBlock[field];
+                if (migrationResult.matchedCount !== 1) {
+                  throw new RoleCacheCoordinationError(
+                    `Role "${roleName}" changed during legacy permission migration; retry initialization`,
+                  );
                 }
               }
-              mutablePermissions[permType] = mergedBlock;
             }
-          }
-          if (role == null) {
-            throw new Error(`Role "${roleName}" could not be loaded or created`);
-          }
-          await assertLockOwnership?.();
-          await role.save();
-          return role.toObject() as IRole;
-        },
-        (role) => [{ roleName, value: role }],
-      );
+            let role = await Role.findOne(roleFilter);
+            let userLegacyDoc;
+            if (roleName === SystemRoles.USER && role) {
+              if (legacyDoc?._id.equals(role._id)) {
+                userLegacyDoc = legacyDoc;
+              } else {
+                // eslint-disable-next-line no-restricted-syntax -- The model query above scoped this exact system-role _id; the raw read is only to see the legacy off-schema permissions.
+                userLegacyDoc = await Role.collection.findOne({ _id: role._id });
+              }
+            }
+            const rawUserPermissions = userLegacyDoc?.permissions;
+            const defaultPerms = roleDefaults[roleName].permissions;
+
+            if (!role && (await directory.mapped(roleName)))
+              throw new Error('USER_ROLE_DIRECTORY_CANONICAL_MISSING');
+            if (!role) {
+              try {
+                await assertLockOwnership?.();
+                role = await Role.findOneAndUpdate(
+                  roleFilter,
+                  { $setOnInsert: { ...roleDefaults[roleName], description: '' } },
+                  { new: true, upsert: true, setDefaultsOnInsert: true },
+                );
+              } catch (error) {
+                if (
+                  !(error && typeof error === 'object' && 'code' in error && error.code === 11000)
+                ) {
+                  throw error;
+                }
+                role = await Role.findOne(roleFilter);
+                if (!role) {
+                  throw error;
+                }
+              }
+            } else {
+              if (role.description == null) {
+                role.description = '';
+              }
+              const permissions = role.toObject()?.permissions ?? {};
+              role.permissions = role.permissions || {};
+              const mutablePermissions = role.permissions as unknown as Record<
+                string,
+                Record<string, boolean>
+              >;
+              for (const permType of Object.keys(defaultPerms) as Array<
+                keyof typeof defaultPerms
+              >) {
+                const defaultBlock = defaultPerms[permType] as Record<string, boolean>;
+                const retainedActions = userLegacyDoc
+                  ? legacyUserFeatureActions[permType as keyof typeof legacyUserFeatureActions]
+                  : undefined;
+                if (
+                  retainedActions &&
+                  !Object.prototype.hasOwnProperty.call(rawUserPermissions ?? {}, permType)
+                ) {
+                  const retainedBlock = { ...defaultBlock };
+                  for (const action of retainedActions) retainedBlock[action] = true;
+                  mutablePermissions[permType] = retainedBlock as Record<string, boolean>;
+                  continue;
+                }
+                const existingBlock = (
+                  retainedActions ? rawUserPermissions?.[permType] : permissions[permType]
+                ) as Record<string, boolean> | null | undefined;
+                if (existingBlock == null) {
+                  mutablePermissions[permType] = defaultBlock;
+                  continue;
+                }
+                const mergedBlock: Record<string, boolean> = { ...existingBlock };
+                for (const field of Object.keys(defaultBlock)) {
+                  if (mergedBlock[field] == null) {
+                    mergedBlock[field] = defaultBlock[field];
+                  }
+                }
+                mutablePermissions[permType] = mergedBlock;
+              }
+            }
+            if (role == null) {
+              throw new Error(`Role "${roleName}" could not be loaded or created`);
+            }
+            await assertLockOwnership?.();
+            await role.save();
+            return role.toObject() as IRole;
+          },
+          (role) => [{ roleName, value: role }],
+        );
+      });
     }
   }
 
@@ -778,7 +814,7 @@ export function createRoleMethods(
     const Role = mongoose.models.Role as Model<IRole>;
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
-    return await Role.find({})
+    return await Role.find(await directory.listFilter())
       .select('name description tenantId')
       .sort({ name: 1, tenantId: 1, _id: 1 })
       .skip(offset)
@@ -798,7 +834,7 @@ export function createRoleMethods(
 
   async function countRoles(): Promise<number> {
     const Role = mongoose.models.Role;
-    return await Role.countDocuments({});
+    return await Role.countDocuments(await directory.listFilter());
   }
 
   /**
@@ -858,6 +894,8 @@ export function createRoleMethods(
       }
       let role = (await query.lean().exec()) as IRole | null;
 
+      if (!role && (await directory.mapped(roleName)))
+        throw new Error('USER_ROLE_DIRECTORY_CANONICAL_MISSING');
       if (!role && systemRoleValues.has(roleName)) {
         try {
           let createQuery = Role.findOneAndUpdate(
@@ -1959,6 +1997,7 @@ export function createRoleMethods(
           [...currentRoles, newRole],
           newRole,
           roleTenantId,
+          directory,
         );
 
         const assignmentFilter: Record<string, unknown> = {
@@ -2145,43 +2184,39 @@ export function createRoleMethods(
         const roleTenantId = expectedTenantId === undefined ? userTenantIds[0]! : expectedTenantId;
         const scopedFilter = { tenantId: roleTenantId };
 
-        const adminRole = await Role.findOne({ name: SystemRoles.ADMIN, ...scopedFilter })
-          .select('_id __v')
-          .session(session)
-          .lean()
-          .exec();
-        if (!adminRole) {
+        const fenceDefinition = async (name: string) =>
+          directory.run(
+            name,
+            async () => {
+              const definitionTenant =
+                (await directory.resolve(name, { tenantId: roleTenantId ?? undefined })) ?? null;
+              const role = await Role.findOne({ name, tenantId: definitionTenant })
+                .select('_id __v')
+                .session(session)
+                .lean()
+                .exec();
+              if (!role) return null;
+              const result = await Role.updateOne(
+                { _id: role._id, ...roleVersionFilter(role.__v) },
+                { $inc: { __v: 1 } },
+                { session },
+              ).exec();
+              if (result.matchedCount !== 1)
+                throw new RoleConflictError(
+                  `Role "${name}" changed concurrently; reload and retry.`,
+                );
+              return role;
+            },
+            { tenantId: roleTenantId ?? undefined },
+          );
+        const adminRole = await fenceDefinition(SystemRoles.ADMIN);
+        if (!adminRole)
           throw new RoleSafetyUnavailableError(
             'The ADMIN role record is unavailable; the protected reassignment was not performed.',
           );
-        }
-
-        const adminFence = await Role.updateOne(
-          { _id: adminRole._id, ...roleVersionFilter(adminRole.__v) },
-          { $inc: { __v: 1 } },
-          { session },
-        ).exec();
-        if (adminFence.matchedCount !== 1) {
-          throw new RoleConflictError('The ADMIN role changed concurrently; reload and retry.');
-        }
-
-        const targetRole = await Role.findOne({ name: newRole, ...scopedFilter })
-          .select('_id __v')
-          .session(session)
-          .lean()
-          .exec();
-        if (!targetRole) {
+        const targetRole = await fenceDefinition(newRole);
+        if (!targetRole)
           throw new RoleConflictError(`Cannot assign users to missing role "${newRole}"`);
-        }
-
-        const targetFence = await Role.updateOne(
-          { _id: targetRole._id, ...roleVersionFilter(targetRole.__v) },
-          { $inc: { __v: 1 } },
-          { session },
-        ).exec();
-        if (targetFence.matchedCount !== 1) {
-          throw new RoleConflictError(`Role "${newRole}" changed concurrently; reload and retry.`);
-        }
 
         const eligibleUserCount = await User.countDocuments({
           _id: { $in: uniqueUserIds },
@@ -2417,6 +2452,8 @@ export function createRoleMethods(
     fieldsToSelect?: string | string[] | null,
   ): Promise<IRole> {
     assertBaseRoleContext();
+    if (await directory.mapped(roleName))
+      return directory.run(roleName, () => getRoleByName(roleName, fieldsToSelect));
     return getRoleByName(roleName, fieldsToSelect, false, true);
   }
 
@@ -2426,25 +2463,54 @@ export function createRoleMethods(
     roleData?: IRole,
   ): Promise<void> {
     assertBaseRoleContext();
+    if (await directory.mapped(roleName))
+      return directory.run(roleName, () =>
+        updateAccessPermissions(roleName, permissionsUpdate, roleData),
+      );
     return updateAccessPermissions(roleName, permissionsUpdate, roleData, true);
+  }
+
+  async function roleAllowsMemberScope(
+    roleId: Types.ObjectId | string,
+    tenantId: string | null,
+  ): Promise<boolean> {
+    const role = await getRoleById(roleId);
+    if (!role) return false;
+    const definitionScope = await directory.resolve(role.name, { tenantId: tenantId ?? undefined });
+    return (role.tenantId ?? null) === (definitionScope ?? null);
+  }
+
+  async function memberFilter(roleId: Types.ObjectId | string) {
+    const role = await getRoleById(roleId);
+    if (!role) return null;
+    const roleTenant = role.tenantId ?? null;
+    const activeTenant = getTenantId();
+    const includeBase =
+      roleTenant !== null &&
+      (!activeTenant || activeTenant === SYSTEM_TENANT_ID) &&
+      (await directory.resolve(role.name, { tenantId: undefined })) === roleTenant;
+    return { role: role.name, tenantId: includeBase ? { $in: [null, roleTenant] } : roleTenant };
   }
 
   async function listUsersByRoleId(
     roleId: Types.ObjectId | string,
     options?: { limit?: number; offset?: number },
   ): Promise<IUser[]> {
-    const role = await getRoleById(roleId);
-    if (!role) return [];
+    const filter = await memberFilter(roleId);
+    if (!filter) return [];
     const User = mongoose.models.User as Model<IUser>;
-    const limit = options?.limit ?? 50;
-    const offset = options?.offset ?? 0;
-    const scopeFilter = { tenantId: role.tenantId ?? null };
-    return await User.find({ role: role.name, ...scopeFilter })
+    return User.find(filter)
       .select('_id name email avatar')
       .sort({ _id: 1 })
-      .skip(offset)
-      .limit(limit)
+      .skip(options?.offset ?? 0)
+      .limit(options?.limit ?? 50)
       .lean<IUser[]>();
+  }
+
+  async function countUsersByRoleId(roleId: Types.ObjectId | string): Promise<number> {
+    const filter = await memberFilter(roleId);
+    if (!filter) return 0;
+    return mongoose.models.User.countDocuments(filter);
   }
 
   async function countUsersByRole(roleName: string): Promise<number> {
@@ -2472,15 +2538,29 @@ export function createRoleMethods(
     listRoles,
     countRoles,
     initializeRoles,
-    getRoleByName,
+    getRoleByName: (name, fields, exactGlobal) =>
+      exactGlobal
+        ? getRoleByName(name, fields, exactGlobal)
+        : directory.run(name, () => getRoleByName(name, fields)),
     getBaseRoleByName,
     getRoleById,
-    findRolesByNames,
-    updateRoleByName,
+    findRolesByNames: async (names, fields) => {
+      const systemNames = names.filter((name) => systemRoleValues.has(name.toUpperCase()));
+      const ordinaryNames = names.filter((name) => !systemRoleValues.has(name.toUpperCase()));
+      const batches = await Promise.all([
+        ordinaryNames.length ? findRolesByNames(ordinaryNames, fields) : Promise.resolve([]),
+        ...systemNames.map((name) =>
+          directory.run(name.toUpperCase(), () => findRolesByNames([name], fields)),
+        ),
+      ]);
+      return batches.flat();
+    },
+    updateRoleByName: (name, updates) => directory.run(name, () => updateRoleByName(name, updates)),
     updateRoleById,
     renameRoleById,
     renameRoleByName,
-    updateAccessPermissions,
+    updateAccessPermissions: (name, permissions, data) =>
+      directory.run(name, () => updateAccessPermissions(name, permissions, data)),
     updateBaseAccessPermissions,
     migrateRoleSchema,
     createRoleByName,
@@ -2490,6 +2570,8 @@ export function createRoleMethods(
     updateUsersRoleByIds,
     listUsersByRole,
     listUsersByRoleId,
+    countUsersByRoleId,
+    roleAllowsMemberScope,
     countRolesByNameInScope,
     countUsersByRole,
     countUsersByRoleInScope,

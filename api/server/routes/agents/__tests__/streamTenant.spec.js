@@ -39,6 +39,7 @@ jest.mock('@librechat/api', () => ({
 
 jest.mock('~/models', () => ({
   initializeMessageBudget: jest.fn(),
+  initializeUserRoleDirectory: jest.fn(),
   saveMessage: (...args) => mockSaveMessage(...args),
 }));
 

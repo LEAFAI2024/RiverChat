@@ -1,12 +1,5 @@
 import { createHash } from 'node:crypto';
 import {
-  PrincipalType,
-  materializeModelSpecEndpoints,
-  getConfigDefaults,
-  normalizeEndpointName,
-  setMaxSubagents,
-} from 'librechat-data-provider';
-import {
   logger,
   getTenantId,
   mergeConfigOverrides,
@@ -15,7 +8,15 @@ import {
   BASE_CONFIG_PRINCIPAL_ID,
   SYSTEM_TENANT_ID,
 } from '@librechat/data-schemas';
-import type { AppConfig, IConfig } from '@librechat/data-schemas';
+import {
+  PrincipalType,
+  materializeModelSpecEndpoints,
+  getConfigDefaults,
+  normalizeEndpointName,
+  setMaxSubagents,
+  userRoleDirectorySchema,
+} from 'librechat-data-provider';
+import type { AppConfig, IConfig, UserRoleDirectory } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
 import type { CustomConfigLoadMode } from './loader';
 import { checkAppConfigTheme } from './theme';
@@ -341,6 +342,34 @@ export function createMessageBudgetReader(): {
       if (!readConfig) throw new Error('Message App budget reader has not been initialized');
       const config = await readConfig({ baseOnly: true });
       return config.mcpAppSandbox?.maxPersistedMessageBytes;
+    },
+  };
+}
+
+/** Startup authority only; a mapping change requires a coordinated restart and cache fence. */
+export function createUserRoleDirectoryReader(): {
+  initialize: (reader: (options?: GetAppConfigOptions) => Promise<AppConfig>) => void;
+  getDirectory: () => Promise<UserRoleDirectory | undefined>;
+} {
+  let readConfig: ((options?: GetAppConfigOptions) => Promise<AppConfig>) | undefined;
+  let snapshot: Promise<UserRoleDirectory | undefined> | undefined;
+  return {
+    initialize(reader) {
+      readConfig = reader;
+      snapshot = undefined;
+    },
+    async getDirectory() {
+      if (!readConfig) throw new Error('USER_ROLE_DIRECTORY_READER_UNINITIALIZED');
+      snapshot ??= readConfig({ baseOnly: true }).then((config) => {
+        const policy = config.config.systemRoleDirectory?.user;
+        return policy ? Object.freeze(userRoleDirectorySchema.parse(policy)) : undefined;
+      });
+      try {
+        return await snapshot;
+      } catch (error) {
+        snapshot = undefined;
+        throw error;
+      }
     },
   };
 }

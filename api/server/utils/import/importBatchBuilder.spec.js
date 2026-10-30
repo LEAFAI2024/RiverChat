@@ -28,6 +28,7 @@ const { ImportBatchBuilder } = require('./importBatchBuilder');
 
 jest.mock('~/models', () => ({
   initializeMessageBudget: jest.fn(),
+  initializeUserRoleDirectory: jest.fn(),
   bulkIncrementTagCounts: jest.fn(),
   bulkSaveConvos: jest.fn(),
   bulkSaveMessages: jest.fn(),

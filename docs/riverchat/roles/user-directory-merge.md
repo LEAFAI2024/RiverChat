@@ -1,0 +1,98 @@
+# USER role directory consolidation
+
+The USER and ADMIN definitions can share one explicitly selected identity tenant while existing users
+retain their original identity and native content namespaces. This is not a tenant migration.
+All ordinary role configuration remains unchanged unless `systemRoleDirectory.user` is set. This existing configuration now maps both USER and ADMIN; deploy it only after validating both canonical definitions.
+
+The deployment configuration accepts:
+
+- `tenantId`: the verified identity tenant containing the retained USER definition.
+- `includeLegacyUnscoped`: explicitly authorizes legacy users with an absent identity tenant
+  and the system administrator to use that definition. Its default is false.
+
+The mapping is startup authority. Changing it requires coordinated restart and cache fencing;
+per-user configuration overrides cannot select a different directory. Ordinary USER permission
+changes still use the admin role editor and the canonical role cache. Other tenant identities
+continue to use their own USER definitions. No User document or content ownership is rewritten.
+
+## Operator migration
+
+`createUserRoleMergeMethods` is an explicit operator utility. It has no startup call and no
+public HTTP entry. The caller must be in the existing system operator context and provide:
+
+1. A directory reader using the verified base deployment configuration.
+2. `persistBackup`, which durably stores and independently verifies the exact full BSON/EJSON
+   plan before it returns its backup reference. The backup contains both complete definitions.
+3. `withRoleWritersFenced`, a trusted server-owned fence covering legacy and canonical USER
+   writers **and cache publication by in-flight readers** for the complete operation. An
+   operator-supplied boolean, a mutex in a different process, or before/after cache eviction
+   is not a writer fence. If the deployment cannot provide this fence, do not apply the merge.
+
+`prepare` takes exact legacy and retained role IDs, retained tenant ID and an optional roleName (USER by default; ADMIN requires that the retained role grants LEAF_VOICE.READ and the two permission snapshots differ only in that flag). It is read-only.
+Review its full snapshot and the retained permission set. It does not union permissions.
+Only apply after the user has selected the retained definition and a verified rollback backup
+exists. Configure and verify the canonical resolver before retiring the legacy definition.
+
+`apply` verifies the plan hash, persists the backup, fences the retained version and permissions,
+and deletes only the exact unscoped USER ID/version/permission snapshot in a MongoDB transaction.
+Concurrent edits abort the transaction. Selected role base and canonical cache entries are invalidated
+before and after the operation. No users, memberships, grants or tenant fields are updated.
+
+`rollback` restores the complete legacy BSON definition only if the retained USER has not been
+edited since this merge. A conflict aborts instead of overwriting a later administrator change.
+Restore the definition and mapping/configuration in a coordinated rollback; restoring a record
+alone does not undo the configured alias. Preserve the plan, backup reference and merge receipt.
+
+### Callable file operator
+
+The built package exports `createUserRoleMergeFileOperator`. Invoke it from the approved operator
+host, using that host's existing Mongo connection/models, role cache, verified configuration
+reader and actual writer-fence adapter. The callback is mandatory and must not be replaced by
+`operation => operation()` in a live deployment. That fixture-only callback is used in isolated
+tests where there are no other processes.
+
+```ts
+const operator = createUserRoleMergeFileOperator(mongoose, {
+  recordDirectory,
+  getUserRoleDirectory,
+  getCache,
+  withRoleWritersFenced,
+});
+
+// Phase 1: exact IDs and tenant come from the verified database inventory.
+const { plan, planPath } = await runAsSystem(() =>
+  operator.dryRun({
+    legacyId,
+    canonicalId,
+    tenantId,
+  }),
+);
+// Review the plan and permission decision. No database write has happened.
+
+// Phase 2: only within the approved operator window, after the fence is available.
+const { receipt, receiptPath } = await runAsSystem(() => operator.apply(plan));
+
+// Phase 3: if rollback is required, verify no later permission edit has happened.
+await runAsSystem(() => operator.rollback(receipt));
+```
+
+All records are placed in the supplied absolute directory. Backups use exclusive file creation,
+flush and byte-for-byte readback; existing files are reused only when their contents match exactly.
+The plan and receipt stay separate from application source. Connection credentials never belong
+in these files or command-line arguments. An apply-receipt write failure is an error after the DB
+operation and must be investigated using the already-preserved before snapshot; do not blind-retry.
+
+## Acceptance evidence required
+
+- Admin list/count/detail/update consistently address the retained USER.
+- Existing scoped and legacy users receive the selected permissions without a new identity.
+- Backend gates, native content, MCP authority and role principal search keep their own scopes.
+- Permission revocation is observed by an already-open frontend after its configured refresh.
+- Role initialization never recreates an unscoped USER while mapping is active.
+- Other tenants and role membership filtering remain isolated.
+- Backup failure, CAS conflict, rollback conflict and missing canonical definition fail explicitly.
+
+Source tests are not deployment or live data migration evidence. Record exact release, backup,
+fence, before/after counts and user-facing verification separately before claiming completion.
+
+The file operator accepts base definitions whose tenant field is absent or explicitly null. Its compare-and-swap preserves that distinction and refuses a change between those states. The injected writer and cache-publication fence is an interface only: test fixtures are not evidence that a live cross-process fence exists.

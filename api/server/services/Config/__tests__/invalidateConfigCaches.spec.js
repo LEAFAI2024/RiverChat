@@ -22,6 +22,7 @@ jest.mock('@librechat/data-schemas', () => {
 
 jest.mock('~/models', () => ({
   initializeMessageBudget: jest.fn(),
+  initializeUserRoleDirectory: jest.fn(),
   getApplicableConfigs: jest.fn().mockResolvedValue([]),
   getUserPrincipals: jest.fn().mockResolvedValue([]),
 }));
@@ -47,12 +48,14 @@ jest.mock('@librechat/api', () => ({
 // ── Tests ──────────────────────────────────────────────────────────────
 
 const { getAppConfig, invalidateConfigCaches } = require('../app');
-const { initializeMessageBudget } = require('~/models');
+const { initializeMessageBudget, initializeUserRoleDirectory } = require('~/models');
 // Capture module-composition calls before clearMocks resets the spy history.
 const budgetInitializations = [...initializeMessageBudget.mock.calls];
+const directoryInitializations = [...initializeUserRoleDirectory.mock.calls];
 
 test('Config supplies its actual reader exactly once during composition', () => {
   expect(budgetInitializations).toEqual([[getAppConfig]]);
+  expect(directoryInitializations).toEqual([[getAppConfig]]);
 });
 
 describe('invalidateConfigCaches', () => {

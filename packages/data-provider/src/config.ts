@@ -4218,7 +4218,27 @@ export const notebookConfigSchema = z
 
 export type TNotebookDailyLogScheduleConfig = z.infer<typeof notebookDailyLogScheduleSchema>;
 
+export const userRoleDirectorySchema = z
+  .object({
+    tenantId: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((value) => value !== '__SYSTEM__'),
+    includeLegacyUnscoped: z.boolean().default(false),
+  })
+  .strict();
+
+export type TUserRoleDirectoryConfig = z.infer<typeof userRoleDirectorySchema>;
+
 export const configSchema = z.object({
+  /** Operator-owned USER definition authority; never changes user identity or content scope. */
+  systemRoleDirectory: z
+    .object({
+      user: userRoleDirectorySchema.optional(),
+    })
+    .strict()
+    .optional(),
   /** Server-private, operator-issued native-data namespace authority; never startup/public config. */
   leafNativeNamespaces: z
     .object({

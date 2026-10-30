@@ -2,6 +2,7 @@ const mockSpendTokens = jest.fn().mockResolvedValue(undefined);
 
 jest.mock('~/models', () => ({
   initializeMessageBudget: jest.fn(),
+  initializeUserRoleDirectory: jest.fn(),
   spendTokens: mockSpendTokens,
 }));
 

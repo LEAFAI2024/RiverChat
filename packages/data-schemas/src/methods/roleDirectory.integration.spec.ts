@@ -1,0 +1,471 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import mongoose, { Types } from 'mongoose';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { mkdtemp, readFile, readdir, unlink, rmdir } from 'node:fs/promises';
+import { PermissionTypes, Permissions, PrincipalType } from 'librechat-data-provider';
+import {
+  createMCPAuthorityMethods,
+  createMCPAuthorityBootRevision,
+  createMCPAuthorityConfigSourceRevision,
+  createMCPAuthorityCredentialRevision,
+} from './mcpAuthority';
+import { getTenantId, tenantStorage, runAsSystem } from '~/config/tenantContext';
+import { createUserRoleMergeFileOperator } from '../migrations/userRole';
+import { createUserRoleMergeMethods } from './roleMerge';
+import { createUserGroupMethods } from './userGroup';
+import { createRoleMethods } from './role';
+import { createModels } from '../models';
+
+const tenantId = 'canonical-role-test';
+const policy = { tenantId, includeLegacyUnscoped: true };
+const getUserRoleDirectory = async () => policy;
+let server: MongoMemoryReplSet;
+let models: ReturnType<typeof createModels>;
+let roles: ReturnType<typeof createRoleMethods>;
+let legacyId: Types.ObjectId;
+let canonicalId: Types.ObjectId;
+let legacyUserId: Types.ObjectId;
+let scopedUserId: Types.ObjectId;
+const savedBackups: string[] = [];
+const merge = () =>
+  createUserRoleMergeMethods(mongoose, {
+    getUserRoleDirectory,
+    // This isolated per-test replica set has no other writers or role-cache publishers.
+    withRoleWritersFenced: async (operation) => operation(),
+    persistBackup: async (plan) => {
+      savedBackups.push(plan.before);
+      return `verified-test-backup:${plan.sha256}`;
+    },
+  });
+
+beforeAll(async () => {
+  server = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+  await mongoose.connect(server.getUri());
+  models = createModels(mongoose);
+  await Promise.all([models.Role.init(), models.User.init()]);
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+beforeEach(async () => {
+  await runAsSystem(async () => {
+    await Promise.all([models.Role.deleteMany({}), models.User.deleteMany({})]);
+    const legacy = await models.Role.create({
+      name: 'USER',
+      description: 'Legacy definition',
+      permissions: { LEAF_WHATSAPP: { USE: false, READ: false } },
+    });
+    legacyId = legacy._id;
+    const canonical = await tenantStorage.run({ tenantId }, async () =>
+      models.Role.create({
+        name: 'USER',
+        description: 'Retained definition',
+        permissions: { LEAF_WHATSAPP: { USE: true, READ: true } },
+      }),
+    );
+    canonicalId = canonical._id;
+    await tenantStorage.run({ tenantId }, async () =>
+      models.Role.create({ name: 'ADMIN', permissions: { LEAF_VOICE: { READ: true } } }),
+    );
+    const legacyUser = await models.User.create({
+      name: 'Legacy fixture',
+      email: 'legacy@test.invalid',
+      role: 'USER',
+      provider: 'local',
+    });
+    legacyUserId = legacyUser._id;
+    const scopedUser = await tenantStorage.run({ tenantId }, async () =>
+      models.User.create({
+        name: 'Scoped fixture',
+        email: 'scoped@test.invalid',
+        role: 'USER',
+        provider: 'local',
+      }),
+    );
+    scopedUserId = scopedUser._id;
+  });
+  savedBackups.length = 0;
+  roles = createRoleMethods(mongoose, { getUserRoleDirectory });
+});
+
+test('list, detail and edits select one USER while keeping user identities unchanged', async () => {
+  const listed = await roles.listRoles();
+  expect(listed.filter((role) => role.name === 'USER').map((role) => role._id.toString())).toEqual([
+    canonicalId.toString(),
+  ]);
+  expect(await roles.countRoles()).toBe(2);
+  expect((await roles.getRoleByName('USER'))._id.toString()).toBe(canonicalId.toString());
+  await roles.updateAccessPermissions('USER', {
+    [PermissionTypes.LEAF_WHATSAPP]: { [Permissions.READ]: false },
+  });
+  await tenantStorage.run({ tenantId }, async () => {
+    expect((await roles.getRoleByName('USER')).permissions.LEAF_WHATSAPP?.READ).toBe(false);
+  });
+  const users = await runAsSystem(async () => models.User.find({}).select('_id tenantId').lean());
+  const legacy = users.find((user) => user._id.equals(legacyUserId));
+  const scoped = users.find((user) => user._id.equals(scopedUserId));
+  expect(legacy).not.toHaveProperty('tenantId');
+  expect(scoped?.tenantId).toBe(tenantId);
+});
+
+test('role member queries preserve the authenticated identity scope', async () => {
+  await tenantStorage.run({ tenantId }, async () => {
+    const members = await roles.listUsersByRole('USER');
+    expect(members.map((user) => user._id.toString())).toEqual([scopedUserId.toString()]);
+    expect(getTenantId()).toBe(tenantId);
+  });
+});
+
+test('base and scoped role reads share the canonical cache after permission revocation', async () => {
+  const entries = new Map<string, unknown>();
+  const cache = {
+    get: async (key: string) => entries.get(key),
+    set: async (key: string, value: unknown) => {
+      entries.set(key, value);
+    },
+    delete: async (key: string) => entries.delete(key),
+  };
+  const cached = createRoleMethods(mongoose, { getUserRoleDirectory, getCache: () => cache });
+  const initial = await cached.getRoleByName('USER');
+  expect(initial.permissions.LEAF_WHATSAPP?.READ).toBe(true);
+  entries.set('USER', initial);
+  await tenantStorage.run({ tenantId }, async () => {
+    await cached.updateAccessPermissions('USER', { LEAF_WHATSAPP: { READ: false } });
+  });
+  expect(entries.has('USER')).toBe(false);
+  expect((await cached.getRoleByName('USER')).permissions.LEAF_WHATSAPP?.READ).toBe(false);
+  expect(entries.has(`USER:${tenantId}`)).toBe(true);
+});
+
+test('principal search returns one USER definition after mapping', async () => {
+  const methods = createUserGroupMethods(mongoose, { getUserRoleDirectory });
+  const principals = await methods.searchPrincipals('USER', 10, [PrincipalType.ROLE]);
+  expect(principals).toHaveLength(1);
+  expect(principals[0].id).toBe('USER');
+});
+
+test('another tenant retains its own definition and cannot edit the canonical role', async () => {
+  await tenantStorage.run({ tenantId: 'foreign-role-test' }, async () => {
+    const other = await models.Role.create({
+      name: 'USER',
+      permissions: { LEAF_WHATSAPP: { USE: false } },
+    });
+    expect((await roles.getRoleByName('USER'))._id.toString()).toBe(other._id.toString());
+    await roles.updateRoleByName('USER', { description: 'Foreign edit' });
+  });
+  expect((await roles.getRoleByName('USER')).description).toBe('Retained definition');
+});
+
+test('missing canonical USER is an error and startup cannot replace it with the legacy role', async () => {
+  await runAsSystem(async () => models.Role.deleteOne({ _id: canonicalId }));
+  await expect(roles.getRoleByName('USER')).rejects.toThrow(
+    'USER_ROLE_DIRECTORY_CANONICAL_MISSING',
+  );
+  await expect(runAsSystem(() => roles.initializeRoles())).rejects.toThrow(
+    'USER_ROLE_DIRECTORY_CANONICAL_MISSING',
+  );
+  expect(await runAsSystem(async () => models.Role.countDocuments({ name: 'USER' }))).toBe(1);
+});
+
+test('dry run saves nothing; apply requires verified backup, retains canonical permissions and is reversible', async () => {
+  const methods = merge();
+  const plan = await runAsSystem(() =>
+    methods.prepare({
+      legacyId: legacyId.toString(),
+      canonicalId: canonicalId.toString(),
+      tenantId,
+    }),
+  );
+  expect(savedBackups).toHaveLength(0);
+  expect(await runAsSystem(async () => models.Role.countDocuments({ name: 'USER' }))).toBe(2);
+  const receipt = await runAsSystem(() => methods.apply(plan));
+  expect(savedBackups).toEqual([plan.before]);
+  expect(await runAsSystem(async () => models.Role.countDocuments({ name: 'USER' }))).toBe(1);
+  expect((await roles.getRoleByName('USER')).permissions.LEAF_WHATSAPP?.READ).toBe(true);
+  await runAsSystem(() => methods.rollback(receipt));
+  expect(await runAsSystem(async () => models.Role.countDocuments({ name: 'USER' }))).toBe(2);
+  expect((await runAsSystem(async () => models.Role.findById(legacyId)))?.description).toBe(
+    'Legacy definition',
+  );
+});
+
+test('changed canonical or legacy permissions abort the entire merge', async () => {
+  for (const changedId of [canonicalId, legacyId]) {
+    const methods = merge();
+    const plan = await runAsSystem(() =>
+      methods.prepare({
+        legacyId: legacyId.toString(),
+        canonicalId: canonicalId.toString(),
+        tenantId,
+      }),
+    );
+    await runAsSystem(async () =>
+      models.Role.updateOne(
+        { _id: changedId },
+        { $set: { 'permissions.LEAF_WHATSAPP.UPDATE': true }, $inc: { __v: 1 } },
+      ),
+    );
+    await expect(runAsSystem(() => methods.apply(plan))).rejects.toThrow('USER_ROLE_MERGE_');
+    expect(await runAsSystem(async () => models.Role.countDocuments({ name: 'USER' }))).toBe(2);
+  }
+});
+
+test('backup failure, forged plan and unauthorized calls cannot delete roles', async () => {
+  const methods = merge();
+  await expect(
+    methods.prepare({
+      legacyId: legacyId.toString(),
+      canonicalId: canonicalId.toString(),
+      tenantId,
+    }),
+  ).rejects.toThrow('OPERATOR_REQUIRED');
+  const plan = await runAsSystem(() =>
+    methods.prepare({
+      legacyId: legacyId.toString(),
+      canonicalId: canonicalId.toString(),
+      tenantId,
+    }),
+  );
+  const failedBackup = createUserRoleMergeMethods(mongoose, {
+    getUserRoleDirectory,
+    withRoleWritersFenced: async (operation) => operation(),
+    persistBackup: async () => {
+      throw new Error('BACKUP_FAILED');
+    },
+  });
+  await expect(runAsSystem(() => failedBackup.apply(plan))).rejects.toThrow('BACKUP_FAILED');
+  await expect(runAsSystem(() => methods.apply({ ...plan, before: '{}' }))).rejects.toThrow(
+    'BACKUP_INVALID',
+  );
+  expect(await runAsSystem(async () => models.Role.countDocuments({ name: 'USER' }))).toBe(2);
+});
+
+test('startup after merge never recreates the base USER', async () => {
+  const methods = merge();
+  const plan = await runAsSystem(() =>
+    methods.prepare({
+      legacyId: legacyId.toString(),
+      canonicalId: canonicalId.toString(),
+      tenantId,
+    }),
+  );
+  await runAsSystem(() => methods.apply(plan));
+  await runAsSystem(() => roles.initializeRoles());
+  expect(await runAsSystem(async () => models.Role.countDocuments({ name: 'USER' }))).toBe(1);
+  expect((await roles.getRoleByName('USER'))._id.toString()).toBe(canonicalId.toString());
+});
+
+test('file operator preserves verified full backups and apply/rollback receipts', async () => {
+  const recordDirectory = await mkdtemp(join(tmpdir(), 'user-role-operator-'));
+  try {
+    const operator = createUserRoleMergeFileOperator(mongoose, {
+      recordDirectory,
+      getUserRoleDirectory,
+      // Isolated fixture has no other writers or cache publishers.
+      withRoleWritersFenced: async (operation) => operation(),
+    });
+    const planned = await runAsSystem(() =>
+      operator.dryRun({
+        legacyId: legacyId.toString(),
+        canonicalId: canonicalId.toString(),
+        tenantId,
+      }),
+    );
+    expect(JSON.parse(await readFile(planned.planPath, 'utf8'))).toEqual(planned.plan);
+    const applied = await runAsSystem(() => operator.apply(planned.plan));
+    expect(await readFile(applied.receipt.backupRef, 'utf8')).toBe(planned.plan.before);
+    expect(JSON.parse(await readFile(applied.receiptPath, 'utf8'))).toEqual(applied.receipt);
+    await runAsSystem(() => operator.rollback(applied.receipt));
+    expect(await runAsSystem(async () => models.Role.countDocuments({ name: 'USER' }))).toBe(2);
+  } finally {
+    // The test owns this exact mkdtemp directory; unlink its direct files, without recursive deletion.
+    for (const name of await readdir(recordDirectory)) await unlink(join(recordDirectory, name));
+    await rmdir(recordDirectory);
+  }
+});
+
+test('MCP authority uses the canonical definition for an unchanged legacy identity and sees revocation', async () => {
+  await roles.updateAccessPermissions('USER', { MCP_SERVERS: { USE: true } });
+  const methods = merge();
+  const plan = await runAsSystem(() =>
+    methods.prepare({
+      legacyId: legacyId.toString(),
+      canonicalId: canonicalId.toString(),
+      tenantId,
+    }),
+  );
+  await runAsSystem(() => methods.apply(plan));
+  const authority = createMCPAuthorityMethods(mongoose, { getUserRoleDirectory });
+  const resolvedConfig = { type: 'sse' as const, url: 'https://role-directory.test.invalid/mcp' };
+  const boot = createMCPAuthorityBootRevision('role-directory-boot', {
+    mcpServers: { 'role-directory-server': resolvedConfig },
+  });
+  const proof = await authority.resolveMCPAuthorityProof({
+    userId: legacyUserId.toString(),
+    boot,
+    targets: [
+      {
+        serverName: 'role-directory-server',
+        source: 'config',
+        sourceRevision: createMCPAuthorityConfigSourceRevision(boot.digest, []),
+        expectedCredentialRevision: createMCPAuthorityCredentialRevision([], []),
+        expectedOAuthGrantGeneration: null,
+        resolvedConfig,
+      },
+    ],
+  });
+  await roles.updateAccessPermissions('USER', { MCP_SERVERS: { USE: false } });
+  await expect(
+    authority.assertMCPAuthorityProofsCurrent({ proofs: [proof], boot }),
+  ).rejects.toEqual(expect.objectContaining({ reason: 'mcp_use_revoked' }));
+});
+
+test('ADMIN merge requires the selected voice-read permission and preserves it after retirement', async () => {
+  const legacy = await runAsSystem(() =>
+    models.Role.create({ name: 'ADMIN', permissions: { LEAF_VOICE: { READ: false } } }),
+  );
+  const canonical = await tenantStorage.run({ tenantId }, () =>
+    models.Role.findOne({ name: 'ADMIN' }).lean().exec(),
+  );
+  expect(canonical).toBeTruthy();
+  const methods = merge();
+  const plan = await runAsSystem(() =>
+    methods.prepare({
+      roleName: 'ADMIN',
+      legacyId: legacy._id.toString(),
+      canonicalId: canonical!._id.toString(),
+      tenantId,
+    }),
+  );
+  const receipt = await runAsSystem(() => methods.apply(plan));
+  expect((await roles.getRoleByName('ADMIN')).permissions.LEAF_VOICE?.READ).toBe(true);
+  expect(await runAsSystem(() => models.Role.countDocuments({ name: 'ADMIN' }))).toBe(1);
+  await runAsSystem(() => methods.rollback(receipt));
+  expect(await runAsSystem(() => models.Role.countDocuments({ name: 'ADMIN' }))).toBe(2);
+});
+
+test('ADMIN merge refuses unapproved permission differences', async () => {
+  const legacy = await runAsSystem(() =>
+    models.Role.create({
+      name: 'ADMIN',
+      permissions: { LEAF_VOICE: { READ: false }, LEAF_WHATSAPP: { READ: false } },
+    }),
+  );
+  const canonical = await tenantStorage.run({ tenantId }, () =>
+    models.Role.findOne({ name: 'ADMIN' }).lean().exec(),
+  );
+  await expect(
+    runAsSystem(() =>
+      merge().prepare({
+        roleName: 'ADMIN',
+        legacyId: legacy._id.toString(),
+        canonicalId: canonical!._id.toString(),
+        tenantId,
+      }),
+    ),
+  ).rejects.toThrow('ADMIN_ROLE_MERGE_PERMISSIONS_CHANGED');
+});
+
+test('legacy member assignment fences the canonical roles without changing identity scope', async () => {
+  await runAsSystem(() =>
+    roles.updateUsersRoleByIds([legacyUserId.toString()], 'ADMIN', { expectedTenantId: null }),
+  );
+  const user = await runAsSystem(() => models.User.findById(legacyUserId).lean().exec());
+  expect(user?.role).toBe('ADMIN');
+  expect(user?.tenantId).toBeUndefined();
+});
+
+test('other tenant system roles remain visible and retain their own permissions', async () => {
+  await tenantStorage.run({ tenantId: 'other-tenant' }, async () => {
+    await models.Role.create({ name: 'USER', permissions: { LEAF_WHATSAPP: { READ: false } } });
+    await models.Role.create({ name: 'ADMIN', permissions: { LEAF_VOICE: { READ: false } } });
+    expect((await roles.getRoleByName('USER')).permissions.LEAF_WHATSAPP?.READ).toBe(false);
+    expect((await roles.getRoleByName('ADMIN')).permissions.LEAF_VOICE?.READ).toBe(false);
+  });
+  const list = await runAsSystem(() => roles.listRoles());
+  expect(
+    list
+      .filter((role) => role.tenantId === 'other-tenant')
+      .map((role) => role.name)
+      .sort(),
+  ).toEqual(['ADMIN', 'USER']);
+});
+
+test('migration supports explicit null base tenant and rollback preserves null exactly', async () => {
+  await runAsSystem(async () => {
+    await models.Role.collection.updateOne({ _id: legacyId }, { $set: { tenantId: null } });
+  });
+  const methods = merge();
+  const plan = await runAsSystem(() =>
+    methods.prepare({
+      legacyId: legacyId.toString(),
+      canonicalId: canonicalId.toString(),
+      tenantId,
+    }),
+  );
+  const receipt = await runAsSystem(() => methods.apply(plan));
+  await runAsSystem(() => methods.rollback(receipt));
+  const restored = await models.Role.collection.findOne({ _id: legacyId });
+  expect(Object.prototype.hasOwnProperty.call(restored, 'tenantId')).toBe(true);
+  expect(restored?.tenantId).toBeNull();
+});
+
+test('migration CAS rejects changing legacy scope from missing to null after prepare', async () => {
+  const methods = merge();
+  const plan = await runAsSystem(() =>
+    methods.prepare({
+      legacyId: legacyId.toString(),
+      canonicalId: canonicalId.toString(),
+      tenantId,
+    }),
+  );
+  await models.Role.collection.updateOne({ _id: legacyId }, { $set: { tenantId: null } });
+  await expect(runAsSystem(() => methods.apply(plan))).rejects.toThrow(
+    'USER_ROLE_MERGE_LEGACY_CHANGED',
+  );
+});
+
+test('canonical role membership includes both mapped scopes and excludes another tenant', async () => {
+  await tenantStorage.run({ tenantId: 'other-tenant' }, () =>
+    models.User.create({
+      name: 'Other',
+      email: 'other@test.invalid',
+      role: 'USER',
+      provider: 'local',
+    }),
+  );
+  const [users, total] = await runAsSystem(() =>
+    Promise.all([roles.listUsersByRoleId(canonicalId), roles.countUsersByRoleId(canonicalId)]),
+  );
+  expect(users.map((user) => user._id.toString()).sort()).toEqual(
+    [legacyUserId.toString(), scopedUserId.toString()].sort(),
+  );
+  expect(total).toBe(2);
+  expect(await runAsSystem(() => roles.roleAllowsMemberScope(canonicalId, null))).toBe(true);
+  expect(await runAsSystem(() => roles.roleAllowsMemberScope(canonicalId, tenantId))).toBe(true);
+  expect(await runAsSystem(() => roles.roleAllowsMemberScope(canonicalId, 'other-tenant'))).toBe(
+    false,
+  );
+});
+
+test('mapped member cannot remove the last ADMIN in the member scope', async () => {
+  await runAsSystem(() =>
+    models.User.updateOne({ _id: legacyUserId }, { $set: { role: 'ADMIN' } }),
+  );
+  await expect(
+    runAsSystem(() =>
+      roles.updateUsersRoleByIds([legacyUserId.toString()], 'USER', {
+        expectedCurrentRole: 'ADMIN',
+        expectedTenantId: null,
+        minimumRemainingInRole: 1,
+      }),
+    ),
+  ).rejects.toThrow();
+  expect((await runAsSystem(() => models.User.findById(legacyUserId).lean().exec()))?.role).toBe(
+    'ADMIN',
+  );
+});

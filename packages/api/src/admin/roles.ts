@@ -255,6 +255,11 @@ export interface AdminRolesDeps {
     roleId: Types.ObjectId | string,
     options?: { limit?: number; offset?: number },
   ) => Promise<IUser[]>;
+  countUsersByRoleId: (roleId: Types.ObjectId | string) => Promise<number>;
+  roleAllowsMemberScope: (
+    roleId: Types.ObjectId | string,
+    tenantId: string | null,
+  ) => Promise<boolean>;
   countRolesByNameInScope: (roleName: string, tenantId: string | null) => Promise<number>;
   countUsersByRoleInScope: (roleName: string, tenantId: string | null) => Promise<number>;
   /** Removes the per-principal config override (keyed by type + name, not ObjectId). */
@@ -334,6 +339,8 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     listUsersByRole,
     countUsersByRole,
     listUsersByRoleId,
+    countUsersByRoleId,
+    roleAllowsMemberScope,
     countRolesByNameInScope,
     countUsersByRoleInScope,
     deleteConfig,
@@ -1044,7 +1051,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       }
       const { limit, offset } = parsePagination(req.query);
       const users = await listUsersByRoleId(roleId, { limit, offset });
-      const total = await countUsersByRoleInScope(role.name, role.tenantId ?? null);
+      const total = await countUsersByRoleId(roleId);
       const members: AdminMember[] = users.map((u) => ({
         userId: u._id?.toString() ?? '',
         name: u.name ?? u._id?.toString() ?? '',
@@ -1080,20 +1087,23 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(403).json({ error: 'Cannot directly assign members to a system role' });
       }
       const user = await findUser({ _id: userId });
-      if (!user || (user.tenantId ?? null) !== tenantId)
+      if (!user || !(await roleAllowsMemberScope(roleId, user.tenantId ?? null)))
         return res.status(404).json({ error: 'User not found' });
+      const memberTenant = user.tenantId ?? null;
       if (user.role === role.name) return res.status(200).json({ success: true });
 
       const movesLastAdmin = user.role === SystemRoles.ADMIN && role.name !== SystemRoles.ADMIN;
-      if (movesLastAdmin && (await countUsersByRoleInScope(SystemRoles.ADMIN, tenantId)) <= 1) {
+      if (movesLastAdmin && (await countUsersByRoleInScope(SystemRoles.ADMIN, memberTenant)) <= 1) {
         return res.status(400).json({ error: 'Cannot remove the last admin user' });
       }
-      await inRoleScope(role, async () =>
-        updateUsersRoleByIds([userId], role.name, {
-          expectedCurrentRole: user.role ?? null,
-          expectedTenantId: tenantId,
-          ...(movesLastAdmin ? { minimumRemainingInRole: 1 } : {}),
-        }),
+      await tenantStorage.run(
+        { ...tenantStorage.getStore(), tenantId: memberTenant ?? SYSTEM_TENANT_ID },
+        async () =>
+          updateUsersRoleByIds([userId], role.name, {
+            expectedCurrentRole: user.role ?? null,
+            expectedTenantId: memberTenant,
+            ...(movesLastAdmin ? { minimumRemainingInRole: 1 } : {}),
+          }),
       );
       await emitAudit(req, {
         action: 'role.member_added',
@@ -1138,32 +1148,35 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(403).json({ error: 'Cannot remove members from a system role' });
       }
       const user = await findUser({ _id: userId });
-      if (!user || (user.tenantId ?? null) !== tenantId)
+      if (!user || !(await roleAllowsMemberScope(roleId, user.tenantId ?? null)))
         return res.status(404).json({ error: 'User not found' });
+      const memberTenant = user.tenantId ?? null;
       if (user.role !== role.name)
         return res.status(400).json({ error: 'User is not a member of this role' });
 
       const protectsLastAdmin = role.name === SystemRoles.ADMIN;
-      if (protectsLastAdmin && (await countUsersByRoleInScope(role.name, tenantId)) <= 1) {
+      if (protectsLastAdmin && (await countUsersByRoleInScope(role.name, memberTenant)) <= 1) {
         return res.status(400).json({ error: 'Cannot remove the last admin user' });
       }
       // User.role stores a role name, so removing a tenant member requires a
       // USER role in that same trusted tenant scope. getRoleByName creates a
       // missing system role within the active tenant ALS; never fall back to a
       // global USER role for a tenant user.
-      const userRole = await inRoleScope(
-        role,
-        async () => await getRoleByName(SystemRoles.USER, null, tenantId === null),
+      const userRole = await tenantStorage.run(
+        { ...tenantStorage.getStore(), tenantId: memberTenant ?? SYSTEM_TENANT_ID },
+        async () => await getRoleByName(SystemRoles.USER),
       );
-      if (!userRole || (userRole.tenantId ?? null) !== tenantId) {
+      if (!userRole || !(await roleAllowsMemberScope(userRole._id, memberTenant))) {
         return res.status(409).json({ error: 'A USER role is unavailable in this scope' });
       }
-      await inRoleScope(role, async () =>
-        updateUsersRoleByIds([userId], SystemRoles.USER, {
-          expectedCurrentRole: role.name,
-          expectedTenantId: tenantId,
-          ...(protectsLastAdmin ? { minimumRemainingInRole: 1 } : {}),
-        }),
+      await tenantStorage.run(
+        { ...tenantStorage.getStore(), tenantId: memberTenant ?? SYSTEM_TENANT_ID },
+        async () =>
+          updateUsersRoleByIds([userId], SystemRoles.USER, {
+            expectedCurrentRole: role.name,
+            expectedTenantId: memberTenant,
+            ...(protectsLastAdmin ? { minimumRemainingInRole: 1 } : {}),
+          }),
       );
       await emitAudit(req, {
         action: 'role.member_removed',

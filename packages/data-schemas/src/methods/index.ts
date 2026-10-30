@@ -74,6 +74,11 @@ import {
 import { createTokenMethods, type TokenMethods } from './token';
 import { createTokenListMethods, type TokenListMethods } from './tokenList';
 import { createRoleMethods, RoleConflictError } from './role';
+export { createUserRoleMergeMethods, UserRoleMergeError } from './roleMerge';
+export type { UserRoleMergePlan, UserRoleMergeReceipt, UserRoleMergeDeps } from './roleMerge';
+export { createUserRoleMergeFileOperator } from '../migrations/userRole';
+export type { UserRoleMergeOperatorOptions } from '../migrations/userRole';
+export type { UserRoleDirectory, UserRoleDirectoryReader } from './roleDirectory';
 import { createKeyMethods, type KeyMethods } from './key';
 import { createFileMethods } from './file';
 /* Memories */
@@ -405,6 +410,7 @@ export interface CreateMethodsDeps {
   removeAllPermissions?: (params: { resourceType: string; resourceId: unknown }) => Promise<void>;
   /** Returns a cache store for the given key. From getLogStores. */
   getCache?: RoleDeps['getCache'];
+  getUserRoleDirectory?: RoleDeps['getUserRoleDirectory'];
   /** Resolves only the base deployment's aggregate MCP App persistence limit. */
   getMCPAppMessageBudget?: () => Promise<number | undefined>;
   /** Recognizes agent skill IDs supplied by an external, non-database registry. */
@@ -579,9 +585,13 @@ export function createMethods(
   // are created before prompt methods so prompt methods can resolve ACL principals.
   // The membership hook is late-bound: prompt methods do not exist yet here.
   const promptAccessInvalidator: { current?: () => Promise<void> } = {};
-  const roleDeps: RoleDeps = { getCache: deps.getCache };
+  const roleDeps: RoleDeps = {
+    getCache: deps.getCache,
+    getUserRoleDirectory: deps.getUserRoleDirectory,
+  };
   const userGroupDeps: UserGroupDeps = {
     getCache: deps.getCache,
+    getUserRoleDirectory: deps.getUserRoleDirectory,
     onMemberGroupsInvalidated: () => promptAccessInvalidator.current?.(),
   };
   const roleMethods = createRoleMethods(mongoose, roleDeps);
@@ -684,7 +694,7 @@ export function createMethods(
     /* Config */
     ...createConfigMethods(mongoose),
     /* MCP authority proofs */
-    ...createMCPAuthorityMethods(mongoose),
+    ...createMCPAuthorityMethods(mongoose, { getUserRoleDirectory: deps.getUserRoleDirectory }),
     /* Insights */
     ...createInsightsMethods(mongoose),
     ...createUsageMetricsMethods(mongoose),

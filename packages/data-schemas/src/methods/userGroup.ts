@@ -4,13 +4,16 @@ import { CacheKeys, PrincipalType, SystemRoles } from 'librechat-data-provider';
 import type { TPrincipalSearchResult } from 'librechat-data-provider';
 import type { Model, ClientSession, FilterQuery } from 'mongoose';
 import type { CacheStore, IGroup, IRole, IUser } from '~/types';
+import type { UserRoleDirectoryReader } from './roleDirectory';
 import { buildUserSearchFilter, scoreSearchMatch, buildGroupSearchFilter } from '~/utils/search';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { scopedCacheKey } from '~/config/tenantContext';
+import { createRoleDirectory } from './roleDirectory';
 import { escapeRegExp } from '~/utils/string';
 import logger from '~/config/winston';
 
 export interface UserGroupDeps {
+  getUserRoleDirectory?: UserRoleDirectoryReader;
   /** Returns the USER_PRINCIPALS cache store when principal caching is enabled. From getLogStores. */
   getCache?: (key: string) => CacheStore | undefined;
   /**
@@ -400,8 +403,7 @@ function collectMemberIdsFromGroupUpdate(update: Record<string, unknown>): {
     } else if (operator === '$addToSet' || operator === '$push' || operator === '$pull') {
       indeterminate = !collect(memberValue) || indeterminate;
     } else if (operator === '$pullAll') {
-      indeterminate =
-        !Array.isArray(memberValue) || !memberValue.every(collect) || indeterminate;
+      indeterminate = !Array.isArray(memberValue) || !memberValue.every(collect) || indeterminate;
     } else {
       /** Wholesale replacement ($set, $unset, direct assignment): affected members are unknown. */
       indeterminate = true;
@@ -523,6 +525,7 @@ export function createUserGroupMethods(
     session?: ClientSession,
   ) => Promise<{ group: IGroup | null; changed: boolean }>;
 } {
+  const roleDirectory = createRoleDirectory(deps.getUserRoleDirectory);
   const getPrincipalsCache = (): CacheStore | undefined =>
     deps.getCache?.(CacheKeys.USER_PRINCIPALS);
 
@@ -1327,7 +1330,11 @@ export function createUserGroupMethods(
       const Role = mongoose.models.Role as Model<IRole>;
       if (Role) {
         const regex = new RegExp(escapedPattern, 'i');
-        const roleQuery = Role.find({ name: regex }).select('name').limit(limitPerType);
+        const roleQuery = Role.find({
+          $and: [{ name: regex }, await roleDirectory.listFilter()],
+        })
+          .select('name')
+          .limit(limitPerType);
 
         if (session) {
           roleQuery.session(session);

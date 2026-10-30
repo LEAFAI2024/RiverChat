@@ -32,7 +32,9 @@ import type {
   MCPAuthorityImmutableConfig,
   MCPAuthorityServerSource,
 } from '~/types';
+import type { UserRoleDirectoryReader } from './roleDirectory';
 import { BASE_CONFIG_PRINCIPAL_ID } from '~/admin/capabilities';
+import { createRoleDirectory } from './roleDirectory';
 import { MCP_AUTHORITY_PROOF_VERSION } from '~/types';
 import { getTenantId } from '~/config/tenantContext';
 import logger from '~/config/winston';
@@ -169,6 +171,7 @@ const MAX_MCP_AUTHORITY_CONFIG_TOMBSTONES = 64;
 export type MCPAuthorityMethods = MCPAuthorityDatabaseMethods;
 
 export interface MCPAuthorityMethodHooks {
+  getUserRoleDirectory?: UserRoleDirectoryReader;
   afterPrincipalSnapshot?: () => void | Promise<void>;
   /** Overrides the cooldown that throttles snapshot-namespace preflight
    * retries after a failure. Tests use it to exercise both sides of the
@@ -1039,6 +1042,7 @@ export function createMCPAuthorityMethods(
   mongoose: typeof import('mongoose'),
   hooks: MCPAuthorityMethodHooks = {},
 ): MCPAuthorityDatabaseMethods {
+  const roleDirectory = createRoleDirectory(hooks.getUserRoleDirectory);
   let snapshotNamespacesReady: Promise<void> | undefined;
   let snapshotNamespacesFailure: { error: unknown; at: number } | undefined;
   const namespaceRetryCooldownMs =
@@ -1138,12 +1142,23 @@ export function createMCPAuthorityMethods(
       .select('_id source idOnTheSource createdAt updatedAt')
       .limit(MAX_MCP_AUTHORITY_GROUPS + 1)
       .setOptions({ singleBatch: true });
-    const roleQuery = Role.findOne({ name: roleName, ...tenantScope }).select(
-      '_id name permissions.MCP_SERVERS.USE',
-    );
     const groupCount = await pinAuthoritativeRead(groupCountQuery, session);
     const groups = await pinAuthoritativeRead(groupQuery, session).lean<GroupProjection[]>();
-    const role = await pinAuthoritativeRead(roleQuery, session).lean<RoleProjection>();
+    const role = await roleDirectory.run(
+      roleName,
+      async () => {
+        const roleTenantId = await roleDirectory.resolve(roleName, { tenantId });
+        const definitionScope =
+          roleTenantId === undefined
+            ? { tenantId: { $exists: false as const } }
+            : { tenantId: roleTenantId };
+        const query = Role.findOne({ name: roleName, ...definitionScope }).select(
+          '_id name permissions.MCP_SERVERS.USE',
+        );
+        return pinAuthoritativeRead(query, session).lean<RoleProjection>();
+      },
+      { tenantId },
+    );
     assertCompleteBatch(groups, groupCount, MAX_MCP_AUTHORITY_GROUPS, 'MCP group membership');
     if (!role || role.name !== roleName) {
       reject('role_changed', 'MCP authority role no longer exists');

@@ -19,6 +19,8 @@ const byIdMethods = [
   'listUsersByRoleId',
   'countRolesByNameInScope',
   'countUsersByRoleInScope',
+  'countUsersByRoleId',
+  'roleAllowsMemberScope',
 ] as const;
 type RequiredRoleMethods = Pick<AdminRolesDeps, (typeof byIdMethods)[number]>;
 type Methods = ReturnType<typeof createMethods> & RequiredRoleMethods;
@@ -175,5 +177,65 @@ describe('admin role by ID over HTTP and Mongo', () => {
       (await mongoose.models.Role.collection.findOne({ _id: roleIds.a }))?.permissions.LEAF_NOTEBOOK
         .READ,
     ).toBe(true);
+  });
+  it('manages canonical members across mapped base and tenant while isolating other tenants', async () => {
+    const baseUserId = new mongoose.Types.ObjectId();
+    await mongoose.models.User.collection.insertOne({
+      _id: baseUserId,
+      name: 'Base',
+      email: 'base@example.test',
+      provider: 'local',
+      role: 'USER',
+    });
+    const mappedMethods = createMethods(mongoose, {
+      getUserRoleDirectory: async () => ({ tenantId: 'a', includeLegacyUnscoped: true }),
+    });
+    if (!hasByIdMethods(mappedMethods)) throw new Error('Missing role methods');
+    const handlers = createAdminRolesHandlers({
+      ...mappedMethods,
+      invalidatePromptGroupAccessContext: async () => {},
+    });
+    const mappedApp = express();
+    mappedApp.use(express.json());
+    mappedApp.use((req, _res, next) => {
+      req.user = { _id: actor, id: actor.toString(), role: 'ADMIN' };
+      tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, next);
+    });
+    const bind =
+      (
+        handler: (req: ServerRequest, res: express.Response) => Promise<express.Response>,
+      ): express.RequestHandler =>
+      (req, res, next) => {
+        void handler(req as ServerRequest, res).catch(next);
+      };
+    mappedApp.get('/roles/:roleId/members', bind(handlers.getRoleMembersById));
+    mappedApp.post('/roles/:roleId/members', bind(handlers.addRoleMemberById));
+    mappedApp.delete('/roles/:roleId/members/:userId', bind(handlers.removeRoleMemberById));
+    const users = await request(mappedApp).get(`/roles/${roleIds.a}/members`);
+    expect(users.status).toBe(200);
+    expect(users.body.members.map((member: { userId: string }) => member.userId).sort()).toEqual(
+      [userIds.a.toString(), baseUserId.toString()].sort(),
+    );
+    expect(users.body.total).toBe(2);
+    expect(
+      (
+        await request(mappedApp)
+          .post(`/roles/${roleIds.admin}/members`)
+          .send({ userId: userIds.b.toString() })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await request(mappedApp)
+          .post(`/roles/${roleIds.admin}/members`)
+          .send({ userId: baseUserId.toString() })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await request(mappedApp).delete(`/roles/${roleIds.admin}/members/${baseUserId}`)).status,
+    ).toBe(400);
+    expect((await mongoose.models.User.collection.findOne({ _id: baseUserId }))?.role).toBe(
+      'ADMIN',
+    );
   });
 });

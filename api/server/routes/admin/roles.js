@@ -28,6 +28,8 @@ const handlers = createAdminRolesHandlers({
   updateUsersRoleByIds: db.updateUsersRoleByIds,
   listUsersByRole: db.listUsersByRole,
   listUsersByRoleId: db.listUsersByRoleId,
+  countUsersByRoleId: db.countUsersByRoleId,
+  roleAllowsMemberScope: db.roleAllowsMemberScope,
   countRolesByNameInScope: db.countRolesByNameInScope,
   countUsersByRole: db.countUsersByRole,
   countUsersByRoleInScope: db.countUsersByRoleInScope,

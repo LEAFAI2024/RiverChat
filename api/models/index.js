@@ -5,10 +5,12 @@ const {
   findMatchingPattern,
   isDeploymentSkillId,
   createMessageBudgetReader,
+  createUserRoleDirectoryReader,
 } = require('@librechat/api');
 const getLogStores = require('~/cache/getLogStores');
 
 const messageBudget = createMessageBudgetReader();
+const userRoleDirectory = createUserRoleDirectoryReader();
 
 const methods = createMethods(mongoose, {
   matchModelName,
@@ -16,6 +18,7 @@ const methods = createMethods(mongoose, {
   isExternalSkillId: isDeploymentSkillId,
   getCache: getLogStores,
   getMCPAppMessageBudget: messageBudget.getBudget,
+  getUserRoleDirectory: userRoleDirectory.getDirectory,
 });
 
 const seedDatabase = async () => {
@@ -28,5 +31,6 @@ const seedDatabase = async () => {
 module.exports = {
   ...methods,
   initializeMessageBudget: messageBudget.initialize,
+  initializeUserRoleDirectory: userRoleDirectory.initialize,
   seedDatabase,
 };

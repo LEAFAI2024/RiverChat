@@ -70,6 +70,7 @@ const { getAppConfig, clearAppConfigCache, clearOverrideCache } = createAppConfi
 
 // Config owns the reader; models never import this module to obtain it.
 db.initializeMessageBudget(getAppConfig);
+db.initializeUserRoleDirectory(getAppConfig);
 
 /**
  * Invalidate all config-related caches after an admin config mutation.
