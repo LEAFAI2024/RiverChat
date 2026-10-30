@@ -347,7 +347,7 @@ export function createMessageBudgetReader(): {
 }
 
 /** Startup authority only; a mapping change requires a coordinated restart and cache fence. */
-export function createUserRoleDirectoryReader(): {
+export function createUserRoleDirectoryReader(options?: { leafTenantId?: string }): {
   initialize: (reader: (options?: GetAppConfigOptions) => Promise<AppConfig>) => void;
   getDirectory: () => Promise<UserRoleDirectory | undefined>;
 } {
@@ -362,7 +362,25 @@ export function createUserRoleDirectoryReader(): {
       if (!readConfig) throw new Error('USER_ROLE_DIRECTORY_READER_UNINITIALIZED');
       snapshot ??= readConfig({ baseOnly: true }).then((config) => {
         const policy = config.config.systemRoleDirectory?.user;
-        return policy ? Object.freeze(userRoleDirectorySchema.parse(policy)) : undefined;
+        const configured = policy ? userRoleDirectorySchema.parse(policy) : undefined;
+        if (!options) return configured ? Object.freeze(configured) : undefined;
+        const leafTenantId = options.leafTenantId;
+        if (!leafTenantId) {
+          if (configured) throw new Error('USER_ROLE_DIRECTORY_LEAF_TENANT_REQUIRED');
+          return undefined;
+        }
+        if (leafTenantId.trim() !== leafTenantId || !leafTenantId.trim()) {
+          throw new Error('USER_ROLE_DIRECTORY_LEAF_TENANT_INVALID');
+        }
+        if (
+          configured &&
+          (configured.tenantId !== leafTenantId || !configured.includeLegacyUnscoped)
+        ) {
+          throw new Error('USER_ROLE_DIRECTORY_LEAF_TENANT_MISMATCH');
+        }
+        return Object.freeze(
+          userRoleDirectorySchema.parse({ tenantId: leafTenantId, includeLegacyUnscoped: true }),
+        );
       });
       try {
         return await snapshot;

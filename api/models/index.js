@@ -10,7 +10,9 @@ const {
 const getLogStores = require('~/cache/getLogStores');
 
 const messageBudget = createMessageBudgetReader();
-const userRoleDirectory = createUserRoleDirectoryReader();
+const userRoleDirectory = createUserRoleDirectoryReader({
+  leafTenantId: process.env.LEAF_TENANT_ID,
+});
 
 const methods = createMethods(mongoose, {
   matchModelName,

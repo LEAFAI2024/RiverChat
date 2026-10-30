@@ -71,6 +71,7 @@ function expectGenerationAdvancedBeforeIndexRead(userId: string): void {
 let Role: mongoose.Model<IRole>;
 let User: mongoose.Model<IUser>;
 let getRoleByName: ReturnType<typeof createRoleMethods>['getRoleByName'];
+let getBaseRoleByName: ReturnType<typeof createRoleMethods>['getBaseRoleByName'];
 let findRolesByNames: ReturnType<typeof createRoleMethods>['findRolesByNames'];
 let updateAccessPermissions: ReturnType<typeof createRoleMethods>['updateAccessPermissions'];
 let migrateRoleSchema: ReturnType<typeof createRoleMethods>['migrateRoleSchema'];
@@ -130,6 +131,7 @@ beforeAll(async () => {
   User = mongoose.models.User as mongoose.Model<IUser>;
   const methods = createRoleMethods(mongoose, { getCache: mockGetCache });
   getRoleByName = methods.getRoleByName;
+  getBaseRoleByName = methods.getBaseRoleByName;
   findRolesByNames = methods.findRolesByNames;
   updateAccessPermissions = methods.updateAccessPermissions;
   migrateRoleSchema = methods.migrateRoleSchema;
@@ -2645,11 +2647,11 @@ describe('exact global USER role', () => {
       cache.set(key, value);
     });
     const role = await tenantStorage.run({ tenantId: '__SYSTEM__' }, async () =>
-      getRoleByName('USER', null, true),
+      getBaseRoleByName('USER'),
     );
     expect(role.tenantId).toBeNull();
     expect(role._id.toString()).not.toBe(tenantRole._id.toString());
-    expect(cache.get('USER')?.tenantId).toBeNull();
+    expect(cache.get('USER')?._id.toString()).toBe(tenantRole._id.toString());
     expect(await Role.collection.countDocuments({ name: 'USER', tenantId })).toBe(1);
     expect(await Role.collection.countDocuments({ name: 'USER', tenantId: null })).toBe(1);
   });

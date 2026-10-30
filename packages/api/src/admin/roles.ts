@@ -200,11 +200,7 @@ type AdminRoleDeletionArgument = Types.ObjectId | string | AdminRoleDeletionOpti
 export interface AdminRolesDeps {
   listRoles: (options?: { limit?: number; offset?: number }) => Promise<RoleListItem[]>;
   countRoles: () => Promise<number>;
-  getRoleByName: (
-    name: string,
-    fields?: string | string[] | null,
-    exactGlobal?: boolean,
-  ) => Promise<IRole | null>;
+  getRoleByName: (name: string, fields?: string | string[] | null) => Promise<IRole | null>;
   getRoleById: (roleId: Types.ObjectId | string) => Promise<IRole | null>;
   createRoleByName: (roleData: Partial<IRole>) => Promise<IRole>;
   updateRoleByName: (name: string, updates: Partial<IRole>) => Promise<IRole | null>;
@@ -1213,11 +1209,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
 }
 
 export interface RolePermissionsUpdateDeps {
-  getRoleByName: (
-    name: string,
-    fields?: string | string[] | null,
-    exactGlobal?: boolean,
-  ) => Promise<IRole | null>;
+  getRoleByName: (name: string, fields?: string | string[] | null) => Promise<IRole | null>;
   updateRoleByName: (name: string, updates: Partial<IRole>) => Promise<IRole | null>;
   recordAuditEntry?: RecordAuditEntry;
   /** When true, a failed audit write surfaces as a 5xx after the update has

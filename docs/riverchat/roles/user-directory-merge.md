@@ -1,19 +1,16 @@
 # USER role directory consolidation
 
-The USER and ADMIN definitions can share one explicitly selected identity tenant while existing users
-retain their original identity and native content namespaces. This is not a tenant migration.
-All ordinary role configuration remains unchanged unless `systemRoleDirectory.user` is set. This existing configuration now maps both USER and ADMIN; deploy it only after validating both canonical definitions.
+The USER and ADMIN definitions share the verified `LEAF_TENANT_ID` definition while local
+and LEAF users retain their original identity and content namespaces. This is not a user or
+tenant migration. The host derives the canonical mapping from that existing deployment setting;
+no tenant value is embedded in source. If `systemRoleDirectory.user` is also configured, it must
+match that tenant and include the unscoped identities, otherwise startup fails. Deployments without
+a LEAF tenant and without a directory policy retain their existing independent behavior.
 
-The deployment configuration accepts:
-
-- `tenantId`: the verified identity tenant containing the retained USER definition.
-- `includeLegacyUnscoped`: explicitly authorizes legacy users with an absent identity tenant
-  and the system administrator to use that definition. Its default is false.
-
-The mapping is startup authority. Changing it requires coordinated restart and cache fencing;
-per-user configuration overrides cannot select a different directory. Ordinary USER permission
-changes still use the admin role editor and the canonical role cache. Other tenant identities
-continue to use their own USER definitions. No User document or content ownership is rewritten.
+Before enabling the candidate, verify the selected USER permissions against the approved Teow
+snapshot and ADMIN voice READ against the approved setting. The canonical records must exist;
+startup fails if they are missing. Other tenant identities and custom roles keep their own scope.
+Older application versions do not enforce this mapping, so they cannot run during a merged rollout.
 
 ## Current deployment status
 

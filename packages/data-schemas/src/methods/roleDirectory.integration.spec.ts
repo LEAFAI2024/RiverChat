@@ -847,3 +847,36 @@ test('the real operator refuses Windows record storage without an ACL verifier',
     await rmdir(recordDirectory);
   }
 });
+
+test('local and LEAF name reads, base startup reads and permission writes share one system role', async () => {
+  for (const name of ['USER', 'ADMIN'] as const) {
+    const local = await roles.getRoleByName(name);
+    const leaf = await tenantStorage.run({ tenantId }, () => roles.getRoleByName(name));
+    const system = await runAsSystem(() => roles.getBaseRoleByName(name));
+    expect(local._id.toString()).toBe(leaf._id.toString());
+    expect(system._id.toString()).toBe(leaf._id.toString());
+  }
+  await runAsSystem(() =>
+    roles.updateBaseAccessPermissions('USER', { LEAF_WHATSAPP: { READ: false } }),
+  );
+  expect((await roles.getRoleByName('USER')).permissions.LEAF_WHATSAPP?.READ).toBe(false);
+  expect(
+    (await tenantStorage.run({ tenantId }, () => roles.getRoleByName('USER'))).permissions
+      .LEAF_WHATSAPP?.READ,
+  ).toBe(false);
+  await tenantStorage.run({ tenantId }, () =>
+    roles.updateAccessPermissions('USER', { LEAF_WHATSAPP: { READ: true } }),
+  );
+  expect((await roles.getRoleByName('USER')).permissions.LEAF_WHATSAPP?.READ).toBe(true);
+});
+
+test('obsolete base system role ID cannot be read or edited after canonical mapping is enabled', async () => {
+  expect(await runAsSystem(() => roles.getRoleById(legacyId))).toBeNull();
+  expect(
+    await runAsSystem(() => roles.updateRoleById(legacyId, { description: 'must not change' })),
+  ).toBeNull();
+  const old = await runAsSystem(() => models.Role.collection.findOne({ _id: legacyId }));
+  expect(old?.description).toBe('Legacy definition');
+  const retained = await runAsSystem(() => roles.getRoleById(canonicalId));
+  expect(retained?._id.toString()).toBe(canonicalId.toString());
+});

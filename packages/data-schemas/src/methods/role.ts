@@ -302,11 +302,7 @@ export function createRoleMethods(
   }) => Promise<Pick<IRole, '_id' | 'name' | 'description' | 'tenantId'>[]>;
   countRoles: () => Promise<number>;
   initializeRoles: () => Promise<void>;
-  getRoleByName: (
-    roleName: string,
-    fieldsToSelect?: string | string[] | null,
-    exactGlobal?: boolean,
-  ) => Promise<IRole>;
+  getRoleByName: (roleName: string, fieldsToSelect?: string | string[] | null) => Promise<IRole>;
   getBaseRoleByName: (
     roleName: string,
     fieldsToSelect?: string | string[] | null,
@@ -833,7 +829,10 @@ export function createRoleMethods(
       return null;
     }
     const Role = mongoose.models.Role as Model<IRole>;
-    return await Role.findById(new mongoose.Types.ObjectId(normalizedId)).exec();
+    const role = await Role.findById(new mongoose.Types.ObjectId(normalizedId)).exec();
+    // An obsolete base system-role ID must not provide a second editing path.
+    if (role && role.tenantId == null && (await directory.mapped(role.name))) return null;
+    return role;
   }
 
   async function countRoles(): Promise<number> {
@@ -849,12 +848,8 @@ export function createRoleMethods(
   async function getRoleByName(
     roleName: string,
     fieldsToSelect: string | string[] | null = null,
-    exactGlobal = false,
     baseOnly = false,
   ): Promise<IRole> {
-    if (exactGlobal && getTenantId() !== SYSTEM_TENANT_ID) {
-      throw new RoleConflictError('Exact global role lookup requires system scope.');
-    }
     let cache: CacheStore | undefined;
     try {
       cache = deps.getCache?.(CacheKeys.ROLES);
@@ -878,7 +873,7 @@ export function createRoleMethods(
     if (!baseOnly && !unscopedBase && cache && canUseSharedCache && cache.crossProcess) {
       try {
         const cachedRole = await cache.get(cacheKey);
-        if (cachedRole && (!exactGlobal || (cachedRole as IRole).tenantId == null)) {
+        if (cachedRole) {
           return cachedRole as IRole;
         }
       } catch (error) {
@@ -890,7 +885,7 @@ export function createRoleMethods(
       const Role = mongoose.models.Role;
       const filter = {
         name: roleName,
-        ...(baseOnly || exactGlobal || unscopedBase ? { tenantId: null } : {}),
+        ...(baseOnly || unscopedBase ? { tenantId: null } : {}),
       };
       let query = Role.findOne(filter);
       if (fieldsToSelect) {
@@ -980,7 +975,7 @@ export function createRoleMethods(
       return await withRoleCacheLocks(cache, [roleName], async (assertLockOwnership) => {
         try {
           const cachedRole = await cache.get(cacheKey);
-          if (cachedRole && (!exactGlobal || (cachedRole as IRole).tenantId == null)) {
+          if (cachedRole) {
             return cachedRole as IRole;
           }
         } catch (error) {
@@ -2458,7 +2453,7 @@ export function createRoleMethods(
     assertBaseRoleContext();
     if (await directory.mapped(roleName))
       return directory.run(roleName, () => getRoleByName(roleName, fieldsToSelect));
-    return getRoleByName(roleName, fieldsToSelect, false, true);
+    return getRoleByName(roleName, fieldsToSelect, true);
   }
 
   async function updateBaseAccessPermissions(
@@ -2568,10 +2563,7 @@ export function createRoleMethods(
     listRoles,
     countRoles,
     initializeRoles,
-    getRoleByName: (name, fields, exactGlobal) =>
-      exactGlobal
-        ? getRoleByName(name, fields, exactGlobal)
-        : directory.run(name, () => getRoleByName(name, fields)),
+    getRoleByName: (name, fields) => directory.run(name, () => getRoleByName(name, fields)),
     getBaseRoleByName,
     getRoleById,
     findRolesByNames: async (names, fields) => {

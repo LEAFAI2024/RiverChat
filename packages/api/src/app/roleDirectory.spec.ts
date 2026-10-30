@@ -42,3 +42,43 @@ test('present but invalid directory configuration is rejected instead of treated
   );
   await expect(reader.getDirectory()).rejects.toThrow();
 });
+
+test('LEAF tenant authority maps local and LEAF system roles without a second configuration', async () => {
+  const reader = createUserRoleDirectoryReader({ leafTenantId: 'verified-leaf' });
+  reader.initialize(jest.fn().mockResolvedValue({ config: {} }));
+  expect(await reader.getDirectory()).toEqual({
+    tenantId: 'verified-leaf',
+    includeLegacyUnscoped: true,
+  });
+});
+
+test.each([
+  [
+    { tenantId: 'other-tenant', includeLegacyUnscoped: true },
+    'USER_ROLE_DIRECTORY_LEAF_TENANT_MISMATCH',
+  ],
+  [
+    { tenantId: 'verified-leaf', includeLegacyUnscoped: false },
+    'USER_ROLE_DIRECTORY_LEAF_TENANT_MISMATCH',
+  ],
+])('conflicting role directory configuration fails closed', async (policy, error) => {
+  const reader = createUserRoleDirectoryReader({ leafTenantId: 'verified-leaf' });
+  reader.initialize(
+    jest.fn().mockResolvedValue({ config: { systemRoleDirectory: { user: policy } } }),
+  );
+  await expect(reader.getDirectory()).rejects.toThrow(error);
+});
+
+test('a configured LEAF directory requires its authoritative identity tenant', async () => {
+  const reader = createUserRoleDirectoryReader({});
+  reader.initialize(
+    jest
+      .fn()
+      .mockResolvedValue({
+        config: {
+          systemRoleDirectory: { user: { tenantId: 'verified-leaf', includeLegacyUnscoped: true } },
+        },
+      }),
+  );
+  await expect(reader.getDirectory()).rejects.toThrow('USER_ROLE_DIRECTORY_LEAF_TENANT_REQUIRED');
+});
