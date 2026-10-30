@@ -71,6 +71,10 @@ function isQueuedEntry(value: unknown): value is QueuedEntry {
     'audio_current_time',
     'audio_ready_state',
     'sample_interval_ms',
+    'sample_rms',
+    'sample_peak',
+    'input_output_envelope_correlation',
+    'input_output_lag_ms',
   ]);
   if (!Object.keys(value).every((key) => allowedKeys.has(key))) return false;
   return (
@@ -162,7 +166,21 @@ function isQueuedEntry(value: unknown): value is QueuedEntry {
         candidate >= 0 &&
         candidate <= 4,
     ) &&
-    optional('sample_interval_ms', nonNegative)
+    optional('sample_interval_ms', nonNegative) &&
+    optional('sample_rms', nonNegative) &&
+    optional('sample_peak', nonNegative) &&
+    optional(
+      'input_output_envelope_correlation',
+      (candidate) =>
+        typeof candidate === 'number' &&
+        Number.isFinite(candidate) &&
+        candidate >= -1 &&
+        candidate <= 1,
+    ) &&
+    optional(
+      'input_output_lag_ms',
+      (candidate) => typeof candidate === 'number' && Number.isFinite(candidate),
+    )
   );
 }
 

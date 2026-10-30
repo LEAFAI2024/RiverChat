@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createVoiceJournal, voiceJournalBatch } from './journal';
 
 const owner = {
@@ -173,6 +173,39 @@ it('preserves observed playback state and rejects invalid media measurements', (
     { ...playback, audio_ready_state: 1.5 },
     { ...playback, sample_interval_ms: -1 },
     { ...playback, sample_interval_ms: NaN },
+  ]) {
+    expect(
+      voiceJournalBatch.safeParse({ conversation_id: conversationId, events: [invalid] }).success,
+    ).toBe(false);
+  }
+});
+
+it('persists numeric input/playback correlation without accepting audio content', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'riverchat-voice-levels-'));
+  const diagnostics = {
+    ...event,
+    event: 'benchmark.input_output_correlation',
+    request_id: '953ef2e5-d9a5-4cca-9d00-7f996791d210',
+    sample_rms: 0.025,
+    sample_peak: 0.12,
+    input_output_envelope_correlation: 0.87,
+    input_output_lag_ms: -46.5,
+  };
+  try {
+    const parsed = voiceJournalBatch.parse({
+      conversation_id: conversationId,
+      events: [diagnostics],
+    });
+    await createVoiceJournal(root).append(owner, sessionId, conversationId, parsed.events);
+    const rows = await createVoiceJournal(root).read(owner, sessionId, 0);
+    expect(rows[0].event).toMatchObject(diagnostics);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+  for (const invalid of [
+    { ...diagnostics, input_output_envelope_correlation: 1.1 },
+    { ...diagnostics, sample_rms: -0.1 },
+    { ...diagnostics, pcm: 'raw audio must not be journaled' },
   ]) {
     expect(
       voiceJournalBatch.safeParse({ conversation_id: conversationId, events: [invalid] }).success,

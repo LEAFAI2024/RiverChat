@@ -1,6 +1,12 @@
 type Channel = 'input' | 'remote' | 'output' | 'output_input';
 type Event = 'start' | 'end' | 'track_removed' | 'unavailable';
-type Mark = (event: string, sampleIntervalMs?: number, errorCode?: string) => void;
+type Levels = {
+  sample_rms?: number;
+  sample_peak?: number;
+  input_output_envelope_correlation?: number;
+  input_output_lag_ms?: number;
+};
+type Mark = (event: string, sampleIntervalMs?: number, errorCode?: string, levels?: Levels) => void;
 
 const START_RMS = 0.01;
 const END_RMS = 0.005;
@@ -21,9 +27,56 @@ export function createVoicePcmBenchmark(mark: Mark) {
   let disposal: Promise<void> | undefined;
   const probes = new Map<Channel, Probe>();
   const capturedStreams = new Map<Channel, MediaStream>();
+  const envelopes: Array<{ input: number; output: number; time: number }> = [];
+  let lastCorrelation = 0;
 
-  const event = (channel: Channel, name: Event, sampleIntervalMs?: number, errorCode?: string) =>
-    mark(`benchmark.${channel}_${name}`, sampleIntervalMs, errorCode);
+  const event = (
+    channel: Channel,
+    name: Event,
+    sampleIntervalMs?: number,
+    errorCode?: string,
+    levels?: Levels,
+  ) => {
+    const eventName = `benchmark.${channel}_${name}`;
+    if (levels) mark(eventName, sampleIntervalMs, errorCode, levels);
+    else mark(eventName, sampleIntervalMs, errorCode);
+  };
+
+  const correlateEnvelopes = () => {
+    if (envelopes.length < 24) return undefined;
+    let best = { correlation: -1, lag: 0 };
+    for (let lag = -24; lag <= 24; lag++) {
+      const pairs: Array<[number, number]> = [];
+      for (let index = 0; index < envelopes.length; index++) {
+        const inputIndex = index + lag;
+        if (inputIndex >= 0 && inputIndex < envelopes.length) {
+          pairs.push([envelopes[inputIndex].input, envelopes[index].output]);
+        }
+      }
+      if (pairs.length < 12) continue;
+      const inputMean = pairs.reduce((sum, pair) => sum + pair[0], 0) / pairs.length;
+      const outputMean = pairs.reduce((sum, pair) => sum + pair[1], 0) / pairs.length;
+      let covariance = 0;
+      let inputVariance = 0;
+      let outputVariance = 0;
+      for (const [input, output] of pairs) {
+        const inputDelta = input - inputMean;
+        const outputDelta = output - outputMean;
+        covariance += inputDelta * outputDelta;
+        inputVariance += inputDelta * inputDelta;
+        outputVariance += outputDelta * outputDelta;
+      }
+      const denominator = Math.sqrt(inputVariance * outputVariance);
+      const correlation = denominator > 1e-12 ? covariance / denominator : -1;
+      if (correlation > best.correlation) best = { correlation, lag };
+    }
+    const first = envelopes[0];
+    const last = envelopes[envelopes.length - 1];
+    const interval = (last.time - first.time) / (envelopes.length - 1);
+    return best.correlation < 0
+      ? undefined
+      : { correlation: best.correlation, lagMs: best.lag * interval };
+  };
 
   const stopSampling = () => {
     if (frame !== undefined) cancelAnimationFrame(frame);
@@ -45,6 +98,7 @@ export function createVoicePcmBenchmark(mark: Mark) {
       probe.source.disconnect();
       probe.analyser.disconnect();
       probes.delete(channel);
+      envelopes.length = 0;
       event(channel, 'track_removed');
     }
     if (capturedStream) {
@@ -82,23 +136,53 @@ export function createVoicePcmBenchmark(mark: Mark) {
     }
     const interval = lastSample === undefined ? undefined : now - lastSample;
     lastSample = now;
+    let inputRms: number | undefined;
+    let outputRms: number | undefined;
     for (const [channel, probe] of probes) {
       try {
         probe.analyser.getFloatTimeDomainData(probe.samples);
         let sum = 0;
-        for (const value of probe.samples) sum += value * value;
+        let peak = 0;
+        for (const value of probe.samples) {
+          sum += value * value;
+          peak = Math.max(peak, Math.abs(value));
+        }
         const rms = Math.sqrt(sum / probe.samples.length);
         if (!probe.active && rms >= START_RMS) {
           probe.active = true;
-          event(channel, 'start', interval);
+          event(channel, 'start', interval, undefined, { sample_rms: rms, sample_peak: peak });
         } else if (probe.active && rms < END_RMS) {
           probe.active = false;
-          event(channel, 'end', interval);
+          event(channel, 'end', interval, undefined, { sample_rms: rms, sample_peak: peak });
         }
+        if (channel === 'input') inputRms = rms;
+        if (channel === 'output') outputRms = rms;
       } catch {
         event(channel, 'unavailable', interval, 'VOICE_BENCHMARK_SAMPLE_FAILED');
         remove(channel);
       }
+    }
+    if (
+      inputRms !== undefined &&
+      outputRms !== undefined &&
+      probes.get('input')?.active &&
+      probes.get('output')?.active
+    ) {
+      envelopes.push({ input: inputRms, output: outputRms, time: now });
+      if (envelopes.length > 90) envelopes.shift();
+      if (now - lastCorrelation >= 1000) {
+        lastCorrelation = now;
+        const result = correlateEnvelopes();
+        if (result) {
+          mark('benchmark.input_output_correlation', interval, undefined, {
+            input_output_envelope_correlation: result.correlation,
+            input_output_lag_ms: result.lagMs,
+          });
+        }
+      }
+    } else {
+      envelopes.length = 0;
+      lastCorrelation = now;
     }
     if (probes.size) scheduleSample();
     else lastSample = undefined;

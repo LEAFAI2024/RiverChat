@@ -233,8 +233,14 @@ it('records remote PCM edges without routing assistant audio into the speaker', 
     nextFrame!(16);
     amplitude = 0;
     nextFrame!(32);
-    expect(mark).toHaveBeenCalledWith('benchmark.remote_start', 16, undefined);
-    expect(mark).toHaveBeenCalledWith('benchmark.remote_end', 16, undefined);
+    expect(mark).toHaveBeenCalledWith('benchmark.remote_start', 16, undefined, {
+      sample_rms: expect.any(Number),
+      sample_peak: expect.any(Number),
+    });
+    expect(mark).toHaveBeenCalledWith('benchmark.remote_end', 16, undefined, {
+      sample_rms: expect.any(Number),
+      sample_peak: expect.any(Number),
+    });
 
     analyser.getFloatTimeDomainData.mockImplementationOnce(() => {
       throw new Error('sample unavailable');
@@ -319,7 +325,10 @@ it('records audio-element PCM output separately and releases its capture track',
     nextFrame!(0);
     amplitude = 0.1;
     nextFrame!(16);
-    expect(mark).toHaveBeenCalledWith('benchmark.output_start', 16, undefined);
+    expect(mark).toHaveBeenCalledWith('benchmark.output_start', 16, undefined, {
+      sample_rms: expect.any(Number),
+      sample_peak: expect.any(Number),
+    });
 
     benchmark.remove('output');
     expect(captureTrack.stop).toHaveBeenCalledTimes(1);
@@ -405,8 +414,14 @@ it('observes the playback-owned stream without stopping its track', async () => 
     nextFrame!(0);
     amplitude = 0.1;
     nextFrame!(16);
-    expect(mark).toHaveBeenCalledWith('benchmark.output_input_start', 16, undefined);
-    expect(mark).toHaveBeenCalledWith('benchmark.output_start', 16, undefined);
+    expect(mark).toHaveBeenCalledWith('benchmark.output_input_start', 16, undefined, {
+      sample_rms: expect.any(Number),
+      sample_peak: expect.any(Number),
+    });
+    expect(mark).toHaveBeenCalledWith('benchmark.output_start', 16, undefined, {
+      sample_rms: expect.any(Number),
+      sample_peak: expect.any(Number),
+    });
 
     benchmark.remove('output_input');
     expect(playbackTrack.stop).not.toHaveBeenCalled();
@@ -440,4 +455,81 @@ it('does not claim remote audio onset when the track is unavailable', async () =
   );
   expect(mark).not.toHaveBeenCalledWith('benchmark.remote_start', expect.anything(), undefined);
   await benchmark.dispose();
+});
+
+it('records bounded mic/playback envelope correlation with estimated lag, without PCM', async () => {
+  const originalContext = window.AudioContext;
+  const originalStream = window.MediaStream;
+  const originalFrame = window.requestAnimationFrame;
+  const originalCancel = window.cancelAnimationFrame;
+  let nextFrame: FrameRequestCallback | undefined;
+  let frameIndex = 0;
+  let currentChannel = '';
+  const samples = Array.from(
+    { length: 100 },
+    (_, index) => 0.04 + Math.sin(index * 1.7) * 0.012 + Math.cos(index * 0.41) * 0.008,
+  );
+  class TestMediaStream {
+    constructor(readonly tracks: Array<{ role: string }> = []) {}
+    getTracks() {
+      return this.tracks;
+    }
+  }
+  const context = {
+    state: 'running',
+    destination: {},
+    onstatechange: null,
+    createGain: () => ({ gain: { value: 1 }, connect: jest.fn(), disconnect: jest.fn() }),
+    createMediaStreamSource: (stream: TestMediaStream) => {
+      currentChannel = stream.tracks[0]?.role ?? '';
+      return { connect: jest.fn(), disconnect: jest.fn() };
+    },
+    createAnalyser: () => {
+      const channel = currentChannel;
+      const analyser = {
+        fftSize: 512,
+        connect: jest.fn(),
+        disconnect: jest.fn(),
+        getFloatTimeDomainData: (buffer: Float32Array) => {
+          const sourceIndex = channel === 'input' ? frameIndex - 3 : frameIndex;
+          buffer.fill(sourceIndex < 0 ? 0 : samples[sourceIndex % samples.length]);
+        },
+      };
+      return analyser;
+    },
+    close: jest.fn().mockResolvedValue(undefined),
+  };
+  Object.defineProperty(window, 'AudioContext', {
+    configurable: true,
+    value: jest.fn(() => context),
+  });
+  Object.defineProperty(window, 'MediaStream', { configurable: true, value: TestMediaStream });
+  window.requestAnimationFrame = jest.fn((callback: FrameRequestCallback) => {
+    nextFrame = callback;
+    return 1;
+  });
+  window.cancelAnimationFrame = jest.fn();
+  try {
+    const mark = jest.fn();
+    const benchmark = createVoicePcmBenchmark(mark);
+    benchmark.attach('input', { readyState: 'live', role: 'input' } as unknown as MediaStreamTrack);
+    benchmark.attach('output', {
+      readyState: 'live',
+      role: 'output',
+    } as unknown as MediaStreamTrack);
+    for (frameIndex = 0; frameIndex < 80; frameIndex++) nextFrame!(frameIndex * 20);
+    const correlation = mark.mock.calls.find(
+      ([name]) => name === 'benchmark.input_output_correlation',
+    );
+    expect(correlation).toBeDefined();
+    expect(correlation?.[3].input_output_envelope_correlation).toBeGreaterThan(0.9);
+    expect(correlation?.[3].input_output_lag_ms).toBeCloseTo(60, 0);
+    expect(JSON.stringify(mark.mock.calls)).not.toContain('pcm');
+    await benchmark.dispose();
+  } finally {
+    Object.defineProperty(window, 'AudioContext', { configurable: true, value: originalContext });
+    Object.defineProperty(window, 'MediaStream', { configurable: true, value: originalStream });
+    window.requestAnimationFrame = originalFrame;
+    window.cancelAnimationFrame = originalCancel;
+  }
 });

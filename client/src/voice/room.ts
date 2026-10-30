@@ -118,6 +118,12 @@ export function createVoiceRoom(
     allowClosed = false,
     requestId?: string,
     failurePhase?: VoiceFailurePhase,
+    levels?: {
+      sample_rms?: number;
+      sample_peak?: number;
+      input_output_envelope_correlation?: number;
+      input_output_lag_ms?: number;
+    },
   ) => {
     if (!identity || (closed && !allowClosed)) return;
     let correlatedRequestId = requestId;
@@ -129,6 +135,8 @@ export function createVoiceRoom(
     } else if (event === 'benchmark.remote_unavailable') {
       outputRequestId = activeRequestId;
       correlatedRequestId = outputRequestId;
+    } else if (event === 'benchmark.input_output_correlation') {
+      correlatedRequestId = outputRequestId ?? activeRequestId;
     } else if (event.startsWith('benchmark.output_')) {
       const probe = event.startsWith('benchmark.output_input_') ? 'output_input' : 'output';
       // Each probe can drain after the next remote onset. Keep its own onset ID,
@@ -156,6 +164,7 @@ export function createVoiceRoom(
       audio_current_time: audio.currentTime,
       audio_ready_state: audio.readyState,
       ...(sample_interval_ms === undefined ? {} : { sample_interval_ms }),
+      ...(levels ?? {}),
       ...(error_code ? { error_code } : {}),
       ...(failurePhase ? { failure_phase: failurePhase } : {}),
     };
@@ -414,8 +423,16 @@ export function createVoiceRoom(
       identity = { voice_session_id: grant.sessionId, conversation_id: context.conversationId };
       connectionSignal = signal;
       began = performance.now();
-      benchmark = createVoicePcmBenchmark((event, interval, code) =>
-        mark(event, code, interval, event === 'benchmark.close_failed'),
+      benchmark = createVoicePcmBenchmark((event, interval, code, levels) =>
+        mark(
+          event,
+          code,
+          interval,
+          event === 'benchmark.close_failed',
+          undefined,
+          undefined,
+          levels,
+        ),
       );
       for (const event of playbackEvents) audio.addEventListener(event, playbackEvent);
       mark('room.connect_start');

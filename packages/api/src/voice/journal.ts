@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { appendFile, mkdir } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { join, resolve } from 'node:path';
+import { appendFile, mkdir } from 'node:fs/promises';
 import type { AuthContext } from '../leaf/foundation/types';
 
 export interface VoiceJournalEvent {
@@ -43,6 +43,13 @@ export interface VoiceJournalEvent {
   audio_current_time?: number;
   audio_ready_state?: number;
   sample_interval_ms?: number;
+  /** Numeric Web Audio analyser level; raw PCM is never journaled. */
+  sample_rms?: number;
+  sample_peak?: number;
+  /** Mic vs decoded playback RMS envelope correlation; diagnostic clue, not acoustic proof. */
+  input_output_envelope_correlation?: number;
+  /** Positive means the mic envelope lags decoded playback. */
+  input_output_lag_ms?: number;
 }
 
 export const voiceJournalEvent: z.ZodType<VoiceJournalEvent> = z
@@ -88,6 +95,10 @@ export const voiceJournalEvent: z.ZodType<VoiceJournalEvent> = z
     audio_current_time: z.number().finite().nonnegative().optional(),
     audio_ready_state: z.number().int().min(0).max(4).optional(),
     sample_interval_ms: z.number().finite().nonnegative().optional(),
+    sample_rms: z.number().finite().nonnegative().optional(),
+    sample_peak: z.number().finite().nonnegative().optional(),
+    input_output_envelope_correlation: z.number().finite().min(-1).max(1).optional(),
+    input_output_lag_ms: z.number().finite().optional(),
   })
   .strict();
 
