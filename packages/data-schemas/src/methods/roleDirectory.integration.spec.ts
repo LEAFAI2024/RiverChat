@@ -23,6 +23,7 @@ import { createUserGroupMethods } from './userGroup';
 import { createRoleMethods } from './role';
 import { createSystemGrantMethods } from './systemGrant';
 import { SystemCapabilities } from '~/admin/capabilities';
+import { resetTenantStrictCache } from '~/tenant/policy';
 import { createAclEntryMethods } from './aclEntry';
 import { createModels } from '../models';
 
@@ -567,68 +568,77 @@ test('losing a shared role lock aborts the merge before the legacy role is delet
 });
 
 test('merge preserves grant and ACL results, including existing unscoped ACL behavior', async () => {
-  const grants = createSystemGrantMethods(mongoose);
-  const acl = createAclEntryMethods(mongoose);
-  const principal = [{ principalType: PrincipalType.ROLE, principalId: 'USER' }];
-  const resource = new Types.ObjectId();
-  const otherTenant = 'other-tenant';
-  await runAsSystem(async () => {
-    await Promise.all([models.SystemGrant.deleteMany({}), models.AclEntry.deleteMany({})]);
-    await grants.grantCapability({
-      principalType: PrincipalType.ROLE,
-      principalId: 'USER',
-      capability: SystemCapabilities.READ_USERS,
+  const priorStrict = process.env.TENANT_ISOLATION_STRICT;
+  delete process.env.TENANT_ISOLATION_STRICT;
+  resetTenantStrictCache();
+  try {
+    const grants = createSystemGrantMethods(mongoose);
+    const acl = createAclEntryMethods(mongoose);
+    const principal = [{ principalType: PrincipalType.ROLE, principalId: 'USER' }];
+    const resource = new Types.ObjectId();
+    const otherTenant = 'other-tenant';
+    await runAsSystem(async () => {
+      await Promise.all([models.SystemGrant.deleteMany({}), models.AclEntry.deleteMany({})]);
+      await grants.grantCapability({
+        principalType: PrincipalType.ROLE,
+        principalId: 'USER',
+        capability: SystemCapabilities.READ_USERS,
+      });
+      await grants.grantCapability({
+        principalType: PrincipalType.ROLE,
+        principalId: 'USER',
+        capability: SystemCapabilities.READ_CONFIGS,
+        tenantId,
+      });
     });
-    await grants.grantCapability({
-      principalType: PrincipalType.ROLE,
-      principalId: 'USER',
-      capability: SystemCapabilities.READ_CONFIGS,
-      tenantId,
-    });
-  });
-  await tenantStorage.run({ tenantId }, () =>
-    acl.grantPermission(
-      PrincipalType.ROLE,
-      'USER',
-      ResourceType.AGENT,
-      resource,
-      PermissionBits.VIEW,
-    ),
-  );
-  const snapshot = async () => {
-    const checkGrant = (
-      scope: string | undefined,
-      capability: typeof SystemCapabilities.READ_USERS | typeof SystemCapabilities.READ_CONFIGS,
-    ) =>
-      runAsSystem(() =>
-        grants.hasCapabilityForPrincipals({ principals: principal, capability, tenantId: scope }),
-      );
-    const checkAcl = (scope: string | undefined) =>
-      tenantStorage.run({ tenantId: scope }, () =>
-        acl.hasPermission(principal, ResourceType.AGENT, resource, PermissionBits.VIEW),
-      );
-    return Promise.all([
-      checkGrant(undefined, SystemCapabilities.READ_USERS),
-      checkGrant(tenantId, SystemCapabilities.READ_USERS),
-      checkGrant(otherTenant, SystemCapabilities.READ_USERS),
-      checkGrant(undefined, SystemCapabilities.READ_CONFIGS),
-      checkGrant(tenantId, SystemCapabilities.READ_CONFIGS),
-      checkGrant(otherTenant, SystemCapabilities.READ_CONFIGS),
-      checkAcl(undefined),
-      checkAcl(tenantId),
-      checkAcl(otherTenant),
-    ]);
-  };
-  const before = await snapshot();
-  expect(before).toEqual([true, true, true, false, true, false, true, true, false]);
-  const operator = merge();
-  const plan = await runAsSystem(() =>
-    operator.prepare({
-      legacyId: legacyId.toString(),
-      canonicalId: canonicalId.toString(),
-      tenantId,
-    }),
-  );
-  await runAsSystem(() => operator.apply(plan));
-  expect(await snapshot()).toEqual(before);
+    await tenantStorage.run({ tenantId }, () =>
+      acl.grantPermission(
+        PrincipalType.ROLE,
+        'USER',
+        ResourceType.AGENT,
+        resource,
+        PermissionBits.VIEW,
+      ),
+    );
+    const snapshot = async () => {
+      const checkGrant = (
+        scope: string | undefined,
+        capability: typeof SystemCapabilities.READ_USERS | typeof SystemCapabilities.READ_CONFIGS,
+      ) =>
+        runAsSystem(() =>
+          grants.hasCapabilityForPrincipals({ principals: principal, capability, tenantId: scope }),
+        );
+      const checkAcl = (scope: string | undefined) =>
+        tenantStorage.run({ tenantId: scope }, () =>
+          acl.hasPermission(principal, ResourceType.AGENT, resource, PermissionBits.VIEW),
+        );
+      return Promise.all([
+        checkGrant(undefined, SystemCapabilities.READ_USERS),
+        checkGrant(tenantId, SystemCapabilities.READ_USERS),
+        checkGrant(otherTenant, SystemCapabilities.READ_USERS),
+        checkGrant(undefined, SystemCapabilities.READ_CONFIGS),
+        checkGrant(tenantId, SystemCapabilities.READ_CONFIGS),
+        checkGrant(otherTenant, SystemCapabilities.READ_CONFIGS),
+        checkAcl(undefined),
+        checkAcl(tenantId),
+        checkAcl(otherTenant),
+      ]);
+    };
+    const before = await snapshot();
+    expect(before).toEqual([true, true, true, false, true, false, true, true, false]);
+    const operator = merge();
+    const plan = await runAsSystem(() =>
+      operator.prepare({
+        legacyId: legacyId.toString(),
+        canonicalId: canonicalId.toString(),
+        tenantId,
+      }),
+    );
+    await runAsSystem(() => operator.apply(plan));
+    expect(await snapshot()).toEqual(before);
+  } finally {
+    if (priorStrict === undefined) delete process.env.TENANT_ISOLATION_STRICT;
+    else process.env.TENANT_ISOLATION_STRICT = priorStrict;
+    resetTenantStrictCache();
+  }
 });
