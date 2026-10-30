@@ -5,6 +5,8 @@ import React, { useCallback, useLayoutEffect, useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, MemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
 import {
+  beginAuthAttempt,
+  finishAuthAttempt,
   readTwoFactorSetupToken,
   clearTwoFactorSetupToken,
   persistTwoFactorSetupToken,
@@ -378,6 +380,51 @@ describe('TwoFactorSetupScreen', () => {
       });
     });
   }
+
+  it.each(['login', 'logout'] as const)(
+    'ignores a pending finalization success and error after a newer %s attempt',
+    (intent) => {
+      renderScreen();
+      reachBackupPhase();
+      fireEvent.click(screen.getByTestId('download'));
+      fireEvent.click(screen.getByTestId('complete'));
+      act(() => {
+        mockAcknowledgeMutate.mock.calls[0][1].onSuccess({
+          finalizationToken: 'finalization-token',
+        });
+      });
+      const attempt = beginAuthAttempt(intent);
+      try {
+        act(() => {
+          mockFinalizeMutate.mock.calls[0][1].onSuccess({ token: 'old-token', user: { id: 'A' } });
+          mockFinalizeMutate.mock.calls[0][1].onError({ response: { status: 401 } });
+        });
+        expect(mockCompleteAuthentication).not.toHaveBeenCalled();
+        expect(readTwoFactorSetupToken()).toBe('setup-token');
+      } finally {
+        finishAuthAttempt(attempt);
+      }
+    },
+  );
+
+  it.each(['login', 'logout'] as const)(
+    'does not start finalization when acknowledgement returns after a newer %s attempt',
+    (intent) => {
+      renderScreen();
+      reachBackupPhase();
+      fireEvent.click(screen.getByTestId('download'));
+      fireEvent.click(screen.getByTestId('complete'));
+      const attempt = beginAuthAttempt(intent);
+      try {
+        act(() => {
+          mockAcknowledgeMutate.mock.calls[0][1].onSuccess({ finalizationToken: 'old-token' });
+        });
+        expect(mockFinalizeMutate).not.toHaveBeenCalled();
+      } finally {
+        finishAuthAttempt(attempt);
+      }
+    },
+  );
 
   it('retries a failed finalization with the issued credential instead of replaying acknowledgement', () => {
     renderScreen();

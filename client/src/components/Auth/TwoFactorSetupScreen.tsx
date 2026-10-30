@@ -5,6 +5,8 @@ import {
   readTwoFactorSetupToken,
   clearTwoFactorSetupToken,
   subscribeTwoFactorSetupToken,
+  captureAuthAttempt,
+  isAuthAttemptCurrent,
 } from 'librechat-data-provider';
 import {
   useAcknowledgeTwoFactorSetupMutation,
@@ -59,12 +61,14 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
   const localize = useLocalize();
   const { completeAuthentication } = useAuthContext();
   const phaseRef = useRef<HTMLDivElement>(null);
+  const flowAttempt = useRef(captureAuthAttempt());
   /**
    * Read at mount and adopted later only while empty: the credential arrives out of band rather
    * than in the query string, a refresh on this route can hand one off after the screen rendered,
    * and consuming it on completion must not flip the screen to the expired state mid-navigation.
    */
   const [tempToken, setTempToken] = useState(readTwoFactorSetupToken);
+  const adoptedToken = useRef(Boolean(tempToken));
   const [phase, setPhase] = useState<SetupPhaseName>('setup');
   const [secret, setSecret] = useState('');
   const [otpauthUrl, setOtpauthUrl] = useState('');
@@ -90,7 +94,14 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
   }, [phase]);
 
   useEffect(() => {
-    const adoptToken = () => setTempToken((current) => current || readTwoFactorSetupToken());
+    const adoptToken = () => {
+      const token = readTwoFactorSetupToken();
+      if (!adoptedToken.current && token) {
+        adoptedToken.current = true;
+        flowAttempt.current = captureAuthAttempt();
+      }
+      setTempToken((current) => current || token);
+    };
     const unsubscribe = subscribeTwoFactorSetupToken(adoptToken);
     adoptToken();
     return unsubscribe;
@@ -124,17 +135,20 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
   );
 
   const handleGenerate = useCallback(() => {
+    if (!isAuthAttemptCurrent(flowAttempt.current)) return;
     setError(null);
     enableSetup(
       { tempToken },
       {
         onSuccess: (data) => {
+          if (!isAuthAttemptCurrent(flowAttempt.current)) return;
           setOtpauthUrl(data.otpauthUrl);
           setSecret(getSecret(data.otpauthUrl));
           setBackupCodes(data.backupCodes);
           setPhase('qr');
         },
         onError: (mutationError) => {
+          if (!isAuthAttemptCurrent(flowAttempt.current)) return;
           if (!restartLoginWhenExpired(mutationError)) {
             setError(localize('com_auth_two_factor_setup_expired'));
           }
@@ -144,7 +158,7 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
   }, [enableSetup, localize, restartLoginWhenExpired, tempToken]);
 
   const handleVerify = useCallback(() => {
-    if (verificationToken.length !== 6) {
+    if (!isAuthAttemptCurrent(flowAttempt.current) || verificationToken.length !== 6) {
       return;
     }
 
@@ -153,6 +167,7 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
       { tempToken, token: verificationToken },
       {
         onSuccess: (data) => {
+          if (!isAuthAttemptCurrent(flowAttempt.current)) return;
           if (!data.acknowledgementToken || !data.backupCodes.length) {
             setError(localize('com_ui_2fa_invalid'));
             return;
@@ -165,6 +180,7 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
           setPhase('backup');
         },
         onError: (mutationError) => {
+          if (!isAuthAttemptCurrent(flowAttempt.current)) return;
           if (!restartLoginWhenExpired(mutationError)) {
             setError(localize('com_ui_2fa_invalid'));
           }
@@ -190,11 +206,15 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
 
   const runFinalize = useCallback(
     (token: string) => {
+      if (!isAuthAttemptCurrent(flowAttempt.current)) return;
       finalizeSetup(
         { finalizationToken: token },
         {
-          onSuccess: ({ token: authToken, user }) => completeAuthentication(authToken, user),
+          onSuccess: ({ token: authToken, user }) => {
+            if (isAuthAttemptCurrent(flowAttempt.current)) completeAuthentication(authToken, user);
+          },
           onError: (mutationError) => {
+            if (!isAuthAttemptCurrent(flowAttempt.current)) return;
             if (!restartLoginWhenSpent(mutationError)) {
               setError(localize('com_auth_two_factor_setup_finalize_error'));
             }
@@ -206,6 +226,7 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
   );
 
   const handleComplete = useCallback(() => {
+    if (!isAuthAttemptCurrent(flowAttempt.current)) return;
     setError(null);
     /** Acknowledgement nonces are single-use, so a retry reuses the finalization credential. */
     if (finalizationToken) {
@@ -220,10 +241,12 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
       { acknowledgementToken },
       {
         onSuccess: ({ finalizationToken: issuedToken }) => {
+          if (!isAuthAttemptCurrent(flowAttempt.current)) return;
           setFinalizationToken(issuedToken);
           runFinalize(issuedToken);
         },
         onError: (mutationError) => {
+          if (!isAuthAttemptCurrent(flowAttempt.current)) return;
           if (!restartLoginWhenSpent(mutationError)) {
             setError(localize('com_auth_two_factor_setup_finalize_error'));
           }

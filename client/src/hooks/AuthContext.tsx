@@ -22,6 +22,7 @@ import {
   buildLoginRedirectUrl,
   isTransientAuthError,
   QueryKeys,
+  dataService,
   clearTwoFactorSetupToken,
   persistTwoFactorSetupToken,
   TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE,
@@ -40,6 +41,8 @@ import {
   getLeafSessionState,
   canInitializeLeafSession,
   beginAuthAttempt,
+  beginLeafSession,
+  finishAuthAttempt,
 } from '~/data-provider/Leaf/session';
 import {
   clearTTSCache,
@@ -145,6 +148,7 @@ const AuthContextProvider = ({
   const [token, setToken] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [roleRefreshAttempt, setRoleRefreshAttempt] = useState<number | null>(null);
   const [isAuthReady, setIsAuthReady] = useState<boolean>(authConfig?.test === true);
   const setQueriesEnabled = useSetRecoilState<boolean>(store.queriesEnabled);
 
@@ -154,12 +158,18 @@ const AuthContextProvider = ({
 
   const userRoleQuery = useGetRole(SystemRoles.USER, {
     enabled: isAuthenticated && hasUserRole,
+    refetchOnWindowFocus: 'always',
+    refetchOnReconnect: 'always',
   });
   const adminRoleQuery = useGetRole(SystemRoles.ADMIN, {
     enabled: !!(isAuthenticated && user?.role === SystemRoles.ADMIN),
+    refetchOnWindowFocus: 'always',
+    refetchOnReconnect: 'always',
   });
   const customRoleQuery = useGetRole(isCustomRole ? userRoleName : '_', {
     enabled: isCustomRole,
+    refetchOnWindowFocus: 'always',
+    refetchOnReconnect: 'always',
   });
   const userRole = userRoleQuery.data ?? null;
   const adminRole = adminRoleQuery.data ?? null;
@@ -197,6 +207,10 @@ const AuthContextProvider = ({
           const sessionChanged = sessionOwnerRef.current !== nextSessionOwner;
           if (sessionChanged) {
             handledUserErrorRef.current = undefined;
+            if (sessionOwnerRef.current != null && nextSessionOwner != null) {
+              // A previous account's in-flight user response must not publish into this session.
+              void queryClient.cancelQueries([QueryKeys.user], { exact: true });
+            }
             /** Query keys and persisted favorites are shared across accounts; retire them before
              * the new authorization header can be used by any follow-up request. Keep only the
              * exact user query that established this identity; nested user caches still retire. */
@@ -407,11 +421,45 @@ const AuthContextProvider = ({
     (authenticatedToken: string, authenticatedUser: t.TUser) => {
       const redirect =
         getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
+      const attempt = beginAuthAttempt('login');
+      if (authenticatedUser.provider === 'leaf') beginLeafSession(authenticatedUser.id, attempt);
+      finishAuthAttempt(attempt);
+      publishUserContext.cancel();
       /** The enrollment credential has done its job; do not leave it live in the tab. */
       clearTwoFactorSetupToken();
+      void queryClient.cancelQueries([QueryKeys.user], { exact: true });
+      if (sessionOwnerRef.current != null && sessionOwnerRef.current !== authenticatedUser.id) {
+        queryClient.removeQueries({
+          predicate: (query) =>
+            !(query.queryKey.length === 1 && query.queryKey[0] === QueryKeys.user),
+        });
+        endSessionClientState();
+      }
+      queryClient.setQueryData([QueryKeys.user], authenticatedUser);
+      sessionOwnerRef.current = authenticatedUser.id;
       setUser(authenticatedUser);
       setToken(authenticatedToken);
       setTokenHeader(authenticatedToken);
+      setRoleRefreshAttempt(attempt);
+      const finishRoleRefresh = () => {
+        if (isAuthAttemptCurrent(attempt)) setRoleRefreshAttempt(null);
+      };
+      const roleNames = new Set([SystemRoles.USER, authenticatedUser.role].filter(Boolean));
+      void queryClient
+        .cancelQueries([QueryKeys.roles])
+        .then(async () => {
+          if (!isAuthAttemptCurrent(attempt)) return;
+          await Promise.all(
+            [...roleNames].map((roleName) =>
+              queryClient.fetchQuery(
+                [QueryKeys.roles, roleName],
+                () => dataService.getRole(roleName),
+                { staleTime: 0, retry: false },
+              ),
+            ),
+          );
+        })
+        .then(finishRoleRefresh, finishRoleRefresh);
       setIsAuthenticated(true);
       setIsAuthReady(true);
       setQueriesEnabled(true);
@@ -420,7 +468,7 @@ const AuthContextProvider = ({
       setPullRequestSessionOwner(authenticatedUser.id);
       navigate(redirect, { replace: true });
     },
-    [navigate, setQueriesEnabled, setUser],
+    [navigate, publishUserContext, queryClient, setQueriesEnabled, setUser],
   );
 
   /**
@@ -438,7 +486,11 @@ const AuthContextProvider = ({
     setIsAuthenticated(false);
   }, [setUser]);
 
-  const userQuery = useGetUserQuery({ enabled: !!(token ?? '') });
+  const userQuery = useGetUserQuery({
+    enabled: !!(token ?? ''),
+    refetchOnWindowFocus: 'always',
+    refetchOnReconnect: 'always',
+  });
 
   const login = useCallback((data: t.TLoginUser) => loginMutate(data), [loginMutate]);
 
@@ -588,8 +640,9 @@ const AuthContextProvider = ({
       silentRefresh(true);
       return;
     }
+    if (userQuery.isError) void queryClient.invalidateQueries([QueryKeys.user]);
     void queryClient.invalidateQueries([QueryKeys.roles]);
-  }, [isAuthenticated, hasUserRole, silentRefresh, queryClient]);
+  }, [isAuthenticated, hasUserRole, silentRefresh, queryClient, userQuery.isError]);
 
   const retryRecovery = useCallback(() => {
     recoveryPaused.current = false;
@@ -698,6 +751,10 @@ const AuthContextProvider = ({
     };
   }, [clearAuthenticationForRedirect]);
 
+  const rolesUnavailable =
+    roleLoadFailed ||
+    userQuery.isError ||
+    (roleRefreshAttempt !== null && isAuthAttemptCurrent(roleRefreshAttempt));
   const memoedValue = useMemo(
     () => ({
       user,
@@ -709,14 +766,14 @@ const AuthContextProvider = ({
       completeAuthentication,
       setError,
       roles: {
-        [SystemRoles.USER]: userRole,
-        [SystemRoles.ADMIN]: adminRole,
-        ...(isCustomRole && customRole ? { [userRoleName]: customRole } : {}),
+        [SystemRoles.USER]: rolesUnavailable ? null : userRole,
+        [SystemRoles.ADMIN]: rolesUnavailable ? null : adminRole,
+        ...(!rolesUnavailable && isCustomRole && customRole ? { [userRoleName]: customRole } : {}),
       },
       isAuthenticated,
       recoveryFailed,
       retryRecovery,
-      roleLoadFailed,
+      roleLoadFailed: roleLoadFailed || userQuery.isError,
       retryRoles,
       isAuthReady,
     }),
@@ -737,7 +794,9 @@ const AuthContextProvider = ({
       logout,
       recoveryFailed,
       retryRecovery,
+      rolesUnavailable,
       roleLoadFailed,
+      userQuery.isError,
       retryRoles,
       completeAuthentication,
     ],

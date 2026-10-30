@@ -2,7 +2,12 @@ import { webcrypto } from 'node:crypto';
 import { getDefaultStore } from 'jotai';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { RecoilRoot, useRecoilValue } from 'recoil';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  focusManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query';
 import { act, renderHook, screen, fireEvent } from '@testing-library/react';
 import { QueryKeys, roleDefaults, SystemRoles } from 'librechat-data-provider';
 import type { TLoginResponse, TLoginUser, TUser } from 'librechat-data-provider';
@@ -408,6 +413,511 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
       client.clear();
     }
   });
+
+  test.each(['focus', 'reconnect'] as const)(
+    '%s refreshes role permissions and the current user role',
+    async (event) => {
+      mockUseRealQueries = true;
+      const initialUser: TUser = { ...user, provider: 'local' };
+      const updatedUser: TUser = { ...initialUser, role: 'STAFF' };
+      const initialRole = {
+        ...roleDefaults[SystemRoles.USER],
+        permissions: {
+          ...roleDefaults[SystemRoles.USER].permissions,
+          LEAF_NOTEBOOK: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },
+        },
+      };
+      const updatedRole = {
+        ...initialRole,
+        permissions: {
+          ...initialRole.permissions,
+          LEAF_NOTEBOOK: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
+        },
+      };
+      mockRefresh.mockResolvedValueOnce({ user: initialUser, token: complete.token });
+      mockGetUser.mockResolvedValue(initialUser);
+      mockGetRole.mockResolvedValue(initialRole);
+      const { hook, client } = setup(true);
+      try {
+        await act(async () => {
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(60);
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
+        expect(hook.result.current.auth.user?.role).toBe('USER');
+        expect(hook.result.current.auth.roles?.USER?.permissions?.LEAF_NOTEBOOK?.READ).toBe(true);
+
+        mockGetUser.mockResolvedValue(updatedUser);
+        mockGetRole.mockResolvedValue(updatedRole);
+        await act(async () => {
+          if (event === 'focus') {
+            focusManager.setFocused(false);
+            focusManager.setFocused(true);
+          } else {
+            onlineManager.setOnline(false);
+            onlineManager.setOnline(true);
+          }
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
+        expect(hook.result.current.auth.user?.role).toBe('STAFF');
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
+        expect(hook.result.current.auth.roles?.USER?.permissions?.LEAF_NOTEBOOK?.READ).toBe(false);
+        expect(hook.result.current.auth.roles?.STAFF?.permissions?.LEAF_NOTEBOOK?.READ).toBe(false);
+      } finally {
+        hook.unmount();
+        client.clear();
+        focusManager.setFocused(undefined);
+        onlineManager.setOnline(undefined);
+      }
+    },
+  );
+
+  test.each(['user', 'role'] as const)(
+    'failed background %s refresh hides stale permissions without logging out',
+    async (failedQuery) => {
+      mockUseRealQueries = true;
+      const initialUser: TUser = { ...user, provider: 'local' };
+      const visibleRole = {
+        ...roleDefaults[SystemRoles.USER],
+        permissions: {
+          ...roleDefaults[SystemRoles.USER].permissions,
+          LEAF_NOTEBOOK: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },
+        },
+      };
+      mockRefresh.mockResolvedValueOnce({ user: initialUser, token: complete.token });
+      mockGetUser.mockResolvedValue(initialUser);
+      mockGetRole.mockResolvedValue(visibleRole);
+      const { hook, client } = setup(true);
+      try {
+        await act(async () => {
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(60);
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
+        expect(hook.result.current.auth.roles?.USER?.permissions?.LEAF_NOTEBOOK?.READ).toBe(true);
+        const config = { headers: new AxiosHeaders() };
+        const failure = new AxiosError('Synthetic outage', undefined, config, undefined, {
+          status: 503,
+          statusText: 'Unavailable',
+          headers: {},
+          config,
+          data: {},
+        });
+        if (failedQuery === 'user') mockGetUser.mockRejectedValueOnce(failure);
+        else mockGetRole.mockRejectedValueOnce(failure);
+        await act(async () => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
+        expect(hook.result.current.auth.isAuthenticated).toBe(true);
+        expect(hook.result.current.auth.user?.id).toBe('A');
+        expect(hook.result.current.auth.roleLoadFailed).toBe(true);
+        expect(hook.result.current.auth.roles?.USER).toBeNull();
+        await act(async () => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
+        expect(hook.result.current.auth.isAuthenticated).toBe(true);
+        expect(hook.result.current.auth.roleLoadFailed).toBe(false);
+        expect(hook.result.current.auth.roles?.USER?.permissions?.LEAF_NOTEBOOK?.READ).toBe(true);
+      } finally {
+        hook.unmount();
+        client.clear();
+        focusManager.setFocused(undefined);
+      }
+    },
+  );
+
+  test.each(['recovery', 'completion'] as const)(
+    'late focus refresh from account A cannot replace a %s account B session',
+    async (method) => {
+      mockUseRealQueries = true;
+      const firstUser: TUser = { ...user, provider: 'local' };
+      const secondUser: TUser = { ...firstUser, id: 'B', role: 'STAFF' };
+      const oldRead = deferred<TUser>();
+      mockRefresh
+        .mockResolvedValueOnce({ user: firstUser, token: complete.token })
+        .mockResolvedValueOnce({ user: secondUser, token: 'synthetic-B-token' });
+      mockGetUser.mockResolvedValue(firstUser);
+      const { hook, client } = setup(true);
+      try {
+        await act(async () => {
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(60);
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
+        expect(hook.result.current.auth.user?.id).toBe('A');
+        mockGetUser.mockReturnValueOnce(oldRead.promise).mockResolvedValue(secondUser);
+        await act(async () => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+          await drain();
+        });
+        expect(client.getQueryState([QueryKeys.user])?.fetchStatus).toBe('fetching');
+        await act(async () => {
+          if (method === 'recovery') hook.result.current.auth.retryRecovery();
+          else hook.result.current.auth.completeAuthentication('synthetic-B-token', secondUser);
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(60);
+          await drain();
+        });
+        expect(hook.result.current.auth.user?.id).toBe('B');
+        await act(async () => {
+          oldRead.resolve(firstUser);
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
+        expect(hook.result.current.auth.user?.id).toBe('B');
+        expect(client.getQueryData<TUser>([QueryKeys.user])?.id).toBe('B');
+        expect(hook.result.current.auth.token).toBe('synthetic-B-token');
+      } finally {
+        hook.unmount();
+        client.clear();
+        focusManager.setFocused(undefined);
+      }
+    },
+  );
+
+  test.each(['pending', 'queued'] as const)(
+    'completed account B cannot be replaced by an earlier %s silent refresh',
+    async (stage) => {
+      const earlier = deferred<TLoginResponse>();
+      const firstUser: TUser = { ...user, provider: 'local' };
+      const secondUser: TUser = { ...firstUser, id: 'B' };
+      mockRefresh.mockReturnValueOnce(earlier.promise);
+      const { hook, client } = setup(true);
+      try {
+        await act(async () => {
+          await drain();
+        });
+        if (stage === 'queued') {
+          await act(async () => {
+            earlier.resolve({ user: firstUser, token: 'synthetic-A-token' });
+            await drain();
+          });
+        }
+        await act(async () => {
+          hook.result.current.auth.completeAuthentication('synthetic-B-token', secondUser);
+          await drain();
+        });
+        if (stage === 'pending') {
+          await act(async () => {
+            earlier.resolve({ user: firstUser, token: 'synthetic-A-token' });
+            await drain();
+          });
+        }
+        await act(async () => {
+          jest.advanceTimersByTime(60);
+          await drain();
+        });
+        expect(hook.result.current.auth.user?.id).toBe('B');
+        expect(hook.result.current.auth.token).toBe('synthetic-B-token');
+      } finally {
+        hook.unmount();
+        client.clear();
+      }
+    },
+  );
+
+  test('switching from an account with no cached user does not retain its pending response', async () => {
+    mockUseRealQueries = true;
+    const firstUser: TUser = { ...user, provider: 'local' };
+    const secondUser: TUser = { ...firstUser, id: 'B', role: 'STAFF' };
+    const oldRead = deferred<TUser>();
+    mockRefresh
+      .mockResolvedValueOnce({ user: firstUser, token: complete.token })
+      .mockResolvedValueOnce({ user: secondUser, token: 'synthetic-B-token' });
+    mockGetUser.mockReturnValueOnce(oldRead.promise).mockResolvedValue(secondUser);
+    const { hook, client } = setup(true);
+    try {
+      await act(async () => {
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(60);
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await drain();
+      });
+      expect(hook.result.current.auth.user?.id).toBe('A');
+      expect(client.getQueryData([QueryKeys.user])).toBeUndefined();
+      expect(client.getQueryState([QueryKeys.user])?.fetchStatus).toBe('fetching');
+      await act(async () => {
+        hook.result.current.auth.retryRecovery();
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(60);
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await drain();
+      });
+      await act(async () => {
+        oldRead.resolve(firstUser);
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await drain();
+      });
+      expect(hook.result.current.auth.user?.id).toBe('B');
+      expect(hook.result.current.auth.user?.role).toBe('STAFF');
+      expect(hook.result.current.auth.roles?.STAFF).toBeDefined();
+      expect(hook.result.current.auth.roles?.STAFF).not.toBeNull();
+      expect(mockGetRole).toHaveBeenCalledWith('STAFF');
+    } finally {
+      hook.unmount();
+      client.clear();
+    }
+  });
+
+  test('same-account completion cannot be overwritten by an older focused user read', async () => {
+    mockUseRealQueries = true;
+    const firstUser: TUser = { ...user, provider: 'local' };
+    const updatedUser: TUser = { ...firstUser, role: 'STAFF' };
+    const oldRead = deferred<TUser>();
+    mockRefresh.mockResolvedValueOnce({ user: firstUser, token: complete.token });
+    mockGetUser.mockResolvedValue(firstUser);
+    const { hook, client } = setup(true);
+    try {
+      await act(async () => {
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(60);
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await drain();
+      });
+      mockGetUser.mockReturnValueOnce(oldRead.promise).mockResolvedValue(updatedUser);
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+        await drain();
+      });
+      expect(client.getQueryState([QueryKeys.user])?.fetchStatus).toBe('fetching');
+      await act(async () => {
+        hook.result.current.auth.completeAuthentication('synthetic-new-token', updatedUser);
+        await drain();
+      });
+      await act(async () => {
+        oldRead.resolve(firstUser);
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await drain();
+      });
+      expect(hook.result.current.auth.user?.id).toBe('A');
+      expect(hook.result.current.auth.user?.role).toBe('STAFF');
+      expect(client.getQueryData<TUser>([QueryKeys.user])?.role).toBe('STAFF');
+      expect(hook.result.current.auth.token).toBe('synthetic-new-token');
+    } finally {
+      hook.unmount();
+      client.clear();
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  test('same-account completion refreshes permissions even when the role name is unchanged', async () => {
+    mockUseRealQueries = true;
+    const initialUser: TUser = { ...user, provider: 'local' };
+    const role = {
+      ...roleDefaults[SystemRoles.USER],
+      permissions: {
+        ...roleDefaults[SystemRoles.USER].permissions,
+        LEAF_NOTEBOOK: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },
+      },
+    };
+    const revisedRole = {
+      ...role,
+      permissions: {
+        ...role.permissions,
+        LEAF_NOTEBOOK: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
+      },
+    };
+    mockRefresh.mockResolvedValueOnce({ user: initialUser, token: complete.token });
+    mockGetUser.mockResolvedValue(initialUser);
+    mockGetRole.mockResolvedValue(role);
+    const { hook, client } = setup(true);
+    try {
+      await act(async () => {
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(60);
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await drain();
+      });
+      expect(hook.result.current.auth.roles?.USER?.permissions?.LEAF_NOTEBOOK?.READ).toBe(true);
+      const revisedRead = deferred<typeof revisedRole>();
+      mockGetRole.mockReturnValueOnce(revisedRead.promise).mockResolvedValue(revisedRole);
+      await act(async () => {
+        hook.result.current.auth.completeAuthentication('synthetic-new-token', initialUser);
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await drain();
+      });
+      expect(hook.result.current.auth.roles?.USER).toBeNull();
+      await act(async () => {
+        revisedRead.resolve(revisedRole);
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await drain();
+      });
+      expect(hook.result.current.auth.user?.id).toBe('A');
+      expect(hook.result.current.auth.user?.role).toBe('USER');
+      expect(hook.result.current.auth.roles?.USER?.permissions?.LEAF_NOTEBOOK?.READ).toBe(false);
+      expect(hook.result.current.auth.token).toBe('synthetic-new-token');
+    } finally {
+      hook.unmount();
+      client.clear();
+    }
+  });
+
+  test.each(['success', 'failure'] as const)(
+    '2FA redirect keeps cached permissions hidden when the role refresh ends in %s',
+    async (outcome) => {
+      mockUseRealQueries = true;
+      const initialUser: TUser = { ...user, provider: 'local' };
+      const role = {
+        ...roleDefaults[SystemRoles.USER],
+        permissions: {
+          ...roleDefaults[SystemRoles.USER].permissions,
+          LEAF_NOTEBOOK: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },
+        },
+      };
+      const revisedRole = {
+        ...role,
+        permissions: {
+          ...role.permissions,
+          LEAF_NOTEBOOK: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
+        },
+      };
+      mockRefresh.mockResolvedValueOnce({ user: initialUser, token: complete.token });
+      mockGetUser.mockResolvedValue(initialUser);
+      mockGetRole.mockResolvedValue(role);
+      const { hook, client } = setup(true);
+      try {
+        await act(async () => {
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(60);
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
+        expect(hook.result.current.auth.roles?.USER?.permissions?.LEAF_NOTEBOOK?.READ).toBe(true);
+        await act(async () => {
+          window.dispatchEvent(
+            new CustomEvent('authRedirectStarted', { detail: { inDocument: true } }),
+          );
+          await drain();
+        });
+        expect(hook.result.current.auth.isAuthenticated).toBe(false);
+        const revisedRead = deferred<typeof revisedRole>();
+        mockGetRole.mockReturnValueOnce(revisedRead.promise).mockResolvedValue(revisedRole);
+        await act(async () => {
+          hook.result.current.auth.completeAuthentication('synthetic-new-token', initialUser);
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
+        expect(hook.result.current.auth.isAuthenticated).toBe(true);
+        expect(hook.result.current.auth.roles?.USER).toBeNull();
+        await act(async () => {
+          if (outcome === 'success') revisedRead.resolve(revisedRole);
+          else {
+            const config = { headers: new AxiosHeaders() };
+            revisedRead.reject(
+              new AxiosError('Synthetic outage', undefined, config, undefined, {
+                status: 503,
+                statusText: 'Unavailable',
+                headers: {},
+                config,
+                data: {},
+              }),
+            );
+          }
+          await drain();
+        });
+        await act(async () => {
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
+        if (outcome === 'success') {
+          expect(hook.result.current.auth.roles?.USER?.permissions?.LEAF_NOTEBOOK?.READ).toBe(
+            false,
+          );
+        } else {
+          expect(hook.result.current.auth.roleLoadFailed).toBe(true);
+          expect(hook.result.current.auth.roles?.USER).toBeNull();
+          expect(hook.result.current.auth.isAuthenticated).toBe(true);
+        }
+      } finally {
+        hook.unmount();
+        client.clear();
+      }
+    },
+  );
 
   test.each([
     'account-switch',
