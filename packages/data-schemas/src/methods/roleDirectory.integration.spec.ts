@@ -642,3 +642,57 @@ test('merge preserves grant and ACL results, including existing unscoped ACL beh
     resetTenantStrictCache();
   }
 });
+
+test('fresh startup after USER and ADMIN merges does not recreate either base role', async () => {
+  const baseAdmin = await runAsSystem(() =>
+    models.Role.create({ name: 'ADMIN', permissions: { LEAF_VOICE: { READ: false } } }),
+  );
+  const retainedAdmin = await tenantStorage.run({ tenantId }, () =>
+    models.Role.findOne({ name: 'ADMIN' }).lean().exec(),
+  );
+  if (!retainedAdmin) throw new Error('Retained ADMIN fixture missing');
+  const thirdTenant = 'startup-other-tenant';
+  const otherRoles = await tenantStorage.run({ tenantId: thirdTenant }, () =>
+    Promise.all([
+      models.Role.create({ name: 'USER', permissions: { LEAF_WHATSAPP: { READ: false } } }),
+      models.Role.create({ name: 'ADMIN', permissions: { LEAF_VOICE: { READ: false } } }),
+    ]),
+  );
+  const operator = merge();
+  for (const input of [
+    { roleName: 'USER' as const, legacyId, retainedId: canonicalId },
+    { roleName: 'ADMIN' as const, legacyId: baseAdmin._id, retainedId: retainedAdmin._id },
+  ]) {
+    const plan = await runAsSystem(() =>
+      operator.prepare({
+        roleName: input.roleName,
+        legacyId: input.legacyId.toString(),
+        canonicalId: input.retainedId.toString(),
+        tenantId,
+      }),
+    );
+    await runAsSystem(() => operator.apply(plan));
+  }
+  // A new methods instance models a new process with no retained in-process role locks or cache.
+  const freshRoles = createRoleMethods(mongoose, { getUserRoleDirectory });
+  await runAsSystem(() => freshRoles.initializeRoles());
+  await runAsSystem(() => freshRoles.initializeRoles());
+  const records = await runAsSystem(() =>
+    models.Role.collection
+      .find({
+        name: { $in: ['USER', 'ADMIN'] },
+      })
+      .toArray(),
+  );
+  expect(records).toHaveLength(4);
+  expect(records.filter((role) => role.tenantId == null)).toHaveLength(0);
+  expect(records.map((role) => role._id.toString()).sort()).toEqual(
+    [canonicalId, retainedAdmin._id, ...otherRoles.map((role) => role._id)]
+      .map((id) => id.toString())
+      .sort(),
+  );
+  expect((await freshRoles.getRoleByName('USER')).permissions.LEAF_WHATSAPP?.READ).toBe(true);
+  expect((await freshRoles.getRoleByName('ADMIN')).permissions.LEAF_VOICE?.READ).toBe(true);
+  const otherAdmin = records.find((role) => role._id.equals(otherRoles[1]._id));
+  expect(otherAdmin?.permissions.LEAF_VOICE?.READ).toBe(false);
+});
