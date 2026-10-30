@@ -253,6 +253,147 @@ describe('findRolesByNames', () => {
   });
 });
 
+describe('getRoleByName unscoped base isolation', () => {
+  it.each([true, false])(
+    'uses the base role regardless of insertion order: tenant first %s',
+    async (tenantFirst) => {
+      const base = { name: 'BASE-ORDER', permissions: {}, description: 'base' };
+      const tenant = {
+        name: 'BASE-ORDER',
+        tenantId: 'tenant-a',
+        permissions: {},
+        description: 'tenant',
+      };
+      await Role.collection.insertMany(tenantFirst ? [tenant, base] : [base, tenant]);
+      await expect(getRoleByName('BASE-ORDER')).resolves.toMatchObject({ description: 'base' });
+    },
+  );
+
+  it('accepts a base role with an explicitly null tenant', async () => {
+    await Role.collection.insertOne({ name: 'BASE-NULL', tenantId: null, permissions: {} });
+    await expect(getRoleByName('BASE-NULL')).resolves.toMatchObject({ tenantId: null });
+  });
+
+  it('does not return a tenant role when the base custom role is absent', async () => {
+    await Role.collection.insertOne({ name: 'TENANT-ONLY', tenantId: 'tenant-a', permissions: {} });
+    await expect(getRoleByName('TENANT-ONLY')).resolves.toBeNull();
+  });
+
+  it('creates a base system role instead of returning a same-named tenant role', async () => {
+    await Role.collection.insertOne({ name: 'USER', tenantId: 'tenant-a', permissions: {} });
+    const result = await getRoleByName('USER');
+    expect(result.tenantId).toBeNull();
+    expect(await Role.collection.countDocuments({ name: 'USER' })).toBe(2);
+  });
+
+  it('does not reuse a tenant role from an unscoped shared cache key', async () => {
+    await Role.collection.insertOne({ name: 'BASE-CACHE', permissions: {}, description: 'base' });
+    useDistributedRoleCache();
+    mockCache.get.mockResolvedValue({
+      name: 'BASE-CACHE',
+      tenantId: 'tenant-a',
+      description: 'tenant',
+    });
+    await expect(getRoleByName('BASE-CACHE')).resolves.toMatchObject({ description: 'base' });
+  });
+
+  it('preserves strict isolation rejection without a tenant context', async () => {
+    process.env.TENANT_ISOLATION_STRICT = 'true';
+    _resetStrictCache();
+    try {
+      await expect(getRoleByName('BASE-STRICT')).rejects.toThrow();
+    } finally {
+      delete process.env.TENANT_ISOLATION_STRICT;
+      _resetStrictCache();
+    }
+  });
+});
+
+describe('unscoped role writes isolate the base role', () => {
+  it('updates the base role even when a same-name tenant role was inserted first', async () => {
+    await Role.collection.insertMany([
+      { name: 'EDIT-BASE', tenantId: 'tenant-a', description: 'tenant', permissions: {} },
+      { name: 'EDIT-BASE', description: 'base', permissions: {} },
+    ]);
+    await updateRoleByName('EDIT-BASE', { description: 'changed' });
+    const docs = await Role.collection.find({ name: 'EDIT-BASE' }).toArray();
+    expect(docs.find((item) => item.tenantId === 'tenant-a')?.description).toBe('tenant');
+    expect(docs.find((item) => item.tenantId == null)?.description).toBe('changed');
+  });
+  it('updates permissions on the base role when no snapshot is provided', async () => {
+    await Role.collection.insertMany([
+      { name: 'PERM-BASE', tenantId: 'tenant-a', permissions: { PROMPTS: { USE: false } } },
+      { name: 'PERM-BASE', permissions: { PROMPTS: { USE: false } } },
+    ]);
+    await updateAccessPermissions('PERM-BASE', { PROMPTS: { USE: true } });
+    const docs = await Role.collection.find({ name: 'PERM-BASE' }).toArray();
+    expect(docs.find((item) => item.tenantId === 'tenant-a')?.permissions.PROMPTS.USE).toBe(false);
+    expect(docs.find((item) => item.tenantId == null)?.permissions.PROMPTS.USE).toBe(true);
+  });
+  it('rename only affects base role and base members', async () => {
+    await Role.collection.insertMany([
+      { name: 'OLD-BASE', tenantId: 'tenant-a', permissions: {} },
+      { name: 'OLD-BASE', permissions: {} },
+    ]);
+    await User.collection.insertMany([
+      { role: 'OLD-BASE', tenantId: 'tenant-a' },
+      { role: 'OLD-BASE' },
+    ]);
+    await renameRoleByName('OLD-BASE', 'NEW-BASE');
+    expect(await Role.collection.countDocuments({ name: 'OLD-BASE', tenantId: 'tenant-a' })).toBe(
+      1,
+    );
+    expect(await Role.collection.countDocuments({ name: 'NEW-BASE', tenantId: null })).toBe(1);
+    expect(await User.collection.countDocuments({ role: 'OLD-BASE', tenantId: 'tenant-a' })).toBe(
+      1,
+    );
+    expect(await User.collection.countDocuments({ role: 'NEW-BASE', tenantId: null })).toBe(1);
+  });
+  it('delete only affects base role and base members', async () => {
+    await Role.collection.insertMany([
+      { name: 'DELETE-BASE', tenantId: 'tenant-a', permissions: {} },
+      { name: 'DELETE-BASE', permissions: {} },
+    ]);
+    await User.collection.insertMany([
+      { role: 'DELETE-BASE', tenantId: 'tenant-a' },
+      { role: 'DELETE-BASE' },
+    ]);
+    await deleteRoleByName('DELETE-BASE');
+    expect(
+      await Role.collection.countDocuments({ name: 'DELETE-BASE', tenantId: 'tenant-a' }),
+    ).toBe(1);
+    expect(await Role.collection.countDocuments({ name: 'DELETE-BASE', tenantId: null })).toBe(0);
+    expect(
+      await User.collection.countDocuments({ role: 'DELETE-BASE', tenantId: 'tenant-a' }),
+    ).toBe(1);
+    expect(await User.collection.countDocuments({ role: 'USER', tenantId: null })).toBe(1);
+  });
+  it('lists and moves only base members for an unscoped role name', async () => {
+    await Role.collection.insertMany([
+      { name: 'MEMBER-OLD', permissions: {} },
+      { name: 'MEMBER-NEW', permissions: {} },
+    ]);
+    await User.collection.insertMany([
+      { role: 'MEMBER-OLD', tenantId: 'tenant-a' },
+      { role: 'MEMBER-OLD' },
+    ]);
+    expect(await countUsersByRole('MEMBER-OLD')).toBe(1);
+    expect(await listUsersByRole('MEMBER-OLD')).toHaveLength(1);
+    await updateUsersByRole('MEMBER-OLD', 'MEMBER-NEW');
+    expect(await User.collection.countDocuments({ role: 'MEMBER-OLD', tenantId: 'tenant-a' })).toBe(
+      1,
+    );
+    expect(await User.collection.countDocuments({ role: 'MEMBER-NEW', tenantId: null })).toBe(1);
+  });
+
+  it('allows a base role name independently of a tenant role', async () => {
+    await Role.collection.insertOne({ name: 'CREATE-BASE', tenantId: 'tenant-a', permissions: {} });
+    const role = await createRoleByName({ name: 'CREATE-BASE', permissions: {} });
+    expect(role.tenantId).toBeUndefined();
+    expect(await Role.collection.countDocuments({ name: 'CREATE-BASE' })).toBe(2);
+  });
+});
+
 describe('getRoleByName - cache failures', () => {
   it('does not consult a process-local cache for role reads', async () => {
     const stored = await Role.create({
@@ -278,43 +419,45 @@ describe('getRoleByName - cache failures', () => {
     expect(mockCache.set).not.toHaveBeenCalled();
   });
 
-  it('logs shared-cache read failures and returns the authoritative MongoDB role', async () => {
-    useDistributedRoleCache();
-    const stored = await Role.create({
-      name: 'shared-cache-read-failure',
-      description: 'MongoDB value',
-      permissions: {},
-    });
-    const failure = new Error('role cache read failed');
-    mockCache.get.mockRejectedValueOnce(failure);
+  it('logs shared-cache read failures and returns the authoritative MongoDB role', async () =>
+    runAsSystem(async () => {
+      useDistributedRoleCache();
+      const stored = await Role.create({
+        name: 'shared-cache-read-failure',
+        description: 'MongoDB value',
+        permissions: {},
+      });
+      const failure = new Error('role cache read failed');
+      mockCache.get.mockRejectedValueOnce(failure);
 
-    const role = await getRoleByName(stored.name);
+      const role = await getRoleByName(stored.name);
 
-    expect(role.description).toBe('MongoDB value');
-    expect(mockLogger.error).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to read role cache'),
-      failure,
-    );
-  });
+      expect(role.description).toBe('MongoDB value');
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to read role cache'),
+        failure,
+      );
+    }));
 
-  it('logs shared-cache fill failures and still returns MongoDB data', async () => {
-    useDistributedRoleCache();
-    const stored = await Role.create({
-      name: 'shared-cache-fill-failure',
-      description: 'MongoDB value',
-      permissions: {},
-    });
-    const failure = new Error('role cache fill failed');
-    mockCache.set.mockRejectedValueOnce(failure);
+  it('logs shared-cache fill failures and still returns MongoDB data', async () =>
+    runAsSystem(async () => {
+      useDistributedRoleCache();
+      const stored = await Role.create({
+        name: 'shared-cache-fill-failure',
+        description: 'MongoDB value',
+        permissions: {},
+      });
+      const failure = new Error('role cache fill failed');
+      mockCache.set.mockRejectedValueOnce(failure);
 
-    const role = await getRoleByName(stored.name);
+      const role = await getRoleByName(stored.name);
 
-    expect(role.description).toBe('MongoDB value');
-    expect(mockLogger.error).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to fill role cache'),
-      failure,
-    );
-  });
+      expect(role.description).toBe('MongoDB value');
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to fill role cache'),
+        failure,
+      );
+    }));
 
   it('continues to reject when the MongoDB lookup fails', async () => {
     const failure = new Error('MongoDB unavailable');
@@ -1593,34 +1736,35 @@ describe('migrateRoleSchema', () => {
     expect(unchanged?.description).toBe('Before');
   });
 
-  it('evicts a role cache fill when the distributed lease is lost during publication', async () => {
-    await Role.create({ name: 'lost-cache-fill', description: 'Authoritative' });
-    const lockableCache = mockCache as typeof mockCache & {
-      crossProcess?: boolean;
-      lockTtlMs?: number;
-      acquireLock?: (key: string) => Promise<string | null>;
-      renewLock?: (key: string, token: string) => Promise<boolean>;
-      releaseLock?: (key: string, token: string) => Promise<unknown>;
-    };
-    lockableCache.crossProcess = true;
-    lockableCache.lockTtlMs = 30000;
-    lockableCache.acquireLock = jest.fn().mockResolvedValue('expired-token');
-    lockableCache.renewLock = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-    lockableCache.releaseLock = jest.fn().mockResolvedValue(undefined);
+  it('evicts a role cache fill when the distributed lease is lost during publication', async () =>
+    runAsSystem(async () => {
+      await Role.create({ name: 'lost-cache-fill', description: 'Authoritative' });
+      const lockableCache = mockCache as typeof mockCache & {
+        crossProcess?: boolean;
+        lockTtlMs?: number;
+        acquireLock?: (key: string) => Promise<string | null>;
+        renewLock?: (key: string, token: string) => Promise<boolean>;
+        releaseLock?: (key: string, token: string) => Promise<unknown>;
+      };
+      lockableCache.crossProcess = true;
+      lockableCache.lockTtlMs = 30000;
+      lockableCache.acquireLock = jest.fn().mockResolvedValue('expired-token');
+      lockableCache.renewLock = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      lockableCache.releaseLock = jest.fn().mockResolvedValue(undefined);
 
-    try {
-      const role = await getRoleByName('lost-cache-fill');
-      expect(role.description).toBe('Authoritative');
-      expect(mockCache.set).toHaveBeenCalledWith('lost-cache-fill', expect.anything());
-      expect(mockCache.delete).toHaveBeenCalledWith('lost-cache-fill');
-    } finally {
-      delete lockableCache.crossProcess;
-      delete lockableCache.lockTtlMs;
-      delete lockableCache.acquireLock;
-      delete lockableCache.renewLock;
-      delete lockableCache.releaseLock;
-    }
-  });
+      try {
+        const role = await getRoleByName('lost-cache-fill');
+        expect(role.description).toBe('Authoritative');
+        expect(mockCache.set).toHaveBeenCalledWith('lost-cache-fill', expect.anything());
+        expect(mockCache.delete).toHaveBeenCalledWith('lost-cache-fill');
+      } finally {
+        delete lockableCache.crossProcess;
+        delete lockableCache.lockTtlMs;
+        delete lockableCache.acquireLock;
+        delete lockableCache.renewLock;
+        delete lockableCache.releaseLock;
+      }
+    }));
 
   it('reports an uncertain committed mutation when lock ownership is lost after the database write', async () => {
     await Role.create({ name: 'lost-after-write', description: 'Before' });
@@ -2404,34 +2548,35 @@ describe('updateRoleByName - cache on rename', () => {
     },
   );
 
-  it('keeps a committed update readable from MongoDB when cache refill fails', async () => {
-    useDistributedRoleCache();
-    const stored = await Role.create({
-      name: 'editor',
-      description: 'Before',
-      permissions: {},
-    });
-    const roles = new Map<string, IRole>([['editor', stored.toObject() as IRole]]);
-    mockCache.get.mockImplementation(async (key: string) => roles.get(key));
-    mockCache.delete.mockImplementation(async (key: string) => roles.delete(key));
-    mockCache.set.mockImplementation(async (key: string, role: IRole) => {
-      roles.set(key, role);
-    });
-    const failure = new Error('role cache refill failed');
-    mockCache.set.mockRejectedValueOnce(failure);
+  it('keeps a committed update readable from MongoDB when cache refill fails', async () =>
+    runAsSystem(async () => {
+      useDistributedRoleCache();
+      const stored = await Role.create({
+        name: 'editor',
+        description: 'Before',
+        permissions: {},
+      });
+      const roles = new Map<string, IRole>([['editor', stored.toObject() as IRole]]);
+      mockCache.get.mockImplementation(async (key: string) => roles.get(key));
+      mockCache.delete.mockImplementation(async (key: string) => roles.delete(key));
+      mockCache.set.mockImplementation(async (key: string, role: IRole) => {
+        roles.set(key, role);
+      });
+      const failure = new Error('role cache refill failed');
+      mockCache.set.mockRejectedValueOnce(failure);
 
-    await updateRoleByName('editor', { description: 'After' });
-    expect(roles.has('editor')).toBe(false);
-    expect((await Role.findById(stored._id).lean().exec())?.description).toBe('After');
-    expect(mockLogger.error).toHaveBeenCalledWith(
-      expect.stringContaining('Role database mutation committed, but cache refill failed'),
-      failure,
-    );
+      await updateRoleByName('editor', { description: 'After' });
+      expect(roles.has('editor')).toBe(false);
+      expect((await Role.findById(stored._id).lean().exec())?.description).toBe('After');
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        expect.stringContaining('Role database mutation committed, but cache refill failed'),
+        failure,
+      );
 
-    const roleReadBack = await getRoleByName('editor');
-    expect(roleReadBack.description).toBe('After');
-    expect(roles.get('editor')?.description).toBe('After');
-  });
+      const roleReadBack = await getRoleByName('editor');
+      expect(roleReadBack.description).toBe('After');
+      expect(roles.get('editor')?.description).toBe('After');
+    }));
 
   it('reads the committed role even if a process-local cache becomes stale', async () => {
     const stored = await Role.create({ name: 'editor', description: 'Before', permissions: {} });
@@ -2451,38 +2596,39 @@ describe('updateRoleByName - cache on rename', () => {
     expect(mockCache.get).toHaveBeenCalledTimes(readsBefore);
   });
 
-  it('does not let a pre-update shared-cache read overwrite the committed role', async () => {
-    useDistributedRoleCache();
-    await Role.create({ name: 'editor', description: 'Before', permissions: {} });
-    const roles = new Map<string, IRole>();
-    let signalStaleWriteStarted!: () => void;
-    let allowStaleWrite!: () => void;
-    const staleWriteStarted = new Promise<void>((resolve) => {
-      signalStaleWriteStarted = resolve;
-    });
-    const staleWriteGate = new Promise<void>((resolve) => {
-      allowStaleWrite = resolve;
-    });
-    mockCache.get.mockImplementation(async (key: string) => roles.get(key));
-    mockCache.delete.mockImplementation(async (key: string) => roles.delete(key));
-    mockCache.set.mockImplementation(async (key: string, role: IRole | null) => {
-      if (role?.description === 'Before') {
-        signalStaleWriteStarted();
-        await staleWriteGate;
-      }
-      if (role) {
-        roles.set(key, role);
-      }
-    });
+  it('does not let a pre-update shared-cache read overwrite the committed role', async () =>
+    runAsSystem(async () => {
+      useDistributedRoleCache();
+      await Role.create({ name: 'editor', description: 'Before', permissions: {} });
+      const roles = new Map<string, IRole>();
+      let signalStaleWriteStarted!: () => void;
+      let allowStaleWrite!: () => void;
+      const staleWriteStarted = new Promise<void>((resolve) => {
+        signalStaleWriteStarted = resolve;
+      });
+      const staleWriteGate = new Promise<void>((resolve) => {
+        allowStaleWrite = resolve;
+      });
+      mockCache.get.mockImplementation(async (key: string) => roles.get(key));
+      mockCache.delete.mockImplementation(async (key: string) => roles.delete(key));
+      mockCache.set.mockImplementation(async (key: string, role: IRole | null) => {
+        if (role?.description === 'Before') {
+          signalStaleWriteStarted();
+          await staleWriteGate;
+        }
+        if (role) {
+          roles.set(key, role);
+        }
+      });
 
-    const staleRead = getRoleByName('editor');
-    await staleWriteStarted;
-    const update = updateRoleByName('editor', { description: 'After' });
-    allowStaleWrite();
-    await Promise.all([staleRead, update]);
+      const staleRead = getRoleByName('editor');
+      await staleWriteStarted;
+      const update = updateRoleByName('editor', { description: 'After' });
+      allowStaleWrite();
+      await Promise.all([staleRead, update]);
 
-    expect(roles.get(scopedCacheKey('editor'))?.description).toBe('After');
-  });
+      expect(roles.get(scopedCacheKey('editor'))?.description).toBe('After');
+    }));
 });
 
 describe('exact global USER role', () => {

@@ -133,7 +133,11 @@ describe('getRoleByName cache is scoped to the active tenant', () => {
     const previousDefault = process.env.DEFAULT_TENANT_ID;
     delete process.env.DEFAULT_TENANT_ID;
     try {
-      await seedRole(TENANT_A, true);
+      await seedRole(TENANT_A, false);
+      await new Role({
+        name: ROLE_NAME,
+        permissions: { [PermissionTypes.PROMPTS]: { [Permissions.USE]: true } },
+      }).save();
 
       const role = await getRoleByName(ROLE_NAME);
       expect(usePromptsPermission(role)).toBe(true);

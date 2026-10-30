@@ -190,6 +190,10 @@ function isAuthUserDocCacheEnabled(): boolean {
   return process.env.AUTH_USER_CACHE_MODE === 'on';
 }
 
+function unscopedBaseRoleFilter(): { tenantId: null } | Record<string, never> {
+  return getTenantId() ? {} : { tenantId: null };
+}
+
 function requireRoleCacheErrors(cache: CacheStore | undefined): void {
   const cacheWithErrorPolicy = cache as (CacheStore & { throwOnErrors?: boolean }) | undefined;
   if (typeof cacheWithErrorPolicy?.throwOnErrors === 'boolean') {
@@ -818,6 +822,7 @@ export function createRoleMethods(
       logger.error(`Failed to access role cache for "${roleName}"; reading from MongoDB`, error);
     }
 
+    const unscopedBase = !getTenantId();
     const cacheKey = scopedCacheKey(roleName);
     const hasDistributedCoordination = Boolean(
       cache?.acquireLock && cache.releaseLock && cache.renewLock,
@@ -830,7 +835,7 @@ export function createRoleMethods(
         `Role cache coordination is unavailable for "${roleName}"; reading authoritative MongoDB data without cache`,
       );
     }
-    if (!baseOnly && cache && canUseSharedCache && cache.crossProcess) {
+    if (!baseOnly && !unscopedBase && cache && canUseSharedCache && cache.crossProcess) {
       try {
         const cachedRole = await cache.get(cacheKey);
         if (cachedRole && (!exactGlobal || (cachedRole as IRole).tenantId == null)) {
@@ -843,7 +848,10 @@ export function createRoleMethods(
 
     const readRoleFromMongo = async (): Promise<IRole | null> => {
       const Role = mongoose.models.Role;
-      const filter = { name: roleName, ...(baseOnly || exactGlobal ? { tenantId: null } : {}) };
+      const filter = {
+        name: roleName,
+        ...(baseOnly || exactGlobal || unscopedBase ? { tenantId: null } : {}),
+      };
       let query = Role.findOne(filter);
       if (fieldsToSelect) {
         query = query.select(fieldsToSelect);
@@ -922,7 +930,7 @@ export function createRoleMethods(
 
     // Local caches cannot observe role changes made by other processes or maintenance tools.
     // Read the authoritative tenant-scoped document to avoid retaining stale permissions.
-    if (baseOnly || !cache || !canUseSharedCache || !cache.crossProcess) {
+    if (baseOnly || unscopedBase || !cache || !canUseSharedCache || !cache.crossProcess) {
       return readFromMongo(false);
     }
 
@@ -1020,7 +1028,7 @@ export function createRoleMethods(
         cacheNames,
         async (assertLockOwnership) => {
           const Role = mongoose.models.Role;
-          const role = await Role.findOne({ name: roleName }).exec();
+          const role = await Role.findOne({ name: roleName, ...unscopedBaseRoleFilter() }).exec();
           if (!role) {
             return null;
           }
@@ -1229,7 +1237,7 @@ export function createRoleMethods(
         try {
           await session.withTransaction(async () => {
             await assertLockOwnership?.();
-            const role = await Role.findOne({ name: currentName })
+            const role = await Role.findOne({ name: currentName, ...unscopedBaseRoleFilter() })
               .select('_id name __v')
               .session(session)
               .exec();
@@ -1237,12 +1245,17 @@ export function createRoleMethods(
               renamedRole = null;
               return;
             }
-            const conflictingRole = await Role.exists({ name: newName }).session(session).exec();
+            const conflictingRole = await Role.exists({
+              name: newName,
+              ...unscopedBaseRoleFilter(),
+            })
+              .session(session)
+              .exec();
             if (conflictingRole) {
               throw new RoleConflictError(`Role "${newName}" already exists`);
             }
 
-            const members = await User.find({ role: currentName })
+            const members = await User.find({ role: currentName, ...unscopedBaseRoleFilter() })
               .select('_id')
               .session(session)
               .lean()
@@ -1366,7 +1379,7 @@ export function createRoleMethods(
         const Role = mongoose.models.Role;
         const role = (await Role.findOne({
           name: roleName,
-          ...(baseOnly ? { tenantId: null } : {}),
+          ...(baseOnly ? { tenantId: null } : unscopedBaseRoleFilter()),
           ...(roleData?._id != null && { _id: roleData._id }),
         })
           .lean()
@@ -1536,15 +1549,16 @@ export function createRoleMethods(
       const Role = mongoose.models.Role;
       let roleReferences: Array<Pick<IRole, '_id' | 'name'>>;
       if (roleName) {
-        const role = (await Role.findOne({ name: roleName })
+        const role = (await Role.findOne({ name: roleName, ...unscopedBaseRoleFilter() })
           .select('_id name')
           .lean()
           .exec()) as Pick<IRole, '_id' | 'name'> | null;
         roleReferences = role ? [role] : [];
       } else {
-        roleReferences = (await Role.find({}).select('_id name').lean().exec()) as unknown as Array<
-          Pick<IRole, '_id' | 'name'>
-        >;
+        roleReferences = (await Role.find(unscopedBaseRoleFilter())
+          .select('_id name')
+          .lean()
+          .exec()) as unknown as Array<Pick<IRole, '_id' | 'name'>>;
       }
 
       logger.info(`Migrating ${roleReferences.length} roles to new schema structure`);
@@ -1654,7 +1668,10 @@ export function createRoleMethods(
         cache,
         [trimmed],
         async (assertLockOwnership) => {
-          const existing = await Role.findOne({ name: trimmed }).lean();
+          const existing = await Role.findOne({
+            name: trimmed,
+            ...unscopedBaseRoleFilter(),
+          }).lean();
           if (existing) {
             throw new RoleConflictError(`Role "${trimmed}" already exists`);
           }
@@ -1709,6 +1726,7 @@ export function createRoleMethods(
           await assertLockOwnership?.();
           const role = await Role.findOne({
             name: roleName,
+            ...unscopedBaseRoleFilter(),
             ...(expectedRoleId != null && { _id: expectedRoleId }),
           })
             .session(session)
@@ -1737,7 +1755,7 @@ export function createRoleMethods(
             }
           }
 
-          const members = await User.find({ role: roleName })
+          const members = await User.find({ role: roleName, ...unscopedBaseRoleFilter() })
             .select('_id')
             .session(session)
             .lean()
@@ -1868,7 +1886,7 @@ export function createRoleMethods(
     options: { session?: ClientSession } = {},
   ): Promise<string[]> {
     const User = mongoose.models.User as Model<IUser>;
-    const query = User.find({ role: roleName }).select('_id');
+    const query = User.find({ role: roleName, ...unscopedBaseRoleFilter() }).select('_id');
     if (options.session) {
       query.session(options.session);
     }
@@ -2379,7 +2397,7 @@ export function createRoleMethods(
     const User = mongoose.models.User as Model<IUser>;
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
-    return await User.find({ role: roleName })
+    return await User.find({ role: roleName, ...unscopedBaseRoleFilter() })
       .select('_id name email avatar')
       .sort({ _id: 1 })
       .skip(offset)
@@ -2431,7 +2449,7 @@ export function createRoleMethods(
 
   async function countUsersByRole(roleName: string): Promise<number> {
     const User = mongoose.models.User as Model<IUser>;
-    return await User.countDocuments({ role: roleName });
+    return await User.countDocuments({ role: roleName, ...unscopedBaseRoleFilter() });
   }
 
   async function countRolesByNameInScope(
