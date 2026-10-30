@@ -519,7 +519,10 @@ export function createVoiceRoom(
         owned,
         bridge,
         audio,
-        (error) => report('media', error),
+        (error) => {
+          if (closed || signal.aborted) return;
+          report('media', error);
+        },
         (event, track) => {
           mark(event);
           if (event === 'media.track_attached') {

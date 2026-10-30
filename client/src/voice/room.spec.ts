@@ -66,14 +66,17 @@ function setup(
 }
 afterEach(() => jest.restoreAllMocks());
 
-async function readyMicrophoneFixture() {
-  const fixture = setup();
+async function readyMicrophoneFixture(
+  onFailure?: (phase: VoiceFailurePhase, error: Error) => void,
+  signal = new AbortController().signal,
+) {
+  const fixture = setup(undefined, undefined, onFailure);
   const { room, voice } = fixture;
   let handler!: TextStreamHandler;
   jest.spyOn(room, 'registerTextStreamHandler').mockImplementation((topic, callback) => {
     if (topic === 'leaf.voice.v1') handler = callback;
   });
-  await voice.ports.connect(grant, context, new AbortController().signal);
+  await voice.ports.connect(grant, context, signal);
   Object.defineProperty(room, 'state', { configurable: true, value: ConnectionState.Connected });
   jest.spyOn(room, 'canPlaybackAudio', 'get').mockReturnValue(true);
   const participant = {
@@ -115,7 +118,7 @@ async function readyMicrophoneFixture() {
   room.emit(RoomEvent.TrackSubscribed, remote, publication, participant);
   await voice.ports.ready(new AbortController().signal);
   jest.spyOn(room.localParticipant, 'setMicrophoneEnabled').mockResolvedValue(undefined);
-  return fixture;
+  return { ...fixture, participant };
 }
 
 function senderPublication(read: LocalAudioTrack['getSenderStats'] | undefined) {
@@ -355,6 +358,18 @@ it('observes official participant order only during recording tests and removes 
   fixture.room.emit(RoomEvent.ParticipantConnected, participant);
   fixture.room.emit(RoomEvent.ParticipantDisconnected, participant);
   expect(info).not.toHaveBeenCalled();
+});
+it('suppresses agent disconnect failures after session shutdown has begun', async () => {
+  const onFailure = jest.fn();
+  const controller = new AbortController();
+  const fixture = await readyMicrophoneFixture(onFailure, controller.signal);
+
+  controller.abort();
+  fixture.room.emit(RoomEvent.ParticipantDisconnected, fixture.participant);
+  await Promise.resolve();
+
+  expect(onFailure).not.toHaveBeenCalled();
+  await fixture.voice.ports.disposeMedia();
 });
 it('does not read an unknown opening sender before official membership and rejects a non-agent', async () => {
   const fixture = setup(undefined, new File(['audio'], 'test.wav', { type: 'audio/wav' }));
