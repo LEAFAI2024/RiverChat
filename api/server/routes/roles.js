@@ -17,6 +17,7 @@ const { createRolePermissionsUpdateHandler } = require('@librechat/api');
 const { hasCapability, requireCapability } = require('~/server/middleware/roles/capabilities');
 const { updateRoleByName, getRoleByName, recordAuditEntry } = require('~/models');
 const { requireJwtAuth } = require('~/server/middleware');
+const { readRoleForRequest } = require('~/server/services/leaf');
 
 const router = express.Router();
 router.use(requireJwtAuth);
@@ -117,7 +118,7 @@ router.get('/:roleName', async (req, res) => {
       }
     }
 
-    const role = await getRoleByName(roleName, '-_id -__v');
+    const role = await readRoleForRequest(req, roleName, '-_id -__v');
     if (!role) {
       return res.status(404).send({ message: 'Role not found' });
     }

@@ -5,6 +5,7 @@ import {
   EModelEndpoint,
   EndpointURLs,
 } from 'librechat-data-provider';
+import { getTenantId, tenantStorage } from '@librechat/data-schemas';
 import type { IRole, IUser } from '@librechat/data-schemas';
 import {
   checkAccess,
@@ -15,6 +16,7 @@ import {
 
 // Mock logger
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     warn: jest.fn(),
     error: jest.fn(),
@@ -297,6 +299,89 @@ describe('access middleware', () => {
         },
       },
     } as unknown as IRole;
+
+    const deniedRole = {
+      name: 'user',
+      permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: false } },
+    } as unknown as IRole;
+
+    it.each([
+      ['plain', checkAccess],
+      ['permission-cached', checkAccessWithRequestCache],
+    ] as const)('%s isolates two role readers in both orders', async (_name, check) => {
+      for (const reverse of [false, true]) {
+        const req = { ...mockReq } as Request;
+        const scoped = jest.fn(async () => deniedRole);
+        const unscoped = jest.fn(async () => allowedRole);
+        const readers = reverse ? [scoped, unscoped] : [unscoped, scoped];
+        const expected = reverse ? [false, true] : [true, false];
+        for (const [index, getRoleByName] of readers.entries()) {
+          await expect(check({ ...defaultParams, req, getRoleByName })).resolves.toBe(
+            expected[index],
+          );
+        }
+        expect(scoped).toHaveBeenCalledTimes(1);
+        expect(unscoped).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it.each([
+      ['plain', checkAccess],
+      ['permission-cached', checkAccessWithRequestCache],
+    ] as const)('%s isolates two users with the same role and reader', async (_name, check) => {
+      const req = { ...mockReq } as Request;
+      const otherUser = { ...defaultParams.user, id: 'user456' } as IUser;
+      const getRoleByName = jest
+        .fn()
+        .mockResolvedValueOnce(allowedRole)
+        .mockResolvedValueOnce(deniedRole);
+      await expect(check({ ...defaultParams, req, getRoleByName })).resolves.toBe(true);
+      await expect(check({ ...defaultParams, req, user: otherUser, getRoleByName })).resolves.toBe(
+        false,
+      );
+      expect(getRoleByName).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['plain', checkAccess],
+      ['permission-cached', checkAccessWithRequestCache],
+    ] as const)('%s isolates tenant ALS in both sequential orders', async (_name, check) => {
+      for (const order of [
+        ['tenant-a', 'tenant-b'],
+        ['tenant-b', 'tenant-a'],
+      ]) {
+        const req = { ...mockReq } as Request;
+        const getRoleByName = jest.fn(async () =>
+          getTenantId() === 'tenant-a' ? allowedRole : deniedRole,
+        );
+        for (const tenantId of order) {
+          const result = await tenantStorage.run({ tenantId }, () =>
+            check({ ...defaultParams, req, getRoleByName }),
+          );
+          expect(result).toBe(tenantId === 'tenant-a');
+        }
+        expect(getRoleByName).toHaveBeenCalledTimes(2);
+      }
+    });
+
+    it.each([
+      ['plain', checkAccess],
+      ['permission-cached', checkAccessWithRequestCache],
+    ] as const)(
+      '%s isolates parallel tenant ALS and deduplicates same scope',
+      async (_name, check) => {
+        const req = { ...mockReq } as Request;
+        const getRoleByName = jest.fn(async () =>
+          getTenantId() === 'tenant-a' ? allowedRole : deniedRole,
+        );
+        const run = (tenantId: string) =>
+          tenantStorage.run({ tenantId }, () => check({ ...defaultParams, req, getRoleByName }));
+        await expect(
+          Promise.all([run('tenant-a'), run('tenant-b'), run('tenant-a')]),
+        ).resolves.toEqual([true, false, true]);
+        expect(getRoleByName).toHaveBeenCalledTimes(2);
+      },
+    );
 
     it('should memoize permission checks for the same request', async () => {
       defaultParams.getRoleByName.mockResolvedValue(allowedRole);

@@ -144,6 +144,8 @@ export {
   createLeafNativeNamespaceAuthority,
   readLeafNativeNamespaceAuthorityFile,
 } from './leaf/login/namespace';
+export { createVerifiedLeafRoleScopeResolver } from './leaf/login/roleScope';
+export type { LeafRoleScopeDependencies } from './leaf/login/roleScope';
 export * from './leaf/features/permissions';
 export { createTodoHandlers } from './todo/handlers';
 export { createTodoExecutionRuntime } from './todo/runtime';

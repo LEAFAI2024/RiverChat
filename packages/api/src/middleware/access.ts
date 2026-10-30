@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { getTenantId, logger } from '@librechat/data-schemas';
 import {
   Permissions,
   EndpointURLs,
@@ -41,13 +41,17 @@ export type CheckAccessWithRequestCacheParams = Omit<
   'bodyProps' | 'checkObject' | 'skipCheck'
 >;
 
-type RequestPermissionCache = Map<string, Promise<boolean>>;
-type RequestRoleCache = Map<string, Promise<IRole | null>>;
+type RoleReader = CheckAccessParams['getRoleByName'];
+type RequestPermissionCache = WeakMap<RoleReader, Map<string, Promise<boolean>>>;
+type RequestRoleCache = WeakMap<RoleReader, Map<string, Promise<IRole | null>>>;
 
 const requestPermissionCacheKey = '__librechatRequestPermissionCache';
 const requestRoleCacheKey = '__librechatRequestRoleCache';
 
-function getRequestRoleCache(req?: ServerRequest): RequestRoleCache | null {
+function getRequestRoleCache(
+  req: ServerRequest | undefined,
+  reader: RoleReader,
+): Map<string, Promise<IRole | null>> | null {
   if (!req) {
     return null;
   }
@@ -58,46 +62,64 @@ function getRequestRoleCache(req?: ServerRequest): RequestRoleCache | null {
 
   if (!reqWithCache[requestRoleCacheKey]) {
     Object.defineProperty(reqWithCache, requestRoleCacheKey, {
-      value: new Map<string, Promise<IRole | null>>(),
+      value: new WeakMap<RoleReader, Map<string, Promise<IRole | null>>>(),
       enumerable: false,
     });
   }
 
-  return reqWithCache[requestRoleCacheKey] ?? null;
+  const readers = reqWithCache[requestRoleCacheKey];
+  if (!readers) return null;
+  let cache = readers.get(reader);
+  if (!cache) {
+    cache = new Map();
+    readers.set(reader, cache);
+  }
+  return cache;
 }
 
 async function getRoleForAccess({
   req,
-  roleName,
+  user,
   getRoleByName,
 }: {
   req?: ServerRequest;
-  roleName: string;
+  user: IUser;
   getRoleByName: CheckAccessParams['getRoleByName'];
 }): Promise<IRole | null> {
-  const cache = getRequestRoleCache(req);
-  if (!cache) {
-    return await getRoleByName(roleName);
+  const cache = getRequestRoleCache(req, getRoleByName);
+  if (!cache || !user.id || !user.role) {
+    return user.role ? await getRoleByName(user.role) : null;
   }
 
-  let cachedRole = cache.get(roleName);
+  const cacheKey = JSON.stringify([
+    getTenantId(),
+    user.id,
+    user.role,
+    user.tenantId,
+    user.provider,
+    user.idOnTheSource,
+  ]);
+  let cachedRole = cache.get(cacheKey);
   if (!cachedRole) {
     try {
-      cachedRole = Promise.resolve(getRoleByName(roleName));
+      cachedRole = Promise.resolve(getRoleByName(user.role));
     } catch (error) {
       cachedRole = Promise.reject(error);
     }
     cachedRole = cachedRole.catch((error) => {
-      cache.delete(roleName);
+      cache.delete(cacheKey);
       throw error;
     });
-    cache.set(roleName, cachedRole);
+    cache.set(cacheKey, cachedRole);
   }
 
   return await cachedRole;
 }
 
-function getRequestPermissionCache(req?: ServerRequest): RequestPermissionCache | null {
+function getRequestPermissionCache(
+  req: ServerRequest | undefined,
+  reader: RoleReader,
+): Map<string, Promise<boolean>> | null {
   if (!req) {
     return null;
   }
@@ -108,12 +130,19 @@ function getRequestPermissionCache(req?: ServerRequest): RequestPermissionCache 
 
   if (!reqWithCache[requestPermissionCacheKey]) {
     Object.defineProperty(reqWithCache, requestPermissionCacheKey, {
-      value: new Map<string, Promise<boolean>>(),
+      value: new WeakMap<RoleReader, Map<string, Promise<boolean>>>(),
       enumerable: false,
     });
   }
 
-  return reqWithCache[requestPermissionCacheKey] ?? null;
+  const readers = reqWithCache[requestPermissionCacheKey];
+  if (!readers) return null;
+  let cache = readers.get(reader);
+  if (!cache) {
+    cache = new Map();
+    readers.set(reader, cache);
+  }
+  return cache;
 }
 
 function getRequestPermissionCacheKey({
@@ -121,7 +150,16 @@ function getRequestPermissionCacheKey({
   permissionType,
   permissions,
 }: CheckAccessWithRequestCacheParams): string {
-  return [permissionType, [...permissions].sort().join(','), user.id, user.role].join(':');
+  return JSON.stringify([
+    getTenantId(),
+    permissionType,
+    [...permissions].sort(),
+    user.id,
+    user.role,
+    user.tenantId,
+    user.provider,
+    user.idOnTheSource,
+  ]);
 }
 
 /**
@@ -152,7 +190,7 @@ export const checkAccess = async ({
     return false;
   }
 
-  const role = await getRoleForAccess({ req, roleName: user.role, getRoleByName });
+  const role = await getRoleForAccess({ req, user, getRoleByName });
   const permissionValue = role?.permissions?.[permissionType as keyof typeof role.permissions];
   if (role && role.permissions && permissionValue) {
     const hasAnyPermission = permissions.every((permission) => {
@@ -186,7 +224,7 @@ export const checkAccessWithRequestCache = async (
     return await checkAccess(params);
   }
 
-  const cache = getRequestPermissionCache(params.req);
+  const cache = getRequestPermissionCache(params.req, params.getRoleByName);
   if (!cache) {
     return await checkAccess(params);
   }

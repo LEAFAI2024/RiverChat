@@ -6,6 +6,11 @@ const mockGetRoleByName = jest.fn();
 const mockUpdateRoleByName = jest.fn();
 const mockRecordAuditEntry = jest.fn();
 const mockHasCapability = jest.fn();
+const mockReadRoleForRequest = jest.fn();
+
+jest.mock('~/server/services/leaf', () => ({
+  readRoleForRequest: (...args) => mockReadRoleForRequest(...args),
+}));
 
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: (_req, _res, next) => next(),
@@ -49,9 +54,30 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockHasCapability.mockResolvedValue(false);
   mockGetRoleByName.mockResolvedValue(null);
+  mockReadRoleForRequest.mockImplementation((_req, ...args) => mockGetRoleByName(...args));
 });
 
 describe('GET /api/roles/:roleName — isOwnRole authorization', () => {
+  it('passes the authenticated request to the role-scope reader', async () => {
+    mockGetRoleByName.mockResolvedValue(userRole);
+    const app = createApp({ id: 'u1', role: SystemRoles.USER, provider: 'leaf' });
+    const res = await request(app).get(`/api/roles/${SystemRoles.USER}`);
+    expect(res.status).toBe(200);
+    expect(mockReadRoleForRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: 'u1', provider: 'leaf' }) }),
+      SystemRoles.USER,
+      '-_id -__v',
+    );
+  });
+
+  it('does not return a role when the verified reader fails', async () => {
+    mockReadRoleForRequest.mockRejectedValue(new Error('private-synthetic-detail'));
+    const app = createApp({ id: 'u1', role: SystemRoles.USER, provider: 'leaf' });
+    const res = await request(app).get(`/api/roles/${SystemRoles.USER}`);
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(res.body)).not.toContain('private-synthetic-detail');
+    expect(mockGetRoleByName).not.toHaveBeenCalled();
+  });
   it('allows a custom role user to fetch their own role', async () => {
     mockGetRoleByName.mockResolvedValue(staffRole);
     const app = createApp({ id: 'u1', role: 'STAFF' });

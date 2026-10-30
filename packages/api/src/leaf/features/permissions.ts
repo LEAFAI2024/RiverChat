@@ -18,6 +18,7 @@ export interface LeafFeatureRequirement {
 }
 export interface LeafFeatureDependencies {
   getRoleByName?: CheckAccessParams['getRoleByName'];
+  getRoleForRequest?: (req: Request, name: string) => Promise<IRole | null>;
 }
 export type LeafFeatureAuthorizer = (
   feature: LeafFeature,
@@ -71,6 +72,18 @@ function requestRole(req: Request, deps: LeafFeatureDependencies): Promise<IRole
   const user = req.user as IUser | undefined;
   if (!user?.id || !user.role) throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
   const roleName = user.role;
+  // Scoped lookups must revalidate the current session even on the same request.
+  if (deps.getRoleForRequest) {
+    return deps
+      .getRoleForRequest(req, roleName)
+      .then((role) => {
+        if (!role) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+        return role;
+      })
+      .catch(() => {
+        throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+      });
+  }
   let roles = requestRoles.get(req);
   if (!roles) {
     roles = new Map();
@@ -80,9 +93,14 @@ function requestRole(req: Request, deps: LeafFeatureDependencies): Promise<IRole
   let role = roles.get(key);
   if (!role) {
     role = (async () => {
-      if (!deps.getRoleByName) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+      if (!deps.getRoleByName && !deps.getRoleForRequest)
+        throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
       try {
-        const result = await deps.getRoleByName(roleName);
+        const read = deps.getRoleForRequest
+          ? deps.getRoleForRequest(req, roleName)
+          : deps.getRoleByName?.(roleName);
+        if (!read) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+        const result = await read;
         if (!result) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
         return result;
       } catch {

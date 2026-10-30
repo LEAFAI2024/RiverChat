@@ -18,7 +18,7 @@ import {
   createRcConversationStore,
   createRcAssignmentWriter,
 } from '@librechat/data-schemas';
-import type { AuditLogMethods, SystemCapability } from '@librechat/data-schemas';
+import type { AuditLogMethods, SystemCapability, IRole } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, RequestHandler, Response } from 'express';
 import type { PoolClient } from 'pg';
@@ -110,6 +110,7 @@ import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { LeafTaskMutationService } from '../work/task-mutations';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
+import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 import { LeafCompanyFormClient } from '../company-data/client';
 import { createLeafNativeUserProvisioner } from './provision';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
@@ -288,6 +289,11 @@ export function requiredLeafAccessSecret(env: Record<string, string | undefined>
 
 export function createLeafRuntime(options: LeafRuntimeOptions): {
   router: Router;
+  readRoleForRequest: (
+    req: Request,
+    name: string,
+    fields?: string | string[],
+  ) => Promise<IRole | null>;
   workIdPushRouter: Router;
   voiceAdminRouter: Router;
   whatsappCompanyLineAdminRouter: Router;
@@ -345,6 +351,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         throw new FoundationError('SESSION_INVALID');
       },
       router: Router(),
+      readRoleForRequest: async (req, name, fields) => {
+        if ((req as ServerRequest).user?.provider === 'leaf' || !options.getRoleByName)
+          throw new FoundationError('LEAF_ROLE_LOOKUP_UNAVAILABLE');
+        return await options.getRoleByName(name, fields);
+      },
       workIdPushRouter: Router(),
       voiceAdminRouter: Router(),
       whatsappCompanyLineAdminRouter: Router(),
@@ -594,6 +605,22 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       findNativeUser: findNativeUserInSystem,
     }),
   });
+  const roleScope = createVerifiedLeafRoleScopeResolver({
+    tenantId,
+    resolveContext: (userId, sessionId) => bridge.context(userId, sessionId),
+  });
+  const readRoleForRequest = createLeafScopedRoleReader({
+    resolveScope: roleScope,
+    getRoleByName: async (name, fields) => {
+      if (!options.getRoleByName) throw new FoundationError('LEAF_ROLE_LOOKUP_UNAVAILABLE');
+      return await options.getRoleByName(name, fields);
+    },
+    tenantStorage: options.tenantStorage,
+  });
+  const featureDependencies: LeafFeatureDependencies = {
+    getRoleByName: options.getRoleByName,
+    getRoleForRequest: readRoleForRequest,
+  };
   let initializationState: 'starting' | 'ready' | 'failed' = 'starting';
   const drafts = new LeafDraftStore(pool, foundation);
   const conversations = new LeafConversationStore(pool, foundation);
@@ -754,7 +781,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     authorizeFeature: (req, res, next) => {
       try {
         const action = leafFeatureAction(req.method, `/whatsapp${req.path}`);
-        void createLeafFeatureAuthorizer(req, options)(PermissionTypes.LEAF_WHATSAPP, action)
+        void createLeafFeatureAuthorizer(req, featureDependencies)(
+          PermissionTypes.LEAF_WHATSAPP,
+          action,
+        )
           .then(() => next())
           .catch((error: unknown) => sendLeafFeatureError(res, error));
       } catch (error) {
@@ -841,7 +871,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     ),
   );
   const authorizeWhatsAppTranscription = async (req: Request, accountId: string) => {
-    await createLeafFeatureAuthorizer(req, options)(
+    await createLeafFeatureAuthorizer(req, featureDependencies)(
       PermissionTypes.LEAF_WHATSAPP,
       Permissions.READ,
     );
@@ -993,7 +1023,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   ): Promise<boolean> => {
     if (!allowLeafGeneration(req, res, protocol, options.env)) return false;
     if (!options.isLeafUser(req)) return true;
-    const authorizeFeature = createLeafFeatureAuthorizer(req, options);
+    const authorizeFeature = createLeafFeatureAuthorizer(req, featureDependencies);
     bindLeafFeatureAuthorizer(res, authorizeFeature);
     let rcOwner: AuthContext | undefined;
     let rcStorageOwnerId: string | null | undefined;
@@ -1003,7 +1033,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       await ready;
       await prepareLeafRequestSession(
         req,
-        async () => options.resolveWorkspaceSession?.(req, bridge, conversations),
+        async () =>
+          options.resolveWorkspaceSession?.(
+            req,
+            bridge,
+            conversations,
+            roleScope.withQueuedSession,
+          ),
         {
           capturePrincipal: () => nativePrincipalGuard(req),
           readNativeTenant: () => resolveNativeRequestTenantId(req),
@@ -1110,7 +1146,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     _conversationId: string,
   ): Promise<boolean> => {
     if (!options.isLeafUser(req)) return true;
-    const authorizeFeature = createLeafFeatureAuthorizer(req, options);
+    const authorizeFeature = createLeafFeatureAuthorizer(req, featureDependencies);
     bindLeafFeatureAuthorizer(res, authorizeFeature);
     // Install only on the primary, authenticated conversation request. Each
     // invocation renews identity and permission; the model never receives keys.
@@ -1741,7 +1777,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }
   };
   const router = Router();
-  router.use(createLeafFeatureRouteGate(requireAuth, options));
+  router.use(createLeafFeatureRouteGate(requireAuth, featureDependencies));
   router.use(
     '/rc',
     createRcRuntimeRouter({
@@ -1904,7 +1940,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         return bridge.context(options.getNativeUserId(request), sessionId);
       },
       authorizeRead: (request) =>
-        createLeafFeatureAuthorizer(request, options)(
+        createLeafFeatureAuthorizer(request, featureDependencies)(
           PermissionTypes.LEAF_NOTEBOOK,
           Permissions.READ,
         ),
@@ -1972,6 +2008,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   );
   return {
     router,
+    readRoleForRequest,
     workIdPushRouter,
     voiceAdminRouter: createVoiceAdminRouter({
       ready: voiceReady,

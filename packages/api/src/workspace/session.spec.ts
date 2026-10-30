@@ -68,7 +68,13 @@ integration(
         () =>
           prepareLeafRequestSession(
             req,
-            () => createWorkspaceSessionResolver(deps)(req, bridge, conversations),
+            () =>
+              createWorkspaceSessionResolver(deps)(
+                req,
+                bridge,
+                conversations,
+                async (_req, _session, operation) => operation(),
+              ),
             {
               capturePrincipal: () => nativePrincipalGuard(req),
               readNativeTenant: () => resolveNativeRequestTenantId(req),

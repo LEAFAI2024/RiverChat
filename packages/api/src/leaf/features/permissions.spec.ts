@@ -155,6 +155,18 @@ it('loads the role once across concurrent feature/actions, but evaluates a chang
   expect(getRoleByName).toHaveBeenCalledTimes(2);
 });
 
+it('does not reuse an unscoped role when a request-scoped reader is supplied', async () => {
+  const req = Object.create(express.request) as Request;
+  req.user = { id: 'user', role: 'USER' } as IUser;
+  const getRoleByName = jest.fn(async () => role({ LEAF_TODOS: enabled }));
+  const getRoleForRequest = jest.fn(async () => role({}));
+  await createLeafFeatureAuthorizer(req, { getRoleByName })(PermissionTypes.LEAF_TODOS, 'READ');
+  await expect(
+    createLeafFeatureAuthorizer(req, { getRoleForRequest })(PermissionTypes.LEAF_TODOS, 'READ'),
+  ).rejects.toMatchObject({ status: 403 });
+  expect(getRoleForRequest).toHaveBeenCalledWith(req, 'USER');
+});
+
 it('does not reuse enabled permissions across HTTP requests after a role change', async () => {
   let permissions: object = { LEAF_TODOS: enabled };
   const getRoleByName = jest.fn(async () => role(permissions));

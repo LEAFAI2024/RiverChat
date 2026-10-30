@@ -3,6 +3,9 @@ import { workspaceMasterConversationId, tenantStorage } from '@librechat/data-sc
 import type { Request } from 'express';
 import type { WorkspaceSessionDependencies } from './session';
 import { bindNativeDataScope } from '../middleware/tenant';
+import { nativePrincipalGuard, resolveNativeRequestTenantId } from '../middleware/tenant';
+import { getLeafRequestSessionId, prepareLeafRequestSession } from '../leaf/login/session';
+import { createVerifiedLeafRoleScopeResolver } from '../leaf/login/roleScope';
 import { createWorkspaceSessionResolver } from './session';
 
 function setup() {
@@ -56,10 +59,16 @@ function setup() {
     context: jest.fn(async () => ({ riverUserId: userId, leafUserId: '51' }) as never),
   };
   const conversations = { readableIds: jest.fn(async () => [id]) };
-  const resolve = () =>
+  const resolve = (wire = true) =>
     tenantStorage.run(
       { userId, tenantId: 'business-tenant', nativeDataScope: { kind: 'absent' } },
-      () => createWorkspaceSessionResolver(deps)(req, bridge, conversations),
+      () =>
+        createWorkspaceSessionResolver(deps)(
+          req,
+          bridge,
+          conversations,
+          wire ? async (_req, _session, operation) => operation() : (undefined as never),
+        ),
     );
   return { req, id, userId, deps, bridge, handoff, resolve };
 }
@@ -95,7 +104,7 @@ it.each(['grant', 'configuration', 'missing-grant-verifier'])(
     if (invalid === 'configuration') deps.getWorkspaceConfig = () => ({ enabled: true });
     if (invalid === 'missing-grant-verifier') deps.canRunTodo = undefined;
     await expect(resolve()).rejects.toThrow('TODO_WAKE_PERMISSION_REVOKED');
-    expect(bridge.resolveSessionReference).not.toHaveBeenCalled();
+    expect(bridge.resolveSessionReference).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -106,3 +115,80 @@ it('does not accept public Todo proof when durable admission lookup rejects it',
   expect(await resolve()).toBeUndefined();
   expect(bridge.resolveSessionReference).not.toHaveBeenCalled();
 });
+
+it('rejects queued work if the verified role-scope dependency is not wired', async () => {
+  const { deps, resolve } = setup();
+  await expect(resolve(false)).rejects.toThrow('LEAF_ROLE_SCOPE_UNAVAILABLE');
+  expect(deps.canRunTodo).not.toHaveBeenCalled();
+  expect(deps.canUseAgent).not.toHaveBeenCalled();
+});
+
+it.each(['allow', 'deny-todo', 'deny-agent', 'revoked'] as const)(
+  'checks queued Todo and agents under a verified role scope before binding: %s',
+  async (result) => {
+    const { req, userId, deps, bridge } = setup();
+    req.cookies = {};
+    const sessionId = 'c'.repeat(64);
+    jest.mocked(bridge.resolveSessionReference).mockResolvedValue(sessionId);
+    const context = {
+      tenantId: 'business-tenant',
+      riverUserId: userId,
+      leafUserId: '51',
+      sessionId,
+    };
+    jest.mocked(bridge.context).mockImplementation(async () => {
+      if (result === 'revoked') throw new Error('SESSION_INVALID');
+      return context as never;
+    });
+    const roleScope = createVerifiedLeafRoleScopeResolver({
+      tenantId: 'business-tenant',
+      resolveContext: async () => context,
+    });
+    deps.canRunTodo = jest.fn(async () => {
+      expect(getLeafRequestSessionId(req)).toBeUndefined();
+      expect(await roleScope(req)).toBe('business-tenant');
+      return result !== 'deny-todo';
+    });
+    deps.canUseAgent = jest.fn(async () => {
+      expect(getLeafRequestSessionId(req)).toBeUndefined();
+      expect(await roleScope(req)).toBe('business-tenant');
+      return result !== 'deny-agent';
+    });
+    const conversations = { readableIds: jest.fn(async () => [req.body.conversationId]) };
+    const execute = () =>
+      tenantStorage.run(
+        { userId, tenantId: 'business-tenant', nativeDataScope: { kind: 'absent' } },
+        () =>
+          prepareLeafRequestSession(
+            req,
+            () =>
+              createWorkspaceSessionResolver(deps)(
+                req,
+                bridge,
+                conversations,
+                roleScope.withQueuedSession,
+              ),
+            {
+              capturePrincipal: () => nativePrincipalGuard(req),
+              readNativeTenant: () => resolveNativeRequestTenantId(req),
+            },
+          ),
+      );
+    if (result === 'allow') {
+      await expect(execute()).resolves.toBe(sessionId);
+      expect(getLeafRequestSessionId(req)).toBe(sessionId);
+      expect(deps.canRunTodo).toHaveBeenCalledTimes(1);
+      expect(deps.canUseAgent).toHaveBeenCalledTimes(2);
+    } else {
+      const errors = {
+        'deny-todo': 'TODO_WAKE_PERMISSION_REVOKED',
+        'deny-agent': 'WORKSPACE_AGENT_FORBIDDEN',
+        revoked: 'SESSION_INVALID',
+      };
+      const expected = errors[result];
+      await expect(execute()).rejects.toThrow(expected);
+      expect(getLeafRequestSessionId(req)).toBeUndefined();
+      await expect(roleScope(req)).rejects.toThrow('LEAF_ROLE_SCOPE_IDENTITY_INVALID');
+    }
+  },
+);

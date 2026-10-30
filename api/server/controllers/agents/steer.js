@@ -52,7 +52,7 @@ const sendProtocolFailure = (res, status, code) => {
  * @returns {(run: import('@librechat/api').SteerRunContext) => Promise<boolean>}
  */
 const createAgentAccessCheck =
-  (req) =>
+  (req, getRoleByName = db.getRoleByName) =>
   async ({ agentId, endpoint }) => {
     const hasRealAgent = agentId != null && !isEphemeralAgentId(agentId);
     const roleGateApplies = endpoint == null ? hasRealAgent : isAgentsEndpoint(endpoint);
@@ -62,7 +62,7 @@ const createAgentAccessCheck =
         user: req.user,
         permissionType: PermissionTypes.AGENTS,
         permissions: [Permissions.USE],
-        getRoleByName: db.getRoleByName,
+        getRoleByName,
       });
       if (!roleAllowed) {
         return false;

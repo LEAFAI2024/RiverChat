@@ -286,6 +286,13 @@ describe('createAgentAccessCheck (chat-route parity via job identity)', () => {
     mockCheckPermission.mockResolvedValue(true);
   });
 
+  it('passes an injected request-scoped role reader to the role gate', async () => {
+    const readRole = jest.fn();
+    const check = SteerController.createAgentAccessCheck({ user: roleUser }, readRole);
+    await expect(check({ agentId: 'agent_abc', endpoint: 'agents' })).resolves.toBe(true);
+    expect(mockCheckAccess).toHaveBeenCalledWith(expect.objectContaining({ getRoleByName: readRole }));
+  });
+
   it('denies an agents run when the AGENTS:USE role gate fails, skipping resource calls', async () => {
     mockCheckAccess.mockResolvedValue(false);
     const check = await captureAccessCheck(roleUser);

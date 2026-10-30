@@ -64,10 +64,16 @@ module.exports = createLeafRuntime({
   resolveWorkspaceSession: createWorkspaceSessionResolver({
     store: createWorkspaceMethods(mongoose),
     getConversation: getConvo,
-    canUseAgent: (req, agentId) => createAgentAccessCheck(req)({ agentId, endpoint: 'agents' }),
+    canUseAgent: (req, agentId) =>
+      createAgentAccessCheck(req, (name) => module.exports.readRoleForRequest(req, name))({
+        agentId,
+        endpoint: 'agents',
+      }),
     getWorkspaceConfig: (req) => req.config?.config?.workspace,
     canRunTodo: async (req) => {
-      await createLeafFeatureAuthorizer(req, { getRoleByName })(
+      await createLeafFeatureAuthorizer(req, {
+        getRoleForRequest: (request, name) => module.exports.readRoleForRequest(request, name),
+      })(
         PermissionTypes.LEAF_TODOS,
         'CREATE',
       );

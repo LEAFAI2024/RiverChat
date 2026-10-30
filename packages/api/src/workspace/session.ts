@@ -50,17 +50,23 @@ export interface WorkspaceSessionDependencies {
   getWorkspaceConfig: (req: Request) => unknown;
   canRunTodo?: (req: Request) => Promise<boolean>;
 }
+export type VerifiedRoleSessionRunner = (
+  req: Request,
+  sessionId: string,
+  operation: () => Promise<void>,
+) => Promise<void>;
 export type WorkspaceSessionResolver = (
   req: Request,
   bridge: Pick<LeafLoginBridge, 'resolveSessionReference' | 'context'>,
   conversations: Pick<LeafConversationStore, 'readableIds'>,
+  withVerifiedRoleSession: VerifiedRoleSessionRunner,
 ) => Promise<string | undefined>;
 
 /** No request body or model-supplied hash can substitute for an exact durable admission fence. */
 export function createWorkspaceSessionResolver(
   deps: WorkspaceSessionDependencies,
 ): WorkspaceSessionResolver {
-  return async (req, bridge, conversations) => {
+  return async (req, bridge, conversations, withVerifiedRoleSession) => {
     const user = req.user as { id?: string; provider?: string; idOnTheSource?: string } | undefined;
     if (!('_isAgentTrigger' in req) || req._isAgentTrigger !== true || user?.provider !== 'leaf') {
       return undefined;
@@ -85,11 +91,6 @@ export function createWorkspaceSessionResolver(
     if (!proof.success) throw new FoundationError('SESSION_INVALID');
     const handoff = proof.data;
     const config = workspaceConfigSchema.parse(deps.getWorkspaceConfig(req) ?? {});
-    if (
-      handoff.todo !== undefined &&
-      (!config.todoWake.enabled || !deps.canRunTodo || !(await deps.canRunTodo(req)))
-    )
-      throw new FoundationError('TODO_WAKE_PERMISSION_REVOKED');
     if (
       !config.enabled ||
       isEphemeralAgentId(handoff.sourceAgentId) ||
@@ -132,13 +133,22 @@ export function createWorkspaceSessionResolver(
     ) {
       throw new FoundationError('WORKSPACE_TARGET_CHANGED');
     }
-    const allowed = await Promise.all([
-      deps.canUseAgent(req, handoff.sourceAgentId),
-      deps.canUseAgent(req, input.agent_id),
-    ]);
-    if (allowed.some((value) => value !== true)) {
-      throw new FoundationError('WORKSPACE_AGENT_FORBIDDEN');
-    }
+    const verifyPermissions = async () => {
+      if (
+        handoff.todo !== undefined &&
+        (!config.todoWake.enabled || !deps.canRunTodo || !(await deps.canRunTodo(req)))
+      )
+        throw new FoundationError('TODO_WAKE_PERMISSION_REVOKED');
+      const allowed = await Promise.all([
+        deps.canUseAgent(req, handoff.sourceAgentId),
+        deps.canUseAgent(req, input.agent_id),
+      ]);
+      if (allowed.some((value) => value !== true)) {
+        throw new FoundationError('WORKSPACE_AGENT_FORBIDDEN');
+      }
+    };
+    if (!withVerifiedRoleSession) throw new FoundationError('LEAF_ROLE_SCOPE_UNAVAILABLE');
+    await withVerifiedRoleSession(req, sessionId, verifyPermissions);
     if (!unchanged() || resolveNativeRequestTenantId(req) !== tenantId) {
       throw new FoundationError('SESSION_INVALID');
     }
