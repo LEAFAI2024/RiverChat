@@ -16,11 +16,12 @@ it('patches the selected Nextcloud role permission through the admin endpoint', 
 
   const result = await updateNextcloudRolePermissions({
     roleName: 'Finance / AP',
+    roleId: 'role/tenant?x=1',
     permissionType: PermissionTypes.NEXTCLOUD_FILES,
     updates: { READ: true },
   });
 
-  expect(patch).toHaveBeenCalledWith('/api/admin/roles/Finance%20%2F%20AP/permissions', {
+  expect(patch).toHaveBeenCalledWith('/api/admin/roles/by-id/role%2Ftenant%3Fx%3D1/permissions', {
     permissions: { NEXTCLOUD_FILES: { READ: true } },
   });
   expect(result.role.name).toBe('Finance');
@@ -33,8 +34,20 @@ it('propagates an admin role update failure instead of reporting a saved role', 
   await expect(
     updateNextcloudRolePermissions({
       roleName: 'USER',
+      roleId: 'role-1',
       permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
       updates: { USE: true },
     }),
   ).rejects.toBe(failure);
+});
+
+it('refuses a write without a selected role ID', async () => {
+  await expect(
+    updateNextcloudRolePermissions({
+      roleName: 'USER',
+      permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
+      updates: { USE: true },
+    }),
+  ).rejects.toThrow();
+  expect(patch).not.toHaveBeenCalled();
 });

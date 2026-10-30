@@ -307,7 +307,6 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
   createRole: (req: ServerRequest, res: Response) => Promise<Response>;
   updateRole: (req: ServerRequest, res: Response) => Promise<Response>;
   updateRoleById: (req: ServerRequest, res: Response) => Promise<Response>;
-  updateRolePermissions: (req: ServerRequest, res: Response) => Promise<Response>;
   updateRolePermissionsById: (req: ServerRequest, res: Response) => Promise<Response>;
   deleteRole: (req: ServerRequest, res: Response) => Promise<Response>;
   getRoleMembers: (req: ServerRequest, res: Response) => Promise<Response>;
@@ -606,55 +605,6 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       }
       logger.error('[adminRoles] updateRoleById error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to update role' });
-    }
-  }
-
-  /**
-   * The re-fetch via `getRoleByName` after `updateAccessPermissions` depends on the
-   * callee having written the updated document to the role cache. If the cache layer
-   * is refactored to stop writing from within `updateAccessPermissions`, this handler
-   * must be updated to perform an explicit uncached DB read.
-   */
-  async function updateRolePermissionsHandler(req: ServerRequest, res: Response) {
-    try {
-      const { name } = req.params as RoleNameParams;
-      const paramError = validateNameParam(name);
-      if (paramError) {
-        return res.status(400).json({ error: paramError });
-      }
-      const { permissions } = req.body as {
-        permissions: Record<string, Record<string, boolean>>;
-      };
-
-      if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) {
-        return res.status(400).json({ error: 'permissions object is required' });
-      }
-
-      const existing = await getRoleByName(name);
-      if (!existing) {
-        return res.status(404).json({ error: 'Role not found' });
-      }
-
-      const permissionError = validateLeafPermissions(permissions);
-      if (permissionError) return res.status(400).json({ error: permissionError });
-      await updateAccessPermissions(name, permissions, existing);
-      const updated = await getRoleByName(name);
-      if (!updated) {
-        return res.status(404).json({ error: 'Role not found' });
-      }
-      const changes = diffRolePermissions(existing.permissions, updated.permissions);
-      if (changes.length > 0) {
-        await emitAudit(req, {
-          action: 'role.permissions_updated',
-          severity: 'warning',
-          target: roleTarget(name),
-          metadata: { changes: changes.join(', '), changeCount: changes.length },
-        });
-      }
-      return res.status(200).json({ role: updated });
-    } catch (error) {
-      logger.error('[adminRoles] updateRolePermissions error:', getSafeErrorMetadata(error));
-      return res.status(500).json({ error: 'Failed to update role permissions' });
     }
   }
 
@@ -1087,12 +1037,10 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       const role = await getRoleById(roleId);
       if (!role) return res.status(404).json({ error: 'Role not found' });
       if ((await countRolesByNameInScope(role.name, role.tenantId ?? null)) > 1) {
-        return res
-          .status(409)
-          .json({
-            error:
-              'Role name is duplicated in this scope; reconcile duplicates before managing members',
-          });
+        return res.status(409).json({
+          error:
+            'Role name is duplicated in this scope; reconcile duplicates before managing members',
+        });
       }
       const { limit, offset } = parsePagination(req.query);
       const users = await listUsersByRoleId(roleId, { limit, offset });
@@ -1123,12 +1071,10 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       if (!role) return res.status(404).json({ error: 'Role not found' });
       const tenantId = role.tenantId ?? null;
       if ((await countRolesByNameInScope(role.name, tenantId)) > 1) {
-        return res
-          .status(409)
-          .json({
-            error:
-              'Role name is duplicated in this scope; reconcile duplicates before managing members',
-          });
+        return res.status(409).json({
+          error:
+            'Role name is duplicated in this scope; reconcile duplicates before managing members',
+        });
       }
       if (isSystemRoleName(role.name) && role.name !== SystemRoles.ADMIN) {
         return res.status(403).json({ error: 'Cannot directly assign members to a system role' });
@@ -1183,12 +1129,10 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       if (!role) return res.status(404).json({ error: 'Role not found' });
       const tenantId = role.tenantId ?? null;
       if ((await countRolesByNameInScope(role.name, tenantId)) > 1) {
-        return res
-          .status(409)
-          .json({
-            error:
-              'Role name is duplicated in this scope; reconcile duplicates before managing members',
-          });
+        return res.status(409).json({
+          error:
+            'Role name is duplicated in this scope; reconcile duplicates before managing members',
+        });
       }
       if (isSystemRoleName(role.name) && role.name !== SystemRoles.ADMIN) {
         return res.status(403).json({ error: 'Cannot remove members from a system role' });
@@ -1244,7 +1188,6 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     createRole: createRoleHandler,
     updateRole: updateRoleHandler,
     updateRoleById: updateRoleByIdHandler,
-    updateRolePermissions: updateRolePermissionsHandler,
     updateRolePermissionsById: updateRolePermissionsByIdHandler,
     deleteRole: deleteRoleHandler,
     getRoleMembers: getRoleMembersHandler,

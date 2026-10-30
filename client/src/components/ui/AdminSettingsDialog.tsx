@@ -40,7 +40,11 @@ export interface AdminSettingsDialogProps {
   menuId: string;
   /** Mutation function and loading state from the permission update hook */
   mutation: {
-    mutate: (data: { roleName: string; updates: Record<Permissions, boolean> }) => void;
+    mutate: (data: {
+      roleName: string;
+      roleId?: string;
+      updates: Record<Permissions, boolean>;
+    }) => void;
     isLoading: boolean;
     /** When it flips true the dialog closes itself */
     isSuccess?: boolean;
@@ -49,6 +53,7 @@ export interface AdminSettingsDialogProps {
   descriptionKey?: TranslationKeys;
   /** Whether to show the admin access warning when ADMIN role and USE permission is displayed (default: true) */
   showAdminWarning?: boolean;
+  selectRoleById?: boolean;
   /** Custom trigger element. If not provided, uses default button with icon and text */
   trigger?: React.ReactNode;
   /** Additional className for the dialog content */
@@ -118,6 +123,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
   mutation,
   descriptionKey,
   showAdminWarning = true,
+  selectRoleById = false,
   trigger,
   dialogContentClassName,
   onPermissionConfirm,
@@ -136,6 +142,8 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
   const [wasSuccessful, setWasSuccessful] = useState(isSuccess);
   const {
     selectedRole,
+    selectedRoleId,
+    selectedRoleLabel,
     isSelectedCustomRole,
     isCustomRoleLoading,
     isCustomRoleError,
@@ -148,7 +156,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
     retryRole,
     defaultValues,
     roleDropdownItems,
-  } = useRoleSelector(permissionType);
+  } = useRoleSelector(permissionType, selectRoleById);
 
   const {
     reset,
@@ -187,7 +195,11 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
   };
 
   const onSubmit = (data: FormValues) => {
-    mutate({ roleName: selectedRole, updates: data });
+    mutate({
+      roleName: selectedRole,
+      ...(selectRoleById ? { roleId: selectedRoleId } : {}),
+      updates: data,
+    });
   };
 
   const defaultTrigger = (
@@ -261,7 +273,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
                       className="border-border-medium text-text-primary hover:bg-surface-hover focus-visible:ring-text-primary inline-flex h-10 w-full items-center justify-between gap-2 rounded-lg border bg-transparent px-3 text-sm transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
                     >
                       <span id={roleValueId} className="truncate font-medium">
-                        {selectedRole}
+                        {selectedRoleLabel || localize('com_ui_role_select')}
                       </span>
                       <ChevronDown
                         className="text-text-secondary size-4 shrink-0"

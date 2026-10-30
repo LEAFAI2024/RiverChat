@@ -376,8 +376,30 @@ describe('createAdminRolesHandlers', () => {
   });
 
   describe('updateRolePermissionsById', () => {
+    it.each([
+      { LEAF_NOTEBOOK: { READ: 'true' } },
+      { LEAF_NOTEBOOK: { OWNER_OVERRIDE: true } },
+      { LEAF_CALENDAR: { USE: true } },
+      { LEAF_EMAIL: { CREATE: true } },
+      { NEXTCLOUD_EMAIL: { READ: 'true' } },
+      { NEXTCLOUD_FILES: { UNKNOWN_PERMISSION: true } },
+    ])('rejects invalid permissions before writing: %j', async (permissions) => {
+      const role = mockRole();
+      const deps = createDeps({ getRoleById: jest.fn().mockResolvedValue(role) });
+      const { req, res, status } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { permissions },
+      });
+      await createAdminRolesHandlers(deps).updateRolePermissionsById(req, res);
+      expect(status).toHaveBeenCalledWith(400);
+      expect(deps.updateAccessPermissions).not.toHaveBeenCalled();
+    });
+
     it('writes permissions against the exact role id snapshot', async () => {
-      const role = mockRole({ tenantId: 'tenant-2' });
+      const role = mockRole({
+        tenantId: 'tenant-2',
+        permissions: { LEAF_NOTEBOOK: { READ: false } },
+      } as Partial<IRole>);
       const updatedRole = mockRole({
         ...role,
         permissions: {
@@ -386,12 +408,14 @@ describe('createAdminRolesHandlers', () => {
       });
       const deps = createDeps({
         getRoleById: jest.fn().mockResolvedValueOnce(role).mockResolvedValueOnce(updatedRole),
+        recordAuditEntry: jest.fn().mockResolvedValue(undefined),
       });
       const handlers = createAdminRolesHandlers(deps);
       const roleId = role._id.toString();
       const { req, res, status, json } = createReqRes({
         params: { roleId },
         body: { permissions: { LEAF_NOTEBOOK: { READ: true } } },
+        user: { _id: new Types.ObjectId(), role: SystemRoles.ADMIN },
       });
 
       await handlers.updateRolePermissionsById(req, res);
@@ -403,6 +427,12 @@ describe('createAdminRolesHandlers', () => {
         role,
       );
       expect(deps.getRoleByName).not.toHaveBeenCalled();
+      expect(deps.recordAuditEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'role.permissions_updated',
+          metadata: expect.objectContaining({ roleId }),
+        }),
+      );
       expect(json).toHaveBeenCalledWith({ role: updatedRole });
     });
 
@@ -1004,159 +1034,6 @@ describe('createAdminRolesHandlers', () => {
       expect(status).toHaveBeenCalledWith(400);
       expect(json).toHaveBeenCalledWith({ error: 'description must be a string' });
       expect(deps.getRoleByName).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('updateRolePermissions', () => {
-    it.each([
-      { LEAF_NOTEBOOK: { READ: 'true' } },
-      { LEAF_NOTEBOOK: { OWNER_OVERRIDE: true } },
-      { LEAF_CALENDAR: { USE: true } },
-      { LEAF_EMAIL: { CREATE: true } },
-      { NEXTCLOUD_EMAIL: { READ: 'true' } },
-      { NEXTCLOUD_FILES: { UNKNOWN_PERMISSION: true } },
-    ])(
-      'rejects invalid or unimplemented feature permissions before writing: %j',
-      async (permissions) => {
-        const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(mockRole()) });
-        const { req, res, status } = createReqRes({
-          params: { name: 'editor' },
-          body: { permissions },
-        });
-        await createAdminRolesHandlers(deps).updateRolePermissions(req, res);
-        expect(status).toHaveBeenCalledWith(400);
-        expect(deps.updateAccessPermissions).not.toHaveBeenCalled();
-      },
-    );
-
-    it('passes an explicit read-only Notebook role patch unchanged', async () => {
-      const permissions = {
-        LEAF_NOTEBOOK: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },
-      };
-      const role = mockRole();
-      const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(role) });
-      const { req, res, status } = createReqRes({
-        params: { name: 'editor' },
-        body: { permissions },
-      });
-      await createAdminRolesHandlers(deps).updateRolePermissions(req, res);
-      expect(status).toHaveBeenCalledWith(200);
-      expect(deps.updateAccessPermissions).toHaveBeenCalledWith('editor', permissions, role);
-    });
-    it.each(['NEXTCLOUD_EMAIL', 'NEXTCLOUD_FILES', 'NEXTCLOUD_CALENDAR'])(
-      'accepts a valid %s permission patch through generic role management',
-      async (permissionType) => {
-        const permissions = {
-          [permissionType]: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },
-        };
-        const role = mockRole();
-        const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(role) });
-        const { req, res, status } = createReqRes({
-          params: { name: 'nextcloud-reader' },
-          body: { permissions },
-        });
-        await createAdminRolesHandlers(deps).updateRolePermissions(req, res);
-        expect(status).toHaveBeenCalledWith(200);
-        expect(deps.updateAccessPermissions).toHaveBeenCalledWith(
-          'nextcloud-reader',
-          permissions,
-          role,
-        );
-      },
-    );
-    it('accepts an explicit LEAF_WIKI permission patch through generic role management', async () => {
-      const permissions = {
-        LEAF_WIKI: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },
-      };
-      const role = mockRole();
-      const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(role) });
-      const { req, res, status } = createReqRes({
-        params: { name: 'wiki-reader' },
-        body: { permissions },
-      });
-      await createAdminRolesHandlers(deps).updateRolePermissions(req, res);
-      expect(status).toHaveBeenCalledWith(200);
-      expect(deps.updateAccessPermissions).toHaveBeenCalledWith('wiki-reader', permissions, role);
-    });
-    it('updates permissions and returns 200 with updated role', async () => {
-      const role = mockRole();
-      const updatedRole = mockRole({
-        permissions: { chat: { read: true, write: true } } as IRole['permissions'],
-      });
-      const deps = createDeps({
-        getRoleByName: jest.fn().mockResolvedValueOnce(role).mockResolvedValueOnce(updatedRole),
-      });
-      const handlers = createAdminRolesHandlers(deps);
-      const perms = { chat: { read: true, write: true } };
-      const { req, res, status, json } = createReqRes({
-        params: { name: 'editor' },
-        body: { permissions: perms },
-      });
-
-      await handlers.updateRolePermissions(req, res);
-
-      expect(deps.updateAccessPermissions).toHaveBeenCalledWith('editor', perms, role);
-      expect(status).toHaveBeenCalledWith(200);
-      expect(json).toHaveBeenCalledWith({ role: updatedRole });
-    });
-
-    it('returns 400 when permissions is missing', async () => {
-      const deps = createDeps();
-      const handlers = createAdminRolesHandlers(deps);
-      const { req, res, status, json } = createReqRes({
-        params: { name: 'editor' },
-        body: {},
-      });
-
-      await handlers.updateRolePermissions(req, res);
-
-      expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith({ error: 'permissions object is required' });
-    });
-
-    it('returns 400 when permissions is an array', async () => {
-      const deps = createDeps();
-      const handlers = createAdminRolesHandlers(deps);
-      const { req, res, status, json } = createReqRes({
-        params: { name: 'editor' },
-        body: { permissions: [1, 2, 3] },
-      });
-
-      await handlers.updateRolePermissions(req, res);
-
-      expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith({ error: 'permissions object is required' });
-    });
-
-    it('returns 404 when role not found', async () => {
-      const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(null) });
-      const handlers = createAdminRolesHandlers(deps);
-      const { req, res, status, json } = createReqRes({
-        params: { name: 'nonexistent' },
-        body: { permissions: { chat: { read: true } } },
-      });
-
-      await handlers.updateRolePermissions(req, res);
-
-      expect(status).toHaveBeenCalledWith(404);
-      expect(json).toHaveBeenCalledWith({ error: 'Role not found' });
-    });
-
-    it('returns 500 on error', async () => {
-      const deps = createDeps({
-        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
-        updateAccessPermissions: jest.fn().mockRejectedValue(new Error('db down')),
-      });
-      const handlers = createAdminRolesHandlers(deps);
-      const { req, res, status, json } = createReqRes({
-        params: { name: 'editor' },
-        body: { permissions: { chat: { read: true } } },
-      });
-
-      await handlers.updateRolePermissions(req, res);
-
-      expect(status).toHaveBeenCalledWith(500);
-      expect(json).toHaveBeenCalledWith({ error: 'Failed to update role permissions' });
     });
   });
 
@@ -2473,25 +2350,21 @@ describe('createAdminRolesHandlers', () => {
         });
         const deps = createDeps({
           getRoleById: jest.fn().mockResolvedValue(role),
-          findUser: jest
-            .fn()
-            .mockResolvedValue(
-              mockUser({
-                tenantId: scenario === 'wrong user tenant' ? 'tenant-3' : 'tenant-2',
-                role: role.name,
-              }),
-            ),
+          findUser: jest.fn().mockResolvedValue(
+            mockUser({
+              tenantId: scenario === 'wrong user tenant' ? 'tenant-3' : 'tenant-2',
+              role: role.name,
+            }),
+          ),
           getRoleByName:
             scenario === 'USER creation failure'
               ? jest.fn().mockRejectedValue(new Error('failed'))
-              : jest
-                  .fn()
-                  .mockResolvedValue(
-                    mockRole({
-                      name: 'USER',
-                      tenantId: scenario === 'wrong USER scope' ? 'tenant-3' : 'tenant-2',
-                    }),
-                  ),
+              : jest.fn().mockResolvedValue(
+                  mockRole({
+                    name: 'USER',
+                    tenantId: scenario === 'wrong USER scope' ? 'tenant-3' : 'tenant-2',
+                  }),
+                ),
           countUsersByRoleInScope: jest.fn().mockResolvedValue(scenario === 'last admin' ? 1 : 2),
         });
         const { req, res, status } = createReqRes({
@@ -2679,56 +2552,6 @@ describe('admin role audit entries', () => {
         metadata: { previousName: 'editor', descriptionChanged: false },
       }),
     );
-  });
-
-  it('records role.permissions_updated with only the flags that changed', async () => {
-    const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
-    const before = mockRole({
-      permissions: { PROMPTS: { USE: true, CREATE: false } },
-    } as Partial<IRole>);
-    const after = mockRole({
-      permissions: { PROMPTS: { USE: true, CREATE: true } },
-    } as Partial<IRole>);
-    const deps = createDeps({
-      getRoleByName: jest.fn().mockResolvedValueOnce(before).mockResolvedValueOnce(after),
-      recordAuditEntry,
-    });
-    const handlers = createAdminRolesHandlers(deps);
-    const { req, res, status } = createReqRes({
-      params: { name: 'editor' },
-      body: { permissions: { PROMPTS: { CREATE: true } } },
-      user: adminUser(),
-    });
-
-    await handlers.updateRolePermissions(req, res);
-
-    expect(status).toHaveBeenCalledWith(200);
-    expect(recordAuditEntry).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: 'role.permissions_updated',
-        metadata: { changes: 'PROMPTS.CREATE=true', changeCount: 1 },
-      }),
-    );
-  });
-
-  it('does not record a permissions update that changed nothing', async () => {
-    const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
-    const role = mockRole({ permissions: { PROMPTS: { USE: true } } } as Partial<IRole>);
-    const deps = createDeps({
-      getRoleByName: jest.fn().mockResolvedValue(role),
-      recordAuditEntry,
-    });
-    const handlers = createAdminRolesHandlers(deps);
-    const { req, res, status } = createReqRes({
-      params: { name: 'editor' },
-      body: { permissions: { PROMPTS: { USE: true } } },
-      user: adminUser(),
-    });
-
-    await handlers.updateRolePermissions(req, res);
-
-    expect(status).toHaveBeenCalledWith(200);
-    expect(recordAuditEntry).not.toHaveBeenCalled();
   });
 
   it('also records the removal from the previous role when a member is reassigned', async () => {

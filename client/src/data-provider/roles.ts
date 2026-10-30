@@ -30,6 +30,16 @@ export const useGetRole = (
   });
 };
 
+export const useGetAdminRoleById = (
+  roleId: string,
+  enabled: boolean,
+): QueryObserverResult<{ role: t.AdminRole }> =>
+  useQuery([QueryKeys.roles, 'by-id', roleId], () => dataService.getAdminRoleById(roleId), {
+    enabled: enabled && !!roleId,
+    refetchOnMount: true,
+    retry: false,
+  });
+
 export const useListRoles = (
   config?: UseQueryOptions<t.ListRolesResponse>,
 ): QueryObserverResult<t.ListRolesResponse> => {

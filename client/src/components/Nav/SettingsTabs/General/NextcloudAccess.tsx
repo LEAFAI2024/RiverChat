@@ -44,6 +44,7 @@ export default function NextcloudAccess() {
           menuId="nextcloud-email-role-dropdown"
           mutation={emailMutation}
           showAdminWarning={false}
+          selectRoleById
           trigger={<Button variant="outline">{localize('com_ui_nextcloud_email')}</Button>}
         />
         <AdminSettingsDialog
@@ -53,6 +54,7 @@ export default function NextcloudAccess() {
           menuId="nextcloud-files-role-dropdown"
           mutation={filesMutation}
           showAdminWarning={false}
+          selectRoleById
           trigger={<Button variant="outline">{localize('com_ui_nextcloud_files')}</Button>}
         />
         <AdminSettingsDialog
@@ -62,6 +64,7 @@ export default function NextcloudAccess() {
           menuId="nextcloud-calendar-role-dropdown"
           mutation={calendarMutation}
           showAdminWarning={false}
+          selectRoleById
           trigger={<Button variant="outline">{localize('com_ui_nextcloud_calendar')}</Button>}
         />
       </div>

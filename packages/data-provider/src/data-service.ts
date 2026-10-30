@@ -143,7 +143,10 @@ export function assignPersonalEmailOwner(input: {
   return request.post(endpoints.adminPersonalEmailAccount(), input);
 }
 
-export function removePersonalEmailOwner(input: { ownerId: string; nextcloudUserId: string }): Promise<{ success: true }> {
+export function removePersonalEmailOwner(input: {
+  ownerId: string;
+  nextcloudUserId: string;
+}): Promise<{ success: true }> {
   return request.post(`${endpoints.adminPersonalEmailAccount()}/remove`, input);
 }
 
@@ -2055,10 +2058,13 @@ export function getRole(roleName: string): Promise<r.TRole> {
   return request.get(endpoints.getRole(roleName));
 }
 
-export function updateNextcloudRolePermissions(
+export async function updateNextcloudRolePermissions(
   variables: m.UpdateNextcloudRolePermissionsVars,
 ): Promise<{ role: r.TRole }> {
-  return request.patch(endpoints.updateAdminRolePermissions(variables.roleName), {
+  if (!variables.roleId) {
+    throw new Error('A role must be selected before saving permissions');
+  }
+  return request.patch(endpoints.updateAdminRolePermissionsById(variables.roleId), {
     permissions: { [variables.permissionType]: variables.updates },
   });
 }

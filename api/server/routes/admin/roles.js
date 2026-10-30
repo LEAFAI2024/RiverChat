@@ -53,7 +53,6 @@ router.delete('/by-id/:roleId/members/:userId', requireManageRoles, handlers.rem
 router.get('/:name', requireReadRoles, handlers.getRole);
 router.patch('/:name', requireManageRoles, handlers.updateRole);
 router.delete('/:name', requireManageRoles, handlers.deleteRole);
-router.patch('/:name/permissions', requireManageRoles, handlers.updateRolePermissions);
 router.get('/:name/members', requireReadRoles, handlers.getRoleMembers);
 router.post('/:name/members', requireManageRoles, handlers.addRoleMember);
 router.delete('/:name/members/:userId', requireManageRoles, handlers.removeRoleMember);

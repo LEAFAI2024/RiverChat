@@ -283,6 +283,7 @@ export type UpdatePermVars<T> = {
 
 export type UpdateNextcloudRolePermissionsVars = {
   roleName: string;
+  roleId?: string;
   permissionType:
     | p.PermissionTypes.NEXTCLOUD_EMAIL
     | p.PermissionTypes.NEXTCLOUD_FILES

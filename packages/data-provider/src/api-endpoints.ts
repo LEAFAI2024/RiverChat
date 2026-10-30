@@ -709,8 +709,6 @@ export const adminCompanyMailboxGroups = (limit: number, offset: number) =>
   `${adminCompanyMailboxes()}/groups?limit=${limit}&offset=${offset}`;
 export const adminCompanyMailboxGroupMembers = (id: string, limit: number, offset: number) =>
   `${adminCompanyMailboxes()}/groups/${encodeURIComponent(id)}/members?limit=${limit}&offset=${offset}`;
-export const updateAdminRolePermissions = (roleName: string) =>
-  `${adminRoles()}/${encodeURIComponent(roleName)}/permissions`;
 export const getRole = (roleName: string) => `${roles()}/${encodeURIComponent(roleName)}`;
 export const updatePromptPermissions = (roleName: string) => `${getRole(roleName)}/prompts`;
 export const updateMemoryPermissions = (roleName: string) => `${getRole(roleName)}/memories`;

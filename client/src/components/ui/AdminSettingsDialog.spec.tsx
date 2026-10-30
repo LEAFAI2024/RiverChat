@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/extend-expect';
 import { Permissions, PermissionTypes, SystemRoles } from 'librechat-data-provider';
 import AdminSettingsDialog from './AdminSettingsDialog';
@@ -9,6 +9,8 @@ const mockRetryRoleList = jest.fn();
 const mockRetryRole = jest.fn();
 const mockRoleState = {
   selectedRole: SystemRoles.USER,
+  selectedRoleId: 'leaf-role-id',
+  selectedRoleLabel: 'USER (leaf)',
   isSelectedCustomRole: false,
   isCustomRoleLoading: false,
   isCustomRoleError: false,
@@ -56,7 +58,7 @@ describe('AdminSettingsDialog role loading safeguards', () => {
     });
   });
 
-  function renderDialog() {
+  function renderDialog(selectRoleById = false) {
     return render(
       <AdminSettingsDialog
         permissionType={PermissionTypes.NEXTCLOUD_EMAIL}
@@ -67,6 +69,7 @@ describe('AdminSettingsDialog role loading safeguards', () => {
         ]}
         menuId="nextcloud-role-dropdown"
         mutation={mutation}
+        selectRoleById={selectRoleById}
       />,
     );
   }
@@ -103,5 +106,13 @@ describe('AdminSettingsDialog role loading safeguards', () => {
     expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(mockRetryRoleList).toHaveBeenCalledTimes(1);
+  });
+  it('submits the selected role ID for scoped permissions', async () => {
+    renderDialog(true);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_admin_settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(mockMutate).toHaveBeenCalledWith(expect.objectContaining({ roleId: 'leaf-role-id' })),
+    );
   });
 });
