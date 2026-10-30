@@ -43,10 +43,11 @@ jest.mock('@librechat/client', () => ({
 }));
 
 describe('AdminSettingsDialog role loading safeguards', () => {
-  const mutation = { mutate: mockMutate, isLoading: false };
+  const mutation = { mutate: mockMutate, isLoading: false, isError: false };
 
   beforeEach(() => {
     mockMutate.mockReset();
+    mutation.isError = false;
     mockRetryRoleList.mockReset();
     mockRetryRole.mockReset();
     Object.assign(mockRoleState, {
@@ -111,6 +112,18 @@ describe('AdminSettingsDialog role loading safeguards', () => {
     renderDialog(true);
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_admin_settings' }));
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() =>
+      expect(mockMutate).toHaveBeenCalledWith(expect.objectContaining({ roleId: 'leaf-role-id' })),
+    );
+  });
+  it('shows a failed save and permits retrying', async () => {
+    mutation.isError = true;
+    renderDialog(true);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_admin_settings' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_error_save_admin_settings');
+    const save = screen.getByRole('button', { name: 'com_ui_save' });
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
     await waitFor(() =>
       expect(mockMutate).toHaveBeenCalledWith(expect.objectContaining({ roleId: 'leaf-role-id' })),
     );

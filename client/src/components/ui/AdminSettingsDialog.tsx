@@ -46,6 +46,7 @@ export interface AdminSettingsDialogProps {
       updates: Record<Permissions, boolean>;
     }) => void;
     isLoading: boolean;
+    isError?: boolean;
     /** When it flips true the dialog closes itself */
     isSuccess?: boolean;
   };
@@ -132,7 +133,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
 }) => {
   const localize = useLocalize();
   const { user } = useAuthContext();
-  const { mutate, isLoading, isSuccess } = mutation;
+  const { mutate, isLoading, isSuccess, isError } = mutation;
 
   const idPrefix = useId();
   const roleLabelId = useId();
@@ -241,6 +242,11 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
 
           <form onSubmit={handleSubmit(onSubmit)}>
             <div className="space-y-4 p-4 sm:p-6">
+              {isError && (
+                <Alert variant="error" role="alert">
+                  {localize('com_ui_error_save_admin_settings')}
+                </Alert>
+              )}
               {(isRoleListError || isRoleError) && (
                 <Alert variant="error" role="alert">
                   <div className="flex flex-wrap items-center gap-3">
