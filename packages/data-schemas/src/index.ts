@@ -116,6 +116,7 @@ export {
   parseAvailableProjectFilesCursor,
   MAX_AVAILABLE_PROJECT_FILES_LIMIT,
   DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT,
+  createUserRoleMergeFileOperator,
   createMCPAuthorityBootRevision,
   createMCPAuthorityConfigSourceRevision,
   createMCPAuthorityCredentialRevision,
@@ -282,3 +283,5 @@ export { createNotebookDailyOwnerMethods } from './methods/notebookOwners';
 export type { NotebookDailyOwner } from './methods/notebookOwners';
 
 export { createNotebookModels } from './models/journal';
+
+export { runUserRoleMergeCli } from './migrations/userRoleCli';

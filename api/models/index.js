@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { createMethods } = require('@librechat/data-schemas');
+const { createMethods, createUserRoleMergeFileOperator } = require('@librechat/data-schemas');
 const {
   matchModelName,
   findMatchingPattern,
@@ -30,6 +30,13 @@ const seedDatabase = async () => {
 
 module.exports = {
   ...methods,
+  createUserRoleMergeOperator: (recordDirectory) =>
+    createUserRoleMergeFileOperator(mongoose, {
+      recordDirectory,
+      getUserRoleDirectory: userRoleDirectory.getDirectory,
+      getCache: getLogStores,
+      withRoleWritersFenced: methods.withSystemRoleWritersFenced,
+    }),
   initializeMessageBudget: messageBudget.initialize,
   initializeUserRoleDirectory: userRoleDirectory.initialize,
   seedDatabase,

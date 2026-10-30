@@ -20,7 +20,7 @@ continue to use their own USER definitions. No User document or content ownershi
 This candidate is not ready for a live merge. The current deployment was reported by BB as
 `USE_REDIS=false` with no Redis container. The shared-lock adapter therefore rejects execution.
 The adapter coordinates only participating versions; it cannot stop old writers or clear their
-process-local caches. The deployment owner must establish and verify writer quiescence, cache
+process-local caches. An old API version can also recreate the retired unscoped roles on startup; all mixed-version startup and writers must remain stopped until a verified compatible rollout or rollback. The deployment owner must establish and verify writer quiescence, cache
 lifecycle, backup and rollback before any actual migration. ACL and system grants retain their
 native scope; tenant grant reads also include platform grants, so verify the intended effective
 rights separately before rollout. An isolated test also found that, when tenant isolation strict
@@ -56,6 +56,17 @@ before and after the operation. No users, memberships, grants or tenant fields a
 edited since this merge. A conflict aborts instead of overwriting a later administrator change.
 Restore the definition and mapping/configuration in a coordinated rollback; restoring a record
 alone does not undo the configured alias. Preserve the plan, backup reference and merge receipt.
+
+### Command-line operator
+
+After building matching API and data-schemas packages, the operator entry is
+`node api/manage-system-roles.js`. It accepts `dry-run USER|ADMIN <legacy-id> <canonical-id>
+<tenant-id> <absolute-record-dir>`, `apply <absolute-plan> <absolute-record-dir>`, and
+`rollback <absolute-receipt> <absolute-record-dir>`. It uses the same base configuration reader,
+role cache and lock adapter as the API, and stores a verified snapshot and receipt before reporting
+success. Run only in the coordinated operator environment; the command is not a service startup step.
+The live environment currently has `USE_REDIS=false`, so apply and rollback reject the missing
+shared lock; there is no boolean or flag that bypasses that requirement.
 
 ### Callable file operator
 

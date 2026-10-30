@@ -18,6 +18,7 @@ import {
 } from './mcpAuthority';
 import { getTenantId, tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createUserRoleMergeFileOperator } from '../migrations/userRole';
+import { runUserRoleMergeCli } from '../migrations/userRoleCli';
 import { createUserRoleMergeMethods } from './roleMerge';
 import { createUserGroupMethods } from './userGroup';
 import { createRoleMethods } from './role';
@@ -695,4 +696,87 @@ test('fresh startup after USER and ADMIN merges does not recreate either base ro
   expect((await freshRoles.getRoleByName('ADMIN')).permissions.LEAF_VOICE?.READ).toBe(true);
   const otherAdmin = records.find((role) => role._id.equals(otherRoles[1]._id));
   expect(otherAdmin?.permissions.LEAF_VOICE?.READ).toBe(false);
+});
+
+test('operator CLI backs up, applies and rolls back through the shared lock adapter', async () => {
+  const recordDirectory = await mkdtemp(join(tmpdir(), 'role-cli-'));
+  const held = new Map<string, string>();
+  const cache = {
+    crossProcess: true,
+    get: async () => undefined,
+    set: async () => undefined,
+    delete: async () => true,
+    acquireLock: async (key: string) => {
+      if (held.has(key)) return null;
+      held.set(key, key);
+      return key;
+    },
+    renewLock: async (key: string, token: string) => held.get(key) === token,
+    releaseLock: async (key: string) => held.delete(key),
+  };
+  const roleMethods = createRoleMethods(mongoose, { getUserRoleDirectory, getCache: () => cache });
+  const messages: string[] = [];
+  const errors: string[] = [];
+  const deps = {
+    connect: async () => undefined,
+    disconnect: async () => undefined,
+    runAsSystem,
+    createOperator: (dir: string) =>
+      createUserRoleMergeFileOperator(mongoose, {
+        recordDirectory: dir,
+        getUserRoleDirectory,
+        getCache: () => cache,
+        withRoleWritersFenced: roleMethods.withSystemRoleWritersFenced,
+      }),
+    write: (message: string) => messages.push(message),
+    writeError: (message: string) => errors.push(message),
+  };
+  try {
+    expect(
+      await runUserRoleMergeCli(
+        ['dry-run', 'USER', legacyId.toString(), canonicalId.toString(), tenantId, recordDirectory],
+        deps,
+      ),
+    ).toBe(0);
+    const planName = (await readdir(recordDirectory)).find((name) =>
+      name.startsWith('user-role-plan-'),
+    );
+    if (!planName) throw new Error('Missing test plan');
+    const planPath = join(recordDirectory, planName);
+    const withoutSharedLock = {
+      ...deps,
+      createOperator: (dir: string) =>
+        createUserRoleMergeFileOperator(mongoose, {
+          recordDirectory: dir,
+          getUserRoleDirectory,
+          withRoleWritersFenced: roles.withSystemRoleWritersFenced,
+        }),
+    };
+    expect(await runUserRoleMergeCli(['apply', planPath, recordDirectory], withoutSharedLock)).toBe(
+      1,
+    );
+    expect(errors).toContain('Role operation failed: ROLE_FENCE_CROSS_PROCESS_CACHE_REQUIRED');
+    expect(
+      await runAsSystem(() => models.Role.collection.findOne({ _id: legacyId })),
+    ).not.toBeNull();
+    expect(await runUserRoleMergeCli(['apply', planPath, recordDirectory], deps)).toBe(0);
+    const receiptName = (await readdir(recordDirectory)).find((name) =>
+      name.startsWith('user-role-applied-'),
+    );
+    if (!receiptName) throw new Error('Missing test receipt');
+    expect(await runAsSystem(() => models.Role.collection.findOne({ _id: legacyId }))).toBeNull();
+    expect(
+      await runUserRoleMergeCli(
+        ['rollback', join(recordDirectory, receiptName), recordDirectory],
+        deps,
+      ),
+    ).toBe(0);
+    expect(
+      await runAsSystem(() => models.Role.collection.findOne({ _id: legacyId })),
+    ).not.toBeNull();
+    expect(held.size).toBe(0);
+  } finally {
+    for (const name of await readdir(recordDirectory)) await unlink(join(recordDirectory, name));
+    await rmdir(recordDirectory);
+  }
 });
