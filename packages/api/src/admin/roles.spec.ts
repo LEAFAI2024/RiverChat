@@ -77,8 +77,11 @@ function createDeps(overrides: Partial<AdminRolesDeps> = {}): AdminRolesDeps {
     listRoles: jest.fn().mockResolvedValue([]),
     countRoles: jest.fn().mockResolvedValue(0),
     getRoleByName: jest.fn().mockResolvedValue(null),
+    getRoleById: jest.fn().mockResolvedValue(null),
     createRoleByName: jest.fn().mockResolvedValue(mockRole()),
     updateRoleByName: jest.fn().mockResolvedValue(mockRole()),
+    updateRoleById: jest.fn().mockResolvedValue(mockRole()),
+    renameRoleById: jest.fn().mockResolvedValue(mockRole({ name: 'renamed' })),
     renameRoleByName: jest.fn().mockResolvedValue(mockRole({ name: 'renamed' })),
     updateAccessPermissions: jest.fn().mockResolvedValue(undefined),
     deleteRoleByName: jest.fn().mockImplementation(async (_name, _roleId, options) => {
@@ -98,6 +101,9 @@ function createDeps(overrides: Partial<AdminRolesDeps> = {}): AdminRolesDeps {
     findUserIdsByRole: jest.fn().mockResolvedValue([]),
     listUsersByRole: jest.fn().mockResolvedValue([]),
     countUsersByRole: jest.fn().mockResolvedValue(0),
+    listUsersByRoleId: jest.fn().mockResolvedValue([]),
+    countRolesByNameInScope: jest.fn().mockResolvedValue(1),
+    countUsersByRoleInScope: jest.fn().mockResolvedValue(2),
     deleteConfig: jest.fn().mockResolvedValue(null),
     deleteAclEntries: jest.fn().mockResolvedValue(undefined),
     deleteGrantsForPrincipal: jest.fn().mockResolvedValue([]),
@@ -121,8 +127,32 @@ describe('createAdminRolesHandlers', () => {
       await handlers.listRoles(req, res);
 
       expect(status).toHaveBeenCalledWith(200);
-      expect(json).toHaveBeenCalledWith({ roles, total: 1, limit: 50, offset: 0 });
+      expect(json).toHaveBeenCalledWith({
+        roles: [{ ...roles[0], scope: 'system' }],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      });
       expect(deps.listRoles).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    });
+
+    it('labels tenant-scoped roles distinctly from system roles', async () => {
+      const roles = [mockRole({ tenantId: 'tenant-2' }), mockRole()];
+      const deps = createDeps({ listRoles: jest.fn().mockResolvedValue(roles) });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, json } = createReqRes();
+
+      await handlers.listRoles(req, res);
+
+      expect(json).toHaveBeenCalledWith({
+        roles: [
+          { ...roles[0], scope: 'tenant' },
+          { ...roles[1], scope: 'system' },
+        ],
+        total: 0,
+        limit: 50,
+        offset: 0,
+      });
     });
 
     it('passes custom limit and offset from query', async () => {
@@ -255,6 +285,141 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(500);
       expect(json).toHaveBeenCalledWith({ error: 'Failed to get role' });
+    });
+  });
+
+  describe('getRoleById', () => {
+    it('returns the requested role by stable id', async () => {
+      const role = mockRole({ tenantId: 'tenant-2' });
+      const deps = createDeps({ getRoleById: jest.fn().mockResolvedValue(role) });
+      const handlers = createAdminRolesHandlers(deps);
+      const roleId = role._id.toString();
+      const { req, res, status, json } = createReqRes({ params: { roleId } });
+
+      await handlers.getRoleById(req, res);
+
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.getRoleById).toHaveBeenCalledWith(roleId);
+      expect(json).toHaveBeenCalledWith({ role });
+    });
+
+    it('rejects malformed role ids without querying by name', async () => {
+      const deps = createDeps();
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({ params: { roleId: 'USER' } });
+
+      await handlers.getRoleById(req, res);
+
+      expect(status).toHaveBeenCalledWith(400);
+      expect(deps.getRoleById).not.toHaveBeenCalled();
+      expect(deps.getRoleByName).not.toHaveBeenCalled();
+      expect(json).toHaveBeenCalledWith({ error: 'Invalid role id' });
+    });
+  });
+
+  describe('updateRoleById', () => {
+    it('rejects a missing request body as a client error', async () => {
+      const role = mockRole();
+      const deps = createDeps({ getRoleById: jest.fn().mockResolvedValue(role) });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: [] as unknown as Record<string, unknown>,
+      });
+
+      await handlers.updateRoleById(req, res);
+
+      expect(status).toHaveBeenCalledWith(400);
+      expect(deps.getRoleById).not.toHaveBeenCalled();
+      expect(json).toHaveBeenCalledWith({ error: 'Role update object is required' });
+    });
+
+    it('renames the exact role and its members through the ID-scoped method', async () => {
+      const role = mockRole({ tenantId: 'tenant-2' });
+      const renamed = mockRole({ ...role, name: 'senior-editor', description: 'Updated' });
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValueOnce(role),
+        renameRoleById: jest.fn().mockResolvedValue(renamed),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const roleId = role._id.toString();
+      const { req, res, status, json } = createReqRes({
+        params: { roleId },
+        body: { name: ' senior-editor ', description: 'Updated' },
+      });
+
+      await handlers.updateRoleById(req, res);
+
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.renameRoleById).toHaveBeenCalledWith(roleId, 'senior-editor', {
+        description: 'Updated',
+      });
+      expect(deps.updateRoleById).not.toHaveBeenCalled();
+      expect(json).toHaveBeenCalledWith({ role: renamed });
+    });
+
+    it('prevents renaming a system role through its ID', async () => {
+      const role = mockRole({ name: SystemRoles.USER });
+      const deps = createDeps({ getRoleById: jest.fn().mockResolvedValue(role) });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { name: 'staff' },
+      });
+
+      await handlers.updateRoleById(req, res);
+
+      expect(status).toHaveBeenCalledWith(403);
+      expect(deps.renameRoleById).not.toHaveBeenCalled();
+      expect(json).toHaveBeenCalledWith({ error: 'System role names cannot be changed' });
+    });
+  });
+
+  describe('updateRolePermissionsById', () => {
+    it('writes permissions against the exact role id snapshot', async () => {
+      const role = mockRole({ tenantId: 'tenant-2' });
+      const updatedRole = mockRole({
+        ...role,
+        permissions: {
+          LEAF_NOTEBOOK: { USE: false, READ: true, CREATE: false, UPDATE: false, DELETE: false },
+        },
+      });
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValueOnce(role).mockResolvedValueOnce(updatedRole),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const roleId = role._id.toString();
+      const { req, res, status, json } = createReqRes({
+        params: { roleId },
+        body: { permissions: { LEAF_NOTEBOOK: { READ: true } } },
+      });
+
+      await handlers.updateRolePermissionsById(req, res);
+
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.updateAccessPermissions).toHaveBeenCalledWith(
+        role.name,
+        { LEAF_NOTEBOOK: { READ: true } },
+        role,
+      );
+      expect(deps.getRoleByName).not.toHaveBeenCalled();
+      expect(json).toHaveBeenCalledWith({ role: updatedRole });
+    });
+
+    it('rejects a missing request body as a client error', async () => {
+      const role = mockRole();
+      const deps = createDeps();
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: [] as unknown as Record<string, unknown>,
+      });
+
+      await handlers.updateRolePermissionsById(req, res);
+
+      expect(status).toHaveBeenCalledWith(400);
+      expect(deps.getRoleById).not.toHaveBeenCalled();
+      expect(json).toHaveBeenCalledWith({ error: 'permissions object is required' });
     });
   });
 
@@ -2190,6 +2355,273 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(500);
       expect(json).toHaveBeenCalledWith({ error: 'Failed to remove role member' });
+    });
+  });
+
+  describe('ID mutations use selected role scope', () => {
+    const { tenantStorage, SYSTEM_TENANT_ID } = jest.requireActual('@librechat/data-schemas');
+
+    it('updates permissions in the selected tenant even for a system caller', async () => {
+      const role = mockRole({ tenantId: 'tenant-2' });
+      const update = jest.fn(async () => {
+        expect(tenantStorage.getStore()?.tenantId).toBe('tenant-2');
+      });
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValue(role),
+        updateAccessPermissions: update,
+      });
+      const { req, res, status } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { permissions: { PROMPTS: { USE: true } } },
+      });
+      await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, async () =>
+        createAdminRolesHandlers(deps).updateRolePermissionsById(req, res),
+      );
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(status).toHaveBeenCalledWith(200);
+    });
+
+    it.each([false, true])(
+      'updates or renames in the selected tenant (rename=%s)',
+      async (rename) => {
+        const role = mockRole({ tenantId: 'tenant-2' });
+        const update = jest.fn(async () => {
+          expect(tenantStorage.getStore()?.tenantId).toBe('tenant-2');
+          return role;
+        });
+        const deps = createDeps({
+          getRoleById: jest.fn().mockResolvedValue(role),
+          updateRoleById: update,
+          renameRoleById: update,
+        });
+        const { req, res, status } = createReqRes({
+          params: { roleId: role._id.toString() },
+          body: rename ? { name: 'renamed' } : { description: 'new' },
+        });
+        await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, async () =>
+          createAdminRolesHandlers(deps).updateRoleById(req, res),
+        );
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(status).toHaveBeenCalledWith(200);
+      },
+    );
+
+    it('resolves the USER role in the target tenant before removing a member', async () => {
+      const role = mockRole({ tenantId: 'tenant-2' });
+      const getRoleByName = jest.fn(async () => {
+        expect(tenantStorage.getStore()?.tenantId).toBe('tenant-2');
+        return mockRole({ name: 'USER', tenantId: 'tenant-2' });
+      });
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValue(role),
+        getRoleByName,
+        findUser: jest.fn().mockResolvedValue(mockUser({ tenantId: 'tenant-2' })),
+      });
+      const { req, res, status } = createReqRes({
+        params: { roleId: role._id.toString(), userId: validUserId },
+      });
+      await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, async () =>
+        createAdminRolesHandlers(deps).removeRoleMemberById(req, res),
+      );
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith([validUserId], 'USER', {
+        expectedCurrentRole: 'editor',
+        expectedTenantId: 'tenant-2',
+      });
+    });
+
+    it.each(['add', 'remove'])(
+      'changes %s membership under the target tenant lock',
+      async (operation) => {
+        const role = mockRole({ tenantId: 'tenant-2' });
+        const updateUsersRoleByIds = jest.fn(async () => {
+          expect(tenantStorage.getStore()?.tenantId).toBe('tenant-2');
+        });
+        const deps = createDeps({
+          getRoleById: jest.fn().mockResolvedValue(role),
+          findUser: jest
+            .fn()
+            .mockResolvedValue(
+              mockUser({ tenantId: 'tenant-2', role: operation === 'add' ? 'USER' : 'editor' }),
+            ),
+          getRoleByName: jest
+            .fn()
+            .mockResolvedValue(mockRole({ name: 'USER', tenantId: 'tenant-2' })),
+          updateUsersRoleByIds,
+        });
+        const { req, res, status } = createReqRes({
+          params: { roleId: role._id.toString(), userId: validUserId },
+          body: { userId: validUserId },
+        });
+        const handlers = createAdminRolesHandlers(deps);
+        await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, async () =>
+          operation === 'add'
+            ? handlers.addRoleMemberById(req, res)
+            : handlers.removeRoleMemberById(req, res),
+        );
+        expect(status).toHaveBeenCalledWith(200);
+        expect(updateUsersRoleByIds).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(['wrong user tenant', 'wrong USER scope', 'USER creation failure', 'last admin'])(
+      'does not mutate on %s',
+      async (scenario) => {
+        const role = mockRole({
+          tenantId: 'tenant-2',
+          ...(scenario === 'last admin' ? { name: 'ADMIN' } : {}),
+        });
+        const deps = createDeps({
+          getRoleById: jest.fn().mockResolvedValue(role),
+          findUser: jest
+            .fn()
+            .mockResolvedValue(
+              mockUser({
+                tenantId: scenario === 'wrong user tenant' ? 'tenant-3' : 'tenant-2',
+                role: role.name,
+              }),
+            ),
+          getRoleByName:
+            scenario === 'USER creation failure'
+              ? jest.fn().mockRejectedValue(new Error('failed'))
+              : jest
+                  .fn()
+                  .mockResolvedValue(
+                    mockRole({
+                      name: 'USER',
+                      tenantId: scenario === 'wrong USER scope' ? 'tenant-3' : 'tenant-2',
+                    }),
+                  ),
+          countUsersByRoleInScope: jest.fn().mockResolvedValue(scenario === 'last admin' ? 1 : 2),
+        });
+        const { req, res, status } = createReqRes({
+          params: { roleId: role._id.toString(), userId: validUserId },
+        });
+        await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, async () =>
+          createAdminRolesHandlers(deps).removeRoleMemberById(req, res),
+        );
+        expect(status).toHaveBeenCalledWith(
+          scenario === 'wrong user tenant'
+            ? 404
+            : scenario === 'wrong USER scope'
+              ? 409
+              : scenario === 'last admin'
+                ? 400
+                : 500,
+        );
+        expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('role membership by stable ID', () => {
+    it('reads only members of the selected role ID and tenant scope', async () => {
+      const role = mockRole({ tenantId: 'tenant-2' });
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValue(role),
+        listUsersByRoleId: jest.fn().mockResolvedValue([mockUser({ tenantId: 'tenant-2' })]),
+        countUsersByRoleInScope: jest.fn().mockResolvedValue(1),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({ params: { roleId: role._id.toString() } });
+
+      await handlers.getRoleMembersById(req, res);
+
+      expect(deps.listUsersByRoleId).toHaveBeenCalledWith(role._id.toString(), {
+        limit: 50,
+        offset: 0,
+      });
+      expect(deps.countUsersByRoleInScope).toHaveBeenCalledWith('editor', 'tenant-2');
+      expect(status).toHaveBeenCalledWith(200);
+      expect(json).toHaveBeenCalledWith({
+        members: [expect.objectContaining({ userId: validUserId })],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      });
+    });
+
+    it('rejects a member from a different tenant before mutating', async () => {
+      const role = mockRole({ tenantId: 'tenant-2' });
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValue(role),
+        findUser: jest.fn().mockResolvedValue(mockUser({ tenantId: 'tenant-3' })),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { userId: validUserId },
+      });
+
+      await handlers.addRoleMemberById(req, res);
+
+      expect(status).toHaveBeenCalledWith(404);
+      expect(json).toHaveBeenCalledWith({ error: 'User not found' });
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
+    });
+
+    it('does not pretend duplicate same-scope role documents have distinct members', async () => {
+      const role = mockRole({ tenantId: 'tenant-2' });
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValue(role),
+        countRolesByNameInScope: jest.fn().mockResolvedValue(2),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({ params: { roleId: role._id.toString() } });
+
+      await handlers.getRoleMembersById(req, res);
+
+      expect(deps.countRolesByNameInScope).toHaveBeenCalledWith('editor', 'tenant-2');
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith({
+        error:
+          'Role name is duplicated in this scope; reconcile duplicates before managing members',
+      });
+      expect(deps.listUsersByRoleId).not.toHaveBeenCalled();
+    });
+
+    it('does not assign a member to an ambiguous same-scope duplicate role', async () => {
+      const role = mockRole({ tenantId: 'tenant-2' });
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValue(role),
+        countRolesByNameInScope: jest.fn().mockResolvedValue(2),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { userId: validUserId },
+      });
+
+      await handlers.addRoleMemberById(req, res);
+
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith({
+        error:
+          'Role name is duplicated in this scope; reconcile duplicates before managing members',
+      });
+      expect(deps.findUser).not.toHaveBeenCalled();
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
+    });
+
+    it('writes membership with the exact selected tenant scope', async () => {
+      const role = mockRole({ tenantId: 'tenant-2' });
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValue(role),
+        findUser: jest.fn().mockResolvedValue(mockUser({ tenantId: 'tenant-2', role: 'USER' })),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { userId: validUserId },
+      });
+
+      await handlers.addRoleMemberById(req, res);
+
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith([validUserId], 'editor', {
+        expectedCurrentRole: 'USER',
+        expectedTenantId: 'tenant-2',
+      });
+      expect(status).toHaveBeenCalledWith(200);
     });
   });
 });

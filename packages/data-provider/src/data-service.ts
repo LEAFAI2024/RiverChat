@@ -1963,6 +1963,24 @@ export function listRoles(): Promise<q.ListRolesResponse> {
   return request.get(`${endpoints.adminRoles()}?limit=200`);
 }
 
+export function getAdminRoleById(roleId: string): Promise<{ role: q.AdminRole }> {
+  return request.get(endpoints.adminRoleById(roleId));
+}
+
+export function updateAdminRoleById(
+  roleId: string,
+  input: { name?: string; description?: string },
+): Promise<{ role: q.AdminRole }> {
+  return request.patch(endpoints.updateAdminRoleById(roleId), input);
+}
+
+export function updateAdminRolePermissionsById(
+  roleId: string,
+  permissions: Record<string, Record<string, boolean>>,
+): Promise<{ role: q.AdminRole }> {
+  return request.patch(endpoints.updateAdminRolePermissionsById(roleId), { permissions });
+}
+
 export function listAdminCompanyMailboxes(): Promise<{ mailboxes: CompanyMailboxSummary[] }> {
   return request.get(endpoints.adminCompanyMailboxes());
 }

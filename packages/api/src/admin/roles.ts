@@ -1,4 +1,10 @@
-import { logger, isValidObjectIdString, RoleConflictError } from '@librechat/data-schemas';
+import {
+  logger,
+  isValidObjectIdString,
+  RoleConflictError,
+  tenantStorage,
+  SYSTEM_TENANT_ID,
+} from '@librechat/data-schemas';
 import {
   PrincipalType,
   SystemRoles,
@@ -22,6 +28,14 @@ import { createAdminAuditEmitter, diffRolePermissions } from './audit';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { parsePagination } from './pagination';
 import { buildAuditContext } from './context';
+
+/** Run an ID-selected operation in the scope of the already authorized database role. */
+function inRoleScope<T>(role: IRole, fn: () => Promise<T>): Promise<T> {
+  return tenantStorage.run(
+    { ...tenantStorage.getStore(), tenantId: role.tenantId ?? SYSTEM_TENANT_ID },
+    fn,
+  );
+}
 
 const systemRoleValues = new Set<string>(Object.values(SystemRoles));
 const validatedRolePermissionTypes = new Set<string>([
@@ -159,7 +173,21 @@ interface RoleMemberParams extends RoleNameParams {
   userId: string;
 }
 
-export type RoleListItem = { _id: Types.ObjectId | string; name: string; description?: string };
+interface RoleIdParams {
+  roleId: string;
+}
+
+interface RoleIdMemberParams extends RoleIdParams {
+  userId: string;
+}
+
+export type RoleListItem = {
+  _id: Types.ObjectId | string;
+  name: string;
+  description?: string;
+  tenantId?: string | null;
+  scope?: 'system' | 'tenant';
+};
 
 type AdminRoleDeletionOptions = {
   id?: Types.ObjectId | string;
@@ -172,9 +200,23 @@ type AdminRoleDeletionArgument = Types.ObjectId | string | AdminRoleDeletionOpti
 export interface AdminRolesDeps {
   listRoles: (options?: { limit?: number; offset?: number }) => Promise<RoleListItem[]>;
   countRoles: () => Promise<number>;
-  getRoleByName: (name: string, fields?: string | string[] | null) => Promise<IRole | null>;
+  getRoleByName: (
+    name: string,
+    fields?: string | string[] | null,
+    exactGlobal?: boolean,
+  ) => Promise<IRole | null>;
+  getRoleById: (roleId: Types.ObjectId | string) => Promise<IRole | null>;
   createRoleByName: (roleData: Partial<IRole>) => Promise<IRole>;
   updateRoleByName: (name: string, updates: Partial<IRole>) => Promise<IRole | null>;
+  updateRoleById: (
+    roleId: Types.ObjectId | string,
+    updates: Partial<IRole>,
+  ) => Promise<IRole | null>;
+  renameRoleById: (
+    roleId: Types.ObjectId | string,
+    newName: string,
+    updates?: Partial<IRole>,
+  ) => Promise<IRole | null>;
   renameRoleByName: (
     currentName: string,
     newName: string,
@@ -197,7 +239,11 @@ export interface AdminRolesDeps {
   updateUsersRoleByIds: (
     userIds: string[],
     newRole: string,
-    options?: { expectedCurrentRole?: string; minimumRemainingInRole?: number },
+    options?: {
+      expectedCurrentRole?: string | null;
+      expectedTenantId?: string | null;
+      minimumRemainingInRole?: number;
+    },
   ) => Promise<void>;
   findUserIdsByRole: (roleName: string, options?: { session?: ClientSession }) => Promise<string[]>;
   listUsersByRole: (
@@ -205,6 +251,12 @@ export interface AdminRolesDeps {
     options?: { limit?: number; offset?: number },
   ) => Promise<IUser[]>;
   countUsersByRole: (roleName: string) => Promise<number>;
+  listUsersByRoleId: (
+    roleId: Types.ObjectId | string,
+    options?: { limit?: number; offset?: number },
+  ) => Promise<IUser[]>;
+  countRolesByNameInScope: (roleName: string, tenantId: string | null) => Promise<number>;
+  countUsersByRoleInScope: (roleName: string, tenantId: string | null) => Promise<number>;
   /** Removes the per-principal config override (keyed by type + name, not ObjectId). */
   deleteConfig: (
     principalType: PrincipalType,
@@ -251,20 +303,29 @@ function roleTarget(name: string) {
 export function createAdminRolesHandlers(deps: AdminRolesDeps): {
   listRoles: (req: ServerRequest, res: Response) => Promise<Response>;
   getRole: (req: ServerRequest, res: Response) => Promise<Response>;
+  getRoleById: (req: ServerRequest, res: Response) => Promise<Response>;
   createRole: (req: ServerRequest, res: Response) => Promise<Response>;
   updateRole: (req: ServerRequest, res: Response) => Promise<Response>;
+  updateRoleById: (req: ServerRequest, res: Response) => Promise<Response>;
   updateRolePermissions: (req: ServerRequest, res: Response) => Promise<Response>;
+  updateRolePermissionsById: (req: ServerRequest, res: Response) => Promise<Response>;
   deleteRole: (req: ServerRequest, res: Response) => Promise<Response>;
   getRoleMembers: (req: ServerRequest, res: Response) => Promise<Response>;
   addRoleMember: (req: ServerRequest, res: Response) => Promise<Response>;
   removeRoleMember: (req: ServerRequest, res: Response) => Promise<Response>;
+  getRoleMembersById: (req: ServerRequest, res: Response) => Promise<Response>;
+  addRoleMemberById: (req: ServerRequest, res: Response) => Promise<Response>;
+  removeRoleMemberById: (req: ServerRequest, res: Response) => Promise<Response>;
 } {
   const {
     listRoles,
     countRoles,
     getRoleByName,
+    getRoleById,
     createRoleByName,
     updateRoleByName,
+    updateRoleById,
+    renameRoleById,
     renameRoleByName,
     updateAccessPermissions,
     deleteRoleByName,
@@ -273,6 +334,9 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     findUserIdsByRole,
     listUsersByRole,
     countUsersByRole,
+    listUsersByRoleId,
+    countRolesByNameInScope,
+    countUsersByRoleInScope,
     deleteConfig,
     deleteAclEntries,
     deleteGrantsForPrincipal,
@@ -297,7 +361,11 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     try {
       const { limit, offset } = parsePagination(req.query);
       const [roles, total] = await Promise.all([listRoles({ limit, offset }), countRoles()]);
-      return res.status(200).json({ roles, total, limit, offset });
+      const scopedRoles = roles.map((role) => ({
+        ...role,
+        scope: role.tenantId == null ? 'system' : 'tenant',
+      }));
+      return res.status(200).json({ roles: scopedRoles, total, limit, offset });
     } catch (error) {
       logger.error('[adminRoles] listRoles error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to list roles' });
@@ -318,6 +386,23 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       return res.status(200).json({ role });
     } catch (error) {
       logger.error('[adminRoles] getRole error:', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Failed to get role' });
+    }
+  }
+
+  async function getRoleByIdHandler(req: ServerRequest, res: Response) {
+    const { roleId } = req.params as { roleId: string };
+    if (!isValidObjectIdString(roleId)) {
+      return res.status(400).json({ error: 'Invalid role id' });
+    }
+    try {
+      const role = await getRoleById(roleId);
+      if (!role) {
+        return res.status(404).json({ error: 'Role not found' });
+      }
+      return res.status(200).json({ role });
+    } catch (error) {
+      logger.error('[adminRoles] getRoleById error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to get role' });
     }
   }
@@ -460,6 +545,70 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     }
   }
 
+  async function updateRoleByIdHandler(req: ServerRequest, res: Response) {
+    const { roleId } = req.params as { roleId: string };
+    if (!isValidObjectIdString(roleId)) {
+      return res.status(400).json({ error: 'Invalid role id' });
+    }
+    try {
+      if (typeof req.body !== 'object' || req.body === null || Array.isArray(req.body)) {
+        return res.status(400).json({ error: 'Role update object is required' });
+      }
+      const body = req.body as { description?: string; name?: unknown };
+      const nameError = validateRoleName(body.name, false);
+      if (nameError) return res.status(400).json({ error: nameError });
+      const descError = validateDescription(body.description);
+      if (descError) {
+        return res.status(400).json({ error: descError });
+      }
+      const existing = await getRoleById(roleId);
+      if (!existing) {
+        return res.status(404).json({ error: 'Role not found' });
+      }
+      const nextName = typeof body.name === 'string' ? body.name.trim() : existing.name;
+      const isRename = nextName !== existing.name;
+      if (isRename && (isSystemRoleName(existing.name) || isSystemRoleName(nextName))) {
+        return res.status(403).json({ error: 'System role names cannot be changed' });
+      }
+      const descriptionChanged =
+        body.description !== undefined && body.description !== existing.description;
+      if (!isRename && !descriptionChanged) {
+        return res.status(200).json({ role: existing });
+      }
+      const role = await inRoleScope(existing, async () =>
+        isRename
+          ? await renameRoleById(
+              roleId,
+              nextName,
+              descriptionChanged ? { description: body.description } : undefined,
+            )
+          : await updateRoleById(roleId, { description: body.description }),
+      );
+      if (!role) {
+        return res.status(404).json({ error: 'Role not found' });
+      }
+      await emitAudit(req, {
+        action: 'role.updated',
+        target: roleTarget(role.name),
+        metadata: {
+          roleId,
+          ...(isRename ? { previousName: existing.name } : {}),
+          ...(descriptionChanged ? { descriptionChanged: true } : {}),
+        },
+      });
+      return res.status(200).json({ role });
+    } catch (error) {
+      if (error instanceof RoleConflictError) {
+        return res.status(409).json({ error: error.message });
+      }
+      if (isRoleCoordinationFailure(error)) {
+        return res.status(503).json({ error: getSafeErrorMessage(error) });
+      }
+      logger.error('[adminRoles] updateRoleById error:', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Failed to update role' });
+    }
+  }
+
   /**
    * The re-fetch via `getRoleByName` after `updateAccessPermissions` depends on the
    * callee having written the updated document to the role cache. If the cache layer
@@ -505,6 +654,50 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       return res.status(200).json({ role: updated });
     } catch (error) {
       logger.error('[adminRoles] updateRolePermissions error:', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Failed to update role permissions' });
+    }
+  }
+
+  async function updateRolePermissionsByIdHandler(req: ServerRequest, res: Response) {
+    const { roleId } = req.params as { roleId: string };
+    if (!isValidObjectIdString(roleId)) {
+      return res.status(400).json({ error: 'Invalid role id' });
+    }
+    try {
+      if (typeof req.body !== 'object' || req.body === null || Array.isArray(req.body)) {
+        return res.status(400).json({ error: 'permissions object is required' });
+      }
+      const { permissions } = req.body as { permissions?: Record<string, Record<string, boolean>> };
+      if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) {
+        return res.status(400).json({ error: 'permissions object is required' });
+      }
+      const existing = await getRoleById(roleId);
+      if (!existing) {
+        return res.status(404).json({ error: 'Role not found' });
+      }
+      const permissionError = validateLeafPermissions(permissions);
+      if (permissionError) {
+        return res.status(400).json({ error: permissionError });
+      }
+      const updated = await inRoleScope(existing, async () => {
+        await updateAccessPermissions(existing.name, permissions, existing);
+        return await getRoleById(roleId);
+      });
+      if (!updated) {
+        return res.status(404).json({ error: 'Role not found' });
+      }
+      const changes = diffRolePermissions(existing.permissions, updated.permissions);
+      if (changes.length > 0) {
+        await emitAudit(req, {
+          action: 'role.permissions_updated',
+          severity: 'warning',
+          target: roleTarget(updated.name),
+          metadata: { changes: changes.join(', '), changeCount: changes.length, roleId },
+        });
+      }
+      return res.status(200).json({ role: updated });
+    } catch (error) {
+      logger.error('[adminRoles] updateRolePermissionsById error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to update role permissions' });
     }
   }
@@ -887,21 +1080,188 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     }
   }
 
+  async function getRoleMembersByIdHandler(req: ServerRequest, res: Response) {
+    const { roleId } = req.params as RoleIdParams;
+    if (!isValidObjectIdString(roleId)) return res.status(400).json({ error: 'Invalid role id' });
+    try {
+      const role = await getRoleById(roleId);
+      if (!role) return res.status(404).json({ error: 'Role not found' });
+      if ((await countRolesByNameInScope(role.name, role.tenantId ?? null)) > 1) {
+        return res
+          .status(409)
+          .json({
+            error:
+              'Role name is duplicated in this scope; reconcile duplicates before managing members',
+          });
+      }
+      const { limit, offset } = parsePagination(req.query);
+      const users = await listUsersByRoleId(roleId, { limit, offset });
+      const total = await countUsersByRoleInScope(role.name, role.tenantId ?? null);
+      const members: AdminMember[] = users.map((u) => ({
+        userId: u._id?.toString() ?? '',
+        name: u.name ?? u._id?.toString() ?? '',
+        email: u.email ?? '',
+        avatarUrl: u.avatar,
+      }));
+      return res.status(200).json({ members, total, limit, offset });
+    } catch (error) {
+      logger.error('[adminRoles] getRoleMembersById error:', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Failed to get role members' });
+    }
+  }
+
+  async function addRoleMemberByIdHandler(req: ServerRequest, res: Response) {
+    const { roleId } = req.params as RoleIdParams;
+    if (!isValidObjectIdString(roleId)) return res.status(400).json({ error: 'Invalid role id' });
+    const { userId } = req.body as { userId?: unknown };
+    if (typeof userId !== 'string' || !userId)
+      return res.status(400).json({ error: 'userId is required' });
+    if (!isValidObjectIdString(userId))
+      return res.status(400).json({ error: 'Invalid user ID format' });
+    try {
+      const role = await getRoleById(roleId);
+      if (!role) return res.status(404).json({ error: 'Role not found' });
+      const tenantId = role.tenantId ?? null;
+      if ((await countRolesByNameInScope(role.name, tenantId)) > 1) {
+        return res
+          .status(409)
+          .json({
+            error:
+              'Role name is duplicated in this scope; reconcile duplicates before managing members',
+          });
+      }
+      if (isSystemRoleName(role.name) && role.name !== SystemRoles.ADMIN) {
+        return res.status(403).json({ error: 'Cannot directly assign members to a system role' });
+      }
+      const user = await findUser({ _id: userId });
+      if (!user || (user.tenantId ?? null) !== tenantId)
+        return res.status(404).json({ error: 'User not found' });
+      if (user.role === role.name) return res.status(200).json({ success: true });
+
+      const movesLastAdmin = user.role === SystemRoles.ADMIN && role.name !== SystemRoles.ADMIN;
+      if (movesLastAdmin && (await countUsersByRoleInScope(SystemRoles.ADMIN, tenantId)) <= 1) {
+        return res.status(400).json({ error: 'Cannot remove the last admin user' });
+      }
+      await inRoleScope(role, async () =>
+        updateUsersRoleByIds([userId], role.name, {
+          expectedCurrentRole: user.role ?? null,
+          expectedTenantId: tenantId,
+          ...(movesLastAdmin ? { minimumRemainingInRole: 1 } : {}),
+        }),
+      );
+      await emitAudit(req, {
+        action: 'role.member_added',
+        severity: memberChangeSeverity(role.name, user.role),
+        target: roleTarget(role.name),
+        metadata: { roleId, userId, previousRole: user.role ?? null },
+      });
+      if (user.role) {
+        await emitAudit(req, {
+          action: 'role.member_removed',
+          severity: memberChangeSeverity(user.role),
+          target: roleTarget(user.role),
+          metadata: { roleId, userId, newRole: role.name },
+        });
+      }
+      return res.status(200).json({ success: true });
+    } catch (error) {
+      if (error instanceof RoleConflictError) return res.status(409).json({ error: error.message });
+      if (isRoleCoordinationFailure(error))
+        return res.status(503).json({ error: getSafeErrorMessage(error) });
+      logger.error('[adminRoles] addRoleMemberById error:', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Failed to add role member' });
+    }
+  }
+
+  async function removeRoleMemberByIdHandler(req: ServerRequest, res: Response) {
+    const { roleId, userId } = req.params as RoleIdMemberParams;
+    if (!isValidObjectIdString(roleId)) return res.status(400).json({ error: 'Invalid role id' });
+    if (!isValidObjectIdString(userId))
+      return res.status(400).json({ error: 'Invalid user ID format' });
+    try {
+      const role = await getRoleById(roleId);
+      if (!role) return res.status(404).json({ error: 'Role not found' });
+      const tenantId = role.tenantId ?? null;
+      if ((await countRolesByNameInScope(role.name, tenantId)) > 1) {
+        return res
+          .status(409)
+          .json({
+            error:
+              'Role name is duplicated in this scope; reconcile duplicates before managing members',
+          });
+      }
+      if (isSystemRoleName(role.name) && role.name !== SystemRoles.ADMIN) {
+        return res.status(403).json({ error: 'Cannot remove members from a system role' });
+      }
+      const user = await findUser({ _id: userId });
+      if (!user || (user.tenantId ?? null) !== tenantId)
+        return res.status(404).json({ error: 'User not found' });
+      if (user.role !== role.name)
+        return res.status(400).json({ error: 'User is not a member of this role' });
+
+      const protectsLastAdmin = role.name === SystemRoles.ADMIN;
+      if (protectsLastAdmin && (await countUsersByRoleInScope(role.name, tenantId)) <= 1) {
+        return res.status(400).json({ error: 'Cannot remove the last admin user' });
+      }
+      // User.role stores a role name, so removing a tenant member requires a
+      // USER role in that same trusted tenant scope. getRoleByName creates a
+      // missing system role within the active tenant ALS; never fall back to a
+      // global USER role for a tenant user.
+      const userRole = await inRoleScope(
+        role,
+        async () => await getRoleByName(SystemRoles.USER, null, tenantId === null),
+      );
+      if (!userRole || (userRole.tenantId ?? null) !== tenantId) {
+        return res.status(409).json({ error: 'A USER role is unavailable in this scope' });
+      }
+      await inRoleScope(role, async () =>
+        updateUsersRoleByIds([userId], SystemRoles.USER, {
+          expectedCurrentRole: role.name,
+          expectedTenantId: tenantId,
+          ...(protectsLastAdmin ? { minimumRemainingInRole: 1 } : {}),
+        }),
+      );
+      await emitAudit(req, {
+        action: 'role.member_removed',
+        severity: memberChangeSeverity(role.name),
+        target: roleTarget(role.name),
+        metadata: { roleId, userId, newRole: SystemRoles.USER },
+      });
+      return res.status(200).json({ success: true });
+    } catch (error) {
+      if (error instanceof RoleConflictError) return res.status(409).json({ error: error.message });
+      if (isRoleCoordinationFailure(error))
+        return res.status(503).json({ error: getSafeErrorMessage(error) });
+      logger.error('[adminRoles] removeRoleMemberById error:', getSafeErrorMetadata(error));
+      return res.status(500).json({ error: 'Failed to remove role member' });
+    }
+  }
+
   return {
     listRoles: listRolesHandler,
     getRole: getRoleHandler,
+    getRoleById: getRoleByIdHandler,
     createRole: createRoleHandler,
     updateRole: updateRoleHandler,
+    updateRoleById: updateRoleByIdHandler,
     updateRolePermissions: updateRolePermissionsHandler,
+    updateRolePermissionsById: updateRolePermissionsByIdHandler,
     deleteRole: deleteRoleHandler,
     getRoleMembers: getRoleMembersHandler,
     addRoleMember: addRoleMemberHandler,
     removeRoleMember: removeRoleMemberHandler,
+    getRoleMembersById: getRoleMembersByIdHandler,
+    addRoleMemberById: addRoleMemberByIdHandler,
+    removeRoleMemberById: removeRoleMemberByIdHandler,
   };
 }
 
 export interface RolePermissionsUpdateDeps {
-  getRoleByName: (name: string, fields?: string | string[] | null) => Promise<IRole | null>;
+  getRoleByName: (
+    name: string,
+    fields?: string | string[] | null,
+    exactGlobal?: boolean,
+  ) => Promise<IRole | null>;
   updateRoleByName: (name: string, updates: Partial<IRole>) => Promise<IRole | null>;
   recordAuditEntry?: RecordAuditEntry;
   /** When true, a failed audit write surfaces as a 5xx after the update has

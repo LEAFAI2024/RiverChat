@@ -43,6 +43,17 @@ const mockCache = {
 
 const mockGetCache = jest.fn().mockReturnValue(mockCache);
 
+function useDistributedRoleCache(): void {
+  mockGetCache.mockReturnValue({
+    ...mockCache,
+    crossProcess: true,
+    acquireLock: jest.fn().mockResolvedValue('test-lock'),
+    renewLock: jest.fn().mockResolvedValue(true),
+    releaseLock: jest.fn().mockResolvedValue(true),
+    staleEvictionDelayMs: 600_000,
+  });
+}
+
 function expectGenerationAdvancedBeforeIndexRead(userId: string): void {
   const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
   const generationCall = mockCache.set.mock.calls.findIndex(
@@ -72,6 +83,7 @@ let listUsersByRole: ReturnType<typeof createRoleMethods>['listUsersByRole'];
 let countUsersByRole: ReturnType<typeof createRoleMethods>['countUsersByRole'];
 let updateRoleByName: ReturnType<typeof createRoleMethods>['updateRoleByName'];
 let renameRoleByName: ReturnType<typeof createRoleMethods>['renameRoleByName'];
+let renameRoleById: ReturnType<typeof createRoleMethods>['renameRoleById'];
 let listRoles: ReturnType<typeof createRoleMethods>['listRoles'];
 let countRoles: ReturnType<typeof createRoleMethods>['countRoles'];
 let mongoServer: MongoMemoryReplSet;
@@ -126,6 +138,7 @@ beforeAll(async () => {
   deleteRoleByName = methods.deleteRoleByName;
   updateRoleByName = methods.updateRoleByName;
   renameRoleByName = methods.renameRoleByName;
+  renameRoleById = methods.renameRoleById;
   updateUsersByRole = methods.updateUsersByRole;
   updateUsersRoleByIds = methods.updateUsersRoleByIds;
   listUsersByRole = methods.listUsersByRole;
@@ -263,6 +276,44 @@ describe('getRoleByName - cache failures', () => {
 
     expect(role.description).toBe('MongoDB value');
     expect(mockCache.set).not.toHaveBeenCalled();
+  });
+
+  it('logs shared-cache read failures and returns the authoritative MongoDB role', async () => {
+    useDistributedRoleCache();
+    const stored = await Role.create({
+      name: 'shared-cache-read-failure',
+      description: 'MongoDB value',
+      permissions: {},
+    });
+    const failure = new Error('role cache read failed');
+    mockCache.get.mockRejectedValueOnce(failure);
+
+    const role = await getRoleByName(stored.name);
+
+    expect(role.description).toBe('MongoDB value');
+    expect(mockLogger.error).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to read role cache'),
+      failure,
+    );
+  });
+
+  it('logs shared-cache fill failures and still returns MongoDB data', async () => {
+    useDistributedRoleCache();
+    const stored = await Role.create({
+      name: 'shared-cache-fill-failure',
+      description: 'MongoDB value',
+      permissions: {},
+    });
+    const failure = new Error('role cache fill failed');
+    mockCache.set.mockRejectedValueOnce(failure);
+
+    const role = await getRoleByName(stored.name);
+
+    expect(role.description).toBe('MongoDB value');
+    expect(mockLogger.error).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to fill role cache'),
+      failure,
+    );
   });
 
   it('continues to reject when the MongoDB lookup fails', async () => {
@@ -2354,6 +2405,7 @@ describe('updateRoleByName - cache on rename', () => {
   );
 
   it('keeps a committed update readable from MongoDB when cache refill fails', async () => {
+    useDistributedRoleCache();
     const stored = await Role.create({
       name: 'editor',
       description: 'Before',
@@ -2378,7 +2430,7 @@ describe('updateRoleByName - cache on rename', () => {
 
     const roleReadBack = await getRoleByName('editor');
     expect(roleReadBack.description).toBe('After');
-    expect(roles.has('editor')).toBe(false);
+    expect(roles.get('editor')?.description).toBe('After');
   });
 
   it('reads the committed role even if a process-local cache becomes stale', async () => {
@@ -2397,6 +2449,294 @@ describe('updateRoleByName - cache on rename', () => {
     const readsBefore = mockCache.get.mock.calls.length;
     expect((await getRoleByName('editor')).description).toBe('After');
     expect(mockCache.get).toHaveBeenCalledTimes(readsBefore);
+  });
+
+  it('does not let a pre-update shared-cache read overwrite the committed role', async () => {
+    useDistributedRoleCache();
+    await Role.create({ name: 'editor', description: 'Before', permissions: {} });
+    const roles = new Map<string, IRole>();
+    let signalStaleWriteStarted!: () => void;
+    let allowStaleWrite!: () => void;
+    const staleWriteStarted = new Promise<void>((resolve) => {
+      signalStaleWriteStarted = resolve;
+    });
+    const staleWriteGate = new Promise<void>((resolve) => {
+      allowStaleWrite = resolve;
+    });
+    mockCache.get.mockImplementation(async (key: string) => roles.get(key));
+    mockCache.delete.mockImplementation(async (key: string) => roles.delete(key));
+    mockCache.set.mockImplementation(async (key: string, role: IRole | null) => {
+      if (role?.description === 'Before') {
+        signalStaleWriteStarted();
+        await staleWriteGate;
+      }
+      if (role) {
+        roles.set(key, role);
+      }
+    });
+
+    const staleRead = getRoleByName('editor');
+    await staleWriteStarted;
+    const update = updateRoleByName('editor', { description: 'After' });
+    allowStaleWrite();
+    await Promise.all([staleRead, update]);
+
+    expect(roles.get(scopedCacheKey('editor'))?.description).toBe('After');
+  });
+});
+
+describe('exact global USER role', () => {
+  it('creates a missing global USER without selecting or caching an existing tenant USER', async () => {
+    useDistributedRoleCache();
+    const tenantId = 'global-role-other-tenant';
+    const tenantRole = await tenantStorage.run({ tenantId }, async () =>
+      Role.create({ name: 'USER', permissions: {} }),
+    );
+    const cache = new Map<string, IRole>();
+    cache.set('USER', tenantRole);
+    mockCache.get.mockImplementation(async (key: string) => cache.get(key));
+    mockCache.set.mockImplementation(async (key: string, value: IRole) => {
+      cache.set(key, value);
+    });
+    const role = await tenantStorage.run({ tenantId: '__SYSTEM__' }, async () =>
+      getRoleByName('USER', null, true),
+    );
+    expect(role.tenantId).toBeNull();
+    expect(role._id.toString()).not.toBe(tenantRole._id.toString());
+    expect(cache.get('USER')?.tenantId).toBeNull();
+    expect(await Role.collection.countDocuments({ name: 'USER', tenantId })).toBe(1);
+    expect(await Role.collection.countDocuments({ name: 'USER', tenantId: null })).toBe(1);
+  });
+});
+
+describe('same-name role cache isolation on ID mutations', () => {
+  it.each(['permissions', 'rename'] as const)(
+    '%s changes only the selected tenant role and cache',
+    async (operation) => {
+      useDistributedRoleCache();
+      const cache = new Map<string, IRole>();
+      mockCache.get.mockImplementation(async (key: string) => cache.get(key));
+      mockCache.set.mockImplementation(async (key: string, value: IRole) => {
+        cache.set(key, value);
+      });
+      mockCache.delete.mockImplementation(async (key: string) => cache.delete(key));
+      const roleIds = [
+        new mongoose.Types.ObjectId(),
+        new mongoose.Types.ObjectId(),
+        new mongoose.Types.ObjectId(),
+      ];
+      const docs = [
+        {
+          _id: roleIds[0],
+          name: 'editor',
+          permissions: { PROMPTS: { USE: false } },
+          tenantId: 'isolation-a',
+          __v: 0,
+        },
+        {
+          _id: roleIds[1],
+          name: 'editor',
+          permissions: { PROMPTS: { USE: false } },
+          tenantId: 'isolation-b',
+          __v: 0,
+        },
+        {
+          _id: roleIds[2],
+          name: 'editor',
+          permissions: { PROMPTS: { USE: false } },
+          tenantId: null,
+          __v: 0,
+        },
+      ];
+      await Role.collection.insertMany(docs);
+      const methods = createRoleMethods(mongoose, { getCache: mockGetCache });
+      for (const tenantId of ['isolation-a', 'isolation-b']) {
+        await tenantStorage.run({ tenantId }, async () => methods.getRoleByName('editor'));
+      }
+      // The global role cache is populated from its exact global database record.
+      const globalRole = await Role.collection.findOne({ _id: roleIds[2] });
+      cache.set('editor', globalRole as unknown as IRole);
+      const globalBefore = cache.get('editor');
+      const otherBefore = cache.get('editor:isolation-b');
+
+      await tenantStorage.run({ tenantId: 'isolation-a' }, async () => {
+        const target = await methods.getRoleById(roleIds[0]!.toString());
+        expect(target).not.toBeNull();
+        if (!target) throw new Error('Target role was not found');
+        if (operation === 'permissions') {
+          await methods.updateAccessPermissions('editor', { PROMPTS: { USE: true } }, target);
+        } else {
+          await methods.renameRoleById(target._id.toString(), 'senior-editor');
+        }
+      });
+
+      const [targetAfter, otherAfter, globalAfter] = await Promise.all(
+        roleIds.map((_id) => Role.collection.findOne({ _id })),
+      );
+      expect(otherAfter).toEqual(docs[1]);
+      expect(globalAfter).toEqual(docs[2]);
+      expect(cache.get('editor:isolation-b')).toBe(otherBefore);
+      expect(cache.get('editor')).toBe(globalBefore);
+      if (operation === 'permissions') {
+        expect(targetAfter?.permissions.PROMPTS.USE).toBe(true);
+        expect(cache.get('editor:isolation-a')?.permissions.PROMPTS?.USE).toBe(true);
+      } else {
+        expect(targetAfter?.name).toBe('senior-editor');
+        expect(cache.has('editor:isolation-a')).toBe(false);
+        expect(cache.get('senior-editor:isolation-a')?.name).toBe('senior-editor');
+      }
+    },
+  );
+});
+
+describe('renameRoleById', () => {
+  it('renames only the selected tenant role and invalidates that tenant member auth cache', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    const roleIds: Record<string, mongoose.Types.ObjectId> = {};
+    const memberIds: Record<string, mongoose.Types.ObjectId> = {};
+    for (const tenantId of ['role-rename-a', 'role-rename-b']) {
+      await tenantStorage.run({ tenantId }, async () => {
+        const role = await Role.create({ name: 'editor', permissions: {} });
+        const [member] = await User.create([
+          {
+            name: `Member ${tenantId}`,
+            email: `${tenantId}@test.com`,
+            role: 'editor',
+            username: tenantId,
+          },
+        ]);
+        roleIds[tenantId] = role._id;
+        memberIds[tenantId] = member!._id;
+      });
+    }
+    const otherTenantBefore = await Role.collection.findOne({ _id: roleIds['role-rename-b'] });
+    const memberIndexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${memberIds['role-rename-a']!.toString()}`;
+    mockCache.get.mockImplementation(async (key: string) =>
+      key === memberIndexKey ? ['role-rename-member-cache'] : undefined,
+    );
+
+    await tenantStorage.run({ tenantId: 'role-rename-a' }, async () => {
+      await expect(
+        renameRoleById(roleIds['role-rename-a']!.toString(), 'senior-editor'),
+      ).resolves.toMatchObject({
+        name: 'senior-editor',
+        tenantId: 'role-rename-a',
+      });
+    });
+
+    expect(await Role.collection.findOne({ _id: roleIds['role-rename-a'] })).toMatchObject({
+      name: 'senior-editor',
+      tenantId: 'role-rename-a',
+    });
+    expect(await Role.collection.findOne({ _id: roleIds['role-rename-b'] })).toEqual(
+      otherTenantBefore,
+    );
+    expect(await User.collection.findOne({ _id: memberIds['role-rename-a'] })).toMatchObject({
+      role: 'senior-editor',
+    });
+    expect(await User.collection.findOne({ _id: memberIds['role-rename-b'] })).toMatchObject({
+      role: 'editor',
+    });
+    expect(mockCache.delete).toHaveBeenCalledWith('role-rename-member-cache');
+  });
+
+  it('rejects a same-scope duplicate source role without renaming either role or members', async () => {
+    const roleIndex = (await Role.collection.indexes()).find(
+      (index) => index.unique && index.key.name === 1 && index.key.tenantId === 1,
+    );
+    if (roleIndex) await Role.collection.dropIndex(roleIndex.name!);
+    const firstId = new mongoose.Types.ObjectId();
+    const duplicateId = new mongoose.Types.ObjectId();
+    const memberId = new mongoose.Types.ObjectId();
+    try {
+      await Role.collection.insertMany([
+        { _id: firstId, name: 'editor', tenantId: 'role-ambiguous', permissions: {}, __v: 0 },
+        { _id: duplicateId, name: 'editor', tenantId: 'role-ambiguous', permissions: {}, __v: 0 },
+      ]);
+      await User.collection.insertOne({
+        _id: memberId,
+        name: 'Ambiguous member',
+        email: 'ambiguous-role-member@test.com',
+        username: 'ambiguous-role-member',
+        role: 'editor',
+        tenantId: 'role-ambiguous',
+      });
+
+      await tenantStorage.run({ tenantId: 'role-ambiguous' }, async () => {
+        await expect(renameRoleById(firstId.toString(), 'senior-editor')).rejects.toMatchObject({
+          name: 'RoleConflictError',
+          message: expect.stringContaining('duplicated in this scope'),
+        });
+      });
+      expect(await Role.collection.findOne({ _id: firstId })).toMatchObject({ name: 'editor' });
+      expect(await Role.collection.findOne({ _id: duplicateId })).toMatchObject({ name: 'editor' });
+      expect(await User.collection.findOne({ _id: memberId })).toMatchObject({ role: 'editor' });
+    } finally {
+      await Role.collection.deleteMany({ _id: { $in: [firstId, duplicateId] } });
+      await User.collection.deleteOne({ _id: memberId });
+      if (roleIndex) {
+        await Role.collection.createIndex({ name: 1, tenantId: 1 }, { unique: true });
+      }
+    }
+  });
+
+  it('does not commit the role or member rename when member assignment fails', async () => {
+    const role = await Role.create({
+      name: 'editor',
+      tenantId: 'role-rename-rollback',
+      permissions: {},
+    });
+    const member = await User.create({
+      name: 'Rollback member',
+      email: 'role-rename-rollback@test.com',
+      username: 'role-rename-rollback',
+      role: 'editor',
+      tenantId: 'role-rename-rollback',
+    });
+    const failure = new Error('member assignment failed');
+    const updateMany = jest.spyOn(User, 'updateMany').mockReturnValueOnce({
+      exec: () => Promise.reject(failure),
+    } as never);
+    try {
+      await tenantStorage.run({ tenantId: 'role-rename-rollback' }, async () => {
+        await expect(renameRoleById(role._id.toString(), 'senior-editor')).rejects.toMatchObject({
+          code: 'ROLE_SAFETY_STATE_UNCERTAIN',
+          cause: failure,
+        });
+      });
+    } finally {
+      updateMany.mockRestore();
+    }
+    expect(await Role.collection.findOne({ _id: role._id })).toMatchObject({ name: 'editor' });
+    expect(await User.collection.findOne({ _id: member._id })).toMatchObject({ role: 'editor' });
+  });
+
+  it('rejects a target-name collision in the selected scope without changing members', async () => {
+    const [source, collision] = await tenantStorage.run({ tenantId: 'role-rename-collision' }, () =>
+      Role.create([
+        { name: 'editor', permissions: {} },
+        { name: 'senior-editor', permissions: {} },
+      ]),
+    );
+    const member = await tenantStorage.run({ tenantId: 'role-rename-collision' }, () =>
+      User.create({
+        name: 'Collision member',
+        email: 'role-rename-collision@test.com',
+        username: 'role-rename-collision',
+        role: 'editor',
+      }),
+    );
+
+    await tenantStorage.run({ tenantId: 'role-rename-collision' }, async () => {
+      await expect(renameRoleById(source!._id.toString(), 'senior-editor')).rejects.toMatchObject({
+        name: 'RoleConflictError',
+      });
+    });
+    expect(await Role.collection.findOne({ _id: source!._id })).toMatchObject({ name: 'editor' });
+    expect(await Role.collection.findOne({ _id: collision!._id })).toMatchObject({
+      name: 'senior-editor',
+    });
+    expect(await User.collection.findOne({ _id: member._id })).toMatchObject({ role: 'editor' });
   });
 });
 
@@ -2611,6 +2951,180 @@ describe('updateUsersRoleByIds', () => {
       agentTriggerDeletionStartedAt: { $exists: false },
     });
     expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
+  });
+
+  it('fences only same-named roles in the assigned users tenant scope', async () => {
+    const names = ['editor', 'reviewer'];
+    const roleIds: Record<string, mongoose.Types.ObjectId[]> = {};
+    const userIds: Record<string, mongoose.Types.ObjectId> = {};
+    for (const tenantId of ['membership-scope-a', 'membership-scope-b', null]) {
+      const createInScope = async () => {
+        const roles = await Role.create(names.map((name) => ({ name, permissions: {} })));
+        const [user] = await User.create([
+          {
+            name: `Member ${tenantId ?? 'global'}`,
+            email: `${tenantId ?? 'global'}@membership.test`,
+            username: `membership-${tenantId ?? 'global'}`,
+            role: 'editor',
+          },
+        ]);
+        roleIds[tenantId ?? 'global'] = roles.map((role) => role._id);
+        userIds[tenantId ?? 'global'] = user!._id;
+      };
+      if (tenantId) await tenantStorage.run({ tenantId }, createInScope);
+      else await createInScope();
+    }
+    const otherTenantBefore = await Promise.all(
+      roleIds['membership-scope-b']!.map((id) => Role.collection.findOne({ _id: id })),
+    );
+    const globalBefore = await Promise.all(
+      roleIds.global!.map((id) => Role.collection.findOne({ _id: id })),
+    );
+
+    await tenantStorage.run({ tenantId: 'membership-scope-a' }, async () => {
+      await updateUsersRoleByIds([userIds['membership-scope-a']!.toString()], 'reviewer', {
+        expectedCurrentRole: 'editor',
+        expectedTenantId: 'membership-scope-a',
+      });
+    });
+
+    const localAfter = await Promise.all(
+      roleIds['membership-scope-a']!.map((id) => Role.collection.findOne({ _id: id })),
+    );
+    expect(localAfter.map((role) => role?.__v)).toEqual([1, 1]);
+    expect(
+      await Promise.all(
+        roleIds['membership-scope-b']!.map((id) => Role.collection.findOne({ _id: id })),
+      ),
+    ).toEqual(otherTenantBefore);
+    expect(
+      await Promise.all(roleIds.global!.map((id) => Role.collection.findOne({ _id: id }))),
+    ).toEqual(globalBefore);
+    expect(await User.collection.findOne({ _id: userIds['membership-scope-a'] })).toMatchObject({
+      role: 'reviewer',
+      tenantId: 'membership-scope-a',
+    });
+    expect(await User.collection.findOne({ _id: userIds['membership-scope-b'] })).toMatchObject({
+      role: 'editor',
+      tenantId: 'membership-scope-b',
+    });
+  });
+
+  it('uses the tenant USER role for removal and never fences a global USER fallback', async () => {
+    const globalUserRole = await Role.create({ name: SystemRoles.USER, permissions: {} });
+    const globalBefore = await Role.collection.findOne({ _id: globalUserRole._id });
+    const tenantData = await tenantStorage.run(
+      { tenantId: 'membership-user-fallback' },
+      async () => {
+        const [tenantUserRole, sourceRole] = await Role.create([
+          { name: SystemRoles.USER, permissions: {} },
+          { name: 'tenant-editor', permissions: {} },
+        ]);
+        const member = await User.create({
+          name: 'Tenant member',
+          email: 'tenant-fallback@test.com',
+          username: 'tenant-fallback',
+          role: 'tenant-editor',
+        });
+        return { tenantUserRole: tenantUserRole!, sourceRole: sourceRole!, member };
+      },
+    );
+
+    await tenantStorage.run({ tenantId: 'membership-user-fallback' }, async () => {
+      await updateUsersRoleByIds([tenantData.member._id.toString()], SystemRoles.USER, {
+        expectedCurrentRole: 'tenant-editor',
+        expectedTenantId: 'membership-user-fallback',
+      });
+    });
+
+    expect(await User.collection.findOne({ _id: tenantData.member._id })).toMatchObject({
+      role: SystemRoles.USER,
+      tenantId: 'membership-user-fallback',
+    });
+    expect(await Role.collection.findOne({ _id: tenantData.tenantUserRole._id })).toMatchObject({
+      name: SystemRoles.USER,
+      tenantId: 'membership-user-fallback',
+      __v: 1,
+    });
+    expect(await Role.collection.findOne({ _id: globalUserRole._id })).toEqual(globalBefore);
+    expect(await Role.collection.findOne({ _id: tenantData.sourceRole._id })).toMatchObject({
+      name: 'tenant-editor',
+      tenantId: 'membership-user-fallback',
+      __v: 1,
+    });
+  });
+
+  it('fails closed when a tenant has no tenant-scoped USER fallback', async () => {
+    await Role.create({ name: SystemRoles.USER, permissions: {} });
+    const tenantMember = await tenantStorage.run(
+      { tenantId: 'membership-no-fallback' },
+      async () => {
+        await Role.create({ name: 'tenant-editor', permissions: {} });
+        return await User.create({
+          name: 'Member without fallback',
+          email: 'no-fallback@test.com',
+          username: 'no-fallback',
+          role: 'tenant-editor',
+        });
+      },
+    );
+
+    await tenantStorage.run({ tenantId: 'membership-no-fallback' }, async () => {
+      await expect(
+        updateUsersRoleByIds([tenantMember._id.toString()], SystemRoles.USER, {
+          expectedCurrentRole: 'tenant-editor',
+          expectedTenantId: 'membership-no-fallback',
+        }),
+      ).rejects.toMatchObject({
+        name: 'RoleConflictError',
+        message: expect.stringContaining('missing role'),
+      });
+    });
+    expect(await User.collection.findOne({ _id: tenantMember._id })).toMatchObject({
+      role: 'tenant-editor',
+      tenantId: 'membership-no-fallback',
+    });
+  });
+
+  it('rejects an unscoped ADMIN reassignment across tenants without changing either member', async () => {
+    const tenantUsers: mongoose.Types.ObjectId[] = [];
+    for (const tenantId of ['membership-admin-a', 'membership-admin-b']) {
+      await tenantStorage.run({ tenantId }, async () => {
+        await Role.create([
+          { name: SystemRoles.ADMIN, permissions: {} },
+          { name: 'admin-lite', permissions: {} },
+        ]);
+        const [member] = await User.create([
+          {
+            name: `Admin ${tenantId}`,
+            email: `${tenantId}@membership.test`,
+            username: tenantId,
+            role: SystemRoles.ADMIN,
+          },
+        ]);
+        tenantUsers.push(member!._id);
+      });
+    }
+
+    await expect(
+      updateUsersRoleByIds(
+        tenantUsers.map((id) => id.toString()),
+        'admin-lite',
+        { expectedCurrentRole: SystemRoles.ADMIN, minimumRemainingInRole: 1 },
+      ),
+    ).rejects.toMatchObject({
+      name: 'RoleConflictError',
+      message: expect.stringContaining('multiple tenant scopes'),
+    });
+
+    expect(
+      await Promise.all(tenantUsers.map((id) => User.collection.findOne({ _id: id }))),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ role: SystemRoles.ADMIN, tenantId: 'membership-admin-a' }),
+        expect.objectContaining({ role: SystemRoles.ADMIN, tenantId: 'membership-admin-b' }),
+      ]),
+    );
   });
 
   it('serializes admin reassignments across independent method instances', async () => {
@@ -3089,7 +3603,18 @@ describe('listRoles', () => {
     expect(roles[0].name).toBe('editor');
     expect(roles[0].description).toBe('Can edit');
     expect(roles[0]._id).toBeDefined();
+    expect(roles[0].tenantId).toBeUndefined();
     expect('permissions' in roles[0]).toBe(false);
+  });
+
+  it('includes the tenant scope needed to distinguish same-name roles', async () => {
+    await Role.create({ name: 'scoped-reader', tenantId: 'tenant-a', permissions: {} });
+
+    const roles = await listRoles();
+
+    expect(roles).toHaveLength(1);
+    expect(roles[0].tenantId).toBe('tenant-a');
+    expect(roles[0]._id).toBeDefined();
   });
 
   it('returns empty array when no roles exist', async () => {

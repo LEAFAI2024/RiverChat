@@ -15,8 +15,11 @@ const handlers = createAdminRolesHandlers({
   listRoles: db.listRoles,
   countRoles: db.countRoles,
   getRoleByName: db.getRoleByName,
+  getRoleById: db.getRoleById,
   createRoleByName: db.createRoleByName,
   updateRoleByName: db.updateRoleByName,
+  updateRoleById: db.updateRoleById,
+  renameRoleById: db.renameRoleById,
   renameRoleByName: db.renameRoleByName,
   updateAccessPermissions: db.updateAccessPermissions,
   deleteRoleByName: db.deleteRoleByName,
@@ -24,7 +27,10 @@ const handlers = createAdminRolesHandlers({
   findUserIdsByRole: db.findUserIdsByRole,
   updateUsersRoleByIds: db.updateUsersRoleByIds,
   listUsersByRole: db.listUsersByRole,
+  listUsersByRoleId: db.listUsersByRoleId,
+  countRolesByNameInScope: db.countRolesByNameInScope,
   countUsersByRole: db.countUsersByRole,
+  countUsersByRoleInScope: db.countUsersByRoleInScope,
   deleteConfig: db.deleteConfig,
   deleteAclEntries: db.deleteAclEntries,
   deleteGrantsForPrincipal: db.deleteGrantsForPrincipal,
@@ -38,6 +44,12 @@ router.use(requireJwtAuth, requireAdminAccess);
 
 router.get('/', requireReadRoles, handlers.listRoles);
 router.post('/', requireManageRoles, handlers.createRole);
+router.get('/by-id/:roleId', requireReadRoles, handlers.getRoleById);
+router.patch('/by-id/:roleId', requireManageRoles, handlers.updateRoleById);
+router.patch('/by-id/:roleId/permissions', requireManageRoles, handlers.updateRolePermissionsById);
+router.get('/by-id/:roleId/members', requireReadRoles, handlers.getRoleMembersById);
+router.post('/by-id/:roleId/members', requireManageRoles, handlers.addRoleMemberById);
+router.delete('/by-id/:roleId/members/:userId', requireManageRoles, handlers.removeRoleMemberById);
 router.get('/:name', requireReadRoles, handlers.getRole);
 router.patch('/:name', requireManageRoles, handlers.updateRole);
 router.delete('/:name', requireManageRoles, handlers.deleteRole);

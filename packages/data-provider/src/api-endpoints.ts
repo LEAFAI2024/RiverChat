@@ -682,6 +682,11 @@ export const toolFavorite = (itemType: string, itemId: string) =>
 /* Roles */
 export const roles = () => `${BASE_URL}/api/roles`;
 export const adminRoles = () => `${BASE_URL}/api/admin/roles`;
+export const adminRoleById = (roleId: string) =>
+  `${adminRoles()}/by-id/${encodeURIComponent(roleId)}`;
+export const updateAdminRoleById = (roleId: string) => adminRoleById(roleId);
+export const updateAdminRolePermissionsById = (roleId: string) =>
+  `${adminRoleById(roleId)}/permissions`;
 export const adminCompanyMailboxes = () => `${BASE_URL}/api/admin/company-mailboxes`;
 export const adminPersonalEmailAccount = () => `${BASE_URL}/api/personal-email/admin/account`;
 export const personalEmailMailboxes = () => `${BASE_URL}/api/personal-email/mailboxes`;

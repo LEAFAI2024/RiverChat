@@ -1,0 +1,414 @@
+diff --git a/src/components/access/RolesTab.tsx b/src/components/access/RolesTab.tsx
+index 50d53a1..643a4ce 100644
+--- a/src/components/access/RolesTab.tsx
++++ b/src/components/access/RolesTab.tsx
+@@ -1,28 +1,23 @@
+ import { useMemo, useState } from 'react';
+ import { Button } from '@clickhouse/click-ui';
+-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
++import { useQuery } from '@tanstack/react-query';
+ import type * as t from '@/types';
+ import {
+   LoadingState,
+   Pagination,
+   SearchInput,
+   EmptyState,
+-  TrashButton,
+ } from '@/components/shared';
+-import { deleteRoleFn, allRolesQueryOptions, ROLES_PAGE_SIZE } from '@/server';
++import { allRolesQueryOptions, ROLES_PAGE_SIZE } from '@/server';
+ import { useCapabilities, useLocalize } from '@/hooks';
+-import { notifySuccess, notifyError } from '@/utils';
+ import { EditRoleDialog } from './EditRoleDialog';
+ import { SystemCapabilities } from '@/constants';
+-import { ConfirmDialog } from './ConfirmDialog';
+ 
+ export function RolesTab({ onCreateRole }: t.RolesTabProps) {
+   const localize = useLocalize();
+-  const queryClient = useQueryClient();
+   const { hasCapability } = useCapabilities();
+   const canManage = hasCapability(SystemCapabilities.MANAGE_ROLES);
+   const [editTarget, setEditTarget] = useState<t.Role | null>(null);
+-  const [deleteTarget, setDeleteTarget] = useState<t.Role | null>(null);
+   const [search, setSearch] = useState('');
+   const [page, setPage] = useState(1);
+ 
+@@ -47,22 +42,6 @@ export function RolesTab({ onCreateRole }: t.RolesTabProps) {
+     setPage(1);
+   };
+ 
+-  const deleteMutation = useMutation({
+-    mutationFn: (role: t.Role) => deleteRoleFn({ data: { id: role.id } }),
+-    onSuccess: (_data, role) => {
+-      queryClient.invalidateQueries({ queryKey: ['roles'] });
+-      queryClient.invalidateQueries({ queryKey: ['availableScopes'] });
+-      queryClient.invalidateQueries({ queryKey: ['roleAssignments'] });
+-      queryClient.invalidateQueries({ queryKey: ['roleMembers'] });
+-      notifySuccess(localize('com_toast_role_deleted', { name: role.name }));
+-      setDeleteTarget(null);
+-      if (paged.length === 1) {
+-        setPage((prev) => (prev > 1 ? prev - 1 : prev));
+-      }
+-    },
+-    onError: (err: Error) => notifyError(err.message),
+-  });
+-
+   if (isLoading) {
+     return <LoadingState />;
+   }
+@@ -93,6 +72,9 @@ export function RolesTab({ onCreateRole }: t.RolesTabProps) {
+           }
+         />
+       </div>
++      <p className="text-xs text-(--cui-color-text-muted)">
++        {localize('com_access_role_delete_unavailable')}
++      </p>
+ 
+       {paged.length === 0 ? (
+         <EmptyState
+@@ -114,11 +96,14 @@ export function RolesTab({ onCreateRole }: t.RolesTabProps) {
+                   <span className="text-sm font-medium text-(--cui-color-text-default) hover:underline">
+                     {role.name}
+                   </span>
+-                  {role.isSystemRole && (
+-                    <span className="inline-block rounded-full bg-(--cui-color-background-secondary) px-2 py-0.5 text-[10px] font-medium text-(--cui-color-text-default)">
+-                      {localize('com_access_system_role')}
+-                    </span>
+-                  )}
++                  <span className="inline-block rounded-full bg-(--cui-color-background-secondary) px-2 py-0.5 text-[10px] font-medium text-(--cui-color-text-default)">
++                    {role.scope === 'tenant'
++                      ? localize('com_access_role_scope_tenant', { tenantId: role.tenantId ?? '' })
++                      : localize('com_access_role_scope_system')}
++                  </span>
++                </div>
++                <div className="truncate text-[10px] text-(--cui-color-text-muted)">
++                  {localize('com_access_role_id', { id: role.id })}
+                 </div>
+                 {role.description && (
+                   <div className="truncate text-xs text-(--cui-color-text-muted)">
+@@ -127,12 +112,6 @@ export function RolesTab({ onCreateRole }: t.RolesTabProps) {
+                 )}
+               </button>
+ 
+-              {canManage && !role.isSystemRole && (
+-                <TrashButton
+-                  onClick={() => setDeleteTarget(role)}
+-                  ariaLabel={`${localize('com_ui_delete')} ${role.name}`}
+-                />
+-              )}
+             </div>
+           ))}
+         </div>
+@@ -147,17 +126,6 @@ export function RolesTab({ onCreateRole }: t.RolesTabProps) {
+         onClose={() => setEditTarget(null)}
+       />
+ 
+-      <ConfirmDialog
+-        open={!!deleteTarget}
+-        title={localize('com_access_delete_role_title')}
+-        description={localize('com_access_delete_role_desc', { name: deleteTarget?.name ?? '' })}
+-        confirmLabel={localize('com_ui_delete')}
+-        saving={deleteMutation.isPending}
+-        onConfirm={() => {
+-          if (deleteTarget) deleteMutation.mutate(deleteTarget);
+-        }}
+-        onCancel={() => setDeleteTarget(null)}
+-      />
+     </div>
+   );
+ }
+diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
+index 8a8cb05..de2de77 100644
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -972,6 +972,10 @@
+   "com_access_reorder_dropped": "Dropped from position {{from}} to {{to}}",
+   "com_access_reorder_canceled": "Reorder canceled, returned to position {{position}}",
+   "com_access_system_role": "System",
++  "com_access_role_scope_system": "System scope",
++  "com_access_role_scope_tenant": "Tenant · {{tenantId}}",
++  "com_access_role_delete_unavailable": "Role deletion is unavailable while user assignments are stored by role name.",
++  "com_access_role_id": "ID · {{id}}",
+   "com_access_members_of": "Members of {{name}}",
+   "com_access_remove_member_title": "Remove member",
+   "com_access_remove_member_desc": "Are you sure you want to remove {{user}} from {{name}}?",
+diff --git a/src/server/roles.test.ts b/src/server/roles.test.ts
+new file mode 100644
+index 0000000..a82bfec
+--- /dev/null
++++ b/src/server/roles.test.ts
+@@ -0,0 +1,137 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++
++const apiMock = vi.hoisted(() => ({ apiFetch: vi.fn() }));
++vi.mock('./utils/api', () => ({
++  apiFetch: apiMock.apiFetch,
++  extractApiError: async (_response: Response, message: string) => { throw new Error(message); },
++}));
++vi.mock('@tanstack/react-query', () => ({ queryOptions: (options: unknown) => options }));
++vi.mock('@tanstack/react-start', () => ({
++  createServerFn: () => ({
++    handler: (handler: (input?: { data: unknown }) => unknown) => handler,
++    inputValidator: (validator: { parse: (value: unknown) => unknown }) => ({
++      handler: (handler: (input: { data: unknown }) => unknown) => async (input: { data: unknown }) =>
++        handler({ data: validator.parse(input.data) }),
++    }),
++  }),
++}));
++
++import {
++  addRoleMemberFn,
++  getRoleFn,
++  getRoleMembersFn,
++  getRolesFn,
++  removeRoleMemberFn,
++  updateRoleFn,
++  updateRolePermissionsFn,
++} from './roles';
++import { apiFetch } from './utils/api';
++
++const response = (body: unknown, status = 200) =>
++  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
++
++const roleA = {
++  _id: '64bc4b6151894b080694f595',
++  name: 'USER',
++  tenantId: null,
++  scope: 'system' as const,
++  permissions: {},
++};
++const roleB = {
++  _id: '64bc4b6151894b080694f596',
++  name: 'USER',
++  tenantId: 'tenant-764',
++  scope: 'tenant' as const,
++  permissions: {},
++};
++
++describe('admin roles stable ID contract', () => {
++  beforeEach(() => vi.mocked(apiFetch).mockReset());
++
++  it('preserves same-name roles as distinct rows with visible scopes', async () => {
++    vi.mocked(apiFetch).mockResolvedValueOnce(response({ roles: [roleA, roleB], total: 2 }));
++
++    const result = await getRolesFn({ data: { limit: 200 } });
++
++    expect(result.roles.map(({ id, scope, tenantId, isSystemRole }) => ({ id, scope, tenantId, isSystemRole }))).toEqual([
++      { id: roleA._id, scope: 'system', tenantId: null, isSystemRole: true },
++      { id: roleB._id, scope: 'tenant', tenantId: 'tenant-764', isSystemRole: true },
++    ]);
++    expect(result.total).toBe(2);
++  });
++
++  it('protects tenant ADMIN and keeps ordinary tenant roles editable', async () => {
++    vi.mocked(apiFetch).mockResolvedValueOnce(response({ roles: [
++      { ...roleB, name: 'ADMIN' }, { ...roleB, name: 'staff' },
++    ], total: 2 }));
++    const result = await getRolesFn({ data: { limit: 200 } });
++    expect(result.roles.map(({ scope, isSystemRole }) => ({ scope, isSystemRole }))).toEqual([
++      { scope: 'tenant', isSystemRole: true },
++      { scope: 'tenant', isSystemRole: false },
++    ]);
++  });
++
++  it('loads an exact role by ID rather than its duplicate name', async () => {
++    vi.mocked(apiFetch).mockResolvedValueOnce(response({ role: roleB }));
++
++    const result = await getRoleFn({ data: { roleId: roleB._id } });
++
++    expect(apiFetch).toHaveBeenCalledWith('/api/admin/roles/by-id/64bc4b6151894b080694f596');
++    expect(result.role.id).toBe(roleB._id);
++    expect(result.role.scope).toBe('tenant');
++    expect(result.role.isSystemRole).toBe(true);
++  });
++
++  it('updates role details and permissions through the stable-ID routes', async () => {
++    vi.mocked(apiFetch)
++      .mockResolvedValueOnce(response({ role: roleB }))
++      .mockResolvedValueOnce(response({ role: roleB }));
++
++    await updateRoleFn({ data: { id: roleB._id, description: 'Updated tenant role' } });
++    await updateRolePermissionsFn({ data: { id: roleB._id, permissions: { LEAF_NOTEBOOK: { READ: true } } } });
++
++    expect(apiFetch).toHaveBeenNthCalledWith(
++      1,
++      '/api/admin/roles/by-id/64bc4b6151894b080694f596',
++      expect.objectContaining({ method: 'PATCH' }),
++    );
++    expect(apiFetch).toHaveBeenNthCalledWith(
++      2,
++      '/api/admin/roles/by-id/64bc4b6151894b080694f596/permissions',
++      expect.objectContaining({ method: 'PATCH' }),
++    );
++  });
++
++  it.each([404, 409, 500])('does not claim removal succeeded for HTTP %i', async (status) => {
++    vi.mocked(apiFetch).mockResolvedValueOnce(response({ error: 'failed' }, status));
++    await expect(removeRoleMemberFn({ data: { roleId: roleB._id, userId: '64bc4b6151894b080694f597' } }))
++      .rejects.toThrow('Failed to remove role member');
++  });
++
++  it('manages members by stable role ID without a role-name delete call', async () => {
++    vi.mocked(apiFetch)
++      .mockResolvedValueOnce(response({ members: [], total: 0 }))
++      .mockResolvedValueOnce(response({ success: true }))
++      .mockResolvedValueOnce(response({ success: true }));
++
++    await getRoleMembersFn({ data: { roleId: roleB._id, limit: 20, offset: 0 } });
++    await addRoleMemberFn({ data: { roleId: roleB._id, userId: '64bc4b6151894b080694f597' } });
++    await removeRoleMemberFn({ data: { roleId: roleB._id, userId: '64bc4b6151894b080694f597' } });
++
++    expect(apiFetch).toHaveBeenNthCalledWith(
++      1,
++      '/api/admin/roles/by-id/64bc4b6151894b080694f596/members?limit=20&offset=0',
++    );
++    expect(apiFetch).toHaveBeenNthCalledWith(
++      2,
++      '/api/admin/roles/by-id/64bc4b6151894b080694f596/members',
++      expect.objectContaining({ method: 'POST' }),
++    );
++    expect(apiFetch).toHaveBeenNthCalledWith(
++      3,
++      '/api/admin/roles/by-id/64bc4b6151894b080694f596/members/64bc4b6151894b080694f597',
++      expect.objectContaining({ method: 'DELETE' }),
++    );
++    expect(apiFetch).toHaveBeenCalledTimes(3);
++  });
++});
+diff --git a/src/server/roles.ts b/src/server/roles.ts
+index 221a3f5..614c432 100644
+--- a/src/server/roles.ts
++++ b/src/server/roles.ts
+@@ -20,17 +20,22 @@ interface RawRole {
+   _id: string;
+   name: string;
+   description?: string;
++  tenantId?: string | null;
++  scope?: 'system' | 'tenant';
+   permissions?: Record<string, Record<string, boolean>>;
+ }
+ 
+ const SYSTEM_ROLE_NAMES = new Set<string>([SystemRoles.ADMIN, SystemRoles.USER]);
+ 
+ function toRole(raw: RawRole): t.Role {
++  const scope = raw.scope ?? (raw.tenantId ? 'tenant' : 'system');
+   return {
+-    id: raw.name,
++    id: raw._id,
+     name: raw.name,
+     description: raw.description ?? '',
+-    isSystemRole: SYSTEM_ROLE_NAMES.has(raw.name),
++    scope,
++    tenantId: raw.tenantId ?? null,
++    isSystemRole: SYSTEM_ROLE_NAMES.has(raw.name.toUpperCase()),
+     isActive: true,
+     userCount: 0,
+     permissions: (raw.permissions && !Array.isArray(raw.permissions)
+@@ -94,9 +99,9 @@ export const allRolesQueryOptions = queryOptions<t.Role[]>({
+ });
+ 
+ export const getRoleFn = createServerFn({ method: 'GET' })
+-  .inputValidator(z.object({ name: z.string() }))
+-  .handler(async ({ data }: { data: { name: string } }): Promise<{ role: t.Role }> => {
+-    const response = await apiFetch(`/api/admin/roles/${encodeURIComponent(data.name)}`);
++  .inputValidator(z.object({ roleId: z.string().min(1) }))
++  .handler(async ({ data }: { data: { roleId: string } }): Promise<{ role: t.Role }> => {
++    const response = await apiFetch(`/api/admin/roles/by-id/${encodeURIComponent(data.roleId)}`);
+     if (!response.ok) {
+       throw new Error(`Failed to fetch role: ${response.status}`);
+     }
+@@ -104,10 +109,10 @@ export const getRoleFn = createServerFn({ method: 'GET' })
+     return { role: toRole(json.role) };
+   });
+ 
+-export const roleQueryOptions = (roleName: string) =>
++export const roleQueryOptions = (roleId: string) =>
+   queryOptions<t.Role>({
+-    queryKey: ['role', roleName],
+-    queryFn: () => getRoleFn({ data: { name: roleName } }).then((r) => r.role),
++    queryKey: ['role', roleId],
++    queryFn: () => getRoleFn({ data: { roleId } }).then((r) => r.role),
+     staleTime: 30_000,
+   });
+ 
+@@ -149,7 +154,7 @@ export const updateRoleFn = createServerFn({ method: 'POST' })
+     }),
+   )
+   .handler(async ({ data }: { data: { id: string; name?: string; description?: string } }) => {
+-    const response = await apiFetch(`/api/admin/roles/${encodeURIComponent(data.id)}`, {
++    const response = await apiFetch(`/api/admin/roles/by-id/${encodeURIComponent(data.id)}`, {
+       method: 'PATCH',
+       body: JSON.stringify({ name: data.name, description: data.description }),
+     });
+@@ -174,7 +179,7 @@ export const updateRolePermissionsFn = createServerFn({ method: 'POST' })
+       data: { id: string; permissions: Record<string, Record<string, boolean>> };
+     }) => {
+       const response = await apiFetch(
+-        `/api/admin/roles/${encodeURIComponent(data.id)}/permissions`,
++        `/api/admin/roles/by-id/${encodeURIComponent(data.id)}/permissions`,
+         {
+           method: 'PATCH',
+           body: JSON.stringify({ permissions: data.permissions }),
+@@ -188,18 +193,6 @@ export const updateRolePermissionsFn = createServerFn({ method: 'POST' })
+     },
+   );
+ 
+-export const deleteRoleFn = createServerFn({ method: 'POST' })
+-  .inputValidator(z.object({ id: z.string() }))
+-  .handler(async ({ data }: { data: { id: string } }) => {
+-    const response = await apiFetch(`/api/admin/roles/${encodeURIComponent(data.id)}`, {
+-      method: 'DELETE',
+-    });
+-    if (!response.ok && response.status !== 404) {
+-      await extractApiError(response, 'Failed to delete role');
+-    }
+-    return { success: true };
+-  });
+-
+ export const getRoleMembersFn = createServerFn({ method: 'GET' })
+   .inputValidator(
+     z.object({
+@@ -218,7 +211,7 @@ export const getRoleMembersFn = createServerFn({ method: 'GET' })
+       if (data.limit != null) params.set('limit', String(data.limit));
+       if (data.offset != null) params.set('offset', String(data.offset));
+       const qs = params.toString();
+-      const url = `/api/admin/roles/${encodeURIComponent(data.roleId)}/members${qs ? `?${qs}` : ''}`;
++      const url = `/api/admin/roles/by-id/${encodeURIComponent(data.roleId)}/members${qs ? `?${qs}` : ''}`;
+       const response = await apiFetch(url);
+       if (!response.ok) {
+         throw new Error(`Failed to fetch role members: ${response.status}`);
+@@ -245,7 +238,7 @@ export const roleMembersQueryOptions = (roleId: string, page = 1) =>
+ export const addRoleMemberFn = createServerFn({ method: 'POST' })
+   .inputValidator(z.object({ roleId: z.string(), userId: z.string() }))
+   .handler(async ({ data }: { data: { roleId: string; userId: string } }) => {
+-    const response = await apiFetch(`/api/admin/roles/${encodeURIComponent(data.roleId)}/members`, {
++    const response = await apiFetch(`/api/admin/roles/by-id/${encodeURIComponent(data.roleId)}/members`, {
+       method: 'POST',
+       body: JSON.stringify({ userId: data.userId }),
+     });
+@@ -259,10 +252,10 @@ export const removeRoleMemberFn = createServerFn({ method: 'POST' })
+   .inputValidator(z.object({ roleId: z.string(), userId: z.string() }))
+   .handler(async ({ data }: { data: { roleId: string; userId: string } }) => {
+     const response = await apiFetch(
+-      `/api/admin/roles/${encodeURIComponent(data.roleId)}/members/${encodeURIComponent(data.userId)}`,
++      `/api/admin/roles/by-id/${encodeURIComponent(data.roleId)}/members/${encodeURIComponent(data.userId)}`,
+       { method: 'DELETE' },
+     );
+-    if (!response.ok && response.status !== 404) {
++    if (!response.ok) {
+       await extractApiError(response, 'Failed to remove role member');
+     }
+     return { success: true };
+diff --git a/src/types/role.ts b/src/types/role.ts
+index 6379770..dcc4efa 100644
+--- a/src/types/role.ts
++++ b/src/types/role.ts
+@@ -7,6 +7,8 @@ export type RolePermissions = {
+ export interface Role extends Omit<TRole, 'permissions'> {
+   id: string;
+   description: string;
++  scope: 'system' | 'tenant';
++  tenantId: string | null;
+   isSystemRole: boolean;
+   isActive: boolean;
+   userCount: number;

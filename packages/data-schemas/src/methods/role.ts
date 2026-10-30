@@ -13,6 +13,7 @@ import {
 import type { ClientSession, Model, Types } from 'mongoose';
 import type { CacheStore, IRole, IUser } from '~/types';
 import { scopedCacheKey, getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { isValidObjectIdString } from '~/utils/objectId';
 import { escapeRegExp } from '~/utils/string';
 import logger from '~/config/winston';
 
@@ -234,10 +235,14 @@ async function fenceRoleDocumentsForMembershipChange(
   session: ClientSession,
   roleNames: string[],
   requiredTargetName: string,
+  tenantId: string | null,
 ): Promise<void> {
   const uniqueNames = [...new Set(roleNames)];
   const Role = mongoose.models.Role as Model<IRole>;
-  const roleDocuments = (await Role.find({ name: { $in: uniqueNames } })
+  // `User.role` stores a name, so its meaning is scoped by the user's tenant.
+  // Fencing same-named Role documents from other tenants would make an unrelated
+  // tenant's membership mutation conflict with this transaction.
+  const roleDocuments = (await Role.find({ name: { $in: uniqueNames }, tenantId })
     .select('_id name __v')
     .session(session)
     .lean()
@@ -278,19 +283,33 @@ export function createRoleMethods(
   listRoles: (options?: {
     limit?: number;
     offset?: number;
-  }) => Promise<Pick<IRole, '_id' | 'name' | 'description'>[]>;
+  }) => Promise<Pick<IRole, '_id' | 'name' | 'description' | 'tenantId'>[]>;
   countRoles: () => Promise<number>;
   initializeRoles: () => Promise<void>;
-  getRoleByName: (roleName: string, fieldsToSelect?: string | string[] | null) => Promise<IRole>;
+  getRoleByName: (
+    roleName: string,
+    fieldsToSelect?: string | string[] | null,
+    exactGlobal?: boolean,
+  ) => Promise<IRole>;
   getBaseRoleByName: (
     roleName: string,
     fieldsToSelect?: string | string[] | null,
   ) => Promise<IRole>;
+  getRoleById: (roleId: Types.ObjectId | string) => Promise<IRole | null>;
   findRolesByNames: (
     roleNames: string[],
     fieldsToSelect?: string | string[] | null,
   ) => Promise<IRole[]>;
   updateRoleByName: (roleName: string, updates: Partial<IRole>) => Promise<IRole | null>;
+  updateRoleById: (
+    roleId: Types.ObjectId | string,
+    updates: Partial<IRole>,
+  ) => Promise<IRole | null>;
+  renameRoleById: (
+    roleId: Types.ObjectId | string,
+    newName: string,
+    updates?: Partial<IRole>,
+  ) => Promise<IRole | null>;
   renameRoleByName: (
     currentName: string,
     newName: string,
@@ -318,13 +337,23 @@ export function createRoleMethods(
   updateUsersRoleByIds: (
     userIds: string[],
     newRole: string,
-    options?: { expectedCurrentRole?: string | null; minimumRemainingInRole?: number },
+    options?: {
+      expectedCurrentRole?: string | null;
+      expectedTenantId?: string | null;
+      minimumRemainingInRole?: number;
+    },
   ) => Promise<void>;
   listUsersByRole: (
     roleName: string,
     options?: { limit?: number; offset?: number },
   ) => Promise<IUser[]>;
+  listUsersByRoleId: (
+    roleId: Types.ObjectId | string,
+    options?: { limit?: number; offset?: number },
+  ) => Promise<IUser[]>;
+  countRolesByNameInScope: (roleName: string, tenantId: string | null) => Promise<number>;
   countUsersByRole: (roleName: string) => Promise<number>;
+  countUsersByRoleInScope: (roleName: string, tenantId: string | null) => Promise<number>;
 } {
   const localRoleCacheLocks = new Map<string, Promise<void>>();
 
@@ -741,16 +770,26 @@ export function createRoleMethods(
   async function listRoles(options?: {
     limit?: number;
     offset?: number;
-  }): Promise<Pick<IRole, '_id' | 'name' | 'description'>[]> {
+  }): Promise<Pick<IRole, '_id' | 'name' | 'description' | 'tenantId'>[]> {
     const Role = mongoose.models.Role as Model<IRole>;
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
     return await Role.find({})
-      .select('name description')
-      .sort({ name: 1 })
+      .select('name description tenantId')
+      .sort({ name: 1, tenantId: 1, _id: 1 })
       .skip(offset)
       .limit(limit)
       .lean();
+  }
+
+  /** Fetches one role using its stable document id, respecting the active tenant scope. */
+  async function getRoleById(roleId: Types.ObjectId | string): Promise<IRole | null> {
+    const normalizedId = typeof roleId === 'string' ? roleId.trim() : roleId.toString();
+    if (!isValidObjectIdString(normalizedId)) {
+      return null;
+    }
+    const Role = mongoose.models.Role as Model<IRole>;
+    return await Role.findById(new mongoose.Types.ObjectId(normalizedId)).exec();
   }
 
   async function countRoles(): Promise<number> {
@@ -766,8 +805,12 @@ export function createRoleMethods(
   async function getRoleByName(
     roleName: string,
     fieldsToSelect: string | string[] | null = null,
+    exactGlobal = false,
     baseOnly = false,
   ): Promise<IRole> {
+    if (exactGlobal && getTenantId() !== SYSTEM_TENANT_ID) {
+      throw new RoleConflictError('Exact global role lookup requires system scope.');
+    }
     let cache: CacheStore | undefined;
     try {
       cache = deps.getCache?.(CacheKeys.ROLES);
@@ -790,7 +833,7 @@ export function createRoleMethods(
     if (!baseOnly && cache && canUseSharedCache && cache.crossProcess) {
       try {
         const cachedRole = await cache.get(cacheKey);
-        if (cachedRole) {
+        if (cachedRole && (!exactGlobal || (cachedRole as IRole).tenantId == null)) {
           return cachedRole as IRole;
         }
       } catch (error) {
@@ -800,7 +843,7 @@ export function createRoleMethods(
 
     const readRoleFromMongo = async (): Promise<IRole | null> => {
       const Role = mongoose.models.Role;
-      const filter = baseOnly ? { name: roleName, tenantId: null } : { name: roleName };
+      const filter = { name: roleName, ...(baseOnly || exactGlobal ? { tenantId: null } : {}) };
       let query = Role.findOne(filter);
       if (fieldsToSelect) {
         query = query.select(fieldsToSelect);
@@ -887,7 +930,7 @@ export function createRoleMethods(
       return await withRoleCacheLocks(cache, [roleName], async (assertLockOwnership) => {
         try {
           const cachedRole = await cache.get(cacheKey);
-          if (cachedRole) {
+          if (cachedRole && (!exactGlobal || (cachedRole as IRole).tenantId == null)) {
             return cachedRole as IRole;
           }
         } catch (error) {
@@ -1003,6 +1046,160 @@ export function createRoleMethods(
       updateError.cause = error;
       throw updateError;
     }
+  }
+
+  /** Updates one role by stable id; a stale name/scope snapshot is rejected without fallback. */
+  async function updateRoleById(
+    roleId: Types.ObjectId | string,
+    updates: Partial<IRole>,
+  ): Promise<IRole | null> {
+    if (updates.name !== undefined) {
+      throw new RoleConflictError('Role names must be changed with renameRoleByName.');
+    }
+    const current = await getRoleById(roleId);
+    if (!current) {
+      return null;
+    }
+    const id = new mongoose.Types.ObjectId(current._id);
+    const roleName = current.name;
+    const cache = deps.getCache?.(CacheKeys.ROLES);
+    return await runRoleCacheMutation(
+      cache,
+      [roleName],
+      async (assertLockOwnership) => {
+        const Role = mongoose.models.Role as Model<IRole>;
+        const role = await Role.findOne({ _id: id, name: roleName }).exec();
+        if (!role) {
+          return null;
+        }
+        Object.assign(role, updates);
+        await assertLockOwnership?.();
+        await role.save();
+        return role.toObject({ versionKey: false }) as IRole;
+      },
+      (role) => (role ? [{ roleName, value: role }] : []),
+    );
+  }
+
+  /** Renames the selected role document and only its in-scope members. */
+  async function renameRoleById(
+    roleId: Types.ObjectId | string,
+    newName: string,
+    updates: Partial<IRole> = {},
+  ): Promise<IRole | null> {
+    const current = await getRoleById(roleId);
+    if (!current) return null;
+    if (current.name === newName) return await updateRoleById(roleId, updates);
+    if (updates.name !== undefined && updates.name !== newName) {
+      throw new RoleConflictError('Rename updates cannot specify a different role name.');
+    }
+
+    const id = new mongoose.Types.ObjectId(current._id);
+    const oldName = current.name;
+    const tenantId = current.tenantId ?? null;
+    const scopeFilter = tenantId === null ? { tenantId: null } : { tenantId };
+    const userScopeFilter = tenantId === null ? { tenantId: null } : { tenantId };
+    const cache = deps.getCache?.(CacheKeys.ROLES);
+    return await runRoleCacheMutation(
+      cache,
+      [oldName, newName],
+      async (assertLockOwnership) => {
+        const session = await mongoose.startSession();
+        let changedUserIds: string[] = [];
+        let writeAttempted = false;
+        let renamedRole: IRole | null = null;
+        try {
+          await session.withTransaction(async () => {
+            await assertLockOwnership?.();
+            const Role = mongoose.models.Role as Model<IRole>;
+            const User = mongoose.models.User as Model<IUser>;
+            const selected = await Role.findOne({ _id: id, name: oldName, ...scopeFilter })
+              .select('_id name tenantId __v')
+              .session(session)
+              .exec();
+            if (!selected) {
+              renamedRole = null;
+              return;
+            }
+            const ambiguousSource = await Role.exists({
+              _id: { $ne: id },
+              name: oldName,
+              ...scopeFilter,
+            })
+              .session(session)
+              .exec();
+            if (ambiguousSource) {
+              throw new RoleConflictError(
+                `Role "${oldName}" is duplicated in this scope; reconcile duplicate roles before renaming by ID.`,
+              );
+            }
+            const conflict = await Role.exists({ name: newName, ...scopeFilter })
+              .session(session)
+              .exec();
+            if (conflict)
+              throw new RoleConflictError(`Role "${newName}" already exists in this scope`);
+
+            const members = await User.find({ role: oldName, ...userScopeFilter })
+              .select('_id')
+              .session(session)
+              .lean()
+              .exec();
+            changedUserIds = members.map(({ _id }) => _id.toString());
+            const roleUpdates = { ...updates };
+            delete roleUpdates.name;
+            delete roleUpdates._id;
+            const roleResult = await Role.updateOne(
+              { _id: id, name: oldName, ...scopeFilter, ...roleVersionFilter(selected.__v) },
+              { $set: { ...roleUpdates, name: newName }, $inc: { __v: 1 } },
+              { session },
+            ).exec();
+            if (roleResult.matchedCount !== 1)
+              throw new RoleConflictError('Role changed concurrently; reload and retry.');
+            writeAttempted = true;
+            if (changedUserIds.length > 0) {
+              const assignment = await User.updateMany(
+                {
+                  _id: { $in: changedUserIds },
+                  role: oldName,
+                  ...userScopeFilter,
+                  agentTriggerDeletionStartedAt: { $exists: false },
+                },
+                { $set: { role: newName } },
+                { session },
+              ).exec();
+              if (assignment.matchedCount !== changedUserIds.length) {
+                throw new RoleConflictError('Role members changed concurrently; reload and retry.');
+              }
+            }
+            await assertLockOwnership?.();
+            const updated = await Role.findById(id).session(session).exec();
+            if (!updated) throw new RoleConflictError('Renamed role could not be reloaded.');
+            renamedRole = updated.toObject({ versionKey: false }) as IRole;
+          }, roleMutationTransactionOptions);
+        } catch (error) {
+          if (error instanceof RoleConflictError || error instanceof RoleCacheCoordinationError)
+            throw error;
+          if (!writeAttempted)
+            throw new RoleSafetyUnavailableError(
+              'Role rename requires MongoDB transaction support.',
+              error,
+            );
+          throw new RoleSafetyStateUncertainError(
+            'Role rename outcome is uncertain; verify the role and members before retrying.',
+            error,
+          );
+        } finally {
+          await session
+            .endSession()
+            .catch((error) =>
+              logger.error('Failed to end MongoDB session after role rename', error),
+            );
+        }
+        if (changedUserIds.length > 0) await invalidateAuthUserDocCache(changedUserIds);
+        return renamedRole;
+      },
+      (role) => (role ? [{ roleName: newName, value: role }] : []),
+    );
   }
 
   /** Renames a role and its members atomically; MongoDB role-document writes fence reassignment. */
@@ -1150,7 +1347,6 @@ export function createRoleMethods(
   ): Promise<void> {
     // Callers may supply a role snapshot, but permission writes must start from a fresh
     // database read while holding the same role lock as other role mutations.
-    void roleData;
     const updates: Record<string, Record<string, boolean>> = {};
     for (const [permissionType, permissions] of Object.entries(permissionsUpdate)) {
       if (
@@ -1168,9 +1364,11 @@ export function createRoleMethods(
       const cache = deps.getCache?.(CacheKeys.ROLES);
       await withRoleCacheLocks(cache, [roleName], async (assertLockOwnership) => {
         const Role = mongoose.models.Role;
-        const role = (await Role.findOne(
-          baseOnly ? { name: roleName, tenantId: null } : { name: roleName },
-        )
+        const role = (await Role.findOne({
+          name: roleName,
+          ...(baseOnly ? { tenantId: null } : {}),
+          ...(roleData?._id != null && { _id: roleData._id }),
+        })
           .lean()
           .exec()) as IRole | null;
         if (!role) {
@@ -1683,6 +1881,7 @@ export function createRoleMethods(
     newRole: string,
     expectedCurrentRole: string | null | undefined,
     assertLockOwnership?: () => Promise<void>,
+    expectedTenantId?: string | null,
   ): Promise<void> {
     const uniqueUserIds = [...new Set(userIds)];
     if (uniqueUserIds.length === 0) {
@@ -1690,13 +1889,14 @@ export function createRoleMethods(
     }
 
     const User = mongoose.models.User as Model<IUser>;
+    const scopeFilter = expectedTenantId === undefined ? {} : { tenantId: expectedTenantId };
     const session = await mongoose.startSession();
     let userWriteAttempted = false;
     try {
       await session.withTransaction(async () => {
         await assertLockOwnership?.();
-        const users = await User.find({ _id: { $in: uniqueUserIds } })
-          .select('_id role')
+        const users = await User.find({ _id: { $in: uniqueUserIds }, ...scopeFilter })
+          .select('_id role tenantId')
           .session(session)
           .lean<IUser[]>()
           .exec();
@@ -1728,15 +1928,24 @@ export function createRoleMethods(
         const currentRoles = [
           ...new Set(users.map(({ role }) => role).filter((role): role is string => !!role)),
         ];
+        const userTenantIds = [...new Set(users.map((user) => user.tenantId ?? null))];
+        if (expectedTenantId === undefined && userTenantIds.length !== 1) {
+          throw new RoleConflictError(
+            'Users from multiple tenant scopes cannot be reassigned in one operation; retry separately by scope.',
+          );
+        }
+        const roleTenantId = expectedTenantId === undefined ? userTenantIds[0]! : expectedTenantId;
         await fenceRoleDocumentsForMembershipChange(
           mongoose,
           session,
           [...currentRoles, newRole],
           newRole,
+          roleTenantId,
         );
 
         const assignmentFilter: Record<string, unknown> = {
           _id: { $in: uniqueUserIds },
+          tenantId: roleTenantId,
           agentTriggerDeletionStartedAt: { $exists: false },
         };
         assignmentFilter.role =
@@ -1796,7 +2005,11 @@ export function createRoleMethods(
   async function updateUsersRoleByIds(
     userIds: string[],
     newRole: string,
-    options: { expectedCurrentRole?: string | null; minimumRemainingInRole?: number } = {},
+    options: {
+      expectedCurrentRole?: string | null;
+      expectedTenantId?: string | null;
+      minimumRemainingInRole?: number;
+    } = {},
   ): Promise<void> {
     const uniqueUserIds = [...new Set(userIds)];
     if (uniqueUserIds.length === 0) {
@@ -1810,12 +2023,19 @@ export function createRoleMethods(
     }
     const cache = deps.getCache?.(CacheKeys.ROLES);
     const User = mongoose.models.User as Model<IUser>;
+    const scopeFilter =
+      options.expectedTenantId === undefined ? {} : { tenantId: options.expectedTenantId };
     const reducesAdmin =
       options.expectedCurrentRole === SystemRoles.ADMIN && newRole !== SystemRoles.ADMIN;
 
     if (reducesAdmin) {
       await withRoleCacheLocks(cache, [SystemRoles.ADMIN, newRole], async (assertLockOwnership) => {
-        await reassignUsersWhilePreservingAdmin(userIds, newRole, assertLockOwnership);
+        await reassignUsersWhilePreservingAdmin(
+          userIds,
+          newRole,
+          assertLockOwnership,
+          options.expectedTenantId,
+        );
       });
       return;
     }
@@ -1830,6 +2050,7 @@ export function createRoleMethods(
         const eligibleUserCount = await User.countDocuments({
           _id: { $in: uniqueUserIds },
           role: options.expectedCurrentRole,
+          ...scopeFilter,
           agentTriggerDeletionStartedAt: { $exists: false },
         });
         if (eligibleUserCount !== uniqueUserIds.length) {
@@ -1838,7 +2059,10 @@ export function createRoleMethods(
           );
         }
         if (typeof options.expectedCurrentRole === 'string') {
-          const currentRoleCount = await User.countDocuments({ role: options.expectedCurrentRole });
+          const currentRoleCount = await User.countDocuments({
+            role: options.expectedCurrentRole,
+            ...scopeFilter,
+          });
           const remainingCount = currentRoleCount - eligibleUserCount;
           if (
             options.minimumRemainingInRole !== undefined &&
@@ -1855,6 +2079,7 @@ export function createRoleMethods(
         newRole,
         options.expectedCurrentRole,
         assertLockOwnership,
+        options.expectedTenantId,
       );
     });
   }
@@ -1863,6 +2088,7 @@ export function createRoleMethods(
     userIds: string[],
     newRole: string,
     assertLockOwnership?: () => Promise<void>,
+    expectedTenantId?: string | null,
   ): Promise<void> {
     const uniqueUserIds = [...new Set(userIds)];
     if (uniqueUserIds.length === 0) {
@@ -1871,6 +2097,7 @@ export function createRoleMethods(
 
     const Role = mongoose.models.Role as Model<IRole>;
     const User = mongoose.models.User as Model<IUser>;
+    const scopeFilter = expectedTenantId === undefined ? {} : { tenantId: expectedTenantId };
     const session = await mongoose.startSession();
     let userWriteAttempted = false;
     let transactionError: unknown;
@@ -1878,7 +2105,29 @@ export function createRoleMethods(
     try {
       await session.withTransaction(async () => {
         await assertLockOwnership?.();
-        const adminRole = await Role.findOne({ name: SystemRoles.ADMIN })
+        const users = await User.find({ _id: { $in: uniqueUserIds }, ...scopeFilter })
+          .select('_id role tenantId')
+          .session(session)
+          .lean<IUser[]>()
+          .exec();
+        if (
+          users.length !== uniqueUserIds.length ||
+          users.some(({ role }) => role !== SystemRoles.ADMIN)
+        ) {
+          throw new RoleConflictError(
+            'User assignment changed before moving from ADMIN; reload the role members and retry.',
+          );
+        }
+        const userTenantIds = [...new Set(users.map((user) => user.tenantId ?? null))];
+        if (expectedTenantId === undefined && userTenantIds.length !== 1) {
+          throw new RoleConflictError(
+            'Users from multiple tenant scopes cannot be reassigned in one operation; retry separately by scope.',
+          );
+        }
+        const roleTenantId = expectedTenantId === undefined ? userTenantIds[0]! : expectedTenantId;
+        const scopedFilter = { tenantId: roleTenantId };
+
+        const adminRole = await Role.findOne({ name: SystemRoles.ADMIN, ...scopedFilter })
           .select('_id __v')
           .session(session)
           .lean()
@@ -1898,7 +2147,7 @@ export function createRoleMethods(
           throw new RoleConflictError('The ADMIN role changed concurrently; reload and retry.');
         }
 
-        const targetRole = await Role.findOne({ name: newRole })
+        const targetRole = await Role.findOne({ name: newRole, ...scopedFilter })
           .select('_id __v')
           .session(session)
           .lean()
@@ -1919,6 +2168,7 @@ export function createRoleMethods(
         const eligibleUserCount = await User.countDocuments({
           _id: { $in: uniqueUserIds },
           role: SystemRoles.ADMIN,
+          ...scopedFilter,
           agentTriggerDeletionStartedAt: { $exists: false },
         })
           .session(session)
@@ -1929,7 +2179,10 @@ export function createRoleMethods(
           );
         }
 
-        const currentAdminCount = await User.countDocuments({ role: SystemRoles.ADMIN })
+        const currentAdminCount = await User.countDocuments({
+          role: SystemRoles.ADMIN,
+          ...scopedFilter,
+        })
           .session(session)
           .exec();
         if (currentAdminCount - eligibleUserCount < 1) {
@@ -1941,6 +2194,7 @@ export function createRoleMethods(
           {
             _id: { $in: uniqueUserIds },
             role: SystemRoles.ADMIN,
+            ...scopedFilter,
             agentTriggerDeletionStartedAt: { $exists: false },
           },
           { $set: { role: newRole } },
@@ -2145,7 +2399,7 @@ export function createRoleMethods(
     fieldsToSelect?: string | string[] | null,
   ): Promise<IRole> {
     assertBaseRoleContext();
-    return getRoleByName(roleName, fieldsToSelect, true);
+    return getRoleByName(roleName, fieldsToSelect, false, true);
   }
 
   async function updateBaseAccessPermissions(
@@ -2157,9 +2411,43 @@ export function createRoleMethods(
     return updateAccessPermissions(roleName, permissionsUpdate, roleData, true);
   }
 
+  async function listUsersByRoleId(
+    roleId: Types.ObjectId | string,
+    options?: { limit?: number; offset?: number },
+  ): Promise<IUser[]> {
+    const role = await getRoleById(roleId);
+    if (!role) return [];
+    const User = mongoose.models.User as Model<IUser>;
+    const limit = options?.limit ?? 50;
+    const offset = options?.offset ?? 0;
+    const scopeFilter = { tenantId: role.tenantId ?? null };
+    return await User.find({ role: role.name, ...scopeFilter })
+      .select('_id name email avatar')
+      .sort({ _id: 1 })
+      .skip(offset)
+      .limit(limit)
+      .lean<IUser[]>();
+  }
+
   async function countUsersByRole(roleName: string): Promise<number> {
     const User = mongoose.models.User as Model<IUser>;
     return await User.countDocuments({ role: roleName });
+  }
+
+  async function countRolesByNameInScope(
+    roleName: string,
+    tenantId: string | null,
+  ): Promise<number> {
+    const Role = mongoose.models.Role as Model<IRole>;
+    return await Role.countDocuments({ name: roleName, tenantId });
+  }
+
+  async function countUsersByRoleInScope(
+    roleName: string,
+    tenantId: string | null,
+  ): Promise<number> {
+    const User = mongoose.models.User as Model<IUser>;
+    return await User.countDocuments({ role: roleName, tenantId });
   }
 
   return {
@@ -2168,8 +2456,11 @@ export function createRoleMethods(
     initializeRoles,
     getRoleByName,
     getBaseRoleByName,
+    getRoleById,
     findRolesByNames,
     updateRoleByName,
+    updateRoleById,
+    renameRoleById,
     renameRoleByName,
     updateAccessPermissions,
     updateBaseAccessPermissions,
@@ -2180,7 +2471,10 @@ export function createRoleMethods(
     findUserIdsByRole,
     updateUsersRoleByIds,
     listUsersByRole,
+    listUsersByRoleId,
+    countRolesByNameInScope,
     countUsersByRole,
+    countUsersByRoleInScope,
   };
 }
 
