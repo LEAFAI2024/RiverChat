@@ -82,6 +82,7 @@ const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { updateInterfacePermissions: updateInterfacePerms } = require('@librechat/api');
 const {
   getBaseRoleByName,
+  ensureSystemRoleAuthorityReady,
   updateBaseAccessPermissions,
   seedDatabase,
   recordAuditEntry,
@@ -794,6 +795,8 @@ if (cluster.isMaster) {
     app.use(ErrorController);
 
     /** Start listening on shared port (cluster will distribute connections) */
+    await runAsSystem(ensureSystemRoleAuthorityReady);
+
     const server = app.listen(port, host, async (err) => {
       if (err) {
         logger.error(`Worker ${process.pid} failed to start server:`, err);

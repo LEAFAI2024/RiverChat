@@ -8,8 +8,7 @@ match that tenant and include the unscoped identities, otherwise startup fails. 
 a LEAF tenant and without a directory policy retain their existing independent behavior.
 
 Before enabling the candidate, verify the selected USER permissions against the approved Teow
-snapshot and ADMIN voice READ against the approved setting. The canonical records must exist;
-startup fails if they are missing. Other tenant identities and custom roles keep their own scope.
+snapshot and ADMIN voice READ against the approved setting. A new installation seeds missing canonical definitions only when no corresponding base definition exists. If a base definition exists but its canonical counterpart is missing, startup fails before the listener opens, preserving the existing permissions for explicit review. Other tenant identities and custom roles keep their own scope.
 Older application versions do not enforce this mapping, so they cannot run during a merged rollout.
 
 ## Current deployment status

@@ -74,6 +74,7 @@ const {
   updateBaseAccessPermissions,
   sweepOrphanedPreviews,
   getBaseRoleByName,
+  ensureSystemRoleAuthorityReady,
   seedDatabase,
   recordAuditEntry,
 } = require('~/models');
@@ -517,6 +518,8 @@ const startServer = async () => {
   app.use(ErrorController);
 
   configureGenerationStreams();
+
+  await runAsSystem(ensureSystemRoleAuthorityReady);
 
   const server = app.listen(port, host, async (err) => {
     if (err) {

@@ -123,6 +123,16 @@ describe('Telemetry wiring', () => {
 describe('Startup readiness wiring', () => {
   const source = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
 
+  it('checks the system role authority before either server accepts requests', () => {
+    const experimental = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
+    for (const contents of [source, experimental]) {
+      const checkIndex = contents.indexOf('await runAsSystem(ensureSystemRoleAuthorityReady);');
+      const listenIndex = contents.indexOf('const server = app.listen');
+      expect(checkIndex).toBeGreaterThan(-1);
+      expect(listenIndex).toBeGreaterThan(checkIndex);
+    }
+  });
+
   it('starts code-environment lifecycle reconciliation only after Mongo connects', () => {
     const connectIndex = source.indexOf('await connectDb();');
     const reconcileIndex = source.indexOf('startCodeEnvironmentLifecycleReconciler({ mongoose });');

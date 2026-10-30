@@ -302,6 +302,7 @@ export function createRoleMethods(
   }) => Promise<Pick<IRole, '_id' | 'name' | 'description' | 'tenantId'>[]>;
   countRoles: () => Promise<number>;
   initializeRoles: () => Promise<void>;
+  ensureSystemRoleAuthorityReady: () => Promise<void>;
   getRoleByName: (roleName: string, fieldsToSelect?: string | string[] | null) => Promise<IRole>;
   getBaseRoleByName: (
     roleName: string,
@@ -728,8 +729,12 @@ export function createRoleMethods(
             const rawUserPermissions = userLegacyDoc?.permissions;
             const defaultPerms = roleDefaults[roleName].permissions;
 
-            if (!role && (await directory.mapped(roleName)))
-              throw new Error('USER_ROLE_DIRECTORY_CANONICAL_MISSING');
+            if (!role && (await directory.mapped(roleName))) {
+              // Never replace an existing base definition with inferred default permissions.
+              // eslint-disable-next-line no-restricted-syntax -- The raw lookup deliberately checks both missing and null base tenant IDs.
+              const legacy = await Role.collection.findOne({ name: roleName, tenantId: null });
+              if (legacy) throw new Error('USER_ROLE_DIRECTORY_CANONICAL_MISSING');
+            }
             if (!role) {
               try {
                 await assertLockOwnership?.();
@@ -2533,6 +2538,30 @@ export function createRoleMethods(
     return await User.countDocuments({ role: roleName, tenantId });
   }
 
+  async function ensureSystemRoleAuthorityReady(): Promise<void> {
+    if (getTenantId() !== SYSTEM_TENANT_ID) throw new Error('ROLE_AUTHORITY_SYSTEM_REQUIRED');
+    if (!(await directory.mapped(SystemRoles.USER))) return;
+    const tenantId = await directory.resolve(SystemRoles.USER);
+    if (!tenantId) throw new Error('USER_ROLE_DIRECTORY_INVALID');
+    const Role = mongoose.models.Role as Model<IRole>;
+    // eslint-disable-next-line no-restricted-syntax -- This preflight compares exact base and canonical scopes before any role is seeded.
+    const records = await Role.collection
+      .find({
+        name: { $in: [SystemRoles.ADMIN, SystemRoles.USER] },
+        tenantId: { $in: [null, tenantId] },
+      })
+      .toArray();
+    for (const name of [SystemRoles.ADMIN, SystemRoles.USER]) {
+      if (
+        records.some((role) => role.name === name && role.tenantId == null) &&
+        !records.some((role) => role.name === name && role.tenantId === tenantId)
+      ) {
+        throw new Error('USER_ROLE_DIRECTORY_CANONICAL_MISSING');
+      }
+    }
+    await initializeRoles();
+  }
+
   async function withSystemRoleWritersFenced<T>(
     scope: { roleName: 'USER' | 'ADMIN'; tenantId: string },
     operation: (assertLockOwnership: () => Promise<void>) => Promise<T>,
@@ -2563,6 +2592,7 @@ export function createRoleMethods(
     listRoles,
     countRoles,
     initializeRoles,
+    ensureSystemRoleAuthorityReady,
     getRoleByName: (name, fields) => directory.run(name, () => getRoleByName(name, fields)),
     getBaseRoleByName,
     getRoleById,

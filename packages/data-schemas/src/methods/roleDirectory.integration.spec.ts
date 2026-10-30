@@ -880,3 +880,45 @@ test('obsolete base system role ID cannot be read or edited after canonical mapp
   const retained = await runAsSystem(() => roles.getRoleById(canonicalId));
   expect(retained?._id.toString()).toBe(canonicalId.toString());
 });
+
+test('fresh installation seeds exactly one canonical ADMIN and USER before serving', async () => {
+  await runAsSystem(() => models.Role.deleteMany({}));
+  await runAsSystem(() => roles.ensureSystemRoleAuthorityReady());
+  const records = await runAsSystem(() =>
+    models.Role.collection.find({ name: { $in: ['ADMIN', 'USER'] } }).toArray(),
+  );
+  expect(records).toHaveLength(2);
+  expect(records.every((role) => role.tenantId === tenantId)).toBe(true);
+  expect((await roles.getRoleByName('USER'))._id.toString()).toBe(
+    records.find((role) => role.name === 'USER')?._id.toString(),
+  );
+});
+
+test('missing canonical role with no base definition is seeded without changing existing permissions', async () => {
+  await runAsSystem(() => models.Role.deleteMany({ name: 'ADMIN' }));
+  await runAsSystem(() => roles.ensureSystemRoleAuthorityReady());
+  const records = await runAsSystem(() => models.Role.collection.find({ name: 'ADMIN' }).toArray());
+  expect(records).toHaveLength(1);
+  expect(records[0].tenantId).toBe(tenantId);
+  expect((await roles.getRoleByName('USER')).permissions.LEAF_WHATSAPP?.READ).toBe(true);
+  const base = await runAsSystem(() => models.Role.collection.findOne({ _id: legacyId }));
+  expect(base?.permissions.LEAF_WHATSAPP.READ).toBe(false);
+});
+
+test('legacy-only permissions stop startup instead of creating unapproved canonical defaults', async () => {
+  await runAsSystem(() => models.Role.deleteOne({ _id: canonicalId }));
+  await runAsSystem(() => models.Role.deleteMany({ name: 'ADMIN' }));
+  await expect(runAsSystem(() => roles.ensureSystemRoleAuthorityReady())).rejects.toThrow(
+    'USER_ROLE_DIRECTORY_CANONICAL_MISSING',
+  );
+  expect(
+    await runAsSystem(() => models.Role.collection.findOne({ name: 'USER', tenantId })),
+  ).toBeNull();
+  expect(
+    await runAsSystem(() => models.Role.collection.findOne({ name: 'ADMIN', tenantId })),
+  ).toBeNull();
+  expect(
+    (await runAsSystem(() => models.Role.collection.findOne({ _id: legacyId })))?.permissions
+      .LEAF_WHATSAPP.READ,
+  ).toBe(false);
+});
