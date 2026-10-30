@@ -1,6 +1,6 @@
 jest.mock('@librechat/data-schemas', () => ({
   createMethods: jest.fn(() => ({ withSystemRoleWritersFenced: jest.fn() })),
-  createUserRoleMergeFileOperator: jest.fn(),
+  createUserRoleMergeRuntimeOperator: jest.fn(),
 }));
 jest.mock('@librechat/api', () => ({
   matchModelName: jest.fn(),
@@ -40,14 +40,18 @@ it('injects the USER directory reader without reading configuration during model
 });
 
 it('wires the role operator to the same directory reader, cache and shared lock', () => {
-  const { createUserRoleMergeFileOperator } = require('@librechat/data-schemas');
+  const { createUserRoleMergeRuntimeOperator } = require('@librechat/data-schemas');
   const { createUserRoleMergeOperator } = require('./index');
   const cache = require('~/cache/getLogStores');
-  createUserRoleMergeOperator('test-directory');
-  expect(createUserRoleMergeFileOperator).toHaveBeenCalledWith(expect.anything(), {
-    recordDirectory: 'test-directory',
-    getUserRoleDirectory: directory.getDirectory,
-    getCache: cache,
-    withRoleWritersFenced: roleMethods.withSystemRoleWritersFenced,
-  });
+  createUserRoleMergeOperator('test-directory', 'shared');
+  expect(createUserRoleMergeRuntimeOperator).toHaveBeenCalledWith(
+    expect.anything(),
+    {
+      recordDirectory: 'test-directory',
+      getUserRoleDirectory: directory.getDirectory,
+      getCache: cache,
+      withRoleWritersFenced: roleMethods.withSystemRoleWritersFenced,
+    },
+    'shared',
+  );
 });

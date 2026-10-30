@@ -2,6 +2,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { secureRoleRecordDirectory, secureRoleRecordFile } from './userRoleStorage';
+import { createOfflineRoleFence } from './offlineRoleFence';
 import type {
   UserRoleMergeDeps,
   UserRoleMergeInput,
@@ -138,4 +139,17 @@ export function createUserRoleMergeFileOperator(
   }
 
   return { readRecord, dryRun, apply, rollback };
+}
+
+/** Selects only a verified shared lock or the explicitly requested isolated maintenance fence. */
+export function createUserRoleMergeRuntimeOperator(
+  mongoose: typeof import('mongoose'),
+  options: UserRoleMergeOperatorOptions,
+  mode: 'shared' | 'offline',
+): ReturnType<typeof createUserRoleMergeFileOperator> {
+  return createUserRoleMergeFileOperator(mongoose, {
+    ...options,
+    withRoleWritersFenced:
+      mode === 'offline' ? createOfflineRoleFence(mongoose) : options.withRoleWritersFenced,
+  });
 }

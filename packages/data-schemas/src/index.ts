@@ -285,3 +285,5 @@ export type { NotebookDailyOwner } from './methods/notebookOwners';
 export { createNotebookModels } from './models/journal';
 
 export { runUserRoleMergeCli } from './migrations/userRoleCli';
+
+export { createUserRoleMergeRuntimeOperator } from './migrations/userRole';

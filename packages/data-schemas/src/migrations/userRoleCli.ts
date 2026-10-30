@@ -7,19 +7,24 @@ export interface UserRoleMergeCliDeps {
   connect: () => Promise<unknown>;
   disconnect: () => Promise<unknown>;
   runAsSystem: <T>(operation: () => Promise<T>) => Promise<T>;
-  createOperator: (recordDirectory: string) => ReturnType<typeof createUserRoleMergeFileOperator>;
+  createOperator: (
+    recordDirectory: string,
+    mode: 'shared' | 'offline',
+  ) => ReturnType<typeof createUserRoleMergeFileOperator>;
   write: (message: string) => void;
   writeError: (message: string) => void;
 }
 
 const usage =
-  'Usage: dry-run <USER|ADMIN> <legacy-id> <canonical-id> <tenant-id> <absolute-record-dir> | apply <absolute-plan> <absolute-record-dir> | rollback <absolute-receipt> <absolute-record-dir>';
+  'Usage: [--offline] dry-run <USER|ADMIN> <legacy-id> <canonical-id> <tenant-id> <absolute-record-dir> | apply <absolute-plan> <absolute-record-dir> | rollback <absolute-receipt> <absolute-record-dir>';
 
 /** Explicit operator command; does not run as part of service startup. */
 export async function runUserRoleMergeCli(
   args: string[],
   deps: UserRoleMergeCliDeps,
 ): Promise<number> {
+  const mode = args[0] === '--offline' ? 'offline' : 'shared';
+  if (mode === 'offline') args = args.slice(1);
   const [action] = args;
   if (args.length === 1 && action === '--help') {
     deps.write(usage);
@@ -41,7 +46,7 @@ export async function runUserRoleMergeCli(
   }
   try {
     await deps.connect();
-    const operator = deps.createOperator(dryRun ? args[5] : args[2]);
+    const operator = deps.createOperator(dryRun ? args[5] : args[2], mode);
     if (dryRun) {
       const result = await deps.runAsSystem(() =>
         operator.dryRun({

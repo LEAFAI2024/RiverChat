@@ -66,8 +66,25 @@ After building matching API and data-schemas packages, the operator entry is
 `rollback <absolute-receipt> <absolute-record-dir>`. It uses the same base configuration reader,
 role cache and lock adapter as the API, and stores a verified snapshot and receipt before reporting
 success. Run only in the coordinated operator environment; the command is not a service startup step.
-The live environment currently has `USE_REDIS=false`, so apply and rollback reject the missing
-shared lock; there is no boolean or flag that bypasses that requirement.
+The default mode requires the shared Redis lock. The live environment currently has
+`USE_REDIS=false`, so default apply and rollback reject that missing lock. The separate
+`--offline` mode checks a Linux namespace containing only `lo`, a loopback Mongo connection,
+Mongo's explicit `--bind_ip 127.0.0.1` and `--dbpath`, and a held `mongod.lock` at that path.
+It repeats these checks during the transaction. An environment flag alone cannot satisfy them.
+
+Before offline mode, the single maintenance owner must stop the API and all other writers,
+disable and verify automatic restart tasks, stop the original mongod, make and verify a full
+backup and rollback plan, start one maintenance Mongo on the original volume in `--network none`,
+and run the operator in its network namespace with a read-only mount of that exact same volume
+at the same dbpath. The owner must exclusively control Docker/container namespace attachment
+and scheduled startup for the whole operation. The checks do not prove that the mounted lock file
+belongs to the database reached by the socket and do not prevent another administrator from
+joining the namespace. Nor do they stop a same-owner process modifying the operator record path.
+Keep the protected operator record directory on persistent storage outside the Mongo data volume,
+so the backup, plan and receipt remain available after the maintenance container is removed.
+If these preconditions cannot be verified, do not execute the offline operation. Only the new
+application version may start afterwards; restoring an older version requires restoring the
+pre-merge data first.
 
 ### Callable file operator
 
