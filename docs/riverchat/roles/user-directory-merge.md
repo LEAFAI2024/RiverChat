@@ -107,6 +107,11 @@ must already exist. Windows ACLs are not verified by this implementation: on Win
 returns `USER_ROLE_MERGE_STORAGE_ACL_UNVERIFIED` before writing a plan or snapshot. A trusted
 host ACL verifier is required before Windows use; a POSIX mode argument alone is not evidence.
 The test-only storage adapters are not suitable for a live operator.
+Plan and receipt input must reside directly inside that same directory; reads validate permissions,
+open without following the final symlink where the OS supports it, and compare the opened file to
+the directory entry. Path checks do not provide a complete descriptor-relative filesystem fence:
+no other process with the same owner (including privileged processes) may rename or modify the
+record directory or its ancestors during the operation. The operator must establish this condition.
 
 All records are placed in the supplied absolute directory. Backups use exclusive file creation,
 flush and byte-for-byte readback; existing files are reused only when their contents match exactly.

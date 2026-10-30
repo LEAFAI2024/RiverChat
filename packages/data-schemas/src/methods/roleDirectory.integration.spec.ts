@@ -1,5 +1,5 @@
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { mkdtemp, readFile, readdir, unlink, rmdir, writeFile } from 'node:fs/promises';
@@ -745,6 +745,11 @@ test('operator CLI backs up, applies and rolls back through the shared lock adap
     );
     if (!planName) throw new Error('Missing test plan');
     const planPath = join(recordDirectory, planName);
+    expect(await runUserRoleMergeCli(['apply', planPath, dirname(recordDirectory)], deps)).toBe(1);
+    expect(errors).toContain('Role operation failed: USER_ROLE_MERGE_RECORD_PATH_INVALID');
+    expect(
+      await runAsSystem(() => models.Role.collection.findOne({ _id: legacyId })),
+    ).not.toBeNull();
     const withoutSharedLock = {
       ...deps,
       createOperator: (dir: string) =>

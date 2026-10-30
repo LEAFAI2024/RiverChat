@@ -1,5 +1,6 @@
-import { isAbsolute, join } from 'node:path';
-import { open, readFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { secureRoleRecordDirectory, secureRoleRecordFile } from './userRoleStorage';
 import type {
   UserRoleMergeDeps,
@@ -23,6 +24,7 @@ export function createUserRoleMergeFileOperator(
   mongoose: typeof import('mongoose'),
   options: UserRoleMergeOperatorOptions,
 ): {
+  readRecord: (path: string) => Promise<string>;
   dryRun: (input: UserRoleMergeInput) => Promise<{ plan: UserRoleMergePlan; planPath: string }>;
   apply: (
     plan: UserRoleMergePlan,
@@ -33,11 +35,33 @@ export function createUserRoleMergeFileOperator(
     throw new UserRoleMergeError('USER_ROLE_MERGE_RECORD_DIRECTORY_ABSOLUTE_REQUIRED');
   }
 
+  const storage = options.recordStorage ?? {
+    verifyDirectory: secureRoleRecordDirectory,
+    verifyFile: secureRoleRecordFile,
+  };
+
+  async function readRecord(path: string): Promise<string> {
+    if (!isAbsolute(path) || resolve(dirname(path)) !== resolve(options.recordDirectory)) {
+      throw new UserRoleMergeError('USER_ROLE_MERGE_RECORD_PATH_INVALID');
+    }
+    await storage.verifyDirectory(options.recordDirectory);
+    await storage.verifyFile(path);
+    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const opened = await handle.stat();
+      await storage.verifyDirectory(options.recordDirectory);
+      await storage.verifyFile(path);
+      const current = await lstat(path);
+      if (opened.dev !== current.dev || opened.ino !== current.ino) {
+        throw new UserRoleMergeError('USER_ROLE_MERGE_RECORD_CHANGED');
+      }
+      return await handle.readFile('utf8');
+    } finally {
+      await handle.close();
+    }
+  }
+
   async function preserve(name: string, content: string): Promise<string> {
-    const storage = options.recordStorage ?? {
-      verifyDirectory: secureRoleRecordDirectory,
-      verifyFile: secureRoleRecordFile,
-    };
     await storage.verifyDirectory(options.recordDirectory);
     const path = join(options.recordDirectory, name);
     // Existing records are never overwritten. A retry reuses only byte-identical evidence.
@@ -53,9 +77,7 @@ export function createUserRoleMergeFileOperator(
       if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'EEXIST')
         throw error;
     }
-    await storage.verifyDirectory(options.recordDirectory);
-    await storage.verifyFile(path);
-    if ((await readFile(path, 'utf8')) !== content) {
+    if ((await readRecord(path)) !== content) {
       throw new UserRoleMergeError('USER_ROLE_MERGE_BACKUP_VERIFICATION_FAILED');
     }
     return path;
@@ -115,5 +137,5 @@ export function createUserRoleMergeFileOperator(
     }
   }
 
-  return { dryRun, apply, rollback };
+  return { readRecord, dryRun, apply, rollback };
 }

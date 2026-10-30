@@ -1,5 +1,4 @@
 import { isAbsolute } from 'node:path';
-import { readFile } from 'node:fs/promises';
 import type { UserRoleMergePlan, UserRoleMergeReceipt } from '../methods/roleMerge';
 import type { createUserRoleMergeFileOperator } from './userRole';
 import { UserRoleMergeError } from '../methods/roleMerge';
@@ -54,11 +53,11 @@ export async function runUserRoleMergeCli(
       );
       deps.write(`Plan saved: ${result.planPath}`);
     } else if (apply) {
-      const plan = JSON.parse(await readFile(args[1], 'utf8')) as UserRoleMergePlan;
+      const plan = JSON.parse(await operator.readRecord(args[1])) as UserRoleMergePlan;
       const result = await deps.runAsSystem(() => operator.apply(plan));
       deps.write(`Receipt saved: ${result.receiptPath}`);
     } else {
-      const receipt = JSON.parse(await readFile(args[1], 'utf8')) as UserRoleMergeReceipt;
+      const receipt = JSON.parse(await operator.readRecord(args[1])) as UserRoleMergeReceipt;
       await deps.runAsSystem(() => operator.rollback(receipt));
       deps.write('Rollback completed.');
     }
