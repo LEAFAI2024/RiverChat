@@ -14,7 +14,7 @@ import {
   CacheKeys,
 } from 'librechat-data-provider';
 import type { IRole, IUser, RolePermissions } from '..';
-import { scopedCacheKey, tenantStorage } from '~/config/tenantContext';
+import { scopedCacheKey, tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { _resetStrictCache } from '../models/plugins/tenantIsolation';
 import { createRoleMethods, RoleConflictError } from './role';
 import { SystemCapabilities } from '../admin/capabilities';
@@ -714,6 +714,65 @@ describe('updateAccessPermissions', () => {
     expect(persisted?.permissions[PermissionTypes.PROMPTS]).toEqual({
       SHARE: false,
       CREATE: true,
+    });
+  });
+});
+
+describe('system startup base role scope', () => {
+  it.each(['missing', 'null'])(
+    'keeps tenant roles intact with base tenantId %s',
+    async (baseKind) => {
+      const methods = createRoleMethods(mongoose, { getCache: mockGetCache });
+      for (const name of [SystemRoles.ADMIN, SystemRoles.USER]) {
+        await Role.collection.insertOne({
+          name,
+          tenantId: 'leaf',
+          permissions: { PROMPTS: { SHARED_GLOBAL: true }, LEAF_NOTEBOOK: { USE: true } },
+        });
+        await Role.collection.insertOne({
+          name,
+          ...(baseKind === 'null' ? { tenantId: null } : {}),
+          permissions: { PROMPTS: { SHARED_GLOBAL: false }, LEAF_NOTEBOOK: { USE: false } },
+        });
+      }
+      const tenantBefore = await Role.collection.find({ tenantId: 'leaf' }).toArray();
+      await runAsSystem(() => methods.initializeRoles());
+      expect(await Role.collection.find({ tenantId: 'leaf' }).toArray()).toEqual(tenantBefore);
+      const base = await runAsSystem(() => methods.getBaseRoleByName(SystemRoles.USER));
+      expect(base.tenantId).toBeFalsy();
+      await runAsSystem(() =>
+        methods.updateBaseAccessPermissions(SystemRoles.USER, {
+          LEAF_NOTEBOOK: { USE: true },
+        }),
+      );
+      expect(
+        (await Role.collection.findOne({ name: SystemRoles.USER, tenantId: null }))?.permissions
+          .LEAF_NOTEBOOK.USE,
+      ).toBe(true);
+      expect(await Role.collection.find({ tenantId: 'leaf' }).toArray()).toEqual(tenantBefore);
+      await runAsSystem(() => methods.initializeRoles());
+      expect(await Role.collection.find({ tenantId: 'leaf' }).toArray()).toEqual(tenantBefore);
+    },
+  );
+
+  it('creates base roles when only tenant roles exist', async () => {
+    const methods = createRoleMethods(mongoose, { getCache: mockGetCache });
+    await Role.collection.insertOne({ name: SystemRoles.USER, tenantId: 'leaf', permissions: {} });
+    const before = await Role.collection.findOne({ name: SystemRoles.USER, tenantId: 'leaf' });
+    await runAsSystem(() => methods.initializeRoles());
+    expect(await Role.collection.findOne({ name: SystemRoles.USER, tenantId: null })).toBeTruthy();
+    expect(await Role.collection.findOne({ name: SystemRoles.USER, tenantId: 'leaf' })).toEqual(
+      before,
+    );
+  });
+
+  it('does not let tenant context call base role methods', async () => {
+    const methods = createRoleMethods(mongoose, { getCache: mockGetCache });
+    await tenantStorage.run({ tenantId: 'leaf' }, async () => {
+      await expect(methods.getBaseRoleByName(SystemRoles.USER)).rejects.toThrow();
+      await expect(
+        methods.updateBaseAccessPermissions(SystemRoles.USER, { LEAF_NOTEBOOK: { USE: true } }),
+      ).rejects.toThrow();
     });
   });
 });

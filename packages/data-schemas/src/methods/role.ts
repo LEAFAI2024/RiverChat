@@ -282,6 +282,10 @@ export function createRoleMethods(
   countRoles: () => Promise<number>;
   initializeRoles: () => Promise<void>;
   getRoleByName: (roleName: string, fieldsToSelect?: string | string[] | null) => Promise<IRole>;
+  getBaseRoleByName: (
+    roleName: string,
+    fieldsToSelect?: string | string[] | null,
+  ) => Promise<IRole>;
   findRolesByNames: (
     roleNames: string[],
     fieldsToSelect?: string | string[] | null,
@@ -293,6 +297,11 @@ export function createRoleMethods(
     updates?: Partial<IRole>,
   ) => Promise<IRole | null>;
   updateAccessPermissions: (
+    roleName: string,
+    permissionsUpdate: Record<string, Record<string, boolean>>,
+    roleData?: IRole,
+  ) => Promise<void>;
+  updateBaseAccessPermissions: (
     roleName: string,
     permissionsUpdate: Record<string, Record<string, boolean>>,
     roleData?: IRole,
@@ -597,7 +606,10 @@ export function createRoleMethods(
   async function initializeRoles(): Promise<void> {
     const Role = mongoose.models.Role as Model<IRole>;
 
+    const tenantId = getTenantId();
+    const roleTenantId = tenantId && tenantId !== SYSTEM_TENANT_ID ? tenantId : null;
     for (const roleName of [SystemRoles.ADMIN, SystemRoles.USER]) {
+      const roleFilter = { name: roleName, tenantId: roleTenantId };
       const cache = deps.getCache?.(CacheKeys.ROLES);
       await runRoleCacheMutation(
         cache,
@@ -605,7 +617,7 @@ export function createRoleMethods(
         async (assertLockOwnership) => {
           // Strict mode hides off-schema SHARED_GLOBAL and won't $unset it on save; migrate it via the raw driver.
           // eslint-disable-next-line no-restricted-syntax -- Role is a global (non-tenant) collection; raw read is required to see the off-schema field.
-          const legacyDoc = await Role.collection.findOne({ name: roleName });
+          const legacyDoc = await Role.collection.findOne(roleFilter);
           if (legacyDoc?.permissions) {
             const set: Record<string, unknown> = {};
             const unset: Record<string, ''> = {};
@@ -639,7 +651,7 @@ export function createRoleMethods(
               }
             }
           }
-          let role = await Role.findOne({ name: roleName });
+          let role = await Role.findOne(roleFilter);
           let userLegacyDoc;
           if (roleName === SystemRoles.USER && role) {
             if (legacyDoc?._id.equals(role._id)) {
@@ -656,7 +668,7 @@ export function createRoleMethods(
             try {
               await assertLockOwnership?.();
               role = await Role.findOneAndUpdate(
-                { name: roleName },
+                roleFilter,
                 { $setOnInsert: { ...roleDefaults[roleName], description: '' } },
                 { new: true, upsert: true, setDefaultsOnInsert: true },
               );
@@ -666,7 +678,7 @@ export function createRoleMethods(
               ) {
                 throw error;
               }
-              role = await Role.findOne({ name: roleName });
+              role = await Role.findOne(roleFilter);
               if (!role) {
                 throw error;
               }
@@ -754,6 +766,7 @@ export function createRoleMethods(
   async function getRoleByName(
     roleName: string,
     fieldsToSelect: string | string[] | null = null,
+    baseOnly = false,
   ): Promise<IRole> {
     let cache: CacheStore | undefined;
     try {
@@ -774,7 +787,7 @@ export function createRoleMethods(
         `Role cache coordination is unavailable for "${roleName}"; reading authoritative MongoDB data without cache`,
       );
     }
-    if (cache && canUseSharedCache && cache.crossProcess) {
+    if (!baseOnly && cache && canUseSharedCache && cache.crossProcess) {
       try {
         const cachedRole = await cache.get(cacheKey);
         if (cachedRole) {
@@ -787,7 +800,8 @@ export function createRoleMethods(
 
     const readRoleFromMongo = async (): Promise<IRole | null> => {
       const Role = mongoose.models.Role;
-      let query = Role.findOne({ name: roleName });
+      const filter = baseOnly ? { name: roleName, tenantId: null } : { name: roleName };
+      let query = Role.findOne(filter);
       if (fieldsToSelect) {
         query = query.select(fieldsToSelect);
       }
@@ -796,7 +810,7 @@ export function createRoleMethods(
       if (!role && systemRoleValues.has(roleName)) {
         try {
           let createQuery = Role.findOneAndUpdate(
-            { name: roleName },
+            filter,
             { $setOnInsert: roleDefaults[roleName as keyof typeof roleDefaults] },
             { new: true, upsert: true, setDefaultsOnInsert: true },
           );
@@ -808,7 +822,7 @@ export function createRoleMethods(
           if (!(error && typeof error === 'object' && 'code' in error && error.code === 11000)) {
             throw error;
           }
-          let retryQuery = Role.findOne({ name: roleName });
+          let retryQuery = Role.findOne(filter);
           if (fieldsToSelect) {
             retryQuery = retryQuery.select(fieldsToSelect);
           }
@@ -865,7 +879,7 @@ export function createRoleMethods(
 
     // Local caches cannot observe role changes made by other processes or maintenance tools.
     // Read the authoritative tenant-scoped document to avoid retaining stale permissions.
-    if (!cache || !canUseSharedCache || !cache.crossProcess) {
+    if (baseOnly || !cache || !canUseSharedCache || !cache.crossProcess) {
       return readFromMongo(false);
     }
 
@@ -1132,6 +1146,7 @@ export function createRoleMethods(
     roleName: string,
     permissionsUpdate: Record<string, Record<string, boolean>>,
     roleData?: IRole,
+    baseOnly = false,
   ): Promise<void> {
     // Callers may supply a role snapshot, but permission writes must start from a fresh
     // database read while holding the same role lock as other role mutations.
@@ -1153,7 +1168,11 @@ export function createRoleMethods(
       const cache = deps.getCache?.(CacheKeys.ROLES);
       await withRoleCacheLocks(cache, [roleName], async (assertLockOwnership) => {
         const Role = mongoose.models.Role;
-        const role = (await Role.findOne({ name: roleName }).lean().exec()) as IRole | null;
+        const role = (await Role.findOne(
+          baseOnly ? { name: roleName, tenantId: null } : { name: roleName },
+        )
+          .lean()
+          .exec()) as IRole | null;
         if (!role) {
           return;
         }
@@ -2114,6 +2133,30 @@ export function createRoleMethods(
       .lean<IUser[]>();
   }
 
+  function assertBaseRoleContext(): void {
+    const tenantId = getTenantId();
+    if (tenantId && tenantId !== SYSTEM_TENANT_ID) {
+      throw new Error('Base role operations require system or base context');
+    }
+  }
+
+  async function getBaseRoleByName(
+    roleName: string,
+    fieldsToSelect?: string | string[] | null,
+  ): Promise<IRole> {
+    assertBaseRoleContext();
+    return getRoleByName(roleName, fieldsToSelect, true);
+  }
+
+  async function updateBaseAccessPermissions(
+    roleName: string,
+    permissionsUpdate: Record<string, Record<string, boolean>>,
+    roleData?: IRole,
+  ): Promise<void> {
+    assertBaseRoleContext();
+    return updateAccessPermissions(roleName, permissionsUpdate, roleData, true);
+  }
+
   async function countUsersByRole(roleName: string): Promise<number> {
     const User = mongoose.models.User as Model<IUser>;
     return await User.countDocuments({ role: roleName });
@@ -2124,10 +2167,12 @@ export function createRoleMethods(
     countRoles,
     initializeRoles,
     getRoleByName,
+    getBaseRoleByName,
     findRolesByNames,
     updateRoleByName,
     renameRoleByName,
     updateAccessPermissions,
+    updateBaseAccessPermissions,
     migrateRoleSchema,
     createRoleByName,
     deleteRoleByName,

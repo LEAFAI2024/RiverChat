@@ -81,8 +81,8 @@ const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/su
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { updateInterfacePermissions: updateInterfacePerms } = require('@librechat/api');
 const {
-  getRoleByName,
-  updateAccessPermissions,
+  getBaseRoleByName,
+  updateBaseAccessPermissions,
   seedDatabase,
   recordAuditEntry,
   sweepOrphanedPreviews,
@@ -825,8 +825,8 @@ if (cluster.isMaster) {
           updateInterfacePermissions: (options) =>
             updateInterfacePerms({ ...options, recordAuditEntry }),
           appConfig,
-          getRoleByName,
-          updateAccessPermissions,
+          getRoleByName: getBaseRoleByName,
+          updateAccessPermissions: updateBaseAccessPermissions,
           logger,
         }).then((initialized) => {
           if (!initialized) {

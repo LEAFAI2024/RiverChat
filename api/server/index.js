@@ -71,9 +71,9 @@ const {
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
-  updateAccessPermissions,
+  updateBaseAccessPermissions,
   sweepOrphanedPreviews,
-  getRoleByName,
+  getBaseRoleByName,
   seedDatabase,
   recordAuditEntry,
 } = require('~/models');
@@ -553,8 +553,8 @@ const startServer = async () => {
         updateInterfacePermissions: (options) =>
           updateInterfacePermissions({ ...options, recordAuditEntry }),
         appConfig,
-        getRoleByName,
-        updateAccessPermissions,
+        getRoleByName: getBaseRoleByName,
+        updateAccessPermissions: updateBaseAccessPermissions,
         logger,
       }).then((initialized) => {
         if (!initialized) {
