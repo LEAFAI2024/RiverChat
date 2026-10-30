@@ -128,8 +128,14 @@ describe('Startup readiness wiring', () => {
     for (const contents of [source, experimental]) {
       const checkIndex = contents.indexOf('await runAsSystem(ensureSystemRoleAuthorityReady);');
       const listenIndex = contents.indexOf('const server = app.listen');
+      const reconcileIndex = contents.indexOf(
+        'startCodeEnvironmentLifecycleReconciler({ mongoose });',
+      );
       expect(checkIndex).toBeGreaterThan(-1);
-      expect(listenIndex).toBeGreaterThan(checkIndex);
+      expect(reconcileIndex).toBeGreaterThan(checkIndex);
+      expect(listenIndex).toBeGreaterThan(reconcileIndex);
+      const generationIndex = contents.indexOf('GenerationJobManager.initialize();');
+      if (contents === experimental) expect(generationIndex).toBeGreaterThan(checkIndex);
     }
   });
 

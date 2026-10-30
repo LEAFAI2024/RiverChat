@@ -428,7 +428,6 @@ if (cluster.isMaster) {
       ),
     ),
   );
-  GenerationJobManager.initialize();
   // Stop active generations and close their SSE streams while the HTTP server drains.
   registerShutdownTask(
     'generation job manager prepare',
@@ -522,6 +521,8 @@ if (cluster.isMaster) {
 
     /** Connect to MongoDB */
     await connectDb();
+    await runAsSystem(ensureSystemRoleAuthorityReady);
+    GenerationJobManager.initialize();
     logger.info(`Worker ${process.pid}: Connected to MongoDB`);
     startCodeEnvironmentLifecycleReconciler({ mongoose });
 
@@ -795,8 +796,6 @@ if (cluster.isMaster) {
     app.use(ErrorController);
 
     /** Start listening on shared port (cluster will distribute connections) */
-    await runAsSystem(ensureSystemRoleAuthorityReady);
-
     const server = app.listen(port, host, async (err) => {
       if (err) {
         logger.error(`Worker ${process.pid} failed to start server:`, err);

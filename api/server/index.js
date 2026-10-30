@@ -214,6 +214,7 @@ const startServer = async () => {
     axios.defaults.headers.common['Accept-Encoding'] = 'gzip';
   }
   await connectDb();
+  await runAsSystem(ensureSystemRoleAuthorityReady);
 
   logger.info('Connected to MongoDB');
   startCodeEnvironmentLifecycleReconciler({ mongoose });
@@ -518,8 +519,6 @@ const startServer = async () => {
   app.use(ErrorController);
 
   configureGenerationStreams();
-
-  await runAsSystem(ensureSystemRoleAuthorityReady);
 
   const server = app.listen(port, host, async (err) => {
     if (err) {

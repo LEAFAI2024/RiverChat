@@ -10,6 +10,11 @@ a LEAF tenant and without a directory policy retain their existing independent b
 Before enabling the candidate, verify the selected USER permissions against the approved Teow
 snapshot and ADMIN voice READ against the approved setting. A new installation seeds missing canonical definitions only when no corresponding base definition exists. If a base definition exists but its canonical counterpart is missing, startup fails before the listener opens, preserving the existing permissions for explicit review. Other tenant identities and custom roles keep their own scope.
 Older application versions do not enforce this mapping, so they cannot run during a merged rollout.
+The authority check runs after Mongo connects and before lifecycle background workers and the
+HTTP listener start. Initializing ADMIN and USER is sequential, not a single transaction: a failure
+may leave one canonical definition seeded. A retry preserves already stored permissions and fills
+the missing definition. The preflight and per-role locks do not fence an old or external writer;
+rollout still requires verified writer quiescence and an approved rollback plan.
 
 ## Current deployment status
 

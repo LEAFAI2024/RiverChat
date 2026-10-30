@@ -922,3 +922,42 @@ test('legacy-only permissions stop startup instead of creating unapproved canoni
       .LEAF_WHATSAPP.READ,
   ).toBe(false);
 });
+
+test('failed fresh role initialization is retryable without overwriting the already seeded role', async () => {
+  await runAsSystem(() => models.Role.deleteMany({}));
+  const original = models.Role.findOneAndUpdate.bind(models.Role);
+  const seed = jest.spyOn(models.Role, 'findOneAndUpdate').mockImplementation(((
+    filter: { name?: string },
+    ...rest: unknown[]
+  ) => {
+    if (filter.name === 'USER') throw new Error('INJECTED_SEED_FAILURE');
+    return Reflect.apply(original, models.Role, [filter, ...rest]);
+  }) as typeof models.Role.findOneAndUpdate);
+  try {
+    await expect(runAsSystem(() => roles.ensureSystemRoleAuthorityReady())).rejects.toThrow(
+      'INJECTED_SEED_FAILURE',
+    );
+  } finally {
+    seed.mockRestore();
+  }
+  const firstAdmin = await runAsSystem(() =>
+    models.Role.collection.findOne({ name: 'ADMIN', tenantId }),
+  );
+  expect(firstAdmin).not.toBeNull();
+  expect(
+    await runAsSystem(() => models.Role.collection.findOne({ name: 'USER', tenantId })),
+  ).toBeNull();
+  await runAsSystem(() =>
+    models.Role.collection.updateOne(
+      { _id: firstAdmin?._id },
+      { $set: { 'permissions.LEAF_VOICE.READ': false } },
+    ),
+  );
+  await runAsSystem(() => roles.ensureSystemRoleAuthorityReady());
+  const records = await runAsSystem(() =>
+    models.Role.collection.find({ name: { $in: ['ADMIN', 'USER'] } }).toArray(),
+  );
+  expect(records).toHaveLength(2);
+  expect(records.every((role) => role.tenantId === tenantId)).toBe(true);
+  expect(records.find((role) => role.name === 'ADMIN')?.permissions.LEAF_VOICE.READ).toBe(false);
+});
