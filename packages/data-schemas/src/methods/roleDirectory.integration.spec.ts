@@ -2,7 +2,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { mkdtemp, readFile, readdir, unlink, rmdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, unlink, rmdir, writeFile } from 'node:fs/promises';
 import {
   PermissionTypes,
   Permissions,
@@ -775,6 +775,40 @@ test('operator CLI backs up, applies and rolls back through the shared lock adap
       await runAsSystem(() => models.Role.collection.findOne({ _id: legacyId })),
     ).not.toBeNull();
     expect(held.size).toBe(0);
+  } finally {
+    for (const name of await readdir(recordDirectory)) await unlink(join(recordDirectory, name));
+    await rmdir(recordDirectory);
+  }
+});
+
+test('receipt write failure reports committed status and preserves the backup for inspection', async () => {
+  const recordDirectory = await mkdtemp(join(tmpdir(), 'role-receipt-failure-'));
+  try {
+    const operator = createUserRoleMergeFileOperator(mongoose, {
+      recordDirectory,
+      getUserRoleDirectory,
+      withRoleWritersFenced: async (_scope, operation) => operation(async () => {}),
+    });
+    const { plan } = await runAsSystem(() =>
+      operator.dryRun({
+        legacyId: legacyId.toString(),
+        canonicalId: canonicalId.toString(),
+        tenantId,
+      }),
+    );
+    const receiptPath = join(recordDirectory, `user-role-applied-${plan.sha256}.json`);
+    await writeFile(receiptPath, 'existing incompatible receipt');
+    await expect(runAsSystem(() => operator.apply(plan))).rejects.toMatchObject({
+      code: 'USER_ROLE_MERGE_COMMITTED_RECEIPT_WRITE_FAILED',
+    });
+    expect(await runAsSystem(() => models.Role.collection.findOne({ _id: legacyId }))).toBeNull();
+    expect(
+      await readFile(join(recordDirectory, `user-role-before-${plan.sha256}.ejson`), 'utf8'),
+    ).toBe(plan.before);
+    expect(await readFile(receiptPath, 'utf8')).toBe('existing incompatible receipt');
+    await expect(runAsSystem(() => operator.apply(plan))).rejects.toMatchObject({
+      code: 'USER_ROLE_MERGE_CANONICAL_CHANGED',
+    });
   } finally {
     for (const name of await readdir(recordDirectory)) await unlink(join(recordDirectory, name));
     await rmdir(recordDirectory);

@@ -104,8 +104,15 @@ await runAsSystem(() => operator.rollback(receipt));
 All records are placed in the supplied absolute directory. Backups use exclusive file creation,
 flush and byte-for-byte readback; existing files are reused only when their contents match exactly.
 The plan and receipt stay separate from application source. Connection credentials never belong
-in these files or command-line arguments. An apply-receipt write failure is an error after the DB
-operation and must be investigated using the already-preserved before snapshot; do not blind-retry.
+in these files or command-line arguments. `USER_ROLE_MERGE_COMMITTED_RECEIPT_WRITE_FAILED` means
+the database transaction committed but the receipt was not verified on disk. Do not retry apply.
+Keep the plan and verified before snapshot, stop writers, and inspect the exact legacy and canonical
+IDs, tenant, permissions and version against the plan. Do not overwrite a conflicting receipt.
+The existing CLI cannot reconstruct a missing receipt; rollback remains blocked until a verified
+receipt recovery procedure is available. `USER_ROLE_MERGE_ROLLBACK_COMMITTED_RECORD_WRITE_FAILED`
+means rollback committed but its audit record could not be verified; inspect both role records and
+preserve the original receipt before taking further action. A cache or lock failure can also leave a
+transaction outcome uncertain; inspect the database and backup before any retry.
 
 ## Acceptance evidence required
 

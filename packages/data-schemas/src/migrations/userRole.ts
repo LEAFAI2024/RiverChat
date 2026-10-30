@@ -40,7 +40,8 @@ export function createUserRoleMergeFileOperator(
         await handle.close();
       }
     } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;
+      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'EEXIST')
+        throw error;
     }
     if ((await readFile(path, 'utf8')) !== content) {
       throw new UserRoleMergeError('USER_ROLE_MERGE_BACKUP_VERIFICATION_FAILED');
@@ -70,28 +71,36 @@ export function createUserRoleMergeFileOperator(
     plan: UserRoleMergePlan,
   ): Promise<{ receipt: UserRoleMergeReceipt; receiptPath: string }> {
     const receipt = await methods.apply(plan);
-    // A receipt-write failure is an error: the verified before snapshot still permits inspection.
-    const receiptPath = await preserve(
-      `user-role-applied-${plan.sha256}.json`,
-      JSON.stringify(receipt, null, 2),
-    );
-    return { receipt, receiptPath };
+    try {
+      const receiptPath = await preserve(
+        `user-role-applied-${plan.sha256}.json`,
+        JSON.stringify(receipt, null, 2),
+      );
+      return { receipt, receiptPath };
+    } catch {
+      // The DB transaction has committed. Never present this as a safe retry.
+      throw new UserRoleMergeError('USER_ROLE_MERGE_COMMITTED_RECEIPT_WRITE_FAILED');
+    }
   }
 
   async function rollback(receipt: UserRoleMergeReceipt): Promise<void> {
     await methods.rollback(receipt);
-    await preserve(
-      `user-role-rollback-${receipt.plan.sha256}.json`,
-      JSON.stringify(
-        {
-          canonicalId: receipt.plan.canonicalId,
-          restoredLegacyId: receipt.plan.legacyId,
-          planSha256: receipt.plan.sha256,
-        },
-        null,
-        2,
-      ),
-    );
+    try {
+      await preserve(
+        `user-role-rollback-${receipt.plan.sha256}.json`,
+        JSON.stringify(
+          {
+            canonicalId: receipt.plan.canonicalId,
+            restoredLegacyId: receipt.plan.legacyId,
+            planSha256: receipt.plan.sha256,
+          },
+          null,
+          2,
+        ),
+      );
+    } catch {
+      throw new UserRoleMergeError('USER_ROLE_MERGE_ROLLBACK_COMMITTED_RECORD_WRITE_FAILED');
+    }
   }
 
   return { dryRun, apply, rollback };
