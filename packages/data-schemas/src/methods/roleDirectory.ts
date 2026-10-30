@@ -7,7 +7,20 @@ export type UserRoleDirectory = TUserRoleDirectoryConfig;
 export type UserRoleDirectoryReader = () => Promise<UserRoleDirectory | undefined>;
 
 /** Definition scope only. Never use this resolver to query users or their content. */
-export function createRoleDirectory(read?: UserRoleDirectoryReader) {
+export function createRoleDirectory(read?: UserRoleDirectoryReader): {
+  resolve: (
+    name: string,
+    identity?: { tenantId: string | undefined },
+  ) => Promise<string | undefined>;
+  run: <T>(
+    name: string,
+    operation: () => Promise<T>,
+    identity?: { tenantId: string | undefined },
+  ) => Promise<T>;
+  key: (name: string) => Promise<string>;
+  mapped: (name: string) => Promise<boolean>;
+  listFilter: () => Promise<Record<string, unknown>>;
+} {
   async function resolve(
     name: string,
     identity?: { tenantId: string | undefined },

@@ -2,6 +2,7 @@ import { isAbsolute, join } from 'node:path';
 import { mkdir, open, readFile } from 'node:fs/promises';
 import type {
   UserRoleMergeDeps,
+  UserRoleMergeInput,
   UserRoleMergePlan,
   UserRoleMergeReceipt,
 } from '../methods/roleMerge';
@@ -15,7 +16,13 @@ export interface UserRoleMergeOperatorOptions extends Omit<UserRoleMergeDeps, 'p
 export function createUserRoleMergeFileOperator(
   mongoose: typeof import('mongoose'),
   options: UserRoleMergeOperatorOptions,
-) {
+): {
+  dryRun: (input: UserRoleMergeInput) => Promise<{ plan: UserRoleMergePlan; planPath: string }>;
+  apply: (
+    plan: UserRoleMergePlan,
+  ) => Promise<{ receipt: UserRoleMergeReceipt; receiptPath: string }>;
+  rollback: (receipt: UserRoleMergeReceipt) => Promise<void>;
+} {
   if (!isAbsolute(options.recordDirectory)) {
     throw new UserRoleMergeError('USER_ROLE_MERGE_RECORD_DIRECTORY_ABSOLUTE_REQUIRED');
   }
@@ -48,12 +55,9 @@ export function createUserRoleMergeFileOperator(
     persistBackup: (plan) => preserve(`user-role-before-${plan.sha256}.ejson`, plan.before),
   });
 
-  async function dryRun(input: {
-    roleName?: 'USER' | 'ADMIN';
-    legacyId: string;
-    canonicalId: string;
-    tenantId: string;
-  }) {
+  async function dryRun(
+    input: UserRoleMergeInput,
+  ): Promise<{ plan: UserRoleMergePlan; planPath: string }> {
     const plan = await methods.prepare(input);
     const planPath = await preserve(
       `user-role-plan-${plan.sha256}.json`,
@@ -62,7 +66,9 @@ export function createUserRoleMergeFileOperator(
     return { plan, planPath };
   }
 
-  async function apply(plan: UserRoleMergePlan) {
+  async function apply(
+    plan: UserRoleMergePlan,
+  ): Promise<{ receipt: UserRoleMergeReceipt; receiptPath: string }> {
     const receipt = await methods.apply(plan);
     // A receipt-write failure is an error: the verified before snapshot still permits inspection.
     const receiptPath = await preserve(
@@ -72,7 +78,7 @@ export function createUserRoleMergeFileOperator(
     return { receipt, receiptPath };
   }
 
-  async function rollback(receipt: UserRoleMergeReceipt) {
+  async function rollback(receipt: UserRoleMergeReceipt): Promise<void> {
     await methods.rollback(receipt);
     await preserve(
       `user-role-rollback-${receipt.plan.sha256}.json`,

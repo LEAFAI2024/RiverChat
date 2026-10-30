@@ -25,6 +25,13 @@ export interface UserRoleMergePlan {
   sha256: string;
 }
 
+export interface UserRoleMergeInput {
+  roleName?: 'USER' | 'ADMIN';
+  legacyId: string;
+  canonicalId: string;
+  tenantId: string;
+}
+
 export interface UserRoleMergeReceipt {
   plan: UserRoleMergePlan;
   backupRef: string;
@@ -55,7 +62,11 @@ export class UserRoleMergeError extends Error {
 export function createUserRoleMergeMethods(
   mongoose: typeof import('mongoose'),
   deps: UserRoleMergeDeps,
-) {
+): {
+  prepare: (input: UserRoleMergeInput) => Promise<UserRoleMergePlan>;
+  apply: (plan: UserRoleMergePlan) => Promise<UserRoleMergeReceipt>;
+  rollback: (receipt: UserRoleMergeReceipt) => Promise<void>;
+} {
   const Role = mongoose.models.Role as Model<IRole>;
   const EJSON = mongoose.mongo.BSON.EJSON;
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -144,12 +155,7 @@ export function createUserRoleMergeMethods(
     }
   }
 
-  async function prepare(input: {
-    roleName?: 'USER' | 'ADMIN';
-    legacyId: string;
-    canonicalId: string;
-    tenantId: string;
-  }): Promise<UserRoleMergePlan> {
+  async function prepare(input: UserRoleMergeInput): Promise<UserRoleMergePlan> {
     requireOperator();
     if (
       !Types.ObjectId.isValid(input.legacyId) ||
