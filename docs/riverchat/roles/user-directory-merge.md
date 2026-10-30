@@ -15,6 +15,16 @@ per-user configuration overrides cannot select a different directory. Ordinary U
 changes still use the admin role editor and the canonical role cache. Other tenant identities
 continue to use their own USER definitions. No User document or content ownership is rewritten.
 
+## Current deployment status
+
+This candidate is not ready for a live merge. The current deployment was reported by BB as
+`USE_REDIS=false` with no Redis container. The shared-lock adapter therefore rejects execution.
+The adapter coordinates only participating versions; it cannot stop old writers or clear their
+process-local caches. The deployment owner must establish and verify writer quiescence, cache
+lifecycle, backup and rollback before any actual migration. ACL and system grants retain their
+native scope; tenant grant reads also include platform grants, so verify the intended effective
+rights separately before rollout. These conditions are not established by isolated tests.
+
 ## Operator migration
 
 `createUserRoleMergeMethods` is an explicit operator utility. It has no startup call and no
@@ -56,7 +66,7 @@ const operator = createUserRoleMergeFileOperator(mongoose, {
   recordDirectory,
   getUserRoleDirectory,
   getCache,
-  withRoleWritersFenced,
+  withRoleWritersFenced: roleMethods.withSystemRoleWritersFenced,
 });
 
 // Phase 1: exact IDs and tenant come from the verified database inventory.

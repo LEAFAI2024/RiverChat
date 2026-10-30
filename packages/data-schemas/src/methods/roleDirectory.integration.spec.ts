@@ -32,7 +32,7 @@ const merge = () =>
   createUserRoleMergeMethods(mongoose, {
     getUserRoleDirectory,
     // This isolated per-test replica set has no other writers or role-cache publishers.
-    withRoleWritersFenced: async (operation) => operation(),
+    withRoleWritersFenced: async (_scope, operation) => operation(async () => {}),
     persistBackup: async (plan) => {
       savedBackups.push(plan.before);
       return `verified-test-backup:${plan.sha256}`;
@@ -232,7 +232,7 @@ test('backup failure, forged plan and unauthorized calls cannot delete roles', a
   );
   const failedBackup = createUserRoleMergeMethods(mongoose, {
     getUserRoleDirectory,
-    withRoleWritersFenced: async (operation) => operation(),
+    withRoleWritersFenced: async (_scope, operation) => operation(async () => {}),
     persistBackup: async () => {
       throw new Error('BACKUP_FAILED');
     },
@@ -266,7 +266,7 @@ test('file operator preserves verified full backups and apply/rollback receipts'
       recordDirectory,
       getUserRoleDirectory,
       // Isolated fixture has no other writers or cache publishers.
-      withRoleWritersFenced: async (operation) => operation(),
+      withRoleWritersFenced: async (_scope, operation) => operation(async () => {}),
     });
     const planned = await runAsSystem(() =>
       operator.dryRun({
@@ -468,4 +468,91 @@ test('mapped member cannot remove the last ADMIN in the member scope', async () 
   expect((await runAsSystem(() => models.User.findById(legacyUserId).lean().exec()))?.role).toBe(
     'ADMIN',
   );
+});
+
+test('system merge uses the shared role locks and rejects missing distributed coordination', async () => {
+  const scope = { roleName: 'USER' as const, tenantId };
+  await expect(
+    runAsSystem(() => roles.withSystemRoleWritersFenced(scope, async () => undefined)),
+  ).rejects.toThrow('ROLE_FENCE_CROSS_PROCESS_CACHE_REQUIRED');
+  const held = new Map<string, string>();
+  const observed: string[] = [];
+  const values = new Map<string, unknown>();
+  const cache = {
+    crossProcess: true,
+    lockWaitMs: 0,
+    get: async (key: string) => values.get(key),
+    set: async (key: string, value: unknown) => values.set(key, value),
+    delete: async (key: string) => values.delete(key),
+    acquireLock: async (key: string) => {
+      if (held.has(key)) return null;
+      observed.push(key);
+      held.set(key, key);
+      return key;
+    },
+    renewLock: async (key: string, token: string) => held.get(key) === token,
+    releaseLock: async (key: string, token: string) => {
+      if (held.get(key) === token) held.delete(key);
+    },
+  };
+  const lockedRoles = createRoleMethods(mongoose, { getUserRoleDirectory, getCache: () => cache });
+  const operator = createUserRoleMergeMethods(mongoose, {
+    getUserRoleDirectory,
+    getCache: () => cache,
+    withRoleWritersFenced: lockedRoles.withSystemRoleWritersFenced,
+    persistBackup: async () => 'test-verified-backup',
+  });
+  const plan = await runAsSystem(() =>
+    operator.prepare({
+      legacyId: legacyId.toString(),
+      canonicalId: canonicalId.toString(),
+      tenantId,
+    }),
+  );
+  await runAsSystem(() => operator.apply(plan));
+  expect(observed).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/USER$/),
+      expect.stringMatching(/USER:canonical-role-test$/),
+    ]),
+  );
+  expect(held.size).toBe(0);
+  expect(await runAsSystem(() => models.Role.collection.findOne({ _id: legacyId }))).toBeNull();
+});
+
+test('losing a shared role lock aborts the merge before the legacy role is deleted', async () => {
+  const held = new Map<string, string>();
+  let renewals = 0;
+  const cache = {
+    crossProcess: true,
+    get: async () => undefined,
+    set: async () => undefined,
+    delete: async () => true,
+    acquireLock: async (key: string) => {
+      held.set(key, key);
+      return key;
+    },
+    renewLock: async (key: string, token: string) => {
+      renewals += 1;
+      return renewals <= 2 && held.get(key) === token;
+    },
+    releaseLock: async (key: string) => held.delete(key),
+  };
+  const lockedRoles = createRoleMethods(mongoose, { getUserRoleDirectory, getCache: () => cache });
+  const operator = createUserRoleMergeMethods(mongoose, {
+    getUserRoleDirectory,
+    getCache: () => cache,
+    withRoleWritersFenced: lockedRoles.withSystemRoleWritersFenced,
+    persistBackup: async () => 'test-verified-backup',
+  });
+  const plan = await runAsSystem(() =>
+    operator.prepare({
+      legacyId: legacyId.toString(),
+      canonicalId: canonicalId.toString(),
+      tenantId,
+    }),
+  );
+  await expect(runAsSystem(() => operator.apply(plan))).rejects.toThrow('ownership was lost');
+  expect(await runAsSystem(() => models.Role.collection.findOne({ _id: legacyId }))).not.toBeNull();
+  expect(held.size).toBe(0);
 });

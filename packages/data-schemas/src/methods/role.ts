@@ -292,6 +292,10 @@ export function createRoleMethods(
   mongoose: typeof import('mongoose'),
   deps: RoleDeps = {},
 ): {
+  withSystemRoleWritersFenced: <T>(
+    scope: { roleName: 'USER' | 'ADMIN'; tenantId: string },
+    operation: (assertLockOwnership: () => Promise<void>) => Promise<T>,
+  ) => Promise<T>;
   listRoles: (options?: {
     limit?: number;
     offset?: number;
@@ -2534,7 +2538,33 @@ export function createRoleMethods(
     return await User.countDocuments({ role: roleName, tenantId });
   }
 
+  async function withSystemRoleWritersFenced<T>(
+    scope: { roleName: 'USER' | 'ADMIN'; tenantId: string },
+    operation: (assertLockOwnership: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    if (getTenantId() !== SYSTEM_TENANT_ID) throw new Error('ROLE_FENCE_OPERATOR_REQUIRED');
+    const policy = await deps.getUserRoleDirectory?.();
+    if (!policy?.includeLegacyUnscoped || policy.tenantId !== scope.tenantId) {
+      throw new Error('ROLE_FENCE_DIRECTORY_MISMATCH');
+    }
+    if (![SystemRoles.USER, SystemRoles.ADMIN].includes(scope.roleName as SystemRoles)) {
+      throw new Error('ROLE_FENCE_INVALID_ROLE');
+    }
+    const cache = deps.getCache?.(CacheKeys.ROLES);
+    if (!cache?.crossProcess || !cache.acquireLock || !cache.renewLock || !cache.releaseLock) {
+      throw new Error('ROLE_FENCE_CROSS_PROCESS_CACHE_REQUIRED');
+    }
+    return directory.run(scope.roleName, () =>
+      withRoleCacheLocks(cache, [scope.roleName], async (assertOwnership) => {
+        if (!assertOwnership) throw new Error('ROLE_FENCE_LOCK_REQUIRED');
+        await assertOwnership();
+        return operation(assertOwnership);
+      }),
+    );
+  }
+
   return {
+    withSystemRoleWritersFenced,
     listRoles,
     countRoles,
     initializeRoles,

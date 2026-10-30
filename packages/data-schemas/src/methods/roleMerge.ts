@@ -38,7 +38,10 @@ export interface UserRoleMergeDeps {
   persistBackup: (plan: UserRoleMergePlan) => Promise<string>;
   /** Server-owned fence covering both USER scopes, their writers and cache publications.
    * A different-process local mutex or a caller-provided boolean is insufficient. */
-  withRoleWritersFenced: <T>(operation: () => Promise<T>) => Promise<T>;
+  withRoleWritersFenced: <T>(
+    scope: { roleName: 'USER' | 'ADMIN'; tenantId: string },
+    operation: (assertLockOwnership: () => Promise<void>) => Promise<T>,
+  ) => Promise<T>;
 }
 
 export class UserRoleMergeError extends Error {
@@ -187,10 +190,16 @@ export function createUserRoleMergeMethods(
 
   async function apply(plan: UserRoleMergePlan): Promise<UserRoleMergeReceipt> {
     requireOperator();
-    return deps.withRoleWritersFenced(async () => applyFenced(plan));
+    return deps.withRoleWritersFenced(
+      { roleName: plan.roleName ?? SystemRoles.USER, tenantId: plan.tenantId },
+      async (assertOwnership) => applyFenced(plan, assertOwnership),
+    );
   }
 
-  async function applyFenced(plan: UserRoleMergePlan): Promise<UserRoleMergeReceipt> {
+  async function applyFenced(
+    plan: UserRoleMergePlan,
+    assertOwnership: () => Promise<void>,
+  ): Promise<UserRoleMergeReceipt> {
     await requireDirectory(plan.tenantId);
     const { legacy, canonical } = unpack(plan);
     const backupRef = await deps.persistBackup(plan);
@@ -201,6 +210,7 @@ export function createUserRoleMergeMethods(
     try {
       await session.withTransaction(
         async () => {
+          await assertOwnership();
           // eslint-disable-next-line no-restricted-syntax -- Exact snapshot CAS, in an operator-owned transaction; touching canonical fences concurrent permission edits.
           const fence = await Role.collection.updateOne(
             {
@@ -230,6 +240,7 @@ export function createUserRoleMergeMethods(
           );
           if (retired.deletedCount !== 1)
             throw new UserRoleMergeError('USER_ROLE_MERGE_LEGACY_CHANGED');
+          await assertOwnership();
         },
         {
           readConcern: { level: 'snapshot' },
@@ -238,6 +249,11 @@ export function createUserRoleMergeMethods(
         },
       );
       committed = true;
+      try {
+        await assertOwnership();
+      } catch {
+        throw new UserRoleMergeError('USER_ROLE_MERGE_COMMIT_STATUS_UNKNOWN');
+      }
     } finally {
       await session.endSession();
       // A cache failure remains an error even if the transaction committed.
@@ -249,10 +265,16 @@ export function createUserRoleMergeMethods(
 
   async function rollback(receipt: UserRoleMergeReceipt): Promise<void> {
     requireOperator();
-    return deps.withRoleWritersFenced(async () => rollbackFenced(receipt));
+    return deps.withRoleWritersFenced(
+      { roleName: receipt.plan.roleName ?? SystemRoles.USER, tenantId: receipt.plan.tenantId },
+      async (assertOwnership) => rollbackFenced(receipt, assertOwnership),
+    );
   }
 
-  async function rollbackFenced(receipt: UserRoleMergeReceipt): Promise<void> {
+  async function rollbackFenced(
+    receipt: UserRoleMergeReceipt,
+    assertOwnership: () => Promise<void>,
+  ): Promise<void> {
     const { plan } = receipt;
     await requireDirectory(plan.tenantId);
     const { canonical, legacy } = unpack(plan);
@@ -261,6 +283,7 @@ export function createUserRoleMergeMethods(
     try {
       await session.withTransaction(
         async () => {
+          await assertOwnership();
           // eslint-disable-next-line no-restricted-syntax -- Restore only if nobody edited the retained USER since this merge.
           const fenced = await Role.collection.updateOne(
             {
@@ -279,6 +302,7 @@ export function createUserRoleMergeMethods(
             throw new UserRoleMergeError('USER_ROLE_MERGE_ROLLBACK_CONFLICT');
           // eslint-disable-next-line no-restricted-syntax -- Restore the full BSON legacy snapshot, atomically with the canonical version fence.
           await Role.collection.insertOne(legacy, { session });
+          await assertOwnership();
         },
         {
           readConcern: { level: 'snapshot' },
@@ -286,6 +310,11 @@ export function createUserRoleMergeMethods(
           readPreference: 'primary',
         },
       );
+      try {
+        await assertOwnership();
+      } catch {
+        throw new UserRoleMergeError('USER_ROLE_MERGE_ROLLBACK_STATUS_UNKNOWN');
+      }
     } finally {
       await session.endSession();
       await evict(plan.tenantId, plan.roleName ?? SystemRoles.USER);
