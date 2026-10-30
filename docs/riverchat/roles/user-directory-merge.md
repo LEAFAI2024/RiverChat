@@ -101,6 +101,13 @@ const { receipt, receiptPath } = await runAsSystem(() => operator.apply(plan));
 await runAsSystem(() => operator.rollback(receipt));
 ```
 
+The built-in record storage verifies owner-only permissions on POSIX, rejects symlinks and
+writable ancestor directories, and creates files with mode 0600. The immediate parent directory
+must already exist. Windows ACLs are not verified by this implementation: on Windows the operator
+returns `USER_ROLE_MERGE_STORAGE_ACL_UNVERIFIED` before writing a plan or snapshot. A trusted
+host ACL verifier is required before Windows use; a POSIX mode argument alone is not evidence.
+The test-only storage adapters are not suitable for a live operator.
+
 All records are placed in the supplied absolute directory. Backups use exclusive file creation,
 flush and byte-for-byte readback; existing files are reused only when their contents match exactly.
 The plan and receipt stay separate from application source. Connection credentials never belong

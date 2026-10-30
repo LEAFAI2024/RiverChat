@@ -1,5 +1,6 @@
 import { isAbsolute, join } from 'node:path';
-import { mkdir, open, readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
+import { secureRoleRecordDirectory, secureRoleRecordFile } from './userRoleStorage';
 import type {
   UserRoleMergeDeps,
   UserRoleMergeInput,
@@ -10,6 +11,11 @@ import { createUserRoleMergeMethods, UserRoleMergeError } from '../methods/roleM
 
 export interface UserRoleMergeOperatorOptions extends Omit<UserRoleMergeDeps, 'persistBackup'> {
   recordDirectory: string;
+  /** Trusted host adapters may provide equivalent ACL verification. */
+  recordStorage?: {
+    verifyDirectory: (path: string) => Promise<void>;
+    verifyFile: (path: string) => Promise<void>;
+  };
 }
 
 /** Concrete local operator entry with durable, verified backups and apply receipts. */
@@ -28,11 +34,15 @@ export function createUserRoleMergeFileOperator(
   }
 
   async function preserve(name: string, content: string): Promise<string> {
-    await mkdir(options.recordDirectory, { recursive: true });
+    const storage = options.recordStorage ?? {
+      verifyDirectory: secureRoleRecordDirectory,
+      verifyFile: secureRoleRecordFile,
+    };
+    await storage.verifyDirectory(options.recordDirectory);
     const path = join(options.recordDirectory, name);
     // Existing records are never overwritten. A retry reuses only byte-identical evidence.
     try {
-      const handle = await open(path, 'wx');
+      const handle = await open(path, 'wx', 0o600);
       try {
         await handle.writeFile(content, 'utf8');
         await handle.sync();
@@ -43,6 +53,8 @@ export function createUserRoleMergeFileOperator(
       if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'EEXIST')
         throw error;
     }
+    await storage.verifyDirectory(options.recordDirectory);
+    await storage.verifyFile(path);
     if ((await readFile(path, 'utf8')) !== content) {
       throw new UserRoleMergeError('USER_ROLE_MERGE_BACKUP_VERIFICATION_FAILED');
     }

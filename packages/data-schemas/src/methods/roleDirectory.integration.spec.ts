@@ -275,6 +275,7 @@ test('file operator preserves verified full backups and apply/rollback receipts'
   try {
     const operator = createUserRoleMergeFileOperator(mongoose, {
       recordDirectory,
+      recordStorage: { verifyDirectory: async () => {}, verifyFile: async () => {} },
       getUserRoleDirectory,
       // Isolated fixture has no other writers or cache publishers.
       withRoleWritersFenced: async (_scope, operation) => operation(async () => {}),
@@ -724,6 +725,7 @@ test('operator CLI backs up, applies and rolls back through the shared lock adap
     createOperator: (dir: string) =>
       createUserRoleMergeFileOperator(mongoose, {
         recordDirectory: dir,
+        recordStorage: { verifyDirectory: async () => {}, verifyFile: async () => {} },
         getUserRoleDirectory,
         getCache: () => cache,
         withRoleWritersFenced: roleMethods.withSystemRoleWritersFenced,
@@ -748,6 +750,7 @@ test('operator CLI backs up, applies and rolls back through the shared lock adap
       createOperator: (dir: string) =>
         createUserRoleMergeFileOperator(mongoose, {
           recordDirectory: dir,
+          recordStorage: { verifyDirectory: async () => {}, verifyFile: async () => {} },
           getUserRoleDirectory,
           withRoleWritersFenced: roles.withSystemRoleWritersFenced,
         }),
@@ -786,6 +789,7 @@ test('receipt write failure reports committed status and preserves the backup fo
   try {
     const operator = createUserRoleMergeFileOperator(mongoose, {
       recordDirectory,
+      recordStorage: { verifyDirectory: async () => {}, verifyFile: async () => {} },
       getUserRoleDirectory,
       withRoleWritersFenced: async (_scope, operation) => operation(async () => {}),
     });
@@ -811,6 +815,30 @@ test('receipt write failure reports committed status and preserves the backup fo
     });
   } finally {
     for (const name of await readdir(recordDirectory)) await unlink(join(recordDirectory, name));
+    await rmdir(recordDirectory);
+  }
+});
+
+test('the real operator refuses Windows record storage without an ACL verifier', async () => {
+  if (process.platform !== 'win32') return;
+  const recordDirectory = await mkdtemp(join(tmpdir(), 'role-acl-test-'));
+  try {
+    const operator = createUserRoleMergeFileOperator(mongoose, {
+      recordDirectory,
+      getUserRoleDirectory,
+      withRoleWritersFenced: async (_scope, operation) => operation(async () => {}),
+    });
+    await expect(
+      runAsSystem(() =>
+        operator.dryRun({
+          legacyId: legacyId.toString(),
+          canonicalId: canonicalId.toString(),
+          tenantId,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'USER_ROLE_MERGE_STORAGE_ACL_UNVERIFIED' });
+    expect(await readdir(recordDirectory)).toEqual([]);
+  } finally {
     await rmdir(recordDirectory);
   }
 });
