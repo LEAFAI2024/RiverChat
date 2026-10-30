@@ -41,12 +41,12 @@ export function createVoiceMedia(
       trackLossTimer = undefined;
     }
   };
-  const ready = () =>
+  const canStartMicrophone = () =>
     active &&
     room.state === ConnectionState.Connected &&
     bridge.getAgentIdentity() !== undefined &&
-    attached !== undefined &&
     room.canPlaybackAudio;
+  const ready = () => canStartMicrophone() && attached !== undefined;
   const waitForReplacement = () => {
     if (!active || room.state !== ConnectionState.Connected || attached) return;
     clearTrackLossTimer();
@@ -181,7 +181,7 @@ export function createVoiceMedia(
           reject(new Error('VOICE_MEDIA_CLOSED'));
           return;
         }
-        if (ready()) {
+        if (canStartMicrophone()) {
           finish();
           resolve();
         }
@@ -237,5 +237,5 @@ export function createVoiceMedia(
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) throw new AggregateError(failures, 'VOICE_MEDIA_CLEANUP_FAILED');
   };
-  return { refresh, wait, dispose, isReady: ready };
+  return { refresh, wait, dispose, isReady: ready, canStartMicrophone };
 }

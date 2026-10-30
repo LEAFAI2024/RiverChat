@@ -72,6 +72,17 @@ it('does not attach an early subscribed track until the SDK verifies its sender'
   fixture.media.dispose();
   expect(fixture.track.detach).toHaveBeenCalledTimes(1);
 });
+it('starts the microphone when the verified agent is present before its audio track is published', async () => {
+  const fixture = setup();
+  fixture.publication.track = undefined;
+  fixture.verify();
+
+  await expect(fixture.media.wait(new AbortController().signal)).resolves.toBeUndefined();
+  expect(fixture.track.attach).not.toHaveBeenCalled();
+  expect(fixture.media.canStartMicrophone()).toBe(true);
+  expect(fixture.media.isReady()).toBe(false);
+  fixture.media.dispose();
+});
 it('removes listeners even when the browser fails to detach audio', () => {
   const fixture = setup();
   fixture.verify();

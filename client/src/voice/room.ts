@@ -586,7 +586,7 @@ export function createVoiceRoom(
       }
     },
     async startMicrophone(signal) {
-      if (closed || signal.aborted || !room || !media?.isReady())
+      if (closed || signal.aborted || !room || !media?.canStartMicrophone())
         throw new Error('VOICE_ROOM_NOT_READY');
       const owned = room;
       if (recordingFile) {
