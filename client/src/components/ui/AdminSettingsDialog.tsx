@@ -47,6 +47,7 @@ export interface AdminSettingsDialogProps {
     }) => void;
     isLoading: boolean;
     isError?: boolean;
+    reset?: () => void;
     /** When it flips true the dialog closes itself */
     isSuccess?: boolean;
   };
@@ -190,6 +191,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
   const handleDialogOpenChange = (open: boolean) => {
     if (!open) {
       setIsRoleMenuOpen(false);
+      mutation.reset?.();
       reset(defaultValues);
     }
     setIsDialogOpen(open);

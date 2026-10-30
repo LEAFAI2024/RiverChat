@@ -1,5 +1,6 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-query';
 import '@testing-library/jest-dom/extend-expect';
 import { Permissions, PermissionTypes, SystemRoles } from 'librechat-data-provider';
 import AdminSettingsDialog from './AdminSettingsDialog';
@@ -127,5 +128,39 @@ describe('AdminSettingsDialog role loading safeguards', () => {
     await waitFor(() =>
       expect(mockMutate).toHaveBeenCalledWith(expect.objectContaining({ roleId: 'leaf-role-id' })),
     );
+  });
+  it('clears an actual mutation failure when closed and reopened', async () => {
+    const save = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('save failed'))
+      .mockResolvedValueOnce({});
+    const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    function DialogWithMutation() {
+      const activeMutation = useMutation(save);
+      return (
+        <AdminSettingsDialog
+          permissionType={PermissionTypes.NEXTCLOUD_EMAIL}
+          sectionKey="com_ui_nextcloud_email"
+          permissions={[{ permission: Permissions.USE, labelKey: 'com_ui_nextcloud_allow_use' }]}
+          menuId="scope-role-dropdown"
+          mutation={activeMutation}
+          selectRoleById
+        />
+      );
+    }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <DialogWithMutation />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_admin_settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_error_save_admin_settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_admin_settings' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(save.mock.calls[1][0]).toEqual(expect.objectContaining({ roleId: 'leaf-role-id' }));
   });
 });
