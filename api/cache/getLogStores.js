@@ -232,6 +232,7 @@ if (!cacheConfig.USE_REDIS && !cacheConfig.CI) {
     clearAllExpiredFromCache();
   }, Time.THIRTY_SECONDS);
 
+  cleanup.unref();
   cleanupIntervals.add(cleanup);
 
   if (cacheConfig.DEBUG_MEMORY_CACHE) {
@@ -245,6 +246,7 @@ if (!cacheConfig.USE_REDIS && !cacheConfig.CI) {
       auditCache();
     }, Time.ONE_MINUTE);
 
+    monitor.unref();
     cleanupIntervals.add(monitor);
   }
 
