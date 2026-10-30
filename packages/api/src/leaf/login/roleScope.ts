@@ -23,7 +23,9 @@ export interface LeafScopedRoleReaderDependencies {
 }
 
 /** Restrict only the role lookup; unrelated native and ACL reads retain their request scope. */
-export function createLeafScopedRoleReader(deps: LeafScopedRoleReaderDependencies) {
+export function createLeafScopedRoleReader(
+  deps: LeafScopedRoleReaderDependencies,
+): (req: Request, name: string, fields?: string | string[]) => Promise<IRole | null> {
   return async (req: Request, name: string, fields?: string | string[]): Promise<IRole | null> => {
     const user = (req as ServerRequest).user;
     if (!user) throw new FoundationError('LEAF_ROLE_SCOPE_IDENTITY_INVALID');
@@ -62,7 +64,10 @@ function validId(value: unknown): value is string {
 }
 
 /** Resolve only a role tenant, without changing request or native-data tenant context. */
-export function createVerifiedLeafRoleScopeResolver(deps: LeafRoleScopeDependencies) {
+export function createVerifiedLeafRoleScopeResolver(deps: LeafRoleScopeDependencies): {
+  (req: Request): Promise<string>;
+  withQueuedSession<T>(req: Request, sessionId: string, operation: () => Promise<T>): Promise<T>;
+} {
   if (!validId(deps.tenantId) || deps.tenantId === SYSTEM_TENANT_ID) {
     throw new FoundationError('LEAF_ROLE_SCOPE_CONFIG_INVALID');
   }
