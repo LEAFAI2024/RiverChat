@@ -37,15 +37,14 @@ function FloatingAssistant({ index, latestMessage, isComposerFocused }: Floating
     <div className="pointer-events-none absolute inset-x-0 top-2 z-30 flex justify-center lg:hidden">
       <div
         className={cn(
-          'leaf-floating-assistant text-text-primary bg-surface-primary/90 border-border-light flex items-center gap-2 rounded-full border px-2.5 py-1.5 shadow-lg backdrop-blur-md',
-          status === 'idle' && 'leaf-floating-assistant--idle',
-          (status === 'working' || status === 'tools') && 'leaf-floating-assistant--working',
+          'text-text-primary bg-surface-primary/90 border-border-light flex items-center gap-2 rounded-full border px-2.5 py-1.5 shadow-lg backdrop-blur-md',
         )}
+        data-leaf-assistant-floating
         data-status={status}
         role="status"
       >
         <AssistantFaceIcon
-          className="leaf-floating-assistant__face shrink-0"
+          className="shrink-0"
           mood={status === 'ready' ? 'happy' : 'neutral'}
           size={30}
         />
@@ -54,7 +53,10 @@ function FloatingAssistant({ index, latestMessage, isComposerFocused }: Floating
           <span className="text-text-secondary text-xs">{localize(statusKeys[status])}</span>
         </span>
         {(status === 'working' || status === 'tools') && (
-          <span className="leaf-floating-assistant__activity bg-text-secondary ml-0.5 size-1.5 shrink-0 rounded-full" />
+          <span
+            data-assistant-activity
+            className="bg-text-secondary ml-0.5 size-1.5 shrink-0 rounded-full"
+          />
         )}
       </div>
     </div>

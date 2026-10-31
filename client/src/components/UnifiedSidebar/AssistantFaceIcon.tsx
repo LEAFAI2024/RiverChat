@@ -6,30 +6,10 @@ type AssistantFaceIconProps = {
   size?: number;
 };
 
-/** Small, theme-aware assistant mark; expression paths can change without changing the entry. */
-export default function AssistantFaceIcon({
-  className,
-  mood = 'neutral',
-  size = 20,
-}: AssistantFaceIconProps) {
-  return (
-    <svg
-      aria-hidden="true"
-      focusable="false"
-      data-mood={mood}
-      width={size}
-      height={size}
-      viewBox="0 0 48 48"
-      className={className}
-    >
-      <rect x="1" y="1" width="46" height="46" rx="10" style={{ fill: 'var(--brand-leaf)' }} />
-      <path
-        d="M24 6.5c-9.8 0-17.5 6.7-17.5 15.8 0 5.7 2.9 10.2 8 13l-1.2 5.5 8-4c.9.2 1.8.3 2.7.3 9.8 0 17.5-6.7 17.5-15.8S33.8 6.5 24 6.5Z"
-        className="fill-surface-primary stroke-text-primary"
-        strokeWidth="2.4"
-        strokeLinejoin="round"
-      />
-      {mood === 'playful' ? (
+function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
+  switch (mood) {
+    case 'playful':
+      return (
         <>
           <path
             d="M15.8 20.5c1.4-2.2 3.7-2.2 5.1 0"
@@ -45,7 +25,9 @@ export default function AssistantFaceIcon({
             strokeLinecap="round"
           />
         </>
-      ) : mood === 'happy' ? (
+      );
+    case 'happy':
+      return (
         <>
           <path
             d="M15.8 21c1.4-2.3 3.7-2.3 5.1 0m5.2 0c1.4-2.3 3.7-2.3 5.1 0"
@@ -60,7 +42,9 @@ export default function AssistantFaceIcon({
             strokeLinejoin="round"
           />
         </>
-      ) : mood === 'sad' ? (
+      );
+    case 'sad':
+      return (
         <>
           <circle cx="18.2" cy="21" r="1.8" className="fill-text-primary" />
           <circle cx="29.8" cy="21" r="1.8" className="fill-text-primary" />
@@ -71,7 +55,9 @@ export default function AssistantFaceIcon({
             strokeLinecap="round"
           />
         </>
-      ) : mood === 'angry' ? (
+      );
+    case 'angry':
+      return (
         <>
           <path
             d="m15.8 18.2 5 1.8m11.4-1.8-5 1.8"
@@ -88,7 +74,9 @@ export default function AssistantFaceIcon({
             strokeLinecap="round"
           />
         </>
-      ) : (
+      );
+    default:
+      return (
         <>
           <circle cx="18.2" cy="21" r="1.8" className="fill-text-primary" />
           <circle cx="29.8" cy="21" r="1.8" className="fill-text-primary" />
@@ -99,7 +87,34 @@ export default function AssistantFaceIcon({
             strokeLinecap="round"
           />
         </>
-      )}
+      );
+  }
+}
+
+/** Small, theme-aware assistant mark; expression paths can change without changing the entry. */
+export default function AssistantFaceIcon({
+  className,
+  mood = 'neutral',
+  size = 20,
+}: AssistantFaceIconProps) {
+  return (
+    <svg
+      aria-hidden="true"
+      focusable="false"
+      data-mood={mood}
+      width={size}
+      height={size}
+      viewBox="0 0 48 48"
+      className={className}
+    >
+      <rect x="1" y="1" width="46" height="46" rx="10" fill="var(--brand-leaf)" />
+      <path
+        d="M24 6.5c-9.8 0-17.5 6.7-17.5 15.8 0 5.7 2.9 10.2 8 13l-1.2 5.5 8-4c.9.2 1.8.3 2.7.3 9.8 0 17.5-6.7 17.5-15.8S33.8 6.5 24 6.5Z"
+        className="fill-surface-primary stroke-text-primary"
+        strokeWidth="2.4"
+        strokeLinejoin="round"
+      />
+      <AssistantFaceExpression mood={mood} />
     </svg>
   );
 }

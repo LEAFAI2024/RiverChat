@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useNavigate } from 'react-router-dom';
-import { Button, Dialog, DialogContent, DialogTitle, Input } from '@librechat/client';
 import { ArrowRight, Check, ListTodo, MessageCircle, Search, UserRound, X } from 'lucide-react';
+import {
+  Button,
+  Input,
+  OGDialog as Dialog,
+  OGDialogContent as DialogContent,
+  OGDialogTitle as DialogTitle,
+} from '@librechat/client';
+import type { LeafSessionLifetime } from '../../../../data-provider/Leaf/session';
 import type { SelectedReference } from '../../Selection/work';
 import {
   captureLeafSession,
   isLeafSessionCurrent,
   subscribeLeafSession,
 } from '../../../../data-provider/Leaf/session';
-import type { LeafSessionLifetime } from '../../../../data-provider/Leaf/session';
 import { useWhatsAppAccounts, useWhatsAppChats } from '../../../../data-provider/Leaf/whatsapp';
 import { useCommunityContacts } from '../../../../data-provider/Leaf/communityContacts';
 import { MAX_WHATSAPP_REPLY_RECIPIENTS, referenceKey } from '../../Selection/work';
@@ -265,90 +271,152 @@ export default function SearchAndAttachDialog({
     <>
       <Dialog open={open && !sourcePreview} onOpenChange={changeOpen}>
         <DialogContent
-          className="border-border-medium flex max-h-[calc(100dvh-1rem)] max-w-2xl flex-col gap-3 overflow-hidden rounded-2xl border p-4 shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:p-5"
+          showCloseButton={false}
+          className="max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-2xl overflow-hidden p-0 sm:max-h-[calc(100dvh-2rem)]"
           aria-describedby={undefined}
         >
-          <div className="border-border-light flex items-center justify-between gap-3 border-b pb-3">
-            <div className="flex items-center gap-2.5">
-              <span className="bg-surface-secondary text-text-secondary flex size-9 items-center justify-center rounded-xl">
-                <Search className="size-4" aria-hidden="true" />
-              </span>
-              <DialogTitle>{localize('com_ui_leaf_search_attach')}</DialogTitle>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={localize('com_ui_close')}
-              onClick={() => changeOpen(false)}
-            >
-              <X className="size-4" aria-hidden="true" />
-            </Button>
-          </div>
-          <div className="border-border-medium bg-surface-primary focus-within:border-border-heavy flex min-h-12 items-center gap-3 rounded-xl border px-3 shadow-sm transition-colors">
-            <Search className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-            <Input
-              role="searchbox"
-              aria-label={localize('com_ui_leaf_search_placeholder')}
-              placeholder={localize('com_ui_leaf_search_placeholder')}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </div>
-          <div
-            className="flex gap-1 overflow-x-auto pb-1"
-            role="tablist"
-            aria-label={localize('com_ui_leaf_search_attach')}
-          >
-            {tabs.map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                id={`${searchId}-tab-${id}`}
-                ref={(element) => {
-                  tabButtons.current[id] = element;
-                }}
-                type="button"
-                role="tab"
-                aria-selected={tab === id}
-                aria-controls={`${searchId}-results`}
-                tabIndex={tab === id ? 0 : -1}
-                onClick={() => setTab(id)}
-                onKeyDown={(event) => {
-                  const currentIndex = tabs.findIndex((entry) => entry.id === tab);
-                  let nextIndex: number | undefined;
-                  if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
-                  if (event.key === 'ArrowLeft')
-                    nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
-                  if (event.key === 'Home') nextIndex = 0;
-                  if (event.key === 'End') nextIndex = tabs.length - 1;
-                  if (nextIndex === undefined) return;
-                  event.preventDefault();
-                  const nextTab = tabs[nextIndex].id;
-                  setTab(nextTab);
-                  tabButtons.current[nextTab]?.focus();
-                }}
-                className={`flex shrink-0 items-center gap-2 rounded-full px-3 py-1.5 text-sm transition-colors ${tab === id ? 'bg-surface-secondary text-text-primary font-medium' : 'text-text-secondary hover:bg-surface-hover'}`}
+          <div className="bg-surface-dialog border-border-light high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none rounded-theme-surface flex max-h-[calc(100dvh-1rem)] w-full flex-col gap-3 overflow-hidden border-(length:--theme-dialog-stroke) p-4 shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:p-5">
+            <div className="border-border-light flex items-center justify-between gap-3 border-b pb-3">
+              <div className="flex items-center gap-2.5">
+                <span className="bg-surface-secondary text-text-secondary flex size-9 items-center justify-center rounded-xl">
+                  <Search className="size-4" aria-hidden="true" />
+                </span>
+                <DialogTitle>{localize('com_ui_leaf_search_attach')}</DialogTitle>
+              </div>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={localize('com_ui_close')}
+                onClick={() => changeOpen(false)}
               >
-                <Icon className="size-4" aria-hidden="true" />
-                {label}
-              </button>
-            ))}
-          </div>
-          <div
-            id={`${searchId}-results`}
-            role="tabpanel"
-            aria-labelledby={`${searchId}-tab-${tab}`}
-            className="border-border-medium bg-surface-primary min-h-32 flex-1 overflow-y-auto rounded-xl border shadow-sm"
-            aria-live="polite"
-          >
-            {selectionErrorMessage && (
-              <p role="alert" className="text-text-secondary px-3 pt-2 text-sm">
-                {selectionErrorMessage}
-              </p>
-            )}
-            {query.trim().length > 0 ? (
-              tab === 'all' ? (
-                <div className="divide-y">
-                  <SearchCategory title={localize('com_ui_leaf_search_contacts')} Icon={UserRound}>
+                <X className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+            <div className="border-border-medium bg-surface-primary focus-within:border-border-heavy flex min-h-12 items-center gap-3 rounded-xl border px-3 shadow-sm transition-colors">
+              <Search className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+              <Input
+                role="searchbox"
+                aria-label={localize('com_ui_leaf_search_placeholder')}
+                placeholder={localize('com_ui_leaf_search_placeholder')}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </div>
+            <div
+              className="flex gap-1 overflow-x-auto pb-1"
+              role="tablist"
+              aria-label={localize('com_ui_leaf_search_attach')}
+            >
+              {tabs.map(({ id, label, Icon }) => (
+                <button
+                  key={id}
+                  id={`${searchId}-tab-${id}`}
+                  ref={(element) => {
+                    tabButtons.current[id] = element;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === id}
+                  aria-controls={`${searchId}-results`}
+                  tabIndex={tab === id ? 0 : -1}
+                  onClick={() => setTab(id)}
+                  onKeyDown={(event) => {
+                    const currentIndex = tabs.findIndex((entry) => entry.id === tab);
+                    let nextIndex: number | undefined;
+                    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
+                    if (event.key === 'ArrowLeft')
+                      nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+                    if (event.key === 'Home') nextIndex = 0;
+                    if (event.key === 'End') nextIndex = tabs.length - 1;
+                    if (nextIndex === undefined) return;
+                    event.preventDefault();
+                    const nextTab = tabs[nextIndex].id;
+                    setTab(nextTab);
+                    tabButtons.current[nextTab]?.focus();
+                  }}
+                  className={`flex shrink-0 items-center gap-2 rounded-full px-3 py-1.5 text-sm transition-colors ${tab === id ? 'bg-surface-secondary text-text-primary font-medium' : 'text-text-secondary hover:bg-surface-hover'}`}
+                >
+                  <Icon className="size-4" aria-hidden="true" />
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div
+              id={`${searchId}-results`}
+              role="tabpanel"
+              aria-labelledby={`${searchId}-tab-${tab}`}
+              className="border-border-medium bg-surface-primary min-h-32 flex-1 overflow-y-auto rounded-xl border shadow-sm"
+              aria-live="polite"
+            >
+              {selectionErrorMessage && (
+                <p role="alert" className="text-text-secondary px-3 pt-2 text-sm">
+                  {selectionErrorMessage}
+                </p>
+              )}
+              {query.trim().length > 0 && (
+                <>
+                  {tab === 'all' && (
+                    <div className="divide-y">
+                      <SearchCategory
+                        title={localize('com_ui_leaf_search_contacts')}
+                        Icon={UserRound}
+                      >
+                        <ContactResults
+                          userId={user?.id ?? ''}
+                          groupId={groupId}
+                          query={query}
+                          onChoose={chooseResult}
+                          pendingReferences={pendingReferences}
+                          onTogglePending={togglePending}
+                        />
+                      </SearchCategory>
+                      <SearchCategory title={localize('com_ui_leaf_search_tasks')} Icon={ListTodo}>
+                        <TaskResults
+                          key={`${groupId ?? ''}:${query}`}
+                          userId={accountId}
+                          groupId={groupId}
+                          query={query}
+                          onChoose={chooseResult}
+                          pendingReferences={pendingReferences}
+                          onTogglePending={togglePending}
+                          onPreview={setSourcePreview}
+                          page={taskPage}
+                          onPageChange={setTaskPage}
+                        />
+                      </SearchCategory>
+                      <SearchCategory
+                        title={localize('com_ui_leaf_work_type_work_order')}
+                        Icon={ListTodo}
+                      >
+                        <WorkOrderResults
+                          key={`${groupId ?? ''}:${query}`}
+                          userId={accountId}
+                          groupId={groupId}
+                          query={query}
+                          onChoose={chooseResult}
+                          pendingReferences={pendingReferences}
+                          onTogglePending={togglePending}
+                          onPreview={setSourcePreview}
+                          page={orderPage}
+                          onPageChange={setOrderPage}
+                          onSnapshotChanged={retirePendingOrders}
+                        />
+                      </SearchCategory>
+                      <SearchCategory
+                        title={localize('com_ui_leaf_search_whatsapp')}
+                        Icon={MessageCircle}
+                      >
+                        <WhatsAppResults
+                          userId={user?.id ?? ''}
+                          query={query}
+                          onChoose={chooseResult}
+                          pendingReferences={pendingReferences}
+                          onTogglePending={togglePending}
+                        />
+                      </SearchCategory>
+                    </div>
+                  )}
+                  {tab === 'contacts' && (
                     <ContactResults
                       userId={user?.id ?? ''}
                       groupId={groupId}
@@ -356,122 +424,71 @@ export default function SearchAndAttachDialog({
                       onChoose={chooseResult}
                       pendingReferences={pendingReferences}
                       onTogglePending={togglePending}
+                      showEmpty
                     />
-                  </SearchCategory>
-                  <SearchCategory title={localize('com_ui_leaf_search_tasks')} Icon={ListTodo}>
-                    <TaskResults
-                      key={`${groupId ?? ''}:${query}`}
-                      userId={accountId}
-                      groupId={groupId}
-                      query={query}
-                      onChoose={chooseResult}
-                      pendingReferences={pendingReferences}
-                      onTogglePending={togglePending}
-                      onPreview={setSourcePreview}
-                      page={taskPage}
-                      onPageChange={setTaskPage}
-                    />
-                  </SearchCategory>
-                  <SearchCategory
-                    title={localize('com_ui_leaf_work_type_work_order')}
-                    Icon={ListTodo}
-                  >
-                    <WorkOrderResults
-                      key={`${groupId ?? ''}:${query}`}
-                      userId={accountId}
-                      groupId={groupId}
-                      query={query}
-                      onChoose={chooseResult}
-                      pendingReferences={pendingReferences}
-                      onTogglePending={togglePending}
-                      onPreview={setSourcePreview}
-                      page={orderPage}
-                      onPageChange={setOrderPage}
-                      onSnapshotChanged={retirePendingOrders}
-                    />
-                  </SearchCategory>
-                  <SearchCategory
-                    title={localize('com_ui_leaf_search_whatsapp')}
-                    Icon={MessageCircle}
-                  >
+                  )}
+                  {tab === 'tasks' && (
+                    <>
+                      <SearchCategory title={localize('com_ui_leaf_search_tasks')} Icon={ListTodo}>
+                        <TaskResults
+                          key={`${groupId ?? ''}:${query}`}
+                          userId={accountId}
+                          groupId={groupId}
+                          query={query}
+                          onChoose={chooseResult}
+                          pendingReferences={pendingReferences}
+                          onTogglePending={togglePending}
+                          onPreview={setSourcePreview}
+                          page={taskPage}
+                          onPageChange={setTaskPage}
+                          showEmpty
+                        />
+                      </SearchCategory>
+                      <SearchCategory
+                        title={localize('com_ui_leaf_work_type_work_order')}
+                        Icon={ListTodo}
+                      >
+                        <WorkOrderResults
+                          key={`${groupId ?? ''}:${query}`}
+                          userId={accountId}
+                          groupId={groupId}
+                          query={query}
+                          onChoose={chooseResult}
+                          pendingReferences={pendingReferences}
+                          onTogglePending={togglePending}
+                          onPreview={setSourcePreview}
+                          page={orderPage}
+                          onPageChange={setOrderPage}
+                          onSnapshotChanged={retirePendingOrders}
+                          showEmpty
+                        />
+                      </SearchCategory>
+                    </>
+                  )}
+                  {tab === 'whatsapp' && (
                     <WhatsAppResults
                       userId={user?.id ?? ''}
                       query={query}
                       onChoose={chooseResult}
                       pendingReferences={pendingReferences}
                       onTogglePending={togglePending}
-                    />
-                  </SearchCategory>
-                </div>
-              ) : tab === 'contacts' ? (
-                <ContactResults
-                  userId={user?.id ?? ''}
-                  groupId={groupId}
-                  query={query}
-                  onChoose={chooseResult}
-                  pendingReferences={pendingReferences}
-                  onTogglePending={togglePending}
-                  showEmpty
-                />
-              ) : tab === 'tasks' ? (
-                <>
-                  <SearchCategory title={localize('com_ui_leaf_search_tasks')} Icon={ListTodo}>
-                    <TaskResults
-                      key={`${groupId ?? ''}:${query}`}
-                      userId={accountId}
-                      groupId={groupId}
-                      query={query}
-                      onChoose={chooseResult}
-                      pendingReferences={pendingReferences}
-                      onTogglePending={togglePending}
-                      onPreview={setSourcePreview}
-                      page={taskPage}
-                      onPageChange={setTaskPage}
                       showEmpty
                     />
-                  </SearchCategory>
-                  <SearchCategory
-                    title={localize('com_ui_leaf_work_type_work_order')}
-                    Icon={ListTodo}
-                  >
-                    <WorkOrderResults
-                      key={`${groupId ?? ''}:${query}`}
-                      userId={accountId}
-                      groupId={groupId}
-                      query={query}
-                      onChoose={chooseResult}
-                      pendingReferences={pendingReferences}
-                      onTogglePending={togglePending}
-                      onPreview={setSourcePreview}
-                      page={orderPage}
-                      onPageChange={setOrderPage}
-                      onSnapshotChanged={retirePendingOrders}
-                      showEmpty
-                    />
-                  </SearchCategory>
+                  )}
                 </>
-              ) : (
-                <WhatsAppResults
-                  userId={user?.id ?? ''}
-                  query={query}
-                  onChoose={chooseResult}
-                  pendingReferences={pendingReferences}
-                  onTogglePending={togglePending}
-                  showEmpty
-                />
-              )
-            ) : null}
-          </div>
-          {pendingReferences.length > 0 && (
-            <div className="border-border-light flex shrink-0 items-center justify-between gap-3 border-t pt-3">
-              <span className="text-text-secondary text-sm" aria-live="polite">
-                {pendingReferences.length}
-              </span>
-              <Button type="button" onClick={addPending}>
-                {localize('com_ui_add')} ({pendingReferences.length})
-              </Button>
+              )}
             </div>
-          )}
+            {pendingReferences.length > 0 && (
+              <div className="border-border-light flex shrink-0 items-center justify-between gap-3 border-t pt-3">
+                <span className="text-text-secondary text-sm" aria-live="polite">
+                  {pendingReferences.length}
+                </span>
+                <Button type="button" onClick={addPending}>
+                  {localize('com_ui_add')} ({pendingReferences.length})
+                </Button>
+              </div>
+            )}
+          </div>
         </DialogContent>
       </Dialog>
       {sourcePreview && (sourcePreview.kind === 'task' || sourcePreview.kind === 'work_order') && (
@@ -554,7 +571,7 @@ function SearchResultRow({
           aria-label={`${localize('com_ui_leaf_search_preview_source')}: ${label}`}
           title={localize('com_ui_leaf_search_preview_source')}
           onClick={() => onPreview(reference)}
-          className="size-10 shrink-0 rounded-full"
+          className="size-10 shrink-0"
         >
           <ArrowRight className="size-4" aria-hidden="true" />
         </Button>
@@ -1055,7 +1072,7 @@ function WhatsAppResults({
           </select>
         </label>
       )}
-      {rows.length ? (
+      {rows.length > 0 && (
         <ul className="divide-y">
           {rows.map((chat) => {
             const displayName =
@@ -1084,11 +1101,12 @@ function WhatsAppResults({
             );
           })}
         </ul>
-      ) : showEmpty ? (
+      )}
+      {rows.length === 0 && showEmpty && (
         <p role="status" className="text-text-secondary p-4 text-sm">
           {localize('com_ui_leaf_search_no_results')}
         </p>
-      ) : null}
+      )}
       {chats.hasNextPage && (
         <div className="border-t p-2 text-right">
           <Button

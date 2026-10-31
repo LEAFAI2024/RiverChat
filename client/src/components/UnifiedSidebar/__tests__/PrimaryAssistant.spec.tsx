@@ -85,7 +85,7 @@ describe('PrimaryAssistant', () => {
     expect(link.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
     expect(link.parentElement).toHaveClass('h-12', 'md:h-11');
     expect(link.querySelector('svg')).toHaveClass('size-9', 'md:size-7');
-    expect(link.querySelector('svg rect')).toHaveAttribute('style', 'fill: var(--brand-leaf);');
+    expect(link.querySelector('svg rect')).toHaveAttribute('fill', 'var(--brand-leaf)');
 
     fireEvent.click(link);
     expect(mockHandleNewChatClick).toHaveBeenCalledTimes(1);

@@ -1,12 +1,13 @@
-.leaf-floating-assistant--idle .leaf-floating-assistant__face {
+[data-leaf-assistant-floating][data-status='idle'] svg {
   animation: leaf-assistant-idle 3.4s ease-in-out infinite;
 }
 
-.leaf-floating-assistant--working .leaf-floating-assistant__face {
+[data-leaf-assistant-floating][data-status='working'] svg,
+[data-leaf-assistant-floating][data-status='tools'] svg {
   animation: leaf-assistant-work 0.75s ease-in-out infinite alternate;
 }
 
-.leaf-floating-assistant__activity {
+[data-assistant-activity] {
   animation: leaf-assistant-pulse 1.1s ease-in-out infinite;
 }
 
@@ -40,9 +41,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .leaf-floating-assistant--idle .leaf-floating-assistant__face,
-  .leaf-floating-assistant--working .leaf-floating-assistant__face,
-  .leaf-floating-assistant__activity {
+  [data-leaf-assistant-floating][data-status='idle'] svg,
+  [data-leaf-assistant-floating][data-status='working'] svg,
+  [data-leaf-assistant-floating][data-status='tools'] svg,
+  [data-assistant-activity] {
     animation: none;
   }
 }
