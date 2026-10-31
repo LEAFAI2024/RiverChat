@@ -137,6 +137,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   const [enabled, setEnabled] = useState(false);
   const [mediaReleased, setMediaReleased] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
+  const [failureCleanupPending, setFailureCleanupPending] = useState(false);
   const bootstrapAbort = useRef<AbortController>();
   const requestIdentity = useRef<string>();
   const bootstrapIdentity = canBootstrap
@@ -397,6 +398,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         setEnabled(false);
         return;
       }
+      setFailureCleanupPending(true);
       void owned.close().then(
         () => {
           if (session.current === owned) {
@@ -404,8 +406,10 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
             session.current = undefined;
             setEnabled(false);
           }
+          setFailureCleanupPending(false);
         },
         (error) => {
+          setFailureCleanupPending(false);
           if (session.current !== owned) return;
           setMediaReleased(owned.isMediaReleased());
           if (owned.isReleased()) session.current = undefined;
@@ -662,7 +666,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     enabled,
     listening: state === 'ready' || state === 'speaking',
     available: (!!context || !!canBootstrap) && !nativeBusy,
-    busy: state === 'closing' || bootstrapping,
+    busy: state === 'closing' || bootstrapping || failureCleanupPending,
     status,
     unavailableReason,
     setNativeBusy,

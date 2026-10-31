@@ -681,14 +681,39 @@ it('turns the voice button off immediately when readiness times out while cleanu
   fireEvent.click(screen.getByText('Toggle'));
 
   await waitFor(() => expect(mockReady).toHaveBeenCalledTimes(1));
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    mockTranslations.com_ui_voice_failed,
-  );
+  expect(await screen.findByRole('alert')).toHaveTextContent(mockTranslations.com_ui_voice_failed);
   expect(screen.getByText('Microphone mode')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Start voice conversation' })).toBeEnabled();
+  const start = screen.getByRole('button', { name: 'Start voice conversation' });
+  expect(start).toBeDisabled();
+  expect(start).toHaveAttribute('aria-pressed', 'false');
   expect(mockClose).toHaveBeenCalledWith('session');
 
   await act(async () => finishClose?.());
+
+  expect(start).toBeEnabled();
+});
+
+it('retries failed voice cleanup before creating another session', async () => {
+  mockReady.mockRejectedValueOnce(new Error('VOICE_READY_TIMEOUT'));
+  mockClose.mockRejectedValueOnce(new Error('close failed'));
+  render(
+    <NaturalVoiceProvider index={37}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+
+  fireEvent.click(screen.getByText('Toggle'));
+
+  expect(await screen.findByText(mockTranslations.com_ui_voice_cleanup_failed)).toBeVisible();
+  const start = screen.getByRole('button', { name: 'Start voice conversation' });
+  expect(start).toBeEnabled();
+  fireEvent.click(start);
+
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(2));
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Start voice conversation' }));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+  expect(mockCreate).toHaveBeenCalledTimes(2);
 });
 
 it.each(['server', 'media'])(
@@ -708,9 +733,8 @@ it.each(['server', 'media'])(
       mockTranslations.com_ui_voice_cleanup_failed,
     );
     expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false');
-    expect(
-      screen.getByText('Microphone mode'),
-    ).toBeVisible();
+    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('Microphone mode')).toBeVisible();
     fireEvent.click(screen.getByText('Toggle'));
     await waitFor(() => expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false'));
     expect(mockCreate).toHaveBeenCalledTimes(1);
