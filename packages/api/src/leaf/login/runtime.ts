@@ -88,9 +88,14 @@ import {
   createAdministrativeHandoffListControls,
 } from '../handoff/admin';
 import {
+  createLeafReportGenerationTool,
+  isLeafReportGenerationConfigured,
+} from '../mcp/report-generation';
+import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
 } from '../workorders/permissions';
+import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
@@ -100,7 +105,6 @@ import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp'
 import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
 import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
-import { createLeafReportGenerationTool } from '../mcp/report-generation';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import { FoundationError, validateContext } from '../foundation/types';
 import { createWorkHandoffServiceResolver } from '../handoff/runtime';
@@ -110,7 +114,6 @@ import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { LeafTaskMutationService } from '../work/task-mutations';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
-import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 import { LeafCompanyFormClient } from '../company-data/client';
 import { createLeafNativeUserProvisioner } from './provision';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
@@ -1206,15 +1209,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           return remoteClient.call(name, input, owner);
         };
         const assistantTools: StructuredToolInterface[] = createLeafRemoteTools(remotePort);
-        const allowInsecureReportTestApi = options.env.LEAF_REPORT_GENERATION_TEST_HTTP === 'true';
-        if (
-          options.env.LEAF_REPORT_GENERATION_URL &&
-          (allowInsecureReportTestApi || options.env.LEAF_REPORT_GENERATION_TOKEN)
-        ) {
+        const reportConfig = {
+          serviceUrl: options.env.LEAF_REPORT_GENERATION_URL,
+          serviceToken: options.env.LEAF_REPORT_GENERATION_TOKEN,
+        };
+        if (isLeafReportGenerationConfigured(reportConfig)) {
           assistantTools.push(
             createLeafReportGenerationTool(
-              options.env.LEAF_REPORT_GENERATION_URL,
-              options.env.LEAF_REPORT_GENERATION_TOKEN,
+              reportConfig.serviceUrl,
+              reportConfig.serviceToken,
               async (groupId) => {
                 await ready;
                 await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
@@ -1231,7 +1234,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
                 });
               },
               undefined,
-              { allowInsecureTestApi: allowInsecureReportTestApi },
             ),
           );
         }

@@ -8,13 +8,12 @@ current user's work-order read right and Group membership before sending a repor
 supplies the inclusive date range; the tool creates one report job, polls only that job, and returns
 Markdown content with signed PDF and Markdown links after success. It does not retry job creation.
 
-For the temporary test-console endpoint only, set `LEAF_REPORT_GENERATION_TEST_HTTP=true` and
-`LEAF_REPORT_GENERATION_URL=http://54.218.143.104:8081`; a bearer token is not used in this mode.
-This mode calls `/report-generation/jobs` and reads Markdown/PDF from its `/file` endpoint. It is
-disabled by default and restricted to this exact host and port. It sends Group/date report requests
-and receives report contents without transport encryption; use only for non-sensitive test data,
-never production data. Unset the flag and use the authenticated HTTPS `/report-jobs` service for
-normal operation.
+The temporary HTTP test-console contract is exercised only by isolated unit tests. It is not
+available through authenticated assistant runtime configuration: `LEAF_REPORT_GENERATION_TEST_HTTP`
+does not enable or alter the runtime tool. The runtime installs `leaf_generate_report` only when
+both `LEAF_REPORT_GENERATION_URL` and `LEAF_REPORT_GENERATION_TOKEN` are configured, and the
+service URL must use HTTPS. The source-specific `/report-generation/jobs` contract, including any
+Group/date report-type conventions, is not treated as the production report API contract.
 
 The production report service must be deployed with `REPORT_API_TOKEN` and
 `REPORT_ARTIFACT_SIGNING_SECRET` (each at least 32 characters). Job creation, listing and status

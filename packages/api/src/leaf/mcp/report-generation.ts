@@ -53,6 +53,12 @@ export class ReportGenerationError extends Error {
   }
 }
 
+export function isLeafReportGenerationConfigured(
+  config: { serviceUrl?: string; serviceToken?: string },
+): config is { serviceUrl: string; serviceToken: string } {
+  return Boolean(config.serviceUrl && config.serviceToken);
+}
+
 function reportServiceOrigin(value: string): URL {
   let url: URL;
   try {
@@ -204,7 +210,7 @@ export function createLeafReportGenerationTool(
   return new DynamicStructuredTool({
     name: 'leaf_generate_report',
     description:
-      'Generate a source report for an authorized Group using inclusive ISO dates (YYYY-MM-DD). The source selects daily, weekly (2–7 days), or monthly (full calendar month for Group 764). Returns Markdown and the API-provided PDF and Markdown links.',
+      'Generate a source report for an authorized Group using inclusive ISO dates (YYYY-MM-DD). The report API determines the report type and period from the requested dates. Returns Markdown and the API-provided PDF and Markdown links.',
     schema: reportInput,
     func: async ({ groupId, dateFrom, dateTo }) => {
       try {

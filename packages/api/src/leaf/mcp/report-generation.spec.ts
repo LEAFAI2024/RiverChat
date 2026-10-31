@@ -1,4 +1,7 @@
-import { createLeafReportGenerationTool } from './report-generation';
+import {
+  createLeafReportGenerationTool,
+  isLeafReportGenerationConfigured,
+} from './report-generation';
 
 const serviceUrl = 'https://reports.example.com';
 const serviceToken = 'test-report-api-token-is-at-least-thirty-two';
@@ -10,6 +13,15 @@ const input = {
 };
 const markdownPath = `/report-artifacts/${jobId}/markdown?expires=1792700000&signature=${'a'.repeat(64)}`;
 const pdfPath = `/report-artifacts/${jobId}/pdf?expires=1792700000&signature=${'b'.repeat(64)}`;
+
+test('requires both the secured API URL and bearer token to install the assistant runtime tool', () => {
+  expect(
+    isLeafReportGenerationConfigured({
+      serviceUrl: 'http://54.218.143.104:8081',
+    }),
+  ).toBe(false);
+  expect(isLeafReportGenerationConfigured({ serviceUrl, serviceToken })).toBe(true);
+});
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
