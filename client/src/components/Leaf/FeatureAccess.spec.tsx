@@ -186,24 +186,24 @@ it.each(routes)('mounts the actual direct route %s with both permissions', (path
   memoryRouter.dispose();
 });
 
-it.each([
-  ['/calendar', PermissionTypes.LEAF_CALENDAR],
-  ['/email', PermissionTypes.LEAF_EMAIL],
-] as const)('explicitly denies the planned %s route even with both permissions', (path, type) => {
-  mockAuth.mockReturnValue(authFor(type, { USE: true, READ: true }));
-  const memoryRouter = createMemoryRouter(router.routes, { initialEntries: [path] });
-  const view = render(
-    <AuthContext.Provider value={mockAuth()}>
-      <RouterProvider router={memoryRouter} />
-    </AuthContext.Provider>,
-  );
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
-  expect(mockMount).not.toHaveBeenCalled();
-  view.unmount();
-  memoryRouter.dispose();
-});
+it.each([['/calendar', PermissionTypes.LEAF_CALENDAR]] as const)(
+  'explicitly denies the planned %s route even with both permissions',
+  (path, type) => {
+    mockAuth.mockReturnValue(authFor(type, { USE: true, READ: true }));
+    const memoryRouter = createMemoryRouter(router.routes, { initialEntries: [path] });
+    const view = render(
+      <AuthContext.Provider value={mockAuth()}>
+        <RouterProvider router={memoryRouter} />
+      </AuthContext.Provider>,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
+    expect(mockMount).not.toHaveBeenCalled();
+    view.unmount();
+    memoryRouter.dispose();
+  },
+);
 
-it.each([PermissionTypes.LEAF_CALENDAR, PermissionTypes.LEAF_EMAIL] as const)(
+it.each([PermissionTypes.LEAF_CALENDAR] as const)(
   'never mounts planned %s children even with granted bits',
   (type) => {
     mockAuth.mockReturnValue(authFor(type, { USE: true, READ: true }));

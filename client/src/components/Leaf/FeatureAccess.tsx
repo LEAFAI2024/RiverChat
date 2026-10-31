@@ -7,10 +7,7 @@ import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useLocalize from '~/hooks/useLocalize';
 
 function isImplementedFeature(permissionType: LeafFeaturePermissionType) {
-  return (
-    permissionType !== PermissionTypes.LEAF_CALENDAR &&
-    permissionType !== PermissionTypes.LEAF_EMAIL
-  );
+  return permissionType !== PermissionTypes.LEAF_CALENDAR;
 }
 
 export function useFeatureAccess(permissionType: LeafFeaturePermissionType, leafOnly = false) {

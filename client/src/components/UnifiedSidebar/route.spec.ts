@@ -1,8 +1,8 @@
 import { getNextcloudActiveLinkId } from './route';
 
 it.each([
-  ['/nextcloud/email', 'nextcloud-email'],
-  ['/nextcloud/email/', 'nextcloud-email'],
+  ['/email', 'leaf-email'],
+  ['/email/', 'leaf-email'],
   ['/nextcloud/files', 'nextcloud-files'],
   ['/nextcloud/calendar', 'nextcloud-calendar'],
   ['/c/new', undefined],

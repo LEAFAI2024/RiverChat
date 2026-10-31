@@ -61,18 +61,16 @@ describe('settings registry', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it('shows Nextcloud role access controls to admins only', () => {
-    const entry = registry.find((setting) => setting.id === 'nextcloudAccess');
+  it('shows company mailbox management to admins only', () => {
+    const entry = registry.find((setting) => setting.id === 'companyMailboxes');
     expect(entry).toMatchObject({ tab: 'general', section: 'admin' });
     expect(entry?.show?.(settingsContext)).toBe(false);
     expect(entry?.show?.({ ...settingsContext, isAdmin: true })).toBe(true);
   });
 
-  it('shows the Email account connection only with Nextcloud Email access', () => {
-    const entry = registry.find((setting) => setting.id === 'nextcloudEmailConnection');
-    expect(entry).toMatchObject({ tab: 'account', section: 'connections' });
-    expect(entry?.show?.(settingsContext)).toBe(false);
-    expect(entry?.show?.({ ...settingsContext, hasNextcloudEmailAccess: true })).toBe(true);
+  it('does not expose retired Nextcloud email settings', () => {
+    expect(registry.find((setting) => setting.id === 'nextcloudAccess')).toBeUndefined();
+    expect(registry.find((setting) => setting.id === 'nextcloudEmailConnection')).toBeUndefined();
   });
 
   it('references a valid tab and section for every entry', () => {

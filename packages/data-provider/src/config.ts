@@ -2823,6 +2823,23 @@ export const isAllDataRetention = (mode?: RetentionMode | null): boolean =>
 export const isForcedTemporaryRetention = (mode?: RetentionMode | null): boolean =>
   mode === RetentionMode.EPHEMERAL;
 
+export const roundcubeUrlSchema = z
+  .string()
+  .url()
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return (
+        !url.username &&
+        !url.password &&
+        (url.protocol === 'https:' ||
+          (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))
+      );
+    } catch {
+      return false;
+    }
+  });
+
 export const interfaceSchema = z
   .object({
     theme: deploymentThemeSchema.optional(),
@@ -2841,6 +2858,8 @@ export const interfaceSchema = z
     /** Shows the generic disclaimer and policy links beneath the welcome screen's
      *  composer. A configured `customFooter` still renders when this is false. */
     landingFooter: z.boolean().optional(),
+    /** Roundcube webmail URL, configured by the deployment administrator. */
+    roundcubeUrl: roundcubeUrlSchema.optional(),
     /** Optional Nextcloud app URLs. Role permissions independently control visibility. */
     nextcloud: z
       .object({

@@ -93,9 +93,9 @@ beforeEach(() => {
   mockStartupConfig = { interface: {} };
 });
 
-it('shows Nextcloud app links from role access even before instance URLs are configured', () => {
+it('shows email and file links from their separate role access', () => {
   const auth = authFor('MANAGER');
-  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_EMAIL] = { USE: true, READ: true };
+  auth.roles.MANAGER.permissions[PermissionTypes.LEAF_EMAIL] = { USE: true, READ: true };
   auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_FILES] = { USE: true, READ: true };
   auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_CALENDAR] = {
     USE: true,
@@ -104,17 +104,15 @@ it('shows Nextcloud app links from role access even before instance URLs are con
   mockAuthContext.mockReturnValue(auth);
 
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
-  expect(result.current.map(({ id }) => id)).toContain('nextcloud-email');
+  expect(result.current.map(({ id }) => id)).toContain('leaf-email');
   expect(result.current.map(({ id }) => id)).toContain('nextcloud-files');
   expect(result.current.map(({ id }) => id)).toContain('nextcloud-calendar');
-  expect(result.current.find(({ id }) => id === 'nextcloud-email')?.title).toBe(
-    'com_ui_nextcloud_email',
-  );
-  result.current.find(({ id }) => id === 'nextcloud-email')?.onClick?.();
-  expect(mockNavigate).toHaveBeenCalledWith('/nextcloud/email');
+  expect(result.current.find(({ id }) => id === 'leaf-email')?.title).toBe('com_ui_email_title');
+  result.current.find(({ id }) => id === 'leaf-email')?.onClick?.();
+  expect(mockNavigate).toHaveBeenCalledWith('/email');
 
   const updatedAuth = authFor('MANAGER');
-  updatedAuth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_EMAIL] = {
+  updatedAuth.roles.MANAGER.permissions[PermissionTypes.LEAF_EMAIL] = {
     USE: true,
     READ: false,
   };
@@ -124,16 +122,16 @@ it('shows Nextcloud app links from role access even before instance URLs are con
   };
   mockAuthContext.mockReturnValue(updatedAuth);
   rerender();
-  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-email');
+  expect(result.current.map(({ id }) => id)).not.toContain('leaf-email');
   expect(result.current.map(({ id }) => id)).toContain('nextcloud-files');
 });
 
 it('does not expose Nextcloud links when role data or permissions are missing', () => {
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
-  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-email');
+  expect(result.current.map(({ id }) => id)).not.toContain('leaf-email');
   mockAuthContext.mockReturnValue({ ...authFor('USER'), roles: undefined });
   rerender();
-  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-email');
+  expect(result.current.map(({ id }) => id)).not.toContain('leaf-email');
 });
 
 it.each(['ADMIN', 'USER', 'STAFF'])('uses the permissions of the %s role', (role) => {

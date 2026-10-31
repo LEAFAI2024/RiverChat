@@ -43,12 +43,12 @@ export default function useUnifiedSidebarLinks() {
   const hasNotebookAccess = useFeatureAccess(PermissionTypes.LEAF_NOTEBOOK);
   const hasWhatsAppAccess = useFeatureAccess(PermissionTypes.LEAF_WHATSAPP, true);
   const hasContactsAccess = useFeatureAccess(PermissionTypes.LEAF_CONTACTS, true);
-  const hasNextcloudEmailAccess = useHasAccess({
-    permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
+  const hasEmailAccess = useHasAccess({
+    permissionType: PermissionTypes.LEAF_EMAIL,
     permission: Permissions.USE,
   });
-  const canReadNextcloudEmail = useHasAccess({
-    permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
+  const canReadEmail = useHasAccess({
+    permissionType: PermissionTypes.LEAF_EMAIL,
     permission: Permissions.READ,
   });
   const hasNextcloudFilesAccess = useHasAccess({
@@ -123,14 +123,14 @@ export default function useUnifiedSidebarLinks() {
     };
 
     const featureLinks: NavLink[] = [
-      ...(hasNextcloudEmailAccess && canReadNextcloudEmail
+      ...(hasEmailAccess && canReadEmail
         ? [
             {
-              title: 'com_ui_nextcloud_email',
+              title: 'com_ui_email_title',
               label: '',
               icon: Mail,
-              id: 'nextcloud-email',
-              onClick: () => navigate('/nextcloud/email'),
+              id: 'leaf-email',
+              onClick: () => navigate('/email'),
             } satisfies NavLink,
           ]
         : []),
@@ -256,9 +256,9 @@ export default function useUnifiedSidebarLinks() {
     hasNotebookAccess,
     hasWhatsAppAccess,
     hasContactsAccess,
-    hasNextcloudEmailAccess,
+    hasEmailAccess,
     hasNextcloudFilesAccess,
-    canReadNextcloudEmail,
+    canReadEmail,
     canReadNextcloudFiles,
     hasNextcloudCalendarAccess,
     canReadNextcloudCalendar,

@@ -11,7 +11,7 @@ import {
 } from '~/components/Auth';
 import WhatsAppWorkspace from '~/components/Leaf/WhatsApp/Workspace';
 import CalendarPage from '~/components/Leaf/Nextcloud/CalendarPage';
-import EmailPage from '~/components/Leaf/Nextcloud/EmailPage';
+import EmailPage from '~/components/Leaf/Email/Workspace';
 import FilesPage from '~/components/Leaf/Nextcloud/FilesPage';
 import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import FeatureAccess from '~/components/Leaf/FeatureAccess';
@@ -153,7 +153,7 @@ export const router = createBrowserRouter(
                   element: <ChatRoute />,
                 },
                 {
-                  path: 'nextcloud/email',
+                  path: 'email',
                   element: <EmailPage />,
                 },
                 {
@@ -242,14 +242,6 @@ export const router = createBrowserRouter(
                   path: 'calendar',
                   element: (
                     <FeatureAccess permissionType={PermissionTypes.LEAF_CALENDAR}>
-                      {null}
-                    </FeatureAccess>
-                  ),
-                },
-                {
-                  path: 'email',
-                  element: (
-                    <FeatureAccess permissionType={PermissionTypes.LEAF_EMAIL}>
                       {null}
                     </FeatureAccess>
                   ),
