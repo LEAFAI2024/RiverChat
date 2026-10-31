@@ -11,6 +11,9 @@ at the start of each task. Apply it alongside this file and existing authorizati
 worktree, verification, and public PR rules remain in force. A candidate branch copy of the policy
 does not by itself authorize integration or deployment.
 
+For RiverChat work, follow the [development and delivery SOP](docs/riverchat/governance/development-delivery-sop-20261101.md)
+and the [worktree and branch cleanup SOP](docs/riverchat/governance/worktree-branch-closeout-sop-20261101.md).
+
 ## Branching and pull requests
 
 Normally branch off `dev` and target `dev`; `gh pr create` defaults to `main`, so pass `--base dev`
