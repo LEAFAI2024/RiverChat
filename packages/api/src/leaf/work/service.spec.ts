@@ -14,6 +14,40 @@ const context: AuthContext = {
 };
 
 describe('LeafWorkService bounded batch', () => {
+  test('lists shared Group Tasks only after the authorized read check', async () => {
+    const db = { query: jest.fn() };
+    const withAuthorizedGroupRead = jest
+      .fn()
+      .mockRejectedValueOnce(new FoundationError('PERMISSION_DENIED'))
+      .mockImplementationOnce((_context, _groupId, read) => read(db));
+    const tasks = jest.fn().mockResolvedValue({
+      scope: 'authorized_group_system_captures',
+      tasks: [],
+      page: { unit: 'tasks', limit: 25, offset: 0, total: 0, hasMore: false },
+    });
+    const service = new LeafWorkService(
+      { withAuthorizedGroupRead } as unknown as LeafWorkStore,
+      null,
+      null,
+      { searchTasks: tasks } as unknown as LeafSystemWorkSync,
+    );
+    const input = {
+      query: 'inspection',
+      status: 'pending',
+      limit: 25,
+      offset: 0,
+    };
+    await expect(service.systemTasks(context, '764', input)).rejects.toThrow('PERMISSION_DENIED');
+    expect(tasks).not.toHaveBeenCalled();
+    await expect(service.systemTasks(context, '764', input)).resolves.toMatchObject({
+      scope: 'authorized_group_system_captures',
+      page: { unit: 'tasks', total: 0 },
+    });
+    expect(tasks).toHaveBeenCalledWith('764', input, db);
+    await expect(service.systemTasks(context, '0764', input)).rejects.toThrow('INVALID_WORK_ID');
+    expect(tasks).toHaveBeenCalledTimes(1);
+  });
+
   test('guards a shared Task read and never substitutes an account capture', async () => {
     const db = { query: jest.fn() };
     const getTask = jest.fn();
@@ -21,7 +55,11 @@ describe('LeafWorkService bounded batch', () => {
       .fn()
       .mockRejectedValueOnce(new FoundationError('PERMISSION_DENIED'))
       .mockImplementation((_owner, _group, read) => read(db));
-    const snapshot = { scope: 'authorized_group_system_captures', groupId: '764', taskId: 2124 };
+    const snapshot = {
+      scope: 'authorized_group_system_captures',
+      groupId: '764',
+      taskId: 2124,
+    };
     const getTaskForTenant = jest
       .fn()
       .mockResolvedValueOnce(snapshot)
@@ -102,7 +140,11 @@ describe('LeafWorkService bounded batch', () => {
         lastSourceReadAt: null,
       },
     });
-    expect(search).toHaveBeenCalledWith(context, { groupId: '764', limit: 50, offset: 0 });
+    expect(search).toHaveBeenCalledWith(context, {
+      groupId: '764',
+      limit: 50,
+      offset: 0,
+    });
   });
 
   test('rejects invalid local date ranges before a database read', async () => {
@@ -161,7 +203,10 @@ describe('LeafWorkService bounded batch', () => {
           integrity === 'verified'
             ? {
                 assigned_admin: assignedAdmin,
-                ai_tasks: { clause_urgency_level: urgencyLevel, clause_urgency_score: 80 },
+                ai_tasks: {
+                  clause_urgency_level: urgencyLevel,
+                  clause_urgency_score: 80,
+                },
               }
             : null,
         source_tool: 'list_tasks',
@@ -181,7 +226,13 @@ describe('LeafWorkService bounded batch', () => {
     ];
     const search = jest.fn().mockResolvedValue({
       tasks,
-      page: { unit: 'tasks', limit: 50, offset: 0, total: tasks.length, hasMore: false },
+      page: {
+        unit: 'tasks',
+        limit: 50,
+        offset: 0,
+        total: tasks.length,
+        hasMore: false,
+      },
     });
     const service = new LeafWorkService({ search } as unknown as LeafWorkStore, null);
 
@@ -247,10 +298,17 @@ describe('LeafWorkService bounded batch', () => {
         sourceReadAt: new Date(),
       };
     });
-    const store = { authorize, capture, recordFailure } as unknown as LeafWorkStore;
+    const store = {
+      authorize,
+      capture,
+      recordFailure,
+    } as unknown as LeafWorkStore;
     const client = { getTask } as unknown as LeafWorkClient;
     const service = new LeafWorkService(store, client);
-    const result = await service.captureExactIds(context, { groupId: '764', taskIds: [1, 2] });
+    const result = await service.captureExactIds(context, {
+      groupId: '764',
+      taskIds: [1, 2],
+    });
     expect(result).toEqual({
       completeness: 'bounded_exact_ids',
       results: [
@@ -268,7 +326,9 @@ describe('LeafWorkService bounded batch', () => {
     const store = {
       authorize: jest.fn().mockRejectedValue(new Error('PERMISSION_DENIED')),
     } as unknown as LeafWorkStore;
-    const service = new LeafWorkService(store, { getTask } as unknown as LeafWorkClient);
+    const service = new LeafWorkService(store, {
+      getTask,
+    } as unknown as LeafWorkClient);
     await expect(
       service.captureExactIds(context, { groupId: '764', taskIds: [1] }),
     ).rejects.toThrow('PERMISSION_DENIED');
@@ -287,7 +347,9 @@ describe('LeafWorkService bounded batch', () => {
       capture: jest.fn().mockRejectedValue(new FoundationError('SESSION_INVALID')),
       recordFailure: jest.fn(),
     } as unknown as LeafWorkStore;
-    const service = new LeafWorkService(store, { getTask } as unknown as LeafWorkClient);
+    const service = new LeafWorkService(store, {
+      getTask,
+    } as unknown as LeafWorkClient);
     await expect(
       service.captureExactIds(context, { groupId: '764', taskIds: [1] }),
     ).rejects.toThrow('SESSION_INVALID');
@@ -306,7 +368,9 @@ describe('LeafWorkService bounded batch', () => {
       capture: jest.fn().mockRejectedValue(new Error('database unavailable')),
       recordFailure: jest.fn(),
     } as unknown as LeafWorkStore;
-    const service = new LeafWorkService(store, { getTask } as unknown as LeafWorkClient);
+    const service = new LeafWorkService(store, {
+      getTask,
+    } as unknown as LeafWorkClient);
     await expect(
       service.captureExactIds(context, { groupId: '764', taskIds: [1] }),
     ).resolves.toEqual({
@@ -330,7 +394,11 @@ describe('LeafWorkService bounded batch', () => {
     const capture = jest.fn();
     const recordFailure = jest.fn();
     const getTask = jest.fn();
-    const store = { authorize, capture, recordFailure } as unknown as LeafWorkStore;
+    const store = {
+      authorize,
+      capture,
+      recordFailure,
+    } as unknown as LeafWorkStore;
     const client = { getTask } as unknown as LeafWorkClient;
     const service = new LeafWorkService(store, client);
     const taskIds = Array.from({ length: 101 }, (_, index) => index + 1);
@@ -409,7 +477,10 @@ describe('LeafWorkService Group synchronization', () => {
       captureWorkOrder: jest.fn().mockResolvedValue('capture-1016'),
     } as unknown as LeafWorkStore;
     const readExact = jest.fn().mockResolvedValue(source);
-    const service = new LeafWorkService(store, null, { readExact, listIds: jest.fn() });
+    const service = new LeafWorkService(store, null, {
+      readExact,
+      listIds: jest.fn(),
+    });
 
     await expect(service.syncCapturedWorkOrders(context, '764')).resolves.toEqual({
       status: 'completed',
@@ -474,7 +545,10 @@ describe('LeafWorkService Group synchronization', () => {
       .fn()
       .mockResolvedValueOnce(source)
       .mockRejectedValueOnce(new FoundationError('WORK_SOURCE_TRANSPORT_FAILED'));
-    const service = new LeafWorkService(store, null, { readExact, listIds: jest.fn() });
+    const service = new LeafWorkService(store, null, {
+      readExact,
+      listIds: jest.fn(),
+    });
 
     await expect(service.syncCapturedWorkOrders(context, '764')).resolves.toEqual({
       status: 'partial',
@@ -497,13 +571,26 @@ describe('LeafWorkService Group synchronization', () => {
       capture: jest.fn().mockResolvedValue('task-capture'),
       captureWorkOrder: jest.fn(),
     } as unknown as LeafWorkStore;
-    const task = { ai_tasks_id: 2061, id_group: 764, name: 'Inspect', status: 'pending' };
-    const subtask = { ai_subtasks_id: 8, ai_tasks_id: 2061, id_work_order: 1142 };
+    const task = {
+      ai_tasks_id: 2061,
+      id_group: 764,
+      name: 'Inspect',
+      status: 'pending',
+    };
+    const subtask = {
+      ai_subtasks_id: 8,
+      ai_tasks_id: 2061,
+      id_work_order: 1142,
+    };
     const source = {
       task,
       subtasks: [subtask],
       subtasksComplete: true,
-      sourcePayload: { ai_tasks: task, ai_subtasks: [subtask], assigned_admin: null },
+      sourcePayload: {
+        ai_tasks: task,
+        ai_subtasks: [subtask],
+        assigned_admin: null,
+      },
       sourceTool: 'get_ai_task_details' as const,
       sourceReadAt: new Date(),
     };
@@ -534,7 +621,10 @@ describe('LeafWorkService Group synchronization', () => {
       context,
       '764',
       'run-refs-only',
-      expect.objectContaining({ lastErrorCode: 'SOURCE_UNAVAILABLE', workOrderTotal: null }),
+      expect.objectContaining({
+        lastErrorCode: 'SOURCE_UNAVAILABLE',
+        workOrderTotal: null,
+      }),
     );
   });
 
@@ -630,7 +720,12 @@ describe('LeafWorkService Group synchronization', () => {
       capture: jest.fn().mockResolvedValue('task-capture'),
       captureWorkOrder: jest.fn(),
     } as unknown as LeafWorkStore;
-    const task = { ai_tasks_id: 2061, id_group: 764, name: 'Inspect', status: 'pending' };
+    const task = {
+      ai_tasks_id: 2061,
+      id_group: 764,
+      name: 'Inspect',
+      status: 'pending',
+    };
     const client = {
       listTaskIds: jest.fn().mockResolvedValue({
         ids: [2061],
@@ -732,7 +827,10 @@ describe('LeafWorkService Group synchronization', () => {
       context,
       '764',
       'run-2',
-      expect.objectContaining({ lastErrorCode: 'SOURCE_TOTAL_CHANGED', taskHasMore: null }),
+      expect.objectContaining({
+        lastErrorCode: 'SOURCE_TOTAL_CHANGED',
+        taskHasMore: null,
+      }),
     );
   });
 
@@ -779,7 +877,13 @@ describe('LeafWorkService Group synchronization', () => {
     expect(started).toMatchObject({ runId: 'run-3', status: 'running' });
     expect(store.finishGroupSyncRun).not.toHaveBeenCalled();
     if (!releasePage) throw new Error('TEST_PAGE_PROMISE_UNAVAILABLE');
-    releasePage({ ids: [], total: 0, hasMore: false, nextCursor: null, snapshotAt: 's' });
+    releasePage({
+      ids: [],
+      total: 0,
+      hasMore: false,
+      nextCursor: null,
+      snapshotAt: 's',
+    });
     await expect(started.completion).resolves.toMatchObject({
       status: 'completed',
       tasks: { total: 0, captured: 0 },

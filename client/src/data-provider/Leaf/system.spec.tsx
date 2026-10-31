@@ -2,11 +2,15 @@ import React from 'react';
 import { dataService } from 'librechat-data-provider';
 import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { LeafSystemWorkTask } from 'librechat-data-provider';
-import { systemTaskEditorValue, useLeafSystemWorkTask } from './system';
+import type { LeafSystemWorkTask, LeafSystemWorkTasksResponse } from 'librechat-data-provider';
+import { systemTaskEditorValue, useLeafSystemWorkTask, useLeafSystemWorkTasks } from './system';
 import { beginLeafSession, lockActiveLeafSession } from './session';
 
-const child = { ai_subtasks_id: 9512, ai_tasks_id: 2124, action: 'Contact contractor' };
+const child = {
+  ai_subtasks_id: 9512,
+  ai_tasks_id: 2124,
+  action: 'Contact contractor',
+};
 const snapshot: LeafSystemWorkTask = {
   scope: 'authorized_group_system_captures',
   sourceCompleteness: 'complete',
@@ -27,7 +31,11 @@ test('projects real shared task data without inventing account capture metadata'
     group_id: '764',
     task_id: 2124,
     name: 'Inspection reports',
+    status: null,
     task_payload: snapshot.sourcePayload.ai_tasks,
+    source_read_at: '2026-10-25T08:00:00Z',
+    source_completeness: 'complete',
+    subtasks_may_be_truncated: false,
     subtasks: [{ subtask_id: 9512, payload: child }],
   });
   expect(task).not.toHaveProperty('capture_id');
@@ -68,7 +76,9 @@ test.each([
 
 function setup() {
   beginLeafSession('account-1');
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   const wrapper = ({ children }: { children: React.ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -84,6 +94,56 @@ test('reads shared detail directly and never substitutes a private capture', asy
   expect(shared).toHaveBeenCalledWith('764', 2124);
   expect(captured).not.toHaveBeenCalled();
   expect(hook.result.current.data?.subtasks[0].subtask_id).toBe(9512);
+  hook.unmount();
+  client.clear();
+});
+
+test('lists and maps shared Group Tasks without querying personal captures', async () => {
+  const response: LeafSystemWorkTasksResponse = {
+    scope: 'authorized_group_system_captures',
+    sourceCompleteness: 'complete',
+    tasks: [snapshot],
+    page: { unit: 'tasks', limit: 25, offset: 0, total: 1, hasMore: false },
+  };
+  const shared = jest.spyOn(dataService, 'getLeafSystemWorkTasks').mockResolvedValue(response);
+  const privateTasks = jest.spyOn(dataService, 'getLeafWorkTasks');
+  const { wrapper, client } = setup();
+  const hook = renderHook(
+    () => useLeafSystemWorkTasks('account-1', '764', 'inspect', 0, 'pending'),
+    { wrapper },
+  );
+  await waitFor(() => expect(hook.result.current.isSuccess).toBe(true));
+  expect(shared).toHaveBeenCalledWith('764', 'inspect', 'pending', 25, 0);
+  expect(privateTasks).not.toHaveBeenCalled();
+  expect(hook.result.current.data).toMatchObject({
+    sourceCompleteness: 'complete',
+    tasks: [
+      {
+        group_id: '764',
+        task_id: 2124,
+        status: null,
+        source_completeness: 'complete',
+        subtasks: [{ subtask_id: 9512 }],
+      },
+    ],
+    page: { unit: 'tasks', total: 1, hasMore: false },
+  });
+  hook.unmount();
+  client.clear();
+});
+
+test('rejects an inconsistent page envelope instead of showing malformed Group results', async () => {
+  const response: LeafSystemWorkTasksResponse = {
+    scope: 'authorized_group_system_captures',
+    sourceCompleteness: 'not_established',
+    tasks: [],
+    page: { unit: 'tasks', limit: 25, offset: 0, total: 1, hasMore: false },
+  };
+  jest.spyOn(dataService, 'getLeafSystemWorkTasks').mockResolvedValue(response);
+  const { wrapper, client } = setup();
+  const hook = renderHook(() => useLeafSystemWorkTasks('account-1', '764', '', 0), { wrapper });
+  await waitFor(() => expect(hook.result.current.isError).toBe(true));
+  expect(hook.result.current.error?.message).toBe('LEAF_WORK_SCOPE_MISMATCH');
   hook.unmount();
   client.clear();
 });

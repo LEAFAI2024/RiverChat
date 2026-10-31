@@ -1,5 +1,10 @@
 import { Link } from 'react-router-dom';
-import type { LeafWorkObject, LeafWorkTask, LeafWorkValue } from 'librechat-data-provider';
+import type {
+  LeafTaskEditorValue,
+  LeafWorkObject,
+  LeafWorkTask,
+  LeafWorkValue,
+} from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
@@ -158,13 +163,15 @@ export function SourceFields({
   );
 }
 
-function TaskOverview({
-  task,
-  canReadWorkOrders,
-}: {
-  task: LeafWorkTask;
-  canReadWorkOrders: boolean;
-}) {
+type TaskView = LeafWorkTask | LeafTaskEditorValue;
+
+function taskWorkOrderId(subtask: TaskView['subtasks'][number]): number | null {
+  if ('work_order_id' in subtask) return subtask.work_order_id ?? null;
+  const raw = subtask.payload.id_work_order;
+  return typeof raw === 'number' ? raw : null;
+}
+
+function TaskOverview({ task, canReadWorkOrders }: { task: TaskView; canReadWorkOrders: boolean }) {
   const localize = useLocalize();
   const overviewGroups = TASK_OVERVIEW_GROUPS.map((group) => ({
     ...group,
@@ -234,20 +241,16 @@ function TaskOverview({
   );
 }
 
-function WorkOrderReferenceLink({
-  task,
-  workOrderId,
-}: {
-  task: LeafWorkTask;
-  workOrderId: number;
-}) {
+function WorkOrderReferenceLink({ task, workOrderId }: { task: TaskView; workOrderId: number }) {
   const localize = useLocalize();
   return (
     <Link
       className="text-link rounded-sm font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
       to={`/tasks/${encodeURIComponent(task.group_id)}/work-orders/${workOrderId}?task=${task.task_id}`}
     >
-      {localize('com_ui_leaf_work_order_reference_link', { id: String(workOrderId) })}
+      {localize('com_ui_leaf_work_order_reference_link', {
+        id: String(workOrderId),
+      })}
     </Link>
   );
 }
@@ -256,14 +259,15 @@ function isValidWorkOrderId(id: number | null): id is number {
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
 }
 
-function getWorkOrderRelationships(task: LeafWorkTask) {
+function getWorkOrderRelationships(task: TaskView) {
   const subtaskIdsByWorkOrder = new Map<number, number[]>();
 
   for (const subtask of task.subtasks) {
-    if (!isValidWorkOrderId(subtask.work_order_id)) continue;
-    const subtaskIds = subtaskIdsByWorkOrder.get(subtask.work_order_id) ?? [];
+    const workOrderId = taskWorkOrderId(subtask);
+    if (!isValidWorkOrderId(workOrderId)) continue;
+    const subtaskIds = subtaskIdsByWorkOrder.get(workOrderId) ?? [];
     subtaskIds.push(subtask.subtask_id);
-    subtaskIdsByWorkOrder.set(subtask.work_order_id, subtaskIds);
+    subtaskIdsByWorkOrder.set(workOrderId, subtaskIds);
   }
 
   return Array.from(subtaskIdsByWorkOrder, ([workOrderId, subtaskIds]) => ({
@@ -276,30 +280,33 @@ export default function TaskDetail({
   task,
   canReadWorkOrders,
 }: {
-  task: LeafWorkTask;
+  task: TaskView;
   canReadWorkOrders: boolean;
 }) {
   const localize = useLocalize();
   const workOrderRelationships = getWorkOrderRelationships(task);
   const unresolvedWorkOrderSubtaskIds = task.subtasks
-    .filter((subtask) => subtask.work_order_id === 0)
+    .filter((subtask) => taskWorkOrderId(subtask) === 0)
     .map((subtask) => `#${subtask.subtask_id}`);
-  const invalidWorkOrderSubtasks = task.subtasks.filter(
-    (subtask) =>
-      subtask.work_order_id !== null &&
-      subtask.work_order_id !== 0 &&
-      !isValidWorkOrderId(subtask.work_order_id),
-  );
+  const invalidWorkOrderSubtasks = task.subtasks.filter((subtask) => {
+    const workOrderId = taskWorkOrderId(subtask);
+    return workOrderId !== null && workOrderId !== 0 && !isValidWorkOrderId(workOrderId);
+  });
   return (
     <article className="text-text-primary min-w-0 space-y-5">
       <header className="space-y-1">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-xl font-semibold break-words">
-              {task.name || localize('com_ui_leaf_work_task_id', { id: String(task.task_id) })}
+              {task.name ||
+                localize('com_ui_leaf_work_task_id', {
+                  id: String(task.task_id),
+                })}
             </h1>
             <p className="text-text-secondary mt-1 text-sm">
-              {localize('com_ui_leaf_work_task_id', { id: String(task.task_id) })}
+              {localize('com_ui_leaf_work_task_id', {
+                id: String(task.task_id),
+              })}
             </p>
           </div>
         </div>
@@ -315,50 +322,83 @@ export default function TaskDetail({
               {localize('com_ui_leaf_tasks_capture_information')}
             </h2>
             <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="border-border-light rounded-md border p-3">
-                <dt className="text-text-secondary text-xs font-medium">
-                  {localize('com_ui_leaf_tasks_source')}
-                </dt>
-                <dd className="mt-1 text-sm break-words">
-                  {localize('com_ui_leaf_work_source', {
-                    tool: task.source_tool,
-                    time: formatDisplayDateTime(new Date(task.source_read_at)),
-                  })}
-                </dd>
-              </div>
-              <div className="border-border-light rounded-md border p-3">
-                <dt className="text-text-secondary text-xs font-medium">
-                  {localize('com_ui_leaf_tasks_captured_at_label')}
-                </dt>
-                <dd className="mt-1 text-sm">
-                  {formatDisplayDateTime(new Date(task.captured_at))}
-                </dd>
-              </div>
-              <div className="border-border-light rounded-md border p-3">
-                <dt className="text-text-secondary text-xs font-medium">
-                  {localize('com_ui_leaf_tasks_capture_completeness')}
-                </dt>
-                <dd className="mt-1 text-sm">
-                  {localize(
-                    task.completeness === 'legacy_incomplete_source'
-                      ? 'com_ui_leaf_work_legacy'
-                      : 'com_ui_leaf_tasks_bounded_capture',
+              {'capture_id' in task ? (
+                <>
+                  <div className="border-border-light rounded-md border p-3">
+                    <dt className="text-text-secondary text-xs font-medium">
+                      {localize('com_ui_leaf_tasks_source')}
+                    </dt>
+                    <dd className="mt-1 text-sm break-words">
+                      {localize('com_ui_leaf_work_source', {
+                        tool: task.source_tool,
+                        time: task.source_read_at
+                          ? formatDisplayDateTime(new Date(task.source_read_at))
+                          : localize('com_ui_unknown'),
+                      })}
+                    </dd>
+                  </div>
+                  <div className="border-border-light rounded-md border p-3">
+                    <dt className="text-text-secondary text-xs font-medium">
+                      {localize('com_ui_leaf_tasks_captured_at_label')}
+                    </dt>
+                    <dd className="mt-1 text-sm">
+                      {formatDisplayDateTime(new Date(task.captured_at))}
+                    </dd>
+                  </div>
+                  <div className="border-border-light rounded-md border p-3">
+                    <dt className="text-text-secondary text-xs font-medium">
+                      {localize('com_ui_leaf_tasks_capture_completeness')}
+                    </dt>
+                    <dd className="mt-1 text-sm">
+                      {localize(
+                        task.completeness === 'legacy_incomplete_source'
+                          ? 'com_ui_leaf_work_legacy'
+                          : 'com_ui_leaf_tasks_bounded_capture',
+                      )}
+                    </dd>
+                  </div>
+                  {task.payload_integrity && (
+                    <div className="border-border-light rounded-md border p-3">
+                      <dt className="text-text-secondary text-xs font-medium">
+                        {localize('com_ui_leaf_tasks_payload_integrity')}
+                      </dt>
+                      <dd className="mt-1 text-sm">
+                        {localize(
+                          task.payload_integrity === 'verified'
+                            ? 'com_ui_leaf_work_payload_integrity_verified'
+                            : 'com_ui_leaf_work_payload_integrity_unverified_legacy',
+                        )}
+                      </dd>
+                    </div>
                   )}
-                </dd>
-              </div>
-              {task.payload_integrity && (
-                <div className="border-border-light rounded-md border p-3">
-                  <dt className="text-text-secondary text-xs font-medium">
-                    {localize('com_ui_leaf_tasks_payload_integrity')}
-                  </dt>
-                  <dd className="mt-1 text-sm">
-                    {localize(
-                      task.payload_integrity === 'verified'
-                        ? 'com_ui_leaf_work_payload_integrity_verified'
-                        : 'com_ui_leaf_work_payload_integrity_unverified_legacy',
-                    )}
-                  </dd>
-                </div>
+                </>
+              ) : (
+                <>
+                  <div className="border-border-light rounded-md border p-3">
+                    <dt className="text-text-secondary text-xs font-medium">
+                      {localize('com_ui_leaf_tasks_source')}
+                    </dt>
+                    <dd className="mt-1 text-sm">
+                      {localize('com_ui_leaf_group_snapshot_source', {
+                        time: task.source_read_at
+                          ? formatDisplayDateTime(new Date(task.source_read_at))
+                          : localize('com_ui_unknown'),
+                      })}
+                    </dd>
+                  </div>
+                  <div className="border-border-light rounded-md border p-3">
+                    <dt className="text-text-secondary text-xs font-medium">
+                      {localize('com_ui_leaf_tasks_capture_completeness')}
+                    </dt>
+                    <dd className="mt-1 text-sm">
+                      {localize(
+                        task.source_completeness === 'complete'
+                          ? 'com_ui_leaf_group_work_coverage_complete'
+                          : 'com_ui_leaf_group_work_coverage_unverified',
+                      )}
+                    </dd>
+                  </div>
+                </>
               )}
             </dl>
           </section>
@@ -366,16 +406,18 @@ export default function TaskDetail({
             <h2 className="mb-2 font-medium">{localize('com_ui_leaf_tasks_task_payload')}</h2>
             <SourceFields fields={task.task_payload} canReadWorkOrders={canReadWorkOrders} />
           </section>
-          <section aria-label={localize('com_ui_leaf_tasks_source_payload')}>
-            <h2 className="mb-2 font-medium">{localize('com_ui_leaf_tasks_source_payload')}</h2>
-            {task.source_payload === null ? (
-              <p className="text-text-secondary text-sm">
-                {localize('com_ui_leaf_tasks_source_payload_unavailable')}
-              </p>
-            ) : (
-              <SourceFields fields={task.source_payload} canReadWorkOrders={canReadWorkOrders} />
-            )}
-          </section>
+          {'source_payload' in task && (
+            <section aria-label={localize('com_ui_leaf_tasks_source_payload')}>
+              <h2 className="mb-2 font-medium">{localize('com_ui_leaf_tasks_source_payload')}</h2>
+              {task.source_payload === null ? (
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_leaf_tasks_source_payload_unavailable')}
+                </p>
+              ) : (
+                <SourceFields fields={task.source_payload} canReadWorkOrders={canReadWorkOrders} />
+              )}
+            </section>
+          )}
         </div>
       </details>
       {canReadWorkOrders && (
@@ -405,7 +447,7 @@ export default function TaskDetail({
                 <li key={subtask.subtask_id}>
                   {localize('com_ui_leaf_work_order_invalid_reference', {
                     subtaskId: String(subtask.subtask_id),
-                    workOrderId: String(subtask.work_order_id),
+                    workOrderId: String(taskWorkOrderId(subtask)),
                   })}
                 </li>
               ))}
@@ -466,7 +508,9 @@ export default function TaskDetail({
               <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3">
                 <div className="min-w-0">
                   <h3 className="font-semibold">
-                    {localize('com_ui_leaf_work_subtask_id', { id: String(subtask.subtask_id) })}
+                    {localize('com_ui_leaf_work_subtask_id', {
+                      id: String(subtask.subtask_id),
+                    })}
                   </h3>
                   {action && (
                     <p className="text-text-secondary mt-1 text-sm break-words whitespace-pre-wrap">
@@ -495,9 +539,12 @@ export default function TaskDetail({
                   </div>
                 </details>
               )}
-              {canReadWorkOrders && isValidWorkOrderId(subtask.work_order_id) && (
+              {canReadWorkOrders && isValidWorkOrderId(taskWorkOrderId(subtask)) && (
                 <p className="text-text-secondary mt-2 text-sm">
-                  <WorkOrderReferenceLink task={task} workOrderId={subtask.work_order_id} />
+                  <WorkOrderReferenceLink
+                    task={task}
+                    workOrderId={taskWorkOrderId(subtask) as number}
+                  />
                 </p>
               )}
             </section>

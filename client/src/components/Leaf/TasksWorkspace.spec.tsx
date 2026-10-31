@@ -81,6 +81,10 @@ jest.mock('~/data-provider/Leaf', () => ({
   useLeafRelatedWork: () => mockRelated(),
   useLeafWorkRelation: () => mockRelation(),
 }));
+jest.mock('~/data-provider/Leaf/system', () => ({
+  useLeafSystemWorkTasks: (...args: unknown[]) => mockTasks(...args),
+  useLeafSystemWorkTask: (...args: unknown[]) => mockTask(...args),
+}));
 jest.mock('./TaskDetail', () => ({
   __esModule: true,
   default: ({ task }: { task: LeafWorkTask }) => <article>{task.name}</article>,
@@ -221,7 +225,12 @@ beforeEach(() => {
     isError: false,
     isSuccess: true,
   });
-  mockTask.mockReturnValue({ data: task, isLoading: false, isError: false, isSuccess: true });
+  mockTask.mockReturnValue({
+    data: task,
+    isLoading: false,
+    isError: false,
+    isSuccess: true,
+  });
   mockTaskChats.mockReturnValue({
     data: {
       groupId: '764',
@@ -253,7 +262,11 @@ beforeEach(() => {
   mockWorkOrderReferences.mockReturnValue({
     data: {
       completeness: 'bounded_captured_references',
-      linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+      linkedContent: {
+        workOrders: 'references_only',
+        houses: 'id_only',
+        complaints: 'id_only',
+      },
       groupId: '764',
       workOrderId: 81,
       page: { limit: 25, offset: 0, total: 1, hasMore: false, unit: 'tasks' },
@@ -276,20 +289,26 @@ beforeEach(() => {
     isLoading: false,
     isError: false,
   });
-  mockRelated.mockReturnValue({ data: { tasks: [] }, isLoading: false, isError: false });
+  mockRelated.mockReturnValue({
+    data: { tasks: [] },
+    isLoading: false,
+    isError: false,
+  });
   mockRelation.mockReturnValue({
     link: { mutate: mockLink, isLoading: false, isError: false },
     unlink: { mutate: mockUnlink, isLoading: false, isError: false },
   });
 });
 
-test('requires explicit Group selection before listing bounded captures', () => {
+test('requires explicit Group selection before listing the shared Task snapshot', () => {
   render(<TasksWorkspace />);
   expect(mockTasks).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   expect(mockTasks).toHaveBeenCalledWith('A', '764', '', 0, undefined);
   expect(mockAttempts).toHaveBeenCalledWith('A', '764');
-  expect(screen.getByText('com_ui_leaf_tasks_index_scope')).toBeTruthy();
+  expect(screen.getByText('com_ui_leaf_group_tasks_index_scope')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'com_ui_leaf_work_sync' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_task_id:2061' }));
   expect(mockNavigate).toHaveBeenCalledWith('/tasks/764/2061');
@@ -297,7 +316,9 @@ test('requires explicit Group selection before listing bounded captures', () => 
 
 test('restores the last Group when returning to Tasks without trusting an unavailable Group', () => {
   const first = render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   expect(localStorage.getItem('leaf:tasks:selected-group:v1:A')).toBe('764');
   first.unmount();
 
@@ -316,9 +337,11 @@ test('restores the last Group when returning to Tasks without trusting an unavai
 
 test('does not offer unsupported Group-wide synchronization', () => {
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   expect(screen.queryByRole('button', { name: 'com_ui_leaf_work_sync' })).toBeNull();
-  expect(screen.getByText('com_ui_leaf_tasks_index_scope')).toBeTruthy();
+  expect(screen.getByText('com_ui_leaf_group_tasks_index_scope')).toBeTruthy();
 });
 
 test('Task index uses a compact accessible table with source columns and detail actions', () => {
@@ -332,7 +355,9 @@ test('Task index uses a compact accessible table with source columns and detail 
   });
   mockSearch.mockReturnValue(new URLSearchParams('chat=source-chat'));
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   const table = screen.getByRole('table', { name: 'com_ui_leaf_tasks_title' });
   expect(table).toHaveAttribute('aria-describedby', 'leaf-task-index-scope');
   expect(table).toHaveClass('w-max', 'min-w-full');
@@ -353,7 +378,9 @@ test('Task index uses a compact accessible table with source columns and detail 
   expect(within(table).getByRole('rowheader')).toHaveAttribute('scope', 'row');
   expect(within(table).getByText('High')).toBeVisible();
   expect(table.querySelector('time')).toBeNull();
-  const scroller = screen.getByRole('region', { name: 'com_ui_leaf_tasks_title' });
+  const scroller = screen.getByRole('region', {
+    name: 'com_ui_leaf_tasks_title',
+  });
   expect(scroller).toHaveAttribute('tabindex', '0');
   expect(scroller).toHaveClass('overflow-x-auto');
   expect(scroller).not.toHaveClass('border');
@@ -368,7 +395,9 @@ test('Task index uses a compact accessible table with source columns and detail 
   expect(disclosure).not.toHaveAttribute('open');
   expect(table.compareDocumentPosition(disclosure!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   fireEvent.click(
-    within(table).getByRole('button', { name: 'com_ui_details com_ui_leaf_work_task_id:2061' }),
+    within(table).getByRole('button', {
+      name: 'com_ui_details com_ui_leaf_work_task_id:2061',
+    }),
   );
   expect(mockNavigate).toHaveBeenCalledWith('/tasks/764/2061?view=details&chat=source-chat');
 });
@@ -389,12 +418,16 @@ test('Task index hides Work Order details when Work Order read access is absent'
     isError: false,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   const table = screen.getByRole('table', { name: 'com_ui_leaf_tasks_title' });
   expect(table.querySelector('th')).toBeTruthy();
   expect(screen.queryByText('com_ui_leaf_tasks_column_work_orders')).toBeNull();
   expect(
-    screen.queryByRole('link', { name: 'com_ui_leaf_work_order_reference_link:81' }),
+    screen.queryByRole('link', {
+      name: 'com_ui_leaf_work_order_reference_link:81',
+    }),
   ).toBeNull();
 });
 
@@ -407,7 +440,12 @@ test('Task index shows invalid Work Order references without linking or hiding t
           subtasks: [
             { subtask_id: 12, work_order_id: -4, source_order: 0, payload: {} },
             { subtask_id: 13, work_order_id: 0, source_order: 1, payload: {} },
-            { subtask_id: 14, work_order_id: 1.5, source_order: 2, payload: {} },
+            {
+              subtask_id: 14,
+              work_order_id: 1.5,
+              source_order: 2,
+              payload: {},
+            },
             {
               subtask_id: 15,
               work_order_id: Number.MAX_SAFE_INTEGER + 1,
@@ -423,7 +461,9 @@ test('Task index shows invalid Work Order references without linking or hiding t
     isError: false,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
 
   const table = screen.getByRole('table', { name: 'com_ui_leaf_tasks_title' });
   expect(within(table).getAllByText('com_ui_leaf_work_order_invalid_reference')).toHaveLength(3);
@@ -431,10 +471,14 @@ test('Task index shows invalid Work Order references without linking or hiding t
     within(table).getByText('com_ui_leaf_work_order_unresolved_zero_card'),
   ).toBeInTheDocument();
   expect(
-    within(table).queryByRole('link', { name: 'com_ui_leaf_work_order_reference_link:-4' }),
+    within(table).queryByRole('link', {
+      name: 'com_ui_leaf_work_order_reference_link:-4',
+    }),
   ).not.toBeInTheDocument();
   expect(
-    within(table).queryByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1.5' }),
+    within(table).queryByRole('link', {
+      name: 'com_ui_leaf_work_order_reference_link:1.5',
+    }),
   ).not.toBeInTheDocument();
   expect(
     within(table).queryByRole('link', {
@@ -449,7 +493,10 @@ test('Task index shows source creation and target timestamps, not capture timest
       tasks: [
         {
           ...task,
-          task_payload: { entry_date: '2026-10-01 09:15:00', end_date: '2026-10-12 17:00:00' },
+          task_payload: {
+            entry_date: '2026-10-01 09:15:00',
+            end_date: '2026-10-12 17:00:00',
+          },
         },
       ],
       page: { unit: 'tasks', limit: 25, offset: 0, total: 1, hasMore: false },
@@ -458,7 +505,9 @@ test('Task index shows source creation and target timestamps, not capture timest
     isError: false,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   const table = screen.getByRole('table', { name: 'com_ui_leaf_tasks_title' });
   expect(within(table).getByText('2026-10-01 09:15:00')).toBeVisible();
   expect(within(table).getByText('2026-10-12 17:00:00')).toBeVisible();
@@ -489,7 +538,9 @@ test.each([undefined, null])(
       isError: false,
     });
     render(<TasksWorkspace />);
-    fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+      target: { value: '764' },
+    });
     const row = screen.getByRole('rowheader').closest('tr');
     if (!row) throw new Error('TASK_ROW_REQUIRED');
     const cells = within(row).getAllByRole('cell');
@@ -512,7 +563,9 @@ test('Task filter submission sends search and source status together, resets pag
     isError: false,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_next' }));
   expect(mockTasks).toHaveBeenLastCalledWith('A', '764', '', 25, undefined);
   fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_wo_search' }), {
@@ -543,7 +596,9 @@ test('Task index hides cached rows and pagination after a failed read instead of
     refetch: jest.fn(),
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_work_error');
   expect(screen.queryByRole('table')).toBeNull();
   expect(screen.queryByText('Repair')).toBeNull();
@@ -558,9 +613,24 @@ test('Task rows count only captured Subtask records and show unique positive Wor
           ...task,
           subtask_count: 99,
           subtasks: [
-            { subtask_id: 1, work_order_id: 1142, source_order: 0, payload: {} },
-            { subtask_id: 2, work_order_id: null, source_order: 1, payload: {} },
-            { subtask_id: 3, work_order_id: 1142, source_order: 2, payload: {} },
+            {
+              subtask_id: 1,
+              work_order_id: 1142,
+              source_order: 0,
+              payload: {},
+            },
+            {
+              subtask_id: 2,
+              work_order_id: null,
+              source_order: 1,
+              payload: {},
+            },
+            {
+              subtask_id: 3,
+              work_order_id: 1142,
+              source_order: 2,
+              payload: {},
+            },
             { subtask_id: 4, work_order_id: 220, source_order: 3, payload: {} },
           ],
         },
@@ -571,7 +641,9 @@ test('Task rows count only captured Subtask records and show unique positive Wor
     isError: false,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
 
   expect(screen.getByLabelText('com_ui_leaf_work_captured_subtasks:4')).toHaveTextContent('4');
   expect(screen.getByText('com_ui_leaf_work_order_reference_count:2')).toBeTruthy();
@@ -581,10 +653,14 @@ test('Task rows count only captured Subtask records and show unique positive Wor
       .getAttribute('href'),
   ).toBe('/tasks/764/work-orders/1142?task=2061');
   expect(
-    screen.getByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' }),
+    screen.getByRole('link', {
+      name: 'com_ui_leaf_work_order_reference_link:1142',
+    }),
   ).toHaveTextContent('com_ui_leaf_work_order_group:1142');
   expect(
-    screen.getByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' }),
+    screen.getByRole('link', {
+      name: 'com_ui_leaf_work_order_reference_link:1142',
+    }),
   ).toHaveClass('whitespace-nowrap');
   expect(
     screen
@@ -592,7 +668,9 @@ test('Task rows count only captured Subtask records and show unique positive Wor
       .getAttribute('href'),
   ).toBe('/tasks/764/work-orders/220?task=2061');
   expect(
-    screen.getAllByRole('link', { name: /com_ui_leaf_work_order_reference_link:/ }),
+    screen.getAllByRole('link', {
+      name: /com_ui_leaf_work_order_reference_link:/,
+    }),
   ).toHaveLength(2);
   expect(screen.getByRole('link', { name: 'Repair' })).toHaveAttribute('href', '/tasks/764/2061');
 });
@@ -612,11 +690,17 @@ test('Work Order source value 0 is shown as unresolved and never linked', () => 
     isError: false,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
 
   expect(screen.getByText('com_ui_leaf_work_order_reference_count:0')).toBeTruthy();
   expect(screen.getByText('com_ui_leaf_work_order_unresolved_zero_card')).toBeTruthy();
-  expect(screen.queryByRole('link', { name: /com_ui_leaf_work_order_reference_link:/ })).toBeNull();
+  expect(
+    screen.queryByRole('link', {
+      name: /com_ui_leaf_work_order_reference_link:/,
+    }),
+  ).toBeNull();
 });
 
 test('Task rows mark Subtask data as possibly truncated without changing the captured count', () => {
@@ -629,7 +713,12 @@ test('Task rows mark Subtask data as possibly truncated without changing the cap
           subtasks_may_be_truncated: true,
           subtasks: [
             { subtask_id: 12, work_order_id: 45, source_order: 0, payload: {} },
-            { subtask_id: 13, work_order_id: null, source_order: 1, payload: {} },
+            {
+              subtask_id: 13,
+              work_order_id: null,
+              source_order: 1,
+              payload: {},
+            },
           ],
         },
       ],
@@ -639,7 +728,9 @@ test('Task rows mark Subtask data as possibly truncated without changing the cap
     isError: false,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
 
   expect(screen.getByLabelText('com_ui_leaf_work_captured_subtasks:2')).toHaveTextContent('2');
   expect(screen.getByText('com_ui_leaf_work_subtasks_truncated')).toBeTruthy();
@@ -665,7 +756,9 @@ test('Task refresh uses the read hook and leaves the Work Orders-style list in p
     refetch,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_refresh' }));
   expect(refetch).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('table', { name: 'com_ui_leaf_tasks_title' })).toBeVisible();
@@ -684,7 +777,9 @@ test('truncated Subtask descriptions appear once below the list, not in every ro
     isError: false,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   expect(screen.getAllByText('com_ui_leaf_work_subtasks_truncated')).toHaveLength(1);
   expect(screen.getAllByLabelText('com_ui_leaf_work_captured_subtasks:0')).toHaveLength(2);
 });
@@ -715,7 +810,9 @@ test('recent capture history shows scope, outcome, Task ID, diagnostic, and time
     isSuccess: true,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
 
   expect(screen.getByText('com_ui_leaf_work_attempts_title')).toBeTruthy();
   const disclosure = screen.getByText('com_ui_leaf_work_attempts_title').closest('details');
@@ -756,17 +853,23 @@ test('100 capture attempts stay collapsed without hiding Tasks or blocking navig
     isError: false,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   const disclosure = screen.getByText('com_ui_leaf_work_attempts_title').closest('details');
   expect(disclosure).not.toHaveAttribute('open');
-  const taskButton = screen.getByRole('button', { name: 'com_ui_leaf_work_task_id:2061' });
+  const taskButton = screen.getByRole('button', {
+    name: 'com_ui_leaf_work_task_id:2061',
+  });
   expect(taskButton).toBeVisible();
   expect(screen.getByText('com_ui_leaf_work_task_id:3000')).not.toBeVisible();
   fireEvent.click(taskButton);
   expect(mockNavigate).toHaveBeenCalledWith('/tasks/764/2061');
   fireEvent.click(screen.getByText('com_ui_leaf_work_attempts_title'));
   expect(disclosure).toHaveAttribute('open');
-  const history = screen.getByRole('list', { name: 'com_ui_leaf_work_attempts_title' });
+  const history = screen.getByRole('list', {
+    name: 'com_ui_leaf_work_attempts_title',
+  });
   expect(within(history).getAllByRole('listitem')).toHaveLength(100);
   expect(screen.getByText('com_ui_leaf_work_task_id:3000')).toBeVisible();
 });
@@ -781,7 +884,9 @@ test('Task list uses validated server page metadata for total and next-page avai
     isError: false,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
 
   expect(screen.getByText('com_ui_leaf_work_page_summary_tasks')).toBeTruthy();
   const next = screen.getByRole('button', { name: 'com_ui_leaf_work_next' });
@@ -815,7 +920,9 @@ test.each([
     ...state,
   });
   render(<TasksWorkspace />);
-  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
   fireEvent.click(screen.getByText('com_ui_leaf_work_attempts_title'));
   const history = within(screen.getByRole('region', { name: 'com_ui_leaf_work_attempts_title' }));
   expect(history.getByRole(role)).toHaveTextContent(message);
@@ -884,45 +991,11 @@ test('Task detail keeps edit entry visible and leaves write authorization to the
   expect(screen.getByTestId('task-edit-entry')).toBeVisible();
 });
 
-test('Task detail exposes a single-Task LEAF refresh with its bounded scope notice', () => {
+test('Task detail reads the selected Task from the Group-shared snapshot', () => {
   mockParams.mockReturnValue({ groupId: '764', taskId: '2061' });
-  const mutate = jest.fn();
-  mockCapture.mockReturnValue({
-    mutate,
-    isLoading: false,
-    isError: false,
-    isSuccess: false,
-  });
   render(<TasksWorkspace />);
-
-  expect(mockCapture).toHaveBeenCalledWith('A', '764', 2061, undefined);
-  expect(screen.getByText('com_ui_leaf_tasks_refresh_scope')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_tasks_refresh' }));
-  expect(mutate).toHaveBeenCalledTimes(1);
-  expect(screen.queryByText('com_ui_leaf_tasks_refresh_success')).toBeNull();
-});
-
-test('Task detail shows success only for a successful refresh and displays failures as errors', () => {
-  mockParams.mockReturnValue({ groupId: '764', taskId: '2061' });
-  mockCapture.mockReturnValue({
-    mutate: jest.fn(),
-    isLoading: false,
-    isError: false,
-    isSuccess: true,
-  });
-  const { rerender } = render(<TasksWorkspace />);
-  expect(screen.getByText('com_ui_leaf_tasks_refresh_success')).toBeTruthy();
-  expect(screen.queryByRole('alert')).toBeNull();
-
-  mockCapture.mockReturnValue({
-    mutate: jest.fn(),
-    isLoading: false,
-    isError: true,
-    isSuccess: false,
-  });
-  rerender(<TasksWorkspace />);
-  expect(screen.getByRole('alert').textContent).toContain('com_ui_leaf_tasks_refresh_error');
-  expect(screen.queryByText('com_ui_leaf_tasks_refresh_success')).toBeNull();
+  expect(mockTask).toHaveBeenCalledWith('A', '764', 2061);
+  expect(screen.queryByRole('button', { name: 'com_ui_leaf_tasks_refresh' })).toBeNull();
 });
 
 test('Task detail exposes its existing linked chat and opens that conversation', () => {
@@ -961,7 +1034,12 @@ test('Task detail exposes its existing linked chat and opens that conversation',
 test('shows a loading state instead of unavailable while the chat room lookup is pending', () => {
   mockParams.mockReturnValue({ groupId: '764', taskId: '2061' });
   mockSearch.mockReturnValue(new URLSearchParams('view=details&chat=source-chat'));
-  mockRoom.mockReturnValue({ data: undefined, error: null, isLoading: true, isFetching: true });
+  mockRoom.mockReturnValue({
+    data: undefined,
+    error: null,
+    isLoading: true,
+    isFetching: true,
+  });
 
   render(<TasksWorkspace />);
 
@@ -1000,7 +1078,12 @@ test('Task detail allows paging past linked records that are no longer accessibl
 
 test('Task details are hidden when an authorization error accompanies cached detail data', () => {
   mockParams.mockReturnValue({ groupId: '764', taskId: '2061' });
-  mockTask.mockReturnValue({ data: task, isLoading: false, isError: true, isSuccess: false });
+  mockTask.mockReturnValue({
+    data: task,
+    isLoading: false,
+    isError: true,
+    isSuccess: false,
+  });
   mockTaskChats.mockReturnValue({
     data: {
       groupId: '764',
@@ -1074,11 +1157,21 @@ test('invalid or unavailable Group cannot load Task or link it', () => {
 
 test('an uncaptured exact Task is distinct from a detail request failure', () => {
   mockParams.mockReturnValue({ groupId: '764', taskId: '2062' });
-  mockTask.mockReturnValue({ data: null, isLoading: false, isError: false, isSuccess: true });
+  mockTask.mockReturnValue({
+    data: null,
+    isLoading: false,
+    isError: false,
+    isSuccess: true,
+  });
   const { rerender } = render(<TasksWorkspace />);
   expect(screen.getByRole('status').textContent).toContain('com_ui_leaf_tasks_exact_unavailable');
 
-  mockTask.mockReturnValue({ data: undefined, isLoading: false, isError: true, isSuccess: false });
+  mockTask.mockReturnValue({
+    data: undefined,
+    isLoading: false,
+    isError: true,
+    isSuccess: false,
+  });
   rerender(<TasksWorkspace />);
   expect(screen.getByRole('alert').textContent).toContain('com_ui_leaf_work_error');
   expect(screen.queryByText('com_ui_leaf_tasks_exact_unavailable')).toBeNull();
@@ -1131,7 +1224,11 @@ test('Work Order references label legacy Task/Subtask payloads as unverified', (
   mockWorkOrderReferences.mockReturnValue({
     data: {
       completeness: 'bounded_captured_references',
-      linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+      linkedContent: {
+        workOrders: 'references_only',
+        houses: 'id_only',
+        complaints: 'id_only',
+      },
       groupId: '764',
       workOrderId: 81,
       page: { limit: 25, offset: 0, total: 1, hasMore: false, unit: 'tasks' },
@@ -1164,7 +1261,11 @@ test('Work Order references expose bounded pages rather than an unbounded relate
   mockWorkOrderReferences.mockReturnValue({
     data: {
       completeness: 'bounded_captured_references',
-      linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+      linkedContent: {
+        workOrders: 'references_only',
+        houses: 'id_only',
+        complaints: 'id_only',
+      },
       groupId: '764',
       workOrderId: 81,
       page: { limit: 25, offset: 0, total: 26, hasMore: true, unit: 'tasks' },
@@ -1302,7 +1403,11 @@ test('hides cached Work Order snapshots and references when their reads fail', (
   mockWorkOrderReferences.mockReturnValue({
     data: {
       completeness: 'bounded_captured_references',
-      linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+      linkedContent: {
+        workOrders: 'references_only',
+        houses: 'id_only',
+        complaints: 'id_only',
+      },
       groupId: '764',
       workOrderId: 81,
       page: { limit: 25, offset: 0, total: 1, hasMore: false, unit: 'tasks' },
@@ -1506,7 +1611,12 @@ test.each([
 
 test('a locked context never offers a read retry', () => {
   const refetch = jest.fn();
-  mockContext.mockReturnValue({ data: null, locked: true, isError: true, refetch });
+  mockContext.mockReturnValue({
+    data: null,
+    locked: true,
+    isError: true,
+    refetch,
+  });
   render(<TasksWorkspace />);
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_session_locked');
   expect(screen.queryByRole('button', { name: 'com_ui_retry' })).toBeNull();

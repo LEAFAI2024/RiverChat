@@ -24,9 +24,9 @@ import type {
   LeafStoredWorkOrderSnapshot,
   LeafWorkObject,
   LeafWorkTask,
+  LeafTaskEditorValue,
 } from 'librechat-data-provider';
 import {
-  useCaptureLeafWork,
   useLeafLifecycle,
   useLeafConversationRoom,
   useLeafRelatedWork,
@@ -35,9 +35,8 @@ import {
   useLeafWorkRelation,
   useLeafWorkOrderReferences,
   useLeafWorkAttempts,
-  useLeafWorkTask,
-  useLeafWorkTasks,
 } from '~/data-provider/Leaf';
+import { useLeafSystemWorkTask, useLeafSystemWorkTasks } from '~/data-provider/Leaf/system';
 import FeatureAccess, { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { currentContext } from '~/data-provider/Leaf/context';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
@@ -92,11 +91,11 @@ function TaskIndex({
   const [statusInput, setStatusInput] = useState('');
   const [status, setStatus] = useState<string | undefined>();
   const [offset, setOffset] = useState(0);
-  const result = useLeafWorkTasks(accountId, groupId, query, offset, status);
+  const result = useLeafSystemWorkTasks(accountId, groupId, query, offset, status);
   const attempts = useLeafWorkAttempts(accountId, groupId);
   const tasks = result.isError ? undefined : result.data?.tasks;
   const page = result.isError ? undefined : result.data?.page;
-  const open = (task: LeafWorkTask, details = false) => {
+  const open = (task: LeafTaskEditorValue, details = false) => {
     const params = new URLSearchParams();
     if (details) params.set('view', 'details');
     if (chatId) params.set('chat', chatId);
@@ -153,6 +152,16 @@ function TaskIndex({
           {localize(result.isFetching ? 'com_ui_loading' : 'com_ui_refresh')}
         </Button>
       </div>
+      {result.data?.sourceCompleteness === 'not_established' && (
+        <p role="status" className="text-text-secondary text-sm">
+          {localize('com_ui_leaf_group_work_coverage_unverified')}
+        </p>
+      )}
+      {result.data?.sourceCompleteness === 'complete' && (
+        <p role="status" className="text-text-secondary text-sm">
+          {localize('com_ui_leaf_group_work_coverage_complete')}
+        </p>
+      )}
       {result.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
       {result.isError && (
         <ReadFailure
@@ -161,7 +170,13 @@ function TaskIndex({
           retry={() => void result.refetch()}
         />
       )}
-      {tasks?.length === 0 && <p role="status">{localize('com_ui_leaf_work_empty')}</p>}
+      {tasks?.length === 0 && (
+        <p role="status">
+          {result.data?.sourceCompleteness === 'complete'
+            ? localize('com_ui_leaf_group_work_empty')
+            : localize('com_ui_leaf_group_work_empty_unverified')}
+        </p>
+      )}
       {tasks && (
         <>
           <div
@@ -205,10 +220,13 @@ function TaskIndex({
                   const references = task.subtasks.reduce<{
                     ids: Set<number>;
                     hasUnresolvedReference: boolean;
-                    invalidReferences: { subtaskId: number; workOrderId: number }[];
+                    invalidReferences: {
+                      subtaskId: number;
+                      workOrderId: number;
+                    }[];
                   }>(
                     (result, subtask) => {
-                      const workOrderId = subtask.work_order_id;
+                      const workOrderId = subtask.work_order_id ?? null;
                       if (workOrderId === 0) result.hasUnresolvedReference = true;
                       if (
                         workOrderId !== null &&
@@ -242,7 +260,7 @@ function TaskIndex({
                   });
 
                   return (
-                    <TableRow key={task.capture_id}>
+                    <TableRow key={`${task.group_id}:${task.task_id}`}>
                       <TableRowHeader size="compact" className="align-top whitespace-nowrap">
                         <button
                           type="button"
@@ -261,14 +279,12 @@ function TaskIndex({
                         >
                           {task.name}
                         </Link>
-                        {task.completeness === 'legacy_incomplete_source' && (
-                          <p className="text-text-secondary text-xs">
-                            {localize('com_ui_leaf_work_legacy')}
-                          </p>
-                        )}
                       </TableCell>
                       <TableCell size="compact" className="align-top whitespace-nowrap">
-                        {task.status}
+                        {task.status ??
+                          (typeof task.task_payload.status === 'string'
+                            ? task.task_payload.status
+                            : '')}
                       </TableCell>
                       <TableCell size="compact" className="max-w-48 align-top break-words">
                         {priorityText}
@@ -357,7 +373,7 @@ function TaskIndex({
           {page && <WorkPageControls page={page} onOffsetChange={setOffset} />}
           <details className="text-text-secondary text-sm">
             <summary>{localize('com_ui_wo_source')}</summary>
-            <p id="leaf-task-index-scope">{localize('com_ui_leaf_tasks_index_scope')}</p>
+            <p id="leaf-task-index-scope">{localize('com_ui_leaf_group_tasks_index_scope')}</p>
             {tasks.some((task) => task.subtasks_may_be_truncated) && (
               <p id="leaf-task-subtask-scope">{localize('com_ui_leaf_work_subtasks_truncated')}</p>
             )}
@@ -406,7 +422,9 @@ function TaskIndex({
                       )}
                     </span>
                     <span>
-                      {localize('com_ui_leaf_work_task_id', { id: String(attempt.task_id) })}
+                      {localize('com_ui_leaf_work_task_id', {
+                        id: String(attempt.task_id),
+                      })}
                     </span>
                     {attempt.outcome === 'failed' && attempt.error_code && (
                       <span className="text-text-secondary text-sm">{attempt.error_code}</span>
@@ -433,7 +451,7 @@ function TaskPageContent({
   canReadWorkOrders,
   accountId,
 }: {
-  task: LeafWorkTask;
+  task: LeafTaskEditorValue;
   canReadWorkOrders: boolean;
   accountId: string;
 }) {
@@ -481,7 +499,11 @@ function TaskPage({
     permission: Permissions.UPDATE,
   });
   const exactIdValid = Number.isSafeInteger(taskId) && taskId > 0;
-  const result = useLeafWorkTask(accountId, exactIdValid ? group?.groupId : undefined, taskId);
+  const result = useLeafSystemWorkTask(
+    accountId,
+    exactIdValid ? group?.groupId : undefined,
+    taskId,
+  );
   const task = result.isSuccess ? result.data : undefined;
   const [chatOffset, setChatOffset] = useState(0);
   const taskChats = useLeafTaskConversations(
@@ -498,12 +520,6 @@ function TaskPage({
     accountId,
     eligible ? (chatId ?? undefined) : undefined,
     room,
-  );
-  const capture = useCaptureLeafWork(
-    accountId,
-    exactIdValid ? group?.groupId : undefined,
-    taskId,
-    eligible ? (chatId ?? undefined) : undefined,
   );
   const linked = related.data?.tasks.some(
     (entry) => entry.group_id === groupId && entry.task_id === taskId,
@@ -532,20 +548,6 @@ function TaskPage({
       )}
       {group && task && (
         <>
-          <section className="space-y-2" aria-label={localize('com_ui_leaf_tasks_refresh_section')}>
-            <Button variant="outline" disabled={capture.isLoading} onClick={() => capture.mutate()}>
-              {localize(
-                capture.isLoading ? 'com_ui_leaf_tasks_refreshing' : 'com_ui_leaf_tasks_refresh',
-              )}
-            </Button>
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_leaf_tasks_refresh_scope')}
-            </p>
-            {capture.isSuccess && (
-              <p role="status">{localize('com_ui_leaf_tasks_refresh_success')}</p>
-            )}
-            {capture.isError && <p role="alert">{localize('com_ui_leaf_tasks_refresh_error')}</p>}
-          </section>
           <TaskPageContent
             task={task}
             canReadWorkOrders={canReadWorkOrders}
@@ -731,7 +733,9 @@ function WorkOrderReferencesPage({
         <>
           <header className="space-y-2">
             <h2 className="text-xl font-semibold">
-              {localize('com_ui_leaf_work_order_detail_page', { id: String(workOrderId) })}
+              {localize('com_ui_leaf_work_order_detail_page', {
+                id: String(workOrderId),
+              })}
             </h2>
             <p className="text-text-secondary text-sm">
               {localize('com_ui_leaf_work_group', { name: group.name })}
@@ -859,7 +863,9 @@ function WorkOrderSnapshot({
                   className="text-link font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
                   to={`/tasks/${encodeURIComponent(snapshot.group_id)}/${reference.task_id}`}
                 >
-                  {localize('com_ui_leaf_work_task_id', { id: String(reference.task_id) })}
+                  {localize('com_ui_leaf_work_task_id', {
+                    id: String(reference.task_id),
+                  })}
                 </Link>
                 <p className="text-text-secondary text-sm">
                   {localize('com_ui_leaf_work_subtask_id', {
@@ -880,7 +886,9 @@ function WorkOrderSnapshot({
         )}
       </section>
       <p className="text-text-secondary text-xs">
-        {localize('com_ui_leaf_work_order_snapshot_scope', { id: String(workOrderId) })}
+        {localize('com_ui_leaf_work_order_snapshot_scope', {
+          id: String(workOrderId),
+        })}
       </p>
     </article>
   );
@@ -1002,9 +1010,13 @@ function WorkOrderTaskReference({
             className="border-border-light space-y-2 rounded-md border p-3"
           >
             <p className="font-medium">
-              {localize('com_ui_leaf_work_subtask_id', { id: String(subtask.subtask_id) })}
+              {localize('com_ui_leaf_work_subtask_id', {
+                id: String(subtask.subtask_id),
+              })}
               {' → '}
-              {localize('com_ui_leaf_work_order_reference', { id: String(workOrderId) })}
+              {localize('com_ui_leaf_work_order_reference', {
+                id: String(workOrderId),
+              })}
             </p>
             {subtask.payload_integrity && (
               <p className="text-text-secondary text-xs">

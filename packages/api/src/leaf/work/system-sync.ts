@@ -47,8 +47,16 @@ export interface SystemWorkSummary {
   fromDate: string;
   throughDate: string;
   lastCompletedAt: string | null;
-  tasks: { captured: number; createdInWindow: number; missingOrInvalidEntryDate: number };
-  workOrders: { captured: number; createdInWindow: number; missingOrInvalidEntryDate: number };
+  tasks: {
+    captured: number;
+    createdInWindow: number;
+    missingOrInvalidEntryDate: number;
+  };
+  workOrders: {
+    captured: number;
+    createdInWindow: number;
+    missingOrInvalidEntryDate: number;
+  };
 }
 
 export interface SystemWorkSyncStatus {
@@ -492,21 +500,24 @@ export class LeafSystemWorkSync {
     kind: 'task' | 'work_order',
     id: number,
     db: Pool | PoolClient = this.pool,
+    stored?: { source_json: string; source_hash: string; source_read_at: Date },
   ): Promise<{ payload: Record<string, unknown>; readAt: string } | null> {
     if (!groupIdSchema.safeParse(groupId).success || !Number.isSafeInteger(id) || id < 1)
       throw new FoundationError('INVALID_WORK_ID');
     const table = kind === 'task' ? 'work_system_tasks' : 'work_system_orders';
     const column = kind === 'task' ? 'task_id' : 'work_order_id';
-    const result = await db.query<{
-      source_json: string;
-      source_hash: string;
-      source_read_at: Date;
-    }>(
-      `SELECT source_json,source_hash,source_read_at
-       FROM leaf_foundation.${table} WHERE tenant_id=$1 AND group_id=$2 AND ${column}=$3
-         AND active=true`,
-      [this.tenantId, groupId, id],
-    );
+    const result = stored
+      ? { rows: [stored] }
+      : await db.query<{
+          source_json: string;
+          source_hash: string;
+          source_read_at: Date;
+        }>(
+          `SELECT source_json,source_hash,source_read_at
+           FROM leaf_foundation.${table} WHERE tenant_id=$1 AND group_id=$2 AND ${column}=$3
+             AND active=true`,
+          [this.tenantId, groupId, id],
+        );
     const row = result.rows[0];
     if (!row) return null;
     if (digest(row.source_json) !== row.source_hash)
@@ -550,12 +561,14 @@ export class LeafSystemWorkSync {
     groupId: string,
     taskId: number,
     db: Pool | PoolClient = this.pool,
+    stored?: { source_json: string; source_hash: string; source_read_at: Date },
+    sourceCompleteness?: 'complete' | 'not_established',
   ): Promise<object | null> {
-    const record = await this.checkedRecord(groupId, 'task', taskId, db);
+    const record = await this.checkedRecord(groupId, 'task', taskId, db, stored);
     if (!record) return null;
     return {
       scope: 'authorized_group_system_captures',
-      sourceCompleteness: await this.completeness(groupId, db),
+      sourceCompleteness: sourceCompleteness ?? (await this.completeness(groupId, db)),
       groupId,
       taskId,
       sourceReadAt: record.readAt,
@@ -586,7 +599,10 @@ export class LeafSystemWorkSync {
     db: Pool | PoolClient = this.pool,
     includeAssignees = false,
     exactWorkOrderId?: number,
-  ): Promise<{ rows: WorkSqlRow[]; sourceCompleteness: 'complete' | 'not_established' }> {
+  ): Promise<{
+    rows: WorkSqlRow[];
+    sourceCompleteness: 'complete' | 'not_established';
+  }> {
     if (!groupIdSchema.safeParse(groupId).success || sources.length < 1 || sources.length > 2)
       throw new FoundationError('INVALID_WORK_REQUEST');
     if (
@@ -733,6 +749,7 @@ export class LeafSystemWorkSync {
     groupId: string,
     input: {
       query?: string;
+      status?: string;
       fromDate?: string;
       throughDate?: string;
       limit: number;
@@ -743,6 +760,7 @@ export class LeafSystemWorkSync {
     if (
       !groupIdSchema.safeParse(groupId).success ||
       (input.query !== undefined && input.query.length > 200) ||
+      (input.status !== undefined && input.status.length > 200) ||
       (input.fromDate !== undefined && !isWorkCalendarDate(input.fromDate)) ||
       (input.throughDate !== undefined && !isWorkCalendarDate(input.throughDate)) ||
       (input.fromDate !== undefined &&
@@ -761,24 +779,33 @@ export class LeafSystemWorkSync {
       input.query?.trim() || null,
       input.fromDate ?? null,
       input.throughDate ?? null,
+      input.status?.trim() || null,
     ];
     const where = `tenant_id=$1 AND group_id=$2 AND active=true
       AND ($3::text IS NULL OR task_id::text=$3 OR house_id::text=$3 OR
         name ILIKE '%' || $3 || '%' OR source_json ILIKE '%' || $3 || '%')
       AND ($4::date IS NULL OR entry_date >= $4::date)
-      AND ($5::date IS NULL OR entry_date <= $5::date)`;
+      AND ($5::date IS NULL OR entry_date <= $5::date)
+      AND ($6::text IS NULL OR status ILIKE '%' || $6 || '%')`;
     const count = await db.query<{ total: string }>(
       `SELECT COUNT(*)::text AS total FROM leaf_foundation.work_system_tasks WHERE ${where}`,
       values,
     );
-    const rows = await db.query<{ task_id: string }>(
-      `SELECT task_id FROM leaf_foundation.work_system_tasks WHERE ${where}
-       ORDER BY source_read_at DESC,task_id DESC LIMIT $6 OFFSET $7`,
+    const rows = await db.query<{
+      task_id: string;
+      source_json: string;
+      source_hash: string;
+      source_read_at: Date;
+    }>(
+      `SELECT task_id::text AS task_id,source_json,source_hash,source_read_at
+       FROM leaf_foundation.work_system_tasks WHERE ${where}
+       ORDER BY source_read_at DESC,task_id DESC LIMIT $7 OFFSET $8`,
       [...values, input.limit, input.offset],
     );
+    const sourceCompleteness = await this.completeness(groupId, db);
     const tasks = [];
     for (const row of rows.rows) {
-      const task = await this.getTask(groupId, Number(row.task_id), db);
+      const task = await this.getTask(groupId, Number(row.task_id), db, row, sourceCompleteness);
       if (!task) throw new FoundationError('INVALID_STORED_WORK');
       tasks.push(task);
     }
@@ -786,9 +813,10 @@ export class LeafSystemWorkSync {
     if (!Number.isSafeInteger(total) || total < 0) throw new FoundationError('INVALID_STORED_WORK');
     return {
       scope: 'authorized_group_system_captures',
-      sourceCompleteness: await this.completeness(groupId, db),
+      sourceCompleteness,
       tasks,
       page: {
+        unit: 'tasks',
         limit: input.limit,
         offset: input.offset,
         total,

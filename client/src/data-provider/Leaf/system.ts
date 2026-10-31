@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import type {
   LeafSystemWorkTask,
+  LeafSystemWorkTasksResponse,
   LeafTaskEditorValue,
   LeafWorkObject,
   LeafWorkValue,
@@ -53,9 +54,89 @@ export function systemTaskEditorValue(
     )
       throw new Error('LEAF_WORK_SCOPE_MISMATCH');
     seen.add(child.ai_subtasks_id);
-    return { subtask_id: child.ai_subtasks_id, payload: child };
+    const workOrderId = child.id_work_order;
+    return {
+      subtask_id: child.ai_subtasks_id,
+      payload: child,
+      ...(typeof workOrderId === 'number' ? { work_order_id: workOrderId } : {}),
+    };
   });
-  return { group_id: groupId, task_id: taskId, name: task.name, task_payload: task, subtasks };
+  return {
+    group_id: groupId,
+    task_id: taskId,
+    name: task.name,
+    status: typeof task.status === 'string' ? task.status : null,
+    task_payload: task,
+    source_read_at: snapshot.sourceReadAt,
+    source_completeness: snapshot.sourceCompleteness,
+    subtasks_may_be_truncated: false,
+    subtasks,
+  };
+}
+
+export function useLeafSystemWorkTasks(
+  accountId: string,
+  groupId: string | undefined,
+  query: string,
+  offset: number,
+  status?: string,
+) {
+  const client = useQueryClient();
+  useEffect(() => {
+    const clear = () => client.removeQueries([QueryKeys.leafSystemWorkTasks, accountId]);
+    const unsubscribe = subscribeLeafSession(clear);
+    return () => {
+      unsubscribe();
+      client.removeQueries([QueryKeys.leafSystemWorkTasks, accountId, groupId]);
+    };
+  }, [client, accountId, groupId]);
+  return useQuery<
+    Pick<LeafSystemWorkTasksResponse, 'scope' | 'sourceCompleteness' | 'page'> & {
+      tasks: LeafTaskEditorValue[];
+    },
+    Error
+  >(
+    [QueryKeys.leafSystemWorkTasks, accountId, groupId, query, offset, status],
+    async () => {
+      if (!groupId || !Number.isSafeInteger(offset) || offset < 0)
+        throw new Error('LEAF_WORK_GROUP_REQUIRED');
+      const session = captureLeafSession(accountId);
+      if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+      const result = await dataService.getLeafSystemWorkTasks(groupId, query, status, 25, offset);
+      if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+      if (
+        !result ||
+        result.scope !== 'authorized_group_system_captures' ||
+        !['complete', 'not_established'].includes(result.sourceCompleteness) ||
+        !Array.isArray(result.tasks) ||
+        !result.page ||
+        result.page.unit !== 'tasks' ||
+        result.page.limit !== 25 ||
+        result.page.offset !== offset ||
+        !Number.isSafeInteger(result.page.total) ||
+        result.page.total < 0 ||
+        result.tasks.length > 25 ||
+        result.page.hasMore !== offset + result.tasks.length < result.page.total
+      )
+        throw new Error('LEAF_WORK_SCOPE_MISMATCH');
+      const tasks = result.tasks.map((snapshot) =>
+        systemTaskEditorValue(snapshot, groupId, snapshot.taskId),
+      );
+      return { ...result, tasks };
+    },
+    {
+      enabled:
+        !!accountId &&
+        !!groupId &&
+        Number.isSafeInteger(offset) &&
+        offset >= 0 &&
+        isLeafSessionCurrent(captureLeafSession(accountId)),
+      retry: false,
+      keepPreviousData: false,
+      cacheTime: 0,
+      refetchOnWindowFocus: false,
+    },
+  );
 }
 
 export function useLeafSystemWorkTask(

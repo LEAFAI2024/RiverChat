@@ -11,6 +11,7 @@ import type {
   LeafWorkSearch,
   LeafWorkTask,
   LeafSystemWorkTask,
+  LeafSystemWorkTasksResponse,
   LeafTaskMutationRequest,
   LeafTaskMutationResponse,
   LeafTaskConversationsResponse,
@@ -548,6 +549,14 @@ export const getLeafSystemWorkTask = (
   groupId: string,
   taskId: number,
 ): Promise<LeafSystemWorkTask | null> => request.get(endpoints.leafSystemWorkTask(groupId, taskId));
+export const getLeafSystemWorkTasks = (
+  groupId: string,
+  query: string,
+  status: string | undefined,
+  limit: number,
+  offset: number,
+): Promise<LeafSystemWorkTasksResponse> =>
+  request.get(endpoints.leafSystemWorkTasks(groupId, query, status, limit, offset));
 export const updateLeafWorkTask = (
   groupId: string,
   taskId: number,
@@ -601,7 +610,11 @@ export const completeLeafReceivedHandoff = (
   claimToken: string,
   resultRef: string,
 ): Promise<LeafCompleteReceivedHandoffResult> =>
-  request.post(endpoints.leafCompleteReceivedHandoff(id), { revision, claimToken, resultRef });
+  request.post(endpoints.leafCompleteReceivedHandoff(id), {
+    revision,
+    claimToken,
+    resultRef,
+  });
 export const getLeafSentHandoffs = (
   groupId: string,
   cursor?: string,
@@ -611,8 +624,9 @@ export const getLeafAdministrativeHandoffs = (
   cursor?: string,
 ): Promise<LeafAdministrativeHandoffsPage> =>
   request.get(endpoints.leafAdministrativeHandoffs(groupId, cursor));
-export const getLeafAdministrativeHandoffAccess = (): Promise<{ allowed: boolean }> =>
-  request.get(endpoints.leafAdministrativeHandoffAccess());
+export const getLeafAdministrativeHandoffAccess = (): Promise<{
+  allowed: boolean;
+}> => request.get(endpoints.leafAdministrativeHandoffAccess());
 export const getLeafAdministrativeHandoffDetail = (
   id: string,
   groupId: string,
@@ -651,7 +665,10 @@ export const reassignLeafSentHandoff = (
   revision: number,
   recipientUserId: string,
 ): Promise<LeafReassignSentHandoffResult> =>
-  request.post(endpoints.leafReassignSentHandoff(id), { revision, recipientUserId });
+  request.post(endpoints.leafReassignSentHandoff(id), {
+    revision,
+    recipientUserId,
+  });
 export const getLeafSentHandoffResult = (id: string): Promise<LeafSentHandoffResult> =>
   request.get(endpoints.leafSentHandoffResult(id));
 export const reviseLeafSentHandoff = (
@@ -1108,7 +1125,10 @@ export const updateAgent = ({
 
 export const duplicateAgent = ({
   agent_id,
-}: m.DuplicateAgentBody): Promise<{ agent: ag.Agent; actions: ag.Action[] }> => {
+}: m.DuplicateAgentBody): Promise<{
+  agent: ag.Agent;
+  actions: ag.Action[];
+}> => {
   return request.post(
     endpoints.agents({
       path: `${agent_id}/duplicate`,
@@ -1439,7 +1459,9 @@ export function addProjectFile(payload: {
   projectId: string;
   file_id: string;
 }): Promise<t.TChatProject> {
-  return request.post(endpoints.projectFiles(payload.projectId), { file_id: payload.file_id });
+  return request.post(endpoints.projectFiles(payload.projectId), {
+    file_id: payload.file_id,
+  });
 }
 
 export function removeProjectFile(payload: {
@@ -1536,7 +1558,9 @@ export function getOwnerMessageTexts(
   conversationId: string,
   messageIds: string[],
 ): Promise<{ messages: OwnerMessageText[] }> {
-  return request.post(`${endpoints.messages({ conversationId })}/owner-text`, { messageIds });
+  return request.post(`${endpoints.messages({ conversationId })}/owner-text`, {
+    messageIds,
+  });
 }
 
 /**
@@ -1712,7 +1736,10 @@ export async function enqueueAgentQueuedTurn(
   }
   const unsupported = () =>
     Object.assign(new Error('Queued approval snapshots require protocol v2'), {
-      response: { status: 409, data: { code: 'QUEUED_TURN_PROTOCOL_REQUIRED' } },
+      response: {
+        status: 409,
+        data: { code: 'QUEUED_TURN_PROTOCOL_REQUIRED' },
+      },
     });
   try {
     // The versioned URL is the capability gate. Do not preflight with a list:
@@ -1943,14 +1970,20 @@ export function updateAdminRolePermissionsById(
   roleId: string,
   permissions: Record<string, Record<string, boolean>>,
 ): Promise<{ role: q.AdminRole }> {
-  return request.patch(endpoints.updateAdminRolePermissionsById(roleId), { permissions });
+  return request.patch(endpoints.updateAdminRolePermissionsById(roleId), {
+    permissions,
+  });
 }
 
-export function listAdminCompanyMailboxes(): Promise<{ mailboxes: CompanyMailboxSummary[] }> {
+export function listAdminCompanyMailboxes(): Promise<{
+  mailboxes: CompanyMailboxSummary[];
+}> {
   return request.get(endpoints.adminCompanyMailboxes());
 }
 
-export function listAdminNextcloudFiles(): Promise<{ resources: NextcloudFileResourceSummary[] }> {
+export function listAdminNextcloudFiles(): Promise<{
+  resources: NextcloudFileResourceSummary[];
+}> {
   return request.get(endpoints.adminNextcloudFiles());
 }
 
@@ -2227,7 +2260,9 @@ export function deletePasskey({
   passkeyId,
   password,
 }: t.TDeletePasskeyRequest): Promise<{ message: string }> {
-  return request.deleteWithOptions(endpoints.passkey(passkeyId), { data: { password } });
+  return request.deleteWithOptions(endpoints.passkey(passkeyId), {
+    data: { password },
+  });
 }
 
 /* Memories */
@@ -2402,8 +2437,9 @@ export const generateNotebookDaily = async (
   input: NotebookDailyInput,
 ): Promise<NotebookDailyResult> => {
   const values = notebookDailyInputSchema.parse(input);
-  const timezone = new Intl.DateTimeFormat('en', { timeZone: values.timezone }).resolvedOptions()
-    .timeZone;
+  const timezone = new Intl.DateTimeFormat('en', {
+    timeZone: values.timezone,
+  }).resolvedOptions().timeZone;
   const result = notebookDailyResultSchema.parse(
     await request.post(`${endpoints.notebook()}/daily`, values),
   );

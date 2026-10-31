@@ -93,7 +93,12 @@ function fixture(taskGroup = 764) {
       sourceReadAt: new Date('2026-10-15T09:00:00Z'),
     }),
   } as unknown as LeafWorkOrderMcpReader;
-  return { sync: new LeafSystemWorkSync(pool, 'tenant', client, orders), queries, client, orders };
+  return {
+    sync: new LeafSystemWorkSync(pool, 'tenant', client, orders),
+    queries,
+    client,
+    orders,
+  };
 }
 
 describe('system-owned work sync', () => {
@@ -209,7 +214,9 @@ describe('system-owned work sync', () => {
   });
 
   it('restricts an exact Work Order export at the database boundary', async () => {
-    const query = jest.fn(async (_sql: string, _params: unknown[]) => ({ rows: [] }));
+    const query = jest.fn(async (_sql: string, _params: unknown[]) => ({
+      rows: [],
+    }));
     const sync = new LeafSystemWorkSync(
       { query } as unknown as Pool,
       'tenant',
@@ -250,7 +257,9 @@ describe('system-owned work sync', () => {
     await expect(sync.exportForSql('764', ['tasks'])).rejects.toThrow();
   });
   it('exports only hashed exact Work Order assignees and distinguishes uncaptured assignments', async () => {
-    const source = JSON.stringify({ item: { id_work_order: 1110, id_group: 764 } });
+    const source = JSON.stringify({
+      item: { id_work_order: 1110, id_group: 764 },
+    });
     const assignmentSource = JSON.stringify({
       status: 'success',
       status_code: 200,
@@ -280,7 +289,8 @@ describe('system-owned work sync', () => {
       assignees_source_json: assignmentSource,
       assignees_source_hash: createHash('sha256').update(assignmentSource).digest('hex'),
     };
-    const query = jest.fn(async (sql: string) => {
+    const query = jest.fn(async (sql: string, values: unknown[] = []) => {
+      void values;
       if (sql.includes('source_json,source_hash')) return { rows: [row] };
       return {
         rows: [
@@ -305,7 +315,12 @@ describe('system-owned work sync', () => {
     );
     await expect(sync.exportForSql('764', ['work_orders'], undefined, true)).resolves.toMatchObject(
       {
-        rows: [{ id: 1110, assignees: [{ assignmentId: 8, userId: 27, name: 'Current user' }] }],
+        rows: [
+          {
+            id: 1110,
+            assignees: [{ assignmentId: 8, userId: 27, name: 'Current user' }],
+          },
+        ],
         sourceCompleteness: 'complete',
       },
     );
@@ -504,7 +519,11 @@ describe('system-owned work sync', () => {
 
   it('checks the stored Task hash and Group identity before returning it', async () => {
     const source = JSON.stringify({
-      ai_tasks: { ai_tasks_id: 2032, id_group: 764, name: 'Work Permit Application' },
+      ai_tasks: {
+        ai_tasks_id: 2032,
+        id_group: 764,
+        name: 'Work Permit Application',
+      },
       ai_subtasks: [],
       assigned_admin: null,
     });
@@ -534,9 +553,93 @@ describe('system-owned work sync', () => {
     });
     expect(query.mock.calls[0][0]).toContain('AND active=true');
     query.mockResolvedValueOnce({
-      rows: [{ source_json: source, source_hash: 'wrong', source_read_at: new Date() }],
+      rows: [
+        {
+          source_json: source,
+          source_hash: 'wrong',
+          source_read_at: new Date(),
+        },
+      ],
     });
     await expect(sync.getTask('764', 2032)).rejects.toThrow('STORED_WORK_PAYLOAD_HASH_MISMATCH');
+  });
+
+  it('searches the Group Task snapshot, validates rows inline, and returns coverage once', async () => {
+    const source = JSON.stringify({
+      ai_tasks: {
+        ai_tasks_id: 2032,
+        id_group: 764,
+        name: 'Work Permit Application',
+        status: 'pending',
+      },
+      ai_subtasks: [{ ai_subtasks_id: 9512, ai_tasks_id: 2032, id_work_order: 1110 }],
+    });
+    const row = {
+      task_id: '2032',
+      source_json: source,
+      source_hash: createHash('sha256').update(source).digest('hex'),
+      source_read_at: new Date('2026-10-15T09:00:00Z'),
+    };
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('COUNT(*)::text AS total')) return { rows: [{ total: '1' }] };
+      if (sql.includes('SELECT task_id::text AS task_id')) return { rows: [row] };
+      if (sql.includes('FROM leaf_foundation.work_system_sync_runs'))
+        return {
+          rows: [
+            {
+              status: 'completed',
+              task_total: 1,
+              order_total: 0,
+              task_captured: 1,
+              order_captured: 0,
+              stored_tasks: '1',
+              stored_orders: '0',
+              stored_orders_with_assignees: '0',
+            },
+          ],
+        };
+      throw new Error(`UNEXPECTED_QUERY: ${sql}`);
+    });
+    const sync = new LeafSystemWorkSync(
+      { query } as unknown as Pool,
+      'tenant',
+      {} as LeafWorkClient,
+      {} as LeafWorkOrderMcpReader,
+    );
+
+    await expect(
+      sync.searchTasks('764', {
+        query: 'permit',
+        status: 'pending',
+        limit: 25,
+        offset: 0,
+      }),
+    ).resolves.toMatchObject({
+      scope: 'authorized_group_system_captures',
+      sourceCompleteness: 'complete',
+      tasks: [
+        {
+          groupId: '764',
+          taskId: 2032,
+          sourcePayload: { ai_tasks: { name: 'Work Permit Application' } },
+        },
+      ],
+      page: { unit: 'tasks', limit: 25, offset: 0, total: 1, hasMore: false },
+    });
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query.mock.calls[0]?.[0]).toContain("status ILIKE '%' || $6 || '%'");
+    expect(query.mock.calls[0]?.[1]).toEqual(['tenant', '764', 'permit', null, null, 'pending']);
+    expect(query.mock.calls[1]?.[0]).toContain('LIMIT $7 OFFSET $8');
+    expect(query.mock.calls[1]?.[1]).toEqual([
+      'tenant',
+      '764',
+      'permit',
+      null,
+      null,
+      'pending',
+      25,
+      0,
+    ]);
   });
 
   it('stops a running backfill before the next source page and records the interrupted run', async () => {

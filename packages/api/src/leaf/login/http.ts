@@ -42,7 +42,10 @@ const sync = z
   })
   .strict();
 const workLink = z
-  .object({ groupId: z.string().min(1).max(256), taskId: z.number().int().positive() })
+  .object({
+    groupId: z.string().min(1).max(256),
+    taskId: z.number().int().positive(),
+  })
   .strict();
 const workPathId = z
   .string()
@@ -553,7 +556,11 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
       const page = parseWorkPage(req.query);
       sendBoundedWorkJson(res, {
         completeness: 'bounded_captured_references',
-        linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+        linkedContent: {
+          workOrders: 'references_only',
+          houses: 'id_only',
+          complaints: 'id_only',
+        },
         groupId: groupId.data,
         workOrderId: Number(workOrderId.data),
         ...(await options.workStore.workOrderReferences(
@@ -590,7 +597,11 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
       });
       sendBoundedWorkJson(res, {
         completeness: 'bounded_captured_tasks',
-        linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+        linkedContent: {
+          workOrders: 'references_only',
+          houses: 'id_only',
+          complaints: 'id_only',
+        },
         ...result,
       });
     }),
@@ -609,6 +620,30 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
         parseWorkPage(req.query),
       );
       res.json({ completeness: 'bounded_sync_run_history', ...history });
+    }),
+  );
+  router.get(
+    '/work/system/tasks/:groupId',
+    options.requireAuth,
+    handle(async (req, res) => {
+      if (!options.work) throw new FoundationError('WORK_STORE_UNAVAILABLE');
+      const groupId = workPathId.safeParse(req.params.groupId);
+      if (!groupId.success) throw new FoundationError('INVALID_WORK_ID');
+      const page = parseWorkPage(req.query);
+      const parseOptional = (value: unknown, maxLength: number): string | undefined => {
+        if (value === undefined) return undefined;
+        if (typeof value !== 'string' || value.length > maxLength)
+          throw new FoundationError('INVALID_WORK_SEARCH');
+        return value;
+      };
+      sendBoundedWorkJson(
+        res,
+        await options.work.systemTasks(await context(req), groupId.data, {
+          ...page,
+          query: parseOptional(req.query.query, 200),
+          status: parseOptional(req.query.status, 200),
+        }),
+      );
     }),
   );
   router.get(
@@ -715,7 +750,11 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
       );
       sendBoundedWorkJson(res, {
         completeness: 'bounded_captured_tasks',
-        linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+        linkedContent: {
+          workOrders: 'references_only',
+          houses: 'id_only',
+          complaints: 'id_only',
+        },
         tasks,
       });
     }),

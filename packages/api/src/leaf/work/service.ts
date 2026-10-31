@@ -175,6 +175,20 @@ export class LeafWorkService {
     );
   }
 
+  async systemTasks(
+    context: AuthContext,
+    groupId: string,
+    input: { query?: string; status?: string; limit: number; offset: number },
+  ): Promise<object> {
+    if (!/^[1-9]\d*$/.test(groupId) || !Number.isSafeInteger(Number(groupId)))
+      throw new FoundationError('INVALID_WORK_ID');
+    const systemWork = this.systemWork;
+    if (!systemWork) throw new FoundationError('WORK_STORE_UNAVAILABLE');
+    return this.store.withAuthorizedGroupRead(context, groupId, (db) =>
+      systemWork.searchTasks(groupId, input, db),
+    );
+  }
+
   /** Backfill verified summaries for already captured Task references when Task discovery is offline. */
   async syncCapturedWorkOrders(
     context: AuthContext,
@@ -245,7 +259,11 @@ export class LeafWorkService {
     const urgencyLevels = new Map<string, number>();
     let offset = 0;
     while (true) {
-      const page = await this.store.search(context, { groupId, limit: 50, offset });
+      const page = await this.store.search(context, {
+        groupId,
+        limit: 50,
+        offset,
+      });
       summary.capturedTasks = page.page.total;
       for (const task of page.tasks) {
         if (task.payload_integrity !== 'verified' || !task.source_payload) {
@@ -318,7 +336,11 @@ export class LeafWorkService {
     };
     let offset = 0;
     while (true) {
-      const page = await this.store.search(context, { groupId, limit: 50, offset });
+      const page = await this.store.search(context, {
+        groupId,
+        limit: 50,
+        offset,
+      });
       tasks.captured = page.page.total;
       for (const task of page.tasks) {
         if (!tasks.lastSourceReadAt || task.source_read_at > tasks.lastSourceReadAt)
@@ -544,7 +566,11 @@ export class LeafWorkService {
     return {
       runId,
       status,
-      tasks: { total: state.taskTotal, captured: state.taskCaptured, failed: state.taskFailed },
+      tasks: {
+        total: state.taskTotal,
+        captured: state.taskCaptured,
+        failed: state.taskFailed,
+      },
       workOrders: {
         total: state.workOrderTotal,
         captured: state.workOrderCaptured,
@@ -568,7 +594,11 @@ export class LeafWorkService {
       } catch (error) {
         if (isAuthorizationFailure(error)) throw error;
         await this.store.recordFailure(context, groupId, taskId, 'WORK_SOURCE_NOT_VERIFIED');
-        results.push({ taskId, captured: false, errorCode: 'WORK_SOURCE_NOT_VERIFIED' });
+        results.push({
+          taskId,
+          captured: false,
+          errorCode: 'WORK_SOURCE_NOT_VERIFIED',
+        });
         continue;
       }
 
@@ -578,11 +608,19 @@ export class LeafWorkService {
       } catch (error) {
         if (isSourceValidationFailure(error)) {
           await this.store.recordFailure(context, groupId, taskId, 'WORK_SOURCE_NOT_VERIFIED');
-          results.push({ taskId, captured: false, errorCode: 'WORK_SOURCE_NOT_VERIFIED' });
+          results.push({
+            taskId,
+            captured: false,
+            errorCode: 'WORK_SOURCE_NOT_VERIFIED',
+          });
           continue;
         }
         if (error instanceof FoundationError) throw error;
-        results.push({ taskId, captured: false, errorCode: 'WORK_CAPTURE_FAILED' });
+        results.push({
+          taskId,
+          captured: false,
+          errorCode: 'WORK_CAPTURE_FAILED',
+        });
         continue;
       }
       results.push({ taskId, captured: true, captureId });

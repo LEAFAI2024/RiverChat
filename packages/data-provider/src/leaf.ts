@@ -170,7 +170,12 @@ export interface LeafGroup {
   roles: string[];
   state: 'SYNC_REQUIRED' | 'FRESH' | 'CACHED' | 'STALE' | 'REVOKED' | 'INVALID';
   lastError: string | null;
-  snapshot?: { version: string; payloadHash: string; capturedAt: string; payload: string };
+  snapshot?: {
+    version: string;
+    payloadHash: string;
+    capturedAt: string;
+    payload: string;
+  };
 }
 export interface LeafContext {
   accountId: string;
@@ -189,7 +194,12 @@ export interface LeafRefreshResponse {
   success: boolean;
   requestId: string;
   reason: string;
-  groups: { groupId: string; success: boolean; version?: string; errorCode?: string }[];
+  groups: {
+    groupId: string;
+    success: boolean;
+    version?: string;
+    errorCode?: string;
+  }[];
 }
 
 export interface LeafDraft {
@@ -235,11 +245,24 @@ export interface LeafSystemWorkTask {
   sourcePayload: LeafWorkObject;
 }
 
+export interface LeafSystemWorkTasksResponse {
+  scope: 'authorized_group_system_captures';
+  sourceCompleteness: 'complete' | 'not_established';
+  tasks: LeafSystemWorkTask[];
+  page: LeafWorkPage;
+}
+
 export type LeafTaskEditorValue = Pick<
   LeafWorkTask,
   'group_id' | 'task_id' | 'name' | 'task_payload'
 > & {
-  subtasks: Pick<LeafWorkTask['subtasks'][number], 'subtask_id' | 'payload'>[];
+  status?: string | null;
+  source_read_at?: string;
+  source_completeness?: 'complete' | 'not_established';
+  subtasks_may_be_truncated?: boolean;
+  subtasks: (Pick<LeafWorkTask['subtasks'][number], 'subtask_id' | 'payload'> & {
+    work_order_id?: number | null;
+  })[];
 };
 
 export interface LeafTaskMutationRequest {
@@ -271,7 +294,11 @@ export interface LeafWorkObject {
 
 export interface LeafRelatedWorkResponse {
   completeness: 'bounded_captured_tasks';
-  linkedContent: { workOrders: 'references_only'; houses: 'id_only'; complaints: 'id_only' };
+  linkedContent: {
+    workOrders: 'references_only';
+    houses: 'id_only';
+    complaints: 'id_only';
+  };
   tasks: LeafWorkTask[];
 }
 
@@ -282,7 +309,11 @@ export interface LeafWorkLink {
 
 export interface LeafWorkTasksResponse {
   completeness: 'bounded_captured_tasks';
-  linkedContent: { workOrders: 'references_only'; houses: 'id_only'; complaints: 'id_only' };
+  linkedContent: {
+    workOrders: 'references_only';
+    houses: 'id_only';
+    complaints: 'id_only';
+  };
   page: LeafWorkPage & { unit: 'tasks' };
   tasks: LeafWorkTask[];
 }
@@ -307,7 +338,11 @@ export interface LeafTaskConversationsResponse {
 
 export interface LeafWorkOrderReferencesResponse {
   completeness: 'bounded_captured_references';
-  linkedContent: { workOrders: 'references_only'; houses: 'id_only'; complaints: 'id_only' };
+  linkedContent: {
+    workOrders: 'references_only';
+    houses: 'id_only';
+    complaints: 'id_only';
+  };
   groupId: string;
   workOrderId: number;
   page: LeafWorkPage & { unit: 'tasks' };

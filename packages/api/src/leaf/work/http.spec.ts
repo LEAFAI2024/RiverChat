@@ -36,6 +36,12 @@ function fixture(authenticated = true) {
       ai_subtasks: [],
     },
   });
+  const systemTasks = jest.fn().mockResolvedValue({
+    scope: 'authorized_group_system_captures',
+    sourceCompleteness: 'complete',
+    tasks: [],
+    page: { unit: 'tasks', limit: 25, offset: 0, total: 0, hasMore: false },
+  });
   const conversationsForTask = jest.fn().mockResolvedValue({
     page: { unit: 'conversations', limit: 25, offset: 0, total: 1, hasMore: false },
     conversations: [
@@ -154,7 +160,7 @@ function fixture(authenticated = true) {
       linkConversationTask,
       unlinkConversationTask,
     },
-    work: { captureExactIds, startGroupSync, syncCapturedWorkOrders, systemTask },
+    work: { captureExactIds, startGroupSync, syncCapturedWorkOrders, systemTask, systemTasks },
   } as unknown as LeafHttpOptions;
   const app = express();
   app.use(express.json());
@@ -164,6 +170,7 @@ function fixture(authenticated = true) {
     search,
     getTask,
     systemTask,
+    systemTasks,
     conversationsForTask,
     getWorkOrder,
     capturedWorkOrder,
@@ -186,6 +193,39 @@ function fixture(authenticated = true) {
 }
 
 describe('authenticated bounded work HTTP routes', () => {
+  test('reads paged Group Tasks using the shared snapshot route and query filters', async () => {
+    const { app, systemTasks } = fixture();
+    systemTasks.mockResolvedValueOnce({
+      scope: 'authorized_group_system_captures',
+      sourceCompleteness: 'complete',
+      tasks: [],
+      page: { unit: 'tasks', limit: 20, offset: 50, total: 50, hasMore: false },
+    });
+    const response = await request(app).get(
+      '/api/auth/leaf/work/system/tasks/764?query=leak&status=pending&limit=20&offset=50',
+    );
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      scope: 'authorized_group_system_captures',
+      sourceCompleteness: 'complete',
+      page: { unit: 'tasks', limit: 20, offset: 50 },
+    });
+    expect(systemTasks).toHaveBeenCalledWith(owner, '764', {
+      limit: 20,
+      offset: 50,
+      query: 'leak',
+      status: 'pending',
+    });
+  });
+  test('rejects invalid group and oversized list filters before querying shared Tasks', async () => {
+    const { app, systemTasks } = fixture();
+    expect((await request(app).get('/api/auth/leaf/work/system/tasks/0764')).status).toBe(400);
+    expect(
+      (await request(app).get(`/api/auth/leaf/work/system/tasks/764?query=${'x'.repeat(201)}`))
+        .status,
+    ).toBe(400);
+    expect(systemTasks).not.toHaveBeenCalled();
+  });
   test('reads the explicit system snapshot without using an account capture', async () => {
     const { app, systemTask, getTask } = fixture();
     const response = await request(app).get('/api/auth/leaf/work/system/tasks/764/2061');
