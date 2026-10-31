@@ -35,7 +35,7 @@ export default function MemoryPanel() {
   const headingId = useId();
   const { user } = useAuthContext();
   const { data: userData } = useGetUserQuery();
-  const { data: memData, isLoading } = useMemoriesQuery();
+  const { data: memData, isLoading, isError, refetch } = useMemoriesQuery();
   const { showToast } = useToastContext();
   const [searchQuery, setSearchQuery] = useState('');
   const [partitionFilter, setPartitionFilter] = useState(PARTITION_ALL);
@@ -218,11 +218,8 @@ export default function MemoryPanel() {
             {hasOptOutAccess && (
               <Button
                 size="sm"
-                variant="outline"
-                className={cn(
-                  showUsageBadge ? 'ml-auto' : 'w-full',
-                  referenceSavedMemories && 'bg-surface-hover hover:bg-surface-hover',
-                )}
+                variant="outline-toggle"
+                className={cn(showUsageBadge ? 'ml-auto' : 'w-full')}
                 onClick={() => handleMemoryToggle(!referenceSavedMemories)}
                 aria-label={localize('com_ui_use_memory')}
                 aria-pressed={referenceSavedMemories}
@@ -243,7 +240,9 @@ export default function MemoryPanel() {
         <MemoryList
           memories={filteredMemories}
           hasUpdateAccess={hasUpdateAccess}
+          isError={isError}
           isFiltered={searchQuery.length > 0}
+          onRetry={() => void refetch()}
         />
       </PanelContent>
 

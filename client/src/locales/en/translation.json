@@ -2416,6 +2416,7 @@
   "com_ui_memories_allow_update": "Allow updating Memories",
   "com_ui_memories_allow_use": "Allow using Memories",
   "com_ui_memories_filter": "Filter memories...",
+  "com_ui_memories_read_error": "Memories could not be loaded.",
   "com_ui_memories_partition_filter": "Filter memories by agent",
   "com_ui_memories_personal": "Personal",
   "com_ui_memory": "Memory",

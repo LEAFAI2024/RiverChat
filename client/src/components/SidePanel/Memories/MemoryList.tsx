@@ -7,18 +7,22 @@ import { useLocalize } from '~/hooks';
 interface MemoryListProps {
   memories: TUserMemory[];
   hasUpdateAccess: boolean;
+  isError?: boolean;
   isFiltered?: boolean;
+  onRetry?: () => void;
 }
 
 export default function MemoryList({
   memories,
   hasUpdateAccess,
+  isError = false,
   isFiltered = false,
+  onRetry,
 }: MemoryListProps) {
   const localize = useLocalize();
 
-  if (memories.length === 0) {
-    return <MemoryEmptyState isFiltered={isFiltered} />;
+  if (isError || memories.length === 0) {
+    return <MemoryEmptyState isError={isError} isFiltered={isFiltered} onRetry={onRetry} />;
   }
 
   return (

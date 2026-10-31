@@ -1225,11 +1225,6 @@
       "count": 3
     }
   },
-  "client/src/components/SidePanel/Memories/MemoryPanel.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
   "client/src/components/SidePanel/Parameters/DynamicDropdown.tsx": {
     "shadcn/no-restyle": {
       "count": 2
