@@ -1206,7 +1206,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           return remoteClient.call(name, input, owner);
         };
         const assistantTools: StructuredToolInterface[] = createLeafRemoteTools(remotePort);
-        if (options.env.LEAF_REPORT_GENERATION_URL && options.env.LEAF_REPORT_GENERATION_TOKEN) {
+        const allowInsecureReportTestApi = options.env.LEAF_REPORT_GENERATION_TEST_HTTP === 'true';
+        if (
+          options.env.LEAF_REPORT_GENERATION_URL &&
+          (allowInsecureReportTestApi || options.env.LEAF_REPORT_GENERATION_TOKEN)
+        ) {
           assistantTools.push(
             createLeafReportGenerationTool(
               options.env.LEAF_REPORT_GENERATION_URL,
@@ -1226,6 +1230,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
                   permission: { moduleCode: 'MODULE__PMS', capability: 'read' },
                 });
               },
+              undefined,
+              { allowInsecureTestApi: allowInsecureReportTestApi },
             ),
           );
         }
