@@ -31,6 +31,7 @@ let mockConversation = {
   model: 'model',
   endpoint: 'agents',
 };
+let mockUserId = 'user';
 let mockBoundGroup = '764';
 let mockBoundError = false;
 let mockBoundFetching = false;
@@ -133,7 +134,7 @@ jest.mock('react-router-dom', () => ({
 }));
 jest.mock('~/hooks/AuthContext', () => ({
   ...jest.requireActual('~/hooks/AuthContext'),
-  useAuthContext: () => ({ user: { id: 'user', provider: 'leaf' } }),
+  useAuthContext: () => ({ user: { id: mockUserId, provider: 'leaf' } }),
 }));
 jest.mock('~/Providers/ChatContext', () => ({
   useChatContext: () =>
@@ -163,7 +164,7 @@ jest.mock('~/data-provider/Leaf/provider', () => ({
     context: {
       locked: false,
       data: {
-        accountId: 'user',
+        accountId: mockUserId,
         room: null,
         cacheMaxAgeMs: 3600000,
         sessionExpiresAt: new Date(Date.now() + 3600000).toISOString(),
@@ -259,6 +260,7 @@ beforeEach(() => {
   mockRecordingFile = undefined;
   mockRecordingTest = false;
   mockRealChat = false;
+  mockUserId = 'user';
   mockNativeSubmissions.mockReset();
   jest.clearAllMocks();
   mockBoundGroup = '764';
@@ -957,6 +959,36 @@ it('closes the owned session when the chat changes without auto-starting another
   );
   await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
   expect(mockCreate).toHaveBeenCalledTimes(1);
+});
+it('closes the owned session when the authenticated principal changes', async () => {
+  const view = render(
+    <NaturalVoiceProvider index={32}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+
+  mockUserId = 'another-user';
+  view.rerender(
+    <NaturalVoiceProvider index={32}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+
+  await waitFor(() => {
+    expect(mockClose).toHaveBeenCalledWith('session');
+    expect(
+      screen.queryByRole('button', { name: 'End voice conversation' }),
+    ).not.toBeInTheDocument();
+  });
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+  expect(mockCreate.mock.calls[0][0].principalId).toBe('user');
 });
 it('refuses to start while the original recorder owns capture', () => {
   render(
