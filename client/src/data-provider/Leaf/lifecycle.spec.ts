@@ -35,6 +35,24 @@ describe('account refresh coordination', () => {
     ).rejects.toThrow('LEAF_REFRESH_FAILED');
     expect(dailyDue(account, 20)).toBe(true);
   });
+  test('fully failed automatic refreshes retry after a short cooldown instead of twelve hours', async () => {
+    const account = randomUUID();
+    const failed = jest.fn(async (request: { reason: LeafRefreshReason; requestId: string }) => ({
+      ...response(request.requestId),
+      reason: request.reason,
+      success: false,
+      groups: [],
+    }));
+    await expect(refreshAccount(account, 'open', failed, 0)).rejects.toThrow('LEAF_REFRESH_FAILED');
+    await expect(refreshAccount(account, 'daily', failed, 4 * 60 * 1000)).rejects.toThrow(
+      'LEAF_REFRESH_COOLDOWN',
+    );
+    await expect(refreshAccount(account, 'daily', failed, 5 * 60 * 1000)).rejects.toThrow(
+      'LEAF_REFRESH_FAILED',
+    );
+    expect(failed).toHaveBeenCalledTimes(2);
+    lockRefresh(account);
+  });
   test('completed mixed Group checks expose failure and automatic retries share the cooldown', async () => {
     const account = randomUUID();
     const send = jest.fn(async (request: { reason: LeafRefreshReason; requestId: string }) => ({
@@ -106,6 +124,28 @@ describe('account refresh coordination', () => {
     finish(response('old'));
     await expect(pending).rejects.toThrow('LEAF_CACHE_LOCKED');
     expect(dailyDue(account, 100)).toBe(true);
+  });
+  test('a failed request from a locked session cannot restore its retry cooldown', async () => {
+    const account = randomUUID();
+    let reject!: (error: Error) => void;
+    const pending = refreshAccount(
+      account,
+      'open',
+      () =>
+        new Promise<LeafRefreshResponse>((_resolve, rejectRequest) => {
+          reject = rejectRequest;
+        }),
+      0,
+    );
+    lockRefresh(account);
+    reject(new Error('stale request failed'));
+    await expect(pending).rejects.toThrow('stale request failed');
+    const send = jest.fn(async () => response('fresh'));
+    await expect(refreshAccount(account, 'open', send, 1)).resolves.toMatchObject({
+      success: true,
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    lockRefresh(account);
   });
   test('high-risk verification cannot borrow an ordinary running refresh', async () => {
     const account = randomUUID();
