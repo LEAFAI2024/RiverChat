@@ -918,12 +918,12 @@ it('does not render live transcription captions in the chat UI', async () => {
   await waitFor(() => expect(mockClose).toHaveBeenCalledWith('session'));
 });
 it('lets the user end while the voice connection is still pending', async () => {
-  let finishConnection!: () => void;
+  let failConnection!: (error: Error) => void;
   let finishClose!: () => void;
   mockConnect.mockImplementationOnce(
     () =>
-      new Promise<void>((resolve) => {
-        finishConnection = resolve;
+      new Promise<void>((_resolve, reject) => {
+        failConnection = reject;
       }),
   );
   mockClose.mockImplementationOnce(
@@ -947,7 +947,7 @@ it('lets the user end while the voice connection is still pending', async () => 
   expect(screen.getByText('Ending', { selector: 'p[role="status"]' })).toBeVisible();
   expect(end).toBeDisabled();
 
-  await act(async () => finishConnection());
+  await act(async () => failConnection(new Error('VOICE_ROOM_OPERATION_ABORTED')));
   await waitFor(() => expect(mockClose).toHaveBeenCalledWith('session'));
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   await act(async () => finishClose());

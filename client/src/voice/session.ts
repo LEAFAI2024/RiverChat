@@ -284,7 +284,8 @@ export function createVoiceSession(
     })();
     // Cleanup is outside starting to avoid awaiting our own unresolved promise.
     return starting.catch(async (error: Error) => {
-      const cancelled = error.message === 'VOICE_SESSION_ENDED';
+      const cancelled =
+        error.message === 'VOICE_SESSION_ENDED' || closing || abort.signal.aborted;
       if (!cancelled) onStartFailure?.(error);
       if (!closing) {
         try {
