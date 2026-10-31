@@ -735,7 +735,9 @@ it.each(['server', 'media'])(
       mockTranslations.com_ui_voice_cleanup_failed,
     );
     expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false');
-    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+    expect(
+      screen.getByRole('button', { name: 'Start voice conversation' }),
+    ).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByText('Microphone mode')).toBeVisible();
     fireEvent.click(screen.getByText('Toggle'));
     await waitFor(() => expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false'));
