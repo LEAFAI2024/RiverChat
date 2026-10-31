@@ -485,6 +485,16 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         {
           ...createVoiceApi(OPERATION_TIMEOUT_MS),
           ...media.ports,
+          ready: async (signal) => {
+            try {
+              await media.ports.ready(signal);
+            } catch (error) {
+              // Surface readiness failure before createVoiceSession finishes its
+              // awaited admission/media cleanup, so the composer stops looking live.
+              fail(error, 'session');
+              throw error;
+            }
+          },
           stopNative: requests.close,
         },
         OPERATION_TIMEOUT_MS,
@@ -625,7 +635,13 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     );
     return () => window.clearTimeout(timer);
   }, [conversation?.conversationId, boundRoom.data, boundRoom.error, localize, notifyFailure]);
-  const active = state !== 'off' && session.current != null && !mediaReleased;
+  // A failed session is no longer an active call, even while asynchronous cleanup
+  // is still releasing its server admission or media resources. Keeping `active`
+  // true during that gap leaves the composer button looking live after timeout.
+  const active =
+    (state === 'starting' || state === 'ready' || state === 'speaking' || state === 'closing') &&
+    session.current != null &&
+    !mediaReleased;
   const unavailableReason = ((): VoiceControls['unavailableReason'] => {
     if (user?.provider !== 'leaf') return 'com_ui_voice_requires_leaf';
     if (lifecycle?.context.locked) return 'com_ui_voice_session_locked';

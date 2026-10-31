@@ -465,9 +465,7 @@ it('blocks a failed saved-room read without substituting the account selection',
       <Controls />
     </NaturalVoiceProvider>,
   );
-  expect(
-    screen.queryByRole('button', { name: 'Start voice conversation' }),
-  ).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Start voice conversation' })).toBeDisabled();
   expect(mockCreate).not.toHaveBeenCalled();
 });
 it('offers new-chat bootstrap without opening capture before the user clicks', () => {
@@ -624,9 +622,7 @@ it('explains why native capture blocks natural voice rather than reporting disco
     </NaturalVoiceProvider>,
   );
   fireEvent.click(screen.getByText('Native busy'));
-  expect(
-    screen.queryByRole('button', { name: 'Start voice conversation' }),
-  ).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Start voice conversation' })).toBeDisabled();
   expect(mockCreate).not.toHaveBeenCalled();
 });
 it('ends natural voice when native dictation takes ownership of capture', async () => {
@@ -667,6 +663,34 @@ it('returns to the original microphone when End closes the voice session', async
   expect(screen.queryByRole('button', { name: 'Start voice conversation' })).toBeVisible();
 });
 
+it('turns the voice button off immediately when readiness times out while cleanup is pending', async () => {
+  let finishClose: (() => void) | undefined;
+  mockReady.mockRejectedValueOnce(new Error('VOICE_READY_TIMEOUT'));
+  mockClose.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishClose = resolve;
+      }),
+  );
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+
+  fireEvent.click(screen.getByText('Toggle'));
+
+  await waitFor(() => expect(mockReady).toHaveBeenCalledTimes(1));
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    mockTranslations.com_ui_voice_failed,
+  );
+  expect(screen.getByText('Microphone mode')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Start voice conversation' })).toBeEnabled();
+  expect(mockClose).toHaveBeenCalledWith('session');
+
+  await act(async () => finishClose?.());
+});
+
 it.each(['server', 'media'])(
   'keeps voice inactive after %s cleanup fails and never starts a second capture',
   async (failure) => {
@@ -685,7 +709,7 @@ it.each(['server', 'media'])(
     );
     expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false');
     expect(
-      screen.getByText(failure === 'server' ? 'Microphone mode' : 'Waveform mode'),
+      screen.getByText('Microphone mode'),
     ).toBeVisible();
     fireEvent.click(screen.getByText('Toggle'));
     await waitFor(() => expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false'));
