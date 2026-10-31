@@ -2,7 +2,7 @@
 
 `leaf_generate_report` is installed on authenticated LEAF assistant requests only when
 `LEAF_WORK_ASSISTANT_TOOLS=true`, `LEAF_ALL_MCP_TOOLS=true`, `LEAF_WORK_MCP_URL` and
-`LEAF_REPORT_GENERATION_URL` plus production token (unless the temporary test mode below is enabled).
+`LEAF_REPORT_GENERATION_URL` and `LEAF_REPORT_GENERATION_TOKEN` are configured.
 The production report service URL must use HTTPS and its token must be at least 32 characters. The tool checks the
 current user's work-order read right and Group membership before sending a report request. The user
 supplies the inclusive date range; the tool creates one report job, polls only that job, and returns
