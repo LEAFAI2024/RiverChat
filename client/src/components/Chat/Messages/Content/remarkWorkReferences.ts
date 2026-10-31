@@ -133,7 +133,7 @@ function linkTableIds(table: MarkdownNode) {
   const columns = headers.map((header) => {
     if (/^task\s+(?:id|#)$/.test(header ?? '')) return 'task';
     if (/^subtask\s+(?:id|#)$/.test(header ?? '')) return 'subtask';
-    if (/^(?:work\s+order|wo)\s+(?:id|#)$/.test(header ?? '')) return 'work_order';
+    if (/^(?:work\s+order|wo)(?:\s+(?:id|#))?$/.test(header ?? '')) return 'work_order';
     if (header === 'id' && headers.includes('work requested')) return 'work_order';
     return undefined;
   });

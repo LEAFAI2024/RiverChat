@@ -58,6 +58,38 @@ test('does not turn unrelated numbers, existing links, or code nodes into refere
   ]);
 });
 
+test('links numeric IDs only under explicitly typed Task and Work order table headers', () => {
+  const children = transform([
+    {
+      type: 'table',
+      children: [
+        {
+          type: 'tableRow',
+          children: [
+            { type: 'tableCell', children: [{ type: 'text', value: 'Task ID' }] },
+            { type: 'tableCell', children: [{ type: 'text', value: 'Work order' }] },
+            { type: 'tableCell', children: [{ type: 'text', value: 'Date' }] },
+          ],
+        },
+        {
+          type: 'tableRow',
+          children: [
+            { type: 'tableCell', children: [{ type: 'text', value: '1201' }] },
+            { type: 'tableCell', children: [{ type: 'text', value: '1201' }] },
+            { type: 'tableCell', children: [{ type: 'text', value: '1201' }] },
+          ],
+        },
+      ],
+    },
+  ]);
+
+  const cells = (children[0] as { children: Array<{ children: Array<{ children: unknown[] }> }> })
+    .children[1].children;
+  expect(cells[0].children[0]).toMatchObject({ type: 'link', url: 'leaf-work:task:1201' });
+  expect(cells[1].children[0]).toMatchObject({ type: 'link', url: 'leaf-work:work_order:1201' });
+  expect(cells[2].children[0]).toEqual({ type: 'text', value: '1201' });
+});
+
 test('combines prose and formatted IDs while preserving emphasis and excluding code boundaries', () => {
   const children = transform([
     { type: 'text', value: 'Work Order ' },
