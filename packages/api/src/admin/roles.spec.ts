@@ -385,6 +385,8 @@ describe('createAdminRolesHandlers', () => {
       { LEAF_NOTEBOOK: { OWNER_OVERRIDE: true } },
       { LEAF_CALENDAR: { USE: true } },
       { LEAF_EMAIL: { CREATE: true } },
+      { LEAF_EMAIL: { UPDATE: true } },
+      { LEAF_EMAIL: { DELETE: true } },
       { NEXTCLOUD_EMAIL: { READ: 'true' } },
       { NEXTCLOUD_FILES: { UNKNOWN_PERMISSION: true } },
     ])('rejects invalid permissions before writing: %j', async (permissions) => {
@@ -397,6 +399,67 @@ describe('createAdminRolesHandlers', () => {
       await createAdminRolesHandlers(deps).updateRolePermissionsById(req, res);
       expect(status).toHaveBeenCalledWith(400);
       expect(deps.updateAccessPermissions).not.toHaveBeenCalled();
+    });
+
+    it('accepts email use and read permissions for the selected role', async () => {
+      const role = mockRole({
+        permissions: { LEAF_EMAIL: { USE: false, READ: false } },
+      } as Partial<IRole>);
+      const updatedRole = mockRole({
+        ...role,
+        permissions: { LEAF_EMAIL: { USE: true, READ: true } },
+      } as Partial<IRole>);
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValueOnce(role).mockResolvedValueOnce(updatedRole),
+        recordAuditEntry: jest.fn().mockResolvedValue(undefined),
+      });
+      const { req, res, status } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { permissions: { LEAF_EMAIL: { USE: true, READ: true } } },
+      });
+      await createAdminRolesHandlers(deps).updateRolePermissionsById(req, res);
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.updateAccessPermissions).toHaveBeenCalledWith(
+        role.name,
+        { LEAF_EMAIL: { USE: true, READ: true } },
+        role,
+      );
+    });
+
+    it('allows an unchanged legacy email write bit without enabling a new one', async () => {
+      const role = mockRole({
+        permissions: { LEAF_EMAIL: { USE: false, READ: false, CREATE: true } },
+      } as Partial<IRole>);
+      const deps = createDeps({ getRoleById: jest.fn().mockResolvedValue(role) });
+      const { req, res, status } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { permissions: { LEAF_EMAIL: { USE: true, READ: true, CREATE: true } } },
+      });
+      await createAdminRolesHandlers(deps).updateRolePermissionsById(req, res);
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.updateAccessPermissions).toHaveBeenCalledWith(
+        role.name,
+        { LEAF_EMAIL: { USE: true, READ: true } },
+        role,
+      );
+    });
+
+    it('passes revoked legacy email write bits to the role update', async () => {
+      const role = mockRole({
+        permissions: { LEAF_EMAIL: { CREATE: true, UPDATE: true, DELETE: true } },
+      } as Partial<IRole>);
+      const deps = createDeps({ getRoleById: jest.fn().mockResolvedValue(role) });
+      const { req, res, status } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { permissions: { LEAF_EMAIL: { CREATE: false, UPDATE: false, DELETE: false } } },
+      });
+      await createAdminRolesHandlers(deps).updateRolePermissionsById(req, res);
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.updateAccessPermissions).toHaveBeenCalledWith(
+        role.name,
+        { LEAF_EMAIL: { CREATE: false, UPDATE: false, DELETE: false } },
+        role,
+      );
     });
 
     it('writes permissions against the exact role id snapshot', async () => {
@@ -2382,15 +2445,13 @@ describe('createAdminRolesHandlers', () => {
         await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, async () =>
           createAdminRolesHandlers(deps).removeRoleMemberById(req, res),
         );
-        expect(status).toHaveBeenCalledWith(
-          scenario === 'wrong user tenant'
-            ? 404
-            : scenario === 'wrong USER scope'
-              ? 409
-              : scenario === 'last admin'
-                ? 400
-                : 500,
-        );
+        const expectedStatus: Record<string, number> = {
+          'wrong user tenant': 404,
+          'wrong USER scope': 409,
+          'last admin': 400,
+          'USER creation failure': 500,
+        };
+        expect(status).toHaveBeenCalledWith(expectedStatus[scenario]);
         expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
       },
     );

@@ -45,16 +45,27 @@ const validatedRolePermissionTypes = new Set<string>([
   PermissionTypes.NEXTCLOUD_CALENDAR,
 ]);
 
-function validateLeafPermissions(permissions: IRole['permissions']): string | undefined {
+function validateLeafPermissions(
+  permissions: IRole['permissions'],
+  existing?: IRole['permissions'],
+): string | undefined {
   for (const [type, block] of Object.entries(permissions)) {
     if (!validatedRolePermissionTypes.has(type)) continue;
     const parsed = leafFeaturePermissionPatchSchema.safeParse(block);
     if (!parsed.success) return `Invalid permissions for ${type}`;
     if (
-      (type === PermissionTypes.LEAF_CALENDAR || type === PermissionTypes.LEAF_EMAIL) &&
+      type === PermissionTypes.LEAF_CALENDAR &&
       Object.values(parsed.data).some((value) => value === true)
     ) {
       return `${type} is not available yet`;
+    }
+    if (
+      type === PermissionTypes.LEAF_EMAIL &&
+      (['CREATE', 'UPDATE', 'DELETE'] as const).some(
+        (bit) => parsed.data[bit] === true && existing?.LEAF_EMAIL?.[bit] !== true,
+      )
+    ) {
+      return `${type} write permissions are not available yet`;
     }
   }
   return undefined;
@@ -628,12 +639,24 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       if (!existing) {
         return res.status(404).json({ error: 'Role not found' });
       }
-      const permissionError = validateLeafPermissions(permissions);
+      const permissionError = validateLeafPermissions(permissions, existing.permissions);
       if (permissionError) {
         return res.status(400).json({ error: permissionError });
       }
+      // Do not replay legacy enabled write bits from a stale role snapshot.
+      const emailPermissions = permissions.LEAF_EMAIL;
+      const update = emailPermissions
+        ? {
+            ...permissions,
+            LEAF_EMAIL: Object.fromEntries(
+              Object.entries(emailPermissions).filter(
+                ([key, value]) => !(['CREATE', 'UPDATE', 'DELETE'].includes(key) && value === true),
+              ),
+            ),
+          }
+        : permissions;
       const updated = await inRoleScope(existing, async () => {
-        await updateAccessPermissions(existing.name, permissions, existing);
+        await updateAccessPermissions(existing.name, update, existing);
         return await getRoleById(roleId);
       });
       if (!updated) {

@@ -189,7 +189,7 @@ it('denies unauthenticated access and a missing server role dependency', async (
   ).rejects.toMatchObject({ status: 503 });
 });
 
-it.each([PermissionTypes.LEAF_CALENDAR, PermissionTypes.LEAF_EMAIL] as const)(
+it.each([PermissionTypes.LEAF_CALENDAR] as const)(
   'never opens planned %s even for a malicious enabled ADMIN role',
   async (feature) => {
     const getRoleByName = jest.fn(async () => role({ [feature]: enabled }));
@@ -199,6 +199,40 @@ it.each([PermissionTypes.LEAF_CALENDAR, PermissionTypes.LEAF_EMAIL] as const)(
     expect(getRoleByName).not.toHaveBeenCalled();
   },
 );
+
+it('authorizes email reads only with USE and READ, and rejects old write grants', async () => {
+  const getRoleByName = jest.fn(async () => role({ LEAF_EMAIL: enabled }));
+  const { app, business } = appFor(PermissionTypes.LEAF_EMAIL, getRoleByName);
+  expect((await request(app).get('/')).status).toBe(200);
+  expect((await request(app).post('/')).status).toBe(403);
+  expect((await request(app).patch('/')).status).toBe(403);
+  expect((await request(app).put('/')).status).toBe(403);
+  expect((await request(app).delete('/')).status).toBe(403);
+  expect(business).toHaveBeenCalledTimes(1);
+});
+
+it('denies email authorization with no action or mixed read and write actions', async () => {
+  const req = Object.create(express.request) as Request;
+  req.user = { id: 'user', role: 'ADMIN' } as IUser;
+  const authorize = createLeafFeatureAuthorizer(req, {
+    getRoleByName: async () => role({ LEAF_EMAIL: enabled }),
+  });
+  await expect(authorize(PermissionTypes.LEAF_EMAIL)).rejects.toMatchObject({ status: 403 });
+  await expect(authorize(PermissionTypes.LEAF_EMAIL, 'READ', 'UPDATE')).rejects.toMatchObject({
+    status: 403,
+  });
+});
+
+it.each([
+  { USE: false, READ: true },
+  { USE: true, READ: false },
+])('denies email reads when a required bit is missing: %j', async (bits) => {
+  const { app, business } = appFor(PermissionTypes.LEAF_EMAIL, async () =>
+    role({ LEAF_EMAIL: bits }),
+  );
+  expect((await request(app).get('/')).status).toBe(403);
+  expect(business).not.toHaveBeenCalled();
+});
 
 it.each<[string, string, LeafFeatureAction]>([
   ['GET', '/', 'READ'],
