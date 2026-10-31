@@ -665,6 +665,26 @@ it('returns to the original microphone when End closes the voice session', async
   expect(screen.queryByRole('button', { name: 'Start voice conversation' })).toBeVisible();
 });
 
+it('reports connection startup failures after session cleanup starts', async () => {
+  mockConnect.mockRejectedValueOnce(new Error('VOICE_TEST_CONNECT_FAILED'));
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+
+  fireEvent.click(screen.getByText('Toggle'));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(mockTranslations.com_ui_voice_failed);
+  await waitFor(() => expect(mockClose).toHaveBeenCalledWith('session'));
+  expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false');
+  expect(screen.getByText('Microphone mode')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Start voice conversation' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
+});
+
 it('turns the voice button off immediately when readiness times out while cleanup is pending', async () => {
   let finishClose: (() => void) | undefined;
   mockReady.mockRejectedValueOnce(new Error('VOICE_READY_TIMEOUT'));

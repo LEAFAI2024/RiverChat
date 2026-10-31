@@ -81,6 +81,7 @@ export function createVoiceSession(
   ports: SessionPorts,
   readyTimeoutMs: number,
   onEvent?: (entry: VoiceSessionEvent) => void,
+  onStartFailure?: (error: unknown) => void,
 ) {
   if (!Number.isSafeInteger(readyTimeoutMs) || readyTimeoutMs < 1 || readyTimeoutMs > 30000)
     throw new Error('VOICE_READY_TIMEOUT_INVALID');
@@ -284,6 +285,7 @@ export function createVoiceSession(
     // Cleanup is outside starting to avoid awaiting our own unresolved promise.
     return starting.catch(async (error: Error) => {
       const cancelled = error.message === 'VOICE_SESSION_ENDED';
+      if (!cancelled) onStartFailure?.(error);
       if (!closing) {
         try {
           await close();

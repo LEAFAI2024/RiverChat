@@ -510,6 +510,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
             conversation_id: context.conversationId,
           });
         },
+        (error) => fail(error, 'session'),
       );
       session.current = owned;
       await owned.start();
