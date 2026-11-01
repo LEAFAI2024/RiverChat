@@ -1,0 +1,6 @@
+<?php
+
+// Replace with the exact RiverChat origin(s), including scheme and port.
+$config['riverchat_session_parent_origins'] = [
+    'https://riverchat.example.com',
+];

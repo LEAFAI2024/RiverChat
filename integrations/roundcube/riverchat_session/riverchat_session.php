@@ -1,0 +1,43 @@
+<?php
+
+/**
+ * RiverChat session bridge for Roundcube.
+ *
+ * The bridge lets an explicitly allowlisted RiverChat parent request a native
+ * Roundcube logout without weakening Roundcube's CSRF protection.
+ */
+class riverchat_session extends rcube_plugin
+{
+    public function init()
+    {
+        $this->load_config();
+
+        $rcmail = rcmail::get_instance();
+        $origins = $rcmail->config->get('riverchat_session_parent_origins', []);
+        $origins = array_values(array_filter((array) $origins, static function ($origin) {
+            if (!is_string($origin)) {
+                return false;
+            }
+
+            $parts = parse_url($origin);
+
+            return is_array($parts)
+                && isset($parts['scheme'], $parts['host'])
+                && in_array($parts['scheme'], ['http', 'https'], true)
+                && ($parts['scheme'] === 'https'
+                    || in_array(strtolower($parts['host']), ['localhost', '127.0.0.1', '[::1]'], true))
+                && !array_key_exists('user', $parts)
+                && !array_key_exists('pass', $parts)
+                && !array_key_exists('path', $parts)
+                && !array_key_exists('query', $parts)
+                && !array_key_exists('fragment', $parts);
+        }));
+
+        $rcmail->output->set_env('riverchat_session_parent_origins', $origins);
+        $username = $rcmail->user && $rcmail->user->ID
+            ? $rcmail->user->get_username()
+            : null;
+        $rcmail->output->set_env('riverchat_session_username', $username);
+        $this->include_script('riverchat_session.js');
+    }
+}
