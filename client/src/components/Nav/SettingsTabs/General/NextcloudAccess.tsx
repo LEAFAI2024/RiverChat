@@ -5,7 +5,6 @@ import { useUpdateNextcloudRolePermissionsMutation } from '~/data-provider';
 import NextcloudFileResources from './NextcloudFileResources';
 import { AdminSettingsDialog } from '~/components/ui';
 import CompanyMailboxes from './CompanyMailboxes';
-import PersonalEmailOwner from './PersonalEmailOwner';
 import { useLocalize } from '~/hooks';
 
 const permissions: PermissionConfig[] = [
@@ -39,13 +38,13 @@ export default function NextcloudAccess() {
       <div className="flex flex-wrap gap-2">
         <AdminSettingsDialog
           permissionType={PermissionTypes.NEXTCLOUD_EMAIL}
-          sectionKey="com_ui_nextcloud_email"
+          sectionKey="com_ui_company_email"
           permissions={permissions}
-          menuId="nextcloud-email-role-dropdown"
+          menuId="company-email-role-dropdown"
           mutation={emailMutation}
           showAdminWarning={false}
           selectRoleById
-          trigger={<Button variant="outline">{localize('com_ui_nextcloud_email')}</Button>}
+          trigger={<Button variant="outline">{localize('com_ui_company_email')}</Button>}
         />
         <AdminSettingsDialog
           permissionType={PermissionTypes.NEXTCLOUD_FILES}
@@ -71,7 +70,6 @@ export default function NextcloudAccess() {
       <p className="text-text-secondary text-xs">{localize('com_ui_nextcloud_access_notice')}</p>
       <CompanyMailboxes />
       <NextcloudFileResources />
-      <PersonalEmailOwner />
     </div>
   );
 }

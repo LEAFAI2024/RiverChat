@@ -5,7 +5,6 @@ import { loadDefaultInterface } from './interface';
 describe('loadDefaultInterface', () => {
   it('forwards configured Nextcloud app URLs to the authenticated startup config', async () => {
     const nextcloud = {
-      emailUrl: 'https://cloud.example.com/apps/mail',
       filesUrl: 'https://cloud.example.com/apps/files',
     };
     const interfaceConfig = await loadDefaultInterface({

@@ -67,7 +67,6 @@ export interface SettingsContextValue {
   mascotAllowed: boolean;
   engineTTS: string;
   langfuseConnectionAccess: boolean;
-  hasNextcloudEmailAccess: boolean;
   adminPanelURL: string;
   replyTabBadgeAllowed: boolean;
   replyNotificationsAllowed: boolean;

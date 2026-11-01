@@ -2863,11 +2863,6 @@ export const interfaceSchema = z
     /** Optional Nextcloud app URLs. Role permissions independently control visibility. */
     nextcloud: z
       .object({
-        emailUrl: z
-          .string()
-          .url()
-          .refine((value) => value.startsWith('https://'))
-          .optional(),
         filesUrl: z
           .string()
           .url()

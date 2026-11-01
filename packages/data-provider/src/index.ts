@@ -118,7 +118,6 @@ export * from './workorders';
 export * from './workdraft';
 export * from './company-mailboxes';
 export * from './nextcloud-files';
-export * from './personal-email';
 export * from './contacts';
 export * from './whatsappCompanyContacts';
 export * from './communitycontacts';

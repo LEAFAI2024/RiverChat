@@ -30,7 +30,6 @@ const settingsContext: SettingsContextValue = {
   mascotAllowed: true,
   engineTTS: 'browser',
   langfuseConnectionAccess: false,
-  hasNextcloudEmailAccess: false,
   adminPanelURL: '',
   replyTabBadgeAllowed: true,
   replyNotificationsAllowed: true,
@@ -70,7 +69,6 @@ describe('settings registry', () => {
 
   it('does not expose retired Nextcloud email settings', () => {
     expect(registry.find((setting) => setting.id === 'nextcloudAccess')).toBeUndefined();
-    expect(registry.find((setting) => setting.id === 'nextcloudEmailConnection')).toBeUndefined();
   });
 
   it('references a valid tab and section for every entry', () => {

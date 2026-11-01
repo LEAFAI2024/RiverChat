@@ -2,9 +2,6 @@ export enum QueryKeys {
   leafRcAccounts = 'leafRcAccounts',
   leafRcEnsure = 'leafRcEnsure',
   leafRcAuto = 'leafRcAuto',
-  personalEmailMailboxes = 'personalEmailMailboxes',
-  personalEmailMessages = 'personalEmailMessages',
-  personalEmailMessage = 'personalEmailMessage',
   workspaceMaster = 'workspaceMaster',
   workspaceSettings = 'workspaceSettings',
   workspaceWindows = 'workspaceWindows',
@@ -174,8 +171,6 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
-  assignPersonalEmailOwner = 'assignPersonalEmailOwner',
-  removePersonalEmailOwner = 'removePersonalEmailOwner',
   submitWorkOrder = 'submitWorkOrder',
   createTodo = 'createTodo',
   createNotebook = 'createNotebook',

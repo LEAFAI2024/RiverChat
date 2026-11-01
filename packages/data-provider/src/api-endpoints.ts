@@ -688,12 +688,6 @@ export const updateAdminRoleById = (roleId: string) => adminRoleById(roleId);
 export const updateAdminRolePermissionsById = (roleId: string) =>
   `${adminRoleById(roleId)}/permissions`;
 export const adminCompanyMailboxes = () => `${BASE_URL}/api/admin/company-mailboxes`;
-export const adminPersonalEmailAccount = () => `${BASE_URL}/api/personal-email/admin/account`;
-export const personalEmailMailboxes = () => `${BASE_URL}/api/personal-email/mailboxes`;
-export const personalEmailMessages = (mailboxId: number) =>
-  `${BASE_URL}/api/personal-email/messages?mailboxId=${encodeURIComponent(String(mailboxId))}`;
-export const personalEmailMessage = (mailboxId: number, messageId: number) =>
-  `${BASE_URL}/api/personal-email/messages/${encodeURIComponent(String(messageId))}?mailboxId=${encodeURIComponent(String(mailboxId))}`;
 export const adminCompanyMailbox = (id: string) =>
   `${adminCompanyMailboxes()}/${encodeURIComponent(id)}`;
 export const adminNextcloudFiles = () => `${BASE_URL}/api/admin/nextcloud-files`;

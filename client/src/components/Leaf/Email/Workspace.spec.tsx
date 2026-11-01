@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import EmailWorkspace from './Workspace';
 
 let mockConfig: {
@@ -7,6 +7,7 @@ let mockConfig: {
   isError: boolean;
 };
 let mockAllowed = true;
+let mockUserId = 'user-a';
 
 jest.mock('~/components/Leaf/FeatureAccess', () => ({
   __esModule: true,
@@ -14,19 +15,72 @@ jest.mock('~/components/Leaf/FeatureAccess', () => ({
     mockAllowed ? children : <p>{'Denied'}</p>,
 }));
 jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => mockConfig }));
-jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
+jest.mock('~/hooks', () => ({
+  useAuthContext: () => ({ user: { id: mockUserId } }),
+  useLocalize: () => (key: string) => key,
+}));
 
 beforeEach(() => {
   mockAllowed = true;
+  mockUserId = 'user-a';
+  window.sessionStorage.clear();
   mockConfig = { data: { interface: {} }, isLoading: false, isError: false };
 });
 
-it('shows the configured webmail in the email page', () => {
+it('opens the Roundcube logout route before showing email', async () => {
   mockConfig.data = { interface: { roundcubeUrl: 'https://mail.example.com/' } };
   render(<EmailWorkspace />);
+  const frame = await screen.findByTitle('com_ui_email_title');
+  expect(frame).toHaveAttribute('src', 'https://mail.example.com/?_task=logout');
+  fireEvent.load(frame);
+  expect(frame).toHaveAttribute('src', 'https://mail.example.com/?_task=logout');
+});
+
+it('does not reuse a Roundcube session recorded in the tab', async () => {
+  window.sessionStorage.setItem('riverchat-roundcube-session', 'user-a|https://mail.example.com');
+  mockConfig.data = { interface: { roundcubeUrl: 'https://mail.example.com/' } };
+  render(<EmailWorkspace />);
+
+  await waitFor(() =>
+    expect(screen.getByTitle('com_ui_email_title')).toHaveAttribute(
+      'src',
+      'https://mail.example.com/?_task=logout',
+    ),
+  );
+});
+
+it('clears the prior Roundcube session when the RiverChat user changes', async () => {
+  window.sessionStorage.setItem('riverchat-roundcube-session', 'user-a|https://mail.example.com');
+  mockConfig.data = { interface: { roundcubeUrl: 'https://mail.example.com/' } };
+  const view = render(<EmailWorkspace />);
+  const frame = await screen.findByTitle('com_ui_email_title');
+  await waitFor(() =>
+    expect(frame).toHaveAttribute('src', 'https://mail.example.com/?_task=logout'),
+  );
+
+  mockUserId = 'user-b';
+  view.rerender(<EmailWorkspace />);
+  await waitFor(() => expect(screen.getByTitle('com_ui_email_title')).not.toBe(frame));
   expect(screen.getByTitle('com_ui_email_title')).toHaveAttribute(
     'src',
-    'https://mail.example.com/',
+    'https://mail.example.com/?_task=logout',
+  );
+});
+
+it('provides an explicit account switch that logs out of Roundcube', async () => {
+  window.sessionStorage.setItem('riverchat-roundcube-session', 'user-a|https://mail.example.com');
+  mockConfig.data = { interface: { roundcubeUrl: 'https://mail.example.com/' } };
+  render(<EmailWorkspace />);
+  const frame = await screen.findByTitle('com_ui_email_title');
+  await waitFor(() =>
+    expect(frame).toHaveAttribute('src', 'https://mail.example.com/?_task=logout'),
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_switch_account' }));
+  await waitFor(() => expect(screen.getByTitle('com_ui_email_title')).not.toBe(frame));
+  expect(screen.getByTitle('com_ui_email_title')).toHaveAttribute(
+    'src',
+    'https://mail.example.com/?_task=logout',
   );
 });
 

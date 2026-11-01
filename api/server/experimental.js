@@ -731,7 +731,6 @@ if (cluster.isMaster) {
     app.use('/api/company-email', routes.companyEmail);
     app.use('/api/admin/nextcloud-files', routes.adminNextcloudFiles);
     app.use('/api/nextcloud-files', routes.nextcloudFiles);
-    app.use('/api/personal-email', routes.personalEmail);
     app.use('/api/admin/code-environments', routes.adminCodeEnvironments);
     app.use('/api/code-environments', routes.codeEnvironments);
     app.use('/api/admin/langfuse', routes.adminLangfuse);

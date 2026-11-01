@@ -1,6 +1,6 @@
 import { useLocation } from 'react-router-dom';
 import { Alert, Button } from '@librechat/client';
-import { CalendarDays, Files, Mail } from 'lucide-react';
+import { CalendarDays, Files } from 'lucide-react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { WorkspaceConnection } from './WorkspacePrimitives';
@@ -11,12 +11,6 @@ import useHasAccess from '~/hooks/Roles/useHasAccess';
 import FilesWorkspace from './FilesWorkspace';
 
 const appByPath = {
-  '/nextcloud/email': {
-    titleKey: 'com_ui_nextcloud_email',
-    urlKey: 'emailUrl',
-    permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
-    icon: Mail,
-  },
   '/nextcloud/files': {
     titleKey: 'com_ui_nextcloud_files',
     urlKey: 'filesUrl',
@@ -141,12 +135,7 @@ export default function NextcloudWorkspace({
 
   return (
     <main className="flex h-full min-h-0 flex-col">
-      <WorkspaceHeader
-        title={app.titleKey}
-        icon={AppIcon}
-        localize={localize}
-        compact={app.titleKey === 'com_ui_nextcloud_email'}
-      />
+      <WorkspaceHeader title={app.titleKey} icon={AppIcon} localize={localize} />
       {children ? (
         children(connection)
       ) : (

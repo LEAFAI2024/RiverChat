@@ -2962,24 +2962,17 @@ describe('Nextcloud app URLs', () => {
     expect(
       interfaceSchema.parse({
         nextcloud: {
-          emailUrl: 'https://cloud.example.com/apps/mail',
           filesUrl: 'https://cloud.example.com/apps/files',
           calendarUrl: 'https://cloud.example.com/apps/calendar',
         },
       }).nextcloud,
     ).toEqual({
-      emailUrl: 'https://cloud.example.com/apps/mail',
       filesUrl: 'https://cloud.example.com/apps/files',
       calendarUrl: 'https://cloud.example.com/apps/calendar',
     });
   });
 
   it('rejects non-HTTPS or malformed app URLs', () => {
-    expect(
-      interfaceSchema.safeParse({
-        nextcloud: { emailUrl: 'http://cloud.example.com/mail' },
-      }).success,
-    ).toBe(false);
     expect(interfaceSchema.safeParse({ nextcloud: { filesUrl: 'not-a-url' } }).success).toBe(false);
     expect(
       interfaceSchema.safeParse({

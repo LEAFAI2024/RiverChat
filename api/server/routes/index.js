@@ -13,7 +13,6 @@ const adminCompanyMailboxes = require('./admin/company-mailboxes');
 const companyEmail = require('./company-email');
 const adminNextcloudFiles = require('./admin/nextcloud-files');
 const nextcloudFiles = require('./nextcloud-files');
-const personalEmail = require('./personal-email');
 const adminLangfuse = require('./admin/langfuse');
 const adminGrants = require('./admin/grants');
 const adminGroups = require('./admin/groups');
@@ -77,7 +76,6 @@ module.exports = {
   companyEmail,
   adminNextcloudFiles,
   nextcloudFiles,
-  personalEmail,
   adminLangfuse,
   adminGrants,
   adminGroups,

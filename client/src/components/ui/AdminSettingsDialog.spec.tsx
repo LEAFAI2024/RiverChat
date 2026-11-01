@@ -64,7 +64,7 @@ describe('AdminSettingsDialog role loading safeguards', () => {
     return render(
       <AdminSettingsDialog
         permissionType={PermissionTypes.NEXTCLOUD_EMAIL}
-        sectionKey="com_ui_nextcloud_email"
+        sectionKey="com_ui_company_email"
         permissions={[
           { permission: Permissions.USE, labelKey: 'com_ui_nextcloud_allow_use' },
           { permission: Permissions.READ, labelKey: 'com_ui_nextcloud_allow_read' },
@@ -140,7 +140,7 @@ describe('AdminSettingsDialog role loading safeguards', () => {
       return (
         <AdminSettingsDialog
           permissionType={PermissionTypes.NEXTCLOUD_EMAIL}
-          sectionKey="com_ui_nextcloud_email"
+          sectionKey="com_ui_company_email"
           permissions={[{ permission: Permissions.USE, labelKey: 'com_ui_nextcloud_allow_use' }]}
           menuId="scope-role-dropdown"
           mutation={activeMutation}

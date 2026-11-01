@@ -1,9 +1,4 @@
 import type { AxiosResponse } from 'axios';
-import type {
-  PersonalEmailMailboxesResponse,
-  PersonalEmailMessageDetail,
-  PersonalEmailMessagesResponse,
-} from './personal-email';
 export { getActionLog } from './actionLog';
 
 import type {
@@ -133,39 +128,6 @@ import type {
   WorkspaceMasterInput,
   WorkspacePage,
 } from './workspace';
-
-export function assignPersonalEmailOwner(input: {
-  ownerId: string;
-  nextcloudUserId: string;
-  username: string;
-  appPassword: string;
-}): Promise<{ success: true }> {
-  return request.post(endpoints.adminPersonalEmailAccount(), input);
-}
-
-export function removePersonalEmailOwner(input: {
-  ownerId: string;
-  nextcloudUserId: string;
-}): Promise<{ success: true }> {
-  return request.post(`${endpoints.adminPersonalEmailAccount()}/remove`, input);
-}
-
-export function listPersonalEmailMailboxes(): Promise<PersonalEmailMailboxesResponse> {
-  return request.get(endpoints.personalEmailMailboxes());
-}
-
-export function listPersonalEmailMessages(
-  mailboxId: number,
-): Promise<PersonalEmailMessagesResponse> {
-  return request.get(endpoints.personalEmailMessages(mailboxId));
-}
-
-export function getPersonalEmailMessage(
-  mailboxId: number,
-  messageId: number,
-): Promise<PersonalEmailMessageDetail> {
-  return request.get(endpoints.personalEmailMessage(mailboxId, messageId));
-}
 
 export function getWorkspaceSettings(): Promise<WorkspaceSettings> {
   return request.get(`${endpoints.workspace()}/settings`);
