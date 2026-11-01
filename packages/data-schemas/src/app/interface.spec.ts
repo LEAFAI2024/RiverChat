@@ -3,6 +3,16 @@ import type { TCustomConfig } from 'librechat-data-provider';
 import { loadDefaultInterface } from './interface';
 
 describe('loadDefaultInterface', () => {
+  it('forwards the configured Roundcube URL to the authenticated startup config', async () => {
+    const roundcubeUrl = 'http://127.0.0.1:33096/';
+    const interfaceConfig = await loadDefaultInterface({
+      config: { interface: { roundcubeUrl } },
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig?.roundcubeUrl).toBe(roundcubeUrl);
+  });
+
   it('forwards configured Nextcloud app URLs to the authenticated startup config', async () => {
     const nextcloud = {
       filesUrl: 'https://cloud.example.com/apps/files',
