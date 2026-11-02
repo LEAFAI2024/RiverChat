@@ -282,6 +282,7 @@ test.each(['ORIGIN_REJECTED', 'WHATSAPP_SEND_INPUT_INVALID', 'WHATSAPP_CHAT_NOT_
     expect(await screen.findByRole('alert')).toHaveTextContent(
       translation.com_ui_whatsapp_send_error,
     );
+    expect(screen.getByRole('alert')).toHaveTextContent(/try again/i);
     expect(screen.getByRole('textbox')).toHaveValue('Preserved rejected text');
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Check send status' })).not.toBeInTheDocument();
@@ -456,13 +457,20 @@ test('compact one-row input sends exact multiline content and captures only afte
   expect(request.text).toBe('Hello\nMultiline message');
   expect(request.clientRequestId).toMatch(/^[0-9a-f-]{36}$/);
   expect(post).toHaveBeenCalledTimes(1);
+  const sendButton = screen.getByRole('button', { name: 'Send' });
+  expect(sendButton).toBeDisabled();
+  await userEvent.click(sendButton);
+  expect(post).toHaveBeenCalledTimes(1);
   expect(invalidate).not.toHaveBeenCalled();
   expect(screen.queryByText('Sent. Delivery has not been confirmed.')).not.toBeInTheDocument();
   await act(async () => pending.resolve({ data: sent(request) }));
-  expect(await screen.findByText('Sent. Delivery has not been confirmed.')).toBeInTheDocument();
+  expect(await screen.findByRole('status')).toHaveTextContent(
+    'Sent. Delivery has not been confirmed.',
+  );
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(post.mock.calls[1]).toEqual([`${base}/sync`, '{}', expect.any(Object)]);
   expect(invalidate).toHaveBeenCalled();
-  expect(screen.getByRole('textbox')).toHaveValue('');
+  await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
 });
 
 test('Enter sends the draft and Shift+Enter inserts a newline', async () => {
