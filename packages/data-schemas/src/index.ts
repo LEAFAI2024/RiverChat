@@ -240,6 +240,8 @@ export type {
   WhatsAppNumberNameWrite,
   WhatsAppNumberUserAssignment,
   WhatsAppNumberUserAssignmentWrite,
+  WhatsAppNumberType,
+  WhatsAppNumberTypeWrite,
   WhatsAppProjectCompanyLink,
   WhatsAppProjectCompanyWrite,
   WhatsAppProjectRecord,

@@ -102,6 +102,17 @@ function setup() {
     })),
   };
   const registryStore: WhatsAppCompanyLineAdminOptions['registryStore'] = {
+    getNumberType: jest.fn(async () => ({
+      lineId,
+      numberType: 'company' as const,
+      revision: 0,
+      hasActiveUser: true,
+    })),
+    setNumberType: jest.fn(async (input) => ({
+      lineId: input.lineId,
+      numberType: input.numberType,
+      revision: input.expectedRevision + 1,
+    })),
     getNumberName: jest.fn(async () => ({ lineId, displayName: null, revision: 1 })),
     updateNumberName: jest.fn(async (input) => ({
       lineId: input.lineId,
@@ -193,22 +204,26 @@ function setup() {
     ReturnType<WhatsAppCompanyLineAdminOptions['resolveIdentityConfirmation']>,
     Parameters<WhatsAppCompanyLineAdminOptions['resolveIdentityConfirmation']>
   >(async (_input: WhatsAppCompanyLineIdentityConfirmationInput) => identityEvidence);
+  const enrollLine = jest.fn<
+    ReturnType<WhatsAppCompanyLineAdminOptions['enrollLine']>,
+    Parameters<WhatsAppCompanyLineAdminOptions['enrollLine']>
+  >(async (input) => ({
+    tenantId: input.context.tenantId,
+    lineId: input.lineId,
+    generation: 1,
+    accountId: providerAccountId,
+    expectedPhoneNumber: input.phoneNumber,
+    enrolledByUserId: input.context.actorUserId,
+    auditId: randomUUID(),
+    lifecycle: 'pending_verification',
+  }));
   const options: WhatsAppCompanyLineAdminOptions = {
     store,
     policyStore: { get: getPolicy, set: setPolicy },
     registryStore,
     accessStore,
     listEnrollments: jest.fn(async () => []),
-    enrollLine: jest.fn(async () => ({
-      tenantId,
-      lineId,
-      generation: 1,
-      accountId: providerAccountId,
-      expectedPhoneNumber: '+12025550123',
-      enrolledByUserId: actorUserId,
-      auditId: randomUUID(),
-      lifecycle: 'pending_verification' as const,
-    })),
+    enrollLine,
     ensureReady,
     resolveTrustedContext,
     authorize,
@@ -237,12 +252,89 @@ function setup() {
     listMigrationLedger,
     recordMutationIntent,
     resolveIdentityConfirmation,
+    enrollLine,
     getPolicy,
     setPolicy,
     accessStore,
     registryStore,
   };
 }
+
+test('administrator reads and changes an assigned number classification with a recorded audit intent', async () => {
+  const state = setup();
+
+  const before = await request(state.app)
+    .get(`/admin/whatsapp-company-lines/lines/${lineId}/privacy`)
+    .expect(200);
+  expect(before.body).toEqual({ lineId, numberType: 'company', revision: 0, hasActiveUser: true });
+
+  const updated = await request(state.app)
+    .put(`/admin/whatsapp-company-lines/lines/${lineId}/privacy`)
+    .send({ numberType: 'private', expectedRevision: 0, reason: 'Set private ownership' })
+    .expect(200);
+  expect(updated.body).toEqual({ lineId, numberType: 'private', revision: 1 });
+  expect(state.recordMutationIntent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      action: 'number.type',
+      tenantId,
+      resourceId: lineId,
+      changedByUserId: actorUserId,
+      reason: 'Set private ownership',
+    }),
+  );
+  expect(state.registryStore.setNumberType).toHaveBeenCalledWith(
+    expect.objectContaining({
+      tenantId,
+      lineId,
+      numberType: 'private',
+      expectedRevision: 0,
+      actorUserId,
+      reason: 'Set private ownership',
+    }),
+  );
+});
+
+test('administrator enrollment requires an assigned user and forwards the private time zone', async () => {
+  const state = setup();
+  jest.mocked(state.registryStore.getNumberType).mockResolvedValueOnce({
+    lineId,
+    numberType: 'private',
+    revision: 1,
+    hasActiveUser: false,
+  });
+
+  const unassigned = await request(state.app)
+    .post(`/admin/whatsapp-company-lines/lines/${lineId}/enrollment`)
+    .send({ phoneNumber: '+60164154938', expectedAccountId: null, reason });
+  expect(unassigned.status).toBe(409);
+  expect(unassigned.body.error_code).toBe('WHATSAPP_COMPANY_LINE_ADMIN_ASSIGNMENT_REQUIRED');
+  expect(state.enrollLine).not.toHaveBeenCalled();
+
+  jest.mocked(state.registryStore.getNumberType).mockResolvedValueOnce({
+    lineId,
+    numberType: 'private',
+    revision: 1,
+    hasActiveUser: true,
+  });
+  const enrolled = await request(state.app)
+    .post(`/admin/whatsapp-company-lines/lines/${lineId}/enrollment`)
+    .send({
+      phoneNumber: '+60164154938',
+      expectedAccountId: null,
+      timeZone: 'Asia/Kuala_Lumpur',
+      reason,
+    })
+    .expect(201);
+  expect(enrolled.body.enrollment.expectedPhoneNumber).toBe('+60164154938');
+  expect(state.enrollLine).toHaveBeenCalledWith(
+    expect.objectContaining({
+      context: { tenantId, actorUserId },
+      lineId,
+      timeZone: 'Asia/Kuala_Lumpur',
+      reason,
+    }),
+  );
+});
 
 test('administrator reads and changes persisted company policy with trusted scope', async () => {
   const state = setup();

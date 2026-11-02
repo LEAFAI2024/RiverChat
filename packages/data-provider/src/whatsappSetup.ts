@@ -29,6 +29,7 @@ export const whatsappCompanySetupSchema = z
         .object({
           lineId: z.string().uuid(),
           accountId: z.string().uuid(),
+          numberType: z.enum(['private', 'company']),
           phoneNumber: z.string().regex(/^\+[1-9]\d{1,14}$/),
           identity: z.enum(['pending', 'verified']),
           canPair: z.boolean(),

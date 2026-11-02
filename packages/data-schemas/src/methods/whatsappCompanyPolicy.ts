@@ -152,9 +152,10 @@ export class WhatsAppCompanyPolicyStore {
         `SELECT p.tenant_id,g.provider_account_reference AS account_id
          FROM leaf_whatsapp_company.line_policies p
          JOIN leaf_whatsapp_company.identity_generations g USING (tenant_id,line_id)
+         JOIN leaf_whatsapp_company.lines l USING (tenant_id,line_id)
          JOIN leaf_whatsapp.connections c ON c.tenant_id=g.tenant_id
            AND c.account_id::text=g.provider_account_reference
-         WHERE p.receiving_enabled AND g.lifecycle='active'
+         WHERE p.receiving_enabled AND l.number_type='company' AND g.lifecycle='active'
            AND c.registered AND c.authenticated`,
       );
       return result.rows.map((row) => ({ tenantId: row.tenant_id, accountId: row.account_id }));
@@ -172,8 +173,10 @@ export class WhatsAppCompanyPolicyStore {
     const client = suppliedClient ?? (await this.pool.connect());
     try {
       const result = await client.query<PolicyRow>(
-        `SELECT receiving_enabled,daily_summary_enabled,time_zone,revision
-         FROM leaf_whatsapp_company.line_policies WHERE tenant_id=$1 AND line_id=$2`,
+        `SELECT policy.receiving_enabled,policy.daily_summary_enabled,policy.time_zone,policy.revision
+         FROM leaf_whatsapp_company.line_policies policy
+         JOIN leaf_whatsapp_company.lines line USING (tenant_id,line_id)
+         WHERE policy.tenant_id=$1 AND policy.line_id=$2 AND line.number_type='company'`,
         [tenantId, lineId],
       );
       if (result.rows.length > 1) throw new WhatsAppCompanyPolicyError('POLICY_RECORD_INVALID');
@@ -191,12 +194,14 @@ export class WhatsAppCompanyPolicyStore {
     try {
       await client.query('BEGIN');
       active = true;
-      const line = await client.query<{ line_id: string }>(
-        `SELECT line_id FROM leaf_whatsapp_company.lines
+      const line = await client.query<{ line_id: string; number_type: string }>(
+        `SELECT line_id,number_type FROM leaf_whatsapp_company.lines
          WHERE tenant_id=$1 AND line_id=$2 FOR UPDATE`,
         [input.tenantId, input.lineId],
       );
       if (line.rows.length !== 1) throw new WhatsAppCompanyPolicyError('COMPANY_LINE_NOT_FOUND');
+      if (line.rows[0].number_type !== 'company')
+        throw new WhatsAppCompanyPolicyError('POLICY_INVALID');
       const current = await client.query<PolicyRow>(
         `SELECT receiving_enabled,daily_summary_enabled,time_zone,revision
          FROM leaf_whatsapp_company.line_policies

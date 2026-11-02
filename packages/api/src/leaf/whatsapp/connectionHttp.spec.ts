@@ -1,0 +1,98 @@
+import express from 'express';
+import request from 'supertest';
+import type { PoolClient } from 'pg';
+import type { WhatsAppConnections } from './connection';
+import type { WhatsAppOwner } from './types';
+import { createWhatsAppConnectionRouter } from './connectionHttp';
+
+const owner: WhatsAppOwner = { tenantId: 'tenant-a', riverUserId: 'holder-a' };
+const accountId = '811f6b55-a90d-4f67-9896-735df46a5440';
+const client = { query: jest.fn() } as unknown as PoolClient;
+const pairingState = {
+  accountId,
+  phase: 'pairing' as const,
+  desiredRunning: true,
+  verifiedConnected: false,
+  qrCode: 'synthetic-qr',
+  qrExpiresAt: '2026-11-02T12:00:00.000Z',
+};
+
+describe('WhatsApp private number pairing routes', () => {
+  let canPair: boolean;
+  let connect: jest.Mock;
+  let cancelPairingAccount: jest.Mock;
+
+  function createApp() {
+    canPair = false;
+    connect = jest.fn(async (_owner, _id, authorize) => {
+      await authorize(client);
+      return pairingState;
+    });
+    cancelPairingAccount = jest.fn(async (_owner, _id, authorize) => {
+      await authorize(client);
+      return { ...pairingState, phase: 'stopped', qrCode: undefined, qrExpiresAt: undefined };
+    });
+    const connections = {
+      state: jest.fn(async () => pairingState),
+      connect,
+      cancelPairingAccount,
+    } as unknown as WhatsAppConnections;
+    const router = createWhatsAppConnectionRouter({
+      connections,
+      allowPersonalAccountCreation: false,
+      publicOrigin: 'http://localhost',
+      requireAuth: (_req, _res, next) => next(),
+      context: async () => owner,
+      authorizeWrite: jest.fn(async () => undefined),
+      isCompanyAccount: async () => false,
+      isPrivateAccount: async () => true,
+      canPairPrivateAccount: async () => canPair,
+      reportFailure: () => undefined,
+    });
+    return express().use(express.json()).use(router);
+  }
+
+  test('hides a cached QR and rejects pairing when the current holder lacks pairing permission', async () => {
+    const app = createApp();
+
+    const state = await request(app).get(`/accounts/${accountId}/connection`).expect(200);
+    expect(state.body.connection).not.toHaveProperty('qrCode');
+    expect(state.body.connection).not.toHaveProperty('qrExpiresAt');
+
+    await request(app)
+      .post(`/accounts/${accountId}/connect`)
+      .set('origin', 'http://localhost')
+      .send({ consent: true })
+      .expect(403)
+      .expect(({ body }) => expect(body.error_code).toBe('WHATSAPP_COMPANY_PAIRING_DENIED'));
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  test('allows the authorized holder to pair and cancel an unfinished QR', async () => {
+    const app = createApp();
+    canPair = true;
+
+    await request(app)
+      .post(`/accounts/${accountId}/connect`)
+      .set('origin', 'http://localhost')
+      .send({ consent: true })
+      .expect(200);
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    canPair = false;
+    await request(app)
+      .post(`/accounts/${accountId}/cancel-pairing`)
+      .set('origin', 'http://localhost')
+      .send({})
+      .expect(403)
+      .expect(({ body }) => expect(body.error_code).toBe('WHATSAPP_COMPANY_PAIRING_DENIED'));
+
+    canPair = true;
+    await request(app)
+      .post(`/accounts/${accountId}/cancel-pairing`)
+      .set('origin', 'http://localhost')
+      .send({})
+      .expect(200);
+    expect(cancelPairingAccount).toHaveBeenCalledTimes(2);
+  });
+});

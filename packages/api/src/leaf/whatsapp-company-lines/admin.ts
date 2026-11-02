@@ -48,6 +48,7 @@ export type WhatsAppCompanyLineAdminMutationAction =
   | 'company.create'
   | 'company.rename'
   | 'line.display_name.rename'
+  | 'number.type'
   | 'company.number_link'
   | 'project.company_link';
 
@@ -108,6 +109,8 @@ export interface WhatsAppCompanyLineAdminOptions {
     WhatsAppRegistryStore,
     | 'getNumberName'
     | 'updateNumberName'
+    | 'getNumberType'
+    | 'setNumberType'
     | 'listCompanies'
     | 'listCompanyNumbers'
     | 'listNumberUserAssignments'
@@ -127,6 +130,7 @@ export interface WhatsAppCompanyLineAdminOptions {
     lineId: string;
     phoneNumber: string;
     expectedAccountId: string | null;
+    timeZone?: string;
     reason: string;
   }) => Promise<WhatsAppLineEnrollment>;
   readonly ensureReady?: () => Promise<void>;
@@ -484,6 +488,43 @@ export function createWhatsAppCompanyLineAdminRouter(
     });
   });
 
+  router.get('/lines/:lineId/privacy', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      const lineId = parseLineId(request.params.lineId);
+      response.json(await options.registryStore.getNumberType(context.tenantId, lineId));
+    });
+  });
+
+  router.put('/lines/:lineId/privacy', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      parseEmptyQuery(request.query);
+      const lineId = parseLineId(request.params.lineId);
+      const input = parseBody(
+        z
+          .object({
+            numberType: z.enum(['private', 'company']),
+            expectedRevision: z.number().int().min(0).max(2147483646),
+            reason: reasonSchema,
+          })
+          .strict(),
+        request.body,
+      );
+      const intent = auditIntent(context, 'number.type', lineId, input.reason);
+      await options.recordMutationIntent(intent);
+      const result = await options.registryStore.setNumberType({
+        tenantId: context.tenantId,
+        lineId,
+        numberType: input.numberType,
+        expectedRevision: input.expectedRevision,
+        auditId: intent.auditId,
+        actorUserId: context.actorUserId,
+        reason: input.reason,
+      });
+      response.json(result);
+    });
+  });
+
   router.put('/lines/:lineId/display-name', async (request, response) => {
     await execute(request, response, 'manage', async (context) => {
       parseEmptyQuery(request.query);
@@ -674,11 +715,28 @@ export function createWhatsAppCompanyLineAdminRouter(
     await execute(request, response, 'manage', async (context) => {
       parseEmptyQuery(request.query);
       const lineId = parseLineId(request.params.lineId);
+      const number = await options.registryStore.getNumberType(context.tenantId, lineId);
+      if (!number.hasActiveUser) {
+        throw new AdminHttpError(409, 'WHATSAPP_COMPANY_LINE_ADMIN_ASSIGNMENT_REQUIRED');
+      }
       const input = parseBody(
         z
           .object({
             phoneNumber: phoneSchema,
             expectedAccountId: uuidSchema.nullable(),
+            timeZone: z
+              .string()
+              .min(1)
+              .max(128)
+              .refine((timeZone) => {
+                try {
+                  new Intl.DateTimeFormat('en', { timeZone });
+                  return true;
+                } catch {
+                  return false;
+                }
+              })
+              .optional(),
             reason: reasonSchema,
           })
           .strict(),

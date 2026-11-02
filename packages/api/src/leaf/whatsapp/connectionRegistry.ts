@@ -257,6 +257,20 @@ export class WhatsAppConnectionRegistry {
     });
   }
 
+  async cancelPairing(binding: WhatsAppBinding, authorize: ConnectionAuthorize): Promise<void> {
+    await this.write(authorize, async (client) => {
+      const result = await client.query(
+        `UPDATE leaf_whatsapp.connections
+         SET desired_running=false,phase='stopped',qr_code=NULL,qr_expires_at=NULL,error_code=NULL
+         WHERE tenant_id=$1 AND account_id=$2 AND desired_running=true
+           AND authenticated=false AND phase='pairing'`,
+        accountScope(binding),
+      );
+      if (result.rowCount !== 1)
+        throw new FoundationError('WHATSAPP_CONNECTION_PAIRING_NOT_CANCELLABLE');
+    });
+  }
+
   async recoverable(): Promise<ConnectionRecord[]> {
     const result = await this.pool
       .query<ConnectionRow>(`SELECT ${columns} FROM leaf_whatsapp.connections

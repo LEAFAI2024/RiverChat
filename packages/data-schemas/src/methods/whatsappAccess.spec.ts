@@ -70,6 +70,16 @@ it('applies caller membership checks to direct Project Number relationships', ()
 
   expect(sql).toContain('leaf_whatsapp_company.project_lines');
   expect(sql).toContain('leaf_foundation.memberships');
+  expect(sql).toContain("registered.number_type='company'");
   expect(sql).not.toContain('project_companies');
   expect(sql).not.toContain('company_numbers');
+});
+
+it('limits private line data access to its active assigned holder', () => {
+  const sql = companyLineAccessSql('line', '$1', '$2');
+
+  expect(sql).toContain("registered.number_type='private'");
+  expect(sql).toContain('holder.user_id=$1');
+  expect(sql).toContain('offboard.platform_user_id=holder.user_id');
+  expect(sql).toContain("registered.number_type='company'");
 });

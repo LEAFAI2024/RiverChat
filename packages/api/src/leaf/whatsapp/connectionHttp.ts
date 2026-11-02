@@ -15,7 +15,13 @@ export interface WhatsAppConnectionHttpOptions {
   context: (request: Request, client?: PoolClient) => Promise<WhatsAppOwner>;
   authorizeWrite: (request: Request, owner: WhatsAppOwner, client: PoolClient) => Promise<void>;
   isCompanyAccount?: (owner: WhatsAppOwner, accountId: string) => Promise<boolean>;
+  isPrivateAccount?: (owner: WhatsAppOwner, accountId: string) => Promise<boolean>;
   canPairCompanyAccount?: (
+    owner: WhatsAppOwner,
+    accountId: string,
+    client?: PoolClient,
+  ) => Promise<boolean>;
+  canPairPrivateAccount?: (
     owner: WhatsAppOwner,
     accountId: string,
     client?: PoolClient,
@@ -30,6 +36,7 @@ function statusFor(code: string): number {
   if (code === 'WHATSAPP_COMPANY_PAIRING_DENIED') return 403;
   if (code === 'WHATSAPP_ACCOUNT_NOT_FOUND') return 404;
   if (code === 'WHATSAPP_CONNECTION_RUNNING') return 409;
+  if (code === 'WHATSAPP_CONNECTION_PAIRING_NOT_CANCELLABLE') return 409;
   if (
     code === 'WHATSAPP_CONNECTION_INPUT_INVALID' ||
     code === 'WHATSAPP_CONNECTION_CONSENT_REQUIRED'
@@ -95,10 +102,13 @@ export function createWhatsAppConnectionRouter(options: WhatsAppConnectionHttpOp
     '/accounts/:accountId/connection',
     handle(async (req, owner) => {
       const connection = await options.connections.state(owner, req.params.accountId);
+      const isCompany = await options.isCompanyAccount?.(owner, req.params.accountId);
+      const isPrivate =
+        !isCompany && (await options.isPrivateAccount?.(owner, req.params.accountId));
       if (
         connection.qrCode &&
-        (await options.isCompanyAccount?.(owner, req.params.accountId)) &&
-        !(await options.canPairCompanyAccount?.(owner, req.params.accountId))
+        ((isCompany && !(await options.canPairCompanyAccount?.(owner, req.params.accountId))) ||
+          (isPrivate && !(await options.canPairPrivateAccount?.(owner, req.params.accountId))))
       ) {
         return { connection: { ...connection, qrCode: undefined, qrExpiresAt: undefined } };
       }
@@ -127,6 +137,12 @@ export function createWhatsAppConnectionRouter(options: WhatsAppConnectionHttpOp
             ) {
               throw new FoundationError('WHATSAPP_COMPANY_PAIRING_DENIED');
             }
+            if (
+              (await options.isPrivateAccount?.(owner, req.params.accountId)) &&
+              !(await options.canPairPrivateAccount?.(owner, req.params.accountId, client))
+            ) {
+              throw new FoundationError('WHATSAPP_COMPANY_PAIRING_DENIED');
+            }
           },
         ),
       };
@@ -144,6 +160,32 @@ export function createWhatsAppConnectionRouter(options: WhatsAppConnectionHttpOp
           owner,
           req.params.accountId,
           authorize(req, owner),
+        ),
+      };
+    }),
+  );
+  router.post(
+    '/accounts/:accountId/cancel-pairing',
+    handle(async (req, owner) => {
+      if (!z.object({}).strict().safeParse(req.body).success)
+        throw new FoundationError('WHATSAPP_CONNECTION_INPUT_INVALID');
+      return {
+        connection: await options.connections.cancelPairingAccount(
+          owner,
+          req.params.accountId,
+          async (client) => {
+            await authorize(req, owner)(client);
+            if (
+              (await options.isCompanyAccount?.(owner, req.params.accountId)) &&
+              !(await options.canPairCompanyAccount?.(owner, req.params.accountId, client))
+            )
+              throw new FoundationError('WHATSAPP_COMPANY_PAIRING_DENIED');
+            if (
+              (await options.isPrivateAccount?.(owner, req.params.accountId)) &&
+              !(await options.canPairPrivateAccount?.(owner, req.params.accountId, client))
+            )
+              throw new FoundationError('WHATSAPP_COMPANY_PAIRING_DENIED');
+          },
         ),
       };
     }),

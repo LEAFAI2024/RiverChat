@@ -29,6 +29,8 @@ function CompanyConnection({
   const [notice, setNotice] = useState(false);
   const state = connection.data;
   const expiresAt = state?.qrExpiresAt;
+  const pairingAllowed =
+    account.numberType === 'private' || account.policy?.receivingEnabled === true;
 
   useEffect(() => {
     if (
@@ -36,7 +38,7 @@ function CompanyConnection({
       !connection.active ||
       connection.isError ||
       !account.canPair ||
-      !account.policy?.receivingEnabled ||
+      !pairingAllowed ||
       !state ||
       state.desiredRunning ||
       attempted.current
@@ -49,7 +51,7 @@ function CompanyConnection({
     connection.active,
     connection.isError,
     account.canPair,
-    account.policy?.receivingEnabled,
+    pairingAllowed,
     start,
     state,
   ]);
@@ -73,8 +75,17 @@ function CompanyConnection({
   return (
     <div className="space-y-3">
       <p className="font-medium">{account.phoneNumber}</p>
-      {!account.policy && <p role="status">{localize('com_ui_whatsapp_policy_missing')}</p>}
-      {account.policy && (
+      <p className="text-text-secondary text-sm">
+        {localize(
+          account.numberType === 'private'
+            ? 'com_ui_whatsapp_number_private'
+            : 'com_ui_whatsapp_number_company',
+        )}
+      </p>
+      {account.numberType === 'company' && !account.policy && (
+        <p role="status">{localize('com_ui_whatsapp_policy_missing')}</p>
+      )}
+      {account.numberType === 'company' && account.policy && (
         <>
           <p className="text-text-secondary text-sm">
             {localize('com_ui_whatsapp_policy_receiving', {
@@ -98,12 +109,9 @@ function CompanyConnection({
         </>
       )}
       {!enabled && <p role="status">{localize('com_ui_whatsapp_qr_unavailable')}</p>}
-      {enabled &&
-        account.identity === 'pending' &&
-        account.policy?.receivingEnabled &&
-        !account.canPair && (
-          <p role="status">{localize('com_ui_whatsapp_pairing_admin_required')}</p>
-        )}
+      {enabled && account.identity === 'pending' && pairingAllowed && !account.canPair && (
+        <p role="status">{localize('com_ui_whatsapp_pairing_admin_required')}</p>
+      )}
       {connection.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
       {state?.verifiedConnected && (
         <p role="status">{localize('com_ui_whatsapp_connection_connected')}</p>
@@ -112,7 +120,7 @@ function CompanyConnection({
         connection.active &&
         !connection.isError &&
         account.canPair &&
-        account.policy?.receivingEnabled &&
+        pairingAllowed &&
         state?.phase === 'pairing' &&
         state.qrCode &&
         expiresAt &&
@@ -130,10 +138,20 @@ function CompanyConnection({
             </div>
           </div>
         )}
+      {enabled && account.canPair && pairingAllowed && state?.phase === 'pairing' && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={action.isLoading}
+          onClick={() => action.mutate({ kind: 'cancel' })}
+        >
+          {localize('com_ui_whatsapp_cancel_pairing')}
+        </Button>
+      )}
       {notice && <p role="alert">{localize('com_ui_whatsapp_error')}</p>}
       {enabled &&
         account.canPair &&
-        account.policy?.receivingEnabled &&
+        pairingAllowed &&
         (connection.isError ||
           action.isError ||
           state?.phase === 'failed' ||
@@ -172,20 +190,17 @@ function AccountConnections({ userId }: { userId: string }) {
       )}
       {accounts.data && assigned.length === 0 && (
         <p role="status" className="text-text-secondary text-sm">
-          {localize('com_ui_whatsapp_no_company_number')}
+          {localize('com_ui_whatsapp_no_assigned_numbers')}
         </p>
       )}
-      {assigned.length > 1 && (
-        <p role="alert">{localize('com_ui_whatsapp_multiple_company_numbers')}</p>
-      )}
-      {assigned.length === 1 && (
+      {assigned.map((account) => (
         <CompanyConnection
-          key={assigned[0].accountId}
+          key={account.accountId}
           userId={userId}
-          account={assigned[0]}
+          account={account}
           enabled={features.data?.connections === true}
         />
-      )}
+      ))}
     </section>
   );
 }

@@ -1,6 +1,6 @@
 import i18next from 'i18next';
 import { I18nextProvider } from 'react-i18next';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { WhatsAppCompanySetupLine } from 'librechat-data-provider';
 import type { ButtonHTMLAttributes } from 'react';
 import translation from '~/locales/en/translation.json';
@@ -16,6 +16,7 @@ const mockStart = jest.fn();
 const mockAccount: WhatsAppCompanySetupLine = {
   accountId: '811f6b55-a90d-4f67-9896-735df46a5440',
   lineId: '111f6b55-a90d-4f67-9896-735df46a5440',
+  numberType: 'company',
   phoneNumber: '+886912345678',
   identity: 'pending',
   canPair: true,
@@ -123,14 +124,15 @@ test('initiates pairing once and displays the QR for the assigned number', async
   expect(mockStart).toHaveBeenCalledTimes(1);
 });
 
-test('does not let a user choose among ambiguous assignments', () => {
+test('shows all assigned company numbers without requiring a default selection', () => {
   mockAccounts = [
     mockAccount,
     { ...mockAccount, accountId: 'second', phoneNumber: '+886912345679' },
   ];
   mount();
-  expect(screen.getByText(/More than one company number is assigned/)).toBeInTheDocument();
-  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  expect(screen.getByText('+886912345678')).toBeInTheDocument();
+  expect(screen.getByText('+886912345679')).toBeInTheDocument();
+  expect(screen.queryByText(/More than one company number is assigned/)).not.toBeInTheDocument();
   expect(mockStart).not.toHaveBeenCalled();
 });
 
@@ -147,15 +149,30 @@ test('pairing denial hides a cached QR and does not initiate a connection', () =
   expect(mockStart).not.toHaveBeenCalled();
 });
 
-test('an unconfigured policy cannot start receiving or display invented settings', () => {
+test('a private assigned number can pair without a company policy', async () => {
+  mockAccounts = [{ ...mockAccount, numberType: 'private', policy: null, canPair: true }];
+  mockPhase = 'idle';
+  mount();
+  expect(screen.getByText('Private number')).toBeInTheDocument();
+  await waitFor(() => expect(mockStart).toHaveBeenCalledWith({ kind: 'start' }));
+  expect(screen.queryByText('Receiving: On')).not.toBeInTheDocument();
+});
+
+test('a company number with no policy cannot pair', () => {
   mockAccounts = [{ ...mockAccount, policy: null, canPair: false }];
   mockPhase = 'idle';
   mount();
   expect(
     screen.getByText('Your administrator needs to finish setting up this company number.'),
   ).toBeInTheDocument();
-  expect(screen.queryByText('Receiving: On')).not.toBeInTheDocument();
   expect(mockStart).not.toHaveBeenCalled();
+});
+
+test('lets the assigned holder cancel an unfinished pairing QR', () => {
+  mockPhase = 'pairing';
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel pairing' }));
+  expect(mockStart).toHaveBeenCalledWith({ kind: 'cancel' });
 });
 
 test('retains the assigned phone when the receiver feature is unavailable', () => {

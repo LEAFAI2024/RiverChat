@@ -20,6 +20,8 @@ function createRegistry() {
         sql.includes('SELECT 1 FROM leaf_whatsapp_company.lines')
       ) {
         rows = [{}];
+      } else if (sql.includes('SELECT number_type FROM leaf_whatsapp_company.lines')) {
+        rows = [{ number_type: 'company' }];
       } else if (sql.includes('FROM leaf_foundation.identities')) {
         rows = [
           {
@@ -118,5 +120,203 @@ test('serializes initial Company Number relationships by tenant, Company, and Nu
   ]);
   expect(statements.findIndex(({ sql }) => sql.includes('pg_advisory_xact_lock'))).toBeLessThan(
     currentRead,
+  );
+});
+
+test('audits a private classification and refuses conversion while Company data or links remain', async () => {
+  const statements: Array<{ sql: string; values?: unknown[] }> = [];
+  const client: WhatsAppCompanyPolicyClient = {
+    async query<Row extends object = object>(sql: string, values?: unknown[]) {
+      statements.push({ sql, values });
+      let rows: object[] = [];
+      if (sql.includes('SELECT number_type,number_type_revision')) {
+        rows = [{ number_type: 'company', number_type_revision: 0 }];
+      } else if (sql.includes('AS company_linked')) {
+        rows = [
+          {
+            company_linked: false,
+            project_linked: false,
+            policy_linked: false,
+            company_data_exists: false,
+          },
+        ];
+      } else if (sql.includes('SELECT assignment.user_id FROM')) {
+        rows = [{ user_id: 'holder-a' }];
+      } else if (sql.includes('SELECT action,resource_id,changed_by_user_id,reason')) {
+        rows = [
+          {
+            action: 'number.type',
+            resource_id: lineId,
+            changed_by_user_id: 'admin-a',
+            reason: 'Set private ownership',
+          },
+        ];
+      }
+      return { rows: rows as Row[], rowCount: rows.length };
+    },
+    release: jest.fn(),
+  };
+  const registry = new WhatsAppRegistryStore({ connect: async () => client });
+
+  await expect(
+    registry.setNumberType({
+      tenantId,
+      lineId,
+      numberType: 'private',
+      expectedRevision: 0,
+      auditId: '32345678-1234-4234-8234-123456789abc',
+      actorUserId: 'admin-a',
+      reason: 'Set private ownership',
+    }),
+  ).resolves.toEqual({ lineId, numberType: 'private', revision: 1 });
+
+  const privateFence = statements.find(({ sql }) => sql.includes('AS company_linked'));
+  expect(privateFence?.sql).toContain('project_lines');
+  expect(privateFence?.sql).toContain('line_policies');
+  expect(privateFence?.sql).toContain('leaf_whatsapp_company.chats');
+  expect(privateFence?.sql).toContain('leaf_whatsapp_company.messages');
+});
+
+test('rejects private classification while company history remains', async () => {
+  const client: WhatsAppCompanyPolicyClient = {
+    async query<Row extends object = object>(sql: string) {
+      let rows: object[] = [];
+      if (sql.includes('SELECT number_type,number_type_revision')) {
+        rows = [{ number_type: 'company', number_type_revision: 0 }];
+      } else if (sql.includes('AS company_linked')) {
+        rows = [
+          {
+            company_linked: false,
+            project_linked: false,
+            policy_linked: false,
+            company_data_exists: true,
+          },
+        ];
+      }
+      return { rows: rows as Row[], rowCount: rows.length };
+    },
+    release: jest.fn(),
+  };
+  const registry = new WhatsAppRegistryStore({ connect: async () => client });
+
+  await expect(
+    registry.setNumberType({
+      tenantId,
+      lineId,
+      numberType: 'private',
+      expectedRevision: 0,
+      auditId: '32345678-1234-4234-8234-123456789abc',
+      actorUserId: 'admin-a',
+      reason: 'Set private ownership',
+    }),
+  ).rejects.toMatchObject({ code: 'WHATSAPP_REGISTRY_CONFLICT' });
+});
+
+test('allows an unused private registration to become a company number', async () => {
+  const statements: Array<{ sql: string; values?: unknown[] }> = [];
+  const client: WhatsAppCompanyPolicyClient = {
+    async query<Row extends object = object>(sql: string, values?: unknown[]) {
+      statements.push({ sql, values });
+      let rows: object[] = [];
+      if (sql.includes('SELECT number_type,number_type_revision')) {
+        rows = [{ number_type: 'private', number_type_revision: 2 }];
+      } else if (sql.includes('AS private_activity_exists')) {
+        rows = [{ private_activity_exists: false }];
+      } else if (sql.includes('SELECT assignment.user_id FROM')) {
+        rows = [{ user_id: 'holder-a' }];
+      } else if (sql.includes('SELECT action,resource_id,changed_by_user_id,reason')) {
+        rows = [
+          {
+            action: 'number.type',
+            resource_id: lineId,
+            changed_by_user_id: 'admin-a',
+            reason: 'Correct unused registration type',
+          },
+        ];
+      }
+      return { rows: rows as Row[], rowCount: rows.length };
+    },
+    release: jest.fn(),
+  };
+  const registry = new WhatsAppRegistryStore({ connect: async () => client });
+
+  await expect(
+    registry.setNumberType({
+      tenantId,
+      lineId,
+      numberType: 'company',
+      expectedRevision: 2,
+      auditId: '32345678-1234-4234-8234-123456789abc',
+      actorUserId: 'admin-a',
+      reason: 'Correct unused registration type',
+    }),
+  ).resolves.toEqual({ lineId, numberType: 'company', revision: 3 });
+  expect(statements.find(({ sql }) => sql.includes('AS private_activity_exists'))?.sql).toContain(
+    'line_enrollment_attempts',
+  );
+  expect(statements.find(({ sql }) => sql.includes('AS private_activity_exists'))?.sql).toContain(
+    'identity_generations',
+  );
+});
+
+test('rejects private-to-company conversion after a private pairing or verified identity exists', async () => {
+  const client: WhatsAppCompanyPolicyClient = {
+    async query<Row extends object = object>(sql: string) {
+      let rows: object[] = [];
+      if (sql.includes('SELECT number_type,number_type_revision')) {
+        rows = [{ number_type: 'private', number_type_revision: 0 }];
+      } else if (sql.includes('AS private_activity_exists')) {
+        rows = [{ private_activity_exists: true }];
+      }
+      return { rows: rows as Row[], rowCount: rows.length };
+    },
+    release: jest.fn(),
+  };
+  const registry = new WhatsAppRegistryStore({ connect: async () => client });
+
+  await expect(
+    registry.setNumberType({
+      tenantId,
+      lineId,
+      numberType: 'company',
+      expectedRevision: 0,
+      auditId: '32345678-1234-4234-8234-123456789abc',
+      actorUserId: 'admin-a',
+      reason: 'Share private history',
+    }),
+  ).rejects.toMatchObject({ code: 'WHATSAPP_REGISTRY_CONFLICT' });
+});
+
+test('unassigning a private number releases the previous holder source claim for a later owner', async () => {
+  const statements: Array<{ sql: string; values?: unknown[] }> = [];
+  const client: WhatsAppCompanyPolicyClient = {
+    async query<Row extends object = object>(sql: string, values?: unknown[]) {
+      statements.push({ sql, values });
+      if (sql.includes('SELECT number_type FROM leaf_whatsapp_company.lines'))
+        return { rows: [{ number_type: 'private' }] as Row[], rowCount: 1 };
+      if (
+        sql.includes('SELECT user_id,revision FROM leaf_whatsapp_company.number_user_assignments')
+      )
+        return { rows: [{ user_id: 'old-holder', revision: 2 }] as Row[], rowCount: 1 };
+      return { rows: [] as Row[], rowCount: 1 };
+    },
+    release: jest.fn(),
+  };
+  const registry = new WhatsAppRegistryStore({ connect: async () => client });
+
+  await registry.assignNumberToUser({
+    tenantId,
+    lineId,
+    userId: null,
+    expectedRevision: 2,
+    auditId: '32345678-1234-4234-8234-123456789abc',
+    actorUserId: 'admin-a',
+    reason: 'Unassign before handover',
+  });
+
+  expect(statements.find(({ sql }) => sql.includes('UPDATE leaf_whatsapp.accounts'))).toMatchObject(
+    {
+      values: [tenantId, 'old-holder', lineId],
+    },
   );
 });

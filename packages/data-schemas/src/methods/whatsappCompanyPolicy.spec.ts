@@ -29,7 +29,7 @@ function setup() {
           queries.push({ sql, values });
           if (sql.includes('FROM leaf_whatsapp_company.lines')) {
             return {
-              rows: lineExists ? [{ line_id: lineId }] : [],
+              rows: lineExists ? [{ line_id: lineId, number_type: 'company' }] : [],
               rowCount: lineExists ? 1 : 0,
             } as {
               rows: Row[];

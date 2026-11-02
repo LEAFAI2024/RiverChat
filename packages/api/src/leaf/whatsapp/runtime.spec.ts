@@ -6,6 +6,7 @@ import {
   WhatsAppAccessStore,
   WhatsAppCompanyPolicyStore,
   WhatsAppEnrollmentStore,
+  WhatsAppRegistryStore,
 } from '@librechat/data-schemas';
 import type { PoolClient } from 'pg';
 import type {
@@ -65,10 +66,13 @@ describe('company Number pairing requires its assigned User and policy access', 
     const listAssignedLines = jest
       .spyOn(CompanyLineStore.prototype, 'listAssignedLines')
       .mockResolvedValue([assignedLine]);
+    jest
+      .spyOn(CompanyLineStore.prototype, 'listAssignedRegistrationLines')
+      .mockResolvedValue([assignedLine]);
     jest.spyOn(WhatsAppEnrollmentStore.prototype, 'list').mockResolvedValue([enrollment]);
-    const projectMemberLineIds = jest
-      .spyOn(WhatsAppAccessStore.prototype, 'projectMemberLineIds')
-      .mockResolvedValue([lineId]);
+    jest
+      .spyOn(WhatsAppRegistryStore.prototype, 'listConnectionAccess')
+      .mockResolvedValue([{ lineId, numberType: 'company', holderUserId: riverUserId }]);
     const companyPolicy = jest
       .spyOn(WhatsAppCompanyPolicyStore.prototype, 'get')
       .mockResolvedValue({
@@ -93,10 +97,9 @@ describe('company Number pairing requires its assigned User and policy access', 
     try {
       const allowed = await request(app).get('/setup').expect(200);
       expect(allowed.body.lines).toEqual([
-        expect.objectContaining({ lineId, accountId, canPair: true }),
+        expect.objectContaining({ lineId, accountId, numberType: 'company', canPair: true }),
       ]);
       expect(listAssignedLines).toHaveBeenCalledWith(tenantId, riverUserId);
-      expect(projectMemberLineIds).toHaveBeenCalledWith(tenantId, riverUserId);
 
       roleCanPair = false;
       const deniedByRole = await request(app).get('/setup').expect(200);
@@ -105,11 +108,11 @@ describe('company Number pairing requires its assigned User and policy access', 
       ]);
 
       roleCanPair = true;
-      projectMemberLineIds.mockResolvedValue([]);
+      listAssignedLines.mockResolvedValue([]);
       const deniedByProject = await request(app).get('/setup').expect(200);
       expect(deniedByProject.body.lines).toEqual([]);
 
-      projectMemberLineIds.mockResolvedValue([lineId]);
+      listAssignedLines.mockResolvedValue([assignedLine]);
       companyPolicy.mockResolvedValue({
         receivingEnabled: false,
         dailySummaryEnabled: false,
@@ -119,6 +122,53 @@ describe('company Number pairing requires its assigned User and policy access', 
       const deniedByPolicy = await request(app).get('/setup').expect(200);
       expect(deniedByPolicy.body.lines).toEqual([
         expect.objectContaining({ lineId, accountId, canPair: false }),
+      ]);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  test('private setup is scoped to its current holder and does not require company policy or Project membership', async () => {
+    const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
+    let roleCanPair = true;
+    jest.spyOn(CompanyLineStore.prototype, 'listAssignedLines').mockResolvedValue([]);
+    jest
+      .spyOn(CompanyLineStore.prototype, 'listAssignedRegistrationLines')
+      .mockResolvedValue([assignedLine]);
+    jest.spyOn(WhatsAppEnrollmentStore.prototype, 'list').mockResolvedValue([enrollment]);
+    jest
+      .spyOn(WhatsAppRegistryStore.prototype, 'listConnectionAccess')
+      .mockResolvedValue([{ lineId, numberType: 'private', holderUserId: riverUserId }]);
+    const policy = jest.spyOn(WhatsAppCompanyPolicyStore.prototype, 'get');
+    const runtime = createWhatsAppRuntime({
+      pool,
+      env: {},
+      publicOrigin: 'http://localhost:33090',
+      findNativeUser: async () => null,
+      requireAuth: (_req, _res, next) => next(),
+      context: async () => ({ tenantId, riverUserId }),
+      canPairCompanyUser: async () => roleCanPair,
+      authorizeWrite: async () => undefined,
+      reportFailure: () => undefined,
+    });
+    const app = express().use(runtime.router);
+
+    try {
+      const allowed = await request(app).get('/setup').expect(200);
+      expect(allowed.body.lines).toEqual([
+        expect.objectContaining({
+          lineId,
+          accountId,
+          numberType: 'private',
+          canPair: true,
+          policy: null,
+        }),
+      ]);
+      expect(policy).not.toHaveBeenCalled();
+      roleCanPair = false;
+      const deniedByRole = await request(app).get('/setup').expect(200);
+      expect(deniedByRole.body.lines).toEqual([
+        expect.objectContaining({ lineId, accountId, numberType: 'private', canPair: false }),
       ]);
     } finally {
       await pool.end();
@@ -181,10 +231,22 @@ describe('company account assignment visibility', () => {
       .spyOn(CompanyLineStore.prototype, 'listAssignedLines')
       .mockResolvedValue([assigned]);
     jest
+      .spyOn(CompanyLineStore.prototype, 'listAssignedRegistrationLines')
+      .mockResolvedValue([assigned]);
+    jest
+      .spyOn(WhatsAppRegistryStore.prototype, 'listConnectionAccess')
+      .mockImplementation(async (_tenantId, lineIds) =>
+        lineIds.map((id) => ({
+          lineId: id,
+          numberType: 'company',
+          holderUserId: id === assignedLineId ? riverUserId : null,
+        })),
+      );
+    jest
       .spyOn(WhatsAppAccessStore.prototype, 'projectMemberLineIds')
       .mockResolvedValue([assignedLineId]);
     jest
-      .spyOn(CompanyLineStore.prototype, 'listCompanyProviderAccountReferences')
+      .spyOn(CompanyLineStore.prototype, 'listRegisteredProviderAccountReferences')
       .mockResolvedValue([assignedAccountId, unassignedAccountId]);
     jest.spyOn(WhatsAppCompanyPolicyStore.prototype, 'get').mockResolvedValue({
       receivingEnabled: true,
@@ -251,6 +313,14 @@ describe('company account assignment visibility', () => {
     const assignedLines = jest
       .spyOn(CompanyLineStore.prototype, 'listAssignedLines')
       .mockResolvedValue([assigned]);
+    jest
+      .spyOn(CompanyLineStore.prototype, 'listAssignedRegistrationLines')
+      .mockResolvedValue([assigned]);
+    jest
+      .spyOn(WhatsAppRegistryStore.prototype, 'listConnectionAccess')
+      .mockResolvedValue([
+        { lineId: assignedLineId, numberType: 'company', holderUserId: riverUserId },
+      ]);
     const projects = jest
       .spyOn(WhatsAppAccessStore.prototype, 'projectMemberLineIds')
       .mockResolvedValue([assignedLineId]);
@@ -259,14 +329,12 @@ describe('company account assignment visibility', () => {
       .spyOn(CompanyLineStore.prototype, 'isCompanyProviderAccountReference')
       .mockResolvedValue(true);
     jest.spyOn(WhatsAppEnrollmentStore.prototype, 'byAccount').mockResolvedValue(null);
-    const policy = jest
-      .spyOn(WhatsAppCompanyPolicyStore.prototype, 'get')
-      .mockResolvedValue({
-        receivingEnabled: true,
-        dailySummaryEnabled: false,
-        timeZone: 'UTC',
-        revision: 1,
-      });
+    const policy = jest.spyOn(WhatsAppCompanyPolicyStore.prototype, 'get').mockResolvedValue({
+      receivingEnabled: true,
+      dailySummaryEnabled: false,
+      timeZone: 'UTC',
+      revision: 1,
+    });
     const activeScope = {
       tenantId,
       lineId: assignedLineId,

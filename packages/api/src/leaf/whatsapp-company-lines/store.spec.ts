@@ -212,6 +212,36 @@ describe('WhatsApp company-line PostgreSQL store', () => {
     ).resolves.toBeNull();
   });
 
+  test('lists direct registrations for a holder without requiring a Project assignment', async () => {
+    const pool = new ScriptedPool();
+    const store = new WhatsAppCompanyLineStore(pool);
+
+    await expect(store.listAssignedRegistrationLines(tenantId, 'holder-a')).resolves.toEqual([]);
+
+    expect(pool.calls).toHaveLength(1);
+    expect(pool.calls[0].values).toEqual([tenantId, 'holder-a']);
+    expect(pool.calls[0].sql).toContain('number_user_assignments assignment');
+    expect(pool.calls[0].sql).toContain(
+      "g.lifecycle IN ('pending_verification','active','disconnected')",
+    );
+    expect(pool.calls[0].sql).toContain('offboarded_platform_users');
+    expect(pool.calls[0].sql).not.toContain('leaf_whatsapp_company.project_lines');
+  });
+
+  test('reserves every registered provider account reference from personal fallback', async () => {
+    const pool = new ScriptedPool();
+    pool.handler = () => rows([{ provider_account_reference: 'private-provider-account' }]);
+    const store = new WhatsAppCompanyLineStore(pool);
+
+    await expect(store.listRegisteredProviderAccountReferences(tenantId)).resolves.toEqual([
+      'private-provider-account',
+    ]);
+    expect(pool.calls[0].values).toEqual([tenantId]);
+    expect(pool.calls[0].sql).toContain('identity_generations');
+    expect(pool.calls[0].sql).toContain('line_enrollment_attempts');
+    expect(pool.calls[0].sql).not.toContain("number_type='company'");
+  });
+
   test('rolls line creation back and preserves the database error', async () => {
     const pool = new ScriptedPool();
     const failure = new Error('generation insert failed');

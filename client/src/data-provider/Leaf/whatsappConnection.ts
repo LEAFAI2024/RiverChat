@@ -222,7 +222,18 @@ export function useWhatsAppConnection(userId: string, accountId: string, enabled
 
 type ConnectionAction =
   | { kind: 'create'; input: WhatsAppConnectionCreateInput }
-  | { kind: 'start' | 'stop' };
+  | { kind: 'start' | 'stop' | 'cancel' };
+
+function connectionActionPath(kind: 'start' | 'stop' | 'cancel') {
+  switch (kind) {
+    case 'start':
+      return 'connect';
+    case 'cancel':
+      return 'cancel-pairing';
+    case 'stop':
+      return 'disconnect';
+  }
+}
 
 export function useWhatsAppConnectionAction(userId: string, accountId: string) {
   const scope = useWhatsAppOwnerScope(userId, accountId);
@@ -236,11 +247,10 @@ export function useWhatsAppConnectionAction(userId: string, accountId: string) {
   >(
     async (action) => {
       scope.check();
-      const actionPath = action.kind === 'start' ? 'connect' : 'disconnect';
       const url =
         action.kind === 'create'
           ? `${whatsappBase()}/connections`
-          : `${whatsappAccountUrl(accountId)}/${actionPath}`;
+          : `${whatsappAccountUrl(accountId)}/${connectionActionPath(action.kind)}`;
       let body: WhatsAppConnectionCreateInput | { consent: true } | object = {};
       if (action.kind === 'create') body = action.input;
       if (action.kind === 'start') body = { consent: true };

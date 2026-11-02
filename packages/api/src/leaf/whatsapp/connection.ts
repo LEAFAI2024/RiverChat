@@ -41,6 +41,11 @@ export interface WhatsAppConnectionsOptions {
     accountId: string,
     client?: PoolClient,
   ) => Promise<WhatsAppBinding>;
+  /** Rebinds persisted registrations to their current holder before background recovery. */
+  resolveRecoveryBinding?: (
+    bindings: readonly WhatsAppBinding[],
+    binding: WhatsAppBinding,
+  ) => Promise<WhatsAppBinding>;
   /** Checks durable native-user/tenant authority, not an expiring login request. */
   authorizeBackground: (binding: WhatsAppBinding, client: PoolClient) => Promise<void>;
   /** Verifies the server-read phone identity before any connected state or capture. */
@@ -59,6 +64,7 @@ export type ConnectionRegistry = Pick<
   | 'get'
   | 'enable'
   | 'disable'
+  | 'cancelPairing'
   | 'claim'
   | 'heartbeat'
   | 'observe'
@@ -301,7 +307,11 @@ export class WhatsAppConnections {
   }
 
   /** Sender requires an active provider-confirmed receiver, not merely a saved session. */
-  async assertReady(binding: WhatsAppBinding, client?: PoolClient, access?: WhatsAppOperationAccess): Promise<void> {
+  async assertReady(
+    binding: WhatsAppBinding,
+    client?: PoolClient,
+    access?: WhatsAppOperationAccess,
+  ): Promise<void> {
     if (this.jobs.get(binding.accountId)?.stopping)
       throw new FoundationError('WHATSAPP_CONNECTION_NOT_READY');
     let current: WhatsAppBinding;
@@ -317,7 +327,12 @@ export class WhatsAppConnections {
     } else {
       current = await this.owned(binding, binding.accountId, client);
     }
-    if (current.storePath !== binding.storePath || current.riverUserId !== binding.riverUserId || current.tenantId !== binding.tenantId || current.accountId !== binding.accountId)
+    if (
+      current.storePath !== binding.storePath ||
+      current.riverUserId !== binding.riverUserId ||
+      current.tenantId !== binding.tenantId ||
+      current.accountId !== binding.accountId
+    )
       throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
     const record = await this.registry.get(current, client);
     if (!record?.authenticated || !record.state.desiredRunning || !record.state.verifiedConnected)
@@ -465,6 +480,34 @@ export class WhatsAppConnections {
     return this.state(owner, id);
   }
 
+  async cancelPairingAccount(
+    owner: WhatsAppOwner,
+    id: string,
+    authorize: ConnectionAuthorize,
+  ): Promise<WhatsAppConnectionState> {
+    const resolvePairingBinding = this.pairingOwned.bind(this);
+    const binding = await resolvePairingBinding(owner, id);
+    const current = await this.registry.get(binding);
+    if (!current || current.authenticated || current.state.phase !== 'pairing')
+      throw new FoundationError('WHATSAPP_CONNECTION_PAIRING_NOT_CANCELLABLE');
+    await this.registry.cancelPairing(
+      binding,
+      this.authorizeBinding(owner, id, binding, authorize, resolvePairingBinding),
+    );
+    const starting = this.starting.get(id);
+    if (starting) {
+      try {
+        await starting;
+      } catch (error) {
+        if (!(error instanceof FoundationError) || error.code !== 'WHATSAPP_CONNECTION_STOPPED')
+          throw error;
+      }
+    }
+    const job = this.jobs.get(id);
+    if (job?.pairingProcess) await this.stop(job, 'stopped');
+    return this.state(owner, id);
+  }
+
   /** Serialize every uncached download; pause only this worker's verified local receiver. */
   async withMediaDownload<T>(
     binding: WhatsAppBinding,
@@ -568,7 +611,9 @@ export class WhatsAppConnections {
     if (this.closing || operation.cancelResume) return;
     const row = await this.registry.get(binding);
     if (!row?.state.desiredRunning) return;
-    const receiverBinding = row.binding;
+    const receiverBinding = this.options.resolveRecoveryBinding
+      ? await this.options.resolveRecoveryBinding(await this.resolveBindings(), row.binding)
+      : row.binding;
     await this.launch(
       receiverBinding,
       async (client) => {
@@ -638,7 +683,9 @@ export class WhatsAppConnections {
     );
     for (const row of rows) {
       const binding = await this.observeRecoveryStage(true, 'WHATSAPP_RECOVERY_OWNER_FAILED', () =>
-        ownedWhatsAppBinding(bindings, row.binding, row.binding.accountId),
+        this.options.resolveRecoveryBinding
+          ? this.options.resolveRecoveryBinding(bindings, row.binding)
+          : Promise.resolve(ownedWhatsAppBinding(bindings, row.binding, row.binding.accountId)),
       );
       try {
         await this.launch(
@@ -759,7 +806,11 @@ export class WhatsAppConnections {
       ? await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_ROW_FAILED', () =>
           this.registry.get(binding),
         )
-      : await this.registry.enable(binding, authorize, binding.companyLine === true);
+      : await this.registry.enable(
+          binding,
+          authorize,
+          binding.companyLine === true || binding.privateLine === true,
+        );
     if (!row || !row.state.desiredRunning || this.closing) {
       if (recovery) this.reportRecoveryCode('WHATSAPP_RECOVERY_ROW_FAILED');
       throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');

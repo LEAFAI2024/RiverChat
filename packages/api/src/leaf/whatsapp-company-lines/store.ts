@@ -561,6 +561,42 @@ export class WhatsAppCompanyLineStore {
     }
   }
 
+  /** Current generation of every non-retired line assigned to this active user. */
+  async listAssignedRegistrationLines(
+    tenantId: string,
+    platformUserId: string,
+    suppliedClient?: PostgresClient,
+  ): Promise<WhatsAppCompanyLineSummary[]> {
+    requireTenantId(tenantId);
+    if (!platformUserId || platformUserId.trim() !== platformUserId) {
+      throw new WhatsAppCompanyLineError('INVALID_PLATFORM_USER_ID');
+    }
+    const client = suppliedClient ?? (await this.pool.connect());
+    try {
+      const rows = await client.query<LineRow>(
+        `${lineSelect}
+          JOIN leaf_whatsapp_company.number_user_assignments assignment
+            ON assignment.tenant_id=l.tenant_id AND assignment.line_id=l.line_id
+          WHERE l.tenant_id=$1 AND assignment.user_id=$2
+            AND g.lifecycle IN ('pending_verification','active','disconnected')
+            AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.identity_generations newer
+              WHERE newer.tenant_id=g.tenant_id AND newer.line_id=g.line_id
+                AND newer.generation>g.generation)
+            AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users offboard
+              WHERE offboard.tenant_id=l.tenant_id AND offboard.platform_user_id=$2)
+          ORDER BY l.display_name NULLS LAST,l.line_id,g.generation DESC`,
+        [tenantId, platformUserId],
+      );
+      const mapped = rows.rows.map((row) => this.summary(row));
+      if (new Set(mapped.map(({ line }) => line.lineId)).size !== mapped.length) {
+        throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+      }
+      return mapped;
+    } finally {
+      if (!suppliedClient) client.release();
+    }
+  }
+
   async listAssignedLines(
     tenantId: string,
     platformUserId: string,
@@ -613,12 +649,16 @@ export class WhatsAppCompanyLineStore {
     const client = await this.pool.connect();
     try {
       const rows = await client.query<{ provider_account_reference: string }>(
-        `SELECT DISTINCT provider_account_reference
-         FROM leaf_whatsapp_company.identity_generations
-         WHERE tenant_id=$1 AND lifecycle IN ('active','disconnected','retired')
-           AND provider_account_reference IS NOT NULL
-         UNION SELECT account_id::text AS provider_account_reference
-           FROM leaf_whatsapp_company.line_enrollment_attempts WHERE tenant_id=$1
+        `SELECT DISTINCT generation.provider_account_reference
+         FROM leaf_whatsapp_company.identity_generations generation
+         JOIN leaf_whatsapp_company.lines line USING (tenant_id,line_id)
+         WHERE generation.tenant_id=$1 AND line.number_type='company'
+           AND generation.lifecycle IN ('active','disconnected','retired')
+           AND generation.provider_account_reference IS NOT NULL
+         UNION SELECT attempt.account_id::text AS provider_account_reference
+           FROM leaf_whatsapp_company.line_enrollment_attempts attempt
+           JOIN leaf_whatsapp_company.lines line USING (tenant_id,line_id)
+           WHERE attempt.tenant_id=$1 AND line.number_type='company'
          ORDER BY provider_account_reference`,
         [tenantId],
       );
@@ -636,7 +676,68 @@ export class WhatsAppCompanyLineStore {
     }
   }
 
+  /** References reserved by any registration, so they cannot fall back to static personal bindings. */
+  async listRegisteredProviderAccountReferences(tenantId: string): Promise<string[]> {
+    requireTenantId(tenantId);
+    const client = await this.pool.connect();
+    try {
+      const rows = await client.query<{ provider_account_reference: string }>(
+        `SELECT DISTINCT generation.provider_account_reference
+         FROM leaf_whatsapp_company.identity_generations generation
+         WHERE generation.tenant_id=$1
+           AND generation.lifecycle IN ('active','disconnected','retired')
+           AND generation.provider_account_reference IS NOT NULL
+         UNION SELECT attempt.account_id::text AS provider_account_reference
+           FROM leaf_whatsapp_company.line_enrollment_attempts attempt
+           WHERE attempt.tenant_id=$1
+         ORDER BY provider_account_reference`,
+        [tenantId],
+      );
+      const values = rows.rows.map((row) => row.provider_account_reference);
+      if (
+        values.some((value) => !value || value.trim() !== value) ||
+        new Set(values).size !== values.length
+      )
+        throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+      return values;
+    } finally {
+      client.release();
+    }
+  }
+
   async isCompanyProviderAccountReference(
+    tenantId: string,
+    providerAccountReference: string,
+    suppliedClient?: PostgresClient,
+  ): Promise<boolean> {
+    requireTenantId(tenantId);
+    if (
+      typeof providerAccountReference !== 'string' ||
+      providerAccountReference.length === 0 ||
+      providerAccountReference.trim() !== providerAccountReference
+    )
+      throw new WhatsAppCompanyLineError('PROVIDER_ACCOUNT_REFERENCE_INVALID');
+    const client = suppliedClient ?? (await this.pool.connect());
+    try {
+      const result = await client.query(
+        `SELECT 1 FROM leaf_whatsapp_company.identity_generations generation
+         JOIN leaf_whatsapp_company.lines line USING (tenant_id,line_id)
+         WHERE generation.tenant_id=$1 AND generation.provider_account_reference=$2
+           AND line.number_type='company'
+           AND generation.lifecycle IN ('active','disconnected','retired')
+         UNION SELECT 1 FROM leaf_whatsapp_company.line_enrollment_attempts attempt
+           JOIN leaf_whatsapp_company.lines line USING (tenant_id,line_id)
+           WHERE attempt.tenant_id=$1 AND attempt.account_id::text=$2
+             AND line.number_type='company' LIMIT 1`,
+        [tenantId, providerAccountReference],
+      );
+      return result.rows.length === 1;
+    } finally {
+      if (!suppliedClient) client.release();
+    }
+  }
+
+  async isRegisteredProviderAccountReference(
     tenantId: string,
     providerAccountReference: string,
     suppliedClient?: PostgresClient,

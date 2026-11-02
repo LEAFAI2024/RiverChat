@@ -39,12 +39,13 @@ must remain visible and the page must read back the persisted state.
 
 ## Reproducible preparation
 
-The rebuild authority is the pinned upstream commit plus the nine patches in
+The rebuild authority is the pinned upstream commit plus the ten patches in
 this directory, not a `.codex-temp` checkout. Apply `riverchat-features.patch`
 first, then `url-configuration.patch`, `voice-settings.patch`, and finally
 `whatsapp-company-lines.patch`, `whatsapp-company-line-inventory-review.patch`,
 `graceful-shutdown.patch`, `voice-role-permission.patch`, and
-`whatsapp-company-policy.patch`, then `role-id-scope.patch`.
+`whatsapp-company-policy.patch`, `whatsapp-number-privacy.patch`, then
+`role-id-scope.patch`.
 
 All Admin `.patch` files are pinned to LF by `.gitattributes`. Apply them to
 the pinned source checkout with `core.autocrlf=false` so generated source files
@@ -75,6 +76,18 @@ used as the current User↔Number mapping in this patch.
 The policy patch also adds the administrator's per-number receiving, daily-summary
 and time-zone editor, and labels the WhatsApp role UPDATE bit as “Pair assigned
 phone”.
+
+The follow-up `whatsapp-number-privacy.patch` makes registration require the actual
+system User who owns the number and whether it is private or company. It records the
+assignment and classification before opening the detail page; if either step fails,
+the page keeps the created Number reachable for repair instead of creating a duplicate.
+The detail page can change the audited classification only while a User is assigned;
+private details hide company-policy and Project-link controls. The API remains
+authoritative: it refuses company-to-private conversion while Company, Project,
+policy or captured-message data still depends on company scope, and refuses
+private-to-company conversion after enrollment or identity pairing has begun so
+personal history cannot be shared by reclassification. Register a new number
+with the intended type when a paired private number must become a company number.
 
 The `role-id-scope.patch` makes role list rows distinct by stable role document ID and visible System/Tenant scope, and changes role detail, rename, permission and member calls to `/api/admin/roles/by-id/:roleId`. It includes a server-function contract test. The role list explicitly leaves deletion unavailable: user assignments still store a role name, and the current deletion cascade would affect every same-name user across scopes. Do not expose or call a name-based or by-ID delete until a scoped reassignment/migration contract exists. `User.role` still stores a name rather than a role ID, so same-name roles cannot be fully merged or their memberships uniquely reassigned by this Admin patch alone.
 
@@ -149,6 +162,10 @@ git apply --check "$adminPatchRoot\whatsapp-company-policy.patch"
 if ($LASTEXITCODE -ne 0) { throw 'WhatsApp policy patch check failed' }
 git apply "$adminPatchRoot\whatsapp-company-policy.patch"
 if ($LASTEXITCODE -ne 0) { throw 'WhatsApp policy patch failed' }
+git apply --check "$adminPatchRoot\whatsapp-number-privacy.patch"
+if ($LASTEXITCODE -ne 0) { throw 'WhatsApp number privacy patch check failed' }
+git apply "$adminPatchRoot\whatsapp-number-privacy.patch"
+if ($LASTEXITCODE -ne 0) { throw 'WhatsApp number privacy patch failed' }
 git apply --check "$adminPatchRoot\role-id-scope.patch"
 if ($LASTEXITCODE -ne 0) { throw 'Role ID/scope patch check failed' }
 git apply "$adminPatchRoot\role-id-scope.patch"

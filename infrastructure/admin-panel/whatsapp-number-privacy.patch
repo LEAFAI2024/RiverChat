@@ -1,0 +1,822 @@
+diff --git a/src/components/whatsapp/CompanyLineDetailPage.test.tsx b/src/components/whatsapp/CompanyLineDetailPage.test.tsx
+index 91fa5da..a6a3129 100644
+--- a/src/components/whatsapp/CompanyLineDetailPage.test.tsx
++++ b/src/components/whatsapp/CompanyLineDetailPage.test.tsx
+@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
+   projects: vi.fn(),
+   projectLines: vi.fn(),
+   policy: vi.fn(),
++  privacy: vi.fn(),
+   enrollments: vi.fn(),
+   accounts: vi.fn(),
+   confirm: vi.fn(),
+@@ -34,6 +35,11 @@ vi.mock('@/server', () => ({
+     queryKey: ['whatsappCompanyPolicy', lineId],
+     queryFn: api.policy,
+   }),
++  whatsappNumberPrivacyQueryOptions: (lineId: string) => ({
++    queryKey: ['whatsappNumberPrivacy', lineId],
++    queryFn: api.privacy,
++  }),
++  saveWhatsAppNumberPrivacyFn: vi.fn(),
+   whatsappEnrollmentsQueryOptions: { queryKey: ['whatsappEnrollments'], queryFn: api.enrollments },
+   whatsappProviderAccountsQueryOptions: {
+     queryKey: ['whatsappProviderAccounts'],
+@@ -58,6 +64,7 @@ vi.mock('@/hooks', () => ({
+ const lineId = 'b69d1f6e-407d-49e4-aec0-092ff589f3d8';
+ const clients: QueryClient[] = [];
+ beforeEach(() => {
++  api.privacy.mockReset().mockResolvedValue({ lineId, numberType: 'company', revision: 0, hasActiveUser: false });
+   vi.stubGlobal(
+     'ResizeObserver',
+     class {
+@@ -142,3 +149,13 @@ it('does not offer existing-account confirmation to a read-only administrator',
+   ).not.toBeInTheDocument();
+   expect(api.accounts).not.toHaveBeenCalled();
+ });
++
++it('hides company policy and Project controls for a private number', async () => {
++  api.privacy.mockResolvedValueOnce({ lineId, numberType: 'private', revision: 1, hasActiveUser: true });
++  mount();
++  expect(await screen.findByText('com_whatsapp_private_no_company_policy')).toBeInTheDocument();
++  expect(await screen.findByText('com_whatsapp_private_no_project_links')).toBeInTheDocument();
++  expect(api.projects).not.toHaveBeenCalled();
++  expect(api.projectLines).not.toHaveBeenCalled();
++  expect(api.policy).not.toHaveBeenCalled();
++});
+diff --git a/src/components/whatsapp/CompanyLineDetailPage.tsx b/src/components/whatsapp/CompanyLineDetailPage.tsx
+index 3c99274..e322310 100644
+--- a/src/components/whatsapp/CompanyLineDetailPage.tsx
++++ b/src/components/whatsapp/CompanyLineDetailPage.tsx
+@@ -3,11 +3,12 @@ import { Button } from '@clickhouse/click-ui';
+ import { Link } from '@tanstack/react-router';
+ import { useQuery } from '@tanstack/react-query';
+ import { CompanyLineIdentityDialog } from './CompanyLineIdentityDialog';
+-import { whatsappCompanyLinesQueryOptions } from '@/server';
++import { whatsappCompanyLinesQueryOptions, whatsappNumberPrivacyQueryOptions } from '@/server';
+ import { useCapabilities, useLocalize } from '@/hooks';
+ import { SystemCapabilities } from '@/constants';
+ import { NumberProjectsPanel } from './NumberProjectsPanel';
+ import { PolicyPanel } from './PolicyPanel';
++import { PrivacyPanel } from './PrivacyPanel';
+ 
+ export function CompanyLineDetailPage({ lineId }: { lineId: string }) {
+   const localize = useLocalize();
+@@ -16,6 +17,10 @@ export function CompanyLineDetailPage({ lineId }: { lineId: string }) {
+   const lines = useQuery(whatsappCompanyLinesQueryOptions);
+   const [identityDialogOpen, setIdentityDialogOpen] = useState(false);
+   const summary = lines.data?.find((item) => item.line.lineId === lineId);
++  const privacy = useQuery({
++    ...whatsappNumberPrivacyQueryOptions(lineId),
++    enabled: Boolean(summary),
++  });
+ 
+   if (lines.isPending)
+     return (
+@@ -71,12 +76,35 @@ export function CompanyLineDetailPage({ lineId }: { lineId: string }) {
+         </p>
+       )}
+       <div className="grid gap-5 xl:grid-cols-2">
++        <section className="flex flex-col gap-3 rounded-lg border border-(--cui-color-stroke-default) p-4">
++          <h3 className="font-semibold">{localize('com_whatsapp_privacy_title')}</h3>
++          <PrivacyPanel lineId={line.lineId} canManage={canManage} />
++        </section>
+         <section className="flex flex-col gap-3 rounded-lg border border-(--cui-color-stroke-default) p-4">
+           <h3 className="font-semibold">{localize('com_whatsapp_policy')}</h3>
+-          <PolicyPanel lineId={line.lineId} canManage={canManage} />
++          {privacy.isPending ? (
++            <p role="status">{localize('com_whatsapp_privacy_loading')}</p>
++          ) : privacy.isError ? (
++            <p role="alert">{localize('com_whatsapp_privacy_load_failed')}</p>
++          ) : privacy.data.numberType === 'private' ? (
++            <p role="status">{localize('com_whatsapp_private_no_company_policy')}</p>
++          ) : (
++            <PolicyPanel lineId={line.lineId} canManage={canManage} />
++          )}
+         </section>
+         <section className="flex flex-col gap-3 rounded-lg border border-(--cui-color-stroke-default) p-4">
+-          <NumberProjectsPanel lineId={line.lineId} />
++          {privacy.isPending ? (
++            <p role="status">{localize('com_whatsapp_privacy_loading')}</p>
++          ) : privacy.isError ? (
++            <p role="alert">{localize('com_whatsapp_privacy_load_failed')}</p>
++          ) : privacy.data.numberType === 'private' ? (
++            <>
++              <h3 className="font-semibold">{localize('com_whatsapp_number_projects')}</h3>
++              <p role="status">{localize('com_whatsapp_private_no_project_links')}</p>
++            </>
++          ) : (
++            <NumberProjectsPanel lineId={line.lineId} />
++          )}
+         </section>
+       </div>
+       <CompanyLineIdentityDialog
+diff --git a/src/components/whatsapp/CompanyLineRegisterPage.test.tsx b/src/components/whatsapp/CompanyLineRegisterPage.test.tsx
+index bb7bde7..510c457 100644
+--- a/src/components/whatsapp/CompanyLineRegisterPage.test.tsx
++++ b/src/components/whatsapp/CompanyLineRegisterPage.test.tsx
+@@ -1,12 +1,23 @@
+ import { ClickUIProvider } from '@clickhouse/click-ui';
+-import { afterEach, describe, expect, it, vi } from 'vitest';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+ import type { ReactNode } from 'react';
+ import { CompanyLineRegisterPage } from './CompanyLineRegisterPage';
+ 
+-const rpc = vi.hoisted(() => ({ create: vi.fn(), navigate: vi.fn() }));
+-vi.mock('@/server', () => ({ createWhatsAppCompanyLineFn: rpc.create }));
++const rpc = vi.hoisted(() => ({
++  create: vi.fn(),
++  assign: vi.fn(),
++  privacy: vi.fn(),
++  users: vi.fn(),
++  navigate: vi.fn(),
++}));
++vi.mock('@/server', () => ({
++  createWhatsAppCompanyLineFn: rpc.create,
++  assignWhatsAppNumberToUserFn: rpc.assign,
++  saveWhatsAppNumberPrivacyFn: rpc.privacy,
++  whatsappUsersQueryOptions: () => ({ queryKey: ['users'], queryFn: rpc.users }),
++}));
+ vi.mock('@tanstack/react-router', () => ({
+   Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
+   useNavigate: () => rpc.navigate,
+@@ -16,18 +27,39 @@ vi.mock('@/hooks', () => ({
+   useLocalize: () => (key: string) =>
+     ({
+       com_whatsapp_back_to_list: 'Back to company numbers',
+-      com_whatsapp_register_title: 'Register company number',
++      com_whatsapp_register_title: 'Register WhatsApp number',
+       com_whatsapp_register_description: 'Create a company line.',
+-      com_whatsapp_line_name: 'Company number name',
++      com_whatsapp_line_name: 'WhatsApp number name',
+       com_whatsapp_reason: 'Audit reason (required)',
+       com_whatsapp_create_failed: 'The company number could not be created.',
+       com_ui_cancel: 'Cancel',
+       com_ui_loading: 'Loading',
+       com_whatsapp_create_line: 'Register line',
+       com_whatsapp_read_only: 'Read only',
++      com_whatsapp_user_search: 'Search users',
++      com_whatsapp_user: 'User',
++      com_whatsapp_privacy_type: 'Number type',
++      com_whatsapp_privacy_unclassified: 'Select type',
++      com_whatsapp_privacy_private: 'Private',
++      com_whatsapp_privacy_company: 'Company',
++      com_whatsapp_registration_choose_user: 'Select user',
++      com_whatsapp_users_load_more: 'Next users',
++      com_whatsapp_registration_incomplete: 'Setup did not finish',
++      com_whatsapp_registration_uncertain: 'Check the number list',
++      com_whatsapp_registration_continue: 'Open number details',
+     })[key] ?? key,
+ }));
+ 
++beforeEach(() => {
++  vi.stubGlobal(
++    'ResizeObserver',
++    class {
++      observe() {}
++      unobserve() {}
++      disconnect() {}
++    },
++  );
++});
+ afterEach(() => {
+   cleanup();
+   vi.clearAllMocks();
+@@ -45,13 +77,20 @@ function renderPage() {
+ }
+ 
+ describe('WhatsApp company-line registration', () => {
+-  it('creates a line and opens its detail page', async () => {
++  it('creates, assigns and classifies a private number before opening its details', async () => {
++    rpc.users.mockResolvedValue({
++      users: [{ platformUserId: 'user-1', displayName: 'Lin', role: 'USER' }],
++      hasMore: false,
++    });
+     rpc.create.mockResolvedValueOnce({
+       line: { lineId: 'b69d1f6e-407d-49e4-aec0-092ff589f3d8' },
+       auditId: '291278a7-fb89-4961-ae28-2883d14c2788',
+     });
+     renderPage();
+-    fireEvent.change(screen.getByLabelText('Company number name'), {
++    await screen.findByRole('option', { name: 'Lin' });
++    fireEvent.change(screen.getByLabelText('User'), { target: { value: 'user-1' } });
++    fireEvent.change(screen.getByLabelText('Number type'), { target: { value: 'private' } });
++    fireEvent.change(screen.getByLabelText('WhatsApp number name'), {
+       target: { value: ' Hillcrest operations ' },
+     });
+     fireEvent.change(screen.getByLabelText('Audit reason (required)'), {
+@@ -69,21 +108,113 @@ describe('WhatsApp company-line registration', () => {
+         params: { lineId: 'b69d1f6e-407d-49e4-aec0-092ff589f3d8' },
+       }),
+     );
++    expect(rpc.assign).toHaveBeenCalledWith({
++      data: {
++        lineId: 'b69d1f6e-407d-49e4-aec0-092ff589f3d8',
++        userId: 'user-1',
++        expectedRevision: 0,
++        reason: 'Register the company asset',
++      },
++    });
++    expect(rpc.privacy).toHaveBeenCalledWith({
++      data: {
++        lineId: 'b69d1f6e-407d-49e4-aec0-092ff589f3d8',
++        numberType: 'private',
++        expectedRevision: 0,
++        reason: 'Register the company asset',
++      },
++    });
++  });
++
++  it('does not create a number when paging through users', async () => {
++    rpc.users.mockResolvedValue({
++      users: [{ platformUserId: 'user-1', displayName: 'Lin', role: 'USER' }],
++      hasMore: true,
++    });
++    renderPage();
++    await screen.findByRole('option', { name: 'Lin' });
++    fireEvent.change(screen.getByLabelText('User'), { target: { value: 'user-1' } });
++    fireEvent.change(screen.getByLabelText('Number type'), { target: { value: 'private' } });
++    fireEvent.change(screen.getByLabelText('WhatsApp number name'), { target: { value: 'Line' } });
++    fireEvent.change(screen.getByLabelText('Audit reason (required)'), {
++      target: { value: 'Register' },
++    });
++    fireEvent.click(screen.getByRole('button', { name: 'Next users' }));
++    expect(rpc.create).not.toHaveBeenCalled();
+   });
+ 
+   it('keeps the form visible and reports a failed registration', async () => {
++    rpc.users.mockResolvedValue({
++      users: [{ platformUserId: 'user-1', displayName: 'Lin', role: 'USER' }],
++      hasMore: false,
++    });
+     rpc.create.mockRejectedValueOnce(new Error('private provider diagnostics'));
+     renderPage();
+-    fireEvent.change(screen.getByLabelText('Company number name'), {
++    await screen.findByRole('option', { name: 'Lin' });
++    fireEvent.change(screen.getByLabelText('User'), { target: { value: 'user-1' } });
++    fireEvent.change(screen.getByLabelText('Number type'), { target: { value: 'private' } });
++    fireEvent.change(screen.getByLabelText('WhatsApp number name'), {
+       target: { value: 'Hillcrest operations' },
+     });
+     fireEvent.change(screen.getByLabelText('Audit reason (required)'), {
+       target: { value: 'Register the company asset' },
+     });
+     fireEvent.click(screen.getByRole('button', { name: 'Register line' }));
+-    expect(await screen.findByRole('alert')).toHaveTextContent(
+-      'The company number could not be created.',
+-    );
++    expect(await screen.findByRole('alert')).toHaveTextContent('Check the number list');
+     expect(screen.queryByText('private provider diagnostics')).not.toBeInTheDocument();
+   });
++  it('keeps the created record accessible without repeating creation when assignment fails', async () => {
++    rpc.users.mockResolvedValue({
++      users: [{ platformUserId: 'user-1', displayName: 'Lin', role: 'USER' }],
++      hasMore: false,
++    });
++    rpc.create.mockResolvedValueOnce({ line: { lineId: 'b69d1f6e-407d-49e4-aec0-092ff589f3d8' } });
++    rpc.assign.mockRejectedValueOnce(new Error('assignment failed'));
++    renderPage();
++    await screen.findByRole('option', { name: 'Lin' });
++    fireEvent.change(screen.getByLabelText('User'), { target: { value: 'user-1' } });
++    fireEvent.change(screen.getByLabelText('Number type'), { target: { value: 'private' } });
++    fireEvent.change(screen.getByLabelText('WhatsApp number name'), {
++      target: { value: 'Private line' },
++    });
++    fireEvent.change(screen.getByLabelText('Audit reason (required)'), {
++      target: { value: 'Register' },
++    });
++    fireEvent.click(screen.getByRole('button', { name: 'Register line' }));
++    expect(await screen.findByRole('alert')).toHaveTextContent('Setup did not finish');
++    expect(screen.getByRole('link', { name: 'Open number details' })).toBeInTheDocument();
++    expect(screen.getByRole('button', { name: 'Register line' })).toBeDisabled();
++    expect(rpc.privacy).not.toHaveBeenCalled();
++    expect(rpc.create).toHaveBeenCalledTimes(1);
++  });
++  it('retains the created record if company classification saving fails', async () => {
++    rpc.users.mockResolvedValue({
++      users: [{ platformUserId: 'user-1', displayName: 'Lin', role: 'USER' }],
++      hasMore: false,
++    });
++    rpc.create.mockResolvedValueOnce({ line: { lineId: 'b69d1f6e-407d-49e4-aec0-092ff589f3d8' } });
++    rpc.assign.mockResolvedValueOnce({ assignment: { revision: 1 } });
++    rpc.privacy.mockRejectedValueOnce(new Error('privacy failed'));
++    renderPage();
++    await screen.findByRole('option', { name: 'Lin' });
++    fireEvent.change(screen.getByLabelText('User'), { target: { value: 'user-1' } });
++    fireEvent.change(screen.getByLabelText('Number type'), { target: { value: 'company' } });
++    fireEvent.change(screen.getByLabelText('WhatsApp number name'), {
++      target: { value: 'Company line' },
++    });
++    fireEvent.change(screen.getByLabelText('Audit reason (required)'), {
++      target: { value: 'Register' },
++    });
++    fireEvent.click(screen.getByRole('button', { name: 'Register line' }));
++    expect(await screen.findByRole('alert')).toHaveTextContent('Setup did not finish');
++    expect(rpc.privacy).toHaveBeenCalledWith({
++      data: {
++        lineId: 'b69d1f6e-407d-49e4-aec0-092ff589f3d8',
++        numberType: 'company',
++        expectedRevision: 0,
++        reason: 'Register',
++      },
++    });
++    expect(rpc.navigate).not.toHaveBeenCalled();
++  });
+ });
+diff --git a/src/components/whatsapp/CompanyLineRegisterPage.tsx b/src/components/whatsapp/CompanyLineRegisterPage.tsx
+index 3fbd60f..ba2804c 100644
+--- a/src/components/whatsapp/CompanyLineRegisterPage.tsx
++++ b/src/components/whatsapp/CompanyLineRegisterPage.tsx
+@@ -1,9 +1,14 @@
+ import { useState } from 'react';
+ import { Button, TextField } from '@clickhouse/click-ui';
+ import { Link, useNavigate } from '@tanstack/react-router';
+-import { useMutation, useQueryClient } from '@tanstack/react-query';
++import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+ import type { FormEvent } from 'react';
+-import { createWhatsAppCompanyLineFn } from '@/server';
++import {
++  assignWhatsAppNumberToUserFn,
++  createWhatsAppCompanyLineFn,
++  saveWhatsAppNumberPrivacyFn,
++  whatsappUsersQueryOptions,
++} from '@/server';
+ import { useCapabilities, useLocalize } from '@/hooks';
+ import { SystemCapabilities } from '@/constants';
+ 
+@@ -15,17 +20,51 @@ export function CompanyLineRegisterPage() {
+   const canManage = hasCapability(SystemCapabilities.MANAGE_USERS);
+   const [name, setName] = useState('');
+   const [reason, setReason] = useState('');
++  const [search, setSearch] = useState('');
++  const [offset, setOffset] = useState(0);
++  const [userId, setUserId] = useState('');
++  const [numberType, setNumberType] = useState<'' | 'private' | 'company'>('');
++  const [createdLineId, setCreatedLineId] = useState<string | null>(null);
++  const users = useQuery({ ...whatsappUsersQueryOptions(offset, search), enabled: canManage });
+   const create = useMutation({
+-    mutationFn: () =>
+-      createWhatsAppCompanyLineFn({ data: { displayName: name.trim(), reason: reason.trim() } }),
+-    onSuccess: async ({ line }) => {
++    mutationFn: async () => {
++      if (!numberType || !userId) throw new Error('Number type and user required');
++      const auditReason = reason.trim();
++      const { line } = await createWhatsAppCompanyLineFn({
++        data: { displayName: name.trim(), reason: auditReason },
++      });
++      setCreatedLineId(line.lineId);
++      await assignWhatsAppNumberToUserFn({
++        data: { lineId: line.lineId, userId, expectedRevision: 0, reason: auditReason },
++      });
++      await saveWhatsAppNumberPrivacyFn({
++        data: {
++          lineId: line.lineId,
++          numberType,
++          expectedRevision: 0,
++          reason: auditReason,
++        },
++      });
++      return line;
++    },
++    onSuccess: async (line) => {
+       await client.invalidateQueries({ queryKey: ['whatsappCompanyLines'] });
+       await navigate({ to: '/whatsapp/$lineId', params: { lineId: line.lineId } });
+     },
++    onError: () => client.invalidateQueries({ queryKey: ['whatsappCompanyLines'] }),
+   });
+   const submit = (event: FormEvent<HTMLFormElement>) => {
+     event.preventDefault();
+-    if (canManage && name.trim() && reason.trim() && !create.isPending) create.mutate();
++    if (
++      canManage &&
++      name.trim() &&
++      reason.trim() &&
++      userId &&
++      numberType &&
++      !create.isPending &&
++      !create.isError
++    )
++      create.mutate();
+   };
+ 
+   return (
+@@ -64,6 +103,79 @@ export function CompanyLineRegisterPage() {
+             disabled={create.isPending}
+             onChange={setName}
+           />
++          <TextField
++            label={localize('com_whatsapp_user_search')}
++            value={search}
++            maxLength={200}
++            disabled={create.isPending || create.isError}
++            onChange={(value) => {
++              setSearch(value);
++              setOffset(0);
++              setUserId('');
++            }}
++          />
++          {users.isPending && <p role="status">{localize('com_ui_loading')}</p>}
++          {users.isError && <p role="alert">{localize('com_whatsapp_users_load_failed')}</p>}
++          <label className="flex flex-col gap-1">
++            {localize('com_whatsapp_user')}
++            <select
++              required
++              value={userId}
++              disabled={create.isPending || create.isError || !users.data}
++              onChange={(event) => setUserId(event.target.value)}
++            >
++              <option value="">{localize('com_whatsapp_registration_choose_user')}</option>
++              {users.data?.users.map((user) => (
++                <option key={user.platformUserId} value={user.platformUserId}>
++                  {user.displayName}
++                </option>
++              ))}
++            </select>
++          </label>
++          <div className="flex gap-2">
++            {offset > 0 && (
++              <Button
++                type="secondary"
++                disabled={create.isPending || create.isError}
++                label={localize('com_whatsapp_registration_previous')}
++                onClick={(event) => {
++                  event.preventDefault();
++                  setOffset(Math.max(0, offset - 50));
++                  setUserId('');
++                }}
++              />
++            )}
++            {users.data?.hasMore && (
++              <Button
++                type="secondary"
++                disabled={create.isPending || create.isError}
++                label={localize('com_whatsapp_users_load_more')}
++                onClick={(event) => {
++                  event.preventDefault();
++                  setOffset(offset + 50);
++                  setUserId('');
++                }}
++              />
++            )}
++          </div>
++          <label className="flex flex-col gap-1">
++            {localize('com_whatsapp_privacy_type')}
++            <select
++              required
++              value={numberType}
++              disabled={create.isPending || create.isError}
++              onChange={(event) => {
++                const value = event.target.value;
++                if (value === '' || value === 'private' || value === 'company') {
++                  setNumberType(value);
++                }
++              }}
++            >
++              <option value="">{localize('com_whatsapp_privacy_unclassified')}</option>
++              <option value="private">{localize('com_whatsapp_privacy_private')}</option>
++              <option value="company">{localize('com_whatsapp_privacy_company')}</option>
++            </select>
++          </label>
+           <TextField
+             label={localize('com_whatsapp_reason')}
+             value={reason}
+@@ -72,7 +184,20 @@ export function CompanyLineRegisterPage() {
+             disabled={create.isPending}
+             onChange={setReason}
+           />
+-          {create.isError && <p role="alert">{localize('com_whatsapp_create_failed')}</p>}
++          {create.isError && (
++            <p role="alert">
++              {localize(
++                createdLineId
++                  ? 'com_whatsapp_registration_incomplete'
++                  : 'com_whatsapp_registration_uncertain',
++              )}
++            </p>
++          )}
++          {createdLineId && create.isError && (
++            <Link to="/whatsapp/$lineId" params={{ lineId: createdLineId }}>
++              {localize('com_whatsapp_registration_continue')}
++            </Link>
++          )}
+           <div className="flex justify-end gap-2">
+             <Link
+               to="/whatsapp"
+@@ -85,7 +210,14 @@ export function CompanyLineRegisterPage() {
+               label={
+                 create.isPending ? localize('com_ui_loading') : localize('com_whatsapp_create_line')
+               }
+-              disabled={create.isPending || !name.trim() || !reason.trim()}
++              disabled={
++                create.isPending ||
++                create.isError ||
++                !name.trim() ||
++                !reason.trim() ||
++                !userId ||
++                !numberType
++              }
+             />
+           </div>
+         </form>
+diff --git a/src/components/whatsapp/PrivacyPanel.test.tsx b/src/components/whatsapp/PrivacyPanel.test.tsx
+new file mode 100644
+index 0000000..1393d36
+--- /dev/null
++++ b/src/components/whatsapp/PrivacyPanel.test.tsx
+@@ -0,0 +1,84 @@
++import '@/locales/i18n';
++import { ClickUIProvider } from '@clickhouse/click-ui';
++import { afterEach, beforeEach, expect, it, vi } from 'vitest';
++import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
++import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
++import { PrivacyPanel } from './PrivacyPanel';
++
++const rpc = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn() }));
++vi.mock('@/server', () => ({
++  whatsappNumberPrivacyQueryOptions: (lineId: string) => ({
++    queryKey: ['whatsappNumberPrivacy', lineId], queryFn: rpc.read,
++  }),
++  saveWhatsAppNumberPrivacyFn: rpc.save,
++}));
++const lineId = '12345678-1234-1234-1234-123456789abc';
++let client: QueryClient;
++beforeEach(() => {
++  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
++  rpc.read.mockReset().mockResolvedValue({ lineId, numberType: 'company', revision: 0, hasActiveUser: true });
++  rpc.save.mockReset().mockResolvedValue({ lineId, numberType: 'private', revision: 1 });
++  client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
++});
++afterEach(() => { cleanup(); client.clear(); vi.unstubAllGlobals(); });
++function mount(canManage = true) {
++  render(<ClickUIProvider theme="light"><QueryClientProvider client={client}>
++    <PrivacyPanel lineId={lineId} canManage={canManage} />
++  </QueryClientProvider></ClickUIProvider>);
++}
++it('changes a company number to private with an audit reason', async () => {
++  mount();
++  const select = await screen.findByLabelText('Number type');
++  expect(select).toHaveValue('company');
++  fireEvent.change(select, { target: { value: 'private' } });
++  fireEvent.change(screen.getByLabelText('Audit reason (required)'), { target: { value: 'Classification' } });
++  fireEvent.click(screen.getByRole('button', { name: 'Save number privacy' }));
++  await waitFor(() => expect(rpc.save).toHaveBeenCalledWith({ data: {
++    lineId, numberType: 'private', expectedRevision: 0, reason: 'Classification',
++  } }));
++});
++it('does not permit edits for a read-only administrator', async () => {
++  mount(false);
++  expect(await screen.findByLabelText('Number type')).toBeDisabled();
++  expect(screen.queryByRole('button', { name: 'Save number privacy' })).not.toBeInTheDocument();
++});
++it('shows a read failure instead of defaulting to a classification', async () => {
++  rpc.read.mockRejectedValue(new Error('synthetic read error'));
++  mount();
++  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load number privacy.');
++  expect(screen.queryByLabelText('Number type')).not.toBeInTheDocument();
++});
++it('requires an assigned user before allowing classification', async () => {
++  rpc.read.mockResolvedValue({ lineId, numberType: 'company', revision: 0, hasActiveUser: false });
++  mount();
++  const select = await screen.findByLabelText('Number type');
++  fireEvent.change(select, { target: { value: 'private' } });
++  fireEvent.change(screen.getByLabelText('Audit reason (required)'), { target: { value: 'Classify' } });
++  expect(screen.getByRole('button', { name: 'Save number privacy' })).toBeDisabled();
++  expect(screen.getByText(/Assign this number to a user/)).toBeInTheDocument();
++  expect(rpc.save).not.toHaveBeenCalled();
++});
++it('reports a failed classification change without exposing the exception', async () => {
++  rpc.save.mockRejectedValue(new Error('synthetic conflict'));
++  mount();
++  const select = await screen.findByLabelText('Number type');
++  fireEvent.change(select, { target: { value: 'private' } });
++  fireEvent.change(screen.getByLabelText('Audit reason (required)'), { target: { value: 'Share for work' } });
++  fireEvent.click(screen.getByRole('button', { name: 'Save number privacy' }));
++  await waitFor(() => expect(rpc.save).toHaveBeenCalledWith({ data: {
++    lineId, numberType: 'private', expectedRevision: 0, reason: 'Share for work',
++  } }));
++  expect(await screen.findByRole('alert')).toHaveTextContent('Could not save number privacy.');
++});
++it('confirms a company classification after a successful save', async () => {
++  rpc.read.mockResolvedValue({ lineId, numberType: 'private', revision: 0, hasActiveUser: true });
++  rpc.save.mockResolvedValue({ lineId, numberType: 'company', revision: 1 });
++  mount();
++  fireEvent.change(await screen.findByLabelText('Number type'), { target: { value: 'company' } });
++  fireEvent.change(screen.getByLabelText('Audit reason (required)'), { target: { value: 'Shared work number' } });
++  fireEvent.click(screen.getByRole('button', { name: 'Save number privacy' }));
++  expect(await screen.findByText('Number privacy saved.')).toBeInTheDocument();
++  expect(rpc.save).toHaveBeenCalledWith({ data: {
++    lineId, numberType: 'company', expectedRevision: 0, reason: 'Shared work number',
++  } });
++});
+diff --git a/src/components/whatsapp/PrivacyPanel.tsx b/src/components/whatsapp/PrivacyPanel.tsx
+new file mode 100644
+index 0000000..5769e8c
+--- /dev/null
++++ b/src/components/whatsapp/PrivacyPanel.tsx
+@@ -0,0 +1,66 @@
++import { useEffect, useState } from 'react';
++import { Button, TextField } from '@clickhouse/click-ui';
++import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
++import type { FormEvent } from 'react';
++import { saveWhatsAppNumberPrivacyFn, whatsappNumberPrivacyQueryOptions } from '@/server';
++import { useLocalize } from '@/hooks';
++
++export function PrivacyPanel({ lineId, canManage }: { lineId: string; canManage: boolean }) {
++  const localize = useLocalize();
++  const client = useQueryClient();
++  const query = useQuery(whatsappNumberPrivacyQueryOptions(lineId));
++  const [numberType, setNumberType] = useState<'private' | 'company'>('company');
++  const [reason, setReason] = useState('');
++  const [saved, setSaved] = useState(false);
++  useEffect(() => {
++    if (query.data) setNumberType(query.data.numberType);
++  }, [query.data]);
++  const mutation = useMutation({
++    mutationFn: () => {
++      if (!query.data) throw new Error('Number classification is required');
++      return saveWhatsAppNumberPrivacyFn({ data: {
++        lineId, numberType, expectedRevision: query.data.revision, reason: reason.trim(),
++      } });
++    },
++    onSuccess: async () => {
++      await client.invalidateQueries({ queryKey: ['whatsappNumberPrivacy', lineId] });
++      await client.invalidateQueries({ queryKey: ['whatsappCompanyLines'] });
++      setReason('');
++      setSaved(true);
++    },
++  });
++  if (query.isPending) return <p role="status">{localize('com_whatsapp_privacy_loading')}</p>;
++  if (query.isError) return <p role="alert">{localize('com_whatsapp_privacy_load_failed')}</p>;
++  const assigned = query.data.hasActiveUser;
++  const disabled = !canManage || mutation.isPending;
++  const changed = numberType !== query.data.numberType;
++  const submit = (event: FormEvent<HTMLFormElement>) => {
++    event.preventDefault();
++    if (canManage && assigned && reason.trim() && changed && !mutation.isPending) mutation.mutate();
++  };
++  return (
++    <form onSubmit={submit} className="flex flex-col gap-3 text-sm">
++      <label className="flex flex-col gap-1">
++        {localize('com_whatsapp_privacy_type')}
++        <select value={numberType} disabled={disabled} onChange={(event) => {
++          const value = event.target.value;
++          if (value !== 'private' && value !== 'company') return;
++          setNumberType(value);
++          setSaved(false);
++        }}>
++          <option value="private">{localize('com_whatsapp_privacy_private')}</option>
++          <option value="company">{localize('com_whatsapp_privacy_company')}</option>
++        </select>
++      </label>
++      {!assigned && <p role="status">{localize('com_whatsapp_privacy_assign_first')}</p>}
++      {canManage && <>
++        <TextField label={localize('com_whatsapp_reason')} value={reason} maxLength={2000}
++          required disabled={disabled} onChange={(value) => { setReason(value); setSaved(false); }} />
++        <Button type="primary" label={localize('com_whatsapp_privacy_save')}
++          disabled={disabled || !assigned || !reason.trim() || !changed} />
++      </>}
++      {mutation.isError && <p role="alert">{localize('com_whatsapp_privacy_save_failed')}</p>}
++      {saved && <p role="status">{localize('com_whatsapp_privacy_saved')}</p>}
++    </form>
++  );
++}
+diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
+index e3cb5aa..869c944 100644
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -1355,6 +1355,19 @@
+   "com_whatsapp_policy_save": "Save policy",
+   "com_whatsapp_policy_save_failed": "Company policy could not be saved. Refresh and try again.",
+   "com_whatsapp_policy_saved": "Company policy saved.",
++  "com_whatsapp_privacy_title": "Number privacy",
++  "com_whatsapp_privacy_type": "Number type",
++  "com_whatsapp_privacy_unclassified": "Choose a number type",
++  "com_whatsapp_privacy_private": "Private",
++  "com_whatsapp_privacy_company": "Company",
++  "com_whatsapp_privacy_assign_first": "Assign this number to a user on the Users tab before saving its privacy setting.",
++  "com_whatsapp_privacy_loading": "Loading number privacy…",
++  "com_whatsapp_privacy_load_failed": "Could not load number privacy.",
++  "com_whatsapp_privacy_save": "Save number privacy",
++  "com_whatsapp_privacy_save_failed": "Could not save number privacy. Check assignment, Company or Project links, and pairing history.",
++  "com_whatsapp_privacy_saved": "Number privacy saved.",
++  "com_whatsapp_private_no_company_policy": "Private numbers do not use company receiving policy.",
++  "com_whatsapp_private_no_project_links": "Private numbers cannot be linked to a Company or Project. Only the assigned user can access them.",
+   "com_whatsapp_list_description": "Manage WhatsApp Numbers, Companies, Projects, Users and number policies.",
+   "com_whatsapp_group_filter": "Filter by LEAF Group",
+   "com_whatsapp_all_groups": "All Groups",
+@@ -1362,8 +1371,13 @@
+   "com_whatsapp_no_group_access": "No Group access configured",
+   "com_whatsapp_default_number": "Default number",
+   "com_whatsapp_group_disabled": "Disabled for this Group",
+-  "com_whatsapp_register_title": "Register company number",
+-  "com_whatsapp_register_description": "Create a company line record. Then open its detail page to confirm the connected number, set company policy and authorize Group members.",
++  "com_whatsapp_register_title": "Register WhatsApp number",
++  "com_whatsapp_register_description": "Choose the user and whether this number is private or company. After registration, complete the connection and pairing details.",
++  "com_whatsapp_registration_choose_user": "Select a user",
++  "com_whatsapp_registration_previous": "Previous users",
++  "com_whatsapp_registration_incomplete": "The number was created, but setup did not finish. Check its user assignment on the Users tab, then check privacy in the number details.",
++  "com_whatsapp_registration_uncertain": "Registration did not complete. Check the number list before trying again, as the record may already have been created.",
++  "com_whatsapp_registration_continue": "Open number details",
+   "com_whatsapp_back_to_list": "Back to company numbers",
+   "com_whatsapp_line_not_found": "This company number could not be found. Refresh the list and try again.",
+   "com_whatsapp_view_line": "View",
+@@ -1381,7 +1395,7 @@
+   "com_whatsapp_access_load_failed": "WhatsApp configuration could not be loaded. Refresh and try again.",
+   "com_whatsapp_access_save_failed": "Group access could not be saved. Refresh and try again.",
+   "com_whatsapp_no_groups": "No LEAF Groups are available for new assignments.",
+-  "com_whatsapp_line_name": "Company number name",
++  "com_whatsapp_line_name": "WhatsApp number name",
+   "com_whatsapp_lifecycle_pending_verification": "Pending verification",
+   "com_whatsapp_create_failed": "The company number could not be created. Refresh and try again.",
+   "com_a11y_logo_alt": "LibreChat logo"
+diff --git a/src/server/whatsappCompanyLines.test.ts b/src/server/whatsappCompanyLines.test.ts
+index 5caa0de..be6d149 100644
+--- a/src/server/whatsappCompanyLines.test.ts
++++ b/src/server/whatsappCompanyLines.test.ts
+@@ -18,6 +18,8 @@ import {
+   createWhatsAppCompanyLineFn,
+   getWhatsAppCompanyLinesFn,
+   getWhatsAppCompanyPolicyFn,
++  getWhatsAppNumberPrivacyFn,
++  saveWhatsAppNumberPrivacyFn,
+   assignWhatsAppNumberToUserFn,
+   getWhatsAppProjectsFn,
+   getWhatsAppProjectLinesFn,
+@@ -43,6 +45,29 @@ const response = (body: unknown, status = 200) =>
+ 
+ describe('company line, policy and Group access API contracts', () => {
+   beforeEach(() => vi.mocked(apiFetch).mockReset());
++  it('reads and saves explicit number privacy at the assigned line', async () => {
++    vi.mocked(apiFetch).mockResolvedValueOnce(response({ lineId, numberType: 'company', revision: 0, hasActiveUser: true }))
++      .mockResolvedValueOnce(response({ lineId, numberType: 'private', revision: 1 }));
++    await expect(getWhatsAppNumberPrivacyFn({ data: { lineId } })).resolves.toMatchObject({ numberType: 'company' });
++    await saveWhatsAppNumberPrivacyFn({ data: {
++      lineId, numberType: 'private', expectedRevision: 0, reason: 'Classify number',
++    } });
++    expect(apiFetch).toHaveBeenLastCalledWith(`/api/admin/whatsapp-company-lines/lines/${lineId}/privacy`, {
++      method: 'PUT', body: JSON.stringify({ numberType: 'private',
++        expectedRevision: 0, reason: 'Classify number' }),
++    });
++  });
++  it('rejects the retired shared flag without sending a request', async () => {
++    const retiredInput = {
++      lineId,
++      numberType: 'private' as const,
++      shared: true,
++      expectedRevision: 0,
++      reason: 'Invalid classification',
++    };
++    await expect(saveWhatsAppNumberPrivacyFn({ data: retiredInput })).rejects.toThrow();
++    expect(apiFetch).not.toHaveBeenCalled();
++  });
+   it('creates a pending number with a required audit reason', async () => {
+     vi.mocked(apiFetch).mockResolvedValueOnce(
+       response({
+diff --git a/src/server/whatsappCompanyLines.ts b/src/server/whatsappCompanyLines.ts
+index 2309a61..c4c245e 100644
+--- a/src/server/whatsappCompanyLines.ts
++++ b/src/server/whatsappCompanyLines.ts
+@@ -445,6 +445,41 @@ const companyPolicySchema = z
+ const policyResponseSchema = z.object({ policy: companyPolicySchema.nullable() }).strict();
+ export type WhatsAppCompanyPolicy = z.infer<typeof companyPolicySchema>;
+ 
++const numberPrivacySchema = z.object({
++  lineId: uuidSchema,
++  numberType: z.enum(['private', 'company']),
++  revision: z.number().int().nonnegative(),
++  hasActiveUser: z.boolean(),
++}).strict();
++
++export const getWhatsAppNumberPrivacyFn = createServerFn({ method: 'GET' })
++  .inputValidator(z.object({ lineId: uuidSchema }).strict())
++  .handler(async ({ data }) =>
++    getJson(`${basePath}/lines/${encodeURIComponent(data.lineId)}/privacy`, numberPrivacySchema),
++  );
++
++export const whatsappNumberPrivacyQueryOptions = (lineId: string) => queryOptions({
++  queryKey: ['whatsappNumberPrivacy', lineId],
++  queryFn: () => getWhatsAppNumberPrivacyFn({ data: { lineId } }),
++});
++
++export const saveWhatsAppNumberPrivacyFn = createServerFn({ method: 'POST' })
++  .inputValidator(z.object({
++    lineId: uuidSchema,
++    numberType: z.enum(['private', 'company']),
++    expectedRevision: z.number().int().min(0).max(2147483646),
++    reason: reasonSchema,
++  }).strict())
++  .handler(async ({ data }) => {
++    const { lineId, ...body } = data;
++    const response = await apiFetch(`${basePath}/lines/${encodeURIComponent(lineId)}/privacy`, {
++      method: 'PUT', body: JSON.stringify(body),
++    });
++    await requireSuccess(response, 'Could not save WhatsApp number privacy');
++    return z.object({ lineId: uuidSchema, numberType: z.enum(['private', 'company']),
++      revision: z.number().int().positive() }).strict().parse(await response.json());
++  });
++
+ export const getWhatsAppCompanyPolicyFn = createServerFn({ method: 'GET' })
+   .inputValidator(z.object({ lineId: uuidSchema }).strict())
+   .handler(async ({ data }) =>

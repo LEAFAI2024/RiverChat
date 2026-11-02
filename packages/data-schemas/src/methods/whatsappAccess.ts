@@ -94,16 +94,30 @@ export function companyLineAccessSql(
     !/^\$[1-9]\d*$/.test(adminParameter)
   )
     throw new WhatsAppAccessError('WHATSAPP_ACCESS_INVALID');
-  return `(${adminParameter}::boolean OR EXISTS (
-    SELECT 1 FROM leaf_whatsapp_company.project_lines project
-    JOIN leaf_foundation.memberships member ON member.tenant_id=project.tenant_id
-      AND member.group_id=project.group_id
-      AND member.revoked_at IS NULL
-    WHERE project.tenant_id=${lineAlias}.tenant_id AND project.line_id=${lineAlias}.line_id
-      AND project.enabled AND member.river_user_id=${userParameter}
-      AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users offboard
-        WHERE offboard.tenant_id=project.tenant_id AND offboard.platform_user_id=${userParameter})
-  ))`;
+  return `EXISTS (
+    SELECT 1 FROM leaf_whatsapp_company.lines registered
+    WHERE registered.tenant_id=${lineAlias}.tenant_id AND registered.line_id=${lineAlias}.line_id
+      AND (
+        (registered.number_type='private' AND EXISTS (
+          SELECT 1 FROM leaf_whatsapp_company.number_user_assignments holder
+          WHERE holder.tenant_id=registered.tenant_id AND holder.line_id=registered.line_id
+            AND holder.user_id=${userParameter}
+            AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users offboard
+              WHERE offboard.tenant_id=holder.tenant_id AND offboard.platform_user_id=holder.user_id)
+        ))
+        OR (registered.number_type='company' AND (
+          ${adminParameter}::boolean OR EXISTS (
+            SELECT 1 FROM leaf_whatsapp_company.project_lines project
+            JOIN leaf_foundation.memberships member ON member.tenant_id=project.tenant_id
+              AND member.group_id=project.group_id AND member.revoked_at IS NULL
+            WHERE project.tenant_id=registered.tenant_id AND project.line_id=registered.line_id
+              AND project.enabled AND member.river_user_id=${userParameter}
+              AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users offboard
+                WHERE offboard.tenant_id=project.tenant_id AND offboard.platform_user_id=${userParameter})
+          )
+        ))
+      )
+  )`;
 }
 
 interface ProjectRow {
@@ -150,9 +164,11 @@ export class WhatsAppAccessStore {
       const result = await client.query<{ line_id: string }>(
         `SELECT DISTINCT p.line_id::text AS line_id
          FROM leaf_whatsapp_company.project_lines p
+         JOIN leaf_whatsapp_company.lines registered
+           ON registered.tenant_id=p.tenant_id AND registered.line_id=p.line_id
          JOIN leaf_foundation.memberships m ON m.tenant_id=p.tenant_id AND m.group_id=p.group_id
            AND m.river_user_id=$2 AND m.revoked_at IS NULL
-         WHERE p.tenant_id=$1 AND p.enabled
+         WHERE p.tenant_id=$1 AND p.enabled AND registered.number_type='company'
            AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users o
              WHERE o.tenant_id=m.tenant_id AND o.platform_user_id=m.river_user_id)
          ORDER BY p.line_id::text`,
@@ -186,9 +202,11 @@ export class WhatsAppAccessStore {
       const result = await client.query<{ line_id: string }>(
         `SELECT DISTINCT p.line_id::text AS line_id
          FROM leaf_whatsapp_company.project_lines p
+         JOIN leaf_whatsapp_company.lines registered
+           ON registered.tenant_id=p.tenant_id AND registered.line_id=p.line_id
          JOIN leaf_foundation.memberships m ON m.tenant_id=p.tenant_id AND m.group_id=p.group_id
            AND m.river_user_id=$2 AND m.revoked_at IS NULL
-         WHERE p.tenant_id=$1 AND p.group_id=$3 AND p.enabled
+         WHERE p.tenant_id=$1 AND p.group_id=$3 AND p.enabled AND registered.number_type='company'
            AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users o
              WHERE o.tenant_id=m.tenant_id AND o.platform_user_id=m.river_user_id)
          ORDER BY p.line_id::text`,
@@ -236,11 +254,13 @@ export class WhatsAppAccessStore {
       await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, [
         JSON.stringify(['whatsapp-project', input.tenantId, input.groupId]),
       ]);
-      const line = await client.query<{ line_id: string }>(
-        `SELECT line_id FROM leaf_whatsapp_company.lines WHERE tenant_id=$1 AND line_id=$2 FOR UPDATE`,
+      const line = await client.query<{ line_id: string; number_type: string }>(
+        `SELECT line_id,number_type FROM leaf_whatsapp_company.lines
+         WHERE tenant_id=$1 AND line_id=$2 FOR UPDATE`,
         [input.tenantId, input.lineId],
       );
-      if (line.rows.length !== 1) throw new WhatsAppAccessError('WHATSAPP_ACCESS_DENIED');
+      if (line.rows.length !== 1 || line.rows[0].number_type !== 'company')
+        throw new WhatsAppAccessError('WHATSAPP_ACCESS_DENIED');
       const members = await client.query<{ river_user_id: string }>(
         `SELECT river_user_id FROM leaf_foundation.memberships m WHERE tenant_id=$1 AND group_id=$2 AND revoked_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users o

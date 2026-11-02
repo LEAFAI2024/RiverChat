@@ -58,6 +58,18 @@ export interface WhatsAppNumberUserAssignmentWrite {
   readonly reason: string;
 }
 
+export type WhatsAppNumberType = 'private' | 'company';
+
+export interface WhatsAppNumberTypeWrite {
+  readonly tenantId: string;
+  readonly lineId: string;
+  readonly numberType: WhatsAppNumberType;
+  readonly expectedRevision: number;
+  readonly auditId: string;
+  readonly actorUserId: string;
+  readonly reason: string;
+}
+
 export interface WhatsAppCompanyLinkWrite {
   readonly tenantId: string;
   readonly companyId: string;
@@ -163,6 +175,34 @@ function numberName(
 }
 
 export const WHATSAPP_COMPANY_REGISTRY_SCHEMA = [
+  `ALTER TABLE leaf_whatsapp_company.lines
+    ADD COLUMN IF NOT EXISTS number_type text NOT NULL DEFAULT 'company'`,
+  `UPDATE leaf_whatsapp_company.lines SET number_type='company' WHERE number_type IS NULL`,
+  `ALTER TABLE leaf_whatsapp_company.lines
+    ALTER COLUMN number_type SET DEFAULT 'company', ALTER COLUMN number_type SET NOT NULL`,
+  `DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='whatsapp_number_type_valid'
+      AND conrelid='leaf_whatsapp_company.lines'::regclass) THEN
+      ALTER TABLE leaf_whatsapp_company.lines ADD CONSTRAINT whatsapp_number_type_valid
+        CHECK (number_type IN ('private','company'));
+    END IF;
+  END $$`,
+  `ALTER TABLE leaf_whatsapp_company.lines
+    ADD COLUMN IF NOT EXISTS number_type_revision integer NOT NULL DEFAULT 0
+      CHECK (number_type_revision >= 0)`,
+  `CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.number_type_events (
+    tenant_id text NOT NULL,
+    audit_id uuid NOT NULL,
+    line_id uuid NOT NULL,
+    previous_number_type text CHECK (previous_number_type IN ('private','company')),
+    number_type text NOT NULL CHECK (number_type IN ('private','company')),
+    revision integer NOT NULL CHECK (revision > 0),
+    PRIMARY KEY (tenant_id,audit_id),
+    FOREIGN KEY (tenant_id,audit_id)
+      REFERENCES leaf_whatsapp_company.admin_audit_events (tenant_id,audit_id) ON DELETE RESTRICT,
+    FOREIGN KEY (tenant_id,line_id)
+      REFERENCES leaf_whatsapp_company.lines (tenant_id,line_id) ON DELETE RESTRICT
+  )`,
   `ALTER TABLE leaf_whatsapp_company.lines
     ADD COLUMN IF NOT EXISTS display_name_revision integer NOT NULL DEFAULT 1
       CHECK (display_name_revision > 0)`,
@@ -282,6 +322,142 @@ function validateRevision(revision: number): void {
 
 export class WhatsAppRegistryStore {
   constructor(private readonly pool: WhatsAppCompanyPolicyPool) {}
+
+  /** Current classified type and active holder, read under the line row's lock. */
+  async getConnectionAccess(
+    tenantId: string,
+    lineId: string,
+    client: WhatsAppCompanyPolicyClient,
+  ): Promise<{ numberType: WhatsAppNumberType; holderUserId: string | null }> {
+    if (!validText(tenantId) || !uuidPattern.test(lineId))
+      throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_INVALID');
+    const result = await client.query<{
+      number_type: WhatsAppNumberType;
+      user_id: string | null;
+    }>(
+      `SELECT l.number_type,
+        CASE WHEN offboard.platform_user_id IS NULL THEN assignment.user_id ELSE NULL END AS user_id
+       FROM leaf_whatsapp_company.lines l
+       LEFT JOIN leaf_whatsapp_company.number_user_assignments assignment
+         ON assignment.tenant_id=l.tenant_id AND assignment.line_id=l.line_id
+       LEFT JOIN leaf_whatsapp_company.offboarded_platform_users offboard
+         ON offboard.tenant_id=assignment.tenant_id AND offboard.platform_user_id=assignment.user_id
+       WHERE l.tenant_id=$1 AND l.line_id=$2 FOR SHARE OF l`,
+      [tenantId, lineId],
+    );
+    if (result.rows.length !== 1) throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_NOT_FOUND');
+    const row = result.rows[0];
+    if (
+      !['private', 'company'].includes(row.number_type) ||
+      (row.user_id !== null && !validText(row.user_id))
+    )
+      throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_RECORD_INVALID');
+    return { numberType: row.number_type, holderUserId: row.user_id };
+  }
+
+  async listConnectionAccess(
+    tenantId: string,
+    lineIds: readonly string[],
+    suppliedClient?: WhatsAppCompanyPolicyClient,
+  ): Promise<
+    Array<{ lineId: string; numberType: WhatsAppNumberType; holderUserId: string | null }>
+  > {
+    if (
+      !validText(tenantId) ||
+      !Array.isArray(lineIds) ||
+      lineIds.some((lineId) => !uuidPattern.test(lineId)) ||
+      new Set(lineIds).size !== lineIds.length
+    )
+      throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_INVALID');
+    if (lineIds.length === 0) return [];
+    const client = suppliedClient ?? (await this.pool.connect());
+    try {
+      const result = await client.query<{
+        line_id: string;
+        number_type: WhatsAppNumberType;
+        user_id: string | null;
+      }>(
+        `SELECT l.line_id::text AS line_id,l.number_type,
+          CASE WHEN offboard.platform_user_id IS NULL THEN assignment.user_id ELSE NULL END AS user_id
+         FROM leaf_whatsapp_company.lines l
+         LEFT JOIN leaf_whatsapp_company.number_user_assignments assignment
+           ON assignment.tenant_id=l.tenant_id AND assignment.line_id=l.line_id
+         LEFT JOIN leaf_whatsapp_company.offboarded_platform_users offboard
+           ON offboard.tenant_id=assignment.tenant_id AND offboard.platform_user_id=assignment.user_id
+         WHERE l.tenant_id=$1 AND l.line_id=ANY($2::uuid[])`,
+        [tenantId, [...lineIds]],
+      );
+      if (
+        result.rows.length !== lineIds.length ||
+        result.rows.some(
+          (row) =>
+            !uuidPattern.test(row.line_id) ||
+            !['private', 'company'].includes(row.number_type) ||
+            (row.user_id !== null && !validText(row.user_id)),
+        )
+      )
+        throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_RECORD_INVALID');
+      return result.rows.map((row) => ({
+        lineId: row.line_id,
+        numberType: row.number_type,
+        holderUserId: row.user_id,
+      }));
+    } finally {
+      if (!suppliedClient) client.release();
+    }
+  }
+
+  async getNumberType(
+    tenantId: string,
+    lineId: string,
+    suppliedClient?: WhatsAppCompanyPolicyClient,
+  ): Promise<{
+    lineId: string;
+    numberType: WhatsAppNumberType;
+    revision: number;
+    hasActiveUser: boolean;
+  }> {
+    if (!validText(tenantId) || !uuidPattern.test(lineId))
+      throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_INVALID');
+    const client = suppliedClient ?? (await this.pool.connect());
+    try {
+      const result = await client.query<{
+        number_type: WhatsAppNumberType;
+        number_type_revision: number;
+        has_active_user: boolean;
+      }>(
+        `SELECT l.number_type,l.number_type_revision,EXISTS (
+           SELECT 1 FROM leaf_whatsapp_company.number_user_assignments assignment
+           WHERE assignment.tenant_id=l.tenant_id AND assignment.line_id=l.line_id
+             AND assignment.user_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users offboard
+               WHERE offboard.tenant_id=assignment.tenant_id
+                 AND offboard.platform_user_id=assignment.user_id)
+         ) AS has_active_user
+         FROM leaf_whatsapp_company.lines l WHERE l.tenant_id=$1 AND l.line_id=$2`,
+        [tenantId, lineId],
+      );
+      if (result.rows.length === 0) throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_NOT_FOUND');
+      const row = result.rows[0];
+      if (
+        result.rows.length !== 1 ||
+        !['private', 'company'].includes(row.number_type) ||
+        typeof row.has_active_user !== 'boolean' ||
+        !Number.isInteger(row.number_type_revision) ||
+        row.number_type_revision < 0 ||
+        row.number_type_revision > 2147483646
+      )
+        throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_RECORD_INVALID');
+      return {
+        lineId,
+        numberType: row.number_type,
+        revision: row.number_type_revision,
+        hasActiveUser: row.has_active_user,
+      };
+    } finally {
+      if (!suppliedClient) client.release();
+    }
+  }
 
   async getNumberName(tenantId: string, lineId: string): Promise<WhatsAppNumberName> {
     if (!validText(tenantId) || !uuidPattern.test(lineId))
@@ -783,12 +959,14 @@ export class WhatsAppRegistryStore {
       throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_INVALID');
     }
     return this.transaction(async (client) => {
-      const number = await client.query(
-        `SELECT 1 FROM leaf_whatsapp_company.lines
+      const number = await client.query<{ number_type: WhatsAppNumberType }>(
+        `SELECT number_type FROM leaf_whatsapp_company.lines
          WHERE tenant_id=$1 AND line_id=$2 FOR UPDATE`,
         [input.tenantId, input.lineId],
       );
       if (number.rows.length !== 1) throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_NOT_FOUND');
+      if (!['private', 'company'].includes(number.rows[0].number_type))
+        throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_RECORD_INVALID');
       const current = await client.query<{
         user_id: string | null;
         revision: number;
@@ -828,7 +1006,161 @@ export class WhatsAppRegistryStore {
           revision,
         ],
       );
+      if (
+        number.rows[0].number_type === 'private' &&
+        previous?.user_id &&
+        previous.user_id !== input.userId
+      ) {
+        await client.query(
+          `UPDATE leaf_whatsapp.accounts SET canonical_source_ref=NULL
+           WHERE tenant_id=$1 AND river_user_id=$2 AND account_id IN (
+             SELECT account_id FROM leaf_whatsapp_company.line_enrollments
+             WHERE tenant_id=$1 AND line_id=$3
+           )`,
+          [input.tenantId, previous.user_id, input.lineId],
+        );
+      }
+      await client.query(
+        `UPDATE leaf_whatsapp.connections SET desired_running=false,qr_code=NULL,qr_expires_at=NULL
+         WHERE tenant_id=$1 AND account_id IN (
+           SELECT account_id FROM leaf_whatsapp_company.line_enrollments
+           WHERE tenant_id=$1 AND line_id=$2
+         )`,
+        [input.tenantId, input.lineId],
+      );
       return { lineId: input.lineId, userId: input.userId, revision };
+    });
+  }
+
+  async setNumberType(input: WhatsAppNumberTypeWrite): Promise<{
+    lineId: string;
+    numberType: WhatsAppNumberType;
+    revision: number;
+  }> {
+    validateAudit(input);
+    validateRevision(input.expectedRevision);
+    if (!uuidPattern.test(input.lineId) || !['private', 'company'].includes(input.numberType))
+      throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_INVALID');
+    return this.transaction(async (client) => {
+      const current = await client.query<{
+        number_type: WhatsAppNumberType;
+        number_type_revision: number;
+      }>(
+        `SELECT number_type,number_type_revision FROM leaf_whatsapp_company.lines
+         WHERE tenant_id=$1 AND line_id=$2 FOR UPDATE`,
+        [input.tenantId, input.lineId],
+      );
+      if (current.rows.length !== 1) throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_NOT_FOUND');
+      const previous = current.rows[0];
+      if (
+        !['private', 'company'].includes(previous.number_type) ||
+        !Number.isInteger(previous.number_type_revision) ||
+        previous.number_type_revision < 0
+      )
+        throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_RECORD_INVALID');
+      if (previous.number_type_revision !== input.expectedRevision)
+        throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
+      if (input.numberType === 'private' && previous.number_type !== 'private') {
+        const linked = await client.query<{
+          company_linked: boolean;
+          project_linked: boolean;
+          policy_linked: boolean;
+          company_data_exists: boolean;
+        }>(
+          `SELECT
+             EXISTS (SELECT 1 FROM leaf_whatsapp_company.company_numbers
+               WHERE tenant_id=$1 AND line_id=$2) AS company_linked,
+             EXISTS (SELECT 1 FROM leaf_whatsapp_company.project_lines
+               WHERE tenant_id=$1 AND line_id=$2) AS project_linked,
+             EXISTS (SELECT 1 FROM leaf_whatsapp_company.line_policies
+               WHERE tenant_id=$1 AND line_id=$2) AS policy_linked,
+             EXISTS (SELECT 1 FROM leaf_whatsapp_company.chats
+               WHERE tenant_id=$1 AND line_id=$2)
+             OR EXISTS (SELECT 1 FROM leaf_whatsapp_company.messages
+               WHERE tenant_id=$1 AND line_id=$2) AS company_data_exists`,
+          [input.tenantId, input.lineId],
+        );
+        if (
+          linked.rows.length !== 1 ||
+          linked.rows[0].company_linked ||
+          linked.rows[0].project_linked ||
+          linked.rows[0].policy_linked ||
+          linked.rows[0].company_data_exists
+        )
+          throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
+      }
+      if (input.numberType === 'company' && previous.number_type === 'private') {
+        const activity = await client.query<{ private_activity_exists: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM leaf_whatsapp_company.line_enrollment_attempts
+             WHERE tenant_id=$1 AND line_id=$2
+           ) OR EXISTS (
+             SELECT 1 FROM leaf_whatsapp_company.identity_generations
+             WHERE tenant_id=$1 AND line_id=$2 AND provider_account_reference IS NOT NULL
+           ) AS private_activity_exists`,
+          [input.tenantId, input.lineId],
+        );
+        if (activity.rows.length !== 1 || activity.rows[0].private_activity_exists)
+          throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
+      }
+      const holder = await client.query<{ user_id: string }>(
+        `SELECT assignment.user_id FROM leaf_whatsapp_company.number_user_assignments assignment
+         WHERE assignment.tenant_id=$1 AND assignment.line_id=$2 AND assignment.user_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users offboard
+             WHERE offboard.tenant_id=assignment.tenant_id
+               AND offboard.platform_user_id=assignment.user_id)`,
+        [input.tenantId, input.lineId],
+      );
+      if (holder.rows.length !== 1 || !validText(holder.rows[0].user_id))
+        throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_INVALID');
+      const revision = input.expectedRevision + 1;
+      await client.query(
+        `UPDATE leaf_whatsapp_company.lines SET number_type=$3,number_type_revision=$4
+         WHERE tenant_id=$1 AND line_id=$2`,
+        [input.tenantId, input.lineId, input.numberType, revision],
+      );
+      const intentResult = await client.query<{
+        action: string;
+        resource_id: string;
+        changed_by_user_id: string;
+        reason: string;
+      }>(
+        `SELECT action,resource_id,changed_by_user_id,reason
+         FROM leaf_whatsapp_company.admin_audit_events
+         WHERE tenant_id=$1 AND audit_id=$2 FOR SHARE`,
+        [input.tenantId, input.auditId],
+      );
+      const intent = intentResult.rows[0];
+      if (
+        intentResult.rows.length !== 1 ||
+        intent.action !== 'number.type' ||
+        intent.resource_id !== input.lineId ||
+        intent.changed_by_user_id !== input.actorUserId ||
+        intent.reason !== input.reason
+      )
+        throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
+      await client.query(
+        `INSERT INTO leaf_whatsapp_company.number_type_events
+          (tenant_id,audit_id,line_id,previous_number_type,number_type,revision)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [
+          input.tenantId,
+          input.auditId,
+          input.lineId,
+          previous.number_type,
+          input.numberType,
+          revision,
+        ],
+      );
+      await client.query(
+        `UPDATE leaf_whatsapp.connections SET desired_running=false,qr_code=NULL,qr_expires_at=NULL
+         WHERE tenant_id=$1 AND account_id IN (
+           SELECT account_id FROM leaf_whatsapp_company.line_enrollments
+           WHERE tenant_id=$1 AND line_id=$2
+         )`,
+        [input.tenantId, input.lineId],
+      );
+      return { lineId: input.lineId, numberType: input.numberType, revision };
     });
   }
 
@@ -860,12 +1192,15 @@ export class WhatsAppRegistryStore {
       const entity = await client.query(input.existsSql, [...input.existsValues]);
       if (entity.rows.length !== 1) throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_NOT_FOUND');
       if (input.kind === 'company_number') {
-        const number = await client.query(
-          `SELECT 1 FROM leaf_whatsapp_company.lines WHERE tenant_id=$1 AND line_id=$2 FOR KEY SHARE`,
+        const number = await client.query<{ number_type: string }>(
+          `SELECT number_type FROM leaf_whatsapp_company.lines
+           WHERE tenant_id=$1 AND line_id=$2 FOR UPDATE`,
           [input.tenantId, input.lineId],
         );
         if (number.rows.length !== 1)
           throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_NOT_FOUND');
+        if (number.rows[0].number_type !== 'company')
+          throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
       } else {
         const project = await client.query(
           `SELECT 1 FROM leaf_foundation.projects WHERE tenant_id=$1 AND group_id=$2 LIMIT 1`,

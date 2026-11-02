@@ -93,6 +93,20 @@ class RegistryFixture implements ConnectionRegistry {
     row.state.desiredRunning = false;
   }
 
+  async cancelPairing(binding: WhatsAppBinding, authorize: ConnectionAuthorize) {
+    await authorize(this.client);
+    const row = this.rows.get(binding.accountId);
+    if (!row || row.authenticated || row.state.phase !== 'pairing') {
+      throw new FoundationError('WHATSAPP_CONNECTION_PAIRING_NOT_CANCELLABLE');
+    }
+    row.state = {
+      accountId: binding.accountId,
+      phase: 'stopped',
+      desiredRunning: false,
+      verifiedConnected: false,
+    };
+  }
+
   async claim(binding: WhatsAppBinding, authorize: ConnectionAuthorize) {
     if (this.lock) throw new FoundationError('WHATSAPP_CONNECTION_RUNNING');
     await authorize(this.client);

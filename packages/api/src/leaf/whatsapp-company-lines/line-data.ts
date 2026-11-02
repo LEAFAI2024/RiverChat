@@ -259,7 +259,7 @@ function validateAccess(access: WhatsAppCompanyLineDataAccess): void {
     throw new WhatsAppCompanyLineError('INVALID_PLATFORM_USER_ID');
 }
 
-/** Staff reads recheck active administrator grants and current LEAF Group membership in SQL. */
+/** Reads recheck private-holder ownership or active company Group membership in SQL. */
 function currentAssignmentExists(
   lineAlias: string,
   userPlaceholder: string,
