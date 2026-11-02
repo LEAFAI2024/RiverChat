@@ -220,6 +220,23 @@ it('applies a reviewed AI Work Order proposal through the real editor and existi
   await waitFor(() => expect(update).toHaveBeenCalledWith('764', 1164, fields));
 });
 
+it('groups work order fields into a details column and a classification sidebar', () => {
+  setup(order);
+
+  expect(screen.getByRole('region', { name: 'com_ui_wo_details' })).toHaveClass(
+    'lg:col-start-1',
+    'lg:row-start-2',
+  );
+  expect(screen.getByRole('region', { name: 'com_ui_wo_classification' })).toHaveClass(
+    'lg:col-start-2',
+    'lg:row-start-2',
+  );
+  expect(screen.getByRole('region', { name: 'com_ui_wo_assignees' })).toHaveClass(
+    'lg:col-start-2',
+    'lg:row-start-3',
+  );
+});
+
 it('applies an AI schedule to an order with unreturned dates without submitting other fields', async () => {
   const fields = { date: '2026-10-27', due_date: '2026-10-28' };
   const messages = [workDraftMessage({ kind: 'work_order', groupId: '764', id: order.id }, fields)];
@@ -512,7 +529,9 @@ it('submits a new work order without an extra approval screen', async () => {
 it('does not claim local sync when a legacy API omits the snapshot result', async () => {
   create.mockResolvedValue({ submitted: true, sourceMessage: 'Created', workOrderId: 1200 });
   setup();
-  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Site inspection' } });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), {
+    target: { value: 'Site inspection' },
+  });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
 
   expect(await screen.findByText('com_ui_wo_sync_status_unknown')).toBeVisible();
@@ -554,7 +573,7 @@ it('edits the title without sending missing original description or dates', asyn
 });
 
 it.each([undefined, 0, 12, 999])(
-  'distinguishes missing source category from an actual read-only ID without catalog inference (%s)',
+  'shows the category name only when the source ID matches the group catalog (%s)',
   async (categoryId) => {
     setup({ ...order, ...(categoryId === undefined ? {} : { categoryId }) });
     await screen.findByRole('checkbox', { name: 'Alice (7)' });
@@ -562,9 +581,8 @@ it.each([undefined, 0, 12, 999])(
     const category = screen.getByLabelText('com_ui_wo_category');
     expect(category).toHaveAttribute('readonly');
     expect(category).toHaveValue(
-      categoryId === undefined ? 'com_ui_wo_category_unreturned' : String(categoryId),
+      categoryId === 12 ? 'Maintenance' : 'com_ui_wo_category_unreturned',
     );
-    expect(screen.queryByText('Maintenance')).not.toBeInTheDocument();
     expect(screen.queryByText('Administration')).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'com_ui_wo_category' })).not.toBeInTheDocument();
     expect(screen.getByText('com_ui_wo_category_readonly')).toBeVisible();

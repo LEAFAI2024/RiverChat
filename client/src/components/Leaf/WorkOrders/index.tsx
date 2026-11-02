@@ -100,6 +100,7 @@ function AssigneePanel({
   options,
   blocked,
   onPendingChange,
+  className = '',
 }: {
   accountId: string;
   groupId: string;
@@ -107,6 +108,7 @@ function AssigneePanel({
   options: ReturnType<typeof useWorkOrderUsers>;
   blocked: boolean;
   onPendingChange: (pending: boolean) => void;
+  className?: string;
 }) {
   const localize = useLocalize();
   const source = useWorkOrderAssignees(accountId, groupId, id ?? NaN);
@@ -133,8 +135,11 @@ function AssigneePanel({
     selected.length > 0 && selected.every((id) => users.some((user) => user.id === id));
   const unavailable = !canUpdate || assign.isLoading || unknown;
   return (
-    <section className="max-w-4xl space-y-3" aria-label={localize('com_ui_wo_assignees')}>
-      <h2 className="text-lg font-semibold">{localize('com_ui_wo_assignees')}</h2>
+    <section
+      className={`border-border-medium space-y-3 rounded-lg border p-4 sm:p-5 ${className}`}
+      aria-label={localize('com_ui_wo_assignees')}
+    >
+      <h2 className="border-b pb-3 text-base font-semibold">{localize('com_ui_wo_assignees')}</h2>
       {id === undefined ? (
         <p role="status">{localize('com_ui_wo_assignment_id_required')}</p>
       ) : (
@@ -291,12 +296,16 @@ function AssigneePanel({
       </fieldset>
       {blocked && <p role="status">{localize('com_ui_wo_assignment_save_first')}</p>}
       {assign.isLoading && <p role="status">{localize('com_ui_wo_assigning')}</p>}
-      {assign.isSuccess && assign.data.snapshotRefreshed === false ? (
+      {assign.isSuccess && assign.data.snapshotRefreshed === false && (
         <p role="status">{localize('com_ui_wo_submitted_sync_pending')}</p>
-      ) : assign.isSuccess && assign.data.snapshotRefreshed !== true ? (
-        <p role="status">{localize('com_ui_wo_sync_status_unknown')}</p>
-      ) : (
-        assign.isSuccess && <p role="status">{localize('com_ui_wo_assignment_confirmed')}</p>
+      )}
+      {assign.isSuccess &&
+        assign.data.snapshotRefreshed !== true &&
+        assign.data.snapshotRefreshed !== false && (
+          <p role="status">{localize('com_ui_wo_sync_status_unknown')}</p>
+        )}
+      {assign.isSuccess && assign.data.snapshotRefreshed === true && (
+        <p role="status">{localize('com_ui_wo_assignment_confirmed')}</p>
       )}
       {assign.isError && (
         <p role="alert">
@@ -676,6 +685,12 @@ function WorkOrderEditorForm({
   const category = categories.isError
     ? undefined
     : categories.data?.categories.find((item) => String(item.id) === values.id_category);
+  const detailPosition = order ? 'lg:row-start-2' : 'lg:row-start-1';
+  const descriptionPosition = order ? 'lg:row-start-3' : 'lg:row-start-2';
+  const schedulePosition = order ? 'lg:row-start-4' : 'lg:row-start-3';
+  const notesPosition = order ? 'lg:row-start-5' : 'lg:row-start-4';
+  const submitPosition = order ? 'lg:row-start-6' : 'lg:row-start-5';
+  const assigneePosition = order ? 'lg:row-start-3' : 'lg:row-start-2';
   let submitLabel: TranslationKeys = order ? 'com_ui_wo_update' : 'com_ui_wo_submit';
   if (submit.isLoading) submitLabel = 'com_ui_wo_submitting';
   const change = (field: keyof WorkOrderFormValues, value: string) => {
@@ -687,10 +702,10 @@ function WorkOrderEditorForm({
     submit.reset();
   };
   return (
-    <div className="space-y-6">
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(18rem,0.9fr)]">
       <form
         noValidate
-        className="max-w-4xl space-y-5"
+        className="contents"
         onSubmit={(event) => {
           event.preventDefault();
           if (!canWrite) return;
@@ -738,34 +753,36 @@ function WorkOrderEditorForm({
       >
         <fieldset
           disabled={!canWrite || submit.isLoading || assignPending || unknown || created}
-          className="space-y-5"
+          className="contents"
         >
           {order && (
-            <Draft
-              target={{ kind: 'work_order', groupId, id: order.id }}
-              disabled={!canWrite || submit.isLoading || assignPending || unknown || created}
-              onApply={(fields) => {
-                if (fields.title !== undefined) change('title', fields.title);
-                if (fields.content !== undefined) {
-                  setEditContent(true);
-                  change('content', fields.content);
-                }
-                if (fields.status !== undefined) change('status', fields.status);
-                if (fields.priority !== undefined) change('priority', fields.priority);
-                if (fields.date !== undefined) {
-                  setEditDates(true);
-                  change('date', fields.date);
-                }
-                if (fields.due_date !== undefined) {
-                  setEditDates(true);
-                  change('due_date', fields.due_date);
-                }
-              }}
-            />
+            <div className="lg:col-span-2 lg:row-start-1">
+              <Draft
+                target={{ kind: 'work_order', groupId, id: order.id }}
+                disabled={!canWrite || submit.isLoading || assignPending || unknown || created}
+                onApply={(fields) => {
+                  if (fields.title !== undefined) change('title', fields.title);
+                  if (fields.content !== undefined) {
+                    setEditContent(true);
+                    change('content', fields.content);
+                  }
+                  if (fields.status !== undefined) change('status', fields.status);
+                  if (fields.priority !== undefined) change('priority', fields.priority);
+                  if (fields.date !== undefined) {
+                    setEditDates(true);
+                    change('date', fields.date);
+                  }
+                  if (fields.due_date !== undefined) {
+                    setEditDates(true);
+                    change('due_date', fields.due_date);
+                  }
+                }}
+              />
+            </div>
           )}
           <section
             aria-label={localize('com_ui_wo_details')}
-            className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5"
+            className={`border-border-medium space-y-4 rounded-lg border p-4 sm:p-5 lg:col-start-1 ${detailPosition}`}
           >
             <h2 className="border-b pb-3 text-base font-semibold">
               {localize('com_ui_wo_details')}
@@ -776,6 +793,24 @@ function WorkOrderEditorForm({
                 {order.id}
               </p>
             )}
+            <div className="space-y-1">
+              <Label htmlFor="wo-title">{localize('com_ui_wo_name')}</Label>
+              <Input
+                id="wo-title"
+                required
+                maxLength={2000}
+                value={values.title}
+                onChange={(event) => change('title', event.target.value)}
+              />
+            </div>
+          </section>
+          <section
+            aria-label={localize('com_ui_wo_classification')}
+            className={`border-border-medium space-y-4 rounded-lg border p-4 sm:p-5 lg:col-start-2 ${detailPosition}`}
+          >
+            <h2 className="border-b pb-3 text-base font-semibold">
+              {localize('com_ui_wo_classification')}
+            </h2>
             {!order && (
               <div className="space-y-3">
                 {categories.isFetching && <p role="status">{localize('com_ui_loading')}</p>}
@@ -792,38 +827,41 @@ function WorkOrderEditorForm({
                     </Button>
                   </div>
                 )}
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <NamedChoice
-                    label="com_ui_wo_category"
-                    value={values.id_category}
-                    options={categories.isError ? [] : (categories.data?.categories ?? [])}
-                    disabled={!canWrite || !categories.data || categories.isError}
-                    onChange={(value) => {
-                      change('id_category', value);
-                      change('sub_id_category', '');
-                    }}
-                  />
-                  <NamedChoice
-                    label="com_ui_wo_subcategory"
-                    value={values.sub_id_category}
-                    options={category?.subcategories ?? []}
-                    disabled={!canWrite || !category}
-                    onChange={(value) => change('sub_id_category', value)}
-                  />
-                </div>
+                <NamedChoice
+                  label="com_ui_wo_category"
+                  value={values.id_category}
+                  options={categories.isError ? [] : (categories.data?.categories ?? [])}
+                  disabled={!canWrite || !categories.data || categories.isError}
+                  onChange={(value) => {
+                    change('id_category', value);
+                    change('sub_id_category', '');
+                  }}
+                />
+                <NamedChoice
+                  label="com_ui_wo_subcategory"
+                  value={values.sub_id_category}
+                  options={category?.subcategories ?? []}
+                  disabled={!canWrite || !category}
+                  onChange={(value) => change('sub_id_category', value)}
+                />
               </div>
             )}
-            <div className="space-y-1">
-              <Label htmlFor="wo-title">{localize('com_ui_wo_name')}</Label>
-              <Input
-                id="wo-title"
-                required
-                maxLength={2000}
-                value={values.title}
-                onChange={(event) => change('title', event.target.value)}
-              />
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2">
+            {order && (
+              <div className="space-y-3">
+                <div className="space-y-2">
+                  <Label htmlFor="wo-category-source">{localize('com_ui_wo_category')}</Label>
+                  <Input
+                    id="wo-category-source"
+                    readOnly
+                    value={category?.name ?? localize('com_ui_wo_category_unreturned')}
+                  />
+                </div>
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_wo_category_readonly')}
+                </p>
+              </div>
+            )}
+            <div className="space-y-4">
               <Choice
                 label="com_ui_wo_status"
                 value={values.status}
@@ -851,27 +889,10 @@ function WorkOrderEditorForm({
                 onChange={(value) => change('priority', value)}
               />
             </div>
-            {order && (
-              <div className="space-y-2">
-                <Label htmlFor="wo-category-source">{localize('com_ui_wo_category')}</Label>
-                <Input
-                  id="wo-category-source"
-                  readOnly
-                  value={
-                    values.id_category === ''
-                      ? localize('com_ui_wo_category_unreturned')
-                      : values.id_category
-                  }
-                />
-                <p className="text-text-secondary text-sm">
-                  {localize('com_ui_wo_category_readonly')}
-                </p>
-              </div>
-            )}
           </section>
           <section
             aria-label={localize('com_ui_wo_description_section')}
-            className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5"
+            className={`border-border-medium space-y-4 rounded-lg border p-4 sm:p-5 lg:col-start-1 ${descriptionPosition}`}
           >
             <h2 className="border-b pb-3 text-base font-semibold">
               {localize('com_ui_wo_description_section')}
@@ -908,7 +929,7 @@ function WorkOrderEditorForm({
           </section>
           <section
             aria-label={localize('com_ui_wo_schedule')}
-            className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5"
+            className={`border-border-medium space-y-4 rounded-lg border p-4 sm:p-5 lg:col-start-1 ${schedulePosition}`}
           >
             <h2 className="border-b pb-3 text-base font-semibold">
               {localize('com_ui_wo_schedule')}
@@ -955,24 +976,38 @@ function WorkOrderEditorForm({
               </div>
             )}
           </section>
-          <details className="text-text-secondary text-sm">
+          <details className={`text-text-secondary text-sm lg:col-start-1 ${notesPosition}`}>
             <summary>{localize('com_ui_wo_supported')}</summary>
             <p>{localize('com_ui_wo_unsupported')}</p>
           </details>
-          {validation && <p role="alert">{localize('com_ui_wo_validation')}</p>}
+          {validation && (
+            <p className="lg:col-start-1" role="alert">
+              {localize('com_ui_wo_validation')}
+            </p>
+          )}
           {submit.isError && (
-            <p role="alert">
+            <p className="lg:col-start-1" role="alert">
               {localize(unknown ? 'com_ui_wo_submit_unknown' : 'com_ui_wo_submit_error')}
             </p>
           )}
-          {submit.isSuccess && submit.data.snapshotRefreshed === false ? (
-            <p role="status">{localize('com_ui_wo_submitted_sync_pending')}</p>
-          ) : submit.isSuccess && submit.data.snapshotRefreshed !== true ? (
-            <p role="status">{localize('com_ui_wo_sync_status_unknown')}</p>
-          ) : (
-            submit.isSuccess && <p role="status">{localize('com_ui_wo_submitted')}</p>
+          {submit.isSuccess && submit.data.snapshotRefreshed === false && (
+            <p className="lg:col-start-1" role="status">
+              {localize('com_ui_wo_submitted_sync_pending')}
+            </p>
           )}
-          <div className="flex gap-3">
+          {submit.isSuccess &&
+            submit.data.snapshotRefreshed !== false &&
+            submit.data.snapshotRefreshed !== true && (
+              <p className="lg:col-start-1" role="status">
+                {localize('com_ui_wo_sync_status_unknown')}
+              </p>
+            )}
+          {submit.isSuccess && submit.data.snapshotRefreshed === true && (
+            <p className="lg:col-start-1" role="status">
+              {localize('com_ui_wo_submitted')}
+            </p>
+          )}
+          <div className={`flex gap-3 lg:col-start-1 ${submitPosition}`}>
             <Button
               type="submit"
               disabled={
@@ -1002,6 +1037,7 @@ function WorkOrderEditorForm({
         options={users}
         blocked={submit.isLoading || unknown || changed.size > 0}
         onPendingChange={setAssignPending}
+        className={`lg:col-start-2 ${assigneePosition}`}
       />
     </div>
   );

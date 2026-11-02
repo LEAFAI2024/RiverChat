@@ -4402,6 +4402,7 @@
   "com_ui_wo_description": "Description",
   "com_ui_wo_description_section": "Description",
   "com_ui_wo_details": "Work order details",
+  "com_ui_wo_classification": "Work order classification",
   "com_ui_wo_schedule": "Schedule",
   "com_ui_wo_start": "Start date",
   "com_ui_work_created_datetime": "Created date / time",
