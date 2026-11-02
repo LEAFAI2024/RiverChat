@@ -87,7 +87,7 @@ describe('WhatsApp upload concurrency test barrier', () => {
   });
 });
 
-const fileTypeModule = join(process.cwd(), '../../node_modules/file-type/index.js');
+const fileTypeModule = join(process.cwd(), '../../api/node_modules/file-type/index.js');
 // Jest's CJS resolver cannot load file-type's module-sync ESM export; execute the real library in Node.
 const fileTypeFromFile: WhatsAppUploadTypeDetector = async (path) => {
   const { stdout } = await promisify(execFile)(
