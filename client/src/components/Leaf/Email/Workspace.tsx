@@ -365,18 +365,18 @@ export default function EmailWorkspace() {
   }
 
   return (
-    <FeatureAccess permissionType={PermissionTypes.LEAF_EMAIL}>
+    <FeatureAccess
+      permissionType={PermissionTypes.LEAF_EMAIL}
+      emailRAndDEnabled={Boolean(url && hasIsolatedRoundcubeOrigin(url))}
+    >
       <main className="flex h-full min-h-0 flex-col">
         <header className="border-border-light flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2">
           <h1 className="text-lg font-semibold">{localize('com_ui_email_title')}</h1>
-          {url &&
-            hasIsolatedRoundcubeOrigin(url) &&
-            userId &&
-            frameStatus === 'ready' && (
-              <Button type="button" variant="outline" size="sm" onClick={switchEmailAccount}>
-                {localize('com_ui_email_switch_account')}
-              </Button>
-            )}
+          {url && hasIsolatedRoundcubeOrigin(url) && userId && frameStatus === 'ready' && (
+            <Button type="button" variant="outline" size="sm" onClick={switchEmailAccount}>
+              {localize('com_ui_email_switch_account')}
+            </Button>
+          )}
         </header>
         {content}
       </main>

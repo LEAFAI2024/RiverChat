@@ -1,35 +1,45 @@
 import { Alert, Button } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
 import type { LeafFeaturePermissionType } from 'librechat-data-provider';
-import { useAuthContext } from '~/hooks/AuthContext';
+import type { ReactNode } from 'react';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
+import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
 
 function isImplementedFeature(permissionType: LeafFeaturePermissionType) {
   return permissionType !== PermissionTypes.LEAF_CALENDAR;
 }
 
-export function useFeatureAccess(permissionType: LeafFeaturePermissionType, leafOnly = false) {
+export function useFeatureAccess(
+  permissionType: LeafFeaturePermissionType,
+  leafOnly = false,
+  emailRAndDEnabled = false,
+) {
   const { isAuthenticated, user } = useAuthContext();
   const canUse = useHasAccess({ permissionType, permission: Permissions.USE });
   const canRead = useHasAccess({ permissionType, permission: Permissions.READ });
   const implemented = isImplementedFeature(permissionType);
+  const hasRAndDEmailAccess = emailRAndDEnabled && permissionType === PermissionTypes.LEAF_EMAIL;
   return (
-    implemented && isAuthenticated && (!leafOnly || user?.provider === 'leaf') && canUse && canRead
+    implemented &&
+    isAuthenticated &&
+    (!leafOnly || user?.provider === 'leaf') &&
+    (hasRAndDEmailAccess || (canUse && canRead))
   );
 }
 
 export default function FeatureAccess({
   permissionType,
   leafOnly = false,
+  emailRAndDEnabled = false,
   children,
 }: {
   permissionType: LeafFeaturePermissionType;
   leafOnly?: boolean;
+  emailRAndDEnabled?: boolean;
   children: ReactNode;
 }) {
-  const hasAccess = useFeatureAccess(permissionType, leafOnly);
+  const hasAccess = useFeatureAccess(permissionType, leafOnly, emailRAndDEnabled);
   const { isAuthenticated, user, roles, roleLoadFailed, retryRoles } = useAuthContext();
   const localize = useLocalize();
   if (!hasAccess) {

@@ -1,11 +1,11 @@
 import { useEffect } from 'react';
+import { PermissionTypes } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { PermissionTypes } from 'librechat-data-provider';
 import type { LeafFeaturePermissionType } from 'librechat-data-provider';
 import { AuthContext } from '~/hooks/AuthContext';
-import { router } from '~/routes';
 import FeatureAccess from './FeatureAccess';
+import { router } from '~/routes';
 
 const mockAuth = jest.fn();
 const mockMount = jest.fn();
@@ -60,12 +60,13 @@ const routes = [
 function authFor(
   permissionType: LeafFeaturePermissionType,
   bits?: { USE?: boolean; READ?: boolean },
+  role = 'STAFF',
 ) {
   return {
     isAuthenticated: true,
-    user: { role: 'STAFF', provider: 'leaf' },
+    user: { role, provider: 'leaf' },
     retryRoles: mockRetryRoles,
-    roles: { STAFF: { permissions: bits ? { [permissionType]: bits } : {} } },
+    roles: { [role]: { permissions: bits ? { [permissionType]: bits } : {} } },
   };
 }
 
@@ -76,15 +77,36 @@ function Child() {
   return <div data-testid="feature-page" />;
 }
 
-function renderFeature(permissionType: LeafFeaturePermissionType, leafOnly = false) {
+function renderFeature(
+  permissionType: LeafFeaturePermissionType,
+  leafOnly = false,
+  emailRAndDEnabled = false,
+) {
   return render(
     <AuthContext.Provider value={mockAuth()}>
-      <FeatureAccess {...{ permissionType, leafOnly }}>
+      <FeatureAccess {...{ permissionType, leafOnly, emailRAndDEnabled }}>
         <Child />
       </FeatureAccess>
     </AuthContext.Provider>,
   );
 }
+
+it('allows an authenticated R&D Email workspace without configured role bits', () => {
+  mockAuth.mockReturnValue(authFor(PermissionTypes.LEAF_EMAIL, undefined, 'USER'));
+  renderFeature(PermissionTypes.LEAF_EMAIL, false, true);
+  expect(screen.getByTestId('feature-page')).toBeInTheDocument();
+  expect(mockMount).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the R&D Email workspace unavailable to unauthenticated users', () => {
+  mockAuth.mockReturnValue({
+    ...authFor(PermissionTypes.LEAF_EMAIL, undefined, 'USER'),
+    isAuthenticated: false,
+  });
+  renderFeature(PermissionTypes.LEAF_EMAIL, false, true);
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
+  expect(mockMount).not.toHaveBeenCalled();
+});
 
 beforeEach(() => {
   mockMount.mockReturnValue(null);

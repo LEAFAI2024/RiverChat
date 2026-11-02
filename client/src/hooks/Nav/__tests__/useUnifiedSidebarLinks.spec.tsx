@@ -126,6 +126,25 @@ it('shows email and file links from their separate role access', () => {
   expect(result.current.map(({ id }) => id)).toContain('nextcloud-files');
 });
 
+it('shows Email to authenticated customers when Roundcube is configured, independent of role access', () => {
+  mockAuthContext.mockReturnValue(authFor('USER', 'local'));
+  mockStartupConfig = { interface: { roundcubeUrl: 'https://mail.example.com/' } };
+
+  const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
+  expect(result.current.map(({ id }) => id)).toContain('leaf-email');
+
+  const roleDenied = authFor('USER', 'local', {
+    [PermissionTypes.LEAF_EMAIL]: { USE: false, READ: false },
+  });
+  mockAuthContext.mockReturnValue(roleDenied);
+  rerender();
+  expect(result.current.map(({ id }) => id)).toContain('leaf-email');
+
+  mockAuthContext.mockReturnValue({ ...authFor('USER', 'local'), isAuthenticated: false });
+  rerender();
+  expect(result.current.map(({ id }) => id)).not.toContain('leaf-email');
+});
+
 it('does not expose Nextcloud links when role data or permissions are missing', () => {
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
   expect(result.current.map(({ id }) => id)).not.toContain('leaf-email');

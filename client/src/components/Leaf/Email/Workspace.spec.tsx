@@ -8,11 +8,20 @@ let mockConfig: {
 };
 let mockAllowed = true;
 let mockUserId = 'user-a';
+let mockEmailRAndDEnabled = false;
 
 jest.mock('~/components/Leaf/FeatureAccess', () => ({
   __esModule: true,
-  default: ({ children }: { children: React.ReactNode }) =>
-    mockAllowed ? children : <p>{'Denied'}</p>,
+  default: ({
+    children,
+    emailRAndDEnabled,
+  }: {
+    children: React.ReactNode;
+    emailRAndDEnabled?: boolean;
+  }) => {
+    mockEmailRAndDEnabled = emailRAndDEnabled ?? false;
+    return mockAllowed ? children : <p>{'Denied'}</p>;
+  },
 }));
 jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => mockConfig }));
 jest.mock('~/hooks', () => ({
@@ -72,6 +81,7 @@ beforeEach(() => {
   jest.restoreAllMocks();
   mockAllowed = true;
   mockUserId = 'user-a';
+  mockEmailRAndDEnabled = false;
   window.sessionStorage.clear();
   mockConfig = { data: { interface: {} }, isLoading: false, isError: false };
 });
@@ -80,6 +90,7 @@ it('loads the configured Roundcube URL and waits for the trusted bridge', async 
   mockConfig.data = { interface: { roundcubeUrl: emailUrl } };
   render(<EmailWorkspace />);
 
+  expect(mockEmailRAndDEnabled).toBe(true);
   const frame = await getEmailFrame();
   expect(frame).toHaveAttribute('src', emailUrl);
   expect(frame).not.toHaveAttribute('sandbox');
@@ -293,6 +304,7 @@ it('distinguishes an unconfigured URL from a configuration error', () => {
 it('rejects an unsafe configured URL', () => {
   mockConfig.data = { interface: { roundcubeUrl: 'http://mail.example.com/' } };
   render(<EmailWorkspace />);
+  expect(mockEmailRAndDEnabled).toBe(false);
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_invalid_config');
   expect(screen.queryByTitle('com_ui_email_title')).not.toBeInTheDocument();
 });
@@ -300,6 +312,7 @@ it('rejects an unsafe configured URL', () => {
 it('rejects a same-origin Roundcube URL to preserve iframe isolation', () => {
   mockConfig.data = { interface: { roundcubeUrl: `${window.location.origin}/roundcube/` } };
   render(<EmailWorkspace />);
+  expect(mockEmailRAndDEnabled).toBe(false);
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_origin_not_isolated');
   expect(screen.queryByTitle('com_ui_email_title')).not.toBeInTheDocument();
 });

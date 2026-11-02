@@ -7,6 +7,7 @@ import {
   getEndpointField,
   PermissionTypes,
   Permissions,
+  roundcubeUrlSchema,
 } from 'librechat-data-provider';
 import {
   AlarmClock,
@@ -77,6 +78,11 @@ export default function useUnifiedSidebarLinks() {
     () => startupConfig?.interface ?? defaultInterface,
     [startupConfig],
   );
+  const emailPreviewEnabled =
+    isAuthenticated &&
+    typeof interfaceConfig.roundcubeUrl === 'string' &&
+    roundcubeUrlSchema.safeParse(interfaceConfig.roundcubeUrl).success &&
+    new URL(interfaceConfig.roundcubeUrl).origin !== window.location.origin;
   const insightsFeatureEnabled = startupConfig?.insightsEnabled === true;
   const isInsightsRoute = location.pathname.startsWith('/insights');
   const { data: insightsAccess, isLoading: isInsightsAccessLoading } = useInsightsAccessQuery(
@@ -123,7 +129,7 @@ export default function useUnifiedSidebarLinks() {
     };
 
     const featureLinks: NavLink[] = [
-      ...(hasEmailAccess && canReadEmail
+      ...((hasEmailAccess && canReadEmail) || emailPreviewEnabled
         ? [
             {
               title: 'com_ui_email_title',
@@ -257,6 +263,7 @@ export default function useUnifiedSidebarLinks() {
     hasWhatsAppAccess,
     hasContactsAccess,
     hasEmailAccess,
+    emailPreviewEnabled,
     hasNextcloudFilesAccess,
     canReadEmail,
     canReadNextcloudFiles,
