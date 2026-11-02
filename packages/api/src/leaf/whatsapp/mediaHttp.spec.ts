@@ -580,7 +580,7 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
     );
     expect(calls).toEqual([]);
   });
-  test.each(['deleted', 'purged', 'removed', 'uncaptured'] as const)(
+  test.each(['deleted', 'purged', 'removed'] as const)(
     'retained cache cannot bypass %s message',
     async (state) => {
       await cached();
@@ -593,11 +593,6 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
           messages: [],
           removals: [key],
         });
-      if (state === 'uncaptured')
-        await pool.query(
-          'DELETE FROM leaf_whatsapp.messages WHERE tenant_id=$1 AND account_id=$2',
-          [tenantId, binding.accountId],
-        );
       for (const method of ['get', 'post'] as const)
         expect((await auth(request(app)[method](route())).expect(404)).body.error_code).toBe(
           'WHATSAPP_MESSAGE_NOT_FOUND',
@@ -605,6 +600,17 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
       expect(calls).toEqual([]);
     },
   );
+  test('downloads and serves an exact retained source message when its PG capture row is missing', async () => {
+    await pool.query('DELETE FROM leaf_whatsapp.messages WHERE tenant_id=$1 AND account_id=$2', [
+      tenantId,
+      binding.accountId,
+    ]);
+
+    await auth(request(app).post(route())).send({}).expect(200);
+    expect(calls).toHaveLength(2);
+    expect((await auth(request(app).get(route())).expect(200)).body).toEqual(image);
+    await auth(request(app).get(route()), 'other-owner').expect(404);
+  });
   test('live deletion during download prevents success without syncing', async () => {
     afterProcess = async () => {
       database.exec('UPDATE messages SET deleted_at=1');
@@ -661,6 +667,7 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
     }
   });
   test('company media checks chat scope before cached reads and downloads', async () => {
+    const lineId = randomUUID();
     const assertChat = jest.fn(async (_client: PoolClient, chatId: string) => {
       if (chatId !== key.chatId) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
     });
@@ -673,7 +680,7 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
             binding: { ...binding, companyLine: true },
             access: {
               actor: { tenantId, riverUserId: 'test-owner' },
-              lineId: randomUUID(),
+              lineId,
               identityGeneration: 1,
               gui: true as const,
               assertAccount: async (_client: PoolClient) => {},
@@ -714,6 +721,7 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
     try {
       const instance = express().use(runtime.router);
       expect((await auth(request(instance).get('/features')).expect(200)).body).toEqual({
+        aiReplyMode: 'legacy',
         connections: true,
         dailySummary: true,
         manualSend: true,

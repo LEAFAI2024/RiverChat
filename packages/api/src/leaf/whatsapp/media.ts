@@ -1,16 +1,16 @@
 import { z } from 'zod';
-import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { DatabaseSync } from 'node:sqlite';
 import { constants } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { execFile } from 'node:child_process';
 import { isUint8Array } from 'node:util/types';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { lstat, mkdir, open, realpath, readFile } from 'node:fs/promises';
 import type { Pool, PoolClient } from 'pg';
-import type { WhatsAppBinding } from './types';
 import type { WhatsAppSendProviderConfig } from './sendProvider';
-import { canonicalWhatsAppSource } from './bindings';
+import type { WhatsAppBinding } from './types';
 import { FoundationError } from '../foundation/types';
+import { canonicalWhatsAppSource } from './bindings';
 
 const extensions = new Map([
   ['image/jpeg', '.jpg'],
@@ -333,23 +333,29 @@ export class WhatsAppMedia {
     binding: WhatsAppBinding,
     key: MediaKey,
   ): Promise<MediaRow> {
-    const captured = await client.query(
-      `SELECT 1 FROM leaf_whatsapp.messages m JOIN leaf_whatsapp.accounts a
-       USING (tenant_id,river_user_id,account_id)
-       WHERE m.tenant_id=$1 AND m.river_user_id=$2 AND m.account_id=$3
-         AND m.chat_id=$4 AND m.message_id=$5 AND NOT m.removed
-         AND a.source_account_ref=$6 AND a.canonical_source_ref=$7`,
-      [
-        binding.tenantId,
-        binding.riverUserId,
-        binding.accountId,
-        key.chatId,
-        key.messageId,
-        binding.storePath,
-        canonicalWhatsAppSource(binding),
-      ],
+    const captured = await client.query<{
+      source_account_ref: string;
+      canonical_source_ref: string | null;
+      message_captured: boolean;
+      message_removed: boolean | null;
+    }>(
+      `SELECT a.source_account_ref,a.canonical_source_ref,
+         m.message_id IS NOT NULL AS message_captured,m.removed AS message_removed
+       FROM leaf_whatsapp.accounts a
+       LEFT JOIN leaf_whatsapp.messages m
+         ON m.tenant_id=a.tenant_id AND m.river_user_id=a.river_user_id
+           AND m.account_id=a.account_id AND m.chat_id=$4 AND m.message_id=$5
+       WHERE a.tenant_id=$1 AND a.river_user_id=$2 AND a.account_id=$3`,
+      [binding.tenantId, binding.riverUserId, binding.accountId, key.chatId, key.messageId],
     );
-    if (captured.rows.length !== 1) throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+    const account = captured.rows[0];
+    if (
+      captured.rows.length !== 1 ||
+      account?.source_account_ref !== binding.storePath ||
+      account?.canonical_source_ref !== canonicalWhatsAppSource(binding) ||
+      (account?.message_captured === true && account.message_removed !== false)
+    )
+      throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
     return readWhatsAppMediaRow(binding, key);
   }
 
