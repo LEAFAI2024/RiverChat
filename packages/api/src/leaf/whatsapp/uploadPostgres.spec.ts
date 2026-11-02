@@ -488,12 +488,44 @@ integration(
         .send({ ...command, text: 'Different caption' })
         .expect(409);
       expect(send).toHaveBeenCalledTimes(1);
+      const uncertainUpload = await upload(holder).expect(200);
+      const uncertainCommand = input({ attachment: { uploadId: uncertainUpload.body.uploadId } });
+      send.mockImplementationOnce(async (_binding, _input, beforeSpawn) => {
+        await beforeSpawn();
+        throw new Error('SYNTHETIC_PROVIDER_UNKNOWN');
+      });
+      const uncertainResponse = await request(instance)
+        .post(sendPath)
+        .set({ ...headers(), 'x-test-user': holder })
+        .send(uncertainCommand)
+        .expect(409);
+      expect(uncertainResponse.body.error_code).toBe('WHATSAPP_SEND_UNCERTAIN');
+      const interruptedDeletion = await upload(holder).expect(200);
+      await pool.query(
+        "UPDATE leaf_whatsapp.uploads SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND upload_id=ANY($2::uuid[])",
+        [tenantId, [uncertainUpload.body.uploadId, interruptedDeletion.body.uploadId]],
+      );
+      await pool.query(
+        "UPDATE leaf_whatsapp.uploads SET state='deleting' WHERE tenant_id=$1 AND upload_id=$2",
+        [tenantId, interruptedDeletion.body.uploadId],
+      );
+      await upload(holder).expect(200);
+      for (const uploadId of [uncertainUpload.body.uploadId, interruptedDeletion.body.uploadId]) {
+        await expect(readFile(join(root, uploadId, 'payload'))).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+      }
+      const remaining = await pool.query(
+        'SELECT upload_id FROM leaf_whatsapp.uploads WHERE tenant_id=$1 AND upload_id=ANY($2::uuid[])',
+        [tenantId, [uncertainUpload.body.uploadId, interruptedDeletion.body.uploadId]],
+      );
+      expect(remaining.rowCount).toBe(0);
       await pool.query(
         'DELETE FROM leaf_whatsapp.accounts WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3',
         [tenantId, context.riverUserId, binding.accountId],
       );
       await upload(holder).expect(404);
-      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(2);
     });
     test('runtime company photo uses the direct holder and captured company chat', async () => {
       const lineId = randomUUID();

@@ -722,16 +722,7 @@ export class WhatsAppUploads {
           SELECT 1 FROM leaf_whatsapp.manual_sends s
           WHERE s.tenant_id=u.tenant_id AND s.river_user_id=u.river_user_id
             AND s.account_id=u.account_id AND s.source_account_ref=u.source_account_ref
-            AND s.client_request_id=u.client_request_id AND s.state IN ('sent','rejected')
-        ))`
-            : '';
-        const resumable =
-          ledger.rows[0]?.available === true
-            ? `OR (u.state='deleting' AND u.client_request_id IS NULL AND NOT EXISTS (
-          SELECT 1 FROM leaf_whatsapp.manual_sends s
-          WHERE s.tenant_id=u.tenant_id AND s.river_user_id=u.river_user_id
-            AND s.account_id=u.account_id AND s.source_account_ref=u.source_account_ref
-            AND s.state IN ('dispatching','uncertain')
+            AND s.client_request_id=u.client_request_id AND s.state IN ('sent','rejected','uncertain')
         ))`
             : '';
         const rows = await client.query<{ upload_id: string; source_account_ref: string }>(
@@ -739,7 +730,7 @@ export class WhatsAppUploads {
          WHERE u.tenant_id=$1 AND u.river_user_id=$2 AND u.account_id=$3
            AND left(u.source_account_ref,char_length($4))=$4 AND u.staging_root=$5
            AND u.expires_at<=clock_timestamp()
-           AND ((u.state IN ('receiving','ready') AND u.client_request_id IS NULL) ${resumable} ${terminal})
+           AND ((u.state IN ('receiving','ready','deleting') AND u.client_request_id IS NULL) ${terminal})
          ORDER BY u.expires_at LIMIT 100 FOR UPDATE OF u SKIP LOCKED`,
           [...values(binding), prefix, root],
         );
