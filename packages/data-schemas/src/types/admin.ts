@@ -320,6 +320,7 @@ export type AdminUserSearchResult = {
   id: string;
   name: string;
   email: string;
+  role: string;
   username?: string;
   avatarUrl?: string;
 };

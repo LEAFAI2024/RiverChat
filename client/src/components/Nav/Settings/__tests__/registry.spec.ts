@@ -67,6 +67,12 @@ describe('settings registry', () => {
     expect(entry?.show?.({ ...settingsContext, isAdmin: true })).toBe(true);
   });
 
+  it('shows role and member management to admins only', () => {
+    const entry = registry.find((setting) => setting.id === 'roleManagement');
+    expect(entry).toMatchObject({ tab: 'general', section: 'admin' });
+    expect(entry?.show?.(settingsContext)).toBe(false);
+    expect(entry?.show?.({ ...settingsContext, isAdmin: true })).toBe(true);
+  });
   it('does not expose retired Nextcloud email settings', () => {
     expect(registry.find((setting) => setting.id === 'nextcloudAccess')).toBeUndefined();
   });

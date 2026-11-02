@@ -30,13 +30,14 @@ import ClockFormatSelector from '../SettingsTabs/General/ClockFormatSelector';
 import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
+import CompanyMailboxes from '../SettingsTabs/General/CompanyMailboxes';
 import { ArchiveAllChats } from '../SettingsTabs/Data/ArchiveAllChats';
 import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
 import { EngineSTTSetting, EngineTTSSetting } from './SpeechControls';
 import UiScaleSelector from '../SettingsTabs/General/UiScaleSelector';
-import CompanyMailboxes from '../SettingsTabs/General/CompanyMailboxes';
 import FontSizeSelector from '../SettingsTabs/Chat/FontSizeSelector';
+import RoleManagement from '../SettingsTabs/General/RoleManagement';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
 import AdvancedPrompts from '../SettingsTabs/Chat/AdvancedPrompts';
 import DuringRunAction from '../SettingsTabs/Chat/DuringRunAction';
@@ -309,6 +310,15 @@ export const registry: SettingEntry[] = [
     labelKey: 'com_ui_company_mailboxes_title',
     keywords: ['email', 'mail', 'company', 'mailboxes'],
     Component: CompanyMailboxes,
+    show: (ctx) => ctx.isAdmin,
+  },
+  {
+    id: 'roleManagement',
+    tab: GENERAL,
+    section: 'admin',
+    labelKey: 'com_ui_role_management_title',
+    keywords: ['admin', 'roles', 'members', 'permissions', 'access'],
+    Component: RoleManagement,
     show: (ctx) => ctx.isAdmin,
   },
   {

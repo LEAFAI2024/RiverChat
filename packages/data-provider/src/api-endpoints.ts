@@ -702,6 +702,13 @@ export const adminRoleById = (roleId: string) =>
 export const updateAdminRoleById = (roleId: string) => adminRoleById(roleId);
 export const updateAdminRolePermissionsById = (roleId: string) =>
   `${adminRoleById(roleId)}/permissions`;
+export const adminRoleMembersById = (roleId: string, limit: number, offset: number) =>
+  `${adminRoleById(roleId)}/members?limit=${limit}&offset=${offset}`;
+export const addAdminRoleMemberById = (roleId: string) => `${adminRoleById(roleId)}/members`;
+export const removeAdminRoleMemberById = (roleId: string, userId: string) =>
+  `${adminRoleById(roleId)}/members/${encodeURIComponent(userId)}`;
+export const adminUserSearch = (query: string, limit: number) =>
+  `${BASE_URL}/api/admin/users/search?q=${encodeURIComponent(query)}&limit=${limit}`;
 export const adminCompanyMailboxes = () => `${BASE_URL}/api/admin/company-mailboxes`;
 export const adminCompanyMailbox = (id: string) =>
   `${adminCompanyMailboxes()}/${encodeURIComponent(id)}`;

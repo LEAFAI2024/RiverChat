@@ -52,6 +52,100 @@ export const useListRoles = (
   });
 };
 
+export const useGetAdminRoleMembersById = (
+  roleId: string,
+  limit = 100,
+  offset = 0,
+  config?: UseQueryOptions<t.AdminRoleMembersResponse>,
+): QueryObserverResult<t.AdminRoleMembersResponse> =>
+  useQuery<t.AdminRoleMembersResponse>(
+    [QueryKeys.adminRoleMembers, roleId, limit, offset],
+    () => dataService.getAdminRoleMembersById(roleId, limit, offset),
+    { enabled: !!roleId, retry: false, ...config },
+  );
+
+export const useSearchAdminUsers = (
+  query: string,
+  config?: UseQueryOptions<t.AdminUserSearchResponse>,
+): QueryObserverResult<t.AdminUserSearchResponse> =>
+  useQuery<t.AdminUserSearchResponse>(
+    [QueryKeys.adminUserSearch, query],
+    () => dataService.searchAdminUsers(query),
+    {
+      enabled: query.trim().length >= 2,
+      retry: false,
+      ...config,
+    },
+  );
+
+export const useUpdateAdminRoleMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation(
+    ({ roleId, description }: { roleId: string; description: string }) =>
+      dataService.updateAdminRoleById(roleId, { description }),
+    {
+      onSuccess: (_data, variables) => {
+        void queryClient.invalidateQueries([QueryKeys.roles, 'by-id', variables.roleId]);
+        void queryClient.invalidateQueries([QueryKeys.roles]);
+        void queryClient.invalidateQueries([QueryKeys.rolesList]);
+      },
+    },
+  );
+};
+
+export const useUpdateAdminRolePermissionsByIdMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation(
+    ({
+      roleId,
+      permissions,
+    }: {
+      roleId: string;
+      permissions: Record<string, Record<string, boolean>>;
+    }) => dataService.updateAdminRolePermissionsById(roleId, permissions),
+    {
+      onSuccess: (_data, variables) => {
+        void queryClient.invalidateQueries([QueryKeys.roles, 'by-id', variables.roleId]);
+        void queryClient.invalidateQueries([QueryKeys.roles]);
+        void queryClient.invalidateQueries([QueryKeys.rolesList]);
+        void queryClient.invalidateQueries([QueryKeys.user]);
+      },
+    },
+  );
+};
+
+export const useAddAdminRoleMemberByIdMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation(
+    ({ roleId, userId }: { roleId: string; userId: string }) =>
+      dataService.addAdminRoleMemberById(roleId, userId),
+    {
+      onSuccess: (_data, variables) => {
+        void queryClient.invalidateQueries([QueryKeys.adminRoleMembers, variables.roleId]);
+        void queryClient.invalidateQueries([QueryKeys.adminUserSearch]);
+        void queryClient.invalidateQueries([QueryKeys.rolesList]);
+        void queryClient.invalidateQueries([QueryKeys.user]);
+      },
+    },
+  );
+};
+
+export const useRemoveAdminRoleMemberByIdMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation(
+    ({ roleId, userId }: { roleId: string; userId: string }) =>
+      dataService.removeAdminRoleMemberById(roleId, userId),
+    {
+      onSuccess: (_data, variables) => {
+        void queryClient.invalidateQueries([QueryKeys.adminRoleMembers, variables.roleId]);
+        void queryClient.invalidateQueries([QueryKeys.adminUserSearch]);
+        void queryClient.invalidateQueries([QueryKeys.rolesList]);
+        void queryClient.invalidateQueries([QueryKeys.user]);
+      },
+    },
+  );
+};
+
 export const useUpdateNextcloudRolePermissionsMutation = (
   permissionType:
     | t.PermissionTypes.NEXTCLOUD_EMAIL

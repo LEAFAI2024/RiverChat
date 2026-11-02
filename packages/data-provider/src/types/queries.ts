@@ -300,6 +300,36 @@ export type ListRolesResponse = {
   offset?: number;
 };
 
+export type AdminRoleMember = {
+  userId: string;
+  name: string;
+  email: string;
+  avatarUrl?: string;
+  joinedAt?: string;
+};
+
+export type AdminRoleMembersResponse = {
+  members: AdminRoleMember[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type AdminUserSearchResult = {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  username?: string;
+  avatarUrl?: string;
+};
+
+export type AdminUserSearchResponse = {
+  users: AdminUserSearchResult[];
+  total: number;
+  capped: boolean;
+};
+
 export interface MCPServerStatus {
   requiresOAuth: boolean;
   /** The server connects only inside a chat request because its config reads BODY placeholders. */

@@ -2325,6 +2325,36 @@ describe('createAdminRolesHandlers', () => {
       expect(status).toHaveBeenCalledWith(200);
     });
 
+    it('rejects permission changes for duplicate role names in the selected scope', async () => {
+      const role = mockRole({ tenantId: 'tenant-2' });
+      const update = jest.fn();
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValue(role),
+        countRolesByNameInScope: jest.fn(async (_name, tenantId) => {
+          expect(tenantStorage.getStore()?.tenantId).toBe('tenant-2');
+          expect(tenantId).toBe('tenant-2');
+          return 2;
+        }),
+        updateAccessPermissions: update,
+      });
+      const { req, res, status, json } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { permissions: { PROMPTS: { USE: true } } },
+      });
+
+      await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, async () =>
+        createAdminRolesHandlers(deps).updateRolePermissionsById(req, res),
+      );
+
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith({
+        code: 'ROLE_NAME_DUPLICATED_IN_SCOPE',
+        error:
+          'Role name is duplicated in this scope; reconcile duplicates before changing permissions',
+      });
+      expect(update).not.toHaveBeenCalled();
+    });
+
     it.each([false, true])(
       'updates or renames in the selected tenant (rename=%s)',
       async (rename) => {

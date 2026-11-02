@@ -186,7 +186,7 @@ describe('createAdminUsersHandlers', () => {
 
   describe('searchUsers', () => {
     it('returns matching users with total and capped flag', async () => {
-      const users = [mockUser()];
+      const users = [mockUser({ role: undefined })];
       const deps = createDeps({ findUsers: jest.fn().mockResolvedValue(users) });
       const handlers = createAdminUsersHandlers(deps);
       const { req, res, status, json } = createReqRes({ query: { q: 'test' } });
@@ -202,6 +202,7 @@ describe('createAdminUsersHandlers', () => {
       expect(response.users[0]).toHaveProperty('name');
       expect(response.users[0]).toHaveProperty('email');
       expect(response.users[0]).toHaveProperty('username');
+      expect(response.users[0].role).toBe('USER');
     });
 
     it('sets capped to true when results hit the limit', async () => {
@@ -246,6 +247,7 @@ describe('createAdminUsersHandlers', () => {
 
       const projection = findUsers.mock.calls[0][1];
       expect(projection).toContain('username');
+      expect(projection).toContain('role');
     });
 
     it('escapes regex special characters in query', async () => {

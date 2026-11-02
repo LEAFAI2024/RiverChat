@@ -1975,6 +1975,32 @@ export function updateAdminRolePermissionsById(
   });
 }
 
+export function getAdminRoleMembersById(
+  roleId: string,
+  limit = 100,
+  offset = 0,
+): Promise<q.AdminRoleMembersResponse> {
+  return request.get(endpoints.adminRoleMembersById(roleId, limit, offset));
+}
+
+export function addAdminRoleMemberById(
+  roleId: string,
+  userId: string,
+): Promise<{ success: boolean }> {
+  return request.post(endpoints.addAdminRoleMemberById(roleId), { userId });
+}
+
+export function removeAdminRoleMemberById(
+  roleId: string,
+  userId: string,
+): Promise<{ success: boolean }> {
+  return request.delete(endpoints.removeAdminRoleMemberById(roleId, userId));
+}
+
+export function searchAdminUsers(query: string, limit = 20): Promise<q.AdminUserSearchResponse> {
+  return request.get(endpoints.adminUserSearch(query, limit));
+}
+
 export function listAdminCompanyMailboxes(): Promise<{
   mailboxes: CompanyMailboxSummary[];
 }> {

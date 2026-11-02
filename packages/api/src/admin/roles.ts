@@ -86,6 +86,7 @@ const CONTROL_CHAR_RE = /\p{Cc}/u;
  * are confusing for API consumers. Keep in sync with sub-path routes in routes/admin/roles.js.
  */
 const RESERVED_ROLE_NAMES = new Set(['members', 'permissions']);
+const DUPLICATE_ROLE_NAME_IN_SCOPE = 'ROLE_NAME_DUPLICATED_IN_SCOPE';
 
 function validateNameParam(name: string): string | null {
   if (!name || typeof name !== 'string') {
@@ -638,6 +639,16 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       const existing = await getRoleById(roleId);
       if (!existing) {
         return res.status(404).json({ error: 'Role not found' });
+      }
+      const duplicateCount = await inRoleScope(existing, () =>
+        countRolesByNameInScope(existing.name, existing.tenantId ?? null),
+      );
+      if (duplicateCount > 1) {
+        return res.status(409).json({
+          code: DUPLICATE_ROLE_NAME_IN_SCOPE,
+          error:
+            'Role name is duplicated in this scope; reconcile duplicates before changing permissions',
+        });
       }
       const permissionError = validateLeafPermissions(permissions, existing.permissions);
       if (permissionError) {

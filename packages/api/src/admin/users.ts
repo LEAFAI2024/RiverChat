@@ -201,7 +201,7 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
       const searchLimit = Math.min(Math.max(1, parseInt(limitStr, 10) || 20), 50);
       const filter = buildUserSearchFilter(trimmed, { legacyPrefix: true });
       const users = filter
-        ? await findUsers(filter, '_id name email username avatar', {
+        ? await findUsers(filter, '_id name email role username avatar', {
             limit: searchLimit,
             sort: { name: 1 },
           })
@@ -211,6 +211,7 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         id: u._id?.toString() ?? '',
         name: u.name ?? '',
         email: u.email ?? '',
+        role: u.role ?? SystemRoles.USER,
         username: u.username,
         avatarUrl: u.avatar,
       }));

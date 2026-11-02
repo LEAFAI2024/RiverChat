@@ -105,6 +105,8 @@ export enum QueryKeys {
   marketplaceAgents = 'marketplaceAgents',
   roles = 'roles',
   rolesList = 'rolesList',
+  adminRoleMembers = 'adminRoleMembers',
+  adminUserSearch = 'adminUserSearch',
   adminCompanyMailboxes = 'adminCompanyMailboxes',
   adminNextcloudFiles = 'adminNextcloudFiles',
   adminNextcloudFilesProjects = 'adminNextcloudFilesProjects',
