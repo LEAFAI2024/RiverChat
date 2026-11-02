@@ -377,8 +377,8 @@ export class WhatsAppCompanyLineStore {
     await this.transaction(async (client) => {
       await client.query(
         `INSERT INTO leaf_whatsapp_company.lines
-          (tenant_id,line_id,display_name,created_by_user_id)
-          VALUES ($1,$2,$3,$4)`,
+          (tenant_id,line_id,display_name,created_by_user_id,number_type)
+          VALUES ($1,$2,$3,$4,'company')`,
         [input.tenantId, input.lineId, input.displayName ?? null, input.createdByUserId],
       );
       await client.query(

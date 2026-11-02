@@ -146,6 +146,10 @@ describe('WhatsApp company-line PostgreSQL store', () => {
       expect.stringContaining('INSERT INTO leaf_whatsapp_company.identity_generations'),
       'COMMIT',
     ]);
+    expect(pool.calls[1].sql).toContain(
+      '(tenant_id,line_id,display_name,created_by_user_id,number_type)',
+    );
+    expect(pool.calls[1].sql).toContain("VALUES ($1,$2,$3,$4,'company')");
     expect(pool.calls[1].values).toEqual([tenantId, lineId, 'Facilities line', 'admin-user']);
     expect(pool.released).toEqual([false]);
   });

@@ -5,13 +5,15 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppBinding } from './types';
 import { FoundationError } from '../foundation/types';
 import { createWhatsAppRouter } from './http';
 import { WhatsAppStore } from './store';
 
 describe('WhatsApp HTTP source ownership errors', () => {
+  afterEach(() => jest.restoreAllMocks());
+
   test('runs the User Role feature gate before reading WhatsApp accounts', async () => {
     const context = jest.fn();
     const featureChecks: Array<[string, string]> = [];
@@ -48,6 +50,112 @@ describe('WhatsApp HTTP source ownership errors', () => {
     expect(response.body.error_code).toBe('LEAF_FEATURE_DENIED');
     expect(featureChecks).toEqual([['GET', '/accounts']]);
     expect(context).not.toHaveBeenCalled();
+  });
+
+  test('resolves a private registered account for its holder instead of the enrollment sentinel owner', async () => {
+    const accountId = randomUUID();
+    const lineId = randomUUID();
+    const holder = 'private-holder';
+    const storedBinding: WhatsAppBinding = {
+      tenantId: 'tenant-private',
+      riverUserId: `company-line:${lineId}`,
+      accountId,
+      label: 'Private line',
+      storePath: 'C:/private-test-source',
+      timeZone: 'Asia/Singapore',
+    };
+    const holderBinding: WhatsAppBinding = {
+      ...storedBinding,
+      riverUserId: holder,
+      privateLine: true,
+    };
+    const resolveBinding = jest.fn(async (owner: { tenantId: string; riverUserId: string }) => {
+      if (owner.tenantId !== storedBinding.tenantId || owner.riverUserId !== holder)
+        throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      return holderBinding;
+    });
+    const readChats = jest.spyOn(WhatsAppStore.prototype, 'chats').mockResolvedValue({
+      items: [
+        {
+          id: 'private-chat@s.whatsapp.net',
+          title: 'Private conversation',
+          lastMessageAt: '2026-11-02T00:00:00.000Z',
+          mode: 'off',
+        },
+      ],
+      nextCursor: null,
+    });
+    jest.spyOn(WhatsAppStore.prototype, 'bootstrap').mockResolvedValue();
+    jest.spyOn(WhatsAppStore.prototype, 'ensureAccount').mockResolvedValue();
+    const app = express()
+      .use(express.json())
+      .use(
+        '/whatsapp',
+        createWhatsAppRouter({
+          pool: {} as Pool,
+          bindings: JSON.stringify([storedBinding]),
+          resolveBindings: async () => [storedBinding],
+          resolveBinding,
+          publicOrigin: 'http://localhost:33090',
+          requireAuth(_req, _res, next) {
+            next();
+          },
+          async context(req) {
+            return {
+              tenantId: storedBinding.tenantId,
+              riverUserId: req.get('x-test-user') ?? '',
+            };
+          },
+          async authorizeWrite() {},
+          reportFailure() {},
+        }),
+      );
+
+    const allowed = await request(app)
+      .get(`/whatsapp/accounts/${accountId}/chats`)
+      .set('x-test-user', holder)
+      .expect(200);
+    expect(allowed.body.items).toEqual([
+      expect.objectContaining({ id: 'private-chat@s.whatsapp.net' }),
+    ]);
+    expect(resolveBinding).toHaveBeenCalledWith(
+      { tenantId: storedBinding.tenantId, riverUserId: holder },
+      accountId,
+      undefined,
+    );
+
+    await request(app)
+      .get(`/whatsapp/accounts/${accountId}/chats`)
+      .set('x-test-user', 'other-user')
+      .expect(404);
+    expect(readChats).toHaveBeenCalledTimes(1);
+
+    const preferenceClient = { query: jest.fn() } as unknown as PoolClient;
+    const writePreferences = jest
+      .spyOn(WhatsAppStore.prototype, 'preferences')
+      .mockImplementation(async (_owner, _accountId, chatId, _input, authorize) => {
+        await authorize?.(preferenceClient);
+        return {
+          chatId,
+          pinned: false,
+          dailySummaryEnabled: false,
+          readPosition: null,
+          unreadCount: null,
+          unreadScope: 'captured_history',
+        };
+      });
+    await request(app)
+      .patch(`/whatsapp/accounts/${accountId}/chats/private-chat@s.whatsapp.net/preferences`)
+      .set('x-test-user', holder)
+      .set('origin', 'http://localhost:33090')
+      .send({ pinned: true })
+      .expect(200);
+    expect(writePreferences).toHaveBeenCalledTimes(1);
+    expect(resolveBinding).toHaveBeenLastCalledWith(
+      { tenantId: storedBinding.tenantId, riverUserId: holder },
+      accountId,
+      preferenceClient,
+    );
   });
 
   test.each([

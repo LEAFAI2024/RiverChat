@@ -71,6 +71,11 @@ export interface WhatsAppHttpOptions {
   pool: Pool;
   bindings: string | undefined;
   resolveBindings?: () => Promise<readonly WhatsAppBinding[]>;
+  resolveBinding?: (
+    owner: WhatsAppOwner,
+    accountId: string,
+    client?: PoolClient,
+  ) => Promise<WhatsAppBinding>;
   preferredAccount?: (owner: WhatsAppOwner) => Promise<string | undefined>;
   initialMode?: (binding: WhatsAppBinding) => Promise<'off' | 'draft'>;
   capabilities?: {
@@ -183,6 +188,14 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
   const store = new WhatsAppStore(options.pool);
   const bindings = async () =>
     options.resolveBindings ? options.resolveBindings() : parseWhatsAppBindings(options.bindings);
+  const resolveOwnedBinding = async (
+    owner: WhatsAppOwner,
+    accountId: string,
+    client?: PoolClient,
+  ) =>
+    options.resolveBinding
+      ? options.resolveBinding(owner, accountId, client)
+      : ownedWhatsAppBinding(await bindings(), owner, accountId);
   const ensureAccount = async (binding: WhatsAppBinding) =>
     store.ensureAccount(
       binding,
@@ -262,7 +275,7 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
     const id = z.string().uuid().safeParse(req.params.accountId);
     if (!id.success) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
     if (await companyAccess(req)) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
-    const binding = ownedWhatsAppBinding(await bindings(), owner, id.data);
+    const binding = await resolveOwnedBinding(owner, id.data);
     await initialize();
     await ensureAccount(binding);
     return { owner, binding };
@@ -555,7 +568,13 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
           const current = await options.context(req, client);
           if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
             throw new FoundationError('SESSION_INVALID');
-          ownedWhatsAppBinding(await bindings(), owner, binding.accountId);
+          const currentBinding = await resolveOwnedBinding(owner, binding.accountId, client);
+          if (
+            currentBinding.tenantId !== binding.tenantId ||
+            currentBinding.riverUserId !== binding.riverUserId ||
+            currentBinding.storePath !== binding.storePath
+          )
+            throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
           await options.authorizeWrite(req, owner, client);
         },
       );

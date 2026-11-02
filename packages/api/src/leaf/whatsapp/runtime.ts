@@ -1106,6 +1106,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       // Runtime ownership comes exclusively from the live resolver, not a startup snapshot.
       bindings: undefined,
       resolveBindings,
+      resolveBinding,
       initialMode,
       preferredAccount,
       companyLines,

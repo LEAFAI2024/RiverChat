@@ -21,6 +21,8 @@ integration(
     let pool: Pool;
     let store: WhatsAppRegistryStore;
     let lines: WhatsAppCompanyLineStore;
+    let existingLineName: Awaited<ReturnType<WhatsAppRegistryStore['getNumberName']>> | undefined;
+    let existingLineId: string | undefined;
     let tenantId: string;
     let lineId: string;
     const actorUserId = 'synthetic-admin';
@@ -71,15 +73,18 @@ integration(
       lines = new WhatsAppCompanyLineStore(pool);
       await pool.query('CREATE SCHEMA leaf_whatsapp_company');
       await pool.query(COMPANY_LINE_SCHEMA_BOOTSTRAP[1]);
-      const existingLine = randomUUID();
+      existingLineId = randomUUID();
       await pool.query(
         `INSERT INTO leaf_whatsapp_company.lines (tenant_id,line_id,display_name,created_by_user_id) VALUES ('synthetic-migration',$1,'Original phone','synthetic-admin')`,
-        [existingLine],
+        [existingLineId],
       );
       await bootstrapWhatsAppCompanyLineSchema(pool);
       await bootstrapWhatsAppCompanyLineSchema(pool);
-      expect(await store.getNumberName('synthetic-migration', existingLine)).toEqual({
-        lineId: existingLine,
+      existingLineName = await store.getNumberName('synthetic-migration', existingLineId);
+    });
+    test('classifies a legacy registration after the schema upgrade', () => {
+      expect(existingLineName).toEqual({
+        lineId: existingLineId,
         displayName: 'Original phone',
         revision: 1,
       });

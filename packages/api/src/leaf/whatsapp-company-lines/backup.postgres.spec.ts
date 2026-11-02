@@ -34,7 +34,7 @@ integration('native WhatsApp backup table contract in synthetic PostgreSQL', () 
     await pool.query('DROP DATABASE IF EXISTS wa_number_restore WITH (FORCE)');
     await bootstrapWhatsAppCompanyLineSchema(pool);
     await pool.query(
-      `INSERT INTO leaf_whatsapp_company.lines (tenant_id,line_id,display_name,created_by_user_id) VALUES ($1,$2,'Backup phone','synthetic-admin')`,
+      `INSERT INTO leaf_whatsapp_company.lines (tenant_id,line_id,display_name,created_by_user_id,number_type) VALUES ($1,$2,'Backup phone','synthetic-admin','company')`,
       [tenantId, lineId],
     );
     await pool.query(

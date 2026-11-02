@@ -176,10 +176,10 @@ function numberName(
 
 export const WHATSAPP_COMPANY_REGISTRY_SCHEMA = [
   `ALTER TABLE leaf_whatsapp_company.lines
-    ADD COLUMN IF NOT EXISTS number_type text NOT NULL DEFAULT 'company'`,
+    ADD COLUMN IF NOT EXISTS number_type text`,
   `UPDATE leaf_whatsapp_company.lines SET number_type='company' WHERE number_type IS NULL`,
   `ALTER TABLE leaf_whatsapp_company.lines
-    ALTER COLUMN number_type SET DEFAULT 'company', ALTER COLUMN number_type SET NOT NULL`,
+    ALTER COLUMN number_type DROP DEFAULT, ALTER COLUMN number_type SET NOT NULL`,
   `DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='whatsapp_number_type_valid'
       AND conrelid='leaf_whatsapp_company.lines'::regclass) THEN
@@ -978,6 +978,26 @@ export class WhatsAppRegistryStore {
       const previous = current.rows[0];
       if ((previous?.revision ?? 0) !== input.expectedRevision)
         throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
+      if (
+        number.rows[0].number_type === 'private' &&
+        (previous?.user_id ?? null) !== input.userId
+      ) {
+        const activity = await client.query<{ registration_activity_exists: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM leaf_whatsapp_company.line_enrollments
+             WHERE tenant_id=$1 AND line_id=$2
+           ) OR EXISTS (
+             SELECT 1 FROM leaf_whatsapp_company.line_enrollment_attempts
+             WHERE tenant_id=$1 AND line_id=$2
+           ) OR EXISTS (
+             SELECT 1 FROM leaf_whatsapp_company.identity_generations
+             WHERE tenant_id=$1 AND line_id=$2 AND provider_account_reference IS NOT NULL
+           ) AS registration_activity_exists`,
+          [input.tenantId, input.lineId],
+        );
+        if (activity.rows.length !== 1 || activity.rows[0].registration_activity_exists)
+          throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
+      }
       const revision = input.expectedRevision + 1;
       await client.query(
         `INSERT INTO leaf_whatsapp_company.number_user_assignments
@@ -1089,18 +1109,21 @@ export class WhatsAppRegistryStore {
         )
           throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
       }
-      if (input.numberType === 'company' && previous.number_type === 'private') {
-        const activity = await client.query<{ private_activity_exists: boolean }>(
+      if (input.numberType !== previous.number_type) {
+        const activity = await client.query<{ registration_activity_exists: boolean }>(
           `SELECT EXISTS (
+             SELECT 1 FROM leaf_whatsapp_company.line_enrollments
+             WHERE tenant_id=$1 AND line_id=$2
+           ) OR EXISTS (
              SELECT 1 FROM leaf_whatsapp_company.line_enrollment_attempts
              WHERE tenant_id=$1 AND line_id=$2
            ) OR EXISTS (
              SELECT 1 FROM leaf_whatsapp_company.identity_generations
              WHERE tenant_id=$1 AND line_id=$2 AND provider_account_reference IS NOT NULL
-           ) AS private_activity_exists`,
+           ) AS registration_activity_exists`,
           [input.tenantId, input.lineId],
         );
-        if (activity.rows.length !== 1 || activity.rows[0].private_activity_exists)
+        if (activity.rows.length !== 1 || activity.rows[0].registration_activity_exists)
           throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
       }
       const holder = await client.query<{ user_id: string }>(
