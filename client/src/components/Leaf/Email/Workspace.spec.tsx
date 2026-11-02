@@ -82,6 +82,7 @@ it('loads the configured Roundcube URL and waits for the trusted bridge', async 
 
   const frame = await getEmailFrame();
   expect(frame).toHaveAttribute('src', emailUrl);
+  expect(frame).not.toHaveAttribute('sandbox');
   expect(frame).toHaveClass('invisible');
   fireEvent.load(frame);
   dispatchRoundcubeMessage(frame, { type: 'riverchat:roundcube:ready', task: 'login' });
@@ -293,5 +294,12 @@ it('rejects an unsafe configured URL', () => {
   mockConfig.data = { interface: { roundcubeUrl: 'http://mail.example.com/' } };
   render(<EmailWorkspace />);
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_invalid_config');
+  expect(screen.queryByTitle('com_ui_email_title')).not.toBeInTheDocument();
+});
+
+it('rejects a same-origin Roundcube URL to preserve iframe isolation', () => {
+  mockConfig.data = { interface: { roundcubeUrl: `${window.location.origin}/roundcube/` } };
+  render(<EmailWorkspace />);
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_origin_not_isolated');
   expect(screen.queryByTitle('com_ui_email_title')).not.toBeInTheDocument();
 });

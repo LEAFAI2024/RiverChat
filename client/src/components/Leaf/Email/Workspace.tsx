@@ -22,6 +22,13 @@ type RoundcubeSession = {
   username: string | null;
 };
 
+function hasIsolatedRoundcubeOrigin(url: string): boolean {
+  if (!roundcubeUrlSchema.safeParse(url).success) {
+    return false;
+  }
+  return new URL(url).origin !== window.location.origin;
+}
+
 function readRoundcubeSession(): RoundcubeSession | null {
   try {
     const raw = window.sessionStorage.getItem(SESSION_OWNER_KEY);
@@ -55,7 +62,7 @@ function probeRoundcube(
   handshakeTimeoutRef: { current: number | null },
   setFrameStatus: (status: FrameStatus) => void,
 ) {
-  if (!roundcubeUrlSchema.safeParse(url).success) {
+  if (!hasIsolatedRoundcubeOrigin(url)) {
     return;
   }
   if (handshakeTimeoutRef.current !== null) {
@@ -90,7 +97,7 @@ export default function EmailWorkspace() {
   const [frameRevision, setFrameRevision] = useState(0);
 
   useEffect(() => {
-    if (!userId || !url || !roundcubeUrlSchema.safeParse(url).success) {
+    if (!userId || !url || !hasIsolatedRoundcubeOrigin(url)) {
       setReadyOwner(null);
       setFrameStatus('checking');
       return;
@@ -113,7 +120,7 @@ export default function EmailWorkspace() {
   }, [url, userId]);
 
   useEffect(() => {
-    if (!userId || !url || !roundcubeUrlSchema.safeParse(url).success) {
+    if (!userId || !url || !hasIsolatedRoundcubeOrigin(url)) {
       return;
     }
 
@@ -248,7 +255,7 @@ export default function EmailWorkspace() {
   }, [url, userId]);
 
   function switchEmailAccount() {
-    if (!userId || !url || !roundcubeUrlSchema.safeParse(url).success || frameStatus !== 'ready') {
+    if (!userId || !url || !hasIsolatedRoundcubeOrigin(url) || frameStatus !== 'ready') {
       return;
     }
     const nonce = crypto.randomUUID();
@@ -316,6 +323,12 @@ export default function EmailWorkspace() {
         {localize('com_ui_email_invalid_config')}
       </p>
     );
+  } else if (!hasIsolatedRoundcubeOrigin(url)) {
+    content = (
+      <p className="p-4" role="alert">
+        {localize('com_ui_email_origin_not_isolated')}
+      </p>
+    );
   } else {
     content = userId ? (
       <>
@@ -357,7 +370,7 @@ export default function EmailWorkspace() {
         <header className="border-border-light flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2">
           <h1 className="text-lg font-semibold">{localize('com_ui_email_title')}</h1>
           {url &&
-            roundcubeUrlSchema.safeParse(url).success &&
+            hasIsolatedRoundcubeOrigin(url) &&
             userId &&
             frameStatus === 'ready' && (
               <Button type="button" variant="outline" size="sm" onClick={switchEmailAccount}>

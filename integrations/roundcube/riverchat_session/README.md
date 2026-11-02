@@ -23,8 +23,13 @@ never use a wildcard. Verify the response has the intended `Content-Security-Pol
 `X-Frame-Options` header before testing the iframe. Apply this only on the Roundcube service
 intended for RiverChat embedding.
 
-The RiverChat iframe URL must use the same Roundcube origin configured in the allowlist. The
-bridge accepts messages only from its parent window and an exact allowlisted origin. Logout is
+The RiverChat iframe URL must use a dedicated origin that is different from RiverChat, and must
+match the Roundcube origin configured in the allowlist. RiverChat rejects same-origin URLs. Keep
+Roundcube redirects on its dedicated origin; do not reverse-proxy Roundcube under the RiverChat
+origin. Configure RiverChat and Roundcube session cookies as host-only; do not share a parent-domain
+cookie across the two apps. The iframe is intentionally not sandboxed because Roundcube needs its
+real origin for authenticated requests; its separate origin and server-side redirect policy are
+the isolation boundary. The bridge accepts messages only from its parent window and an exact allowlisted origin. Logout is
 performed by Roundcube's own `rcmail.command('logout')`, which supplies the request token. The
 bridge reports Roundcube's active username to RiverChat so the tab's session owner marker is bound
 to both the RiverChat user and the actual mailbox; a mismatch forces logout. Roundcube tabs also
