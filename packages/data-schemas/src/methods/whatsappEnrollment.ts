@@ -310,7 +310,7 @@ export class WhatsAppEnrollmentStore {
     let active = false;
     let discard = false;
     try {
-      await client.query('BEGIN');
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
       active = true;
       const current = await client.query<{ generation: number; lifecycle: string }>(
         `SELECT g.generation,g.lifecycle FROM leaf_whatsapp_company.lines l

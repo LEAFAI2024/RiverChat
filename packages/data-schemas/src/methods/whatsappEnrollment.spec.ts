@@ -61,6 +61,7 @@ it('rejects enrollment after locking the line when its current holder is gone', 
   const holderCheck = statements.findIndex((sql) => sql.includes('AS has_active_user'));
   expect(lineLock).toBeGreaterThan(-1);
   expect(holderCheck).toBeGreaterThan(lineLock);
+  expect(statements[0]).toBe('BEGIN ISOLATION LEVEL READ COMMITTED');
   expect(statements[holderCheck]).toContain('number_user_assignments');
   expect(statements[holderCheck]).toContain('offboarded_platform_users');
   expect(statements).toContain('ROLLBACK');

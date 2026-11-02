@@ -52,6 +52,87 @@ integration('existing paired account confirmation in isolated PostgreSQL', () =>
     ).rows;
   const confirm = (value = evidence()) => lines.verifyIdentity({ tenantId, lineId }, value);
 
+  test('rejects enrollment when an unassignment commits while it waits for the line lock', async () => {
+    const raceLineId = randomUUID();
+    const raceAccountId = randomUUID();
+    await lines.createLine({
+      tenantId,
+      lineId: raceLineId,
+      createdByUserId: actor,
+      displayName: 'Synthetic concurrent number',
+    });
+    await registry.assignNumberToUser({
+      tenantId,
+      lineId: raceLineId,
+      userId: actor,
+      expectedRevision: 0,
+      auditId: randomUUID(),
+      actorUserId: actor,
+      reason: 'Synthetic concurrent registration holder',
+    });
+
+    const blocker = await pool.connect();
+    let enrollment: Promise<unknown> | undefined;
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query(
+        'SELECT line_id FROM leaf_whatsapp_company.lines WHERE tenant_id=$1 AND line_id=$2 FOR UPDATE',
+        [tenantId, raceLineId],
+      );
+      await blocker.query(
+        `UPDATE leaf_whatsapp_company.number_user_assignments
+         SET user_id=NULL,revision=revision+1 WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, raceLineId],
+      );
+
+      enrollment = enrollments.enroll({
+        tenantId,
+        lineId: raceLineId,
+        accountId: raceAccountId,
+        expectedAccountId: null,
+        expectedPhoneNumber: phone,
+        actorUserId: actor,
+        auditId: randomUUID(),
+        reason: 'Synthetic concurrent enrollment',
+        label: 'Synthetic concurrent line',
+        storePath: `/synthetic/${raceAccountId}`,
+        timeZone: 'UTC',
+      });
+      let waiting = false;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const locks = await pool.query(
+          `SELECT 1 FROM pg_stat_activity
+           WHERE datname=current_database() AND wait_event_type='Lock'
+             AND query LIKE '%FOR UPDATE OF l,g%'`,
+        );
+        if (locks.rows.length > 0) {
+          waiting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(waiting).toBe(true);
+      await blocker.query('COMMIT');
+      await expect(enrollment).rejects.toMatchObject({ code: 'WHATSAPP_ACCESS_CONFLICT' });
+
+      const persisted = await pool.query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM leaf_whatsapp_company.line_enrollment_attempts
+             WHERE tenant_id=$1 AND line_id=$2) AS attempts,
+           (SELECT COUNT(*)::int FROM leaf_whatsapp_company.line_enrollments
+             WHERE tenant_id=$1 AND line_id=$2) AS enrollments,
+           (SELECT COUNT(*)::int FROM leaf_whatsapp.connections
+             WHERE tenant_id=$1 AND account_id=$3) AS connections`,
+        [tenantId, raceLineId, raceAccountId],
+      );
+      expect(persisted.rows[0]).toEqual({ attempts: 0, enrollments: 0, connections: 0 });
+    } finally {
+      await blocker.query('ROLLBACK');
+      blocker.release();
+      if (enrollment) await Promise.allSettled([enrollment]);
+    }
+  });
+
   beforeAll(async () => {
     if (!connectionString || new URL(connectionString).pathname !== '/wa_session_test')
       throw new Error('A dedicated wa_session_test database is required');
