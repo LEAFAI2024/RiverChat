@@ -7,6 +7,23 @@ import { FoundationError } from '../foundation/types';
 
 export const WHATSAPP_UPLOAD_MAX_BYTES: number = 100 * 1024 * 1024;
 export const WHATSAPP_UPLOAD_TTL_MS: number = 24 * 60 * 60 * 1000;
+export const WHATSAPP_DWG_MIME = 'application/vnd.autodesk.dwg';
+
+const dwgSignatures = new Set([
+  'AC1002',
+  'AC1003',
+  'AC1004',
+  'AC1006',
+  'AC1009',
+  'AC1012',
+  'AC1014',
+  'AC1015',
+  'AC1018',
+  'AC1021',
+  'AC1024',
+  'AC1027',
+  'AC1032',
+]);
 
 function samePath(first: string, second: string): boolean {
   return process.platform === 'win32'
@@ -85,6 +102,7 @@ const supported = new Map<string, WhatsAppUploadEvidence['mediaType']>([
   ['audio/flac', 'audio'],
   ['video/mp4', 'video'],
   ['video/webm', 'video'],
+  [WHATSAPP_DWG_MIME, 'document'],
   ['application/pdf', 'document'],
   ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'document'],
   ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'document'],
@@ -99,6 +117,13 @@ export interface WhatsAppUploadEvidence {
   sha256: string;
   mimeType: string;
   mediaType: 'image' | 'video' | 'audio' | 'document';
+}
+
+/** Keep the .dwg suffix tied to bytes that carry a supported DWG header. */
+export function validateWhatsAppUploadFilename(filename: string, mimeType: string): void {
+  const hasDwgExtension = filename.toLowerCase().endsWith('.dwg');
+  if (hasDwgExtension !== (mimeType === WHATSAPP_DWG_MIME))
+    throw new FoundationError('WHATSAPP_UPLOAD_TYPE_UNSUPPORTED');
 }
 
 /** Hash every byte with bounded memory; MIME comes from bytes, never the multipart label. */
@@ -129,6 +154,10 @@ export async function inspectWhatsAppUpload(
       before.size > WHATSAPP_UPLOAD_MAX_BYTES
     )
       throw new FoundationError('WHATSAPP_UPLOAD_BYTES_INVALID');
+    const header = Buffer.alloc(6);
+    const { bytesRead: headerLength } = await handle.read(header, 0, header.length, 0);
+    const hasDwgSignature =
+      headerLength === header.length && dwgSignatures.has(header.toString('ascii'));
     const hash = createHash('sha256');
     const buffer = Buffer.alloc(64 * 1024);
     const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -164,7 +193,7 @@ export async function inspectWhatsAppUpload(
         textValid = false;
       }
     }
-    const detected = await detectFileType(path);
+    const detected = hasDwgSignature ? undefined : await detectFileType(path);
     const after = await handle.stat();
     const current = await lstat(path);
     await whatsappUploadDirectory(root, id);
@@ -178,7 +207,9 @@ export async function inspectWhatsAppUpload(
       current.isSymbolicLink()
     )
       throw new FoundationError('WHATSAPP_UPLOAD_CHANGED');
-    const mimeType = detected?.mime ?? (textValid ? 'text/plain' : undefined);
+    const mimeType = hasDwgSignature
+      ? WHATSAPP_DWG_MIME
+      : (detected?.mime ?? (textValid ? 'text/plain' : undefined));
     if (mimeType === undefined) throw new FoundationError('WHATSAPP_UPLOAD_TYPE_UNSUPPORTED');
     const mediaType = supported.get(mimeType);
     if (!mediaType) throw new FoundationError('WHATSAPP_UPLOAD_TYPE_UNSUPPORTED');

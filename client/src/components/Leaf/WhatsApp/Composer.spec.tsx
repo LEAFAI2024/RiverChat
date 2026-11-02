@@ -645,6 +645,54 @@ test('failed upload preserves draft, local file and reply and never calls send',
   expect(writes()).toHaveLength(1);
 });
 
+test('retries a DWG upload after a transient failure and sends the exact receipt once', async () => {
+  const file = new File(['AC1015\0synthetic DWG bytes'], 'floor-plan.dwg', {
+    type: 'application/vnd.autodesk.dwg',
+  });
+  let uploadAttempts = 0;
+  onWrite = (call, response) => {
+    if (call.path.endsWith('/uploads')) {
+      uploadAttempts += 1;
+      if (uploadAttempts === 1) {
+        response.statusCode = 503;
+        response.end(JSON.stringify({ error_code: 'UPLOAD_TEMPORARY_FAILURE' }));
+        return;
+      }
+      response.end(
+        JSON.stringify(uploadResult(file.name, file.size, 'application/vnd.autodesk.dwg')),
+      );
+      return;
+    }
+    response.statusCode = 503;
+    response.end(JSON.stringify({ error_code: 'ACK_UNKNOWN' }));
+  };
+  mount();
+  const input = await ready();
+  fireEvent.change(input, { target: { value: 'Floor plan' } });
+  fireEvent.change(screen.getByLabelText('Attach file', { selector: 'input' }), {
+    target: { files: [file] },
+  });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Attachment upload failed');
+  expect(input).toHaveValue('Floor plan');
+  expect(screen.getByText(file.name)).toBeInTheDocument();
+  expect(uploadAttempts).toBe(1);
+  expect(sendInputs).toEqual([]);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() =>
+    expect(screen.getByRole('status')).toHaveTextContent('Message status is unconfirmed.'),
+  );
+  expect(uploadAttempts).toBe(2);
+  expect(sendInputs).toHaveLength(1);
+  expect(sendInputs[0]).toMatchObject({
+    text: 'Floor plan',
+    attachment: { uploadId: 'staged/a' },
+  });
+  expect(writes().filter((call) => call.path.split('?')[0].endsWith('/send'))).toHaveLength(1);
+});
+
 test('uncertain attachment cannot be resent via a new receipt; different bytes require upload confirmation then Send new', async () => {
   let receipts = 0;
   onWrite = (call, response) => {

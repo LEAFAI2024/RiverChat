@@ -32,8 +32,12 @@ import type { WhatsAppUploadHttpOptions } from './uploadHttp';
 import type { WhatsAppSendProvider } from './sendProvider';
 import type { AuthContext } from '../foundation/types';
 import type { WhatsAppBinding } from './types';
+import {
+  inspectWhatsAppUpload,
+  WHATSAPP_DWG_MIME,
+  WHATSAPP_UPLOAD_MAX_BYTES,
+} from './uploadSecurity';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
-import { inspectWhatsAppUpload, WHATSAPP_UPLOAD_MAX_BYTES } from './uploadSecurity';
 import { canonicalWhatsAppSource, ownedWhatsAppBinding } from './bindings';
 import { LeafFoundation, hash } from '../foundation/service';
 import { createWhatsAppUploadRouter } from './uploadHttp';
@@ -424,13 +428,13 @@ integration(
           };
         },
       });
-      const upload = (actor: string, data: Buffer = png) =>
+      const upload = (actor: string, data: Buffer = png, filename = 'photo.png') =>
         request(instance)
           .post(`/accounts/${binding.accountId}/uploads`)
           .set({ ...headers(), 'x-test-user': actor })
           .attach('file', data, { filename: 'payload' })
           .field('chatId', chatId)
-          .field('filenameUTF8', JSON.stringify('photo.png'));
+          .field('filenameUTF8', JSON.stringify(filename));
       await upload('stranger').expect(404);
       const original = await upload('holder-a');
       expect([original.status, original.body.error_code]).toEqual([200, undefined]);
@@ -444,7 +448,8 @@ integration(
         .send(originalRequest)
         .expect(404);
       expect(send).not.toHaveBeenCalled();
-      await upload(holder, bytes).expect(400);
+      const deniedPdf = await upload(holder, bytes, 'report.pdf').expect(400);
+      expect(deniedPdf.body.error_code).toBe('WHATSAPP_UPLOAD_TYPE_UNSUPPORTED');
       await pool.query(
         "UPDATE leaf_whatsapp.uploads SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND upload_id=$2",
         [tenantId, original.body.uploadId],
@@ -530,6 +535,7 @@ integration(
     test('runtime company photo uses the direct holder and captured company chat', async () => {
       const lineId = randomUUID();
       const holder = 'company-photo-holder';
+      const dwg = await readFile(join(__dirname, '__fixtures__', 'innerscene-flange-drawing.dwg'));
       const png = Buffer.from(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7V8AAAAASUVORK5CYII=',
         'base64',
@@ -596,13 +602,13 @@ integration(
       });
       try {
         const instance = express().use(express.json()).use(runtime.router);
-        const upload = (actor: string) =>
+        const upload = (actor: string, data = png, filename = 'photo.png') =>
           request(instance)
             .post(`/accounts/${binding.accountId}/uploads`)
             .set({ origin, 'x-test-user': actor })
-            .attach('file', png, { filename: 'payload' })
+            .attach('file', data, { filename: 'payload' })
             .field('chatId', chatId)
-            .field('filenameUTF8', JSON.stringify('photo.png'));
+            .field('filenameUTF8', JSON.stringify(filename));
         await upload('unassigned').expect(404);
         const receipt = await upload(holder);
         if (receipt.status !== 200) throw new Error(JSON.stringify(receipt.body));
@@ -618,6 +624,22 @@ integration(
           .send(command)
           .expect(200);
         expect(send).toHaveBeenCalledTimes(1);
+        const drawing = await upload(holder, dwg, 'floor-plan.dwg').expect(200);
+        expect(drawing.body).toMatchObject({
+          filename: 'floor-plan.dwg',
+          mimeType: WHATSAPP_DWG_MIME,
+        });
+        await request(instance)
+          .post(`/accounts/${binding.accountId}/send`)
+          .set({ origin, 'x-test-user': holder })
+          .send(input({ attachment: { uploadId: drawing.body.uploadId } }))
+          .expect(200);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(send.mock.calls[1][3]).toMatchObject({
+          filename: 'floor-plan.dwg',
+          mimeType: WHATSAPP_DWG_MIME,
+          mediaType: 'document',
+        });
         const pending = await upload(holder).expect(200);
         await pool.query(
           'DELETE FROM leaf_whatsapp_company.number_user_assignments WHERE tenant_id=$1 AND line_id=$2',
@@ -629,7 +651,7 @@ integration(
           .send(input({ attachment: { uploadId: pending.body.uploadId } }))
           .expect(404);
         await upload(holder).expect(404);
-        expect(send).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(2);
       } finally {
         await runtime.stop();
         ready.mockRestore();

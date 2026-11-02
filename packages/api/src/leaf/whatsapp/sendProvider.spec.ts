@@ -26,6 +26,7 @@ import {
 } from './sendProvider';
 import { inspectWhatsAppSendUpload, WHATSAPP_VOICE_MIME } from './uploads';
 import { FoundationError } from '../foundation/types';
+import { WHATSAPP_DWG_MIME } from './uploadSecurity';
 import { WhatsAppManualSend } from './send';
 
 const fileTypeModule = require.resolve('../../../../../api/node_modules/file-type/index.js');
@@ -928,6 +929,52 @@ describe('pinned official CLI process boundary (external process spy only)', () 
       expect(calls.filter((command) => command.includes('send'))).toHaveLength(1);
     },
   );
+  test('sends verified DWG bytes as a document with the original UTF-8 filename', async () => {
+    const bytes = readFileSync(join(__dirname, '__fixtures__', 'innerscene-flange-drawing.dwg'));
+    await writeFile(attachment.path, bytes);
+    const evidence = await inspectWhatsAppSendUpload(
+      attachment.stagingRoot,
+      attachment.uploadId,
+      detectFileType,
+    );
+    expect(evidence).toMatchObject({ mimeType: WHATSAPP_DWG_MIME, mediaType: 'document' });
+    attachment = { ...attachment, ...evidence, filename: '樓層一.dwg' };
+    response = JSON.stringify({
+      success: true,
+      error: null,
+      data: {
+        sent: true,
+        id: 'dwg-document-ack',
+        to: input.chatId,
+        file: {
+          name: attachment.filename,
+          mime_type: WHATSAPP_DWG_MIME,
+          media: 'document',
+          ptt: 'false',
+        },
+      },
+    });
+    const provider = createWhatsAppSendProvider({
+      executablePath: executable,
+      executableSha256: digest,
+    });
+
+    await expect(
+      provider.send(
+        binding,
+        { ...input, attachment: { uploadId: attachment.uploadId } },
+        async () => {},
+        attachment,
+      ),
+    ).resolves.toMatchObject({ id: 'dwg-document-ack' });
+
+    const args = calls.find((call) => call.includes('send') && call.includes('--file'))!;
+    expect(args[args.indexOf('--filename') + 1]).toBe('樓層一.dwg');
+    expect(args[args.indexOf('--mime') + 1]).toBe(WHATSAPP_DWG_MIME);
+    expect(args[args.indexOf('--as') + 1]).toBe('document');
+    expect(args[args.indexOf('--caption') + 1]).toBe(input.text);
+    expect(args).not.toContain('--message');
+  });
   test('audio caption selects document mode so text cannot silently disappear', () => {
     const audio = { ...attachment, mimeType: 'audio/mpeg', mediaType: 'audio' as const };
     const command = { ...input, attachment: { uploadId: audio.uploadId } };

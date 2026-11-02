@@ -18,6 +18,8 @@ import {
   whatsappUploadRoot,
   whatsappUploadDirectory,
   whatsappUploadFilename,
+  validateWhatsAppUploadFilename,
+  WHATSAPP_DWG_MIME,
   WHATSAPP_UPLOAD_MAX_BYTES,
 } from './uploadSecurity';
 import { FoundationError } from '../foundation/types';
@@ -458,7 +460,8 @@ export class WhatsAppUploads {
       throw new FoundationError('WHATSAPP_UPLOAD_INPUT_INVALID');
     const root = await whatsappUploadRoot(this.stagingRoot);
     const evidence = await inspectWhatsAppSendUpload(root, id, this.detectFileType);
-    if (access && evidence.mediaType !== 'image')
+    validateWhatsAppUploadFilename(name, evidence.mimeType);
+    if (access && evidence.mediaType !== 'image' && evidence.mimeType !== WHATSAPP_DWG_MIME)
       throw new FoundationError('WHATSAPP_UPLOAD_TYPE_UNSUPPORTED');
     return this.transaction(async (client) => {
       await authorize(client);
@@ -528,7 +531,7 @@ export class WhatsAppUploads {
     )
       throw new FoundationError('WHATSAPP_UPLOAD_NOT_FOUND');
     const evidence = await inspectWhatsAppSendUpload(root, id, this.detectFileType);
-    if (access && evidence.mediaType !== 'image')
+    if (access && evidence.mediaType !== 'image' && evidence.mimeType !== WHATSAPP_DWG_MIME)
       throw new FoundationError('WHATSAPP_UPLOAD_TYPE_UNSUPPORTED');
     if (
       evidence.byteLength !== row.byte_length ||
@@ -537,6 +540,7 @@ export class WhatsAppUploads {
       row.filename === null
     )
       throw new FoundationError('WHATSAPP_UPLOAD_CHANGED');
+    validateWhatsAppUploadFilename(row.filename, evidence.mimeType);
     if (voice && !whatsappVoiceNeedsConversion(evidence)) await verifyWhatsAppVoiceUpload(evidence);
     if (bind)
       await client.query(
