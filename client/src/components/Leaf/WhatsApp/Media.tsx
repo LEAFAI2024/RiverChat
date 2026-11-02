@@ -59,15 +59,15 @@ export default function Media(props: MediaProps) {
       </div>
     );
   return (
-    <div className="border-border-light min-w-0 space-y-2 rounded-theme-control border p-2">
+    <div className="border-border-light rounded-theme-control min-w-0 space-y-2 border p-2">
       <div className="flex min-w-0 items-start gap-2">
         <FileText aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
         <div className="min-w-0">
-          <p className="text-text-primary break-all text-sm font-medium">
+          <p className="text-text-primary text-sm font-medium break-all">
             {props.document.filename ?? localize('com_ui_whatsapp_media_document')}
           </p>
           {props.document.mimeType && (
-            <p className="text-text-secondary break-all text-xs">{props.document.mimeType}</p>
+            <p className="text-text-secondary text-xs break-all">{props.document.mimeType}</p>
           )}
         </div>
       </div>
@@ -186,7 +186,7 @@ function Audio({ userId, accountId, chatId, messageId, transcriptionEnabled = fa
           </Button>
         )}
         {transcriptionEnabled && (
-          <div className="min-w-0 max-w-full flex-1 basis-24">
+          <div className="max-w-full min-w-0 flex-1 basis-24">
             <Transcribe key={media.owner} media={media} accountId={accountId} />
           </div>
         )}
@@ -215,6 +215,7 @@ function Attachment({
   const [resource, setResource] = useState<{ blob: Blob; url: string }>();
   const [playbackFailed, setPlaybackFailed] = useState(false);
   const [imageOpen, setImageOpen] = useState(false);
+  const [pdfOpen, setPdfOpen] = useState(false);
   const requestedDownload = useRef<string>();
   const owner = JSON.stringify([userId, accountId, chatId, messageId]);
   useEffect(() => {
@@ -276,20 +277,27 @@ function Attachment({
           <p role={error || playbackFailed ? 'alert' : 'status'}>{feedback}</p>
         )}
         {!pending && media.active && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={
-              missing
-                ? () => {
-                    if (document) requestedDownload.current = owner;
-                    media.download.mutate();
-                  }
-                : media.retry
-            }
-          >
-            {localize(missing ? 'com_ui_whatsapp_media_download' : 'com_ui_whatsapp_retry')}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {missing && document?.mimeType === 'application/pdf' && (
+              <Button variant="outline" size="sm" onClick={() => media.download.mutate()}>
+                {localize('com_ui_whatsapp_media_preview')}
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={
+                missing
+                  ? () => {
+                      if (document) requestedDownload.current = owner;
+                      media.download.mutate();
+                    }
+                  : media.retry
+              }
+            >
+              {localize(missing ? 'com_ui_whatsapp_media_download' : 'com_ui_whatsapp_retry')}
+            </Button>
+          </div>
         )}
       </div>
     );
@@ -319,8 +327,8 @@ function Attachment({
             loading="lazy"
             className={
               compact
-                ? 'aspect-square w-full rounded-theme-control object-cover'
-                : 'max-h-52 w-64 max-w-full rounded-theme-control object-contain'
+                ? 'rounded-theme-control aspect-square w-full object-cover'
+                : 'rounded-theme-control max-h-52 w-64 max-w-full object-contain'
             }
             onError={() => setPlaybackFailed(true)}
           />
@@ -358,20 +366,47 @@ function Attachment({
     );
   }
   if (document) {
+    const isPdf = ready.blob.type === 'application/pdf';
     return (
-      <div className="flex flex-wrap gap-2">
-        {ready.blob.type === 'application/pdf' && (
-          <Button variant="outline" size="sm" asChild>
-            <a href={ready.url} target="_blank" rel="noopener noreferrer">
+      <div className="min-w-0 space-y-2">
+        {isPdf && (
+          <>
+            <iframe
+              src={ready.url}
+              title={localize('com_ui_whatsapp_media_pdf_preview')}
+              aria-hidden="true"
+              tabIndex={-1}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              className="rounded-theme-control border-border-light h-32 w-64 max-w-full border"
+            />
+            <Dialog open={pdfOpen} onOpenChange={setPdfOpen}>
+              <DialogContent className="max-w-5xl p-4" aria-describedby={undefined}>
+                <DialogTitle>
+                  {document.filename ?? localize('com_ui_whatsapp_media_pdf_preview')}
+                </DialogTitle>
+                <iframe
+                  src={ready.url}
+                  title={localize('com_ui_whatsapp_media_pdf_preview')}
+                  referrerPolicy="no-referrer"
+                  className="rounded-theme-control border-border-light h-[75vh] w-full border"
+                />
+              </DialogContent>
+            </Dialog>
+          </>
+        )}
+        <div className="flex flex-wrap gap-2">
+          {isPdf && (
+            <Button variant="outline" size="sm" onClick={() => setPdfOpen(true)}>
               {localize('com_ui_whatsapp_media_open_pdf')}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" asChild>
+            <a href={ready.url} download={document.filename ?? ''}>
+              {localize('com_ui_whatsapp_media_download')}
             </a>
           </Button>
-        )}
-        <Button variant="outline" size="sm" asChild>
-          <a href={ready.url} download={document.filename ?? ''}>
-            {localize('com_ui_whatsapp_media_download')}
-          </a>
-        </Button>
+        </div>
       </div>
     );
   }
@@ -383,7 +418,7 @@ function Attachment({
       controls
       preload="metadata"
       aria-label={localize('com_ui_whatsapp_media_video')}
-      className="max-h-52 w-64 max-w-full rounded-theme-control object-contain"
+      className="rounded-theme-control max-h-52 w-64 max-w-full object-contain"
       onError={() => setPlaybackFailed(true)}
     />
   );

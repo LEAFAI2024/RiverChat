@@ -1,11 +1,11 @@
 import { StrictMode } from 'react';
-import { webcrypto } from 'node:crypto';
-import axios, { AxiosError, AxiosHeaders } from 'axios';
 import i18next from 'i18next';
-import userEvent from '@testing-library/user-event';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
 import Media from './Media';
@@ -15,6 +15,18 @@ jest.mock('~/utils', () => jest.requireActual('../../../../../packages/client/sr
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Button'),
   ...jest.requireActual('../../../../../packages/client/src/components/OriginalDialog'),
+  Dialog: ({ open, children }: { open: boolean; children: import('react').ReactNode }) => {
+    const mockReact = jest.requireActual<typeof import('react')>('react');
+    return open ? mockReact.createElement('div', { role: 'dialog' }, children) : null;
+  },
+  DialogContent: ({ children }: { children: import('react').ReactNode }) => {
+    const mockReact = jest.requireActual<typeof import('react')>('react');
+    return mockReact.createElement('div', null, children);
+  },
+  DialogTitle: ({ children }: { children: import('react').ReactNode }) => {
+    const mockReact = jest.requireActual<typeof import('react')>('react');
+    return mockReact.createElement('h2', null, children);
+  },
 }));
 
 const owner = {
@@ -134,7 +146,7 @@ test.each([
   'text/plain',
   'text/csv',
   'text/markdown',
-])('document card exposes verified %s bytes as a download, opens only PDF', async (type) => {
+])('document card exposes verified %s bytes as a download, previews only PDF', async (type) => {
   const filename = '<b>Vendor quotation</b>.file';
   jest.spyOn(axios, 'get').mockResolvedValue({ data: binary(type) });
   const { container } = mount(false, { type: 'document', filename, mimeType: type });
@@ -144,22 +156,59 @@ test.each([
   expect(download).toHaveAttribute('download', filename);
   expect(activeUrls.has(download.getAttribute('href')!)).toBe(true);
   if (type === 'application/pdf') {
-    const open = screen.getByRole('link', { name: 'Open PDF' });
-    expect(open).toHaveAttribute('href', download.getAttribute('href'));
-    expect(open).toHaveAttribute('target', '_blank');
-    expect(open).toHaveAttribute('rel', 'noopener noreferrer');
-  } else expect(screen.queryByRole('link', { name: 'Open PDF' })).toBeNull();
-  expect(container.querySelector('img, audio, video, iframe, object, embed, b')).toBeNull();
+    const thumbnail = container.querySelector('iframe[title="PDF preview"]');
+    expect(thumbnail).toHaveAttribute('src', download.getAttribute('href'));
+    const open = screen.getByRole('button', { name: 'Open PDF' });
+    await userEvent.click(open);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.querySelector('iframe[title="PDF preview"]')).toHaveAttribute(
+      'src',
+      download.getAttribute('href'),
+    );
+  } else {
+    expect(screen.queryByRole('button', { name: 'Open PDF' })).toBeNull();
+    expect(container.querySelector('iframe')).toBeNull();
+  }
+  expect(container.querySelector('img, audio, video, object, embed, b')).toBeNull();
   expect(axios.post).not.toHaveBeenCalled();
 });
 
 test('missing document keeps its filename visible, offers retrieval without a fake open link', async () => {
   jest.spyOn(axios, 'get').mockRejectedValue(failure());
-  mount(false, { type: 'document', filename: 'Quotation.pdf' });
+  mount(false, { type: 'document', filename: 'Quotation.pdf', mimeType: 'application/pdf' });
   expect(screen.getByText('Quotation.pdf')).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: 'Preview attachment' })).toBeEnabled();
   expect(await screen.findByRole('button', { name: 'Download attachment' })).toBeEnabled();
   expect(screen.queryByRole('link')).toBeNull();
   expect(axios.post).not.toHaveBeenCalled();
+});
+
+test('previewing a missing PDF retrieves it without starting a browser download', async () => {
+  const get = jest.spyOn(axios, 'get').mockRejectedValue(failure());
+  jest.spyOn(axios, 'post').mockImplementation(async () => {
+    get.mockResolvedValue({ data: binary('application/pdf') });
+    return { data: { available: true } };
+  });
+  const click = jest
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(() => undefined);
+  const { container } = mount(false, {
+    type: 'document',
+    filename: 'Quotation.pdf',
+    mimeType: 'application/pdf',
+  });
+  await userEvent.click(await screen.findByRole('button', { name: 'Preview attachment' }));
+  await screen.findByRole('button', { name: 'Open PDF' });
+  expect(container.querySelector('iframe[title="PDF preview"]')).toHaveAttribute(
+    'src',
+    'blob:http://localhost:3080/qc-media-1',
+  );
+  expect(await screen.findByRole('link', { name: 'Download attachment' })).toHaveAttribute(
+    'download',
+    'Quotation.pdf',
+  );
+  expect(axios.post).toHaveBeenCalledTimes(1);
+  expect(click).not.toHaveBeenCalled();
 });
 
 test('unresolved receiver lock reports that download did not complete', async () => {
@@ -196,7 +245,7 @@ test('one explicit document retrieval click saves the verified Blob exactly once
   });
   mount(true, { type: 'document', filename: 'Quotation.pdf' });
   await userEvent.click(await screen.findByRole('button', { name: 'Download attachment' }));
-  await screen.findByRole('link', { name: 'Open PDF' });
+  await screen.findByRole('button', { name: 'Open PDF' });
   await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
   expect(saved).toEqual([
     { filename: 'Quotation.pdf', href: 'blob:http://localhost:3080/qc-media-1' },
@@ -213,7 +262,7 @@ test('reading an already cached document never automatically saves it', async ()
     .spyOn(HTMLAnchorElement.prototype, 'click')
     .mockImplementation(() => undefined);
   mount(true, { type: 'document', filename: 'Quotation.pdf' });
-  await screen.findByRole('link', { name: 'Open PDF' });
+  await screen.findByRole('button', { name: 'Open PDF' });
   expect(click).not.toHaveBeenCalled();
   expect(axios.post).not.toHaveBeenCalled();
 });
@@ -244,7 +293,7 @@ test('changing conversation during document retrieval never saves the old file',
   await userEvent.click(await screen.findByRole('button', { name: 'Download attachment' }));
   get.mockResolvedValue({ data: binary('application/pdf') });
   view.changeOwner({ ...owner, messageId: 'different-message' });
-  await screen.findByRole('link', { name: 'Open PDF' });
+  await screen.findByRole('button', { name: 'Open PDF' });
   await act(async () => pending.resolve({ data: { available: true } }));
   expect(click).not.toHaveBeenCalled();
 });
@@ -272,7 +321,7 @@ test('verified GET failure retires browser-save intent before a later read Retry
   expect(screen.getByRole('alert')).toHaveTextContent('Attachment is unavailable.');
   get.mockResolvedValue({ data: binary('application/pdf') });
   await userEvent.click(retry);
-  await screen.findByRole('link', { name: 'Open PDF' });
+  await screen.findByRole('button', { name: 'Open PDF' });
   expect(click).not.toHaveBeenCalled();
 });
 
@@ -289,7 +338,7 @@ test('document without a filename uses a generic label, never invents a source f
 test('document links are removed when authorization locks', async () => {
   jest.spyOn(axios, 'get').mockResolvedValue({ data: binary('application/pdf') });
   mount(false, { type: 'document', filename: 'Quotation.pdf' });
-  await screen.findByRole('link', { name: 'Open PDF' });
+  await screen.findByRole('button', { name: 'Open PDF' });
   act(() => lockActiveLeafSession());
   await waitFor(() => expect(screen.queryByRole('link')).toBeNull());
 });
@@ -506,7 +555,9 @@ test('network failure shows safe feedback and never claims the cache is missing'
   jest.spyOn(axios, 'get').mockRejectedValue(new Error('MEDIA_NETWORK_FAILED'));
   const { container } = mount();
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeEnabled();
-  expect(screen.getByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_media_unavailable);
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    translation.com_ui_whatsapp_media_unavailable,
+  );
   expect(screen.queryByText('MEDIA_NETWORK_FAILED')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Download attachment' })).not.toBeInTheDocument();
   expectNoViewer(container);

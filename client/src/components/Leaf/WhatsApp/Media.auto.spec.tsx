@@ -1,11 +1,11 @@
 import { StrictMode } from 'react';
-import { webcrypto } from 'node:crypto';
 import i18next from 'i18next';
-import axios, { AxiosError, AxiosHeaders, CanceledError } from 'axios';
-import userEvent from '@testing-library/user-event';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axios, { AxiosError, AxiosHeaders, CanceledError } from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
@@ -391,7 +391,7 @@ test('cached document exposes a download link without automatically posting or s
   const { get, post, available } = provider(binary('application/pdf'));
   available.add(mediaUrl);
   mount({ document: { type: 'document', filename: 'Quotation.pdf' } });
-  await screen.findByRole('link', { name: 'Open PDF' });
+  await screen.findByRole('button', { name: 'Open PDF' });
   visibility(true);
   await settle();
   expect(get.mock.calls.map(([url]) => url)).toEqual([mediaUrl]);
@@ -414,7 +414,8 @@ test('automatic POST failure stays visible and never retries on time or visibili
   );
   mount({}, true);
   visibility(true);
-  await screen.findByText('WHATSAPP_MEDIA_PROVIDER_FAILED');
+  await screen.findByText(translation.com_ui_whatsapp_media_unavailable);
+  expect(screen.queryByText('WHATSAPP_MEDIA_PROVIDER_FAILED')).toBeNull();
   expect(screen.getByRole('alert')).toBeVisible();
   visibility(false);
   visibility(true);
@@ -425,7 +426,7 @@ test('automatic POST failure stays visible and never retries on time or visibili
   await act(async () => {
     await jest.advanceTimersByTimeAsync(30000);
   });
-  expect(screen.getByText('WHATSAPP_MEDIA_PROVIDER_FAILED')).toBeInTheDocument();
+  expect(screen.getByText(translation.com_ui_whatsapp_media_unavailable)).toBeInTheDocument();
   expect(screen.getByRole('alert')).toBeVisible();
   expect(post).toHaveBeenCalledTimes(1);
   expect(get).toHaveBeenCalledTimes(requests);
@@ -459,7 +460,8 @@ test('timed-out automatic media POST has a finite deadline and exposes retry', a
   post.mockRejectedValueOnce(new AxiosError('timeout of 50000ms exceeded', 'ECONNABORTED', config));
   mount({}, true);
   visibility(true);
-  await screen.findByText('timeout of 50000ms exceeded');
+  await screen.findByText(translation.com_ui_whatsapp_media_unavailable);
+  expect(screen.queryByText('timeout of 50000ms exceeded')).toBeNull();
   await screen.findByRole('button', { name: 'Download attachment' });
   expect(post).toHaveBeenCalledWith(mediaUrl, '{}', {
     headers: { 'Content-Type': 'application/json' },

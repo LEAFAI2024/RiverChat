@@ -4734,6 +4734,8 @@
   "com_ui_whatsapp_outgoing": "Outgoing",
   "com_ui_whatsapp_attachment": "Attachment: {{type}}",
   "com_ui_whatsapp_attachment_details": "Attachment details",
+  "com_ui_whatsapp_media_preview": "Preview attachment",
+  "com_ui_whatsapp_media_pdf_preview": "PDF preview",
   "com_ui_whatsapp_media_download": "Download attachment",
   "com_ui_whatsapp_media_unavailable": "Attachment is unavailable.",
   "com_ui_whatsapp_media_playback_failed": "This attachment could not be displayed or played.",
