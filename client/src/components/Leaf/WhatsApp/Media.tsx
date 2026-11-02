@@ -21,6 +21,7 @@ interface MediaProps {
 
 export default function Media(props: MediaProps) {
   const localize = useLocalize();
+  const mediaKey = JSON.stringify([props.userId, props.accountId, props.chatId, props.messageId]);
   const host = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   const previewRequested =
@@ -44,17 +45,9 @@ export default function Media(props: MediaProps) {
           </p>
         )}
         {props.mediaType === 'audio' ? (
-          <Audio
-            key={JSON.stringify([props.userId, props.accountId, props.chatId, props.messageId])}
-            {...props}
-          />
+          <Audio key={mediaKey} {...props} />
         ) : (
-          <Attachment
-            key={JSON.stringify([props.userId, props.accountId, props.chatId, props.messageId])}
-            {...props}
-            automatic={automatic}
-            visible={visible}
-          />
+          <Attachment key={mediaKey} {...props} automatic={automatic} visible={visible} />
         )}
       </div>
     );
@@ -71,7 +64,7 @@ export default function Media(props: MediaProps) {
           )}
         </div>
       </div>
-      <Attachment {...props} />
+      <Attachment key={mediaKey} {...props} />
     </div>
   );
 }

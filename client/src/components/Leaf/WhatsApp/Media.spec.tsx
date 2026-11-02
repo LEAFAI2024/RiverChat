@@ -173,6 +173,22 @@ test.each([
   expect(axios.post).not.toHaveBeenCalled();
 });
 
+test('changing owner while a PDF preview is open does not open the next attachment', async () => {
+  jest.spyOn(axios, 'get').mockResolvedValue({ data: binary('application/pdf') });
+  const view = mount(false, {
+    type: 'document',
+    filename: 'First.pdf',
+    mimeType: 'application/pdf',
+  });
+  await userEvent.click(await screen.findByRole('button', { name: 'Open PDF' }));
+  expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+  view.changeOwner({ ...owner, messageId: 'next-message' });
+  await screen.findByRole('button', { name: 'Open PDF' });
+
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
 test('missing document keeps its filename visible, offers retrieval without a fake open link', async () => {
   jest.spyOn(axios, 'get').mockRejectedValue(failure());
   mount(false, { type: 'document', filename: 'Quotation.pdf', mimeType: 'application/pdf' });
