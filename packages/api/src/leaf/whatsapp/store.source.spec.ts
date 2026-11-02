@@ -296,6 +296,40 @@ describe('WhatsApp source ownership and batch validation', () => {
     ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
   });
 
+  test('accepts WhatsApp bot JIDs as opaque source identifiers', () => {
+    const botJid = '867051314767696@bot';
+    const message: WhatsAppMessage = {
+      id: 'bot-message',
+      chatId: botJid,
+      senderId: botJid,
+      replyTo: { messageId: 'prior-message', senderId: botJid },
+      timestamp: '2026-10-11T12:30:00.000Z',
+      fromMe: false,
+      text: 'message',
+    };
+
+    expect(validateWhatsAppSourceBatch(sourceBatch(message)).messages[0]).toMatchObject({
+      chatId: botJid,
+      senderId: botJid,
+      replyTo: { senderId: botJid },
+    });
+    expect(
+      validateWhatsAppSourceBatch({
+        messages: [],
+        removals: [{ chatId: botJid, messageId: 'deleted-bot-message' }],
+        sourceCursor: 2,
+      }).removals,
+    ).toEqual([{ chatId: botJid, messageId: 'deleted-bot-message' }]);
+    expect(() =>
+      validateWhatsAppSourceBatch(
+        sourceBatch({ ...message, chatId: 'not-numeric@bot', senderId: 'not-numeric@bot' }),
+      ),
+    ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
+    expect(() =>
+      validateWhatsAppSourceBatch(sourceBatch({ ...message, senderId: '867051314767696:1@bot' })),
+    ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
+  });
+
   test('accepts WhatsApp sender device and agent JIDs without relaxing message validation', () => {
     const senderIds = [
       '12025550123@s.whatsapp.net',
