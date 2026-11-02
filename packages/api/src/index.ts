@@ -82,6 +82,7 @@ export * from './agents';
 export * from './assistants';
 /* Actions */
 export * from './actions';
+export * from './actionGovernance/photoStorage';
 /* Prompts */
 export * from './prompts';
 /* Projects */

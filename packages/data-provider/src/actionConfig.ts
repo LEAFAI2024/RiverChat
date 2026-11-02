@@ -4,6 +4,8 @@ import { actionPolicyInputSchema } from './actionGovernance';
 export const whatsAppActionConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
+    /** Enable only after every API instance understands photoEvidence in action-plan metadata. */
+    photoSendEnabled: z.boolean().default(false),
     outboxBatchSize: z.number().int().min(1).max(1000).default(50),
     outboxLeaseMs: z.number().int().min(1000).max(3600000).default(30000),
     outboxRetryDelayMs: z.number().int().min(100).max(3600000).default(5000),

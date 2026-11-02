@@ -33,6 +33,7 @@ export interface ActionApprovalReceipt extends ActionApprovalScope {
   readonly proposedArgumentsDigest: string;
   readonly decision: 'approve' | 'reject' | 'edit';
   readonly finalArguments?: Readonly<WhatsAppSendAction>;
+  readonly humanEditedText?: boolean;
   readonly claimReference: string;
   readonly recordedAt: string;
 }
@@ -318,9 +319,16 @@ export async function bindConsumedActionApprovals(
       )
         throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
       const proposedArgumentsDigest = digestActionApprovalArguments(request.arguments);
+      const hasPhoto = request.name === sendTool && request.arguments.imageFileId !== undefined;
       let finalArguments: Readonly<WhatsAppSendAction> | undefined;
+      let humanEditedText: boolean | undefined;
+      if (decision.type === 'approve' && hasPhoto)
+        throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
       if (decision.type === 'edit') {
         if (request.name !== sendTool) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        const photoReviewed =
+          (decision as typeof decision & { photoReviewed?: unknown }).photoReviewed === true;
+        if (hasPhoto && !photoReviewed) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
         digestActionApprovalArguments(decision.updatedInput);
         const parsed = whatsappSendActionSchema.safeParse(decision.updatedInput);
         if (!parsed.success) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
@@ -332,6 +340,7 @@ export async function bindConsumedActionApprovals(
         )
           throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
         finalArguments = Object.freeze({ ...finalScope, text: finalText });
+        humanEditedText = finalText !== proposedText;
       }
       receipts.set(
         request.tool_call_id,
@@ -352,6 +361,7 @@ export async function bindConsumedActionApprovals(
             : proposedArgumentsDigest,
           proposedArgumentsDigest,
           ...(finalArguments ? { finalArguments } : {}),
+          ...(humanEditedText !== undefined ? { humanEditedText } : {}),
           decision: decision.type,
           claimReference: input.providerExecutionId,
           recordedAt: new Date(claim.lastActiveAt).toISOString(),

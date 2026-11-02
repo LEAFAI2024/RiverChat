@@ -29,6 +29,12 @@ const input = {
   chatId: '123@s.whatsapp.net',
   accountId: '12345678-1234-4234-a234-123456789012',
 };
+const photoEvidence = {
+  fileId: 'attached-image',
+  mimeType: 'image/png',
+  byteLength: 15,
+  sha256: '6f252e1d85c9df6308cbb574aa764fcb8d35d477e9cca0adfa6257617f1fffd7',
+};
 function setup() {
   const events = new Map<string, ActionLogItem>();
   const policy = actionPolicySchema.parse({
@@ -42,6 +48,7 @@ function setup() {
   const dependencies: WhatsAppExecutionDependencies = {
     outbox: {
       get: jest.fn(async ({ eventId }) => events.get(eventId) ?? null),
+      listRun: jest.fn(async () => [...events.values()]),
       enqueueEvents: jest.fn(async ({ events: batch }) => {
         for (const event of batch) events.set(event.eventId, event);
       }),
@@ -82,6 +89,45 @@ it('blocks a changed policy from reusing the same reviewed tool call', async () 
   await expect(execution.prepare(identity, source, input)).rejects.toMatchObject({
     code: 'WHATSAPP_ACTION_REVIEW_CHANGED',
   });
+});
+it('persists and restores exact server photo evidence with the action plan', async () => {
+  const { execution } = setup();
+  const imageInput = { ...input, imageFileId: photoEvidence.fileId };
+  const plan = await execution.prepare(identity, source, imageInput, photoEvidence);
+  expect(JSON.parse(plan.event.executionEvidence!).photoEvidence).toEqual(photoEvidence);
+  expect((await execution.loadDurablePlan(identity)).photoEvidence).toEqual(photoEvidence);
+  await expect(
+    execution.prepare(identity, source, imageInput, { ...photoEvidence, sha256: 'a'.repeat(64) }),
+  ).rejects.toMatchObject({ code: 'WHATSAPP_ACTION_REVIEW_CHANGED' });
+});
+it('refuses missing, mismatched, malformed or unsolicited photo evidence', async () => {
+  const { execution } = setup();
+  const imageInput = { ...input, imageFileId: photoEvidence.fileId };
+  for (const [candidate, evidence] of [
+    [imageInput, undefined],
+    [imageInput, { ...photoEvidence, fileId: 'other' }],
+    [imageInput, { ...photoEvidence, sha256: 'bad' }],
+    [input, photoEvidence],
+  ] as const) {
+    await expect(execution.prepare(identity, source, candidate, evidence)).rejects.toMatchObject({
+      code: 'WHATSAPP_ACTION_PHOTO_EVIDENCE_INVALID',
+    });
+  }
+});
+it('refuses to restore an image plan with missing or different photo evidence', async () => {
+  const { execution, events } = setup();
+  const imageInput = { ...input, imageFileId: photoEvidence.fileId };
+  const plan = await execution.prepare(identity, source, imageInput, photoEvidence);
+  const metadata = JSON.parse(plan.event.executionEvidence!);
+  for (const evidence of [undefined, { ...photoEvidence, fileId: 'other' }]) {
+    events.set(plan.event.eventId, {
+      ...plan.event,
+      executionEvidence: JSON.stringify({ ...metadata, photoEvidence: evidence }),
+    });
+    await expect(execution.loadDurablePlan(identity)).rejects.toMatchObject({
+      code: 'WHATSAPP_ACTION_PHOTO_EVIDENCE_INVALID',
+    });
+  }
 });
 it('records rejection and mandatory in-app report without execution', async () => {
   const { execution, events } = setup();

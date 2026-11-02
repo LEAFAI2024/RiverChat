@@ -1,6 +1,8 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
+import { dataService } from 'librechat-data-provider';
 import { Provider, createStore, useAtomValue } from 'jotai';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { activeGenerationCreatedAtByConvoId } from '@librechat/chat/react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { Agents } from 'librechat-data-provider';
@@ -32,6 +34,7 @@ jest.mock('~/data-provider', () => ({
 jest.mock('~/store/agents', () => ({ useGetEphemeralAgent: () => () => undefined }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => mockLocalize,
+  useAuthContext: () => ({ user: { id: 'user-1' } }),
 }));
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => mockLocalize }));
 
@@ -88,55 +91,58 @@ function setup(
     },
   };
   const store = options.store ?? createStore();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   store.set(activeGenerationCreatedAtByConvoId(conversationId), 1000);
   store.set(pendingApprovalActionFamily(conversationId), pending);
   const view = render(
-    <RecoilRoot>
-      <Provider store={store}>
-        <ChatContext.Provider
-          value={
-            {
-              conversation: {
-                conversationId,
-                endpoint: 'agents',
-                agent_id: 'agent-1',
-              },
-            } as React.ContextType<typeof ChatContext>
-          }
-        >
-          <InteractionHost key={conversationId}>
-            {options.work && (
-              <>
-                <input aria-label="Chat composer" />
-                <InteractionPanel
-                  title="Edit work"
-                  target="WO #1201"
-                  surfaceKey="work"
-                  onClose={jest.fn()}
-                >
-                  <input aria-label="Work draft" defaultValue="Unsaved repair" />
-                  <input aria-label="Work evidence" type="file" />
-                </InteractionPanel>
-              </>
-            )}
-            <LiveApprovalProvider conversationId={conversationId}>
-              {thread && (
-                <div data-testid="thread-approval">
-                  <ToolApproval
-                    approval={{ actionId: pending.actionId, allowed_decisions: allowed }}
-                    toolCallId="call-1"
-                    toolName={name}
-                    args={args}
-                  />
-                </div>
+    <QueryClientProvider client={queryClient}>
+      <RecoilRoot>
+        <Provider store={store}>
+          <ChatContext.Provider
+            value={
+              {
+                conversation: {
+                  conversationId,
+                  endpoint: 'agents',
+                  agent_id: 'agent-1',
+                },
+              } as React.ContextType<typeof ChatContext>
+            }
+          >
+            <InteractionHost key={conversationId}>
+              {options.work && (
+                <>
+                  <input aria-label="Chat composer" />
+                  <InteractionPanel
+                    title="Edit work"
+                    target="WO #1201"
+                    surfaceKey="work"
+                    onClose={jest.fn()}
+                  >
+                    <input aria-label="Work draft" defaultValue="Unsaved repair" />
+                    <input aria-label="Work evidence" type="file" />
+                  </InteractionPanel>
+                </>
               )}
-              <PendingToolApprovalPanel conversationId={conversationId} />
-              <PendingToolApprovalButton conversationId={conversationId} />
-            </LiveApprovalProvider>
-          </InteractionHost>
-        </ChatContext.Provider>
-      </Provider>
-    </RecoilRoot>,
+              <LiveApprovalProvider conversationId={conversationId}>
+                {thread && (
+                  <div data-testid="thread-approval">
+                    <ToolApproval
+                      approval={{ actionId: pending.actionId, allowed_decisions: allowed }}
+                      toolCallId="call-1"
+                      toolName={name}
+                      args={args}
+                    />
+                  </div>
+                )}
+                <PendingToolApprovalPanel conversationId={conversationId} />
+                <PendingToolApprovalButton conversationId={conversationId} />
+              </LiveApprovalProvider>
+            </InteractionHost>
+          </ChatContext.Provider>
+        </Provider>
+      </RecoilRoot>
+    </QueryClientProvider>,
   );
   if (name === 'leaf_company_whatsapp_send' && options.autoOpen !== false)
     fireEvent.click(screen.getByTestId('pending-tool-approval-button'));
@@ -144,6 +150,15 @@ function setup(
 }
 
 beforeEach(() => mockSubmit.mockClear());
+
+async function reviewPhoto(container: HTMLElement = document.body) {
+  fireEvent.click(within(container).getByRole('button', { name: 'View selected photo' }));
+  const image = await within(container).findByRole('img', {
+    name: 'WhatsApp photo selected for this message',
+  });
+  fireEvent.load(image);
+  fireEvent.click(within(container).getByRole('button', { name: 'I reviewed this photo' }));
+}
 
 test('another conversation cannot inherit the open surface or human-edited decision', () => {
   const first = setup();
@@ -359,7 +374,124 @@ test('parser accepts only exact send tool object and never invents missing field
   expect(whatsappDraft('leaf_company_whatsapp_send', '[]')).toBeNull();
   expect(whatsappDraft('leaf_company_whatsapp_read', original)).toBeNull();
   expect(whatsappDraft('leaf_company_whatsapp_send', { chatId: ' ' })).toBeNull();
+  expect(
+    whatsappDraft('leaf_company_whatsapp_send', { ...original, imageFileId: null }),
+  ).toBeNull();
   expect(validWhatsAppDraftText('  fine\n')).toBe(true);
+  expect(validWhatsAppDraftText('', true)).toBe(true);
+  expect(validWhatsAppDraftText('  ')).toBe(false);
+});
+
+test('photo review requires seeing the selected image and preserves it when the caption is edited', async () => {
+  const photo = { ...original, imageFileId: 'current-photo-id' };
+  jest
+    .spyOn(dataService, 'getFileDownload')
+    .mockResolvedValue({ data: new Blob(['photo']) } as never);
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: jest.fn(() => 'blob:photo'),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
+  setup(photo);
+  expect(
+    screen.getByText('Photo from this message (kept fixed while editing the caption)'),
+  ).toBeVisible();
+  const send = screen.getByRole('button', { name: 'Send message' });
+  expect(send).toBeDisabled();
+  await reviewPhoto();
+  expect(send).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+  const editor = screen.getByRole('textbox', { name: 'Message text' });
+  fireEvent.change(editor, { target: { value: '' } });
+  expect(editor).toHaveValue('');
+  expect(send).toBeEnabled();
+  fireEvent.click(send);
+  expect(mockSubmit.mock.calls[0][0].decisions).toEqual([
+    {
+      tool_call_id: 'call-1',
+      decision: 'edit',
+      editedArguments: { ...photo, text: '' },
+      photoReviewed: true,
+    },
+  ]);
+});
+
+test('approving a photo requires loading its exact preview before submitting the review attestation', async () => {
+  const photo = { ...original, imageFileId: 'current-photo-id' };
+  jest
+    .spyOn(dataService, 'getFileDownload')
+    .mockResolvedValue({ data: new Blob(['photo']) } as never);
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: jest.fn(() => 'blob:photo'),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
+  setup(photo);
+  expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+  await reviewPhoto();
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  expect(mockSubmit.mock.calls[0][0].decisions).toEqual([
+    {
+      tool_call_id: 'call-1',
+      decision: 'edit',
+      editedArguments: { ...photo },
+      photoReviewed: true,
+    },
+  ]);
+});
+
+test('each photo in a multi-message approval must be loaded before sending', async () => {
+  const first = { ...original, imageFileId: 'photo-1' };
+  const second = { ...original, chatId: '60123456789@s.whatsapp.net', imageFileId: 'photo-2' };
+  jest
+    .spyOn(dataService, 'getFileDownload')
+    .mockResolvedValue({ data: new Blob(['photo']) } as never);
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: jest.fn(() => 'blob:photo'),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
+  setup(first, 'leaf_company_whatsapp_send', ['approve', 'reject', 'edit'], false, {
+    additional: [{ name: 'leaf_company_whatsapp_send', tool_call_id: 'call-2', arguments: second }],
+  });
+  const send = screen.getByRole('button', { name: 'Approve and send all included messages' });
+  expect(send).toBeDisabled();
+  const firstSection = screen.getByRole('heading', { name: '123@g.us' }).parentElement!;
+  const secondSection = screen.getByRole('heading', { name: '+60123456789' }).parentElement!;
+  await reviewPhoto(firstSection);
+  expect(send).toBeDisabled();
+  await reviewPhoto(secondSection);
+  expect(send).toBeEnabled();
+});
+
+test('photo review does not carry over to a new pending action that reuses its tool call ID', async () => {
+  const photo = { ...original, imageFileId: 'photo-1' };
+  jest
+    .spyOn(dataService, 'getFileDownload')
+    .mockResolvedValue({ data: new Blob(['photo']) } as never);
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: jest.fn(() => 'blob:photo'),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
+  const { store, pending } = setup(photo);
+  await reviewPhoto();
+  expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+  const toolPayload = pending.payload as Agents.ToolApprovalInterruptPayload;
+  const request = toolPayload.action_requests[0];
+  act(() =>
+    store.set(pendingApprovalActionFamily('conversation-1'), {
+      ...pending,
+      actionId: 'action-2',
+      payload: {
+        ...toolPayload,
+        action_requests: [{ ...request, arguments: { ...photo, imageFileId: 'photo-2' } }],
+      },
+    }),
+  );
+  fireEvent.click(screen.getByTestId('pending-tool-approval-button'));
+  expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'View selected photo' })).toBeVisible();
 });
 
 test('collapse and reopen preserves the human draft without changing the original preview', () => {

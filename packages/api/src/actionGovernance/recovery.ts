@@ -5,6 +5,19 @@ import type { WhatsAppExecutionIdentity } from './identity';
 import { FoundationError } from '../leaf/foundation/types';
 import { whatsappActionToolNames } from './approval';
 
+export const actionPhotoEvidence = z
+  .object({
+    fileId: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((value) => value === value.trim() && !value.includes('\0')),
+    mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'image/gif']),
+    byteLength: z.number().int().positive().safe(),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+
 export const actionPlanMetadata = z
   .object({
     responseMessageId: z.string().min(1),
@@ -13,6 +26,7 @@ export const actionPlanMetadata = z
     agentId: z.string().min(1),
     nativeTenantId: z.string().min(1).nullable(),
     generationTenantId: z.string().min(1).nullable(),
+    photoEvidence: actionPhotoEvidence.optional(),
   })
   .strict();
 

@@ -39,10 +39,16 @@ function toSdkDecision(resolution: Agents.ToolApprovalResolution): ToolApprovalD
       return { type: 'approve' };
     case 'reject':
       return { type: 'reject', reason: resolution.reason };
-    case 'edit':
+    case 'edit': {
       // `editedArguments` is required for edit on the wire; default to {} so a
       // malformed payload re-runs the tool with empty args rather than throwing.
-      return { type: 'edit', updatedInput: resolution.editedArguments ?? {} };
+      const edit: ToolApprovalDecision = {
+        type: 'edit',
+        updatedInput: resolution.editedArguments ?? {},
+      };
+      if (resolution.photoReviewed === true) Object.assign(edit, { photoReviewed: true });
+      return edit;
+    }
     case 'respond':
       return { type: 'respond', responseText: resolution.responseText ?? '' };
     default:

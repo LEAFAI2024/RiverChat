@@ -35,6 +35,12 @@ describe('mapToolApprovalResolutions', () => {
       { tool_call_id: 'b', decision: 'reject', reason: 'no' },
       { tool_call_id: 'c', decision: 'edit', editedArguments: { x: 1 } },
       { tool_call_id: 'd', decision: 'respond', responseText: 'done' },
+      {
+        tool_call_id: 'e',
+        decision: 'edit',
+        editedArguments: { x: 2 },
+        photoReviewed: true,
+      },
     ];
 
     expect(mapToolApprovalResolutions(resolutions)).toEqual({
@@ -42,6 +48,7 @@ describe('mapToolApprovalResolutions', () => {
       b: { type: 'reject', reason: 'no' },
       c: { type: 'edit', updatedInput: { x: 1 } },
       d: { type: 'respond', responseText: 'done' },
+      e: { type: 'edit', updatedInput: { x: 2 }, photoReviewed: true },
     });
   });
 

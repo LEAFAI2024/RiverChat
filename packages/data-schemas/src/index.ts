@@ -41,6 +41,8 @@ export type {
 export {
   createOwnedNativeUserInstructionResolver,
   createOwnedNativeUserInstructionMethods,
+  createOwnedNativeInstructionImageResolver,
+  createOwnedNativeInstructionImageMethods,
 } from './methods/nativeActionSource';
 export {
   WhatsAppActionOutbox,

@@ -2,6 +2,7 @@ import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import type { WhatsAppActionPort } from './action-tools';
 import { createWhatsAppActionTools } from './action-tools';
 import { FoundationError } from '../foundation/types';
+import { whatsappSendActionSchema } from './inputs';
 
 const accountId = '9f5036fd-0e12-4d36-8dce-8ef9a761e299';
 const groupId = '764';
@@ -61,6 +62,25 @@ async function invoke(
 }
 
 describe('request-owned WhatsApp action tool factory with the real SDK', () => {
+  test('photo-only actions preserve an empty caption and require a server-verified image identifier', () => {
+    const photo = { groupId, accountId, chatId, text: '', imageFileId: 'user-photo-id' };
+    expect(whatsappSendActionSchema.parse(photo)).toEqual(photo);
+    expect(
+      whatsappSendActionSchema.safeParse({ groupId, accountId, chatId, text: '' }).success,
+    ).toBe(false);
+    expect(whatsappSendActionSchema.safeParse({ ...photo, imageFileId: ' ' }).success).toBe(false);
+    expect(whatsappSendActionSchema.safeParse({ ...photo, imageFileId: '\0' }).success).toBe(false);
+  });
+  test.each(['', 'Caption'])(
+    'real SDK tool sends a verified photo reference with caption %j through its server port',
+    async (text) => {
+      const port = jest.fn(async () => ({ success: true }));
+      const send = createWhatsAppActionTools(port, agentId, limit)[3];
+      const photo = { groupId, accountId, chatId, text, imageFileId: 'user-photo-id' };
+      expect(JSON.parse(await invoke(send, photo))).toEqual({ success: true });
+      expect(port).toHaveBeenCalledWith('send', photo, expect.any(Object), limit);
+    },
+  );
   test('returns exact finalized approval evidence to the model without changing the proposed tool call', async () => {
     const finalText = '  Human-approved final text\nwith whitespace  ';
     const receipt = {

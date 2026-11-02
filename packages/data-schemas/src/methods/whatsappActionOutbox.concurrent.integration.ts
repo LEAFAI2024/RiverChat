@@ -159,6 +159,21 @@ test('a started read may first be unconfirmed, then resolve to one completed def
   assert.equal(rows.filter(definitive).length, 1);
   assert.equal(rows.filter((row) => row.eventType === 'action_unconfirmed').length, 1);
 });
+test('a pre-plan failure preserves a committed dispatch fence and leaves terminal selection to the sender', async () => {
+  const started = event('action_started', 'running');
+  await outbox.enqueueEvents({ ...owner, events: [started] });
+
+  const result = await outbox.settleAction({
+    ...owner,
+    ...pair('cancelled'),
+    preserveStarted: true,
+  });
+
+  assert.equal(result.eventId, started.eventId);
+  const rows = await history();
+  assert.equal(rows.filter(definitive).length, 0);
+  assert.equal(rows.filter((row) => row.eventType === 'report_recorded').length, 0);
+});
 test('completion committed before cancellation remains authoritative with immutable receipt', async () => {
   const completed = await settle(pair('completed'));
   const winner = await settle(pair('cancelled'), outbox, pair('unconfirmed'));

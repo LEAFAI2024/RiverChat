@@ -164,8 +164,15 @@ function result(row: SendRow): WhatsAppSendStatus {
   };
 }
 
-function requestHash(input: WhatsAppSendRequest): string {
+function requestHash(input: WhatsAppSendRequest, stableAttachmentIdentity?: string): string {
   if (!whatsappSendInputSchema.safeParse(input).success)
+    throw new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_INPUT_INVALID');
+  if (
+    stableAttachmentIdentity !== undefined &&
+    (!input.attachment ||
+      input.attachment.voice ||
+      !/^[a-f0-9]{64}$/.test(stableAttachmentIdentity))
+  )
     throw new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_INPUT_INVALID');
   const fields =
     input.replyTo === undefined && input.mentions === undefined && input.attachment === undefined
@@ -176,7 +183,7 @@ function requestHash(input: WhatsAppSendRequest): string {
           input.replyTo?.messageId ?? null,
           input.replyTo?.senderId ?? null,
           input.mentions ?? null,
-          input.attachment?.uploadId ?? null,
+          stableAttachmentIdentity ?? input.attachment?.uploadId ?? null,
         ];
   const content =
     input.forward || input.attachment?.voice
@@ -533,9 +540,10 @@ export class WhatsAppManualSend {
     assertReady: (binding: WhatsAppBinding) => Promise<void>,
     audit?: WhatsAppSendAudit,
     access?: WhatsAppOperationAccess,
+    stableAttachmentIdentity?: string,
   ): Promise<WhatsAppSendResult> {
     const values = scope(binding, access);
-    const hash = requestHash(input);
+    const hash = requestHash(input, stableAttachmentIdentity);
     if (
       access &&
       (input.attachment?.voice ||
@@ -550,149 +558,176 @@ export class WhatsAppManualSend {
     let resolvedInput = input;
     let attachment: WhatsAppResolvedUpload | undefined;
     let forward: WhatsAppForwardEvidence | undefined;
-    const replay = await this.transaction(async (client) => {
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
-        JSON.stringify(['manual-send', ...values, input.clientRequestId]),
-      ]);
-      await authorize(client);
-      await this.verifyApproval(client, binding, input);
-      const previous = await this.readReplay(client, binding, input, hash, authorize, access);
-      if (previous) return previous;
-      if (access) await access.assertChat(client, input.chatId);
-      else {
-        const chat = await client.query<{ chat_id: string }>(
-          `SELECT c.chat_id FROM leaf_whatsapp.chats c JOIN leaf_whatsapp.accounts a
+    let replay: WhatsAppSendResult | undefined;
+    try {
+      replay = await this.transaction(async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+          JSON.stringify(['manual-send', ...values, input.clientRequestId]),
+        ]);
+        await authorize(client);
+        await this.verifyApproval(client, binding, input);
+        const previous = await this.readReplay(client, binding, input, hash, authorize, access);
+        if (previous) return previous;
+        if (access) await access.assertChat(client, input.chatId);
+        else {
+          const chat = await client.query<{ chat_id: string }>(
+            `SELECT c.chat_id FROM leaf_whatsapp.chats c JOIN leaf_whatsapp.accounts a
           USING (tenant_id,river_user_id,account_id)
           WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3 AND c.chat_id=$4
             AND a.source_account_ref=$5 FOR SHARE OF c,a`,
-          [...values, input.chatId, binding.storePath],
-        );
-        if (chat.rows.length !== 1)
-          throw new WhatsAppSendNotDispatchedError('WHATSAPP_CHAT_NOT_FOUND');
-      }
-      try {
-        resolvedInput = await this.validateOptions(client, binding, input);
-        if (input.forward) forward = await validateWhatsAppForward(client, binding, input.forward);
-      } catch (error) {
-        // This classification is only before the durable dispatch fence; unknown failures stay locked.
-        if (
-          error instanceof FoundationError &&
-          [
-            'WHATSAPP_GROUP_ID_INVALID',
-            'WHATSAPP_GROUP_NOT_FOUND',
-            'WHATSAPP_GROUP_SOURCE_INVALID',
-            'WHATSAPP_SOURCE_UNAVAILABLE',
-            'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED',
-            'WHATSAPP_SOURCE_READ_FAILED',
-            'WHATSAPP_SOURCE_OWNERSHIP_INVALID',
-            'WHATSAPP_FORWARD_NOT_FOUND',
-            'WHATSAPP_FORWARD_SOURCE_INVALID',
-            'WHATSAPP_FORWARD_SOURCE_CHANGED',
-            'WHATSAPP_FORWARD_TYPE_UNSUPPORTED',
-            'WHATSAPP_FORWARD_MEDIA_INVALID',
-            'WHATSAPP_INVALID_SOURCE_BATCH',
-            'WHATSAPP_SEND_INPUT_INVALID',
-          ].includes(error.code)
-        )
-          throw new WhatsAppSendNotDispatchedError(error.code);
-        throw error;
-      }
-      if (input.attachment && this.uploads) {
-        try {
-          attachment = await this.uploads.resolve(
-            client,
-            binding,
-            input.attachment.uploadId,
-            input.chatId,
-            input.clientRequestId,
-            true,
-            input.attachment.voice === true,
-            access,
+            [...values, input.chatId, binding.storePath],
           );
+          if (chat.rows.length !== 1)
+            throw new WhatsAppSendNotDispatchedError('WHATSAPP_CHAT_NOT_FOUND');
+        }
+        try {
+          resolvedInput = await this.validateOptions(client, binding, input);
+          if (input.forward)
+            forward = await validateWhatsAppForward(client, binding, input.forward);
         } catch (error) {
-          // Only known validation failures here prove there is no committed dispatch fence.
+          // This classification is only before the durable dispatch fence; unknown failures stay locked.
           if (
             error instanceof FoundationError &&
             [
-              'WHATSAPP_UPLOAD_NOT_FOUND',
-              'WHATSAPP_UPLOAD_CHANGED',
-              'WHATSAPP_UPLOAD_INPUT_INVALID',
-              'WHATSAPP_UPLOAD_BYTES_INVALID',
-              'WHATSAPP_UPLOAD_TYPE_UNSUPPORTED',
-              'WHATSAPP_UPLOAD_PATH_UNSAFE',
-              'WHATSAPP_UPLOAD_ROOT_UNSAFE',
-              'WHATSAPP_UPLOAD_CONFIG_INVALID',
-              'WHATSAPP_VOICE_TYPE_UNSUPPORTED',
-              'WHATSAPP_VOICE_BYTES_INVALID',
+              'WHATSAPP_GROUP_ID_INVALID',
+              'WHATSAPP_GROUP_NOT_FOUND',
+              'WHATSAPP_GROUP_SOURCE_INVALID',
+              'WHATSAPP_SOURCE_UNAVAILABLE',
+              'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED',
+              'WHATSAPP_SOURCE_READ_FAILED',
+              'WHATSAPP_SOURCE_OWNERSHIP_INVALID',
+              'WHATSAPP_FORWARD_NOT_FOUND',
+              'WHATSAPP_FORWARD_SOURCE_INVALID',
+              'WHATSAPP_FORWARD_SOURCE_CHANGED',
+              'WHATSAPP_FORWARD_TYPE_UNSUPPORTED',
+              'WHATSAPP_FORWARD_MEDIA_INVALID',
+              'WHATSAPP_INVALID_SOURCE_BATCH',
+              'WHATSAPP_SEND_INPUT_INVALID',
             ].includes(error.code)
           )
             throw new WhatsAppSendNotDispatchedError(error.code);
           throw error;
         }
-      }
-      await authorize(client);
-      if (!input.approvedReply) {
-        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
-          JSON.stringify(['manual-send-content', ...values, hash]),
-        ]);
-        const unresolvedDuplicate = await client.query<{
-          client_request_id: string;
-          actor_user_id: string | null;
-        }>(
-          `SELECT client_request_id,actor_user_id FROM leaf_whatsapp.manual_sends
+        if (input.attachment && this.uploads) {
+          try {
+            attachment = await this.uploads.resolve(
+              client,
+              binding,
+              input.attachment.uploadId,
+              input.chatId,
+              input.clientRequestId,
+              true,
+              input.attachment.voice === true,
+              access,
+            );
+          } catch (error) {
+            // Only known validation failures here prove there is no committed dispatch fence.
+            if (
+              error instanceof FoundationError &&
+              [
+                'WHATSAPP_UPLOAD_NOT_FOUND',
+                'WHATSAPP_UPLOAD_CHANGED',
+                'WHATSAPP_UPLOAD_INPUT_INVALID',
+                'WHATSAPP_UPLOAD_BYTES_INVALID',
+                'WHATSAPP_UPLOAD_TYPE_UNSUPPORTED',
+                'WHATSAPP_UPLOAD_PATH_UNSAFE',
+                'WHATSAPP_UPLOAD_ROOT_UNSAFE',
+                'WHATSAPP_UPLOAD_CONFIG_INVALID',
+                'WHATSAPP_VOICE_TYPE_UNSUPPORTED',
+                'WHATSAPP_VOICE_BYTES_INVALID',
+              ].includes(error.code)
+            )
+              throw new WhatsAppSendNotDispatchedError(error.code);
+            throw error;
+          }
+        }
+        await authorize(client);
+        if (!input.approvedReply) {
+          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+            JSON.stringify(['manual-send-content', ...values, hash]),
+          ]);
+          const unresolvedDuplicate = await client.query<{
+            client_request_id: string;
+            actor_user_id: string | null;
+          }>(
+            `SELECT client_request_id,actor_user_id FROM leaf_whatsapp.manual_sends
            WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
              AND chat_id=$4 AND input_hash=$5 AND client_request_id<>$6
              AND state IN ('uncertain','dispatching')
            LIMIT 1`,
-          [...values, input.chatId, hash, input.clientRequestId],
-        );
-        if (unresolvedDuplicate.rowCount)
-          throw new WhatsAppSendNotDispatchedError(
-            'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
-            !access?.gui || unresolvedDuplicate.rows[0].actor_user_id === access.actor.riverUserId
-              ? unresolvedDuplicate.rows[0].client_request_id
-              : undefined,
+            [...values, input.chatId, hash, input.clientRequestId],
           );
-      }
-      const claim = await client.query<{ started_at: Date }>(
-        `INSERT INTO leaf_whatsapp.manual_sends
+          if (unresolvedDuplicate.rowCount)
+            throw new WhatsAppSendNotDispatchedError(
+              'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
+              !access?.gui || unresolvedDuplicate.rows[0].actor_user_id === access.actor.riverUserId
+                ? unresolvedDuplicate.rows[0].client_request_id
+                : undefined,
+            );
+        }
+        const claim = await client.query<{ started_at: Date }>(
+          `INSERT INTO leaf_whatsapp.manual_sends
         (tenant_id,river_user_id,account_id,client_request_id,chat_id,input_hash,source_account_ref,
          forward_source,approved_reply_id,approved_reply_conversation_id,
          approved_reply_assistant_message_id,state)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'dispatching')
         ${input.approvedReply ? 'ON CONFLICT DO NOTHING' : ''} RETURNING started_at`,
-        [
-          ...values,
-          input.clientRequestId,
-          input.chatId,
-          hash,
-          operationSource(binding, access),
-          forward === undefined ? null : JSON.stringify(forward),
-          input.approvedReply?.approvalId ?? null,
-          input.approvedReply?.conversationId ?? null,
-          input.approvedReply?.assistantMessageId ?? null,
-        ],
-      );
-      if (input.approvedReply && claim.rowCount !== 1)
-        throw new FoundationError('WHATSAPP_SEND_APPROVED_REPLY_ALREADY_CLAIMED');
-      if (claim.rowCount !== 1) throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
-      if (access)
-        await recordWhatsAppSendActor(client, {
-          tenantId: binding.tenantId,
-          storageOwnerId: binding.riverUserId,
-          accountId: binding.accountId,
-          clientRequestId: input.clientRequestId,
-          actorUserId: access.actor.riverUserId,
-        });
-      if (audit)
-        await audit.onFence(client, {
-          clientRequestId: input.clientRequestId,
-          chatId: input.chatId,
-          startedAt: claim.rows[0].started_at.toISOString(),
-        });
-      return undefined;
-    });
-    if (replay) return replay;
+          [
+            ...values,
+            input.clientRequestId,
+            input.chatId,
+            hash,
+            operationSource(binding, access),
+            forward === undefined ? null : JSON.stringify(forward),
+            input.approvedReply?.approvalId ?? null,
+            input.approvedReply?.conversationId ?? null,
+            input.approvedReply?.assistantMessageId ?? null,
+          ],
+        );
+        if (input.approvedReply && claim.rowCount !== 1)
+          throw new FoundationError('WHATSAPP_SEND_APPROVED_REPLY_ALREADY_CLAIMED');
+        if (claim.rowCount !== 1) throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
+        if (access)
+          await recordWhatsAppSendActor(client, {
+            tenantId: binding.tenantId,
+            storageOwnerId: binding.riverUserId,
+            accountId: binding.accountId,
+            clientRequestId: input.clientRequestId,
+            actorUserId: access.actor.riverUserId,
+          });
+        if (audit)
+          await audit.onFence(client, {
+            clientRequestId: input.clientRequestId,
+            chatId: input.chatId,
+            startedAt: claim.rows[0].started_at.toISOString(),
+          });
+        return undefined;
+      });
+    } catch (error) {
+      if (error instanceof WhatsAppSendNotDispatchedError) throw error;
+      const code =
+        error instanceof FoundationError && /^[A-Z][A-Z0-9_]+$/.test(error.code)
+          ? error.code
+          : 'WHATSAPP_SEND_PRE_DISPATCH_FAILED';
+      throw new WhatsAppSendNotDispatchedError(code);
+    }
+    if (replay) {
+      if (input.attachment && this.uploads) {
+        try {
+          await this.uploads.cancel(binding, input.attachment.uploadId, authorize, false, access);
+        } catch (error) {
+          // The durable replay proves the send result; an expired fresh ticket is already clean.
+          if (
+            !(
+              error instanceof FoundationError &&
+              ['WHATSAPP_UPLOAD_BOUND', 'WHATSAPP_UPLOAD_NOT_FOUND'].includes(error.code)
+            )
+          )
+            throw error;
+        }
+      }
+      return replay;
+    }
     let dispatched = false;
     let acknowledgement: WhatsAppSendAcknowledgement;
     try {
@@ -871,9 +906,10 @@ export class WhatsAppManualSend {
     input: WhatsAppSendRequest,
     authorize: WhatsAppSendAuthorize,
     access?: WhatsAppOperationAccess,
+    stableAttachmentIdentity?: string,
   ): Promise<WhatsAppSendResult | undefined> {
     const values = scope(binding, access);
-    const hash = requestHash(input);
+    const hash = requestHash(input, stableAttachmentIdentity);
     return this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
         JSON.stringify(['manual-send', ...values, input.clientRequestId]),

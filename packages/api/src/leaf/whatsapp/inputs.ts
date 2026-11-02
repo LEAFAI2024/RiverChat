@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-/** One technical contract for the proposed and human-confirmed text; content risk is not a send veto. */
+/** The server must independently authorize an image ID against the user's exact instruction. */
 export const whatsappSendActionSchema: z.ZodType<WhatsAppSendAction> = z
   .object({
     groupId: z.string().regex(/^[1-9][0-9]*$/),
@@ -9,16 +9,23 @@ export const whatsappSendActionSchema: z.ZodType<WhatsAppSendAction> = z
     chatId: z.string().regex(/^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/),
     text: z
       .string()
-      .min(1)
       .max(65536)
-      .refine((value) => !value.includes('\0') && value.trim().length > 0),
+      .refine((value) => !value.includes('\0')),
+    imageFileId: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((value) => value === value.trim() && !value.includes('\0'))
+      .optional(),
   })
-  .strict();
+  .strict()
+  .refine((value) => value.text.trim().length > 0 || value.imageFileId !== undefined);
 
 export type WhatsAppSendAction = {
   groupId: string;
   accountId: string;
   chatId: string;
   text: string;
+  imageFileId?: string;
   policyVersion?: number;
 };

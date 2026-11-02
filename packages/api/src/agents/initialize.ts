@@ -2977,6 +2977,26 @@ export async function initializeAgent(
       user: String(file.user),
       ...(file._id == null ? {} : { _id: String(file._id) }),
     }));
+  if (
+    isLeafRequest &&
+    isInitialAgent &&
+    typeof res?.locals?.leafWhatsAppActionPort === 'function'
+  ) {
+    const imageIds = currentRequestAttachments
+      .filter(
+        (file) =>
+          typeof file.file_id === 'string' &&
+          /^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/.test(file.file_id) &&
+          ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type ?? '') &&
+          isModelBoundAttachmentFile(file),
+      )
+      .map((file) => file.file_id);
+    if (imageIds.length > 0)
+      appendAdditionalInstructions(
+        agent,
+        `Current user-message image file IDs authorized for WhatsApp photo sending: ${imageIds.join(', ')}. Use one of these exact IDs only when the user asks to send an attached image; never invent or substitute a file ID. The server independently verifies the selected image against the persisted user instruction.`,
+      );
+  }
 
   const compatibilityAttachments =
     finalAttachments.length > 0

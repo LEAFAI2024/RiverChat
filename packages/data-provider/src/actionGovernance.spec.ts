@@ -1,4 +1,5 @@
 import { actionLogItemSchema, actionPolicyInputSchema } from './actionGovernance';
+import { actionGovernanceConfigSchema } from './actionConfig';
 
 const instruction = {
   eventId: 'event-1',
@@ -32,7 +33,11 @@ test.each([
   expect(actionLogItemSchema.safeParse(event).success).toBe(false);
 });
 test('a durable manual request does not claim a chat conversation or human authorship provenance', () => {
-  const { conversationId, instructionMessageId, ...request } = instruction;
+  const {
+    conversationId: _conversationId,
+    instructionMessageId: _instructionMessageId,
+    ...request
+  } = instruction;
   expect(
     actionLogItemSchema.safeParse({
       ...request,
@@ -85,4 +90,12 @@ test('requires configured policy values rather than creating default scores', ()
   expect(actionPolicyInputSchema.safeParse({ scopeType: 'project', scopeId: '764' }).success).toBe(
     false,
   );
+});
+test('photo sends stay disabled until the API rollout is explicitly complete', () => {
+  expect(actionGovernanceConfigSchema.parse({}).whatsAppActions.photoSendEnabled).toBe(false);
+  expect(
+    actionGovernanceConfigSchema.parse({
+      whatsAppActions: { photoSendEnabled: true },
+    }).whatsAppActions.photoSendEnabled,
+  ).toBe(true);
 });

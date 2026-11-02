@@ -1,5 +1,7 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Button, Checkbox, Textarea } from '@librechat/client';
+import { dataService, DynamicQueryKeys } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import {
@@ -10,8 +12,12 @@ import {
 } from './whatsapp';
 import { useApprovalContext, useResumeSubmit } from '../Messages/Content/ApprovalContext';
 import InteractionPanel from '~/components/InteractionPanel';
-import { useLocalize } from '~/hooks';
+import { useAuthContext, useLocalize } from '~/hooks';
 import WhatsAppMark from './Mark';
+
+function photoReviewKey(actionId: string, toolCallId: string, fileId: string): string {
+  return JSON.stringify([actionId, toolCallId, fileId]);
+}
 
 /** Human review uses the native action envelope; closing never submits a decision. */
 export default function WhatsAppDraft({
@@ -31,6 +37,7 @@ export default function WhatsAppDraft({
     isActionCurrent,
   } = useApprovalContext();
   const { submitToolApproval } = useResumeSubmit();
+  const [reviewedPhotos, setReviewedPhotos] = useState<Set<string>>(() => new Set());
   const reviews = useMemo(
     () =>
       action.payload.action_requests.map((request) => {
@@ -59,26 +66,41 @@ export default function WhatsAppDraft({
     const retained = getDecision(action.actionId, request.tool_call_id);
     if (retained?.decision === 'reject')
       return config.allowed_decisions.includes('reject') ? retained : null;
+    if (
+      draft?.imageFileId !== undefined &&
+      !reviewedPhotos.has(photoReviewKey(action.actionId, request.tool_call_id, draft.imageFileId))
+    )
+      return null;
     const editing = getDecisionDraft(action.actionId, request.tool_call_id);
     if (editing?.active === 'edit') {
       if (
         !draft ||
         !config.allowed_decisions.includes('edit') ||
-        !validWhatsAppDraftText(editing.editText)
+        !validWhatsAppDraftText(editing.editText, draft.imageFileId !== undefined)
       )
         return null;
-      return {
+      const decision: Agents.ToolApprovalResolution = {
         tool_call_id: request.tool_call_id,
         decision: 'edit',
-        editedArguments: { ...draft, text: editing.editText },
+        editedArguments: {
+          ...draft,
+          text: editing.editText,
+        },
       };
+      if (draft.imageFileId !== undefined) Object.assign(decision, { photoReviewed: true });
+      return decision;
     }
-    if (
-      !draft ||
-      !validWhatsAppDraftText(draft.text) ||
-      !config.allowed_decisions.includes('approve')
-    )
-      return null;
+    if (!draft || !validWhatsAppDraftText(draft.text, draft.imageFileId !== undefined)) return null;
+    if (draft.imageFileId !== undefined) {
+      if (!config.allowed_decisions.includes('edit')) return null;
+      const decision: Agents.ToolApprovalResolution = {
+        tool_call_id: request.tool_call_id,
+        decision: 'edit',
+        editedArguments: { ...draft },
+      };
+      return Object.assign(decision, { photoReviewed: true });
+    }
+    if (!config.allowed_decisions.includes('approve')) return null;
     return { tool_call_id: request.tool_call_id, decision: 'approve' };
   };
   const canSend =
@@ -127,6 +149,7 @@ export default function WhatsAppDraft({
       <div className="space-y-3">
         {reviews.map(({ request, config, draft }) => {
           const form = getDecisionDraft(action.actionId, request.tool_call_id);
+          const photoFileId = draft?.imageFileId;
           const editing = form?.active === 'edit';
           const excluded =
             getDecision(action.actionId, request.tool_call_id)?.decision === 'reject';
@@ -145,7 +168,9 @@ export default function WhatsAppDraft({
                       maxLength={65536}
                       disabled={locked || excluded}
                       aria-label={localize('com_ui_whatsapp_approval_text')}
-                      aria-invalid={!validWhatsAppDraftText(form.editText)}
+                      aria-invalid={
+                        !validWhatsAppDraftText(form.editText, draft.imageFileId !== undefined)
+                      }
                       onChange={(event) =>
                         setDecisionDraft(action.actionId, request.tool_call_id, {
                           ...form,
@@ -160,6 +185,21 @@ export default function WhatsAppDraft({
                         {draft.text}
                       </p>
                     </div>
+                  )}
+                  {typeof photoFileId === 'string' && (
+                    <WhatsAppPhotoPreview
+                      fileId={photoFileId}
+                      reviewed={reviewedPhotos.has(
+                        photoReviewKey(action.actionId, request.tool_call_id, photoFileId),
+                      )}
+                      onLoaded={() =>
+                        setReviewedPhotos((current) =>
+                          new Set(current).add(
+                            photoReviewKey(action.actionId, request.tool_call_id, photoFileId),
+                          ),
+                        )
+                      }
+                    />
                   )}
                   {config?.allowed_decisions.includes('edit') && !editing && (
                     <Button
@@ -178,9 +218,10 @@ export default function WhatsAppDraft({
                       {localize('com_ui_whatsapp_edit_message')}
                     </Button>
                   )}
-                  {editing && !validWhatsAppDraftText(form.editText) && (
-                    <p role="alert">{localize('com_ui_whatsapp_invalid_message')}</p>
-                  )}
+                  {editing &&
+                    !validWhatsAppDraftText(form.editText, draft.imageFileId !== undefined) && (
+                      <p role="alert">{localize('com_ui_whatsapp_invalid_message')}</p>
+                    )}
                 </>
               ) : (
                 <p role="alert">{localize('com_ui_whatsapp_draft_unavailable')}</p>
@@ -233,5 +274,108 @@ export default function WhatsAppDraft({
         </div>
       </div>
     </InteractionPanel>
+  );
+}
+
+function WhatsAppPhotoPreview({
+  fileId,
+  reviewed,
+  onLoaded,
+}: {
+  fileId: string;
+  reviewed: boolean;
+  onLoaded: () => void;
+}) {
+  const localize = useLocalize();
+  const { user } = useAuthContext();
+  const userId = user?.id;
+  const [previewUrl, setPreviewUrl] = useState<string>();
+  const [imageReady, setImageReady] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
+  const photo = useQuery({
+    queryKey: DynamicQueryKeys.whatsappActionPhotoPreview(userId ?? '', fileId),
+    queryFn: async () => {
+      if (!userId) throw new Error('User session unavailable');
+      const response = await dataService.getFileDownload(userId, fileId);
+      return response.data as Blob;
+    },
+    enabled: false,
+    retry: false,
+    staleTime: 0,
+  });
+
+  useEffect(() => {
+    if (!photo.data) return;
+    const url = window.URL.createObjectURL(photo.data);
+    setPreviewUrl(url);
+    return () => window.URL.revokeObjectURL(url);
+  }, [photo.data]);
+
+  if (previewUrl) {
+    return (
+      <figure className="space-y-2">
+        <img
+          src={previewUrl}
+          alt={localize('com_ui_whatsapp_photo_preview_alt')}
+          className="max-h-64 max-w-full rounded-md object-contain"
+          onLoad={() => {
+            setImageFailed(false);
+            setImageReady(true);
+          }}
+          onError={() => {
+            setImageReady(false);
+            setImageFailed(true);
+          }}
+        />
+        <figcaption className="text-text-secondary text-sm">
+          {localize('com_ui_whatsapp_photo_from_current_message')}
+        </figcaption>
+        {imageFailed && <p role="alert">{localize('com_ui_whatsapp_photo_preview_failed')}</p>}
+        {imageReady && (
+          <Button size="sm" variant="outline" disabled={reviewed} onClick={onLoaded}>
+            {localize(
+              reviewed ? 'com_ui_whatsapp_photo_reviewed' : 'com_ui_whatsapp_photo_review_confirm',
+            )}
+          </Button>
+        )}
+        {imageFailed && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!userId || photo.isFetching}
+            onClick={() => {
+              setPreviewUrl(undefined);
+              setImageFailed(false);
+              void photo.refetch();
+            }}
+          >
+            {localize('com_ui_whatsapp_photo_preview_open')}
+          </Button>
+        )}
+      </figure>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      <p className="text-text-secondary text-sm">
+        {localize('com_ui_whatsapp_photo_from_current_message')}
+      </p>
+      {(photo.isError || imageFailed) && (
+        <p role="alert">{localize('com_ui_whatsapp_photo_preview_failed')}</p>
+      )}
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={!userId || photo.isFetching}
+        onClick={() => void photo.refetch()}
+      >
+        {localize(
+          photo.isFetching
+            ? 'com_ui_whatsapp_photo_preview_loading'
+            : 'com_ui_whatsapp_photo_preview_open',
+        )}
+      </Button>
+    </div>
   );
 }

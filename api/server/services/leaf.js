@@ -3,6 +3,7 @@ const { Types } = mongoose;
 const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const {
   createActionGovernanceMethods,
+  createOwnedNativeInstructionImageMethods,
   createOwnedNativeUserInstructionMethods,
   createWorkspaceMethods,
 } = require('@librechat/data-schemas');
@@ -16,6 +17,7 @@ const {
   resolveNativeRequestTenantId,
   createWorkspaceSessionResolver,
   createLeafFeatureAuthorizer,
+  createNativeInstructionImageOpener,
 } = require('@librechat/api');
 const {
   CacheKeys,
@@ -58,6 +60,7 @@ const { loginController } = require('~/server/controllers/auth/LoginController')
 const getLogStores = require('~/cache/getLogStores');
 const middleware = require('~/server/middleware');
 const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 
 module.exports = createLeafRuntime({
   getNativeTenantId: resolveNativeRequestTenantId,
@@ -73,16 +76,20 @@ module.exports = createLeafRuntime({
     canRunTodo: async (req) => {
       await createLeafFeatureAuthorizer(req, {
         getRoleForRequest: (request, name) => module.exports.readRoleForRequest(request, name),
-      })(
-        PermissionTypes.LEAF_TODOS,
-        'CREATE',
-      );
+      })(PermissionTypes.LEAF_TODOS, 'CREATE');
       return true;
     },
   }),
   actionGovernance: {
     store: createActionGovernanceMethods(mongoose),
     sources: createOwnedNativeUserInstructionMethods(mongoose),
+    images: createOwnedNativeInstructionImageMethods(mongoose),
+    openImage: createNativeInstructionImageOpener(getStrategyFunctions),
+    detectImage: async (bytes) => {
+      const { fileTypeFromBuffer } = await import('file-type');
+      const detected = await fileTypeFromBuffer(bytes);
+      return detected ? { mime: detected.mime } : undefined;
+    },
     generation: GenerationJobManager,
     loadConfig: getAppConfig,
   },

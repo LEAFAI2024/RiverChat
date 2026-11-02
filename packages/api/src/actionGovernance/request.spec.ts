@@ -1,13 +1,16 @@
 import { actionGovernanceConfigSchema, actionPolicySchema } from 'librechat-data-provider';
 import type { ActionLogItem, NativeActionSourceScope } from 'librechat-data-provider';
+import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppActionInput } from '../leaf/whatsapp/action-tools';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
 import type { WhatsAppExecutionDependencies } from './execution';
+import type { WhatsAppActionPhotoInput } from './request';
 import {
   bindConsumedActionApprovals,
   mergeActionApprovalHooks,
   hasConsumedActionApproval,
 } from './approval';
+import { WhatsAppSendNotDispatchedError } from '../leaf/whatsapp/send';
 import { whatsappActionInputs } from '../leaf/whatsapp/action-tools';
 import { bindActionTurn, bindActionPersistence } from './turn';
 import { FoundationError } from '../leaf/foundation/types';
@@ -36,6 +39,7 @@ function setup(unscoped = false) {
   const dependencies: WhatsAppExecutionDependencies = {
     outbox: {
       get: async ({ eventId }) => events.get(eventId) ?? null,
+      listRun: async () => [...events.values()],
       enqueue: async (_client, { event }) => {
         events.set(event.eventId, event);
       },
@@ -65,12 +69,27 @@ function setup(unscoped = false) {
   };
   const execution = new WhatsAppActionExecution(dependencies);
   const read = jest.fn(async (): Promise<unknown> => ({ messages: [{ text: 'x'.repeat(4000) }] }));
+  const readPhoto = jest.fn(
+    async (input: WhatsAppActionPhotoInput, expected?: WhatsAppPhotoEvidence) => {
+      const evidence = {
+        fileId: input.fileId,
+        mimeType: 'image/png' as const,
+        byteLength: 5,
+        sha256: 'b'.repeat(64),
+      };
+      if (expected && JSON.stringify(expected) !== JSON.stringify(evidence))
+        throw new FoundationError('WHATSAPP_PHOTO_CHANGED');
+      return { bytes: Buffer.from('image'), filename: 'whatsapp-photo.png', evidence };
+    },
+  );
   const send = jest.fn(
     async (
       _input: WhatsAppActionInput,
       _requestId: string,
       _audit: WhatsAppSendAudit,
       _assertReady: () => Promise<void>,
+      _photo?: unknown,
+      _photoReplayEvidence?: WhatsAppPhotoEvidence,
     ) => ({
       status: 'sent',
       providerMessageId: 'actual-fake-provider-ack',
@@ -95,7 +114,9 @@ function setup(unscoped = false) {
     nativeTenantId,
     generationTenantId: generation.tenantId,
     sources,
+    readPhoto,
     execution,
+    photoSendEnabled: jest.fn(async () => true),
     read,
     send,
     markRun,
@@ -121,7 +142,10 @@ function setup(unscoped = false) {
     }),
   );
   const hooks = mergeActionApprovalHooks(response, [], generation)!;
-  const review = async (toolName = 'leaf_company_whatsapp_messages', args = raw) => {
+  const review = async (
+    toolName = 'leaf_company_whatsapp_messages',
+    args: Record<string, unknown> = raw,
+  ) => {
     const result = await hooks[0].hook(
       {
         hook_event_name: 'PreToolUse',
@@ -173,7 +197,13 @@ function setup(unscoped = false) {
           },
         },
         decisions: updatedInput
-          ? { call: { type: 'edit', updatedInput } }
+          ? {
+              call: {
+                type: 'edit',
+                updatedInput,
+                ...(args.imageFileId !== undefined ? { photoReviewed: true } : {}),
+              },
+            }
           : { call: { type: decision } },
       },
       async () => ({
@@ -201,6 +231,7 @@ function setup(unscoped = false) {
     execution,
     invoke,
     read,
+    readPhoto,
     send,
     review,
     approve,
@@ -306,6 +337,311 @@ it('does not erase a poisoned turn even when a valid native grant is present', a
   });
   expect(read).not.toHaveBeenCalled();
 });
+it('binds the exact current-message photo bytes to CRS approval and the final send', async () => {
+  const state = setup();
+  const name = 'leaf_company_whatsapp_send';
+  const input = { ...raw, text: 'Caption', imageFileId: 'photo-id' };
+  const reviewed = await state.hooks[0].hook(
+    {
+      hook_event_name: 'PreToolUse',
+      toolName: name,
+      toolUseId: 'call',
+      toolInput: input,
+      runId: generation.assistantMessageId,
+      executingAgentId: 'agent',
+    },
+    new AbortController().signal,
+  );
+  expect(reviewed).toMatchObject({ decision: 'ask', updatedInput: input });
+  expect(state.readPhoto).toHaveBeenCalledWith(
+    {
+      userId: generation.userId,
+      conversationId: generation.conversationId,
+      instructionMessageId: 'human',
+      nativeTenantId: generation.tenantId,
+      fileId: 'photo-id',
+      groupId: raw.groupId,
+    },
+    undefined,
+    expect.anything(),
+  );
+  const planned = [...state.events.values()].find((event) => event.eventType === 'action_planned');
+  expect(JSON.parse(planned!.executionEvidence!)).toMatchObject({
+    photoEvidence: {
+      fileId: 'photo-id',
+      mimeType: 'image/png',
+      byteLength: 5,
+      sha256: 'b'.repeat(64),
+    },
+  });
+  const approvedInput = reviewed!.updatedInput as WhatsAppActionInput;
+  await state.approve(approvedInput, name, state.response, { ...approvedInput });
+  await state.invoke('send', approvedInput, { ...state.call, toolName: name }, 10000);
+  expect(state.send).toHaveBeenCalledTimes(1);
+  expect(state.send.mock.calls[0][4]).toMatchObject({
+    filename: 'whatsapp-photo.png',
+    evidence: { fileId: 'photo-id', sha256: 'b'.repeat(64) },
+    bytes: Buffer.from('image'),
+  });
+  expect(state.readPhoto.mock.calls.some((call) => call[1]?.sha256 === 'b'.repeat(64))).toBe(true);
+});
+
+it.each([
+  ['WHATSAPP_PHOTO_CHANGED', 'action_failed', 'failed'],
+  ['SOURCE_IMAGE_NOT_FOUND', 'action_failed', 'failed'],
+  ['WHATSAPP_PHOTO_READ_CANCELLED', 'action_cancelled', 'cancelled'],
+] as const)(
+  'records the correct terminal no-send outcome when an approved photo read ends: %s',
+  async (code, eventType, status) => {
+    const state = setup();
+    const name = 'leaf_company_whatsapp_send';
+    const input = { ...raw, text: 'Caption', imageFileId: 'photo-id' };
+    const proposed = await state.review(name, input);
+    await state.approve(proposed, name, state.response, { ...proposed });
+    state.readPhoto.mockRejectedValueOnce(new FoundationError(code));
+
+    await expect(
+      state.invoke(
+        'send',
+        whatsappActionInputs.send.parse(proposed),
+        { ...state.call, toolName: name },
+        10000,
+      ),
+    ).rejects.toMatchObject({ code });
+
+    expect(state.send).not.toHaveBeenCalled();
+    expect([...state.events.values()]).toContainEqual(
+      expect.objectContaining({
+        eventType,
+        status,
+        approvalStatus: 'approved',
+        executionEvidence: code,
+      }),
+    );
+    expect(
+      [...state.events.values()].filter((event) => event.eventType === 'report_recorded'),
+    ).toHaveLength(1);
+  },
+);
+
+it('records cancellation when the first photo read ends before a durable plan exists', async () => {
+  const state = setup();
+  const name = 'leaf_company_whatsapp_send';
+  const input = { ...raw, text: 'Caption', imageFileId: 'photo-id' };
+  state.readPhoto.mockRejectedValueOnce(new FoundationError('WHATSAPP_PHOTO_READ_CANCELLED'));
+
+  await expect(
+    state.hooks[0].hook(
+      {
+        hook_event_name: 'PreToolUse',
+        toolName: name,
+        toolUseId: state.call.toolCallId,
+        toolInput: input,
+        runId: generation.assistantMessageId,
+        executingAgentId: 'agent',
+      },
+      new AbortController().signal,
+    ),
+  ).rejects.toMatchObject({ code: 'WHATSAPP_PHOTO_READ_CANCELLED' });
+
+  const terminal = [...state.events.values()].find(
+    (event) => event.eventType === 'action_cancelled',
+  );
+  expect(terminal).toMatchObject({
+    status: 'cancelled',
+    executionEvidence: 'WHATSAPP_PHOTO_READ_CANCELLED',
+  });
+  expect(terminal).not.toHaveProperty('approvalStatus');
+  expect(JSON.parse(terminal!.content!)).toMatchObject(input);
+  expect([...state.events.values()]).toContainEqual(
+    expect.objectContaining({
+      eventType: 'instruction',
+      instructionMessageId: 'human',
+      content: 'Original user instruction',
+    }),
+  );
+  expect([...state.events.values()]).toContainEqual(
+    expect.objectContaining({
+      eventType: 'report_recorded',
+      reportedOutcome: 'cancelled',
+    }),
+  );
+});
+
+it('does not dispatch again under an action ID that already ended in a pre-dispatch failure', async () => {
+  const state = setup();
+  const name = 'leaf_company_whatsapp_send';
+  const proposed = await state.review(name, { ...raw, text: 'Caption', imageFileId: 'photo-id' });
+  await state.approve(proposed, name, state.response, { ...proposed });
+  state.send.mockRejectedValueOnce(
+    new WhatsAppSendNotDispatchedError('WHATSAPP_PHOTO_UPLOAD_FAILED'),
+  );
+  const input = whatsappActionInputs.send.parse(proposed);
+  const invocation = { ...state.call, toolName: name };
+
+  await expect(state.invoke('send', input, invocation, 10000)).rejects.toMatchObject({
+    code: 'WHATSAPP_PHOTO_UPLOAD_FAILED',
+  });
+  const photoReadsAfterFailure = state.readPhoto.mock.calls.length;
+  expect([...state.events.values()]).toContainEqual(
+    expect.objectContaining({ eventType: 'action_failed', status: 'failed' }),
+  );
+
+  await expect(state.invoke('send', input, invocation, 10000)).rejects.toMatchObject({
+    code: 'WHATSAPP_ACTION_TERMINAL',
+  });
+  expect(state.send).toHaveBeenCalledTimes(1);
+  expect(state.readPhoto).toHaveBeenCalledTimes(photoReadsAfterFailure);
+});
+
+it.each(['WHATSAPP_SEND_IN_PROGRESS', 'WHATSAPP_SEND_UNCERTAIN'] as const)(
+  'does not terminalize a shared action when a concurrent sender reports %s',
+  async (code) => {
+    const state = setup();
+    const name = 'leaf_company_whatsapp_send';
+    const proposed = await state.review(name, { ...raw, text: 'Caption', imageFileId: 'photo-id' });
+    await state.approve(proposed, name, state.response, { ...proposed });
+    state.send.mockRejectedValueOnce(new WhatsAppSendNotDispatchedError(code));
+
+    await expect(
+      state.invoke(
+        'send',
+        whatsappActionInputs.send.parse(proposed),
+        { ...state.call, toolName: name },
+        10000,
+      ),
+    ).rejects.toMatchObject({ code });
+
+    expect(
+      [...state.events.values()].some((event) =>
+        ['action_failed', 'action_cancelled', 'action_unconfirmed'].includes(event.eventType),
+      ),
+    ).toBe(false);
+  },
+);
+
+it('blocks replay of a durable action that is already in the dispatch phase', async () => {
+  const state = setup();
+  const name = 'leaf_company_whatsapp_send';
+  const proposed = await state.review(name, { ...raw, text: 'Caption', imageFileId: 'photo-id' });
+  await state.approve(proposed, name, state.response, { ...proposed });
+  const plan = await state.execution.loadDurablePlan({
+    ...state.call,
+    toolName: name,
+    nativeTenantId: generation.tenantId,
+    generationTenantId: generation.tenantId,
+  });
+  await state.execution.startRead(plan, 'approved');
+  const photoReadsAfterStart = state.readPhoto.mock.calls.length;
+
+  await expect(
+    state.invoke(
+      'send',
+      whatsappActionInputs.send.parse(proposed),
+      { ...state.call, toolName: name },
+      10000,
+    ),
+  ).rejects.toMatchObject({ code: 'WHATSAPP_ACTION_IN_PROGRESS' });
+
+  expect(state.readPhoto).toHaveBeenCalledTimes(photoReadsAfterStart);
+  expect(state.send).not.toHaveBeenCalled();
+});
+
+it('replays a completed send when a late success follows an earlier unconfirmed event', async () => {
+  const state = setup();
+  const name = 'leaf_company_whatsapp_send';
+  const proposed = await state.review(name, { ...raw, text: 'Caption', imageFileId: 'photo-id' });
+  await state.approve(proposed, name, state.response, { ...proposed });
+  const plan = await state.execution.loadDurablePlan({
+    ...state.call,
+    toolName: name,
+    nativeTenantId: generation.tenantId,
+    generationTenantId: generation.tenantId,
+  });
+  await state.execution.recordTerminal(
+    plan,
+    'unconfirmed',
+    'Send outcome was unresolved',
+    'approved',
+  );
+  await state.execution.recordTerminal(
+    plan,
+    'completed',
+    'Provider later confirmed success',
+    'approved',
+  );
+  const photoReadsBeforeReplay = state.readPhoto.mock.calls.length;
+  state.readPhoto.mockRejectedValueOnce(new FoundationError('SOURCE_IMAGE_NOT_FOUND'));
+
+  const result = await state.invoke(
+    'send',
+    whatsappActionInputs.send.parse(proposed),
+    { ...state.call, toolName: name },
+    10000,
+  );
+
+  expect(result).toMatchObject({ status: 'sent', actionId: plan.actionId });
+  expect(state.readPhoto).toHaveBeenCalledTimes(photoReadsBeforeReplay);
+  expect(state.send).toHaveBeenCalledTimes(1);
+  expect(state.send.mock.calls[0][4]).toBeUndefined();
+  expect(state.send.mock.calls[0][5]).toMatchObject({
+    fileId: 'photo-id',
+    mimeType: 'image/png',
+    byteLength: 5,
+    sha256: 'b'.repeat(64),
+  });
+});
+
+it('replays a rejected photo approval without reopening an attachment that has expired', async () => {
+  const state = setup();
+  const name = 'leaf_company_whatsapp_send';
+  const input = { ...raw, text: 'Rejected photo', imageFileId: 'photo-id' };
+  const proposed = await state.review(name, input);
+  await state.approve(proposed, name, state.response, undefined, 'reject');
+  const photoReadsAfterRejection = state.readPhoto.mock.calls.length;
+  state.readPhoto.mockRejectedValueOnce(new FoundationError('SOURCE_IMAGE_NOT_FOUND'));
+
+  const replay = await state.hooks[0].hook(
+    {
+      hook_event_name: 'PreToolUse',
+      toolName: name,
+      toolUseId: state.call.toolCallId,
+      toolInput: proposed,
+      runId: generation.assistantMessageId,
+      executingAgentId: 'agent',
+    },
+    new AbortController().signal,
+  );
+
+  expect(replay).toMatchObject({ decision: 'allow', reason: 'HUMAN_CONFIRMED_DRAFT' });
+  expect(state.readPhoto).toHaveBeenCalledTimes(photoReadsAfterRejection);
+  expect(state.send).not.toHaveBeenCalled();
+  expect([...state.events.values()]).not.toContainEqual(
+    expect.objectContaining({ eventType: 'action_failed' }),
+  );
+});
+
+it('blocks photo proposals before reading or persisting them while the rollout gate is disabled', async () => {
+  const state = setup();
+  state.options.photoSendEnabled.mockResolvedValue(false);
+  const result = state.hooks[0].hook(
+    {
+      hook_event_name: 'PreToolUse',
+      toolName: 'leaf_company_whatsapp_send',
+      toolUseId: 'call',
+      toolInput: { ...raw, text: 'Caption', imageFileId: 'photo-id' },
+      runId: generation.assistantMessageId,
+      executingAgentId: 'agent',
+    },
+    new AbortController().signal,
+  );
+  await expect(result).rejects.toMatchObject({ code: 'WHATSAPP_PHOTO_SEND_DISABLED' });
+  expect(state.readPhoto).not.toHaveBeenCalled();
+  expect([...state.events.values()].some((event) => event.eventType === 'action_planned')).toBe(
+    false,
+  );
+});
+
 it('uses one stable server send identifier and passes a server-only fence/outcome audit', async () => {
   const { invoke, review, approve, call, send } = setup();
   const name = 'leaf_company_whatsapp_send';

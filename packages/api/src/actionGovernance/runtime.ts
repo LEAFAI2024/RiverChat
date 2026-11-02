@@ -1,17 +1,31 @@
 import { actionGovernanceConfigSchema } from 'librechat-data-provider';
 import type { ActionGovernanceConfig, ActionGovernanceMethods } from 'librechat-data-provider';
+import type { OwnedNativeInstructionImageReader } from 'librechat-data-provider';
 import type { OwnedNativeUserInstructionReader } from 'librechat-data-provider';
 import type { Request, Router } from 'express';
+import type { Readable } from 'node:stream';
 import type { WhatsAppExecutionDependencies } from './execution';
 import type { WhatsAppActionGenerationPort } from './generation';
 import type { ActionGovernanceAdminOptions } from './admin';
 import type { AuthContext } from '../leaf/foundation/types';
+import type { ServerRequest } from '../types/http';
 import { createActionGovernanceAdminRouter } from './admin';
 import { createActionLogRouter } from './http';
 
 export interface ActionGovernanceDependencies {
   store: ActionGovernanceMethods;
   sources?: OwnedNativeUserInstructionReader;
+  images?: OwnedNativeInstructionImageReader;
+  openImage?: (
+    request: ServerRequest,
+    storage: {
+      source: string;
+      filepath: string;
+      storageKey?: string;
+      storageRegion?: string;
+    },
+  ) => Promise<Readable>;
+  detectImage?: (bytes: Buffer) => Promise<{ mime: string } | undefined>;
   generation?: WhatsAppActionGenerationPort;
   assessWhatsAppAction?: WhatsAppExecutionDependencies['score'];
   loadConfig: (options: {

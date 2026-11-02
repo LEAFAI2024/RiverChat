@@ -667,12 +667,14 @@ export namespace Agents {
    * - `editedArguments` is required when `decision === 'edit'`.
    * - `responseText` is required when `decision === 'respond'`.
    * - `reason` is optional metadata; useful for reject/edit audit trails.
+   * - `photoReviewed` confirms the approval UI displayed an attached WhatsApp photo.
    * - `scope` defaults to `'once'`.
    */
   export interface ToolApprovalResolution {
     tool_call_id: string;
     decision: ToolApprovalDecisionType;
     editedArguments?: Record<string, unknown>;
+    photoReviewed?: boolean;
     responseText?: string;
     reason?: string;
     scope?: DecisionScope;

@@ -7,6 +7,7 @@ export enum QueryKeys {
   workspaceWindows = 'workspaceWindows',
   workspaceDispatch = 'workspaceDispatch',
   actionLog = 'actionLog',
+  whatsappActionPhotoPreview = 'whatsappActionPhotoPreview',
   whatsappCompanySetup = 'whatsappCompanySetup',
   messagePageCursor = 'messagePageCursor',
   messagePageNewerCursor = 'messagePageNewerCursor',
@@ -170,6 +171,8 @@ export const DynamicQueryKeys = {
   projectFiles: (projectId: string) => [QueryKeys.projectFiles, projectId] as const,
   projectAvailableFiles: (projectId: string) =>
     [QueryKeys.projectAvailableFiles, projectId] as const,
+  whatsappActionPhotoPreview: (userId: string, fileId: string) =>
+    [QueryKeys.whatsappActionPhotoPreview, userId, fileId] as const,
   codeEnvironmentStatus: (id: string) => [QueryKeys.codeEnvironments, id, 'status'] as const,
 } as const;
 

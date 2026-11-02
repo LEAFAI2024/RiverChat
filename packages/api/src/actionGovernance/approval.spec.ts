@@ -482,6 +482,92 @@ test.each([
   expect(recordDecision).not.toHaveBeenCalled();
 });
 
+test('editing an image caption cannot replace the proposed attachment', async () => {
+  const { response, recordDecision } = setup();
+  const altered = {
+    ...editableArgs,
+    text: humanText,
+    imageFileId: 'other-photo',
+  };
+  const request = editableInput(altered);
+  request.decisions['call-1'] = Object.assign(request.decisions['call-1'], {
+    photoReviewed: true,
+  });
+  if (request.pendingAction.payload?.type !== 'tool_approval') throw new Error('INVALID_FIXTURE');
+  request.pendingAction.payload.action_requests[0].arguments = {
+    ...editableArgs,
+    imageFileId: 'original-photo',
+  };
+  await expect(
+    bindConsumedActionApprovals(response, request, async () => claim()),
+  ).rejects.toMatchObject({
+    code: 'ACTION_APPROVAL_CONFLICT',
+  });
+  expect(recordDecision).not.toHaveBeenCalled();
+});
+
+test('editing a photo-only draft may change the caption but retains the same photo', async () => {
+  const { response } = setup();
+  const proposed = { ...editableArgs, text: '', imageFileId: 'original-photo' };
+  const edited = { ...proposed, text: humanText };
+  const request = editableInput(edited);
+  request.decisions['call-1'] = Object.assign(request.decisions['call-1'], {
+    photoReviewed: true,
+  });
+  if (request.pendingAction.payload?.type !== 'tool_approval') throw new Error('INVALID_FIXTURE');
+  request.pendingAction.payload.action_requests[0].arguments = proposed;
+  await bindConsumedActionApprovals(response, request, async () => claim());
+  expect(lookup(response, { arguments: { ...proposed, text: humanText } }).finalArguments).toEqual({
+    ...proposed,
+    text: humanText,
+  });
+});
+
+test('photo approvals require the UI review marker and strip it before binding the send', async () => {
+  const first = setup();
+  const proposed = { ...editableArgs, text: '', imageFileId: 'original-photo' };
+  const request = input();
+  if (request.pendingAction.payload?.type !== 'tool_approval') throw new Error('INVALID_FIXTURE');
+  request.pendingAction.payload.action_requests[0].arguments = proposed;
+  await expect(
+    bindConsumedActionApprovals(first.response, request, async () => claim()),
+  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_INVALID' });
+  expect(first.recordDecision).not.toHaveBeenCalled();
+
+  const { response, recordDecision } = setup();
+  const editedRequest = editableInput(proposed);
+  editedRequest.decisions['call-1'] = Object.assign(editedRequest.decisions['call-1'], {
+    photoReviewed: true,
+  });
+  if (editedRequest.pendingAction.payload?.type !== 'tool_approval')
+    throw new Error('INVALID_FIXTURE');
+  editedRequest.pendingAction.payload.action_requests[0].arguments = proposed;
+  await bindConsumedActionApprovals(response, editedRequest, async () => claim());
+  const receipt = lookup(response, { arguments: proposed });
+  expect(receipt).toMatchObject({
+    decision: 'edit',
+    finalArguments: proposed,
+    humanEditedText: false,
+  });
+  expect(receipt.finalArguments).not.toHaveProperty('photoReviewed');
+  expect(recordDecision).toHaveBeenCalledWith(receipt);
+});
+
+test('photo approval marker must be the exact boolean true', async () => {
+  const { response, recordDecision } = setup();
+  const proposed = { ...editableArgs, imageFileId: 'original-photo' };
+  const request = editableInput(proposed);
+  request.decisions['call-1'] = Object.assign(request.decisions['call-1'], {
+    photoReviewed: 'true',
+  });
+  if (request.pendingAction.payload?.type !== 'tool_approval') throw new Error('INVALID_FIXTURE');
+  request.pendingAction.payload.action_requests[0].arguments = proposed;
+  await expect(
+    bindConsumedActionApprovals(response, request, async () => claim()),
+  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_INVALID' });
+  expect(recordDecision).not.toHaveBeenCalled();
+});
+
 test.each([
   { label: 'empty', text: '' },
   { label: 'blank', text: ' ' },

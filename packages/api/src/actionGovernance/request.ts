@@ -1,11 +1,15 @@
 import { createHash } from 'node:crypto';
-import type { OwnedNativeUserInstructionReader } from 'librechat-data-provider';
+import type {
+  OwnedNativeInstructionImageInput,
+  OwnedNativeUserInstructionReader,
+} from 'librechat-data-provider';
 import type {
   WhatsAppActionInput,
   WhatsAppActionOperation,
   WhatsAppActionPort,
 } from '../leaf/whatsapp/action-tools';
 import type { WhatsAppPreparedAction, WhatsAppExecutionIdentity } from './execution';
+import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
 import type { AuthContext } from '../leaf/foundation/types';
 import type { ActionInstructionSource } from './events';
@@ -19,10 +23,24 @@ import {
   resolveActionApprovalForReview,
   resolveConsumedActionSourceReceipt,
 } from './approval';
+import { WhatsAppSendNotDispatchedError } from '../leaf/whatsapp/send';
 import { whatsappActionInputs } from '../leaf/whatsapp/action-tools';
 import { FoundationError } from '../leaf/foundation/types';
 import { WhatsAppActionExecution } from './execution';
 import { resolveActionTurn } from './turn';
+
+function actionFailureCode(error: unknown, fallback: string): string {
+  const code = error instanceof FoundationError ? error.code : undefined;
+  return code && /^[A-Z][A-Z0-9_]+$/.test(code) ? code : fallback;
+}
+
+export interface WhatsAppActionPhoto {
+  bytes: Buffer;
+  evidence: WhatsAppPhotoEvidence;
+  filename: string;
+}
+
+export type WhatsAppActionPhotoInput = OwnedNativeInstructionImageInput & { groupId: string };
 
 export interface WhatsAppActionRequestDependencies {
   response: object;
@@ -33,6 +51,13 @@ export interface WhatsAppActionRequestDependencies {
   generationTenantId?: string;
   execution: WhatsAppActionExecution;
   sources: OwnedNativeUserInstructionReader;
+  readPhoto?: (
+    input: WhatsAppActionPhotoInput,
+    expected?: WhatsAppPhotoEvidence,
+    signal?: AbortSignal,
+  ) => Promise<WhatsAppActionPhoto>;
+  /** Rollout gate: enable only after all API instances can read photo plan metadata. */
+  photoSendEnabled: () => Promise<boolean>;
   /** Renews the session, role permission and exact conversation Group on every call. */
   authorize: (operation: WhatsAppActionOperation, groupId: string) => Promise<AuthContext>;
   /** Persists the generation marker, checking the exact epoch and terminal state. */
@@ -48,6 +73,8 @@ export interface WhatsAppActionRequestDependencies {
     clientRequestId: string,
     audit: WhatsAppSendAudit,
     assertReady: () => Promise<void>,
+    photo?: WhatsAppActionPhoto,
+    photoReplayEvidence?: WhatsAppPhotoEvidence,
   ) => Promise<object>;
 }
 
@@ -64,6 +91,40 @@ export function bindWhatsAppActionRequest(
 ): WhatsAppActionPort {
   const { response, userId, execution } = options;
   const planned = new Map<string, WhatsAppPreparedAction>();
+  const completedSends = new Set<string>();
+  const recordPhotoReadFailure = async (
+    identity: WhatsAppExecutionIdentity,
+    source: ActionInstructionSource,
+    input: WhatsAppActionInput,
+    approved: WhatsAppPreparedAction | undefined,
+    error: unknown,
+  ): Promise<void> => {
+    const cancelled =
+      error instanceof FoundationError && error.code === 'WHATSAPP_PHOTO_READ_CANCELLED';
+    const outcome = cancelled ? 'cancelled' : 'failed';
+    const evidence = actionFailureCode(error, 'WHATSAPP_PHOTO_READ_FAILED');
+    let plan = approved;
+    if (!plan) {
+      try {
+        plan = await execution.loadDurablePlan(identity);
+      } catch (loadError) {
+        if (
+          loadError instanceof FoundationError &&
+          loadError.code === 'WHATSAPP_ACTION_PLAN_REQUIRED'
+        ) {
+          await execution.recordPrePlanTerminal(identity, source, input, outcome, evidence);
+          return;
+        }
+        throw loadError;
+      }
+    }
+    await execution.recordTerminal(
+      plan,
+      outcome,
+      evidence,
+      plan.approval ? 'approved' : plan.event.approvalStatus,
+    );
+  };
   const prepare = async (
     operation: WhatsAppActionOperation,
     input: WhatsAppActionInput,
@@ -75,6 +136,7 @@ export function bindWhatsAppActionRequest(
       runEpoch: number;
     },
     reviewing = false,
+    signal?: AbortSignal,
   ): Promise<WhatsAppPreparedAction> => {
     const generation = resolveActionApprovalGeneration(response, userId);
     if (
@@ -107,6 +169,10 @@ export function bindWhatsAppActionRequest(
       if (!(error instanceof ActionApprovalError) || error.code !== 'ACTION_APPROVAL_REQUIRED')
         throw error;
     }
+    const completedSend =
+      operation === 'send' && approved?.approval?.decision !== 'reject'
+        ? await execution.assertCanRetry(identity)
+        : false;
     let source: ActionInstructionSource;
     const turn = resolveActionTurn(response, userId);
     if (turn.ok) {
@@ -145,8 +211,60 @@ export function bindWhatsAppActionRequest(
         digestActionApprovalArguments(source) !== digestActionApprovalArguments(approved.source))
     )
       throw new FoundationError('WHATSAPP_ACTION_SOURCE_CHANGED');
+    if (reviewing && approved?.approval?.decision === 'reject') {
+      planned.set(call.toolCallId, approved);
+      return approved;
+    }
+    if (completedSend) {
+      const plan = approved ?? (await execution.loadDurablePlan(identity));
+      const plannedInput = whatsappActionInputs.send.parse(plan.input);
+      const currentInput = whatsappActionInputs.send.parse(input);
+      delete plannedInput.policyVersion;
+      delete currentInput.policyVersion;
+      if (
+        plan.identity.agentId !== identity.agentId ||
+        digestActionApprovalArguments(plan.source) !== digestActionApprovalArguments(source) ||
+        digestActionApprovalArguments(plannedInput) !== digestActionApprovalArguments(currentInput)
+      )
+        throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+      if (
+        (currentInput.imageFileId !== undefined) !== (plan.photoEvidence !== undefined) ||
+        (plan.photoEvidence && plan.photoEvidence.fileId !== currentInput.imageFileId)
+      )
+        throw new FoundationError('WHATSAPP_ACTION_PHOTO_EVIDENCE_INVALID');
+      completedSends.add(plan.actionId);
+      planned.set(call.toolCallId, plan);
+      await options.markRun(identity);
+      return plan;
+    }
+    let photo: WhatsAppActionPhoto | undefined;
+    if (operation === 'send' && 'imageFileId' in input && input.imageFileId !== undefined) {
+      if (!(await options.photoSendEnabled()))
+        throw new FoundationError('WHATSAPP_PHOTO_SEND_DISABLED');
+      if (!options.readPhoto) throw new FoundationError('WHATSAPP_PHOTO_SEND_NOT_READY');
+      try {
+        photo = await options.readPhoto(
+          {
+            userId,
+            conversationId: source.conversationId,
+            instructionMessageId: source.instructionMessageId,
+            nativeTenantId: source.nativeTenantId,
+            fileId: input.imageFileId,
+            groupId: input.groupId,
+          },
+          approved?.photoEvidence,
+          signal,
+        );
+      } catch (error) {
+        await recordPhotoReadFailure(identity, source, input, approved, error);
+        throw error;
+      }
+    }
     // Human confirmation authorizes this final draft. CRS determines review, not a veto after confirmation.
-    const plan = approved ?? (await execution.prepare(identity, source, { ...input }));
+    const plan =
+      approved ?? (await execution.prepare(identity, source, { ...input }, photo?.evidence));
+    if (approved && Boolean(approved.photoEvidence) !== Boolean(photo))
+      throw new FoundationError('WHATSAPP_ACTION_PHOTO_EVIDENCE_INVALID');
     planned.set(call.toolCallId, plan);
     await options.markRun(identity);
     return plan;
@@ -216,6 +334,7 @@ export function bindWhatsAppActionRequest(
           agentId: input.executingAgentId,
         },
         true,
+        signal,
       );
       if (signal.aborted) {
         if (plan.approval?.decision === 'reject')
@@ -238,11 +357,11 @@ export function bindWhatsAppActionRequest(
         decision: plan.assessment?.decision === 'auto_execute' ? 'allow' : 'ask',
         reason: plan.assessment?.reasonCode,
         updatedInput: plan.input,
-        allowedDecisions: ['approve', 'reject'],
+        allowedDecisions: ['approve', 'reject', 'edit'],
       };
     },
   });
-  return async (operation, input, invocation, maxResultChars) => {
+  return async (operation, input, invocation, maxResultChars, signal) => {
     const plan = await prepare(operation, input, invocation);
     let approval: 'approved' | 'not_required' = plan.approval ? 'approved' : 'not_required';
     if (operation === 'send' && plan.assessment?.decision !== 'auto_execute') {
@@ -264,35 +383,92 @@ export function bindWhatsAppActionRequest(
       const hash = plan.actionId.slice(0, 32);
       const requestId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
       const finalInput = whatsappActionInputs.send.parse(plan.input);
-      const result = await options.send(
-        finalInput,
-        requestId,
-        execution.sendAudit(plan, approval),
-        async () => {
-          const generation = resolveActionApprovalGeneration(response, userId);
-          if (
-            generation.runEpoch !== plan.identity.runEpoch ||
-            generation.assistantMessageId !== plan.identity.assistantMessageId ||
-            generation.conversationId !== plan.identity.conversationId
-          )
-            throw new FoundationError('WHATSAPP_ACTION_GENERATION_MISMATCH');
-          if (approval === 'approved')
-            resolveActionApproval(response, {
-              ...plan.identity,
-              tenantId: options.nativeTenantId,
-              arguments: plan.input,
-            });
-          await options.assertRunReady(plan.identity);
-        },
-      );
+      let photo: WhatsAppActionPhoto | undefined;
+      let photoReplayEvidence: WhatsAppPhotoEvidence | undefined;
+      try {
+        if (finalInput.imageFileId !== undefined && completedSends.has(plan.actionId)) {
+          photoReplayEvidence = plan.photoEvidence;
+          if (!photoReplayEvidence || photoReplayEvidence.fileId !== finalInput.imageFileId)
+            throw new FoundationError('WHATSAPP_ACTION_PHOTO_EVIDENCE_INVALID');
+        } else {
+          photo =
+            finalInput.imageFileId === undefined
+              ? undefined
+              : await options.readPhoto?.(
+                  {
+                    userId,
+                    conversationId: plan.source.conversationId,
+                    instructionMessageId: plan.source.instructionMessageId,
+                    nativeTenantId: plan.source.nativeTenantId,
+                    fileId: finalInput.imageFileId,
+                    groupId: finalInput.groupId,
+                  },
+                  plan.photoEvidence,
+                  signal,
+                );
+        }
+        if (finalInput.imageFileId !== undefined && !photo)
+          if (!photoReplayEvidence) throw new FoundationError('WHATSAPP_PHOTO_SEND_NOT_READY');
+      } catch (error) {
+        const cancelled =
+          error instanceof FoundationError && error.code === 'WHATSAPP_PHOTO_READ_CANCELLED';
+        await execution.recordTerminal(
+          plan,
+          cancelled ? 'cancelled' : 'failed',
+          actionFailureCode(error, 'WHATSAPP_PHOTO_READ_FAILED'),
+          approval,
+        );
+        throw error;
+      }
+      let result: object;
+      try {
+        result = await options.send(
+          finalInput,
+          requestId,
+          execution.sendAudit(plan, approval),
+          async () => {
+            const generation = resolveActionApprovalGeneration(response, userId);
+            if (
+              generation.runEpoch !== plan.identity.runEpoch ||
+              generation.assistantMessageId !== plan.identity.assistantMessageId ||
+              generation.conversationId !== plan.identity.conversationId
+            )
+              throw new FoundationError('WHATSAPP_ACTION_GENERATION_MISMATCH');
+            if (approval === 'approved')
+              resolveActionApproval(response, {
+                ...plan.identity,
+                tenantId: options.nativeTenantId,
+                arguments: plan.input,
+              });
+            await options.assertRunReady(plan.identity);
+          },
+          photo,
+          photoReplayEvidence,
+        );
+      } catch (error) {
+        if (
+          error instanceof WhatsAppSendNotDispatchedError &&
+          ![
+            'WHATSAPP_SEND_IN_PROGRESS',
+            'WHATSAPP_SEND_UNCERTAIN',
+            'WHATSAPP_SEND_RECEIPT_NOT_FOUND',
+          ].includes(error.code)
+        )
+          await execution.recordTerminal(plan, 'failed', error.code, approval);
+        throw error;
+      }
       return {
         ...result,
         finalText: finalInput.text,
         approvalStatus: approval,
-        contentOrigin: plan.approval?.decision === 'edit' ? 'human_edited_ai_draft' : 'ai_draft',
+        contentOrigin:
+          plan.approval?.decision === 'edit' && plan.approval.humanEditedText
+            ? 'human_edited_ai_draft'
+            : 'ai_draft',
         actionId: plan.actionId,
         reporting: 'queued_action_log',
         providerAcceptanceOnly: true,
+        ...(photo ? { attachmentType: photo.evidence.mimeType } : {}),
       };
     }
     await execution.startRead(plan, approval);
@@ -312,7 +488,9 @@ export function bindWhatsAppActionRequest(
     } catch (error) {
       await execution.recordTerminal(
         plan,
-        'failed',
+        error instanceof FoundationError && error.code === 'WHATSAPP_PHOTO_READ_CANCELLED'
+          ? 'cancelled'
+          : 'failed',
         error instanceof FoundationError ? error.code : 'WHATSAPP_READ_UNAVAILABLE',
         approval,
       );

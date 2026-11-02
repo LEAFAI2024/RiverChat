@@ -297,6 +297,7 @@ test('edited native approval sends once and durably reports the original instruc
           generationTenantId: tenantId,
           sources,
           execution: active.execution,
+          photoSendEnabled: async () => true,
           authorize: async (operation, requestedGroup) => {
             assert.equal(operation, 'send');
             assert.equal(requestedGroup, groupId);

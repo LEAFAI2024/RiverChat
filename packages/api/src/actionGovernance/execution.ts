@@ -1,15 +1,16 @@
 import { actionLogItemSchema } from 'librechat-data-provider';
 import type { ActionGovernanceMethods, ActionLogItem } from 'librechat-data-provider';
 import type { WhatsAppActionOutbox } from '@librechat/data-schemas';
+import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
 import type { WhatsAppExecutionIdentity } from './identity';
 import type { ActionApprovalReceipt } from './approval';
 import type { ActionInstructionSource } from './events';
 import type { CrsFactors, CrsAssessment } from './crs';
 import { actionEvent, actionEventId, actionReportEvent, instructionEvent } from './events';
+import { actionPhotoEvidence, readActionPlanMetadata } from './recovery';
 import { digestActionApprovalArguments } from './approval';
 import { FoundationError } from '../leaf/foundation/types';
-import { readActionPlanMetadata } from './recovery';
 import { assessCrsAction } from './crs';
 
 export type { WhatsAppExecutionIdentity } from './identity';
@@ -21,11 +22,15 @@ export interface WhatsAppPreparedAction {
   assessment?: CrsAssessment;
   policyVersion?: number;
   event: ActionLogItem;
+  photoEvidence?: WhatsAppPhotoEvidence;
   /** Comes only from the request-bound consumed native claim, never a model argument or SQL plan. */
   approval?: ActionApprovalReceipt;
 }
 export interface WhatsAppExecutionDependencies {
-  outbox: Pick<WhatsAppActionOutbox, 'get' | 'enqueueEvents' | 'enqueue' | 'settleAction'>;
+  outbox: Pick<
+    WhatsAppActionOutbox,
+    'get' | 'enqueueEvents' | 'enqueue' | 'settleAction' | 'listRun'
+  >;
   policies: Pick<ActionGovernanceMethods, 'getActionPoliciesForScopes'>;
   /** Only verified server assessments may provide factors. Undefined remains unscorable. */
   score: (
@@ -64,6 +69,35 @@ function sameEvent(left: ActionLogItem, right: ActionLogItem): boolean {
 /** Durable action orchestration. Authorization, source proof and provider dispatch stay caller-owned. */
 export class WhatsAppActionExecution {
   constructor(private readonly dependencies: WhatsAppExecutionDependencies) {}
+
+  async assertCanRetry(identity: WhatsAppExecutionIdentity): Promise<boolean> {
+    const actionId = whatsAppActionId(identity);
+    const events = await this.dependencies.outbox.listRun({
+      tenantId: identity.tenantId,
+      userId: identity.userId,
+      conversationId: identity.conversationId,
+      assistantMessageId: identity.assistantMessageId,
+      runEpoch: identity.runEpoch,
+    });
+    const actionEvents = events.filter(
+      (event) => event.actionId === actionId && event.attempt === 1,
+    );
+    if (actionEvents.some((event) => event.eventType === 'action_completed')) return true;
+    if (
+      actionEvents.some((event) =>
+        ['action_failed', 'action_blocked', 'action_cancelled', 'action_unconfirmed'].includes(
+          event.eventType,
+        ),
+      )
+    )
+      throw new FoundationError('WHATSAPP_ACTION_TERMINAL');
+    if (
+      actionEvents.some((event) => event.eventType === 'action_started') &&
+      !actionEvents.some((event) => event.eventType === 'action_completed')
+    )
+      throw new FoundationError('WHATSAPP_ACTION_IN_PROGRESS');
+    return false;
+  }
 
   async startRead(
     plan: WhatsAppPreparedAction,
@@ -147,6 +181,7 @@ export class WhatsAppActionExecution {
     identity: WhatsAppExecutionIdentity,
     source: ActionInstructionSource,
     input: Record<string, unknown>,
+    photoEvidence?: WhatsAppPhotoEvidence,
   ): Promise<WhatsAppPreparedAction> {
     if (
       identity.tenantId !== source.tenantId ||
@@ -158,6 +193,16 @@ export class WhatsAppActionExecution {
       throw new FoundationError('WHATSAPP_ACTION_SOURCE_MISMATCH');
     const actionId = whatsAppActionId(identity);
     const sending = identity.toolName === 'leaf_company_whatsapp_send';
+    const hasPhoto = input.imageFileId !== undefined;
+    if (
+      (hasPhoto &&
+        (!sending ||
+          !photoEvidence ||
+          !actionPhotoEvidence.safeParse(photoEvidence).success ||
+          photoEvidence.fileId !== input.imageFileId)) ||
+      (!hasPhoto && photoEvidence !== undefined)
+    )
+      throw new FoundationError('WHATSAPP_ACTION_PHOTO_EVIDENCE_INVALID');
     if (
       !sending &&
       ![
@@ -217,6 +262,7 @@ export class WhatsAppActionExecution {
         agentId: identity.agentId,
         nativeTenantId: identity.nativeTenantId ?? null,
         generationTenantId: identity.generationTenantId ?? null,
+        ...(photoEvidence ? { photoEvidence } : {}),
       }),
     });
     const event = actionLogItemSchema.parse({ ...raw, eventId: plannedEventId(actionId) });
@@ -237,6 +283,7 @@ export class WhatsAppActionExecution {
       assessment,
       policyVersion: policy?.version,
       event,
+      ...(photoEvidence ? { photoEvidence } : {}),
     };
   }
 
@@ -257,6 +304,8 @@ export class WhatsAppActionExecution {
     );
     const finalInput = receipt.finalArguments ?? plan.input;
     if (digestActionApprovalArguments(finalInput) !== receipt.argumentsDigest)
+      throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+    if (finalInput.imageFileId !== plan.input.imageFileId)
       throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
     return { ...plan, input: finalInput, approval: receipt };
   }
@@ -302,6 +351,13 @@ export class WhatsAppActionExecution {
     if (!event.executionEvidence) throw new FoundationError('WHATSAPP_ACTION_PLAN_INVALID');
     const metadata = readActionPlanMetadata(event.executionEvidence);
     if (!metadata.ok) throw new FoundationError(metadata.error.code);
+    if (
+      (input.imageFileId !== undefined &&
+        (receipt.toolName !== 'leaf_company_whatsapp_send' ||
+          metadata.value.photoEvidence?.fileId !== input.imageFileId)) ||
+      (input.imageFileId === undefined && metadata.value.photoEvidence !== undefined)
+    )
+      throw new FoundationError('WHATSAPP_ACTION_PHOTO_EVIDENCE_INVALID');
     if (
       metadata.value.generationTenantId !== (receipt.generationTenantId ?? null) ||
       metadata.value.nativeTenantId !== (receipt.nativeTenantId ?? null) ||
@@ -367,6 +423,7 @@ export class WhatsAppActionExecution {
         agentId: event.actorId,
       },
       assessment: event.crs,
+      ...(metadata.value.photoEvidence ? { photoEvidence: metadata.value.photoEvidence } : {}),
     };
   }
 
@@ -384,7 +441,10 @@ export class WhatsAppActionExecution {
       toolName: receipt.toolName,
       crs: asSnapshot(plan.assessment),
       approvalStatus: receipt.decision === 'reject' ? 'rejected' : 'approved',
-      contentOrigin: receipt.decision === 'edit' ? 'human_edited_ai_draft' : 'ai_draft',
+      contentOrigin:
+        receipt.decision === 'edit' && receipt.humanEditedText
+          ? 'human_edited_ai_draft'
+          : 'ai_draft',
       content: typeof plan.input.text === 'string' ? plan.input.text : JSON.stringify(plan.input),
       executionEvidence: JSON.stringify({
         nativeApprovalId: receipt.actionId,
@@ -465,6 +525,53 @@ export class WhatsAppActionExecution {
       ...scope(plan.source),
       terminal,
       report: actionReportEvent(terminal, plan.source, terminal.createdAt),
+      preserveStarted: true,
+    });
+  }
+
+  async recordPrePlanTerminal(
+    identity: WhatsAppExecutionIdentity,
+    source: ActionInstructionSource,
+    input: Record<string, unknown>,
+    outcome: 'failed' | 'cancelled',
+    evidence: string,
+  ): Promise<ActionLogItem> {
+    if (
+      identity.tenantId !== source.tenantId ||
+      identity.nativeTenantId !== source.nativeTenantId ||
+      identity.userId !== source.userId ||
+      identity.conversationId !== source.conversationId ||
+      !identity.agentId.trim()
+    )
+      throw new FoundationError('WHATSAPP_ACTION_SOURCE_MISMATCH');
+    const createdAt = this.dependencies.now();
+    const terminal = actionEvent({
+      source,
+      actionId: whatsAppActionId(identity),
+      attempt: 1,
+      eventType: outcome === 'cancelled' ? 'action_cancelled' : 'action_failed',
+      actor: 'ai',
+      actorId: identity.agentId,
+      status: outcome,
+      createdAt,
+      toolName: identity.toolName,
+      content: JSON.stringify(input),
+      executionEvidence: evidence,
+      relatedObject: {
+        type: 'agent_run',
+        id: `${identity.assistantMessageId}:${identity.runEpoch}`,
+      },
+      reportingStatus: 'pending',
+    });
+    await this.dependencies.outbox.enqueueEvents({
+      ...scope(source),
+      events: [instructionEvent(source)],
+    });
+    return this.dependencies.outbox.settleAction({
+      ...scope(source),
+      terminal,
+      report: actionReportEvent(terminal, source, createdAt),
+      preserveStarted: true,
     });
   }
 

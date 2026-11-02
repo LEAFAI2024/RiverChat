@@ -664,6 +664,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       ? createAssignedCompanyLineSender({
           pool: options.pool,
           service: sendService,
+          uploads,
           initialize: initializeSend,
           resolveBindings: (client) => resolveBindings(client),
           groupLineIds: (actor, groupId, client) =>

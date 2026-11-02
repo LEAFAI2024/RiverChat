@@ -1,9 +1,15 @@
+import { Readable } from 'node:stream';
+import { createHash } from 'node:crypto';
 import type { WhatsAppSendResult } from 'librechat-data-provider';
 import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppCompanyLine } from '../whatsapp-company-lines/types';
 import type { WhatsAppOwner, WhatsAppBinding } from './types';
+import type { WhatsAppPhotoEvidence } from './photoEvidence';
 import type { WhatsAppSendAudit } from './sendAudit';
 import type { WhatsAppManualSend } from './send';
+import type { WhatsAppUploads } from './uploads';
+import { WHATSAPP_UPLOAD_MAX_BYTES } from './uploadSecurity';
+import { WhatsAppSendNotDispatchedError } from './send';
 import { FoundationError } from '../foundation/types';
 
 export interface AssignedCompanyLineAction {
@@ -12,6 +18,9 @@ export interface AssignedCompanyLineAction {
   accountId: string;
   chatId: string;
   text: string;
+  photo?: { bytes: Buffer; filename: string; mimeType: string; byteLength: number; sha256: string };
+  /** Verified action-plan evidence used only to read an already completed send receipt. */
+  photoReplayEvidence?: WhatsAppPhotoEvidence;
   clientRequestId: string;
   audit: WhatsAppSendAudit;
   /** Re-check the authenticated actor's current bridge, role and exact Group write authority. */
@@ -21,6 +30,7 @@ export interface AssignedCompanyLineAction {
 interface AssignedSendDependencies {
   pool: Pool;
   service: WhatsAppManualSend;
+  uploads?: WhatsAppUploads;
   initialize: () => Promise<void>;
   resolveBindings: (client: PoolClient) => Promise<WhatsAppBinding[]>;
   groupLineIds: (actor: WhatsAppOwner, groupId: string, client: PoolClient) => Promise<string[]>;
@@ -41,6 +51,29 @@ export type AssignedCompanyLineSender = (
   input: AssignedCompanyLineAction,
 ) => Promise<WhatsAppSendResult>;
 
+function photoIdentity(
+  evidence: Pick<WhatsAppPhotoEvidence, 'mimeType' | 'byteLength' | 'sha256'> &
+    Partial<Pick<WhatsAppPhotoEvidence, 'fileId'>>,
+): string {
+  if (
+    (evidence.fileId !== undefined &&
+      (typeof evidence.fileId !== 'string' ||
+        !evidence.fileId ||
+        evidence.fileId.length > 256 ||
+        evidence.fileId !== evidence.fileId.trim() ||
+        evidence.fileId.includes('\0'))) ||
+    !['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(evidence.mimeType) ||
+    !Number.isSafeInteger(evidence.byteLength) ||
+    evidence.byteLength < 1 ||
+    evidence.byteLength > WHATSAPP_UPLOAD_MAX_BYTES ||
+    !/^[a-f0-9]{64}$/.test(evidence.sha256)
+  )
+    throw new FoundationError('WHATSAPP_PHOTO_INPUT_INVALID');
+  return createHash('sha256')
+    .update(JSON.stringify([evidence.mimeType, evidence.byteLength, evidence.sha256]))
+    .digest('hex');
+}
+
 /** Authenticated actor authority is independent of the engine account's durable storage owner. */
 export function createAssignedCompanyLineSender(
   options: AssignedSendDependencies,
@@ -50,7 +83,17 @@ export function createAssignedCompanyLineSender(
       tenantId: input.actor.tenantId,
       riverUserId: input.actor.riverUserId,
     });
-    const { groupId, accountId, chatId, text, clientRequestId, audit, authorizeWrite } = input;
+    const {
+      groupId,
+      accountId,
+      chatId,
+      text,
+      clientRequestId,
+      audit,
+      authorizeWrite,
+      photo,
+      photoReplayEvidence,
+    } = input;
     if (
       !/^[1-9]\d*$/.test(groupId) ||
       ![actor.tenantId, actor.riverUserId].every(
@@ -65,6 +108,7 @@ export function createAssignedCompanyLineSender(
       typeof audit?.onOutcome !== 'function'
     )
       throw new FoundationError('WHATSAPP_SEND_AUTHORIZATION_FAILED');
+    if (photo && photoReplayEvidence) throw new FoundationError('WHATSAPP_PHOTO_INPUT_INVALID');
     let original: Assignment | undefined;
     const resolve = async (client: PoolClient): Promise<Assignment> => {
       await authorizeWrite(client);
@@ -112,19 +156,109 @@ export function createAssignedCompanyLineSender(
         client.release();
       }
     };
-    original = await current();
-    await options.initialize();
-    return options.service.send(
-      original.binding,
-      { clientRequestId, chatId, text },
-      async (client) => {
-        await resolve(client);
-      },
-      async (binding) => {
-        await current();
-        await options.assertReady(binding, actor);
-      },
-      audit,
-    );
+    try {
+      original = await current();
+      await options.initialize();
+    } catch (error) {
+      throw new WhatsAppSendNotDispatchedError(
+        error instanceof FoundationError ? error.code : 'WHATSAPP_SEND_PREPARATION_FAILED',
+      );
+    }
+    const assignment = original;
+    if (!assignment) throw new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_PREPARATION_FAILED');
+    const authorize = async (client: PoolClient) => {
+      await resolve(client);
+    };
+    let uploadId: string | undefined;
+    let stableAttachmentIdentity: string | undefined;
+    const cleanupReceipt = async () => {
+      if (!uploadId || !options.uploads) return;
+      try {
+        await options.uploads.cancel(assignment.binding, uploadId, authorize);
+      } catch {
+        // A bound dispatch is retained for idempotent replay; unbound tickets have TTL cleanup.
+      }
+    };
+    if (photoReplayEvidence) {
+      const replay = await options.service.replay(
+        assignment.binding,
+        {
+          clientRequestId,
+          chatId,
+          text,
+          // replay() reads only the durable receipt and never resolves this placeholder ticket.
+          attachment: { uploadId: clientRequestId },
+        },
+        authorize,
+        undefined,
+        photoIdentity(photoReplayEvidence),
+      );
+      if (!replay) throw new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_RECEIPT_NOT_FOUND');
+      return replay;
+    }
+    try {
+      if (photo) {
+        if (
+          !options.uploads ||
+          !Buffer.isBuffer(photo.bytes) ||
+          photo.bytes.byteLength !== photo.byteLength ||
+          photo.byteLength < 1 ||
+          photo.byteLength > WHATSAPP_UPLOAD_MAX_BYTES ||
+          !/^[a-f0-9]{64}$/.test(photo.sha256)
+        )
+          throw new FoundationError('WHATSAPP_PHOTO_INPUT_INVALID');
+        uploadId = await options.uploads.begin(assignment.binding, authorize);
+        const received = await options.uploads.receive(uploadId, Readable.from([photo.bytes]));
+        if (received !== photo.byteLength) throw new FoundationError('WHATSAPP_PHOTO_CHANGED');
+        const receipt = await options.uploads.finish(
+          assignment.binding,
+          uploadId,
+          chatId,
+          photo.filename,
+          authorize,
+        );
+        if (
+          receipt.uploadId !== uploadId ||
+          receipt.chatId !== chatId ||
+          receipt.filename !== photo.filename ||
+          receipt.mimeType !== photo.mimeType ||
+          receipt.byteLength !== photo.byteLength ||
+          receipt.sha256 !== photo.sha256
+        )
+          throw new FoundationError('WHATSAPP_PHOTO_CHANGED');
+        stableAttachmentIdentity = photoIdentity({
+          mimeType: receipt.mimeType,
+          byteLength: receipt.byteLength,
+          sha256: receipt.sha256,
+        });
+      }
+    } catch (error) {
+      await cleanupReceipt();
+      throw new WhatsAppSendNotDispatchedError(
+        error instanceof FoundationError ? error.code : 'WHATSAPP_PHOTO_UPLOAD_FAILED',
+      );
+    }
+    let attachment: { uploadId: string } | undefined;
+    if (photo) {
+      if (!uploadId) throw new WhatsAppSendNotDispatchedError('WHATSAPP_PHOTO_UPLOAD_FAILED');
+      attachment = { uploadId };
+    }
+    try {
+      return await options.service.send(
+        assignment.binding,
+        { clientRequestId, chatId, text, ...(attachment ? { attachment } : {}) },
+        authorize,
+        async (binding) => {
+          await current();
+          await options.assertReady(binding, actor);
+        },
+        audit,
+        undefined,
+        stableAttachmentIdentity,
+      );
+    } catch (error) {
+      await cleanupReceipt();
+      throw error;
+    }
   };
 }

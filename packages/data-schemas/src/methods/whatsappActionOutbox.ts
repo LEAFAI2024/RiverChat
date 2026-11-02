@@ -190,6 +190,8 @@ export class WhatsAppActionOutbox {
     userId: string;
     terminal: ActionLogItem;
     report: ActionLogItem;
+    /** Preserve an already committed dispatch fence for pre-plan failures racing a sender. */
+    preserveStarted?: boolean;
     whenStarted?: { terminal: ActionLogItem; report: ActionLogItem };
   }): Promise<ActionLogItem> {
     const terminal = actionLogItemSchema.parse(input.terminal);
@@ -250,10 +252,9 @@ export class WhatsAppActionOutbox {
           (event.eventType === 'action_blocked' && event.status === 'blocked'),
       );
       if (definitive) return definitive;
-      const selected =
-        input.whenStarted && events.some((event) => event.eventType === 'action_started')
-          ? input.whenStarted
-          : { terminal, report };
+      const started = events.find((event) => event.eventType === 'action_started');
+      if (input.preserveStarted && started) return started;
+      const selected = input.whenStarted && started ? input.whenStarted : { terminal, report };
       const previous = events.find((event) => event.eventId === selected.terminal.eventId);
       if (previous) {
         if (

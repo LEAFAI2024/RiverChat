@@ -53,6 +53,7 @@ export type WhatsAppActionPort = (
   input: WhatsAppActionInput,
   invocation: WhatsAppActionInvocation,
   maxResultChars: number,
+  signal?: AbortSignal,
 ) => Promise<object>;
 
 const invocationSchema = z.object({
@@ -111,7 +112,7 @@ export function createWhatsAppActionTools(
       name: 'leaf_company_whatsapp_send',
       operation: 'send' as const,
       description:
-        'Send one text WhatsApp message to an exact existing chat on an assigned company number in the conversation LEAF Group. This is a real external send. System authorization, saved Project CRS and any required human approval are enforced. Report the returned finalText and approvalStatus, including human edits; never quote the original draft as the sent text after an edit. Do not infer whether a UI approval card appeared: approvalStatus is the authority. Keep the user-facing report conversational and brief. Omit provider message IDs, request IDs, technical footnotes and acceptance timestamps by default; retain those in the Action Log. If the user asks for a time, use their explicitly known local time zone from context, never assume the Project summary time zone is their location. If their local time zone is unknown, do not invent a conversion. Never invent a recipient or claim delivery/read without evidence. A pending or uncertain result must not be retried as a new send.',
+        'Send one text WhatsApp message, or a photo from the current user message with an optional caption, to an exact existing chat on an assigned company number in the conversation LEAF Group. For photos, use only an image file ID listed in the current request context; the server verifies that it is an image owned by the current user and attached to this exact instruction. This is a real external send. System authorization, saved Project CRS and any required human approval are enforced. Report the returned finalText and approvalStatus, including human edits; never quote the original draft as the sent text after an edit. Do not infer whether a UI approval card appeared: approvalStatus is the authority. Keep the user-facing report conversational and brief. Omit provider message IDs, request IDs, technical footnotes and acceptance timestamps by default; retain those in the Action Log. If the user asks for a time, use their explicitly known local time zone from context, never assume the Project summary time zone is their location. If their local time zone is unknown, do not invent a conversion. Never invent a recipient or claim delivery/read without evidence. A pending or uncertain result must not be retried as a new send.',
     },
   ];
   return definitions.map(({ name, operation, description }) =>
@@ -120,7 +121,10 @@ export function createWhatsAppActionTools(
         try {
           const parsed = whatsappActionInputs[operation].parse(input);
           const context = invocation(config, name, agentId);
-          return JSON.stringify(await invoke(operation, parsed, context, maxResultChars));
+          const result = config.signal
+            ? await invoke(operation, parsed, context, maxResultChars, config.signal)
+            : await invoke(operation, parsed, context, maxResultChars);
+          return JSON.stringify(result);
         } catch (error) {
           let code = 'WHATSAPP_ACTION_UNAVAILABLE';
           if (error instanceof FoundationError) code = error.code;

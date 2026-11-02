@@ -34,7 +34,7 @@ export function whatsappSurfaceKey(
 export function whatsappDraft(
   toolName: string | undefined,
   args: string | Record<string, unknown> | undefined,
-): (Record<string, unknown> & { text: string; chatId: string }) | null {
+): (Record<string, unknown> & { text: string; chatId: string; imageFileId?: string }) | null {
   if (toolName !== 'leaf_company_whatsapp_send') return null;
   let value: unknown = args;
   if (typeof value === 'string') {
@@ -53,12 +53,20 @@ export function whatsappDraft(
     !value.chatId.trim()
   )
     return null;
-  return { ...value, text: value.text, chatId: value.chatId };
+  const imageFileId = 'imageFileId' in value ? value.imageFileId : undefined;
+  if (imageFileId !== undefined && (typeof imageFileId !== 'string' || !imageFileId.trim()))
+    return null;
+  return {
+    ...value,
+    text: value.text,
+    chatId: value.chatId,
+    ...(typeof imageFileId === 'string' ? { imageFileId } : {}),
+  };
 }
 
 /** Matches the existing manual-send text boundary; content itself is not filtered. */
-export function validWhatsAppDraftText(text: string): boolean {
-  return text.trim().length > 0 && text.length <= 65536 && !text.includes('\0');
+export function validWhatsAppDraftText(text: string, hasPhoto = false): boolean {
+  return (text.trim().length > 0 || hasPhoto) && text.length <= 65536 && !text.includes('\0');
 }
 
 /** Display the recipient without changing the authoritative chat identifier. */
