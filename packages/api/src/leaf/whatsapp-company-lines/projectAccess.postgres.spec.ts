@@ -30,11 +30,15 @@ integration(
   'administrator Group grants and company phone enrollment in isolated PostgreSQL',
   () => {
     const pool = new Pool({
-      host: '127.0.0.1',
-      port: 55449,
-      database: 'leaf_policy_verified_20261023',
-      user: 'leaf_test',
-      password: 'isolated_local_test_only',
+      ...(process.env.LEAF_WHATSAPP_POLICY_PG_URL
+        ? { connectionString: process.env.LEAF_WHATSAPP_POLICY_PG_URL }
+        : {
+            host: '127.0.0.1',
+            port: 55449,
+            database: 'leaf_policy_verified_20261023',
+            user: 'leaf_test',
+            password: 'isolated_local_test_only',
+          }),
       max: 6,
       connectionTimeoutMillis: 3000,
     });
