@@ -581,7 +581,7 @@ export class WhatsAppUploads {
       );
       if (marked.rowCount !== 1) throw new FoundationError('WHATSAPP_UPLOAD_NOT_FOUND');
     });
-    await this.removeDeletingUpload(binding, id, root, authorize, access);
+    await this.removeDeletingUpload(binding, id, root, authorize, operationSource(binding, access));
   }
 
   /** Keep the deleting ledger marker until its file is removed, so interrupted cleanup can retry. */
@@ -590,14 +590,14 @@ export class WhatsAppUploads {
     id: string,
     root: string,
     authorize: WhatsAppSendAuthorize,
-    access?: WhatsAppOperationAccess,
+    source: string,
   ): Promise<boolean> {
     const pending = await this.transaction(async (client) => {
       await authorize(client);
       const rows = await client.query<{ upload_id: string }>(
         `SELECT upload_id FROM leaf_whatsapp.uploads WHERE ${owned}
           AND state='deleting' AND client_request_id IS NULL FOR UPDATE`,
-        [...values(binding), id, operationSource(binding, access), root],
+        [...values(binding), id, source, root],
       );
       return rows.rowCount === 1;
     });
@@ -610,13 +610,13 @@ export class WhatsAppUploads {
       const rows = await client.query<{ upload_id: string }>(
         `SELECT upload_id FROM leaf_whatsapp.uploads WHERE ${owned}
           AND state='deleting' AND client_request_id IS NULL FOR UPDATE`,
-        [...values(binding), id, operationSource(binding, access), root],
+        [...values(binding), id, source, root],
       );
       if (rows.rowCount !== 1) return false;
       const removed = await client.query(
         `DELETE FROM leaf_whatsapp.uploads WHERE ${owned}
           AND state='deleting' AND client_request_id IS NULL RETURNING upload_id`,
-        [...values(binding), id, operationSource(binding, access), root],
+        [...values(binding), id, source, root],
       );
       if (removed.rowCount !== 1) throw new FoundationError('WHATSAPP_UPLOAD_LEDGER_FAILED');
       return true;
@@ -629,6 +629,7 @@ export class WhatsAppUploads {
     authorize: WhatsAppSendAuthorize,
     access?: WhatsAppOperationAccess,
   ): Promise<number> {
+    if (access?.gui) return this.cleanupExpiredCompany(binding, authorize, access);
     const root = await whatsappUploadRoot(this.stagingRoot);
     const pendingIds = await this.transaction(async (client) => {
       await authorize(client);
@@ -675,7 +676,116 @@ export class WhatsAppUploads {
     });
     let cleaned = 0;
     for (const id of pendingIds) {
-      if (await this.removeDeletingUpload(binding, id, root, authorize, access)) cleaned++;
+      if (
+        await this.removeDeletingUpload(
+          binding,
+          id,
+          root,
+          authorize,
+          operationSource(binding, access),
+        )
+      )
+        cleaned++;
+    }
+    return cleaned;
+  }
+
+  /** Reclaim expired company GUI receipts across prior holders and generations after reauthorization. */
+  private async cleanupExpiredCompany(
+    binding: WhatsAppBinding,
+    authorize: WhatsAppSendAuthorize,
+    access: WhatsAppOperationAccess,
+  ): Promise<number> {
+    operationSource(binding, access);
+    const root = await whatsappUploadRoot(this.stagingRoot);
+    const prefix =
+      JSON.stringify([
+        'company-gui-v1',
+        binding.storePath,
+        binding.riverUserId,
+        access.lineId,
+      ]).slice(0, -1) + ',';
+    const reauthorize = async (client: PoolClient) => {
+      await authorize(client);
+      await access.assertAccount(client);
+    };
+    let cleaned = 0;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const pending = await this.transaction(async (client) => {
+        await reauthorize(client);
+        const ledger = await client.query<{ available: boolean }>(
+          "SELECT to_regclass('leaf_whatsapp.manual_sends') IS NOT NULL AS available",
+        );
+        const terminal =
+          ledger.rows[0]?.available === true
+            ? `OR (u.state='bound' AND u.client_request_id IS NOT NULL AND EXISTS (
+          SELECT 1 FROM leaf_whatsapp.manual_sends s
+          WHERE s.tenant_id=u.tenant_id AND s.river_user_id=u.river_user_id
+            AND s.account_id=u.account_id AND s.source_account_ref=u.source_account_ref
+            AND s.client_request_id=u.client_request_id AND s.state IN ('sent','rejected')
+        ))`
+            : '';
+        const resumable =
+          ledger.rows[0]?.available === true
+            ? `OR (u.state='deleting' AND u.client_request_id IS NULL AND NOT EXISTS (
+          SELECT 1 FROM leaf_whatsapp.manual_sends s
+          WHERE s.tenant_id=u.tenant_id AND s.river_user_id=u.river_user_id
+            AND s.account_id=u.account_id AND s.source_account_ref=u.source_account_ref
+            AND s.state IN ('dispatching','uncertain')
+        ))`
+            : '';
+        const rows = await client.query<{ upload_id: string; source_account_ref: string }>(
+          `SELECT u.upload_id,u.source_account_ref FROM leaf_whatsapp.uploads u
+         WHERE u.tenant_id=$1 AND u.river_user_id=$2 AND u.account_id=$3
+           AND left(u.source_account_ref,char_length($4))=$4 AND u.staging_root=$5
+           AND u.expires_at<=clock_timestamp()
+           AND ((u.state IN ('receiving','ready') AND u.client_request_id IS NULL) ${resumable} ${terminal})
+         ORDER BY u.expires_at LIMIT 100 FOR UPDATE OF u SKIP LOCKED`,
+          [...values(binding), prefix, root],
+        );
+        const valid = rows.rows.filter(({ source_account_ref: source }) => {
+          try {
+            const parsed: unknown = JSON.parse(source);
+            return (
+              Array.isArray(parsed) &&
+              parsed.length === 6 &&
+              parsed[0] === 'company-gui-v1' &&
+              parsed[1] === binding.storePath &&
+              parsed[2] === binding.riverUserId &&
+              parsed[3] === access.lineId &&
+              Number.isSafeInteger(parsed[4]) &&
+              Number(parsed[4]) > 0 &&
+              typeof parsed[5] === 'string' &&
+              !!parsed[5] &&
+              JSON.stringify(parsed) === source
+            );
+          } catch {
+            return false;
+          }
+        });
+        const selected = valid[0];
+        if (selected) {
+          const marked = await client.query(
+            `UPDATE leaf_whatsapp.uploads SET state='deleting',client_request_id=NULL
+           WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
+             AND upload_id=$4 AND source_account_ref=$5 AND staging_root=$6`,
+            [...values(binding), selected.upload_id, selected.source_account_ref, root],
+          );
+          if (marked.rowCount !== 1) throw new FoundationError('WHATSAPP_UPLOAD_LEDGER_FAILED');
+        }
+        return selected;
+      });
+      if (!pending) break;
+      if (
+        await this.removeDeletingUpload(
+          binding,
+          pending.upload_id,
+          root,
+          reauthorize,
+          pending.source_account_ref,
+        )
+      )
+        cleaned++;
     }
     return cleaned;
   }

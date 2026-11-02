@@ -445,7 +445,14 @@ integration(
         .expect(404);
       expect(send).not.toHaveBeenCalled();
       await upload(holder, bytes).expect(400);
+      await pool.query(
+        "UPDATE leaf_whatsapp.uploads SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND upload_id=$2",
+        [tenantId, original.body.uploadId],
+      );
       const next = await upload(holder).expect(200);
+      await expect(readFile(join(root, original.body.uploadId, 'payload'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
       generation = 2;
       await request(instance)
         .post(sendPath)
@@ -453,7 +460,14 @@ integration(
         .send(input({ attachment: { uploadId: next.body.uploadId } }))
         .expect(404);
       expect(send).not.toHaveBeenCalled();
+      await pool.query(
+        "UPDATE leaf_whatsapp.uploads SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND upload_id=$2",
+        [tenantId, next.body.uploadId],
+      );
       const current = await upload(holder).expect(200);
+      await expect(readFile(join(root, next.body.uploadId, 'payload'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
       const command = input({ attachment: { uploadId: current.body.uploadId } });
       const first = await request(instance)
         .post(sendPath)
