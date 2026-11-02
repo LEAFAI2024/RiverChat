@@ -1,24 +1,25 @@
 import sharp from 'sharp';
+import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
-import { Pool } from 'pg';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID, createHash } from 'node:crypto';
 import childProcess from 'node:child_process';
+import { randomUUID, createHash } from 'node:crypto';
 import { mkdtemp, writeFile, rm, realpath, mkdir, readFile, symlink } from 'node:fs/promises';
 import type { ExecFileException, ExecFileOptions } from 'node:child_process';
-import type { WhatsAppBinding } from './types';
+import type { PoolClient } from 'pg';
 import type { WhatsAppMediaHttpOptions } from './mediaHttp';
+import type { WhatsAppBinding } from './types';
+import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { createWhatsAppMediaRouter } from './mediaHttp';
-import { createWhatsAppRouter } from './http';
+import { FoundationError } from '../foundation/types';
 import { createWhatsAppRuntime } from './runtime';
 import { ownedWhatsAppBinding } from './bindings';
-import { FoundationError } from '../foundation/types';
-import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { captureWhatsAppSource } from './capture';
 import { whatsappMediaFilename } from './media';
+import { createWhatsAppRouter } from './http';
 import { WhatsAppStore } from './store';
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
@@ -659,6 +660,40 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
       await single.end();
     }
   });
+  test('company media checks chat scope before cached reads and downloads', async () => {
+    const assertChat = jest.fn(async (_client: PoolClient, chatId: string) => {
+      if (chatId !== key.chatId) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+    });
+    const instance = express()
+      .use(express.json())
+      .use(
+        createWhatsAppMediaRouter({
+          ...options,
+          resolveOperation: async () => ({
+            binding: { ...binding, companyLine: true },
+            access: {
+              actor: { tenantId, riverUserId: 'test-owner' },
+              lineId: randomUUID(),
+              identityGeneration: 1,
+              gui: true as const,
+              assertAccount: async (_client: PoolClient) => {},
+              assertChat,
+              messageSender: async () => null,
+            },
+          }),
+        }),
+      );
+    await cached();
+    await auth(request(instance).get(route())).expect(200);
+    expect(assertChat).toHaveBeenCalledWith(expect.anything(), key.chatId);
+
+    const deniedRoute = `/accounts/${binding.accountId}/chats/${encodeURIComponent('outside-company-scope@s.whatsapp.net')}/messages/${encodeURIComponent(key.messageId)}/media`;
+    for (const method of ['get', 'post'] as const) {
+      const response = await auth(request(instance)[method](deniedRoute)).send({}).expect(404);
+      expect(response.body.error_code).toBe('WHATSAPP_CHAT_NOT_FOUND');
+    }
+    expect(calls).toEqual([]);
+  });
   test('accounts advertise the registered media capability; features schema stays unchanged', async () => {
     const runtime = createWhatsAppRuntime({
       ...options,
@@ -700,4 +735,62 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
       await runtime.stop();
     }
   });
+});
+
+describe('WhatsApp media authorization routes', () => {
+  test.each(['GET', 'POST'] as const)(
+    '%s maps a denied company chat to 404 before media access',
+    async (method) => {
+      const client = { query: jest.fn(), release: jest.fn() } as unknown as PoolClient;
+      const pool = { connect: async () => client } as Pool;
+      const tenantId = `media-auth-${randomUUID()}`;
+      const accountId = randomUUID();
+      const owner = { tenantId, riverUserId: 'company-holder' };
+      const binding: WhatsAppBinding = {
+        ...owner,
+        accountId,
+        label: 'Test account',
+        timeZone: 'Asia/Singapore',
+        storePath: 'C:/temporary/not-opened',
+        companyLine: true,
+      };
+      const access = {
+        actor: owner,
+        lineId: randomUUID(),
+        identityGeneration: 1,
+        gui: true as const,
+        assertAccount: jest.fn(async () => {}),
+        assertChat: jest.fn(async () => {
+          throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+        }),
+        messageSender: jest.fn(async () => null),
+      };
+      const reportFailure = jest.fn();
+      const app = express()
+        .use(express.json())
+        .use(
+          createWhatsAppMediaRouter({
+            pool,
+            publicOrigin: 'http://localhost',
+            config: { executablePath: '', executableSha256: '' },
+            requireAuth: (_req, _res, next) => next(),
+            context: async () => owner,
+            authorizeWrite: async () => {},
+            resolveBinding: async () => binding,
+            resolveOperation: async () => ({ binding, access }),
+            reportFailure,
+          }),
+        );
+      const path = `/accounts/${accountId}/chats/${encodeURIComponent('out-of-scope@s.whatsapp.net')}/messages/id/media`;
+      const endpoint = method === 'GET' ? request(app).get(path) : request(app).post(path).send({});
+
+      const response = await endpoint.set('origin', 'http://localhost').expect(404);
+      expect(response.body.error_code).toBe('WHATSAPP_CHAT_NOT_FOUND');
+      expect(access.assertAccount).toHaveBeenCalled();
+      expect(access.assertChat).toHaveBeenCalled();
+      expect(access.messageSender).not.toHaveBeenCalled();
+      expect(reportFailure).toHaveBeenCalledWith('WHATSAPP_CHAT_NOT_FOUND');
+      expect(client.release).toHaveBeenCalledTimes(1);
+    },
+  );
 });

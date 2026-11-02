@@ -2,23 +2,29 @@ import { z } from 'zod';
 import { Router } from 'express';
 import type { RequestHandler } from 'express';
 import type { PoolClient } from 'pg';
-import type { WhatsAppConnections } from './connection';
-import type { WhatsAppSendHttpOptions } from './sendHttp';
 import type { WhatsAppSendProviderConfig } from './sendProvider';
+import type { WhatsAppSendHttpOptions } from './sendHttp';
+import type { WhatsAppConnections } from './connection';
 import { WhatsAppMedia, whatsappMediaKeySchema } from './media';
 import { FoundationError } from '../foundation/types';
+import { sameOperationAccess } from './operation';
 
-export interface WhatsAppMediaHttpOptions extends Omit<
-  WhatsAppSendHttpOptions,
-  'provider' | 'assertReady'
-> {
+export interface WhatsAppMediaHttpOptions
+  extends Omit<WhatsAppSendHttpOptions, 'provider' | 'assertReady'> {
   config: WhatsAppSendProviderConfig;
   withMediaDownload?: WhatsAppConnections['withMediaDownload'];
 }
 
 function statusFor(code: string): number {
   if (code === 'SESSION_INVALID') return 401;
-  if (['WHATSAPP_ACCOUNT_NOT_FOUND', 'WHATSAPP_MESSAGE_NOT_FOUND'].includes(code)) return 404;
+  if (
+    [
+      'WHATSAPP_ACCOUNT_NOT_FOUND',
+      'WHATSAPP_CHAT_NOT_FOUND',
+      'WHATSAPP_MESSAGE_NOT_FOUND',
+    ].includes(code)
+  )
+    return 404;
   if (['WHATSAPP_MEDIA_INPUT_INVALID', 'WHATSAPP_MEDIA_TYPE_UNSUPPORTED'].includes(code))
     return 400;
   if (code === 'WHATSAPP_MEDIA_RECEIVER_RUNNING') return 409;
@@ -43,13 +49,19 @@ export function createWhatsAppMediaRouter(options: WhatsAppMediaHttpOptions): Ro
     try {
       controller.signal.throwIfAborted();
       const owner = await options.context(req);
-      if (!z.string().uuid().safeParse(req.params.accountId).success)
-        throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
-      const binding = await options.resolveBinding(owner, req.params.accountId);
+      const accountId = z.string().uuid().safeParse(req.params.accountId);
+      if (!accountId.success) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      const operation = options.resolveOperation
+        ? await options.resolveOperation(owner, accountId.data, req.method === 'POST')
+        : { binding: await options.resolveBinding(owner, accountId.data) };
+      const { binding, access } = operation;
       if (
         binding.tenantId !== owner.tenantId ||
-        binding.riverUserId !== owner.riverUserId ||
-        binding.accountId !== req.params.accountId
+        (access
+          ? access.actor.tenantId !== owner.tenantId ||
+            access.actor.riverUserId !== owner.riverUserId
+          : binding.riverUserId !== owner.riverUserId) ||
+        binding.accountId !== accountId.data
       )
         throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
       if (
@@ -67,14 +79,25 @@ export function createWhatsAppMediaRouter(options: WhatsAppMediaHttpOptions): Ro
         const current = await options.context(req, client);
         if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
           throw new FoundationError('SESSION_INVALID');
-        const active = await options.resolveBinding(current, binding.accountId, client);
+        const activeOperation = options.resolveOperation
+          ? await options.resolveOperation(
+              current,
+              binding.accountId,
+              req.method === 'POST',
+              client,
+            )
+          : { binding: await options.resolveBinding(current, binding.accountId, client) };
+        const active = activeOperation.binding;
         if (
           active.tenantId !== binding.tenantId ||
           active.riverUserId !== binding.riverUserId ||
           active.accountId !== binding.accountId ||
-          active.storePath !== binding.storePath
+          active.storePath !== binding.storePath ||
+          !sameOperationAccess(access, activeOperation.access)
         )
           throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+        await access?.assertAccount(client);
+        await access?.assertChat(client, key.data.chatId);
         if (req.method === 'POST') await options.authorizeWrite(req, owner, client);
       };
       const download = async () => {

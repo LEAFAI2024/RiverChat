@@ -827,6 +827,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       createWhatsAppMediaRouter({
         ...options,
         resolveBinding,
+        resolveOperation: resolveSendOperation,
         withMediaDownload: (binding, authorize, run) =>
           connections.withMediaDownload(binding, authorize, run),
         config: {
