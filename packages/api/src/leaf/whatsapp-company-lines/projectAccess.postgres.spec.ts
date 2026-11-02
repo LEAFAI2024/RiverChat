@@ -1021,6 +1021,11 @@ integration(
       expect(summarize).toHaveBeenCalledTimes(1);
       expect(reportFailure).not.toHaveBeenCalled();
       await configure('group-a', 1);
+      await pool.query(
+        `UPDATE leaf_foundation.memberships SET revoked_at=clock_timestamp()
+         WHERE tenant_id=$1 AND river_user_id=$2 AND group_id='group-a'`,
+        [tenantId, userA],
+      );
       const client = await pool.connect();
       try {
         expect((await summaries.list(scope, userA, false, client)).items).toEqual([]);
