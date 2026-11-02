@@ -488,9 +488,12 @@ export class WhatsAppCompanyLineStore {
     }
   }
 
-  async listLines(tenantId: string): Promise<WhatsAppCompanyLineSummary[]> {
+  async listLines(
+    tenantId: string,
+    suppliedClient?: PostgresClient,
+  ): Promise<WhatsAppCompanyLineSummary[]> {
     requireTenantId(tenantId);
-    const client = await this.pool.connect();
+    const client = suppliedClient ?? (await this.pool.connect());
     try {
       const rows = await client.query<LineRow>(
         `${lineSelect}
@@ -500,20 +503,21 @@ export class WhatsAppCompanyLineStore {
       );
       return rows.rows.map((row) => this.summary(row));
     } finally {
-      client.release();
+      if (!suppliedClient) client.release();
     }
   }
 
   async listLinesByIds(
     tenantId: string,
     lineIds: readonly string[],
+    suppliedClient?: PostgresClient,
   ): Promise<WhatsAppCompanyLineSummary[]> {
     requireTenantId(tenantId);
     if (!Array.isArray(lineIds) || lineIds.some((lineId) => !uuidPattern.test(lineId))) {
       throw new WhatsAppCompanyLineError('INVALID_LINE_ID');
     }
     if (lineIds.length === 0) return [];
-    const client = await this.pool.connect();
+    const client = suppliedClient ?? (await this.pool.connect());
     try {
       const rows = await client.query<LineRow>(
         `${lineSelect}
@@ -523,7 +527,7 @@ export class WhatsAppCompanyLineStore {
       );
       return rows.rows.map((row) => this.summary(row));
     } finally {
-      client.release();
+      if (!suppliedClient) client.release();
     }
   }
 

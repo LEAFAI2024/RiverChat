@@ -11,8 +11,8 @@ import { WhatsAppAccessError } from '@librechat/data-schemas';
 import { mkdtemp, writeFile, rm, realpath, mkdir, readFile, symlink } from 'node:fs/promises';
 import type { ExecFileException, ExecFileOptions } from 'node:child_process';
 import type { PoolClient } from 'pg';
+import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import type { WhatsAppMediaHttpOptions } from './mediaHttp';
-import type { WhatsAppBinding } from './types';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { bootstrapSQL as foundationBootstrapSQL } from '../foundation/migration';
 import { createWhatsAppMediaRouter } from './mediaHttp';
@@ -828,6 +828,72 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
 });
 
 describe('WhatsApp media authorization routes', () => {
+  test.each(['GET', 'POST'] as const)(
+    '%s resolves company media with read scope and rechecks company-admin read access',
+    async (method) => {
+      const client = {
+        query: jest.fn(async () => ({ rows: [], rowCount: 0 })),
+        release: jest.fn(),
+      };
+      const pool = { connect: async () => client } as unknown as Pool;
+      const tenantId = `media-read-${randomUUID()}`;
+      const accountId = randomUUID();
+      const key = { chatId: '60123456789@s.whatsapp.net', messageId: 'source-message-id' };
+      const owner = { tenantId, riverUserId: 'project-reader' };
+      const binding: WhatsAppBinding = {
+        ...owner,
+        accountId,
+        label: 'Test account',
+        timeZone: 'Asia/Singapore',
+        storePath: 'C:/temporary/not-opened',
+        companyLine: true,
+      };
+      const resolveOperation = jest.fn(
+        async (
+          _owner: WhatsAppOwner,
+          _accountId: string,
+          _write: boolean,
+          _client?: PoolClient,
+          _companyAdminRead?: boolean,
+        ) => ({ binding }),
+      );
+      const authorizeCompanyAdminRead = jest.fn(async () => true);
+      const authorizeWrite = jest.fn(async () => {});
+      const app = express()
+        .use(express.json())
+        .use(
+          createWhatsAppMediaRouter({
+            pool,
+            publicOrigin: 'http://localhost',
+            config: { executablePath: '', executableSha256: '' },
+            requireAuth: (_req, _res, next) => next(),
+            context: async () => owner,
+            authorizeWrite,
+            authorizeCompanyAdminRead,
+            resolveBinding: async () => binding,
+            resolveOperation,
+            reportFailure: jest.fn(),
+          }),
+        );
+      const path = `/accounts/${accountId}/chats/${encodeURIComponent(key.chatId)}/messages/${encodeURIComponent(key.messageId)}/media`;
+      const endpoint = method === 'GET' ? request(app).get(path) : request(app).post(path).send({});
+
+      const response = await endpoint.set('origin', 'http://localhost');
+
+      expect(response.status).toBeGreaterThanOrEqual(400);
+      expect(resolveOperation).toHaveBeenCalled();
+      expect(
+        resolveOperation.mock.calls.every(
+          ([, , write, , adminRead]) => write === false && adminRead === true,
+        ),
+      ).toBe(true);
+      expect(authorizeCompanyAdminRead).toHaveBeenCalled();
+      if (method === 'POST') expect(authorizeWrite).toHaveBeenCalled();
+      else expect(authorizeWrite).not.toHaveBeenCalled();
+      expect(client.release).toHaveBeenCalledTimes(1);
+    },
+  );
+
   test.each(['GET', 'POST'] as const)(
     '%s maps a denied company chat to 404 before media access',
     async (method) => {

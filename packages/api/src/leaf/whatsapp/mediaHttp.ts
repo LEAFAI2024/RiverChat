@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { Router } from 'express';
 import { WhatsAppAccessError } from '@librechat/data-schemas';
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler } from 'express';
 import type { PoolClient } from 'pg';
 import type { WhatsAppSendProviderConfig } from './sendProvider';
 import type { WhatsAppSendHttpOptions } from './sendHttp';
 import type { WhatsAppConnections } from './connection';
+import type { WhatsAppOwner } from './types';
 import { WhatsAppMedia, whatsappMediaKeySchema } from './media';
 import { FoundationError } from '../foundation/types';
 import { sameOperationAccess } from './operation';
@@ -13,6 +14,7 @@ import { sameOperationAccess } from './operation';
 export interface WhatsAppMediaHttpOptions
   extends Omit<WhatsAppSendHttpOptions, 'provider' | 'assertReady'> {
   config: WhatsAppSendProviderConfig;
+  authorizeCompanyAdminRead?: (request: Request, owner: WhatsAppOwner) => Promise<boolean>;
   withMediaDownload?: WhatsAppConnections['withMediaDownload'];
 }
 
@@ -52,8 +54,10 @@ export function createWhatsAppMediaRouter(options: WhatsAppMediaHttpOptions): Ro
       const owner = await options.context(req);
       const accountId = z.string().uuid().safeParse(req.params.accountId);
       if (!accountId.success) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      const companyAdminRead = (await options.authorizeCompanyAdminRead?.(req, owner)) ?? false;
+      // A media download only fills the local cache, so company media must use message-read scope.
       const operation = options.resolveOperation
-        ? await options.resolveOperation(owner, accountId.data, req.method === 'POST')
+        ? await options.resolveOperation(owner, accountId.data, false, undefined, companyAdminRead)
         : { binding: await options.resolveBinding(owner, accountId.data) };
       const { binding, access } = operation;
       if (
@@ -80,12 +84,15 @@ export function createWhatsAppMediaRouter(options: WhatsAppMediaHttpOptions): Ro
         const current = await options.context(req, client);
         if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
           throw new FoundationError('SESSION_INVALID');
+        const activeCompanyAdminRead =
+          (await options.authorizeCompanyAdminRead?.(req, current)) ?? false;
         const activeOperation = options.resolveOperation
           ? await options.resolveOperation(
               current,
               binding.accountId,
-              req.method === 'POST',
+              false,
               client,
+              activeCompanyAdminRead,
             )
           : { binding: await options.resolveBinding(current, binding.accountId, client) };
         const active = activeOperation.binding;

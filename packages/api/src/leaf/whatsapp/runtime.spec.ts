@@ -1,7 +1,10 @@
 import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import {
   WhatsAppAccessStore,
   WhatsAppCompanyPolicyStore,
@@ -26,7 +29,10 @@ import {
 import { WhatsAppCompanyLineDataStore as CompanyLineDataStore } from '../whatsapp-company-lines/line-data';
 import { WhatsAppCompanyLineStore as CompanyLineStore } from '../whatsapp-company-lines/store';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
+import { canonicalWhatsAppSource } from './bindings';
+import { WhatsAppConnections } from './connection';
 import { captureWhatsAppSource } from './capture';
+import { WhatsAppMedia } from './media';
 
 jest.mock('./capture', () => ({ captureWhatsAppSource: jest.fn() }));
 
@@ -285,7 +291,7 @@ describe('company account assignment visibility', () => {
           assignedToCurrentUser: false,
         }),
       ]);
-      expect(listLines).toHaveBeenCalledWith(tenantId);
+      expect(listLines).toHaveBeenCalledWith(tenantId, undefined);
       expect(listAssignedLines).toHaveBeenCalledWith(tenantId, riverUserId);
 
       adminRead = false;
@@ -294,7 +300,7 @@ describe('company account assignment visibility', () => {
         expect.objectContaining({ id: assignedAccountId, assignedToCurrentUser: true }),
       ]);
       expect(listLines).toHaveBeenCalledTimes(1);
-      expect(listLinesByIds).toHaveBeenCalledWith(tenantId, [assignedLineId]);
+      expect(listLinesByIds).toHaveBeenCalledWith(tenantId, [assignedLineId], undefined);
       jest.mocked(WhatsAppCompanyPolicyStore.prototype.get).mockResolvedValue(null);
       const missingPolicy = await request(app).get('/accounts').expect(409);
       expect(missingPolicy.body).toMatchObject({
@@ -413,6 +419,155 @@ describe('company account assignment visibility', () => {
       });
     } finally {
       await pool.end();
+    }
+  });
+});
+
+describe('company media read scope', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  test('project reader can fetch a company attachment without being its assigned holder', async () => {
+    const tenantId = randomUUID();
+    const readerId = randomUUID();
+    const storageOwnerId = randomUUID();
+    const lineId = randomUUID();
+    const accountId = randomUUID();
+    const storePath = await mkdtemp(join(tmpdir(), 'whatsapp-company-media-runtime-'));
+    await writeFile(join(storePath, 'wacli.db'), Buffer.alloc(0));
+    const owner = { tenantId, riverUserId: readerId };
+    const binding: WhatsAppBinding = {
+      tenantId,
+      riverUserId: storageOwnerId,
+      accountId,
+      label: 'Company line',
+      timeZone: 'UTC',
+      storePath,
+      companyLine: true,
+    };
+    const canonicalSource = canonicalWhatsAppSource(binding);
+    const line: WhatsAppCompanyLineSummary = {
+      line: {
+        tenantId,
+        lineId,
+        identityGeneration: 3,
+        lifecycle: 'active',
+        phoneIdentity: {
+          e164PhoneNumber: '+12025550123',
+          evidence: {
+            verificationStatus: 'verified',
+            tenantId,
+            lineId,
+            identityGeneration: 3,
+            providerAccountReference: accountId,
+            observedPhoneNumber: '+12025550123',
+            observedAt: '2026-10-20T00:00:00.000Z',
+            sourceKind: 'test-provider',
+            sourceReference: accountId,
+            verifiedAt: '2026-10-20T00:00:00.000Z',
+            verifiedByUserId: readerId,
+            verificationReference: accountId,
+          },
+        },
+      },
+      createdByUserId: readerId,
+      createdAt: '2026-10-20T00:00:00.000Z',
+    };
+    const client = {
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes('FROM leaf_whatsapp.accounts'))
+          return {
+            rows: [{ source_account_ref: storePath, canonical_source_ref: canonicalSource }],
+            rowCount: 1,
+          };
+        if (sql.includes('FROM leaf_whatsapp_company.chats c'))
+          return { rows: [{ sender_id: 'message-sender' }], rowCount: 1 };
+        return { rows: [], rowCount: 0 };
+      }),
+      release: jest.fn(),
+    };
+    const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100, max: 2 });
+    const listLinesByIds = jest
+      .spyOn(CompanyLineStore.prototype, 'listLinesByIds')
+      .mockResolvedValue([line]);
+    const projectMemberLines = jest
+      .spyOn(WhatsAppAccessStore.prototype, 'projectMemberLineIds')
+      .mockResolvedValue([lineId]);
+    const directAssignments = jest
+      .spyOn(CompanyLineStore.prototype, 'listDirectAssignedLines')
+      .mockResolvedValue([]);
+    const failureCodes: string[] = [];
+    let retrievalStatus = 'not-called';
+    jest
+      .spyOn(CompanyLineStore.prototype, 'isCompanyProviderAccountReference')
+      .mockResolvedValue(true);
+    jest.spyOn(WhatsAppConnections.prototype, 'resolveBindings').mockResolvedValue([binding]);
+    jest
+      .spyOn(WhatsAppMedia.prototype, 'retrieve')
+      .mockImplementation(async (_binding, _key, authorize) => {
+        retrievalStatus = 'started';
+        try {
+          await authorize(client as unknown as PoolClient);
+          retrievalStatus = 'authorized';
+          return { bytes: Buffer.from('verified-media'), mime: 'image/jpeg' };
+        } catch (error) {
+          retrievalStatus = error instanceof Error ? error.message : String(error);
+          throw error;
+        } finally {
+          client.release();
+        }
+      });
+    let runtime: ReturnType<typeof createWhatsAppRuntime> | undefined;
+    try {
+      runtime = createWhatsAppRuntime({
+        pool,
+        env: {
+          LEAF_WHATSAPP_CONNECTIONS_ENABLED: 'true',
+          LEAF_WHATSAPP_MAX_RECEIVERS: '1',
+          LEAF_WHATSAPP_STORE_ROOT: 'C:/temporary/whatsapp-store',
+          LEAF_WHATSAPP_UPLOAD_ROOT: 'C:/temporary/whatsapp-uploads',
+          LEAF_WHATSAPP_EXECUTABLE_PATH: 'C:/temporary/wacli.exe',
+          LEAF_WHATSAPP_EXECUTABLE_SHA256: 'a'.repeat(64),
+        },
+        detectUploadType: async () => ({ mime: 'image/jpeg' }),
+        publicOrigin: 'http://localhost:33090',
+        findNativeUser: async () => null,
+        requireAuth: (_req, _res, next) => next(),
+        context: async () => owner,
+        authorizeWrite: async () => undefined,
+        authorizeCompanyAdminRead: async () => false,
+        reportFailure: (code) => failureCodes.push(code),
+      });
+      const app = express().use(runtime.router);
+      const response = await request(app).get(
+        `/accounts/${accountId}/chats/${encodeURIComponent('group@g.us')}/messages/${encodeURIComponent('source-message')}/media`,
+      );
+      expect({
+        status: response.status,
+        errorCode: response.body.error_code,
+        failureCodes,
+        retrievalStatus,
+      }).toEqual({
+        status: 200,
+        errorCode: undefined,
+        failureCodes: [],
+        retrievalStatus: 'authorized',
+      });
+      expect(response.headers['content-type']).toBe('image/jpeg');
+      expect(projectMemberLines).toHaveBeenCalledWith(tenantId, readerId, undefined);
+      expect(listLinesByIds).toHaveBeenCalledWith(tenantId, [lineId], undefined);
+      expect(directAssignments).not.toHaveBeenCalled();
+      expect(client.query).toHaveBeenCalledWith(
+        expect.stringContaining('FROM leaf_whatsapp.accounts'),
+        [tenantId, storageOwnerId, accountId],
+      );
+      expect(client.query).toHaveBeenCalledWith(
+        expect.stringContaining('FROM leaf_whatsapp_company.chats c'),
+        [tenantId, lineId, 3, 'group@g.us', accountId, readerId, 'source-message', false, false],
+      );
+    } finally {
+      if (runtime) await runtime.stop();
+      await pool.end();
+      await rm(storePath, { recursive: true, force: true });
     }
   });
 });

@@ -100,6 +100,7 @@ export interface WhatsAppHttpOptions {
       owner: WhatsAppOwner,
       accountId: string,
       companyAdminRead: boolean,
+      client?: PoolClient,
     ) => Promise<WhatsAppCompanyLineDataScope | null>;
     listChats: (
       scope: WhatsAppCompanyLineDataScope,

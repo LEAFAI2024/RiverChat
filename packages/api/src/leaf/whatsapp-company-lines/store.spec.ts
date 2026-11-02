@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import type { PostgresPool, PostgresQueryResult } from './postgres';
+import type { PostgresClient, PostgresPool, PostgresQueryResult } from './postgres';
 import type { VerifiedPhoneIdentityEvidence } from './types';
 import { WhatsAppCompanyLineStore } from './store';
 
@@ -742,6 +742,33 @@ describe('WhatsApp company-line PostgreSQL store', () => {
     pool.calls.length = 0;
     await expect(store.listLinesByIds(tenantId, [])).resolves.toEqual([]);
     expect(pool.calls).toEqual([]);
+  });
+
+  test('reuses a supplied client for visible-line reads without releasing the caller client', async () => {
+    const pool = new ScriptedPool();
+    const lineRow = {
+      tenant_id: tenantId,
+      line_id: lineId,
+      display_name: 'Facilities line',
+      created_by_user_id: 'admin-user',
+      created_at: timestamp,
+      ...currentLineRow('active'),
+    };
+    const query = jest.fn(async () => rows([lineRow]));
+    const release = jest.fn();
+    const client = { query, release } as unknown as PostgresClient;
+    const store = new WhatsAppCompanyLineStore(pool);
+
+    await expect(store.listLines(tenantId, client)).resolves.toMatchObject([
+      { line: { tenantId, lineId, lifecycle: 'active' } },
+    ]);
+    await expect(store.listLinesByIds(tenantId, [lineId], client)).resolves.toMatchObject([
+      { line: { tenantId, lineId, lifecycle: 'active' } },
+    ]);
+
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(pool.calls).toEqual([]);
+    expect(release).not.toHaveBeenCalled();
   });
 
   test('rejects invalid requested line IDs before querying', async () => {

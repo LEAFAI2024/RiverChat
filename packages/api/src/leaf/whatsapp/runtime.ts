@@ -692,14 +692,16 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   const listVisibleCompanyLines = async (
     owner: WhatsAppOwner,
     companyAdminRead: boolean,
+    client?: PoolClient,
   ): Promise<WhatsAppCompanyLineSummary[]> => {
-    if (companyAdminRead) return companyLineStore.listLines(owner.tenantId);
+    if (companyAdminRead) return companyLineStore.listLines(owner.tenantId, client);
     const projectLineIds = await companyAccessStore.projectMemberLineIds(
       owner.tenantId,
       owner.riverUserId,
+      client,
     );
     if (projectLineIds.length === 0) return [];
-    return companyLineStore.listLinesByIds(owner.tenantId, projectLineIds);
+    return companyLineStore.listLinesByIds(owner.tenantId, projectLineIds, client);
   };
   const listAssistantAssignedCompanyLines = async (
     owner: WhatsAppOwner,
@@ -870,8 +872,13 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       companyLineStore.listRegisteredProviderAccountReferences(tenantId),
     isCompanyAccount: (owner: WhatsAppOwner, accountId: string) =>
       companyLineStore.isCompanyProviderAccountReference(owner.tenantId, accountId),
-    async resolveReadScope(owner: WhatsAppOwner, accountId: string, companyAdminRead: boolean) {
-      const visibleLines = await listVisibleCompanyLines(owner, companyAdminRead);
+    async resolveReadScope(
+      owner: WhatsAppOwner,
+      accountId: string,
+      companyAdminRead: boolean,
+      client?: PoolClient,
+    ) {
+      const visibleLines = await listVisibleCompanyLines(owner, companyAdminRead, client);
       const matches = visibleLines.filter(
         ({ line }) =>
           line.phoneIdentity?.evidence.providerAccountReference === accountId &&
@@ -895,6 +902,102 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     readMessages: (scope: WhatsAppCompanyLineDataScope, access, chatId, cursor, query) =>
       companyDataStore.readMessages(scope, access, chatId, cursor, query),
     listContacts: (scope, access, options) => companyDataStore.listContacts(scope, access, options),
+  };
+  const resolveMediaBinding = async (
+    actor: WhatsAppOwner,
+    accountId: string,
+    companyAdminRead: boolean,
+    client?: PoolClient,
+  ): Promise<{ binding: WhatsAppBinding; scope?: WhatsAppCompanyLineDataScope }> => {
+    const isCompanyAccount = await companyLineStore.isCompanyProviderAccountReference(
+      actor.tenantId,
+      accountId,
+      client,
+    );
+    if (!isCompanyAccount) {
+      const resolved = await resolveBinding(actor, accountId, client);
+      if (!resolved.companyLine) return { binding: resolved };
+    }
+    const [scope, bindings] = await Promise.all([
+      companyLines.resolveReadScope(actor, accountId, companyAdminRead, client),
+      resolveBindings(client),
+    ]);
+    const candidates = bindings.filter(
+      (binding) => binding.tenantId === actor.tenantId && binding.accountId === accountId,
+    );
+    if (!scope || candidates.length !== 1) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    return {
+      binding: Object.freeze({ ...candidates[0], companyLine: true as const }),
+      scope,
+    };
+  };
+  const resolveMediaOperation = async (
+    actor: WhatsAppOwner,
+    accountId: string,
+    _write: boolean,
+    client?: PoolClient,
+    companyAdminRead = false,
+  ): Promise<WhatsAppResolvedOperation> => {
+    const resolved = await resolveMediaBinding(actor, accountId, companyAdminRead, client);
+    if (!resolved.scope) return { binding: resolved.binding };
+    const { binding, scope } = resolved;
+    const assertSource = (connection: PoolClient) =>
+      assertWhatsAppEngineSource(connection, {
+        tenantId: binding.tenantId,
+        storageOwnerId: binding.riverUserId,
+        accountId: binding.accountId,
+        sourceAccountReference: binding.storePath,
+        canonicalSourceReference: canonicalWhatsAppSource(binding),
+      });
+    const access: WhatsAppOperationAccess = {
+      actor,
+      lineId: scope.lineId,
+      identityGeneration: scope.identityGeneration,
+      ...(companyAdminRead ? { companyAdminAuthorized: true as const } : {}),
+      gui: true,
+      async assertAccount(connection) {
+        const current = await resolveMediaBinding(actor, accountId, companyAdminRead, connection);
+        if (
+          !current.scope ||
+          current.binding.riverUserId !== binding.riverUserId ||
+          current.binding.storePath !== binding.storePath ||
+          current.scope.lineId !== scope.lineId ||
+          current.scope.identityGeneration !== scope.identityGeneration ||
+          current.scope.providerAccountReference !== scope.providerAccountReference
+        )
+          throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+        await assertSource(connection);
+      },
+      async assertChat(connection, chatId) {
+        await assertSource(connection);
+        try {
+          await companyCapturedAccess(
+            connection,
+            scope,
+            actor.riverUserId,
+            chatId,
+            undefined,
+            companyAdminRead,
+          );
+        } catch (error) {
+          if (error instanceof WhatsAppAccessError && error.code === 'WHATSAPP_ACCESS_DENIED')
+            throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+          throw error;
+        }
+      },
+      async messageSender(connection, chatId, messageId) {
+        await assertSource(connection);
+        return companyCapturedAccess(
+          connection,
+          scope,
+          actor.riverUserId,
+          chatId,
+          messageId,
+          companyAdminRead,
+        );
+      },
+    };
+    return { binding, access: Object.freeze(access) };
   };
   const model = () => createOpenAISummaryModel(options.env.OPENAI_API_KEY);
   const readCompanySetup = async (owner: WhatsAppOwner): Promise<WhatsAppCompanySetup> => {
@@ -1045,7 +1148,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       createWhatsAppMediaRouter({
         ...options,
         resolveBinding,
-        resolveOperation: resolveSendOperation,
+        resolveOperation: resolveMediaOperation,
         withMediaDownload: (binding, authorize, run) =>
           connections.withMediaDownload(binding, authorize, run),
         config: {
