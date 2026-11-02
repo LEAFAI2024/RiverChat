@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Router } from 'express';
+import { WhatsAppAccessError } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
 import type { PoolClient } from 'pg';
 import type { WhatsAppSendProviderConfig } from './sendProvider';
@@ -97,7 +98,15 @@ export function createWhatsAppMediaRouter(options: WhatsAppMediaHttpOptions): Ro
         )
           throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
         await access?.assertAccount(client);
-        await access?.assertChat(client, key.data.chatId);
+        if (access) {
+          try {
+            await access.messageSender(client, key.data.chatId, key.data.messageId);
+          } catch (error) {
+            if (error instanceof WhatsAppAccessError && error.code === 'WHATSAPP_ACCESS_DENIED')
+              throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+            throw error;
+          }
+        }
         if (req.method === 'POST') await options.authorizeWrite(req, owner, client);
       };
       const download = async () => {

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import childProcess from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
+import { WhatsAppAccessError } from '@librechat/data-schemas';
 import { mkdtemp, writeFile, rm, realpath, mkdir, readFile, symlink } from 'node:fs/promises';
 import type { ExecFileException, ExecFileOptions } from 'node:child_process';
 import type { PoolClient } from 'pg';
@@ -666,11 +667,16 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
       await single.end();
     }
   });
-  test('company media checks chat scope before cached reads and downloads', async () => {
+  test('company media requires an active exact message before cached reads and downloads', async () => {
     const lineId = randomUUID();
-    const assertChat = jest.fn(async (_client: PoolClient, chatId: string) => {
-      if (chatId !== key.chatId) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
-    });
+    let removed = false;
+    const messageSender = jest.fn(
+      async (_client: PoolClient, chatId: string, messageId: string) => {
+        if (removed || chatId !== key.chatId || messageId !== key.messageId)
+          throw new WhatsAppAccessError('WHATSAPP_ACCESS_DENIED');
+        return null;
+      },
+    );
     const instance = express()
       .use(express.json())
       .use(
@@ -684,21 +690,25 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
               identityGeneration: 1,
               gui: true as const,
               assertAccount: async (_client: PoolClient) => {},
-              assertChat,
-              messageSender: async () => null,
+              assertChat: async (_client: PoolClient, _chatId: string) => {},
+              messageSender,
             },
           }),
         }),
       );
     await cached();
     await auth(request(instance).get(route())).expect(200);
-    expect(assertChat).toHaveBeenCalledWith(expect.anything(), key.chatId);
+    expect(messageSender).toHaveBeenCalledWith(expect.anything(), key.chatId, key.messageId);
 
     const deniedRoute = `/accounts/${binding.accountId}/chats/${encodeURIComponent('outside-company-scope@s.whatsapp.net')}/messages/${encodeURIComponent(key.messageId)}/media`;
     for (const method of ['get', 'post'] as const) {
       const response = await auth(request(instance)[method](deniedRoute)).send({}).expect(404);
-      expect(response.body.error_code).toBe('WHATSAPP_CHAT_NOT_FOUND');
+      expect(response.body.error_code).toBe('WHATSAPP_MESSAGE_NOT_FOUND');
     }
+    removed = true;
+    expect((await auth(request(instance).get(route())).expect(404)).body.error_code).toBe(
+      'WHATSAPP_MESSAGE_NOT_FOUND',
+    );
     expect(calls).toEqual([]);
   });
   test('accounts advertise the registered media capability; features schema stays unchanged', async () => {
@@ -768,10 +778,10 @@ describe('WhatsApp media authorization routes', () => {
         identityGeneration: 1,
         gui: true as const,
         assertAccount: jest.fn(async () => {}),
-        assertChat: jest.fn(async () => {
-          throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+        assertChat: jest.fn(async () => {}),
+        messageSender: jest.fn(async () => {
+          throw new WhatsAppAccessError('WHATSAPP_ACCESS_DENIED');
         }),
-        messageSender: jest.fn(async () => null),
       };
       const reportFailure = jest.fn();
       const app = express()
@@ -793,11 +803,10 @@ describe('WhatsApp media authorization routes', () => {
       const endpoint = method === 'GET' ? request(app).get(path) : request(app).post(path).send({});
 
       const response = await endpoint.set('origin', 'http://localhost').expect(404);
-      expect(response.body.error_code).toBe('WHATSAPP_CHAT_NOT_FOUND');
+      expect(response.body.error_code).toBe('WHATSAPP_MESSAGE_NOT_FOUND');
       expect(access.assertAccount).toHaveBeenCalled();
-      expect(access.assertChat).toHaveBeenCalled();
-      expect(access.messageSender).not.toHaveBeenCalled();
-      expect(reportFailure).toHaveBeenCalledWith('WHATSAPP_CHAT_NOT_FOUND');
+      expect(access.messageSender).toHaveBeenCalled();
+      expect(reportFailure).toHaveBeenCalledWith('WHATSAPP_MESSAGE_NOT_FOUND');
       expect(client.release).toHaveBeenCalledTimes(1);
     },
   );
