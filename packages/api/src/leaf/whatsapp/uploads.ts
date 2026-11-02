@@ -10,6 +10,7 @@ import type { Readable } from 'node:stream';
 import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppUploadEvidence, WhatsAppUploadTypeDetector } from './uploadSecurity';
 import type { WhatsAppResolvedUpload, WhatsAppSendAuthorize } from './contracts';
+import type { WhatsAppOperationAccess } from './operation';
 import type { WhatsAppBinding } from './types';
 import {
   inspectWhatsAppUpload,
@@ -20,6 +21,7 @@ import {
   WHATSAPP_UPLOAD_MAX_BYTES,
 } from './uploadSecurity';
 import { FoundationError } from '../foundation/types';
+import { operationSource } from './operation';
 import { WhatsAppStore } from './store';
 
 export type { WhatsAppResolvedUpload } from './contracts';
@@ -376,7 +378,11 @@ export class WhatsAppUploads {
     });
   }
 
-  async begin(binding: WhatsAppBinding, authorize: WhatsAppSendAuthorize): Promise<string> {
+  async begin(
+    binding: WhatsAppBinding,
+    authorize: WhatsAppSendAuthorize,
+    access?: WhatsAppOperationAccess,
+  ): Promise<string> {
     const root = await whatsappUploadRoot(this.stagingRoot);
     const source = await realpath(binding.storePath);
     const child = relative(source, root);
@@ -390,7 +396,7 @@ export class WhatsAppUploads {
       `INSERT INTO leaf_whatsapp.uploads
       (tenant_id,river_user_id,account_id,upload_id,source_account_ref,staging_root,state)
       VALUES ($1,$2,$3,$4,$5,$6,'receiving')`,
-      [...values(binding), id, binding.storePath, root],
+      [...values(binding), id, operationSource(binding, access), root],
     );
     await mkdir(join(root, id), { mode: 0o700 });
     const file = await open(join(await whatsappUploadDirectory(root, id), 'payload'), 'wx', 0o600);
@@ -445,22 +451,28 @@ export class WhatsAppUploads {
     chatId: string,
     filename: string,
     authorize: WhatsAppSendAuthorize,
+    access?: WhatsAppOperationAccess,
   ): Promise<WhatsAppUploadResult> {
     const name = whatsappUploadFilename(filename);
     if (!/^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/.test(chatId))
       throw new FoundationError('WHATSAPP_UPLOAD_INPUT_INVALID');
     const root = await whatsappUploadRoot(this.stagingRoot);
     const evidence = await inspectWhatsAppSendUpload(root, id, this.detectFileType);
+    if (access && evidence.mediaType !== 'image')
+      throw new FoundationError('WHATSAPP_UPLOAD_TYPE_UNSUPPORTED');
     return this.transaction(async (client) => {
       await authorize(client);
-      const chat = await client.query(
-        `SELECT c.chat_id FROM leaf_whatsapp.chats c
+      if (access) await access.assertChat(client, chatId);
+      else {
+        const chat = await client.query(
+          `SELECT c.chat_id FROM leaf_whatsapp.chats c
         JOIN leaf_whatsapp.accounts a USING (tenant_id,river_user_id,account_id)
         WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3 AND c.chat_id=$4
           AND a.source_account_ref=$5 FOR SHARE OF c,a`,
-        [...values(binding), chatId, binding.storePath],
-      );
-      if (chat.rowCount !== 1) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+          [...values(binding), chatId, binding.storePath],
+        );
+        if (chat.rowCount !== 1) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+      }
       const rows = await client.query<UploadRow>(
         `UPDATE leaf_whatsapp.uploads SET
         chat_id=$7,filename=$8,mime_type=$9,byte_length=$10,sha256=$11,state='ready'
@@ -468,7 +480,7 @@ export class WhatsAppUploads {
         [
           ...values(binding),
           id,
-          binding.storePath,
+          operationSource(binding, access),
           root,
           chatId,
           name,
@@ -499,6 +511,7 @@ export class WhatsAppUploads {
     requestId: string,
     bind: boolean,
     voice = false,
+    access?: WhatsAppOperationAccess,
   ): Promise<WhatsAppResolvedUpload> {
     if (!z.string().uuid().safeParse(id).success)
       throw new FoundationError('WHATSAPP_UPLOAD_INPUT_INVALID');
@@ -506,7 +519,7 @@ export class WhatsAppUploads {
     const rows = await client.query<UploadRow>(
       `SELECT * FROM leaf_whatsapp.uploads WHERE ${owned}
       AND chat_id=$7 AND expires_at>clock_timestamp() FOR UPDATE`,
-      [...values(binding), id, binding.storePath, root, chatId],
+      [...values(binding), id, operationSource(binding, access), root, chatId],
     );
     const row = rows.rows[0];
     if (
@@ -515,6 +528,8 @@ export class WhatsAppUploads {
     )
       throw new FoundationError('WHATSAPP_UPLOAD_NOT_FOUND');
     const evidence = await inspectWhatsAppSendUpload(root, id, this.detectFileType);
+    if (access && evidence.mediaType !== 'image')
+      throw new FoundationError('WHATSAPP_UPLOAD_TYPE_UNSUPPORTED');
     if (
       evidence.byteLength !== row.byte_length ||
       evidence.sha256 !== row.sha256 ||
@@ -527,7 +542,7 @@ export class WhatsAppUploads {
       await client.query(
         `UPDATE leaf_whatsapp.uploads SET state='bound',client_request_id=$7
       WHERE ${owned}`,
-        [...values(binding), id, binding.storePath, root, requestId],
+        [...values(binding), id, operationSource(binding, access), root, requestId],
       );
     return {
       ...evidence,
@@ -544,6 +559,7 @@ export class WhatsAppUploads {
     id: string,
     authorize: WhatsAppSendAuthorize,
     receivingOnly = false,
+    access?: WhatsAppOperationAccess,
   ): Promise<void> {
     if (!z.string().uuid().safeParse(id).success)
       throw new FoundationError('WHATSAPP_UPLOAD_INPUT_INVALID');
@@ -552,7 +568,7 @@ export class WhatsAppUploads {
       await authorize(client);
       const row = await client.query<UploadRow>(
         `SELECT * FROM leaf_whatsapp.uploads WHERE ${owned} FOR UPDATE`,
-        [...values(binding), id, binding.storePath, root],
+        [...values(binding), id, operationSource(binding, access), root],
       );
       if (row.rowCount !== 1) throw new FoundationError('WHATSAPP_UPLOAD_NOT_FOUND');
       if (row.rows[0].state === 'bound' || (receivingOnly && row.rows[0].state !== 'receiving'))
@@ -561,11 +577,11 @@ export class WhatsAppUploads {
         `UPDATE leaf_whatsapp.uploads SET state='deleting',client_request_id=NULL,
           expires_at=clock_timestamp()
         WHERE ${owned} RETURNING upload_id`,
-        [...values(binding), id, binding.storePath, root],
+        [...values(binding), id, operationSource(binding, access), root],
       );
       if (marked.rowCount !== 1) throw new FoundationError('WHATSAPP_UPLOAD_NOT_FOUND');
     });
-    await this.removeDeletingUpload(binding, id, root, authorize);
+    await this.removeDeletingUpload(binding, id, root, authorize, access);
   }
 
   /** Keep the deleting ledger marker until its file is removed, so interrupted cleanup can retry. */
@@ -574,13 +590,14 @@ export class WhatsAppUploads {
     id: string,
     root: string,
     authorize: WhatsAppSendAuthorize,
+    access?: WhatsAppOperationAccess,
   ): Promise<boolean> {
     const pending = await this.transaction(async (client) => {
       await authorize(client);
       const rows = await client.query<{ upload_id: string }>(
         `SELECT upload_id FROM leaf_whatsapp.uploads WHERE ${owned}
           AND state='deleting' AND client_request_id IS NULL FOR UPDATE`,
-        [...values(binding), id, binding.storePath, root],
+        [...values(binding), id, operationSource(binding, access), root],
       );
       return rows.rowCount === 1;
     });
@@ -593,13 +610,13 @@ export class WhatsAppUploads {
       const rows = await client.query<{ upload_id: string }>(
         `SELECT upload_id FROM leaf_whatsapp.uploads WHERE ${owned}
           AND state='deleting' AND client_request_id IS NULL FOR UPDATE`,
-        [...values(binding), id, binding.storePath, root],
+        [...values(binding), id, operationSource(binding, access), root],
       );
       if (rows.rowCount !== 1) return false;
       const removed = await client.query(
         `DELETE FROM leaf_whatsapp.uploads WHERE ${owned}
           AND state='deleting' AND client_request_id IS NULL RETURNING upload_id`,
-        [...values(binding), id, binding.storePath, root],
+        [...values(binding), id, operationSource(binding, access), root],
       );
       if (removed.rowCount !== 1) throw new FoundationError('WHATSAPP_UPLOAD_LEDGER_FAILED');
       return true;
@@ -610,6 +627,7 @@ export class WhatsAppUploads {
   async cleanupExpired(
     binding: WhatsAppBinding,
     authorize: WhatsAppSendAuthorize,
+    access?: WhatsAppOperationAccess,
   ): Promise<number> {
     const root = await whatsappUploadRoot(this.stagingRoot);
     const pendingIds = await this.transaction(async (client) => {
@@ -640,7 +658,7 @@ export class WhatsAppUploads {
             ${terminalBoundUploads}
           )
         ORDER BY u.expires_at LIMIT 100 FOR UPDATE OF u SKIP LOCKED`,
-        [...values(binding), binding.storePath, root],
+        [...values(binding), operationSource(binding, access), root],
       );
       const uploadIds = rows.rows.map(({ upload_id }) => upload_id);
       if (uploadIds.length > 0) {
@@ -648,7 +666,7 @@ export class WhatsAppUploads {
           `UPDATE leaf_whatsapp.uploads SET state='deleting',client_request_id=NULL
            WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
              AND source_account_ref=$4 AND staging_root=$5 AND upload_id=ANY($6::uuid[])`,
-          [...values(binding), binding.storePath, root, uploadIds],
+          [...values(binding), operationSource(binding, access), root, uploadIds],
         );
         if (marked.rowCount !== uploadIds.length)
           throw new FoundationError('WHATSAPP_UPLOAD_LEDGER_FAILED');
@@ -657,7 +675,7 @@ export class WhatsAppUploads {
     });
     let cleaned = 0;
     for (const id of pendingIds) {
-      if (await this.removeDeletingUpload(binding, id, root, authorize)) cleaned++;
+      if (await this.removeDeletingUpload(binding, id, root, authorize, access)) cleaned++;
     }
     return cleaned;
   }

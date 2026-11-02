@@ -538,7 +538,7 @@ export class WhatsAppManualSend {
     const hash = requestHash(input);
     if (
       access &&
-      (input.attachment ||
+      (input.attachment?.voice ||
         input.forward ||
         input.approvedReply ||
         input.replyTo ||
@@ -607,6 +607,7 @@ export class WhatsAppManualSend {
             input.clientRequestId,
             true,
             input.attachment.voice === true,
+            access,
           );
         } catch (error) {
           // Only known validation failures here prove there is no committed dispatch fence.
@@ -723,6 +724,7 @@ export class WhatsAppManualSend {
                 input.clientRequestId,
                 false,
                 input.attachment.voice === true,
+                access,
               );
               if (JSON.stringify(currentUpload) !== JSON.stringify(attachment))
                 throw new FoundationError('WHATSAPP_UPLOAD_CHANGED');

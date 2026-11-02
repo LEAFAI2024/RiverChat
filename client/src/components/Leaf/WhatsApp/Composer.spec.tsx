@@ -54,6 +54,16 @@ const uploadResult = (filename: string, byteLength: number, mimeType = 'text/pla
   sha256: 'a'.repeat(64),
   expiresAt: '2099-01-01T00:00:00Z',
 });
+const sendLedgerPrefix = `leaf:whatsapp:send-ledger:v1:${[userId, accountId, chatId]
+  .map(encodeURIComponent)
+  .join(':')}`;
+
+function clearSendLedger(): void {
+  for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
+    const key = window.localStorage.key(index);
+    if (key?.startsWith(sendLedgerPrefix)) window.localStorage.removeItem(key);
+  }
+}
 
 beforeAll(async () => {
   await i18n.init({
@@ -63,6 +73,7 @@ beforeAll(async () => {
   });
 });
 beforeEach(async () => {
+  clearSendLedger();
   beginLeafSession(userId);
   groupFailure = false;
   sendInputs.length = 0;
@@ -218,7 +229,9 @@ test('forward selects an actual recipient and only explicit confirmation sends t
       previewFingerprint: 'a'.repeat(64),
     },
   });
-  expect(await screen.findByRole('alert')).toHaveTextContent('Send not confirmed');
+  expect(
+    await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
+  ).toBeInTheDocument();
   expect(confirm).toBeDisabled();
   fireEvent.click(confirm);
   expect(sendInputs).toHaveLength(1);
@@ -323,10 +336,15 @@ test('native recording stays local through preview and confirmation; explicit Se
       text: '',
       attachment: { uploadId: 'staged/a', voice: true },
     });
-    expect(await screen.findByRole('alert')).toHaveTextContent('Send not confirmed');
+    expect(
+      await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
+    ).toBeInTheDocument();
     expect(screen.getByText(filename)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
-    expect(writes().map((call) => call.path.split('/').pop())).toEqual(['uploads', 'send']);
+    expect(writes().map((call) => call.path.split('?')[0].split('/').pop())).toEqual([
+      'uploads',
+      'send',
+    ]);
   } finally {
     cleanup();
     restore(globalThis, 'MediaRecorder', nativeRecorder);
@@ -372,7 +390,9 @@ test('source Reply creates compact cancellable quote; actual group members are s
   );
   expect(sendInputs[0].mentions?.every((jid) => visible.has(jid.split('@')[0]))).toBe(true);
   expect(sendInputs[0].text).not.toContain('@Source Alice');
-  expect(await screen.findByRole('alert')).toHaveTextContent('Send not confirmed');
+  expect(
+    await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
+  ).toBeInTheDocument();
   expect(input).toHaveValue('Reply with selected member @60111111111');
   expect(screen.getByRole('button', { name: 'Cancel reply' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: `Remove mention ${aliceId}` })).toBeInTheDocument();
@@ -455,6 +475,118 @@ test('picker, drop and pasted image are local only with filename/image preview a
   expect(screen.getByRole('button', { name: 'Record voice message' })).toBeEnabled();
 });
 
+test.each([
+  [
+    'photo.png',
+    'image/png',
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lWQAAAAASUVORK5CYII=',
+  ],
+  [
+    'photo.jpg',
+    'image/jpeg',
+    '/9j/4AAQSkZJRgABAQAAAQABAAD/2wCEAAkGBxAQEBAQDxAQDQ8NDQ0NDQ8NDQ0PFQ8NFREWFhURFRUYHSggGBolGxUVITEhJSkrLi4uFx8zODMsNygtLisBCgoKDg0OGxAQGi0lHyUtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLf/AABEIAAEAAQMBIgACEQEDEQH/xAAXAAEAAwAAAAAAAAAAAAAAAAAABAUG/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/EABYBAQEBAAAAAAAAAAAAAAAAAAIDBP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ4AH//Z',
+  ],
+])(
+  'manual send uploads and sends %s using its receipt and MIME',
+  async (filename, mimeType, base64) => {
+    const file = new File([Buffer.from(base64, 'base64')], filename, { type: mimeType });
+    onWrite = (call, response) => {
+      if (call.path.endsWith('/uploads')) {
+        response.end(JSON.stringify(uploadResult(file.name, file.size, file.type)));
+        return;
+      }
+      response.end(
+        JSON.stringify({
+          accountId,
+          chatId,
+          clientRequestId: sendInputs[0].clientRequestId,
+          status: 'sent',
+          providerMessageId: `provider-${filename}`,
+          acknowledgedAt: source.timestamp,
+          providerHistory: 'stored',
+        }),
+      );
+    };
+    mount();
+    const input = await ready();
+    fireEvent.change(screen.getByLabelText('Attach file', { selector: 'input' }), {
+      target: { files: [file] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(sendInputs).toHaveLength(1));
+    const [uploadCall, sendCall] = writes();
+    expect(uploadCall.path).toBe(
+      `/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(accountId)}/uploads`,
+    );
+    expect(uploadCall.body).toContain(`Content-Type: ${mimeType}`);
+    expect(uploadCall.body).toContain('name="chatId"');
+    expect(uploadCall.body).toContain(chatId);
+    expect(uploadCall.body).toContain('name="filenameUTF8"');
+    expect(uploadCall.body).toContain(JSON.stringify(filename));
+    expect(sendCall.path.split('?')[0]).toBe(
+      `/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(accountId)}/send`,
+    );
+    expect(sendInputs[0]).toMatchObject({
+      chatId,
+      text: '',
+      attachment: { uploadId: 'staged/a' },
+    });
+    expect(screen.getByLabelText('Attach file', { selector: 'input' })).toBeInTheDocument();
+    expect(input).toHaveValue('');
+  },
+);
+
+test('expired staged image receipt is replaced before a new send', async () => {
+  let receipts = 0;
+  const file = new File(['image bytes'], 'photo.png', { type: 'image/png' });
+  const realNow = Date.now;
+  let now = realNow();
+  jest.spyOn(Date, 'now').mockImplementation(() => now);
+  onWrite = (call, response) => {
+    if (call.path.endsWith('/uploads')) {
+      const receipt = uploadResult(file.name, file.size, file.type);
+      response.end(
+        JSON.stringify({
+          ...receipt,
+          uploadId: `staged/${++receipts}`,
+          expiresAt: new Date(now + (receipts === 1 ? 60_000 : 3_600_000)).toISOString(),
+        }),
+      );
+      return;
+    }
+    response.statusCode = 503;
+    response.end(JSON.stringify({ error_code: 'ACK_UNKNOWN' }));
+  };
+  try {
+    mount();
+    const input = await ready();
+    fireEvent.change(input, { target: { value: 'Original caption' } });
+    fireEvent.drop(input.closest('form')!, { dataTransfer: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(
+      await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Check send status' }));
+    await waitFor(() =>
+      expect(fixture.calls.some((call) => call.path.includes('/sends/'))).toBe(true),
+    );
+    now += 120_000;
+    fireEvent.change(input, { target: { value: 'Updated caption' } });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Send new message' })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Send new message' }));
+    await waitFor(() => expect(sendInputs).toHaveLength(2));
+    expect(receipts).toBe(2);
+    expect(sendInputs[1]).toMatchObject({
+      text: 'Updated caption',
+      attachment: { uploadId: 'staged/2' },
+    });
+  } finally {
+    jest.restoreAllMocks();
+  }
+});
+
 test('explicit Send stages one file, permits empty caption, and preserves file/quote on uncertain send with no text-only resend', async () => {
   const file = new File(['local contents'], 'only.txt', { type: 'text/plain' });
   onWrite = (call, response) => {
@@ -472,8 +604,13 @@ test('explicit Send stages one file, permits empty caption, and preserves file/q
   fireEvent.drop(input.closest('form')!, { dataTransfer: { files: [file] } });
   expect(writes()).toEqual([]);
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Send not confirmed');
-  expect(writes().map((call) => call.path.split('/').pop())).toEqual(['uploads', 'send']);
+  expect(
+    await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
+  ).toBeInTheDocument();
+  expect(writes().map((call) => call.path.split('?')[0].split('/').pop())).toEqual([
+    'uploads',
+    'send',
+  ]);
   expect(sendInputs[0]).toMatchObject({
     text: '',
     attachment: { uploadId: 'staged/a' },
@@ -535,7 +672,9 @@ test('uncertain attachment cannot be resent via a new receipt; different bytes r
     dataTransfer: { files: [new File(['same bytes'], 'first.txt', { type: 'text/plain' })] },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Send not confirmed');
+  expect(
+    await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
+  ).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Check send status' }));
   await waitFor(() =>
     expect(fixture.calls.some((call) => call.path.includes('/sends/'))).toBe(true),

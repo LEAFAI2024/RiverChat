@@ -325,9 +325,14 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     if (!(await companyLineStore.isCompanyProviderAccountReference(actor.tenantId, id, client))) {
       return { binding: ownedWhatsAppBinding(await resolveBindings(client), actor, id) };
     }
-    const assigned = await companyLineStore.listDirectAssignedLines(actor.tenantId, actor.riverUserId, client);
-    const matches = assigned.filter(({ line }) =>
-      line.lifecycle === 'active' && line.phoneIdentity?.evidence.providerAccountReference === id,
+    const assigned = await companyLineStore.listDirectAssignedLines(
+      actor.tenantId,
+      actor.riverUserId,
+      client,
+    );
+    const matches = assigned.filter(
+      ({ line }) =>
+        line.lifecycle === 'active' && line.phoneIdentity?.evidence.providerAccountReference === id,
     );
     const candidates = (await resolveBindings(client)).filter(
       (binding) => binding.tenantId === actor.tenantId && binding.accountId === id,
@@ -337,20 +342,33 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     }
     const binding = Object.freeze({ ...candidates[0], companyLine: true as const });
     const line = matches[0].line;
-    const scope = { tenantId: actor.tenantId, lineId: line.lineId,
-      identityGeneration: line.identityGeneration, providerAccountReference: id };
-    const assertSource = (connection: PoolClient) => assertWhatsAppEngineSource(connection, {
-      tenantId: binding.tenantId, storageOwnerId: binding.riverUserId, accountId: binding.accountId,
-      sourceAccountReference: binding.storePath, canonicalSourceReference: canonicalWhatsAppSource(binding),
-    });
+    const scope = {
+      tenantId: actor.tenantId,
+      lineId: line.lineId,
+      identityGeneration: line.identityGeneration,
+      providerAccountReference: id,
+    };
+    const assertSource = (connection: PoolClient) =>
+      assertWhatsAppEngineSource(connection, {
+        tenantId: binding.tenantId,
+        storageOwnerId: binding.riverUserId,
+        accountId: binding.accountId,
+        sourceAccountReference: binding.storePath,
+        canonicalSourceReference: canonicalWhatsAppSource(binding),
+      });
     const access: WhatsAppOperationAccess = {
-      actor, lineId: line.lineId, identityGeneration: line.identityGeneration, gui: true,
+      actor,
+      lineId: line.lineId,
+      identityGeneration: line.identityGeneration,
+      gui: true,
       async assertAccount(connection) {
         const current = await resolveSendOperation(actor, id, true, connection);
-        if (current.binding.riverUserId !== binding.riverUserId ||
-            current.binding.storePath !== binding.storePath ||
-            current.access?.lineId !== line.lineId ||
-            current.access.identityGeneration !== line.identityGeneration) {
+        if (
+          current.binding.riverUserId !== binding.riverUserId ||
+          current.binding.storePath !== binding.storePath ||
+          current.access?.lineId !== line.lineId ||
+          current.access.identityGeneration !== line.identityGeneration
+        ) {
           throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
         }
         await assertSource(connection);
@@ -358,7 +376,15 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       async assertChat(connection, chatId) {
         await assertSource(connection);
         try {
-          await companyCapturedAccess(connection, scope, actor.riverUserId, chatId, undefined, false, true);
+          await companyCapturedAccess(
+            connection,
+            scope,
+            actor.riverUserId,
+            chatId,
+            undefined,
+            false,
+            true,
+          );
         } catch (error) {
           if (error instanceof WhatsAppAccessError && error.code === 'WHATSAPP_ACCESS_DENIED') {
             throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
@@ -368,7 +394,15 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       },
       async messageSender(connection, chatId, messageId) {
         await assertSource(connection);
-        return companyCapturedAccess(connection, scope, actor.riverUserId, chatId, messageId, false, true);
+        return companyCapturedAccess(
+          connection,
+          scope,
+          actor.riverUserId,
+          chatId,
+          messageId,
+          false,
+          true,
+        );
       },
     };
     return { binding, access: Object.freeze(access) };
@@ -822,7 +856,14 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   });
   if (connections) {
     if (!uploads) throw new FoundationError('WHATSAPP_UPLOAD_CONFIG_INVALID');
-    router.use(createWhatsAppUploadRouter({ ...options, resolveBinding, uploads }));
+    router.use(
+      createWhatsAppUploadRouter({
+        ...options,
+        resolveBinding,
+        resolveOperation: resolveSendOperation,
+        uploads,
+      }),
+    );
     router.use(
       createWhatsAppMediaRouter({
         ...options,
@@ -855,7 +896,8 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         uploads,
         service: sendService,
         initialize: initializeSend,
-        assertReady: (binding, _actor, access) => connections.assertReady(binding, undefined, access),
+        assertReady: (binding, _actor, access) =>
+          connections.assertReady(binding, undefined, access),
         withForward: (binding, authorize, run) => connections.withForward(binding, authorize, run),
         provider: sendProvider!,
       }),

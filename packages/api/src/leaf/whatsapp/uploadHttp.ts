@@ -3,16 +3,16 @@ import multer from 'multer';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import type { PoolClient } from 'pg';
+import type { WhatsAppOperationAccess } from './operation';
 import type { WhatsAppSendHttpOptions } from './sendHttp';
-import type { WhatsAppBinding } from './types';
 import type { WhatsAppUploads } from './uploads';
+import type { WhatsAppBinding } from './types';
 import { WHATSAPP_UPLOAD_MAX_BYTES, whatsappUploadFilename } from './uploadSecurity';
 import { FoundationError } from '../foundation/types';
+import { sameOperationAccess } from './operation';
 
-export interface WhatsAppUploadHttpOptions extends Omit<
-  WhatsAppSendHttpOptions,
-  'provider' | 'assertReady' | 'uploads'
-> {
+export interface WhatsAppUploadHttpOptions
+  extends Omit<WhatsAppSendHttpOptions, 'provider' | 'assertReady' | 'uploads'> {
   uploads: WhatsAppUploads;
 }
 
@@ -100,10 +100,15 @@ export function createWhatsAppUploadRouter(options: WhatsAppUploadHttpOptions): 
     const owner = await options.context(req);
     if (!z.string().uuid().safeParse(req.params.accountId).success)
       throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
-    const binding: WhatsAppBinding = await options.resolveBinding(owner, req.params.accountId);
+    const operation = options.resolveOperation
+      ? await options.resolveOperation(owner, req.params.accountId, true)
+      : { binding: await options.resolveBinding(owner, req.params.accountId) };
+    const { binding, access } = operation;
     if (
       binding.tenantId !== owner.tenantId ||
-      binding.riverUserId !== owner.riverUserId ||
+      (access
+        ? access.actor.tenantId !== owner.tenantId || access.actor.riverUserId !== owner.riverUserId
+        : binding.riverUserId !== owner.riverUserId) ||
       binding.accountId !== req.params.accountId
     )
       throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
@@ -112,19 +117,24 @@ export function createWhatsAppUploadRouter(options: WhatsAppUploadHttpOptions): 
       const current = await options.context(req, client);
       if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
         throw new FoundationError('SESSION_INVALID');
-      const active = await options.resolveBinding(current, binding.accountId, client);
+      const activeOperation = options.resolveOperation
+        ? await options.resolveOperation(current, binding.accountId, true, client)
+        : { binding: await options.resolveBinding(current, binding.accountId, client) };
+      const active = activeOperation.binding;
       if (
         active.accountId !== binding.accountId ||
         active.tenantId !== binding.tenantId ||
         active.riverUserId !== binding.riverUserId ||
-        active.storePath !== binding.storePath
+        active.storePath !== binding.storePath ||
+        !sameOperationAccess(access, activeOperation.access)
       )
         throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      await access?.assertAccount(client);
       await options.authorizeWrite(req, owner, client);
     };
     await initialize();
     await options.uploads.authorize(binding, authorize);
-    return { binding, authorize };
+    return { binding, authorize, access };
   };
   const fail = (res: Response, error: unknown) => {
     let code = 'WHATSAPP_UPLOAD_REQUEST_FAILED';
@@ -144,12 +154,14 @@ export function createWhatsAppUploadRouter(options: WhatsAppUploadHttpOptions): 
     next();
   });
   router.post('/accounts/:accountId/uploads', async (req, res) => {
-    let rollback: { binding: WhatsAppBinding; id: string } | undefined;
+    let rollback:
+      | { binding: WhatsAppBinding; id: string; access?: WhatsAppOperationAccess }
+      | undefined;
     try {
-      const { binding, authorize } = await account(req);
-      await options.uploads.cleanupExpired(binding, authorize);
-      const id = await options.uploads.begin(binding, authorize);
-      rollback = { binding, id };
+      const { binding, authorize, access } = await account(req);
+      await options.uploads.cleanupExpired(binding, authorize, access);
+      const id = await options.uploads.begin(binding, authorize, access);
+      rollback = { binding, id, access };
       slots.set(req, id);
       await multipart(req, res);
       const fields = z
@@ -175,6 +187,7 @@ export function createWhatsAppUploadRouter(options: WhatsAppUploadHttpOptions): 
         fields.data.chatId,
         name,
         authorize,
+        access,
       );
       rollback = undefined;
       res.json(receipt);
@@ -182,7 +195,13 @@ export function createWhatsAppUploadRouter(options: WhatsAppUploadHttpOptions): 
       if (rollback) {
         try {
           // The server-created receiving slot may be rolled back even when its owner's session expires.
-          await options.uploads.cancel(rollback.binding, rollback.id, async () => {}, true);
+          await options.uploads.cancel(
+            rollback.binding,
+            rollback.id,
+            async () => {},
+            true,
+            rollback.access,
+          );
         } catch {
           fail(res, new FoundationError('WHATSAPP_UPLOAD_CLEANUP_FAILED'));
           return;
@@ -195,8 +214,8 @@ export function createWhatsAppUploadRouter(options: WhatsAppUploadHttpOptions): 
   });
   router.delete('/accounts/:accountId/uploads/:uploadId', async (req, res) => {
     try {
-      const { binding, authorize } = await account(req);
-      await options.uploads.cancel(binding, req.params.uploadId, authorize);
+      const { binding, authorize, access } = await account(req);
+      await options.uploads.cancel(binding, req.params.uploadId, authorize, false, access);
       res.status(204).end();
     } catch (error) {
       fail(res, error);

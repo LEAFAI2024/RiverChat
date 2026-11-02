@@ -209,10 +209,11 @@ export function Composer({
     operation.busy = true;
     const version = ++operation.version;
     try {
-      let attachment = options.attachment;
-      if (attachment && staged && Date.parse(staged.result.expiresAt) <= Date.now())
-        throw new Error('WHATSAPP_UPLOAD_EXPIRED');
-      if (file && staged?.file !== file) {
+      const stagedExpired =
+        !!file && staged?.file === file && Date.parse(staged.result.expiresAt) <= Date.now();
+      let attachment = stagedExpired ? undefined : options.attachment;
+      if (stagedExpired) setStaged(undefined);
+      if (file && (staged?.file !== file || stagedExpired)) {
         const result = await upload.upload(file);
         scope.check();
         if (operation.retired || operation.version !== version) return;

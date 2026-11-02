@@ -1,8 +1,8 @@
 import { Pool } from 'pg';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import childProcess from 'node:child_process';
+import { basename, dirname, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, writeFile, rm, realpath, mkdir } from 'node:fs/promises';
 import {
@@ -864,6 +864,68 @@ describe('pinned official CLI process boundary (external process spy only)', () 
           attachment,
         ),
       ).toThrow('WHATSAPP_SEND_UNCERTAIN');
+    },
+  );
+  test.each([
+    [
+      'photo.png',
+      'image/png',
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lWQAAAAASUVORK5CYII=',
+    ],
+    [
+      'photo.jpg',
+      'image/jpeg',
+      '/9j/4AAQSkZJRgABAQAAAQABAAD/2wCEAAkGBxAQEBAQDxAQDQ8NDQ0NDQ8NDQ0PFQ8NFREWFhURFRUYHSggGBolGxUVITEhJSkrLi4uFx8zODMsNygtLisBCgoKDg0OGxAQGi0lHyUtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLf/AABEIAAEAAQMBIgACEQEDEQH/xAAXAAEAAwAAAAAAAAAAAAAAAAAABAUG/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/EABYBAQEBAAAAAAAAAAAAAAAAAAIDBP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ4AH//Z',
+    ],
+  ])(
+    'sends server-inspected %s as an image with its caption',
+    async (filename, mimeType, base64) => {
+      const photo = Buffer.from(base64, 'base64');
+      await writeFile(join(attachment.directory, 'payload'), photo);
+      const evidence = await inspectWhatsAppSendUpload(
+        attachment.stagingRoot,
+        attachment.uploadId,
+        detectFileType,
+      );
+      expect(evidence.mimeType).toBe(mimeType);
+      expect(evidence.mediaType).toBe('image');
+      attachment = {
+        ...evidence,
+        stagingRoot: attachment.stagingRoot,
+        uploadId: attachment.uploadId,
+        filename,
+        detectFileType,
+      };
+      response = JSON.stringify({
+        success: true,
+        error: null,
+        data: {
+          sent: true,
+          id: 'photo-ack',
+          to: input.chatId,
+          file: { name: filename, mime_type: mimeType, media: 'image', ptt: 'false' },
+        },
+      });
+      const provider = createWhatsAppSendProvider({
+        executablePath: executable,
+        executableSha256: digest,
+      });
+      await expect(
+        provider.send(
+          binding,
+          { ...input, attachment: { uploadId: attachment.uploadId } },
+          async () => {},
+          attachment,
+        ),
+      ).resolves.toMatchObject({ id: 'photo-ack', to: input.chatId });
+      const args = calls.find((command) => command.includes('send') && command.includes('file'));
+      expect(args).toBeDefined();
+      expect(args).toContain('--as');
+      expect(args?.[args.indexOf('--as') + 1]).toBe('image');
+      expect(args?.[args.indexOf('--mime') + 1]).toBe(mimeType);
+      expect(args?.[args.indexOf('--filename') + 1]).toBe(filename);
+      expect(args?.[args.indexOf('--caption') + 1]).toBe(input.text);
+      expect(calls.filter((command) => command.includes('send'))).toHaveLength(1);
     },
   );
   test('audio caption selects document mode so text cannot silently disappear', () => {

@@ -11,6 +11,7 @@ import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
+import { WHATSAPP_COMPANY_REGISTRY_SCHEMA } from '@librechat/data-schemas';
 import {
   mkdtemp,
   mkdir,
@@ -31,6 +32,7 @@ import type { WhatsAppUploadHttpOptions } from './uploadHttp';
 import type { WhatsAppSendProvider } from './sendProvider';
 import type { AuthContext } from '../foundation/types';
 import type { WhatsAppBinding } from './types';
+import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { inspectWhatsAppUpload, WHATSAPP_UPLOAD_MAX_BYTES } from './uploadSecurity';
 import { canonicalWhatsAppSource, ownedWhatsAppBinding } from './bindings';
 import { LeafFoundation, hash } from '../foundation/service';
@@ -38,6 +40,8 @@ import { createWhatsAppUploadRouter } from './uploadHttp';
 import { whatsappSendArguments } from './sendProvider';
 import { FoundationError } from '../foundation/types';
 import { createWhatsAppSendRouter } from './sendHttp';
+import { WhatsAppConnections } from './connection';
+import { createWhatsAppRuntime } from './runtime';
 import { LeafLoginBridge } from '../login/bridge';
 import { LeafLoginClient } from '../login/client';
 import { WhatsAppManualSend } from './send';
@@ -233,6 +237,8 @@ integration(
       if (check.rows[0]?.database !== 'leaf_foundation_test' || check.rows[0]?.role !== 'leaf_test')
         throw new Error('ISOLATED_TEST_DATABASE_REQUIRED');
       await bridge.bootstrap();
+      await bootstrapWhatsAppCompanyLineSchema(pool);
+      for (const sql of WHATSAPP_COMPANY_REGISTRY_SCHEMA) await pool.query(sql);
       await pool.query('INSERT INTO leaf_foundation.login_bindings VALUES($1,$2,$3)', [
         tenantId,
         context.leafUserId,
@@ -374,6 +380,219 @@ integration(
       expect(JSON.stringify(response.body)).not.toContain(root);
       expect(await readFile(join(root, response.body.uploadId, 'payload'))).toEqual(bytes);
       expect(send).not.toHaveBeenCalled();
+    });
+    test('assigned company holder uploads and sends only their image once across handover', async () => {
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7V8AAAAASUVORK5CYII=',
+        'base64',
+      );
+      uploads = new WhatsAppUploads(pool, root, async (path) => {
+        const content = await readFile(path);
+        if (content.equals(png)) return { mime: 'image/png' };
+        if (content.equals(bytes)) return { mime: 'application/pdf' };
+        return undefined;
+      });
+      await pool.query(
+        'DELETE FROM leaf_whatsapp.chats WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3',
+        [tenantId, context.riverUserId, binding.accountId],
+      );
+      let holder = 'holder-a';
+      let generation = 1;
+      const lineId = randomUUID();
+      const instance = app({
+        context: async (req) => ({ tenantId, riverUserId: req.get('x-test-user')! }),
+        authorizeWrite: async () => {},
+        resolveOperation: async (actor) => {
+          if (actor.riverUserId !== holder) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+          return {
+            binding,
+            access: {
+              actor,
+              lineId,
+              identityGeneration: generation,
+              gui: true,
+              assertAccount: async () => {
+                if (actor.riverUserId !== holder)
+                  throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+              },
+              assertChat: async (_client, id) => {
+                if (id !== chatId || actor.riverUserId !== holder)
+                  throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+              },
+              messageSender: async () => null,
+            },
+          };
+        },
+      });
+      const upload = (actor: string, data: Buffer = png) =>
+        request(instance)
+          .post(`/accounts/${binding.accountId}/uploads`)
+          .set({ ...headers(), 'x-test-user': actor })
+          .attach('file', data, { filename: 'payload' })
+          .field('chatId', chatId)
+          .field('filenameUTF8', JSON.stringify('photo.png'));
+      await upload('stranger').expect(404);
+      const original = await upload('holder-a');
+      expect([original.status, original.body.error_code]).toEqual([200, undefined]);
+      expect(original.body.mimeType).toBe('image/png');
+      holder = 'holder-b';
+      const sendPath = `/accounts/${binding.accountId}/send`;
+      const originalRequest = input({ attachment: { uploadId: original.body.uploadId } });
+      await request(instance)
+        .post(sendPath)
+        .set({ ...headers(), 'x-test-user': holder })
+        .send(originalRequest)
+        .expect(404);
+      expect(send).not.toHaveBeenCalled();
+      await upload(holder, bytes).expect(400);
+      const next = await upload(holder).expect(200);
+      generation = 2;
+      await request(instance)
+        .post(sendPath)
+        .set({ ...headers(), 'x-test-user': holder })
+        .send(input({ attachment: { uploadId: next.body.uploadId } }))
+        .expect(404);
+      expect(send).not.toHaveBeenCalled();
+      const current = await upload(holder).expect(200);
+      const command = input({ attachment: { uploadId: current.body.uploadId } });
+      const first = await request(instance)
+        .post(sendPath)
+        .set({ ...headers(), 'x-test-user': holder })
+        .send(command)
+        .expect(200);
+      expect(first.body.status).toBe('sent');
+      const replay = await request(instance)
+        .post(sendPath)
+        .set({ ...headers(), 'x-test-user': holder })
+        .send(command)
+        .expect(200);
+      expect(replay.body.status).toBe('sent');
+      expect(send).toHaveBeenCalledTimes(1);
+      await request(instance)
+        .post(sendPath)
+        .set({ ...headers(), 'x-test-user': holder })
+        .send({ ...command, text: 'Different caption' })
+        .expect(409);
+      expect(send).toHaveBeenCalledTimes(1);
+      await pool.query(
+        'DELETE FROM leaf_whatsapp.accounts WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3',
+        [tenantId, context.riverUserId, binding.accountId],
+      );
+      await upload(holder).expect(404);
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+    test('runtime company photo uses the direct holder and captured company chat', async () => {
+      const lineId = randomUUID();
+      const holder = 'company-photo-holder';
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7V8AAAAASUVORK5CYII=',
+        'base64',
+      );
+      await pool.query(
+        `INSERT INTO leaf_whatsapp_company.lines(tenant_id,line_id,display_name,created_by_user_id) VALUES($1,$2,'Synthetic','admin')`,
+        [tenantId, lineId],
+      );
+      await pool.query(
+        `INSERT INTO leaf_whatsapp_company.identity_generations (tenant_id,line_id,generation,lifecycle,e164_phone_number,provider_account_reference,evidence_source_kind,evidence_source_reference,identity_observed_at,verified_at,verified_by_user_id,verification_reference) VALUES($1,$2,1,'active','+12025550123',$3,'test','test',now(),now(),'admin','test')`,
+        [tenantId, lineId, binding.accountId],
+      );
+      await pool.query(
+        `INSERT INTO leaf_whatsapp_company.number_user_assignments(tenant_id,line_id,user_id,revision) VALUES($1,$2,$3,1)`,
+        [tenantId, lineId, holder],
+      );
+      await pool.query(
+        `INSERT INTO leaf_whatsapp_company.chats(tenant_id,line_id,identity_generation,chat_id,is_group) VALUES($1,$2,1,$3,false)`,
+        [tenantId, lineId, chatId],
+      );
+      await pool.query(
+        'DELETE FROM leaf_whatsapp.chats WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3',
+        [tenantId, context.riverUserId, binding.accountId],
+      );
+      const executable = join(directory, 'external-cli.exe');
+      await writeFile(executable, 'never executed');
+      const ready = jest
+        .spyOn(WhatsAppConnections.prototype, 'assertReady')
+        .mockImplementation(async (_binding, client, access) => {
+          if (!access) throw new Error('COMPANY_ACCESS_REQUIRED');
+          if (client) await access.assertAccount(client);
+          else {
+            const c = await pool.connect();
+            try {
+              await access.assertAccount(c);
+            } finally {
+              c.release();
+            }
+          }
+        });
+      const runtime = createWhatsAppRuntime({
+        pool,
+        publicOrigin: origin,
+        env: {
+          LEAF_WHATSAPP_CONNECTIONS_ENABLED: 'true',
+          LEAF_WHATSAPP_COMPANY_LINES_ENABLED: 'true',
+          LEAF_WHATSAPP_EXECUTABLE_PATH: executable,
+          LEAF_WHATSAPP_EXECUTABLE_SHA256: createHash('sha256')
+            .update('never executed')
+            .digest('hex'),
+          LEAF_WHATSAPP_STORE_ROOT: directory,
+          LEAF_WHATSAPP_UPLOAD_ROOT: root,
+          LEAF_WHATSAPP_MAX_RECEIVERS: '1',
+          LEAF_WHATSAPP_BINDINGS: JSON.stringify([binding]),
+        },
+        findNativeUser: async () => null,
+        requireAuth: (_req, _res, next) => next(),
+        context: async (req) => ({ tenantId, riverUserId: req.get('x-test-user')! }),
+        authorizeWrite: async () => {},
+        reportFailure: () => {},
+        sendProvider: provider,
+        detectUploadType: async (path) =>
+          (await readFile(path)).equals(png) ? { mime: 'image/png' } : undefined,
+      });
+      try {
+        const instance = express().use(express.json()).use(runtime.router);
+        const upload = (actor: string) =>
+          request(instance)
+            .post(`/accounts/${binding.accountId}/uploads`)
+            .set({ origin, 'x-test-user': actor })
+            .attach('file', png, { filename: 'payload' })
+            .field('chatId', chatId)
+            .field('filenameUTF8', JSON.stringify('photo.png'));
+        await upload('unassigned').expect(404);
+        const receipt = await upload(holder);
+        if (receipt.status !== 200) throw new Error(JSON.stringify(receipt.body));
+        const command = input({ attachment: { uploadId: receipt.body.uploadId } });
+        await request(instance)
+          .post(`/accounts/${binding.accountId}/send`)
+          .set({ origin, 'x-test-user': 'unassigned' })
+          .send(command)
+          .expect(404);
+        await request(instance)
+          .post(`/accounts/${binding.accountId}/send`)
+          .set({ origin, 'x-test-user': holder })
+          .send(command)
+          .expect(200);
+        expect(send).toHaveBeenCalledTimes(1);
+        const pending = await upload(holder).expect(200);
+        await pool.query(
+          'DELETE FROM leaf_whatsapp_company.number_user_assignments WHERE tenant_id=$1 AND line_id=$2',
+          [tenantId, lineId],
+        );
+        await request(instance)
+          .post(`/accounts/${binding.accountId}/send`)
+          .set({ origin, 'x-test-user': holder })
+          .send(input({ attachment: { uploadId: pending.body.uploadId } }))
+          .expect(404);
+        await upload(holder).expect(404);
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        await runtime.stop();
+        ready.mockRestore();
+        for (const table of ['chats', 'number_user_assignments', 'identity_generations', 'lines'])
+          await pool.query(
+            `DELETE FROM leaf_whatsapp_company.${table} WHERE tenant_id=$1 AND line_id=$2`,
+            [tenantId, lineId],
+          );
+      }
     });
     test('established file-type inspects real PNG and Office ZIP structure, never claimed browser extension', async () => {
       const png = Buffer.from(
