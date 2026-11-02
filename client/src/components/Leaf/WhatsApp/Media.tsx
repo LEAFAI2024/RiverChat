@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileText, Play } from 'lucide-react';
+import { Download, FileText, Play, RotateCw } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogTitle } from '@librechat/client';
 import type { WhatsAppMedia } from 'librechat-data-provider';
 import { useWhatsAppMedia } from '~/data-provider/Leaf/whatsappMedia';
@@ -12,6 +12,7 @@ interface MediaProps {
   chatId: string;
   messageId: string;
   document?: WhatsAppMedia;
+  filename?: string;
   mediaType?: string;
   compact?: boolean;
   expanded?: boolean;
@@ -24,8 +25,17 @@ export default function Media(props: MediaProps) {
   const mediaKey = JSON.stringify([props.userId, props.accountId, props.chatId, props.messageId]);
   const host = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
+  const documentMime = props.document?.mimeType?.split(';')[0].trim().toLowerCase();
+  const documentFilename = props.document?.filename?.toLowerCase() ?? '';
+  const documentImagePreviewRequested =
+    documentMime?.startsWith('image/') === true ||
+    /\.(avif|bmp|gif|jpe?g|png|webp)$/.test(documentFilename);
+  const pdfPreviewRequested =
+    documentMime === 'application/pdf' || documentFilename.endsWith('.pdf');
   const previewRequested =
-    !props.document && ['image', 'video', 'gif', 'sticker'].includes(props.mediaType ?? '');
+    documentImagePreviewRequested ||
+    pdfPreviewRequested ||
+    (!props.document && ['image', 'video', 'gif', 'sticker'].includes(props.mediaType ?? ''));
   const unsupported = previewRequested && typeof IntersectionObserver === 'undefined';
   const automatic = previewRequested && !unsupported;
   useEffect(() => {
@@ -52,7 +62,10 @@ export default function Media(props: MediaProps) {
       </div>
     );
   return (
-    <div className="border-border-light rounded-theme-control min-w-0 space-y-2 border p-2">
+    <div
+      ref={host}
+      className="border-border-light rounded-theme-control min-w-0 space-y-2 border p-2"
+    >
       <div className="flex min-w-0 items-start gap-2">
         <FileText aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
         <div className="min-w-0">
@@ -64,7 +77,7 @@ export default function Media(props: MediaProps) {
           )}
         </div>
       </div>
-      <Attachment key={mediaKey} {...props} />
+      <Attachment key={mediaKey} {...props} automatic={automatic} visible={visible} />
     </div>
   );
 }
@@ -194,6 +207,7 @@ function Attachment({
   chatId,
   messageId,
   document,
+  filename,
   automatic = false,
   visible = false,
   compact = false,
@@ -219,6 +233,7 @@ function Attachment({
     return () => URL.revokeObjectURL(url);
   }, [media.data]);
   const ready = media.active && resource?.blob === media.data ? resource : undefined;
+  const waitingForVisibility = automatic && !visible && !ready;
   useEffect(() => {
     if (
       !media.active ||
@@ -229,19 +244,20 @@ function Attachment({
       requestedDownload.current = undefined;
       return;
     }
-    if (!document || !ready || !media.download.isSuccess) return;
+    if (!ready || !media.download.isSuccess) return;
     // Save only after this user's explicit click and the scoped, verified GET.
     // Cached document reads and background refresh never initiate a download.
     requestedDownload.current = undefined;
     const link = window.document.createElement('a');
     link.href = ready.url;
-    link.download = document.filename ?? '';
+    link.download = document?.filename ?? filename ?? '';
     window.document.body.appendChild(link);
     link.click();
     link.remove();
   }, [
     owner,
     document,
+    filename,
     ready,
     media.active,
     media.loading,
@@ -256,13 +272,17 @@ function Attachment({
     media.download.isLoading ||
     (!!media.data && !ready) ||
     (automatic &&
+      visible &&
       !ready &&
-      (!visible || (missing && !media.download.isError && !media.download.isSuccess)));
+      missing &&
+      !media.download.isError &&
+      !media.download.isSuccess);
   let feedback = localize('com_ui_whatsapp_media_unavailable');
   if (pending) feedback = localize('com_ui_loading');
   else if (error?.message === 'WHATSAPP_MEDIA_RECEIVER_RUNNING')
     feedback = localize('com_ui_whatsapp_media_receiver_busy');
   else if (playbackFailed) feedback = localize('com_ui_whatsapp_media_playback_failed');
+  if (waitingForVisibility) return <div aria-hidden="true" className="min-h-5" />;
   if (!ready || playbackFailed) {
     return (
       <div className="text-text-secondary space-y-1 text-xs">
@@ -270,40 +290,51 @@ function Attachment({
           <p role={error || playbackFailed ? 'alert' : 'status'}>{feedback}</p>
         )}
         {!pending && media.active && (
-          <div className="flex flex-wrap gap-2">
-            {missing && document?.mimeType === 'application/pdf' && (
-              <Button variant="outline" size="sm" onClick={() => media.download.mutate()}>
-                {localize('com_ui_whatsapp_media_preview')}
-              </Button>
+          <Button
+            variant="quiet"
+            size="icon-xs"
+            className="shrink-0"
+            aria-label={localize(
+              missing ? 'com_ui_whatsapp_media_download' : 'com_ui_whatsapp_retry',
             )}
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={
-                missing
-                  ? () => {
-                      if (document) requestedDownload.current = owner;
-                      media.download.mutate();
-                    }
-                  : media.retry
-              }
-            >
-              {localize(missing ? 'com_ui_whatsapp_media_download' : 'com_ui_whatsapp_retry')}
-            </Button>
-          </div>
+            title={localize(missing ? 'com_ui_whatsapp_media_download' : 'com_ui_whatsapp_retry')}
+            onClick={
+              missing
+                ? () => {
+                    requestedDownload.current = owner;
+                    media.download.mutate();
+                  }
+                : media.retry
+            }
+          >
+            {missing ? (
+              <Download aria-hidden="true" className="size-4" />
+            ) : (
+              <RotateCw aria-hidden="true" className="size-4" />
+            )}
+          </Button>
         )}
       </div>
     );
   }
-  if (!document && ready.blob.type.startsWith('image/')) {
+  if (ready.blob.type.startsWith('image/')) {
     if (expanded)
       return (
-        <img
-          src={ready.url}
-          alt={localize('com_ui_whatsapp_media_image')}
-          className="max-h-[75vh] max-w-full object-contain"
-          onError={() => setPlaybackFailed(true)}
-        />
+        <div className="min-w-0 space-y-1">
+          <img
+            src={ready.url}
+            alt={localize('com_ui_whatsapp_media_image')}
+            className="max-h-[75vh] max-w-full object-contain"
+            onError={() => setPlaybackFailed(true)}
+          />
+          <div className="flex justify-end">
+            <DownloadLink
+              href={ready.url}
+              filename={document?.filename ?? filename}
+              label={localize('com_ui_whatsapp_media_download')}
+            />
+          </div>
+        </div>
       );
     return (
       <>
@@ -338,6 +369,13 @@ function Attachment({
                 className="mx-auto max-h-[75vh] max-w-full object-contain"
                 onError={() => setPlaybackFailed(true)}
               />
+              <div className="flex justify-end">
+                <DownloadLink
+                  href={ready.url}
+                  filename={document?.filename ?? filename}
+                  label={localize('com_ui_whatsapp_media_download')}
+                />
+              </div>
             </DialogContent>
           </Dialog>
         )}
@@ -361,23 +399,48 @@ function Attachment({
   if (document) {
     const isPdf = ready.blob.type === 'application/pdf';
     return (
-      <div className="min-w-0 space-y-2">
+      <div className="min-w-0">
+        <div className="flex min-w-0 items-start gap-1">
+          {isPdf && (
+            <Button
+              variant="ghost"
+              size="bare"
+              className="block h-32 w-64 max-w-full cursor-zoom-in overflow-hidden"
+              aria-label={localize('com_ui_whatsapp_media_open_pdf')}
+              title={localize('com_ui_whatsapp_media_open_pdf')}
+              onClick={() => setPdfOpen(true)}
+            >
+              <iframe
+                src={ready.url}
+                title={localize('com_ui_whatsapp_media_pdf_preview')}
+                aria-hidden="true"
+                tabIndex={-1}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                className="rounded-theme-control border-border-light pointer-events-none h-full w-full border"
+              />
+            </Button>
+          )}
+          <DownloadLink
+            href={ready.url}
+            filename={document.filename}
+            label={localize('com_ui_whatsapp_media_download')}
+          />
+        </div>
         {isPdf && (
           <>
-            <iframe
-              src={ready.url}
-              title={localize('com_ui_whatsapp_media_pdf_preview')}
-              aria-hidden="true"
-              tabIndex={-1}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              className="rounded-theme-control border-border-light h-32 w-64 max-w-full border"
-            />
             <Dialog open={pdfOpen} onOpenChange={setPdfOpen}>
               <DialogContent className="max-w-5xl p-4" aria-describedby={undefined}>
-                <DialogTitle>
-                  {document.filename ?? localize('com_ui_whatsapp_media_pdf_preview')}
-                </DialogTitle>
+                <div className="flex items-start justify-between gap-2">
+                  <DialogTitle>
+                    {document.filename ?? localize('com_ui_whatsapp_media_pdf_preview')}
+                  </DialogTitle>
+                  <DownloadLink
+                    href={ready.url}
+                    filename={document.filename}
+                    label={localize('com_ui_whatsapp_media_download')}
+                  />
+                </div>
                 <iframe
                   src={ready.url}
                   title={localize('com_ui_whatsapp_media_pdf_preview')}
@@ -388,18 +451,6 @@ function Attachment({
             </Dialog>
           </>
         )}
-        <div className="flex flex-wrap gap-2">
-          {isPdf && (
-            <Button variant="outline" size="sm" onClick={() => setPdfOpen(true)}>
-              {localize('com_ui_whatsapp_media_open_pdf')}
-            </Button>
-          )}
-          <Button variant="outline" size="sm" asChild>
-            <a href={ready.url} download={document.filename ?? ''}>
-              {localize('com_ui_whatsapp_media_download')}
-            </a>
-          </Button>
-        </div>
       </div>
     );
   }
@@ -414,5 +465,23 @@ function Attachment({
       className="rounded-theme-control max-h-52 w-64 max-w-full object-contain"
       onError={() => setPlaybackFailed(true)}
     />
+  );
+}
+
+function DownloadLink({
+  href,
+  filename,
+  label,
+}: {
+  href: string;
+  filename?: string;
+  label: string;
+}) {
+  return (
+    <Button variant="quiet" size="icon-xs" className="shrink-0" asChild title={label}>
+      <a href={href} download={filename ?? ''} aria-label={label}>
+        <Download aria-hidden="true" className="size-4" />
+      </a>
+    </Button>
   );
 }

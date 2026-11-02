@@ -668,6 +668,7 @@ export function Message({
                 chatId={message.chatId}
                 messageId={message.id}
                 mediaType={message.media.type}
+                filename={message.media.filename}
                 document={message.media.type === 'document' ? message.media : undefined}
               />
             )

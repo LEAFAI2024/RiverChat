@@ -189,17 +189,17 @@ test('changing owner while a PDF preview is open does not open the next attachme
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
 
-test('missing document keeps its filename visible, offers retrieval without a fake open link', async () => {
+test('missing document keeps its filename visible and offers a compact download action', async () => {
   jest.spyOn(axios, 'get').mockRejectedValue(failure());
   mount(false, { type: 'document', filename: 'Quotation.pdf', mimeType: 'application/pdf' });
   expect(screen.getByText('Quotation.pdf')).toBeInTheDocument();
-  expect(await screen.findByRole('button', { name: 'Preview attachment' })).toBeEnabled();
   expect(await screen.findByRole('button', { name: 'Download attachment' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: 'Preview attachment' })).toBeNull();
   expect(screen.queryByRole('link')).toBeNull();
   expect(axios.post).not.toHaveBeenCalled();
 });
 
-test('previewing a missing PDF retrieves it without starting a browser download', async () => {
+test('downloading a missing PDF retrieves it and starts a browser download', async () => {
   const get = jest.spyOn(axios, 'get').mockRejectedValue(failure());
   jest.spyOn(axios, 'post').mockImplementation(async () => {
     get.mockResolvedValue({ data: binary('application/pdf') });
@@ -213,7 +213,7 @@ test('previewing a missing PDF retrieves it without starting a browser download'
     filename: 'Quotation.pdf',
     mimeType: 'application/pdf',
   });
-  await userEvent.click(await screen.findByRole('button', { name: 'Preview attachment' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Download attachment' }));
   await screen.findByRole('button', { name: 'Open PDF' });
   expect(container.querySelector('iframe[title="PDF preview"]')).toHaveAttribute(
     'src',
@@ -224,7 +224,7 @@ test('previewing a missing PDF retrieves it without starting a browser download'
     'Quotation.pdf',
   );
   expect(axios.post).toHaveBeenCalledTimes(1);
-  expect(click).not.toHaveBeenCalled();
+  await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
 });
 
 test('unresolved receiver lock reports that download did not complete', async () => {
@@ -460,8 +460,9 @@ test('expected missing cache renders only Download while pending and actual POST
   const { container } = mount();
   const button = await screen.findByRole('button', { name: 'Download attachment' });
   expect(button).toHaveAttribute('type', 'button');
-  expect(button).toHaveClass('border-border-light', 'text-text-primary');
-  expect(container).toHaveTextContent(/^Download attachment$/);
+  expect(button).toHaveClass('size-theme-button-xs');
+  expect(button).toHaveAttribute('title', 'Download attachment');
+  expect(button).not.toHaveTextContent('Download attachment');
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
   expect(screen.queryByText(translation.com_ui_whatsapp_media_unavailable)).not.toBeInTheDocument();

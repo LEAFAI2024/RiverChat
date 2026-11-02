@@ -340,7 +340,7 @@ test('clicking an automatically displayed thumbnail opens the real dialog withou
   const enlarged = within(dialog).getByRole('img', { name: 'WhatsApp image' });
   expect(enlarged).toHaveAttribute('src', src);
   expect(activeUrls.get(enlarged.getAttribute('src')!)).toBe(blob);
-  expect(within(dialog).queryByRole('link', { name: 'Download attachment' })).toBeNull();
+  expect(within(dialog).getByRole('link', { name: 'Download attachment' })).toBeInTheDocument();
   expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
   expect(post).toHaveBeenCalledTimes(1);
   expect(get.mock.calls.map(([url]) => url)).toEqual([mediaUrl, connectionUrl, mediaUrl]);
@@ -367,36 +367,72 @@ test('visible missing video automatically displays metadata with controls and no
   expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
 });
 
-test('missing document remains manual and saves only after an explicit retrieval click', async () => {
+test('visible missing PDF automatically previews, then offers a compact explicit download', async () => {
   const blob = binary('application/pdf');
   const { get, post } = provider(blob);
-  mount({ document: { type: 'document', filename: 'Quotation.pdf' } });
-  const download = await screen.findByRole('button', { name: 'Download attachment' });
+  mount(
+    { document: { type: 'document', filename: 'Quotation.pdf', mimeType: 'application/pdf' } },
+    true,
+  );
+  expect(observers.size).toBe(1);
+  expect(get).not.toHaveBeenCalled();
   visibility(true);
-  await settle();
-  expect(observers.size).toBe(0);
-  expect(post).not.toHaveBeenCalled();
-  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
-  expect(screen.getByText('Quotation.pdf')).toBeInTheDocument();
-  await userEvent.click(download);
-  const link = await screen.findByRole('link', { name: 'Download attachment' });
-  await waitFor(() => expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1));
-  expect(link).toHaveAttribute('download', 'Quotation.pdf');
-  expect(activeUrls.get(link.getAttribute('href')!)).toBe(blob);
+  const preview = await screen.findByRole('button', { name: 'Open PDF' });
+  const thumbnail = document.querySelector('iframe[title="PDF preview"]');
+  expect(thumbnail).toHaveClass('h-full', 'w-full');
+  expect(thumbnail?.parentElement).toHaveClass('h-32', 'w-64');
+  expect(screen.queryByRole('button', { name: 'Preview attachment' })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Download attachment' })).toHaveAttribute(
+    'download',
+    'Quotation.pdf',
+  );
   expect(post).toHaveBeenCalledTimes(1);
-  expect(get.mock.calls.map(([url]) => url)).toEqual([mediaUrl, mediaUrl]);
+  expect(get.mock.calls.map(([url]) => url)).toEqual([mediaUrl, connectionUrl, mediaUrl]);
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  await userEvent.click(preview);
+  const dialog = await screen.findByRole('dialog', { name: 'Quotation.pdf' });
+  expect(dialog.querySelector('iframe[title="PDF preview"]')).toBeInTheDocument();
+  expect(within(dialog).getByRole('link', { name: 'Download attachment' })).toHaveAttribute(
+    'download',
+    'Quotation.pdf',
+  );
 });
 
-test('cached document exposes a download link without automatically posting or saving', async () => {
+test('visible cached PDF preview does not post or automatically save', async () => {
   const { get, post, available } = provider(binary('application/pdf'));
   available.add(mediaUrl);
-  mount({ document: { type: 'document', filename: 'Quotation.pdf' } });
-  await screen.findByRole('button', { name: 'Open PDF' });
+  mount(
+    { document: { type: 'document', filename: 'Quotation.pdf', mimeType: 'application/pdf' } },
+    true,
+  );
   visibility(true);
+  await screen.findByRole('button', { name: 'Open PDF' });
   await settle();
   expect(get.mock.calls.map(([url]) => url)).toEqual([mediaUrl]);
   expect(post).not.toHaveBeenCalled();
   expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+});
+
+test('visible image sent as a document automatically displays a thumbnail', async () => {
+  const blob = binary();
+  const { get, post } = provider(blob);
+  mount(
+    { document: { type: 'document', filename: 'Site-photo.jpg', mimeType: 'image/jpeg' } },
+    true,
+  );
+  visibility(true);
+  const thumbnail = await screen.findByRole('img', { name: 'WhatsApp image' });
+  expect(thumbnail).toBeVisible();
+  expect(screen.getByText('Site-photo.jpg')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Preview attachment' })).toBeNull();
+  expect(get.mock.calls.map(([url]) => url)).toEqual([mediaUrl, connectionUrl, mediaUrl]);
+  expect(post).toHaveBeenCalledTimes(1);
+  await userEvent.click(thumbnail);
+  const dialog = await screen.findByRole('dialog', { name: 'WhatsApp image' });
+  expect(within(dialog).getByRole('link', { name: 'Download attachment' })).toHaveAttribute(
+    'download',
+    'Site-photo.jpg',
+  );
 });
 
 test('automatic POST failure stays visible and never retries on time or visibility changes', async () => {

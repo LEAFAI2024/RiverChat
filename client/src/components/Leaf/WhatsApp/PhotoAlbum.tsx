@@ -55,7 +55,7 @@ export default function PhotoAlbum({ messages, userId, accountId }: PhotoAlbumPr
           <div
             key={message.id}
             data-message-id={message.id}
-            className="relative aspect-square min-w-0 overflow-hidden rounded-theme-control"
+            className="rounded-theme-control relative aspect-square min-w-0 overflow-hidden"
           >
             <Media
               userId={userId}
@@ -63,6 +63,7 @@ export default function PhotoAlbum({ messages, userId, accountId }: PhotoAlbumPr
               chatId={message.chatId}
               messageId={message.id}
               mediaType="image"
+              filename={message.media?.filename}
               compact
               onOpen={() => open(message)}
             />
@@ -114,6 +115,7 @@ export default function PhotoAlbum({ messages, userId, accountId }: PhotoAlbumPr
               chatId={selected.chatId}
               messageId={selected.id}
               mediaType="image"
+              filename={selected.media?.filename}
               expanded
             />
             {selected.text !== undefined && <Text text={selected.text} />}
