@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { execFile } from 'node:child_process';
 import { isUint8Array } from 'node:util/types';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { lstat, mkdir, open, realpath, readFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, realpath, unlink } from 'node:fs/promises';
 import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppSendProviderConfig } from './sendProvider';
 import type { WhatsAppBinding } from './types';
@@ -290,6 +290,111 @@ export async function readWhatsAppMediaFile(binding: WhatsAppBinding, row: Media
   }
 }
 
+async function cleanupFailedMediaOutput(
+  binding: WhatsAppBinding,
+  key: MediaKey,
+  expected: MediaRow,
+  output: string,
+): Promise<void> {
+  let root: string;
+  try {
+    root = await mediaDirectory(binding, false);
+  } catch (error) {
+    if (
+      error instanceof FoundationError &&
+      ['WHATSAPP_MEDIA_NOT_DOWNLOADED', 'WHATSAPP_SOURCE_UNAVAILABLE'].includes(error.code)
+    )
+      return;
+    throw error;
+  }
+  if (!samePath(output, join(root, whatsappMediaFilename(key, expected.mime_type))))
+    throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+
+  let before: Awaited<ReturnType<typeof lstat>>;
+  try {
+    before = await lstat(output);
+  } catch (error) {
+    if (hasErrorCode(error, 'ENOENT')) return;
+    throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+  }
+  let canonical: string;
+  try {
+    canonical = await realpath(output);
+  } catch {
+    throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+  }
+  if (
+    !before.isFile() ||
+    before.isSymbolicLink() ||
+    before.nlink !== 1 ||
+    !samePath(canonical, output)
+  )
+    throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+
+  let currentRow: MediaRow | undefined;
+  try {
+    currentRow = readWhatsAppMediaRow(binding, key);
+  } catch (error) {
+    if (!(error instanceof FoundationError)) throw error;
+    if (
+      [
+        'WHATSAPP_SOURCE_READ_FAILED',
+        'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED',
+        'WHATSAPP_SOURCE_UNAVAILABLE',
+      ].includes(error.code)
+    )
+      return;
+    if (error.code === 'WHATSAPP_MESSAGE_NOT_FOUND') currentRow = undefined;
+    else throw error;
+  }
+
+  if (currentRow?.local_path === output && sameContent(currentRow, expected)) {
+    try {
+      await readWhatsAppMediaFile(binding, currentRow);
+      return;
+    } catch (error) {
+      if (
+        !(error instanceof FoundationError) ||
+        ![
+          'WHATSAPP_MEDIA_NOT_DOWNLOADED',
+          'WHATSAPP_MEDIA_FILE_INVALID',
+          'WHATSAPP_MEDIA_TYPE_UNSUPPORTED',
+        ].includes(error.code)
+      )
+        throw error;
+    }
+  }
+
+  let current: Awaited<ReturnType<typeof lstat>>;
+  try {
+    current = await lstat(output);
+  } catch (error) {
+    if (hasErrorCode(error, 'ENOENT')) return;
+    throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+  }
+  let canonicalCurrent: string;
+  try {
+    canonicalCurrent = await realpath(output);
+  } catch (error) {
+    if (hasErrorCode(error, 'ENOENT')) return;
+    throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+  }
+  if (
+    !current.isFile() ||
+    current.isSymbolicLink() ||
+    current.nlink !== 1 ||
+    current.dev !== before.dev ||
+    current.ino !== before.ino ||
+    !samePath(canonicalCurrent, output)
+  )
+    throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+  try {
+    await unlink(output);
+  } catch (error) {
+    if (!hasErrorCode(error, 'ENOENT')) throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+  }
+}
+
 function run(
   executable: string,
   args: string[],
@@ -449,6 +554,9 @@ export class WhatsAppMedia {
             40000,
             signal,
           );
+        } catch (error) {
+          await cleanupFailedMediaOutput(binding, key, expected, output);
+          throw error;
         } finally {
           await authorize(client);
         }

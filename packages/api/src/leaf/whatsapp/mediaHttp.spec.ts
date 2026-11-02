@@ -43,6 +43,7 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
   const key = { chatId: '60123456789@s.whatsapp.net', messageId: 'exact-source-id' };
   let directory: string;
   let database: DatabaseSync;
+  let sourceDatabaseClosed: boolean;
   let binding: WhatsAppBinding;
   let active: WhatsAppBinding[];
   let options: WhatsAppMediaHttpOptions;
@@ -57,6 +58,8 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
   let providerSignal: AbortSignal | undefined;
   let reportFailure: jest.Mock;
   let outputMode: 'normal' | 'no-file' | 'invalid-json' | 'mismatched-id' | 'wrong-size';
+  let writePartialOutputOnFailure: boolean;
+  let recordPartialOutputPath: boolean;
   const calls: string[][] = [];
   const executableBytes = 'External CLI fixture, never executed';
   const route = () =>
@@ -77,6 +80,7 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
   beforeEach(async () => {
     directory = await realpath(await mkdtemp(join(tmpdir(), 'whatsapp-media-http-')));
     database = new DatabaseSync(join(directory, 'wacli.db'));
+    sourceDatabaseClosed = false;
     database.exec(`CREATE TABLE messages (
       rowid INTEGER PRIMARY KEY,chat_jid TEXT,msg_id TEXT,chat_name TEXT,sender_jid TEXT,
       ts INTEGER,from_me INTEGER,text TEXT,display_text TEXT,media_type TEXT,media_caption TEXT,
@@ -113,6 +117,8 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
     providerSignal = undefined;
     reportFailure = jest.fn();
     outputMode = 'normal';
+    writePartialOutputOnFailure = false;
+    recordPartialOutputPath = false;
     calls.length = 0;
     const executable = join(directory, 'external-cli.exe');
     await writeFile(executable, executableBytes);
@@ -189,9 +195,11 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
         join(directory, 'media', whatsappMediaFilename(key, 'image/jpeg')),
       ]);
       void (async () => {
-        if (!failure && outputMode !== 'no-file') {
-          await writeFile(output, image);
-          database.prepare('UPDATE messages SET local_path=?').run(output);
+        if ((!failure || writePartialOutputOnFailure) && outputMode !== 'no-file') {
+          const bytes = failure ? image.subarray(0, image.length - 1) : image;
+          await writeFile(output, bytes);
+          if (!failure || recordPartialOutputPath)
+            database.prepare('UPDATE messages SET local_path=?').run(output);
         }
         await afterProcess();
         const response = JSON.stringify({
@@ -225,7 +233,7 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
       tenantId,
       binding.accountId,
     ]);
-    database.close();
+    if (!sourceDatabaseClosed) database.close();
     await rm(directory, { recursive: true, force: true });
   });
   afterAll(() => pool.end());
@@ -567,6 +575,68 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
     });
     expect(calls).toHaveLength(2);
   });
+  test('removes a partial provider file so a failed attachment can be retried', async () => {
+    failure = Object.assign(new Error('private provider credentials'), { code: 'ETIMEDOUT' });
+    writePartialOutputOnFailure = true;
+    recordPartialOutputPath = true;
+    const output = join(directory, 'media', whatsappMediaFilename(key, 'image/jpeg'));
+
+    const failed = await auth(request(app).post(route())).send({}).expect(503);
+    expect(failed.body).toEqual({
+      success: false,
+      error_code: 'WHATSAPP_MEDIA_PROVIDER_FAILED',
+      write_allowed: false,
+    });
+    await expect(readFile(output)).rejects.toMatchObject({ code: 'ENOENT' });
+    const unavailable = await auth(request(app).get(route())).expect(503);
+    expect(unavailable.body.error_code).toBe('WHATSAPP_MEDIA_NOT_DOWNLOADED');
+
+    failure = null;
+    writePartialOutputOnFailure = false;
+    recordPartialOutputPath = false;
+    expect((await auth(request(app).post(route())).send({}).expect(200)).body).toEqual({
+      available: true,
+    });
+    expect((await auth(request(app).get(route())).expect(200)).body).toEqual(image);
+    expect(calls).toHaveLength(4);
+  });
+  test.each([
+    [
+      'unsupported source schema',
+      async () => {
+        database.exec('DROP TABLE message_payload_purges');
+      },
+    ],
+    [
+      'missing source database',
+      async () => {
+        database.close();
+        sourceDatabaseClosed = true;
+        await rm(join(directory, 'wacli.db'));
+      },
+    ],
+    [
+      'unreadable source database',
+      async () => {
+        database.close();
+        sourceDatabaseClosed = true;
+        await writeFile(join(directory, 'wacli.db'), 'not a SQLite database');
+      },
+    ],
+  ] as const)(
+    'preserves partial output when the %s cannot be read',
+    async (_reason, invalidate) => {
+      failure = Object.assign(new Error('private provider credentials'), { code: 'ETIMEDOUT' });
+      writePartialOutputOnFailure = true;
+      recordPartialOutputPath = true;
+      const output = join(directory, 'media', whatsappMediaFilename(key, 'image/jpeg'));
+      afterProcess = invalidate;
+
+      const failed = await auth(request(app).post(route())).send({}).expect(503);
+      expect(failed.body.error_code).toBe('WHATSAPP_MEDIA_PROVIDER_FAILED');
+      await expect(readFile(output)).resolves.toEqual(image.subarray(0, image.length - 1));
+    },
+  );
   test.each(['no-file', 'invalid-json', 'mismatched-id', 'wrong-size'] as const)(
     'never trusts CLI success with %s',
     async (mode) => {
