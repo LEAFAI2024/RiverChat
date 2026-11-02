@@ -136,6 +136,16 @@ integration(
         actorUserId: admin,
         reason: 'Isolated Project number link test',
       });
+    const assignRegistrationHolder = () =>
+      registry.assignNumberToUser({
+        tenantId,
+        lineId,
+        userId: userA,
+        expectedRevision: 0,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Synthetic registration holder',
+      });
 
     test('keeps Company, Number, and LEAF Project records independent while reusing Number links', async () => {
       const companyId = randomUUID();
@@ -514,6 +524,7 @@ integration(
         'text',
       ]);
       expect(await policies.receivingAccounts()).toEqual([]);
+      await assignRegistrationHolder();
       const auditId = randomUUID();
       await enrollments.enroll({
         tenantId,
@@ -584,6 +595,7 @@ integration(
     });
 
     test('registers a pending company connection atomically and reserves it from personal writes', async () => {
+      await assignRegistrationHolder();
       const enrolled = await enrollments.enroll({
         tenantId,
         lineId,
@@ -644,6 +656,7 @@ integration(
         storePath: join(tmpdir(), accountId),
         timeZone: 'Asia/Singapore',
       };
+      await assignRegistrationHolder();
       await enrollments.enroll(first);
       await pool.query(
         `UPDATE leaf_whatsapp.connections SET desired_running=true,qr_code='synthetic-old-qr',qr_expires_at=clock_timestamp()+interval '1 minute' WHERE tenant_id=$1 AND account_id=$2`,

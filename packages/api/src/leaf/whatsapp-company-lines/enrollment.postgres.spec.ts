@@ -1,7 +1,11 @@
 import { Pool } from 'pg';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { WhatsAppEnrollmentStore, assertCompanyEnrollmentEvidence } from '@librechat/data-schemas';
+import {
+  WhatsAppEnrollmentStore,
+  WhatsAppRegistryStore,
+  assertCompanyEnrollmentEvidence,
+} from '@librechat/data-schemas';
 import type { VerifiedPhoneIdentityEvidence } from './types';
 import { WhatsAppConnectionRegistry } from '../whatsapp/connectionRegistry';
 import { bootstrapWhatsAppCompanyLineSchema } from './postgres';
@@ -15,6 +19,7 @@ integration('existing paired account confirmation in isolated PostgreSQL', () =>
   const pool = new Pool({ connectionString, max: 4, connectionTimeoutMillis: 3000 });
   const lines = new WhatsAppCompanyLineStore(pool);
   const enrollments = new WhatsAppEnrollmentStore(pool);
+  const registry = new WhatsAppRegistryStore(pool);
   const phone = '+12025550123';
   const actor = 'synthetic-administrator';
   let tenantId: string;
@@ -69,6 +74,15 @@ integration('existing paired account confirmation in isolated PostgreSQL', () =>
       lineId,
       createdByUserId: actor,
       displayName: 'Synthetic Number',
+    });
+    await registry.assignNumberToUser({
+      tenantId,
+      lineId,
+      userId: actor,
+      expectedRevision: 0,
+      auditId: randomUUID(),
+      actorUserId: actor,
+      reason: 'Synthetic registration holder',
     });
     await enrollments.enroll({
       tenantId,

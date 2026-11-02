@@ -320,6 +320,25 @@ export class WhatsAppEnrollmentStore {
       );
       if (current.rows.length !== 1 || current.rows[0].lifecycle !== 'pending_verification')
         throw new WhatsAppAccessError('WHATSAPP_ACCESS_DENIED');
+
+      // Use a new statement snapshot after acquiring the line lock. Assignment writes lock the
+      // same line row, so this check sees an unassignment that committed while we waited.
+      const holder = await client.query<{ has_active_user: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM leaf_whatsapp_company.number_user_assignments assignment
+           WHERE assignment.tenant_id=$1 AND assignment.line_id=$2
+             AND assignment.user_id IS NOT NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users offboard
+               WHERE offboard.tenant_id=assignment.tenant_id
+                 AND offboard.platform_user_id=assignment.user_id
+             )
+         ) AS has_active_user`,
+        [input.tenantId, input.lineId],
+      );
+      if (holder.rows.length !== 1 || holder.rows[0].has_active_user !== true)
+        throw new WhatsAppAccessError('WHATSAPP_ACCESS_CONFLICT');
+
       const generation = current.rows[0].generation;
       const existing = await client.query<{ account_id: string }>(
         `SELECT account_id FROM leaf_whatsapp_company.line_enrollments WHERE tenant_id=$1 AND line_id=$2 AND generation=$3 FOR UPDATE`,
