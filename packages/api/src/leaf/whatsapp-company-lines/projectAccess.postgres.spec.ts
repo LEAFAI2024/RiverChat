@@ -24,14 +24,31 @@ import { WhatsAppCompanyLineDataStore } from './line-data';
 import { bootstrapSQL } from '../foundation/migration';
 import { WhatsAppCompanyLineStore } from './store';
 
-const integration = process.env.LEAF_WHATSAPP_POLICY_PG_TEST === '1' ? describe : describe.skip;
+const integrationEnabled = process.env.LEAF_WHATSAPP_POLICY_PG_TEST === '1';
+const policyConnectionString = process.env.LEAF_WHATSAPP_POLICY_PG_URL;
+if (integrationEnabled && policyConnectionString) {
+  let target: URL;
+  try {
+    target = new URL(policyConnectionString);
+  } catch {
+    throw new Error('A loopback wa_session_test database URL is required');
+  }
+  if (
+    !['postgres:', 'postgresql:'].includes(target.protocol) ||
+    !['127.0.0.1', 'localhost'].includes(target.hostname) ||
+    target.pathname !== '/wa_session_test'
+  ) {
+    throw new Error('A loopback wa_session_test database URL is required');
+  }
+}
+const integration = integrationEnabled ? describe : describe.skip;
 
 integration(
   'administrator Group grants and company phone enrollment in isolated PostgreSQL',
   () => {
     const pool = new Pool({
-      ...(process.env.LEAF_WHATSAPP_POLICY_PG_URL
-        ? { connectionString: process.env.LEAF_WHATSAPP_POLICY_PG_URL }
+      ...(policyConnectionString
+        ? { connectionString: policyConnectionString }
         : {
             host: '127.0.0.1',
             port: 55449,
