@@ -1,6 +1,25 @@
 <?php
 
-// Replace with the exact RiverChat origin(s), including scheme and port.
-$config['riverchat_session_parent_origins'] = [
-    'https://riverchat.example.com',
-];
+$origins = json_decode((string) getenv('ROUNDCUBE_RIVERCHAT_PARENT_ORIGINS'), true);
+if (!is_array($origins) || $origins === []) {
+    throw new RuntimeException('ROUNDCUBE_RIVERCHAT_PARENT_ORIGINS must be a non-empty JSON array.');
+}
+
+foreach ($origins as $origin) {
+    if (!is_string($origin) || trim($origin) !== $origin) {
+        throw new RuntimeException('Roundcube parent origins must be exact origin strings.');
+    }
+
+    $parts = parse_url($origin);
+    if (!is_array($parts)
+        || !isset($parts['scheme'], $parts['host'])
+        || !in_array($parts['scheme'], ['http', 'https'], true)
+        || ($parts['scheme'] !== 'https'
+            && !in_array(strtolower($parts['host']), ['localhost', '127.0.0.1', '[::1]'], true))
+        || count(array_intersect(['user', 'pass', 'path', 'query', 'fragment'], array_keys($parts))) > 0
+        || !preg_match('/^https?:\/\/[^\/?#]+$/', $origin)) {
+        throw new RuntimeException('Roundcube parent origins must be exact secure origins.');
+    }
+}
+
+$config['riverchat_session_parent_origins'] = $origins;

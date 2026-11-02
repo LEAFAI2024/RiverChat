@@ -7,9 +7,9 @@ email page to request a logout before another RiverChat user can see the embedde
 
 1. Copy `riverchat_session/` into Roundcube's `plugins/` directory.
 2. Add `riverchat_session` to Roundcube's `$config['plugins']` array.
-3. Copy `config.inc.php.dist` to `plugins/riverchat_session/config.inc.php` and set the exact
-   RiverChat origin(s), including scheme and non-default port. Use HTTPS outside localhost. Do not
-   use `*` or a broad suffix.
+3. Copy `config.inc.php.dist` to `plugins/riverchat_session/config.inc.php` and set
+   `ROUNDCUBE_RIVERCHAT_PARENT_ORIGINS` to a JSON array of exact RiverChat origins, including
+   scheme and non-default port. Use HTTPS outside localhost. Do not use `*` or a broad suffix.
 4. Reload Roundcube and verify the plugin script is present on both the login and mailbox pages.
 
 ## Embedding policy
@@ -40,3 +40,9 @@ completion.
 
 This plugin does not authenticate a mailbox or store mail credentials. Users still authenticate
 with the mailbox credentials configured for their Roundcube/IMAP service.
+
+## Container build
+
+The adjacent Dockerfile adds the session plugin to the pinned Roundcube 1.7.5 image. The plugin is
+enabled through `ROUNDCUBEMAIL_PLUGINS`; configure the exact parent-origin JSON through
+`ROUNDCUBE_RIVERCHAT_PARENT_ORIGINS`. Do not reuse the local demo origin in a production image.
