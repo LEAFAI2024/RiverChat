@@ -59,7 +59,7 @@ afterEach(() => {
   clients.clear();
   jest.restoreAllMocks();
 });
-function setup(accountId = 'account/a', select = jest.fn(), filterChanged = jest.fn()) {
+function setup(accountId = 'account/a', select = jest.fn()) {
   const client = new QueryClient({
     logger: { log: console.log, warn: console.warn, error: () => undefined },
   });
@@ -67,13 +67,7 @@ function setup(accountId = 'account/a', select = jest.fn(), filterChanged = jest
   const content = (id: string) => (
     <QueryClientProvider client={client}>
       <I18nextProvider i18n={i18n}>
-        <Chats
-          userId="user-A"
-          accountId={id}
-          selectedId="first"
-          select={select}
-          filterChanged={filterChanged}
-        />
+        <Chats userId="user-A" accountId={id} selectedId="first" select={select} />
       </I18nextProvider>
     </QueryClientProvider>
   );
@@ -82,7 +76,6 @@ function setup(accountId = 'account/a', select = jest.fn(), filterChanged = jest
     ...render(content(accountId)),
     changeAccount: (id: string) => content(id),
     select,
-    filterChanged,
   };
 }
 
@@ -127,7 +120,7 @@ test('unread filter starts server paging at head; unknown rows are never locally
       data: { items: [entry('first'), entry('unknown', null)], nextCursor: 'old-cursor' },
     })
     .mockResolvedValue({ data: { items: [entry('only-unread')], nextCursor: null } });
-  const { filterChanged } = setup();
+  setup();
   await screen.findByText('Source first');
   await userEvent.click(screen.getByRole('button', { name: 'Unread' }));
   await screen.findByText('Source only-unread');
@@ -136,7 +129,6 @@ test('unread filter starts server paging at head; unknown rows are never locally
   const url = new URL(get.mock.calls[1][0] as string, 'http://synthetic.invalid');
   expect(url.searchParams.get('unread')).toBe('true');
   expect(url.searchParams.has('cursor')).toBe(false);
-  expect(filterChanged).toHaveBeenCalledTimes(1);
 });
 
 test('empty unread filter describes a filtered result without claiming chat history is absent', async () => {
@@ -149,6 +141,54 @@ test('empty unread filter describes a filtered result without claiming chat hist
   await userEvent.click(screen.getByRole('button', { name: 'Unread' }));
   await screen.findByText(preferenceEnglish.com_ui_whatsapp_no_filtered_chats);
   expect(screen.queryByText(translation.com_ui_whatsapp_no_chats)).not.toBeInTheDocument();
+});
+
+test('All clears Unread even when the underlying kind is already all', async () => {
+  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    const unread = new URL(url, 'http://synthetic.invalid').searchParams.get('unread');
+    return {
+      data: {
+        items: [entry(unread === 'true' ? 'unread-source' : 'all-source')],
+        nextCursor: null,
+      },
+    };
+  });
+  setup();
+  await screen.findByText('Source all-source');
+  await userEvent.click(screen.getByRole('button', { name: 'Unread' }));
+  await screen.findByText('Source unread-source');
+  expect(screen.getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'false');
+  await userEvent.click(screen.getByRole('button', { name: 'All' }));
+  await screen.findByText('Source all-source');
+  expect(screen.getByRole('button', { name: 'Unread' })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true');
+  const lastUrl = new URL(get.mock.calls.at(-1)![0], 'http://synthetic.invalid');
+  expect(lastUrl.searchParams.get('unread')).not.toBe('true');
+});
+
+test('a late Unread response cannot replace All results after switching back', async () => {
+  let finish!: (response: {
+    data: { items: ReturnType<typeof entry>[]; nextCursor: null };
+  }) => void;
+  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    if (new URL(url, 'http://synthetic.invalid').searchParams.get('unread') === 'true') {
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    }
+    return { data: { items: [entry('all-source')], nextCursor: null } };
+  });
+  setup();
+  await screen.findByText('Source all-source');
+  await userEvent.click(screen.getByRole('button', { name: 'Unread' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  await userEvent.click(screen.getByRole('button', { name: 'All' }));
+  await screen.findByText('Source all-source');
+  await act(async () => {
+    finish({ data: { items: [entry('late-unread-source')], nextCursor: null } });
+  });
+  expect(screen.queryByText('Source late-unread-source')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Unread' })).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('pin provider failure is visible and retains unpinned state; explicit retry uses same action', async () => {

@@ -223,6 +223,218 @@ test('opening a chat waits for captured messages then starts at the newest messa
   const view = mount();
   await ready(view);
   expect(screen.queryByRole('button', { name: translation.com_ui_scroll_to_bottom })).toBeNull();
+  expect(jest.mocked(axios.get).mock.calls.some(([url]) => url.includes('/messages?cursor='))).toBe(
+    false,
+  );
+  await refresh(view);
+  expect(jest.mocked(axios.get).mock.calls.some(([url]) => url.includes('/messages?cursor='))).toBe(
+    false,
+  );
+});
+
+test('upward scrolling near the top loads one older page and preserves the visible anchor', async () => {
+  const view = mount();
+  await ready(view);
+  const anchor = screen.getByText(message(10).text!).closest('li')!;
+  scroll(view, 50);
+  const offset = anchor.getBoundingClientRect().top;
+  await screen.findByText(message(0).text!);
+  expect(view.viewport().scrollTop).toBe(1050);
+  expect(anchor.getBoundingClientRect().top).toBe(offset);
+  expect(
+    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/messages?cursor=')),
+  ).toHaveLength(1);
+  scroll(view, 0);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(
+    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/messages?cursor=')),
+  ).toHaveLength(1);
+});
+
+test.each(['wheel', 'touch'])(
+  'an upward %s gesture at the top loads older messages',
+  async (kind) => {
+    const view = mount();
+    await ready(view);
+    view.viewport().scrollTop = 0;
+    if (kind === 'wheel') {
+      fireEvent.wheel(view.viewport(), { deltaY: -20 });
+    } else {
+      fireEvent.touchStart(view.viewport(), { touches: [{ clientY: 100 }] });
+      fireEvent.touchMove(view.viewport(), { touches: [{ clientY: 130 }] });
+    }
+    await screen.findByText(message(0).text!);
+    expect(
+      jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/messages?cursor=')),
+    ).toHaveLength(1);
+  },
+);
+
+test('one touch gesture cannot load multiple pages through scroll and touch events', async () => {
+  older.nextCursor = 'synthetic-next-cursor';
+  const view = mount();
+  await ready(view);
+  fireEvent.touchStart(view.viewport(), { touches: [{ clientY: 100 }] });
+  scroll(view, 50);
+  await screen.findByText(message(0).text!);
+  view.viewport().scrollTop = 0;
+  fireEvent.touchMove(view.viewport(), { touches: [{ clientY: 150 }] });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(
+    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/messages?cursor=')),
+  ).toHaveLength(1);
+});
+
+test('switching chats discards an unfinished touch gesture', async () => {
+  const view = mount();
+  await ready(view);
+  fireEvent.touchStart(view.viewport(), { touches: [{ clientY: 100 }] });
+  const nextRoom = 'synthetic-second-chat@s.whatsapp.net';
+  head = { items: rows(10, 12, nextRoom), nextCursor: 'synthetic-older-cursor' };
+  view.switchTo(nextRoom);
+  await screen.findByText(message(21, nextRoom).text!);
+  view.viewport().scrollTop = 0;
+  fireEvent.touchMove(view.viewport(), { touches: [{ clientY: 150 }] });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(
+    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/messages?cursor=')),
+  ).toHaveLength(0);
+});
+
+test('repeated scroll events share one pending older-page request', async () => {
+  const view = mount();
+  await ready(view);
+  let finish!: (response: { data: WhatsAppPage<WhatsAppMessage> }) => void;
+  const get = jest.mocked(axios.get);
+  const serve = get.getMockImplementation()!;
+  get.mockImplementation((url, config) =>
+    url.includes('/messages?cursor=')
+      ? new Promise((resolve) => {
+          finish = resolve;
+        })
+      : serve(url, config),
+  );
+  scroll(view, 70);
+  scroll(view, 60);
+  scroll(view, 50);
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(get.mock.calls.filter(([url]) => url.includes('/messages?cursor='))).toHaveLength(1);
+  expect(screen.getByText(translation.com_ui_loading)).toHaveAttribute('role', 'status');
+  await act(async () => {
+    finish({ data: older });
+  });
+  await screen.findByText(message(0).text!);
+  expect(view.viewport().scrollTop).toBe(1050);
+});
+
+test('an older-page failure stops automatic retries and the explicit retry retries that cursor', async () => {
+  const view = mount();
+  await ready(view);
+  const get = jest.mocked(axios.get);
+  const serve = get.getMockImplementation()!;
+  let attempts = 0;
+  get.mockImplementation(async (url, config) => {
+    if (url.includes('/messages?cursor=')) {
+      attempts++;
+      if (attempts === 1) throw new Error('SYNTHETIC_OLDER_HTTP_FAILURE');
+    }
+    return serve(url, config);
+  });
+  scroll(view, 70);
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.getByRole('alert')).not.toHaveTextContent('SYNTHETIC_OLDER_HTTP_FAILURE');
+  scroll(view, 60);
+  scroll(view, 50);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(attempts).toBe(1);
+  expect(view.viewport().scrollTop).toBe(50);
+  await userEvent.click(screen.getByRole('button', { name: translation.com_ui_whatsapp_retry }));
+  await screen.findByText(message(0).text!);
+  expect(attempts).toBe(2);
+  expect(view.viewport().scrollTop).toBe(1050);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('a later refresh failure retries the refresh after an older-page failure was recovered', async () => {
+  const view = mount();
+  await ready(view);
+  const get = jest.mocked(axios.get);
+  const serve = get.getMockImplementation()!;
+  let failOlder = true;
+  let failHead = false;
+  get.mockImplementation(async (url, config) => {
+    if (url.includes('/messages?cursor=') && failOlder) throw new Error('OLDER_FAILED');
+    if (url.endsWith('/messages') && failHead) throw new Error('REFRESH_FAILED');
+    return serve(url, config);
+  });
+  scroll(view, 70);
+  await screen.findByRole('alert');
+  failOlder = false;
+  await refresh(view);
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  failHead = true;
+  await refresh(view);
+  await screen.findByRole('alert');
+  failHead = false;
+  get.mockClear();
+  await userEvent.click(screen.getByRole('button', { name: translation.com_ui_whatsapp_retry }));
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(get.mock.calls.some(([url]) => url.endsWith('/messages'))).toBe(true);
+  expect(get.mock.calls.some(([url]) => url.includes('/messages?cursor='))).toBe(false);
+});
+
+test.each(['chat', 'account'])(
+  'retiring the %s cannot append a late older page into the new conversation',
+  async (kind) => {
+    const view = mount();
+    await ready(view);
+    let finish!: (response: { data: WhatsAppPage<WhatsAppMessage> }) => void;
+    const get = jest.mocked(axios.get);
+    const serve = get.getMockImplementation()!;
+    get.mockImplementation((url, config) =>
+      url.includes('/messages?cursor=')
+        ? new Promise((resolve) => {
+            finish = resolve;
+          })
+        : serve(url, config),
+    );
+    const retiredPage = older;
+    scroll(view, 50);
+    await waitFor(() => expect(finish).toBeDefined());
+    const room = kind === 'chat' ? 'synthetic-second-chat@s.whatsapp.net' : chatId;
+    head = { items: rows(30, 12, room), nextCursor: null };
+    view.switchTo(room, kind === 'account' ? 'synthetic-second-account' : accountId);
+    await screen.findByText(message(41, room).text!);
+    await act(async () => {
+      finish({ data: retiredPage });
+    });
+    expect(screen.queryByText(message(0).text!)).toBeNull();
+    expect(view.viewport().scrollTop).toBe(800);
+    scroll(view, 50);
+    expect(get.mock.calls.filter(([url]) => url.includes('/messages?cursor='))).toHaveLength(1);
+  },
+);
+
+test('locking the owner session prevents scroll events from paging captured private history', async () => {
+  const view = mount();
+  await ready(view);
+  act(() => lockActiveLeafSession());
+  scroll(view, 50);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(jest.mocked(axios.get).mock.calls.some(([url]) => url.includes('/messages?cursor='))).toBe(
+    false,
+  );
+  expect(screen.queryByText(message(21).text!)).toBeNull();
 });
 
 function observeMessageResize() {
@@ -321,9 +533,6 @@ test('an older photo merging into the first photo group preserves the saved read
   const view = mount(chatId, accountId, false, true);
   await ready(view);
   scroll(view, 20);
-  await userEvent.click(
-    screen.getByRole('button', { name: translation.com_ui_whatsapp_more_messages }),
-  );
   await screen.findByText(message(0).text!);
   const group = view
     .viewport()

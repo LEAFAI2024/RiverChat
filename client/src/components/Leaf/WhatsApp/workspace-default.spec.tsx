@@ -280,6 +280,94 @@ function serveAccounts(
   });
 }
 
+test('reading an Unread chat and changing filters preserve the open conversation until Back', async () => {
+  let read = false;
+  const get = serveAccounts();
+  const serve = get.getMockImplementation()!;
+  get.mockImplementation(async (url, config) => {
+    const parsed = new URL(url, 'http://synthetic.invalid');
+    if (parsed.pathname === `${accountUrl(personal.id)}/chats/preferred`) {
+      return {
+        data: {
+          items:
+            read && parsed.searchParams.get('unread') === 'true'
+              ? []
+              : [
+                  {
+                    id: chatId,
+                    title: `${personal.label} chat`,
+                    lastMessageAt: timestamp,
+                    mode: null,
+                    preferences: {
+                      chatId,
+                      pinned: false,
+                      dailySummaryEnabled: false,
+                      readPosition: read ? { messageId: 'latest', timestamp } : null,
+                      unreadCount: read ? 0 : 1,
+                      unreadScope: 'captured_history',
+                    },
+                  },
+                ],
+          nextCursor: null,
+        },
+      };
+    }
+    return serve(url, config);
+  });
+  const patch = jest.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
+    if (url !== `${accountUrl(personal.id)}/chats/${encodeURIComponent(chatId)}/preferences`)
+      throw new Error('UNEXPECTED_READ_PATCH');
+    const input = JSON.parse(body as string);
+    expect(input).toEqual({ readPosition: { messageId: 'latest', timestamp } });
+    read = true;
+    return {
+      data: {
+        chatId,
+        pinned: false,
+        dailySummaryEnabled: false,
+        readPosition: input.readPosition,
+        unreadCount: 0,
+        unreadScope: 'captured_history',
+      },
+    };
+  });
+  jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  jest.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200);
+  jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 0,
+    y: 0,
+    top: 0,
+    bottom: 200,
+    left: 0,
+    right: 400,
+    width: 400,
+    height: 200,
+    toJSON: () => ({}),
+  });
+  mount();
+  await screen.findByRole('button', { name: new RegExp(`${personal.label} chat`) });
+  await userEvent.click(screen.getByRole('button', { name: 'Unread' }));
+  await userEvent.click(
+    await screen.findByRole('button', { name: new RegExp(`${personal.label} chat`) }),
+  );
+  const message = await screen.findByText(`${personal.label} latest source message`);
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('button', { name: new RegExp(`${personal.label} chat`) }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(message).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'All' }));
+  expect(screen.getByRole('button', { name: 'Unread' })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByText(`${personal.label} latest source message`)).toBe(message);
+  await userEvent.click(screen.getByRole('button', { name: 'Groups' }));
+  expect(screen.getByText(`${personal.label} latest source message`)).toBe(message);
+  await userEvent.click(screen.getByRole('button', { name: 'Back to chats' }));
+  expect(screen.queryByText(`${personal.label} latest source message`)).not.toBeInTheDocument();
+  expect(axios.post).not.toHaveBeenCalled();
+});
+
 test('Contacts deep link opens the exact owned account instead of the preferred account', async () => {
   const get = serveAccounts();
   const serve = get.getMockImplementation()!;

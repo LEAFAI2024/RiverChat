@@ -784,6 +784,27 @@ export default function Conversation({
   const previous = useRef<{ first: string; timestamp: number; headIds: Set<string> } | undefined>();
   const [showLatest, setShowLatest] = useState(false);
   const [newMessages, setNewMessages] = useState(false);
+  const pagingIdentity = JSON.stringify([userId, accountId, chat.id, scope.session.generation]);
+  const pagingRef = useRef({
+    identity: pagingIdentity,
+    inFlight: false,
+    attempted: false,
+    scrollTop: 0,
+  });
+  const touch = useRef<{ startY: number; consumed: boolean } | null>(null);
+  if (pagingRef.current.identity !== pagingIdentity) {
+    pagingRef.current = {
+      identity: pagingIdentity,
+      inFlight: false,
+      attempted: false,
+      scrollTop: 0,
+    };
+    touch.current = null;
+  }
+  const paging = pagingRef.current;
+  useEffect(() => {
+    if (!messages.isError && !messages.isFetching) paging.attempted = false;
+  }, [messages.isError, messages.isFetching, messages.dataUpdatedAt, paging]);
   const items = useMemo(
     () =>
       messages.data?.pages
@@ -827,6 +848,7 @@ export default function Conversation({
   const rememberPosition = useCallback(() => {
     const element = viewport.current;
     if (!element) return;
+    paging.scrollTop = element.scrollTop;
     nearBottom.current = element.scrollHeight - element.clientHeight - element.scrollTop <= 80;
     setShowLatest(!nearBottom.current);
     if (nearBottom.current) setNewMessages(false);
@@ -838,7 +860,29 @@ export default function Conversation({
       anchor.current = { id: row.dataset.messageId!, offset: bounds.top - top };
       break;
     }
-  }, []);
+  }, [paging]);
+  const loadEarlier = async () => {
+    if (!scope.active || !messages.hasNextPage || messages.isFetching || paging.inFlight) return;
+    paging.inFlight = true;
+    paging.attempted = true;
+    try {
+      const result = await messages.fetchNextPage({ cancelRefetch: false });
+      if (!result.isError) paging.attempted = false;
+    } finally {
+      paging.inFlight = false;
+    }
+  };
+  const scrollMessages = () => {
+    const element = viewport.current;
+    if (!element) return;
+    const movingUp = element.scrollTop < paging.scrollTop;
+    rememberPosition();
+    // Fetch only on upward navigation, never because a capture or resize changed the list.
+    if (movingUp && element.scrollTop <= 80 && !messages.isError && !touch.current?.consumed) {
+      if (touch.current) touch.current.consumed = true;
+      void loadEarlier();
+    }
+  };
   const jumpToLatest = useCallback(() => {
     const element = viewport.current;
     if (!element) return;
@@ -982,22 +1026,58 @@ export default function Conversation({
       )}
       <div
         ref={viewport}
-        onScroll={rememberPosition}
+        onScroll={scrollMessages}
+        onWheel={(event) => {
+          if (event.deltaY < 0 && event.currentTarget.scrollTop <= 0 && !messages.isError)
+            void loadEarlier();
+        }}
+        onTouchStart={(event) => {
+          const startY = event.touches[0]?.clientY;
+          touch.current = startY == null ? null : { startY, consumed: false };
+        }}
+        onTouchMove={(event) => {
+          const currentY = event.touches[0]?.clientY;
+          if (
+            touch.current &&
+            !touch.current.consumed &&
+            currentY != null &&
+            currentY - touch.current.startY >= 12 &&
+            event.currentTarget.scrollTop <= 0 &&
+            !messages.isError
+          ) {
+            touch.current.consumed = true;
+            void loadEarlier();
+          }
+        }}
+        onTouchEnd={() => {
+          touch.current = null;
+        }}
+        onTouchCancel={() => {
+          touch.current = null;
+        }}
+        aria-busy={messages.isFetchingNextPage}
         className="bg-surface-primary-alt min-h-0 flex-1 overflow-y-auto px-3 [overflow-anchor:none] sm:px-5"
       >
         <Status
           loading={messages.isLoading && messages.isFetching}
           error={messages.error}
-          retry={() => void messages.refetch()}
+          retry={() => {
+            if (paging.attempted) void loadEarlier();
+            else void messages.refetch();
+          }}
         />
         {messages.hasNextPage && (
           <Button
             variant="outline"
             className="my-3"
             disabled={messages.isFetching}
-            onClick={() => void messages.fetchNextPage()}
+            onClick={() => void loadEarlier()}
           >
-            {localize('com_ui_whatsapp_more_messages')}
+            {messages.isFetchingNextPage ? (
+              <span role="status">{localize('com_ui_loading')}</span>
+            ) : (
+              localize('com_ui_whatsapp_more_messages')
+            )}
           </Button>
         )}
         {items?.length === 0 && !messages.isError && (

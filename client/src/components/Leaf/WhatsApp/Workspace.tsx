@@ -98,10 +98,6 @@ function Inbox({
               clearContactLink();
               setChat(selectedChat);
             }}
-            filterChanged={() => {
-              clearContactLink();
-              setChat(undefined);
-            }}
             live={live}
           />
           <div

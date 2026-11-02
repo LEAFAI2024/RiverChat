@@ -117,14 +117,12 @@ export default function Chats({
   live,
   selectedId,
   select,
-  filterChanged,
 }: {
   userId: string;
   accountId: string;
   live?: boolean;
   selectedId?: string;
   select: (chat: WhatsAppChat) => void;
-  filterChanged?: () => void;
 }) {
   const localize = useLocalize();
   const [search, setSearch] = useState('');
@@ -201,12 +199,11 @@ export default function Chats({
             <Button
               key={kind}
               size="compact"
-              variant={filter === kind ? 'secondary' : 'ghost'}
-              aria-pressed={filter === kind}
+              variant={filter === kind && (kind !== 'all' || !unreadOnly) ? 'secondary' : 'ghost'}
+              aria-pressed={filter === kind && (kind !== 'all' || !unreadOnly)}
               onClick={() => {
-                if (filter === kind) return;
                 setFilter(kind);
-                filterChanged?.();
+                if (kind === 'all') setUnreadOnly(false);
               }}
             >
               {localize(filterLabels[kind])}
@@ -220,7 +217,6 @@ export default function Chats({
             title={localize('com_ui_whatsapp_unread_scope')}
             onClick={() => {
               setUnreadOnly(!unreadOnly);
-              filterChanged?.();
             }}
           >
             {localize('com_ui_whatsapp_filter_unread')}
