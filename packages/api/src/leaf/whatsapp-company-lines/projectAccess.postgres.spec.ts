@@ -36,7 +36,9 @@ if (integrationEnabled && policyConnectionString) {
   if (
     !['postgres:', 'postgresql:'].includes(target.protocol) ||
     !['127.0.0.1', 'localhost'].includes(target.hostname) ||
-    target.pathname !== '/wa_session_test'
+    target.pathname !== '/wa_session_test' ||
+    target.search !== '' ||
+    target.hash !== ''
   ) {
     throw new Error('A loopback wa_session_test database URL is required');
   }
