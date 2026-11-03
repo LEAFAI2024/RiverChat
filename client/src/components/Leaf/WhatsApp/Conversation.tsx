@@ -1144,15 +1144,20 @@ export default function Conversation({
           })}
         </ol>
       </div>
-      {showLatest && (
-        <div className="bg-surface-secondary flex justify-center">
-          <Button variant="outline" size="sm" onClick={jumpToLatest}>
-            <ArrowDown aria-hidden="true" className="mr-1 size-4" />
-            {localize(newMessages ? 'com_ui_whatsapp_new_messages' : 'com_ui_scroll_to_bottom')}
-          </Button>
-        </div>
-      )}
-      <footer className="bg-surface-secondary px-3 py-3 sm:px-5">
+      <footer className="bg-surface-secondary relative px-3 py-3 sm:px-5">
+        {showLatest && (
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex -translate-y-full justify-center pb-2">
+            <Button
+              variant="floating"
+              size="sm"
+              className="pointer-events-auto"
+              onClick={jumpToLatest}
+            >
+              <ArrowDown aria-hidden="true" className="mr-1 size-4" />
+              {localize(newMessages ? 'com_ui_whatsapp_new_messages' : 'com_ui_scroll_to_bottom')}
+            </Button>
+          </div>
+        )}
         {scope.active && (
           <ReadPosition
             key={`read:${userId}:${scope.session.generation}:${accountId}:${chat.id}`}

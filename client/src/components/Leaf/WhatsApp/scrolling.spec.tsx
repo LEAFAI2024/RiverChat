@@ -477,7 +477,12 @@ test('expanding and collapsing long text preserves the reading position across l
   expect(view.viewport().scrollHeight).toBe(1200);
   resize();
   expect(view.viewport().scrollTop).toBe(700);
-  await userEvent.click(screen.getByRole('button', { name: translation.com_ui_scroll_to_bottom }));
+  const scrollToBottom = screen.getByRole('button', {
+    name: translation.com_ui_scroll_to_bottom,
+  });
+  expect(scrollToBottom.closest('footer')).not.toBeNull();
+  expect(scrollToBottom.parentElement).toHaveClass('absolute', 'pointer-events-none');
+  await userEvent.click(scrollToBottom);
   head = { ...head, items: [...head.items, message(22)] };
   await refresh(view);
   await screen.findByText(message(22).text!);
