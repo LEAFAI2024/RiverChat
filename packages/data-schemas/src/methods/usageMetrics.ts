@@ -17,7 +17,8 @@ export interface UsageMetricsQuery {
 
 export type UsageMetricsScope =
   | { kind: 'tenant'; tenantId: string }
-  | { kind: 'legacy_unscoped' };
+  | { kind: 'legacy_unscoped' }
+  | { kind: 'system' };
 
 export interface UsageMetricsAmount {
   estimatedCostUsd: number;
@@ -173,6 +174,12 @@ export function createUsageMetricsMethods(
       }
       tenantMatch = { tenantId: { $exists: false } };
       userTenantMatch = { tenantId: { $exists: false } };
+    } else if (query.scope.kind === 'system') {
+      if (contextTenantId !== SYSTEM_TENANT_ID) {
+        throw new Error('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
+      }
+      tenantMatch = {};
+      userTenantMatch = {};
     } else {
       throw new Error('USAGE_METRICS_TENANT_SCOPE_REQUIRED');
     }

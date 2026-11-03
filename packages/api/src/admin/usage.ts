@@ -1,4 +1,9 @@
-import { getTenantId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import {
+  getTenantId,
+  logger,
+  runAsSystem,
+  SYSTEM_TENANT_ID,
+} from '@librechat/data-schemas';
 import type { UsageMetricsQuery, UsageMetricsSnapshot } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
@@ -11,6 +16,8 @@ const MAX_PERIOD_DAYS = 366;
 export interface AdminUsageDeps {
   getUsageMetrics: (query: UsageMetricsQuery) => Promise<UsageMetricsSnapshot>;
   strictTenantIsolation: boolean;
+  /** Enabled only for the route protected by the platform-level READ_USAGE capability. */
+  allowSystemUsageScope?: boolean;
   now?: () => Date;
 }
 
@@ -92,11 +99,14 @@ export function createAdminUsageHandlers(deps: AdminUsageDeps): {
   async function getUsage(req: ServerRequest, res: Response): Promise<Response> {
     const tenantId = resolveRequestTenantId(req);
     const contextTenantId = getTenantId();
+    const systemUsageScope = tenantId == null && deps.allowSystemUsageScope === true;
+    const legacyUsageScope = tenantId == null && !systemUsageScope;
     if (
       tenantId === SYSTEM_TENANT_ID ||
-      contextTenantId === SYSTEM_TENANT_ID ||
-      tenantId !== contextTenantId ||
-      (!tenantId && deps.strictTenantIsolation)
+      (contextTenantId === SYSTEM_TENANT_ID && !systemUsageScope) ||
+      (tenantId != null && tenantId !== contextTenantId) ||
+      (tenantId == null && contextTenantId != null && contextTenantId !== SYSTEM_TENANT_ID) ||
+      (legacyUsageScope && deps.strictTenantIsolation)
     ) {
       return res.status(403).json({
         code:
@@ -113,10 +123,17 @@ export function createAdminUsageHandlers(deps: AdminUsageDeps): {
     }
 
     try {
-      const result = await deps.getUsageMetrics({
+      const usageQuery: UsageMetricsQuery = {
         ...parsed.value,
-        scope: tenantId ? { kind: 'tenant', tenantId } : { kind: 'legacy_unscoped' },
-      });
+        scope: tenantId
+          ? { kind: 'tenant', tenantId }
+          : systemUsageScope
+            ? { kind: 'system' }
+            : { kind: 'legacy_unscoped' },
+      };
+      const result = systemUsageScope
+        ? await runAsSystem(async () => deps.getUsageMetrics(usageQuery))
+        : await deps.getUsageMetrics(usageQuery);
       return res.status(200).json(result);
     } catch (error) {
       logger.error('[adminUsage] Failed to read usage metrics', getSafeErrorMetadata(error));

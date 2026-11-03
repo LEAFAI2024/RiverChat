@@ -13,6 +13,8 @@ const router = express.Router();
 const handlers = createAdminUsageHandlers({
   getUsageMetrics: db.getUsageMetrics,
   strictTenantIsolation: process.env.TENANT_ISOLATION_STRICT === 'true',
+  // The router below requires the platform-level READ_USAGE grant when the caller has no tenant.
+  allowSystemUsageScope: true,
 });
 const errorLogHandlers = createAdminErrorLogHandlers({ logDirectory: getLogDirectory() });
 
