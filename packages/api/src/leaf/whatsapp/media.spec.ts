@@ -24,14 +24,14 @@ describe('verified local WhatsApp media with real SQLite and files', () => {
     directory = await realpath(await mkdtemp(join(tmpdir(), 'whatsapp-media-local-')));
     database = new DatabaseSync(join(directory, 'wacli.db'));
     database.exec(`CREATE TABLE messages (
-      chat_jid TEXT, msg_id TEXT, media_type TEXT, mime_type TEXT, local_path TEXT,
+      chat_jid TEXT, msg_id TEXT, media_type TEXT, mime_type TEXT, filename TEXT, local_path TEXT,
       deleted_at INTEGER, payload_purged_at INTEGER, file_sha256 BLOB, file_length INTEGER);
       CREATE TABLE message_payload_purges(chat_jid TEXT,msg_id TEXT);`);
     database
       .prepare(
-        'INSERT INTO messages(chat_jid,msg_id,media_type,mime_type,local_path) VALUES(?,?,?,?,?)',
+        'INSERT INTO messages(chat_jid,msg_id,media_type,mime_type,filename,local_path) VALUES(?,?,?,?,?,?)',
       )
-      .run(key.chatId, key.messageId, 'image', 'image/jpeg', null);
+      .run(key.chatId, key.messageId, 'image', 'image/jpeg', null, null);
     binding = {
       tenantId: 'test-tenant',
       riverUserId: 'test-owner',
@@ -129,6 +129,83 @@ describe('verified local WhatsApp media with real SQLite and files', () => {
           readWhatsAppMediaFile(binding, readWhatsAppMediaRow(binding, key)),
         ).rejects.toThrow('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
       }
+    },
+  );
+  test.each([
+    {
+      mime: 'application/octet-stream',
+      filename: 'Leaf_IM.pem',
+      extension: '.pem',
+      bytes: Buffer.from('-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n'),
+    },
+    {
+      mime: 'application/octet-stream',
+      filename: 'Encrypted-key.pem',
+      extension: '.pem',
+      bytes: Buffer.from(
+        '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0123456789ABCDEF\n\nAQIDBA==\n-----END RSA PRIVATE KEY-----\n',
+      ),
+    },
+    {
+      mime: 'application/x-putty-private-key',
+      filename: 'Leaf_IM.ppk',
+      extension: '.ppk',
+      bytes: Buffer.from('PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\nAQID\n'),
+    },
+  ])(
+    'accepts verified text key attachment $filename',
+    async ({ mime, filename, extension, bytes }) => {
+      await mkdir(join(directory, 'media'));
+      const path = join(directory, 'media', whatsappMediaFilename(key, mime, filename));
+      expect(path).toMatch(new RegExp(`\\${extension}$`));
+      await writeFile(path, bytes);
+      database
+        .prepare(
+          'UPDATE messages SET media_type=?,mime_type=?,filename=?,local_path=?,file_sha256=?,file_length=?',
+        )
+        .run(
+          'document',
+          mime,
+          filename,
+          path,
+          createHash('sha256').update(bytes).digest(),
+          bytes.length,
+        );
+      const row = readWhatsAppMediaRow(binding, key);
+      expect(await readWhatsAppMediaFile(binding, row)).toEqual({ bytes, mime });
+      expect(whatsappMediaFilename(key, mime, filename)).toMatch(
+        new RegExp(`^[a-f0-9]{64}\\${extension}$`),
+      );
+    },
+  );
+  test.each([
+    { mime: 'application/octet-stream', filename: 'Leaf_IM.pem', bytes: Buffer.from('plain text') },
+    {
+      mime: 'application/x-putty-private-key',
+      filename: 'Leaf_IM.ppk',
+      bytes: Buffer.from('not a PuTTY key'),
+    },
+  ])(
+    'rejects unverified text type $mime with filename $filename',
+    async ({ mime, filename, bytes }) => {
+      await mkdir(join(directory, 'media'));
+      const path = join(directory, 'media', whatsappMediaFilename(key, mime, filename));
+      await writeFile(path, bytes);
+      database
+        .prepare(
+          'UPDATE messages SET media_type=?,mime_type=?,filename=?,local_path=?,file_sha256=?,file_length=?',
+        )
+        .run(
+          'document',
+          mime,
+          filename,
+          path,
+          createHash('sha256').update(bytes).digest(),
+          bytes.length,
+        );
+      await expect(
+        readWhatsAppMediaFile(binding, readWhatsAppMediaRow(binding, key)),
+      ).rejects.toThrow('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
     },
   );
   test.each([
@@ -256,8 +333,25 @@ describe('verified local WhatsApp media with real SQLite and files', () => {
       'audio/ogg; codecs=opus; extra=x',
       'audio/ogg; codecs=opus\r\nX-Header: x',
       'audio/ogg; codecs=opus\n',
+      'application/octet-stream',
+      'application/x-putty-private-key',
     ])
       expect(() => whatsappMediaMime(invalid)).toThrow('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
+    expect(() => whatsappMediaMime('application/octet-stream', 'file.txt')).toThrow(
+      'WHATSAPP_MEDIA_TYPE_UNSUPPORTED',
+    );
+    expect(() => whatsappMediaMime('application/x-putty-private-key', 'file.pem')).toThrow(
+      'WHATSAPP_MEDIA_TYPE_UNSUPPORTED',
+    );
+  });
+  test('does not classify arbitrary octet-stream attachments as PEM without source filename evidence', () => {
+    database
+      .prepare('UPDATE messages SET mime_type=?,filename=?')
+      .run('application/octet-stream', 'unknown.bin');
+    expect(() => readWhatsAppMediaRow(binding, key)).toThrow('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
+    expect(() => whatsappMediaFilename(key, 'application/octet-stream', 'unknown.bin')).toThrow(
+      'WHATSAPP_MEDIA_TYPE_UNSUPPORTED',
+    );
   });
   test('rejects outside paths, relative paths, lexical traversal and sibling-prefix paths', async () => {
     await cache();

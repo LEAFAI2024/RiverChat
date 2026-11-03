@@ -1,5 +1,5 @@
-import { z } from 'zod';
 import { useEffect, useRef } from 'react';
+import { z } from 'zod';
 import { isAxiosError } from 'axios';
 import { request } from 'librechat-data-provider';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -32,10 +32,10 @@ export function useWhatsAppMedia(
   accountId: string,
   chatId: string,
   messageId: string,
-  options: { enabled?: boolean; automatic?: boolean; lazy?: boolean } = {},
+  options: { enabled?: boolean; automatic?: boolean; lazy?: boolean; filename?: string } = {},
 ) {
   const scope = useWhatsAppOwnerScope(userId, accountId);
-  const baseKey = [...scope.key, 'media', chatId, messageId];
+  const baseKey = [...scope.key, 'media', chatId, messageId, options.filename ?? null];
   const ownerKey = JSON.stringify(baseKey);
   const currentOwner = useRef<{
     key: string;
@@ -131,31 +131,37 @@ export function useWhatsAppMedia(
         }
       }
       checkRead();
+      const mime = blob instanceof Blob ? blob.type.split(';')[0].trim() : '';
+      const filename = options.filename?.toLowerCase() ?? '';
+      const expectedTextKeyType =
+        (mime === 'application/octet-stream' && filename.endsWith('.pem')) ||
+        (mime === 'application/x-putty-private-key' && filename.endsWith('.ppk'));
       if (
         !(blob instanceof Blob) ||
         !blob.size ||
-        ![
-          'image/jpeg',
-          'image/png',
-          'image/webp',
-          'image/gif',
-          'audio/ogg',
-          'audio/mpeg',
-          'audio/mp4',
-          'audio/wav',
-          'video/mp4',
-          'video/webm',
-          'application/pdf',
-          'application/msword',
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          'application/vnd.ms-excel',
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'application/vnd.ms-powerpoint',
-          'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-          'text/plain',
-          'text/csv',
-          'text/markdown',
-        ].includes(blob.type.split(';')[0].trim())
+        (!expectedTextKeyType &&
+          ![
+            'image/jpeg',
+            'image/png',
+            'image/webp',
+            'image/gif',
+            'audio/ogg',
+            'audio/mpeg',
+            'audio/mp4',
+            'audio/wav',
+            'video/mp4',
+            'video/webm',
+            'application/pdf',
+            'application/msword',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'application/vnd.ms-excel',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'application/vnd.ms-powerpoint',
+            'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            'text/plain',
+            'text/csv',
+            'text/markdown',
+          ].includes(mime))
       )
         throw new Error('WHATSAPP_MEDIA_RESPONSE_INVALID');
       return blob;

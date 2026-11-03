@@ -5,7 +5,7 @@ import { I18nextProvider } from 'react-i18next';
 import userEvent from '@testing-library/user-event';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
 import Media from './Media';
@@ -143,9 +143,6 @@ test.each([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'application/vnd.ms-powerpoint',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  'text/plain',
-  'text/csv',
-  'text/markdown',
 ])('document card exposes verified %s bytes as a download, previews only PDF', async (type) => {
   const filename = '<b>Vendor quotation</b>.file';
   jest.spyOn(axios, 'get').mockResolvedValue({ data: binary(type) });
@@ -171,6 +168,91 @@ test.each([
   }
   expect(container.querySelector('img, audio, video, object, embed, b')).toBeNull();
   expect(axios.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  {
+    mimeType: 'application/octet-stream',
+    filename: 'Leaf_IM.pem',
+    text: '## Access details\n\nUse **verified** Markdown.\n\n[reference](https://example.org)',
+    heading: 'Access details',
+  },
+  {
+    mimeType: 'application/x-putty-private-key',
+    filename: 'Leaf_IM.ppk',
+    text: '## PuTTY key note\n\nThe key is **available** to authorized chat readers.',
+    heading: 'PuTTY key note',
+  },
+  {
+    mimeType: 'text/plain',
+    filename: 'Notes.txt',
+    text: '## Plain text note\n\nReadable without downloading.',
+    heading: 'Plain text note',
+  },
+  {
+    mimeType: 'text/csv',
+    filename: 'Report.csv',
+    text: '## CSV report\n\nname,total\nEast,12',
+    heading: 'CSV report',
+  },
+  {
+    mimeType: 'text/markdown',
+    filename: 'Readme.md',
+    text: '## Markdown note\n\n**Formatted safely.**',
+    heading: 'Markdown note',
+  },
+])(
+  'renders $filename as safe Markdown with a compact full-view action',
+  async ({ mimeType, filename, text, heading }) => {
+    const blob = new Blob([text], { type: mimeType });
+    jest.spyOn(axios, 'get').mockResolvedValue({ data: blob });
+    const { container } = mount(false, { type: 'document', filename, mimeType });
+
+    expect(await screen.findByRole('heading', { name: heading })).toBeInTheDocument();
+    expect(container.querySelector('a[href^="https:"]')).toBeNull();
+    expect(container.querySelector('script, iframe, object, embed')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Open text attachment' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: heading })).toBeInTheDocument();
+    expect(within(dialog).getByRole('link', { name: 'Download attachment' })).toHaveAttribute(
+      'download',
+      filename,
+    );
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(axios.post).not.toHaveBeenCalled();
+  },
+);
+
+test('keeps large text previews bounded and leaves the original download available', async () => {
+  const fullText = `${'# Large notes\n\n'}${'safe text\n'.repeat(120_000)}`;
+  const blob = new Blob([fullText], { type: 'text/markdown' });
+  const originalText = Blob.prototype.text;
+  const textRead = jest.spyOn(Blob.prototype, 'text').mockImplementation(function (this: Blob) {
+    return originalText.call(this);
+  });
+  jest.spyOn(axios, 'get').mockResolvedValue({ data: blob });
+  const { container } = mount(false, {
+    type: 'document',
+    filename: 'Large-notes.md',
+    mimeType: 'text/markdown',
+  });
+
+  expect(await screen.findByRole('heading', { name: 'Large notes' })).toBeInTheDocument();
+  expect(textRead).toHaveBeenCalledTimes(1);
+  await userEvent.click(screen.getByRole('button', { name: 'Open text attachment' }));
+
+  const dialog = await screen.findByRole('dialog');
+  expect(
+    within(dialog).getByText(
+      'This file is too large to preview in full. Download it to read the complete file.',
+    ),
+  ).toBeInTheDocument();
+  expect(within(dialog).getByRole('link', { name: 'Download attachment' })).toHaveAttribute(
+    'download',
+    'Large-notes.md',
+  );
+  expect(textRead).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('a[href^="https:"]')).toBeNull();
 });
 
 test('changing owner while a PDF preview is open does not open the next attachment', async () => {

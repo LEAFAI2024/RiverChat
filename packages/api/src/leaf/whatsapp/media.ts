@@ -31,6 +31,7 @@ const extensions = new Map([
   ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xlsx'],
   ['application/vnd.ms-powerpoint', '.ppt'],
   ['application/vnd.openxmlformats-officedocument.presentationml.presentation', '.pptx'],
+  ['application/x-putty-private-key', '.ppk'],
   ['text/plain', '.txt'],
   ['text/csv', '.csv'],
   ['text/markdown', '.md'],
@@ -46,6 +47,7 @@ type Authorize = (client: PoolClient) => Promise<void>;
 const sourceRow = z.object({
   media_type: z.string().min(1),
   mime_type: z.string().min(1),
+  filename: z.string().nullable(),
   local_path: z.string().nullable(),
 });
 const sourceEvidence = z.object({
@@ -172,6 +174,7 @@ function sameContent(first: MediaRow, second: MediaRow): boolean {
   return (
     first.mime_type === second.mime_type &&
     first.media_type === second.media_type &&
+    first.filename === second.filename &&
     first.file_length === second.file_length &&
     first.file_sha256.equals(second.file_sha256)
   );
@@ -181,7 +184,22 @@ function hasErrorCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
 
-export function whatsappMediaMime(source: string): string {
+function isPemFilename(filename?: string | null): boolean {
+  return filename?.toLowerCase().endsWith('.pem') === true;
+}
+
+function isPpkFilename(filename?: string | null): boolean {
+  return filename?.toLowerCase().endsWith('.ppk') === true;
+}
+
+export function whatsappMediaMime(source: string, filename?: string | null): string {
+  if (source === 'application/octet-stream' && isPemFilename(filename)) return source;
+  if (source === 'application/octet-stream')
+    throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
+  if (source === 'application/x-putty-private-key') {
+    if (isPpkFilename(filename)) return source;
+    throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
+  }
   if (extensions.has(source)) return source;
   if (source === source.trim() && /^audio\/ogg;[ \t]*codecs=(?:opus|"opus")$/.test(source))
     return 'audio/ogg';
@@ -225,6 +243,7 @@ export function readWhatsAppMediaRow(binding: WhatsAppBinding, key: MediaKey): M
         'deleted_at',
         'media_type',
         'mime_type',
+        'filename',
         'local_path',
         'file_sha256',
         'file_length',
@@ -235,7 +254,7 @@ export function readWhatsAppMediaRow(binding: WhatsAppBinding, key: MediaKey): M
     const retained = columns.has('payload_purged_at') ? 'AND m.payload_purged_at IS NULL' : '';
     const rows = database
       .prepare(
-        `SELECT m.media_type,m.mime_type,m.local_path,m.file_sha256,m.file_length FROM messages m
+        `SELECT m.media_type,m.mime_type,m.filename,m.local_path,m.file_sha256,m.file_length FROM messages m
          WHERE m.chat_jid=? AND m.msg_id=? AND m.deleted_at IS NULL ${retained}
            AND NOT EXISTS (SELECT 1 FROM message_payload_purges p
              WHERE p.chat_jid=m.chat_jid AND p.msg_id=m.msg_id)`,
@@ -244,7 +263,7 @@ export function readWhatsAppMediaRow(binding: WhatsAppBinding, key: MediaKey): M
     if (rows.length !== 1) throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
     const parsed = sourceRow.safeParse(rows[0]);
     if (!parsed.success) throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
-    whatsappMediaMime(parsed.data.mime_type);
+    whatsappMediaMime(parsed.data.mime_type, parsed.data.filename);
     const evidence = sourceEvidence.safeParse(rows[0]);
     if (!evidence.success) throw new FoundationError('WHATSAPP_MEDIA_SOURCE_EVIDENCE_INVALID');
     return { ...parsed.data, ...evidence.data };
@@ -256,8 +275,15 @@ export function readWhatsAppMediaRow(binding: WhatsAppBinding, key: MediaKey): M
   }
 }
 
-export function whatsappMediaFilename(key: MediaKey, mime: string): string {
-  const extension = extensions.get(whatsappMediaMime(mime));
+export function whatsappMediaFilename(
+  key: MediaKey,
+  mime: string,
+  filename?: string | null,
+): string {
+  const normalized = whatsappMediaMime(mime, filename);
+  const extension =
+    extensions.get(normalized) ??
+    (normalized === 'application/octet-stream' && isPemFilename(filename) ? '.pem' : undefined);
   if (!extension) throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
   return (
     createHash('sha256')
@@ -266,7 +292,52 @@ export function whatsappMediaFilename(key: MediaKey, mime: string): string {
   );
 }
 
-function validSignature(bytes: Buffer, mime: string): boolean {
+function decodeText(bytes: Buffer): string | undefined {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    for (let index = 0; index < text.length; index++) {
+      const code = text.charCodeAt(index);
+      if (code <= 8 || code === 11 || code === 12 || (code >= 14 && code <= 31)) return undefined;
+    }
+    return text;
+  } catch {
+    return undefined;
+  }
+}
+
+function validPem(bytes: Buffer): boolean {
+  const value = decodeText(bytes);
+  if (value === undefined) return false;
+  const lines = value.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n');
+  const begin = /^-----BEGIN ([A-Z0-9][A-Z0-9 ]*)-----$/.exec(lines[0] ?? '');
+  if (!begin || lines.length < 3 || lines[lines.length - 1] !== `-----END ${begin[1]}-----`)
+    return false;
+  const body = lines.slice(1, -1);
+  const separator = body.indexOf('');
+  let encodedLines = body;
+  if (separator >= 0) {
+    const headers = body.slice(0, separator);
+    if (headers.length === 0 || headers.some((line) => !/^[A-Za-z0-9-]+: .+$/.test(line)))
+      return false;
+    encodedLines = body.slice(separator + 1);
+  }
+  if (
+    encodedLines.length === 0 ||
+    encodedLines.some((line) => !/^[A-Za-z0-9+/]+={0,2}$/.test(line))
+  )
+    return false;
+  const encoded = encodedLines.join('');
+  return encoded.length % 4 === 0 && Buffer.from(encoded, 'base64').toString('base64') === encoded;
+}
+
+function validPpk(bytes: Buffer): boolean {
+  const value = decodeText(bytes);
+  return (
+    value !== undefined && /^PuTTY-User-Key-File-\d+: [A-Za-z0-9@._+-]+(?:\r?\n|$)/.test(value)
+  );
+}
+
+function validSignature(bytes: Buffer, mime: string, filename?: string | null): boolean {
   const text = (start: number, end: number) => bytes.subarray(start, end).toString('ascii');
   switch (mime) {
     case 'image/jpeg':
@@ -296,14 +367,11 @@ function validSignature(bytes: Buffer, mime: string): boolean {
     case 'text/plain':
     case 'text/csv':
     case 'text/markdown':
-      // Text documents are downloaded, never rendered as HTML or Markdown.
-      if (bytes.includes(0)) return false;
-      try {
-        new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-        return true;
-      } catch {
-        return false;
-      }
+      return decodeText(bytes) !== undefined;
+    case 'application/octet-stream':
+      return isPemFilename(filename) && validPem(bytes);
+    case 'application/x-putty-private-key':
+      return isPpkFilename(filename) && validPpk(bytes);
     // Office documents remain download-only. These are container signatures, not
     // a claim that macros, embedded content or the document body are safe.
     case 'application/msword':
@@ -386,8 +454,8 @@ export async function readWhatsAppMediaFile(binding: WhatsAppBinding, row: Media
         after.mtimeMs !== opened.mtimeMs
       )
         throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
-      const mime = whatsappMediaMime(row.mime_type);
-      if (!validSignature(bytes, mime))
+      const mime = whatsappMediaMime(row.mime_type, row.filename);
+      if (!validSignature(bytes, mime, row.filename))
         throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
       if (!createHash('sha256').update(bytes).digest().equals(row.file_sha256))
         throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
@@ -419,7 +487,9 @@ async function cleanupFailedMediaOutput(
       return;
     throw error;
   }
-  if (!samePath(output, join(root, whatsappMediaFilename(key, expected.mime_type))))
+  if (
+    !samePath(output, join(root, whatsappMediaFilename(key, expected.mime_type, expected.filename)))
+  )
     throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
 
   let before: Awaited<ReturnType<typeof lstat>>;
@@ -626,7 +696,7 @@ export class WhatsAppMedia {
         )
           throw new FoundationError('WHATSAPP_MEDIA_PIN_INVALID');
         const root = await mediaDirectory(binding, true);
-        const output = join(root, whatsappMediaFilename(key, row.mime_type));
+        const output = join(root, whatsappMediaFilename(key, row.mime_type, row.filename));
         try {
           const existing = await lstat(output);
           if (
@@ -642,7 +712,7 @@ export class WhatsAppMedia {
         await authorize(client);
         signal?.throwIfAborted();
         row = await this.row(client, binding, key);
-        if (output !== join(root, whatsappMediaFilename(key, row.mime_type)))
+        if (output !== join(root, whatsappMediaFilename(key, row.mime_type, row.filename)))
           throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
         const expected = row;
         let stdout: string;

@@ -434,6 +434,46 @@ test('visible cached PDF preview does not post or automatically save', async () 
   expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
 });
 
+test.each([
+  {
+    mimeType: 'application/octet-stream',
+    filename: 'Leaf_IM.pem',
+    text: '## PEM attachment\n\nThis text is **previewed** in the conversation.',
+    heading: 'PEM attachment',
+  },
+  {
+    mimeType: 'application/x-putty-private-key',
+    filename: 'Leaf_IM.ppk',
+    text: '## PuTTY attachment\n\nThis text is **previewed** in the conversation.',
+    heading: 'PuTTY attachment',
+  },
+  {
+    mimeType: 'text/markdown',
+    filename: 'Readme.md',
+    text: '## Markdown attachment\n\nThis text is **previewed** in the conversation.',
+    heading: 'Markdown attachment',
+  },
+])(
+  'visible $filename text attachment automatically previews as Markdown',
+  async ({ mimeType, filename, text, heading }) => {
+    const blob = new Blob([text], { type: mimeType });
+    const { get, post } = provider(blob);
+    mount({ document: { type: 'document', filename, mimeType } }, true);
+    expect(observers.size).toBe(1);
+    expect(get).not.toHaveBeenCalled();
+    visibility(true);
+    expect(await screen.findByRole('heading', { name: heading })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Open text attachment' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Download attachment' })).toHaveAttribute(
+      'download',
+      filename,
+    );
+    expect(get.mock.calls.map(([url]) => url)).toEqual([mediaUrl, connectionUrl, mediaUrl]);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  },
+);
+
 test('visible image sent as a document automatically displays a thumbnail', async () => {
   const blob = binary();
   const { get, post } = provider(blob);

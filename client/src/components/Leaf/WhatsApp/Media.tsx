@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileText, Play, RotateCw } from 'lucide-react';
+import { Download, Expand, FileText, Play, RotateCw } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogTitle } from '@librechat/client';
 import type { WhatsAppMedia } from 'librechat-data-provider';
 import { useWhatsAppMedia } from '~/data-provider/Leaf/whatsappMedia';
 import useLocalize from '~/hooks/useLocalize';
 import Transcribe from './Transcribe';
+import Format from './Format';
 
 interface MediaProps {
   userId: string;
@@ -20,6 +21,9 @@ interface MediaProps {
   onOpen?: () => void;
 }
 
+// Keep Markdown parsing and DOM work bounded; larger files remain downloadable.
+const MAX_FULL_TEXT_PREVIEW_BYTES = 1024 * 1024;
+
 export default function Media(props: MediaProps) {
   const localize = useLocalize();
   const mediaKey = JSON.stringify([props.userId, props.accountId, props.chatId, props.messageId]);
@@ -27,6 +31,7 @@ export default function Media(props: MediaProps) {
   const [visible, setVisible] = useState(false);
   const documentMime = props.document?.mimeType?.split(';')[0].trim().toLowerCase();
   const documentFilename = props.document?.filename?.toLowerCase() ?? '';
+  const textPreviewRequested = isTextAttachment(documentMime, documentFilename);
   const documentImagePreviewRequested =
     documentMime?.startsWith('image/') === true ||
     /\.(avif|bmp|gif|jpe?g|png|webp)$/.test(documentFilename);
@@ -35,6 +40,7 @@ export default function Media(props: MediaProps) {
   const previewRequested =
     documentImagePreviewRequested ||
     pdfPreviewRequested ||
+    textPreviewRequested ||
     (!props.document && ['image', 'video', 'gif', 'sticker'].includes(props.mediaType ?? ''));
   const unsupported = previewRequested && typeof IntersectionObserver === 'undefined';
   const automatic = previewRequested && !unsupported;
@@ -93,6 +99,16 @@ function intersectsViewport(element: Element): boolean {
     rect.bottom > 0 &&
     rect.left < window.innerWidth &&
     rect.right > 0
+  );
+}
+
+function isTextAttachment(mime: string | undefined, filename: string): boolean {
+  return (
+    mime === 'text/plain' ||
+    mime === 'text/csv' ||
+    mime === 'text/markdown' ||
+    (mime === 'application/octet-stream' && filename.endsWith('.pem')) ||
+    (mime === 'application/x-putty-private-key' && filename.endsWith('.ppk'))
   );
 }
 
@@ -232,11 +248,18 @@ function Attachment({
   const media = useWhatsAppMedia(userId, accountId, chatId, messageId, {
     enabled: !automatic || visible,
     automatic,
+    filename: document?.filename ?? filename,
   });
   const [resource, setResource] = useState<{ blob: Blob; url: string }>();
   const [playbackFailed, setPlaybackFailed] = useState(false);
   const [imageOpen, setImageOpen] = useState(false);
   const [pdfOpen, setPdfOpen] = useState(false);
+  const [textOpen, setTextOpen] = useState(false);
+  const [textPreview, setTextPreview] = useState<{ blob: Blob; text: string; complete: boolean }>();
+  const [fullText, setFullText] = useState<{ blob: Blob; text: string }>();
+  const [textPreviewLimited, setTextPreviewLimited] = useState(false);
+  const [textLoading, setTextLoading] = useState(false);
+  const [textFailed, setTextFailed] = useState(false);
   const requestedDownload = useRef<string>();
   const owner = JSON.stringify([userId, accountId, chatId, messageId]);
   useEffect(() => {
@@ -247,6 +270,37 @@ function Attachment({
     return () => URL.revokeObjectURL(url);
   }, [media.data]);
   const ready = media.active && resource?.blob === media.data ? resource : undefined;
+  const attachmentFilename = document?.filename ?? filename;
+  const textDocument =
+    !!document &&
+    !!ready &&
+    isTextAttachment(
+      ready.blob.type.split(';')[0].trim().toLowerCase(),
+      attachmentFilename?.toLowerCase() ?? '',
+    );
+  useEffect(() => {
+    setTextOpen(false);
+    setTextPreview(undefined);
+    setFullText(undefined);
+    setTextPreviewLimited(false);
+    setTextLoading(false);
+    setTextFailed(false);
+    if (!textDocument || !ready) return;
+    let current = true;
+    const readPreview = async () => {
+      const byteLimit = 4096;
+      const text = await ready.blob.slice(0, byteLimit).text();
+      if (text.includes('\0')) throw new Error('WHATSAPP_MEDIA_TEXT_INVALID');
+      if (current)
+        setTextPreview({ blob: ready.blob, text, complete: ready.blob.size <= byteLimit });
+    };
+    void readPreview().catch(() => {
+      if (current) setTextFailed(true);
+    });
+    return () => {
+      current = false;
+    };
+  }, [owner, attachmentFilename, textDocument, ready]);
   const waitingForVisibility = automatic && !visible && !ready;
   useEffect(() => {
     if (
@@ -412,6 +466,108 @@ function Attachment({
   }
   if (document) {
     const isPdf = ready.blob.type === 'application/pdf';
+    if (textDocument && ready) {
+      const shownPreview = textPreview?.blob === ready.blob ? textPreview : undefined;
+      const shownFullText = fullText?.blob === ready.blob ? fullText.text : undefined;
+      const renderTextContent = () => {
+        if (shownFullText !== undefined)
+          return <Format text={shownFullText} end={shownFullText.length} links={[]} />;
+        if (textPreviewLimited)
+          return (
+            <>
+              {shownPreview && (
+                <Format text={`${shownPreview.text}\n`} end={shownPreview.text.length} links={[]} />
+              )}
+              <p role="status">{localize('com_ui_whatsapp_media_text_preview_limited')}</p>
+            </>
+          );
+        if (textLoading) return <p role="status">{localize('com_ui_loading')}</p>;
+        if (textFailed)
+          return <p role="status">{localize('com_ui_whatsapp_media_text_unavailable')}</p>;
+        return null;
+      };
+      const openText = () => {
+        setTextOpen(true);
+        setTextFailed(false);
+        if (ready.blob.size > MAX_FULL_TEXT_PREVIEW_BYTES) {
+          setFullText(undefined);
+          setTextPreviewLimited(true);
+          setTextLoading(false);
+          return;
+        }
+        setTextPreviewLimited(false);
+        setTextLoading(true);
+        void ready.blob
+          .text()
+          .then((text) => {
+            if (text.includes('\0')) throw new Error('WHATSAPP_MEDIA_TEXT_INVALID');
+            if (media.isCurrent()) setFullText({ blob: ready.blob, text });
+          })
+          .catch(() => {
+            if (media.isCurrent()) setTextFailed(true);
+          })
+          .finally(() => {
+            if (media.isCurrent()) setTextLoading(false);
+          });
+      };
+      return (
+        <div className="min-w-0 space-y-1">
+          <div className="flex min-w-0 items-start gap-1">
+            <Button
+              variant="quiet"
+              size="icon-xs"
+              className="shrink-0"
+              aria-label={localize('com_ui_whatsapp_media_open_text')}
+              title={localize('com_ui_whatsapp_media_open_text')}
+              onClick={openText}
+            >
+              <Expand aria-hidden="true" className="size-4" />
+            </Button>
+            <DownloadLink
+              href={ready.url}
+              filename={attachmentFilename}
+              label={localize('com_ui_whatsapp_media_download')}
+            />
+          </div>
+          {shownPreview && (
+            <div className="border-border-light rounded-theme-control max-h-32 max-w-64 overflow-auto border p-2 text-left text-xs">
+              <Format
+                text={shownPreview.complete ? shownPreview.text : `${shownPreview.text}\n`}
+                end={shownPreview.text.length}
+                links={[]}
+              />
+              {!shownPreview.complete && <span aria-hidden="true">…</span>}
+            </div>
+          )}
+          {textFailed && (
+            <p role="status" className="text-text-secondary text-xs">
+              {localize('com_ui_whatsapp_media_text_unavailable')}
+            </p>
+          )}
+          <Dialog
+            open={textOpen}
+            onOpenChange={(open) => {
+              setTextOpen(open);
+              if (!open) setFullText(undefined);
+            }}
+          >
+            <DialogContent className="max-w-5xl p-4" aria-describedby={undefined}>
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <DialogTitle className="break-all">
+                  {document.filename ?? localize('com_ui_whatsapp_media_text_preview')}
+                </DialogTitle>
+                <DownloadLink
+                  href={ready.url}
+                  filename={attachmentFilename}
+                  label={localize('com_ui_whatsapp_media_download')}
+                />
+              </div>
+              <div className="max-h-[75vh] overflow-auto">{renderTextContent()}</div>
+            </DialogContent>
+          </Dialog>
+        </div>
+      );
+    }
     return (
       <div className="min-w-0">
         <div className="flex min-w-0 items-start gap-1">

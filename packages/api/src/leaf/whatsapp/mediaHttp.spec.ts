@@ -303,6 +303,55 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
     await auth(request(app).get(route()), 'other-owner').expect(404);
     expect(calls).toEqual([]);
   });
+  test.each([
+    {
+      mime: 'application/octet-stream',
+      filename: 'Leaf_IM.pem',
+      bytes: Buffer.from('-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n'),
+    },
+    {
+      mime: 'application/x-putty-private-key',
+      filename: 'Leaf_IM.ppk',
+      bytes: Buffer.from('PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\nAQID\n'),
+    },
+  ])(
+    'GET serves verified $filename text bytes for inert client preview',
+    async ({ mime, filename, bytes }) => {
+      await mkdir(join(directory, 'media'));
+      const path = join(directory, 'media', whatsappMediaFilename(key, mime, filename));
+      await writeFile(path, bytes);
+      database
+        .prepare(
+          'UPDATE messages SET media_type=?,mime_type=?,filename=?,local_path=?,file_sha256=?,file_length=?',
+        )
+        .run(
+          'document',
+          mime,
+          filename,
+          path,
+          createHash('sha256').update(bytes).digest(),
+          bytes.length,
+        );
+
+      const response = await auth(
+        request(app)
+          .get(route())
+          .buffer(true)
+          .parse((res, callback) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+            res.on('end', () => callback(null, Buffer.concat(chunks)));
+          }),
+      ).expect(200);
+      expect(response.body).toEqual(bytes);
+      expect(response.headers).toMatchObject({
+        'content-type': mime,
+        'content-disposition': 'attachment',
+        'x-content-type-options': 'nosniff',
+      });
+      expect(calls).toEqual([]);
+    },
+  );
   test('GET rejects a valid same-length JPEG substituted into the owned cache', async () => {
     const path = await cached();
     const replacement = await sharp({
