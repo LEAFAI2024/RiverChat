@@ -13,6 +13,7 @@ import type { ExecFileException, ExecFileOptions } from 'node:child_process';
 import type { PoolClient } from 'pg';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import type { WhatsAppMediaHttpOptions } from './mediaHttp';
+import type { WhatsAppOperationAccess } from './operation';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { bootstrapSQL as foundationBootstrapSQL } from '../foundation/migration';
 import { createWhatsAppMediaRouter } from './mediaHttp';
@@ -493,14 +494,39 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
     await auth(request(app).post(route())).send({}).expect(200);
     expect(calls).toEqual([]);
   });
-  test('uncached POST enters coordination before any provider/store-lock attempt', async () => {
+  test('uncached company-admin media enters coordination through its scoped read grant', async () => {
+    const companyBinding = { ...binding, companyLine: true as const };
+    const access: WhatsAppOperationAccess = {
+      actor: { tenantId, riverUserId: 'test-owner' },
+      lineId: 'synthetic-line',
+      identityGeneration: 1,
+      companyAdminAuthorized: true,
+      gui: true,
+      assertAccount: async () => {},
+      assertChat: async () => {},
+      messageSender: async () => null,
+    };
+    const resolveOperation = jest.fn(
+      async (
+        _owner: WhatsAppOwner,
+        _accountId: string,
+        _write: boolean,
+        _client: PoolClient | undefined,
+        companyAdminRead: boolean | undefined,
+      ) => {
+        if (!companyAdminRead) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+        return { binding: companyBinding, access };
+      },
+    );
+    options.authorizeCompanyAdminRead = jest.fn(async () => true);
+    options.resolveOperation = resolveOperation;
     let entered = false;
-    options.withMediaDownload = async (received, authorize, run) => {
-      expect(received).toEqual(binding);
+    options.withMediaDownload = async (received, _authorize, run, resolveAuthorizedBinding) => {
+      expect(received).toEqual(companyBinding);
       expect(calls).toEqual([]);
       const client = await pool.connect();
       try {
-        await authorize(client);
+        expect(await resolveAuthorizedBinding?.(client)).toEqual(companyBinding);
       } finally {
         client.release();
       }
@@ -509,6 +535,13 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
     };
     await auth(request(app).post(route())).send({}).expect(200);
     expect(entered).toBe(true);
+    expect(resolveOperation).toHaveBeenCalled();
+    expect(
+      resolveOperation.mock.calls.every(
+        ([, , write, , companyAdminRead]) => write === false && companyAdminRead === true,
+      ),
+    ).toBe(true);
+    expect(options.authorizeCompanyAdminRead).toHaveBeenCalled();
     expect(calls).toHaveLength(2);
   });
   test('coordination failure before download returns busy without launching the CLI', async () => {

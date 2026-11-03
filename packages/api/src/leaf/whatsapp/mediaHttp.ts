@@ -119,10 +119,15 @@ export function createWhatsAppMediaRouter(options: WhatsAppMediaHttpOptions): Ro
       const download = async () => {
         const retrieve = () =>
           service.retrieve(binding, key.data, authorize, true, controller.signal);
+        // Preserve this request's company-admin read grant through receiver coordination.
+        const resolveAuthorizedBinding = async (client: PoolClient) => {
+          await authorize(client);
+          return binding;
+        };
         // Gate before any uncached request can acquire the store lock. Cached
         // reads above never pause reception or launch a provider process.
         if (options.withMediaDownload)
-          return options.withMediaDownload(binding, authorize, retrieve);
+          return options.withMediaDownload(binding, authorize, retrieve, resolveAuthorizedBinding);
         return retrieve();
       };
       const media = await service

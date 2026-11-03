@@ -1149,8 +1149,8 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         ...options,
         resolveBinding,
         resolveOperation: resolveMediaOperation,
-        withMediaDownload: (binding, authorize, run) =>
-          connections.withMediaDownload(binding, authorize, run),
+        withMediaDownload: (binding, authorize, run, resolveAuthorizedBinding) =>
+          connections.withMediaDownload(binding, authorize, run, resolveAuthorizedBinding),
         config: {
           executablePath: required('LEAF_WHATSAPP_EXECUTABLE_PATH'),
           executableSha256: required('LEAF_WHATSAPP_EXECUTABLE_SHA256'),

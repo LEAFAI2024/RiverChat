@@ -513,6 +513,8 @@ export class WhatsAppConnections {
     binding: WhatsAppBinding,
     authorize: ConnectionAuthorize,
     run: () => Promise<T>,
+    /** Optional request-scoped resolver for read grants broader than direct ownership. */
+    resolveAuthorizedBinding?: (client: PoolClient) => Promise<WhatsAppBinding>,
   ): Promise<T> {
     if (this.closing) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
     if (this.operations.has(binding.accountId))
@@ -528,15 +530,26 @@ export class WhatsAppConnections {
     this.operations.set(binding.accountId, operation);
     try {
       const job = this.jobs.get(binding.accountId);
-      const current = await this.owned(binding, binding.accountId, job?.client);
-      if (current.storePath !== binding.storePath)
-        throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
+      const assertCurrentBinding = async (client: PoolClient) => {
+        const current = resolveAuthorizedBinding
+          ? await resolveAuthorizedBinding(client)
+          : await this.owned(binding, binding.accountId, client);
+        if (
+          current.tenantId !== binding.tenantId ||
+          current.riverUserId !== binding.riverUserId ||
+          current.accountId !== binding.accountId
+        )
+          throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+        if (current.storePath !== binding.storePath)
+          throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
+        if (!resolveAuthorizedBinding) await authorize(client);
+      };
       if (!job) {
         if (this.starting.has(binding.accountId))
           throw new FoundationError('WHATSAPP_MEDIA_RECEIVER_RUNNING');
         const client = await this.options.pool.connect();
         try {
-          await authorize(client);
+          await assertCurrentBinding(client);
           const row = await this.registry.get(binding, client);
           if (row?.state.desiredRunning)
             throw new FoundationError('WHATSAPP_MEDIA_RECEIVER_RUNNING');
@@ -549,9 +562,9 @@ export class WhatsAppConnections {
         // receiver is still fenced by retrieve's PostgreSQL store lock.
         return await run();
       }
+      await assertCurrentBinding(job.client);
       if (this.localReceiver(binding) !== job)
         throw new FoundationError('WHATSAPP_MEDIA_RECEIVER_RUNNING');
-      await authorize(job.client);
       await this.options.authorizeBackground(binding, job.client);
       const row = await this.registry.get(binding, job.client);
       if (!row?.authenticated || !row.state.desiredRunning || !row.state.verifiedConnected)

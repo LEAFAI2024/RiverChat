@@ -1646,6 +1646,88 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect((await connections.state(owner, binding.accountId)).verifiedConnected).toBe(true);
   });
 
+  test('request-scoped media authorization can resolve a company admin read binding', async () => {
+    const resolveBinding = jest.fn(async () => {
+      throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    });
+    const scopedConnections = new WhatsAppConnections(
+      {
+        pool,
+        receiverPool,
+        config,
+        operatorBindings: () => [],
+        resolveBinding,
+        authorizeBackground: async () => undefined,
+        capture,
+        reportFailure: report,
+      },
+      registry,
+    );
+    jest.spyOn(pool, 'connect').mockImplementation(async () => registry.client);
+    const companyBinding = { ...binding, companyLine: true as const };
+    const authorize = jest.fn(async (_client: PoolClient) => undefined);
+    const resolveAuthorizedBinding = jest.fn(async (client: PoolClient) => {
+      await authorize(client);
+      return companyBinding;
+    });
+    const run = jest.fn(async () => 'verified media result');
+
+    await expect(
+      scopedConnections.withMediaDownload(companyBinding, authorize, run, resolveAuthorizedBinding),
+    ).resolves.toBe('verified media result');
+
+    expect(resolveAuthorizedBinding).toHaveBeenCalledWith(registry.client);
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(resolveBinding).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(registry.client.release).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['tenant', 'user', 'account', 'store'] as const)(
+    'request-scoped binding validation fails closed for a %s mismatch',
+    async (mismatch) => {
+      jest.spyOn(pool, 'connect').mockImplementation(async () => registry.client);
+      const authorize = jest.fn(async (_client: PoolClient) => undefined);
+      const changed = { ...binding };
+      if (mismatch === 'tenant') changed.tenantId = 'other-tenant';
+      if (mismatch === 'user') changed.riverUserId = 'other-user';
+      if (mismatch === 'account') changed.accountId = randomUUID();
+      if (mismatch === 'store') changed.storePath = join(directory, 'other-store');
+      const resolveAuthorizedBinding = jest.fn(async () => changed);
+      const run = jest.fn(async () => undefined);
+
+      await expect(
+        connections.withMediaDownload(binding, authorize, run, resolveAuthorizedBinding),
+      ).rejects.toMatchObject({
+        code: mismatch === 'store' ? 'WHATSAPP_BINDING_CONFLICT' : 'WHATSAPP_ACCOUNT_NOT_FOUND',
+      });
+
+      expect(authorize).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      expect(registry.client.release).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test.each(['SESSION_INVALID', 'WHATSAPP_MESSAGE_NOT_FOUND'] as const)(
+    'request-scoped %s prevents provider work',
+    async (code) => {
+      jest.spyOn(pool, 'connect').mockImplementation(async () => registry.client);
+      const authorize = jest.fn(async (_client: PoolClient) => undefined);
+      const resolveAuthorizedBinding = jest.fn(async () => {
+        throw new FoundationError(code);
+      });
+      const run = jest.fn(async () => undefined);
+
+      await expect(
+        connections.withMediaDownload(binding, authorize, run, resolveAuthorizedBinding),
+      ).rejects.toMatchObject({ code });
+
+      expect(authorize).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      expect(registry.client.release).toHaveBeenCalledTimes(1);
+    },
+  );
+
   test('a failed download recovers the receiver and still returns its original failure', async () => {
     await connections.connect(owner, binding.accountId, check);
     await receiveConnected();
