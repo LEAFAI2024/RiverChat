@@ -315,6 +315,27 @@ test('visible missing image automatically retrieves real bytes exactly once in S
   expect(URL.revokeObjectURL).toHaveBeenCalledWith(image.getAttribute('src'));
 });
 
+test('an image already in the viewport previews without waiting for an observer callback', async () => {
+  const blob = binary();
+  const { get, post } = provider(blob);
+  jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 0,
+    y: 10,
+    top: 10,
+    left: 10,
+    right: 320,
+    bottom: 210,
+    width: 310,
+    height: 200,
+    toJSON: () => ({}),
+  });
+  mount({}, true);
+  const image = await screen.findByRole('img', { name: 'WhatsApp image' });
+  expect(activeUrls.get(image.getAttribute('src')!)).toBe(blob);
+  expect(get.mock.calls.map(([url]) => url)).toEqual([mediaUrl, connectionUrl, mediaUrl]);
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
 test('visible cached image displays its GET Blob without a connection check or POST', async () => {
   const blob = binary();
   const { get, post, available } = provider(blob);

@@ -39,11 +39,13 @@ export default function Media(props: MediaProps) {
   const unsupported = previewRequested && typeof IntersectionObserver === 'undefined';
   const automatic = previewRequested && !unsupported;
   useEffect(() => {
-    if (!automatic || !host.current || typeof IntersectionObserver === 'undefined') return;
+    const target = host.current;
+    if (!automatic || !target || typeof IntersectionObserver === 'undefined') return;
+    if (intersectsViewport(target)) setVisible(true);
     const observer = new IntersectionObserver((entries) => {
-      setVisible(entries.some((entry) => entry.isIntersecting));
+      setVisible(entries.some((entry) => entry.isIntersecting) || intersectsViewport(target));
     });
-    observer.observe(host.current);
+    observer.observe(target);
     return () => observer.disconnect();
   }, [automatic]);
   if (!props.document)
@@ -79,6 +81,18 @@ export default function Media(props: MediaProps) {
       </div>
       <Attachment key={mediaKey} {...props} automatic={automatic} visible={visible} />
     </div>
+  );
+}
+
+function intersectsViewport(element: Element): boolean {
+  const rect = element.getBoundingClientRect();
+  return (
+    rect.width > 0 &&
+    rect.height > 0 &&
+    rect.top < window.innerHeight &&
+    rect.bottom > 0 &&
+    rect.left < window.innerWidth &&
+    rect.right > 0
   );
 }
 
