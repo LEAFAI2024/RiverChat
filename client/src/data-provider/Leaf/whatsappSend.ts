@@ -207,6 +207,47 @@ const sendStatus = z.discriminatedUnion('status', [
     .object({ ...identity, status: z.literal('rejected'), errorCode: z.string().min(1).optional() })
     .strict(),
 ]);
+
+const archiveSyncResult = z
+  .object({
+    captured: z.number().int().nonnegative().safe(),
+    reconciled: z.number().int().nonnegative().safe(),
+    sourceCursor: z.number().int().nonnegative().safe(),
+    source: z.literal('local_wacli_store'),
+  })
+  .strict();
+
+function shouldRetryArchiveSync(error: unknown, failureCount: number): boolean {
+  if (!isAxiosError<{ error_code?: string }>(error)) return false;
+  if (
+    failureCount < 4 &&
+    error.response?.status === 409 &&
+    error.response.data?.error_code === 'WHATSAPP_SYNC_RUNNING'
+  )
+    return true;
+  return failureCount === 0 && (error.response === undefined || error.response.status >= 500);
+}
+
+async function refreshWhatsAppArchive(accountId: string, check: () => void): Promise<void> {
+  let failureCount = 0;
+  for (;;) {
+    try {
+      const result = await request.post(`${whatsappAccountUrl(accountId)}/sync`, {});
+      check();
+      archiveSyncResult.parse(result);
+      return;
+    } catch (error) {
+      check();
+      if (!shouldRetryArchiveSync(error, failureCount)) throw error;
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, Math.min(500 * 2 ** failureCount, 4000));
+      });
+      check();
+      failureCount += 1;
+    }
+  }
+}
+
 type AttachmentProof = Pick<WhatsAppUploadResult, 'sha256' | 'byteLength'>;
 type SendAttempt = WhatsAppSendRequest & { attachmentProof?: AttachmentProof };
 type UncertainAttempt = {
@@ -563,16 +604,7 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
             ('text' in input && !!requestIdentity(input)))
         ) {
           try {
-            const capture = await request.post(`${whatsappAccountUrl(accountId)}/sync`, {});
-            check();
-            z.object({
-              captured: z.number().int().nonnegative().safe(),
-              reconciled: z.number().int().nonnegative().safe(),
-              sourceCursor: z.number().int().nonnegative().safe(),
-              source: z.literal('local_wacli_store'),
-            })
-              .strict()
-              .parse(capture);
+            await refreshWhatsAppArchive(accountId, check);
           } catch (error) {
             check();
             archiveError = error instanceof Error ? error : new Error('WHATSAPP_CAPTURE_FAILED');

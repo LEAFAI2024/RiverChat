@@ -137,6 +137,56 @@ test('send returns the accepted request ID and explicitly refuses a second in-fl
   await waitFor(() => expect(hook.result.current.isError).toBe(true));
 });
 
+test('retries a busy archive refresh without dispatching the acknowledged message again', async () => {
+  const config = { headers: new AxiosHeaders() };
+  const syncRunning = new AxiosError('SYNC_RUNNING', 'ERR_BAD_REQUEST', config, undefined, {
+    data: { error_code: 'WHATSAPP_SYNC_RUNNING' },
+    status: 409,
+    statusText: 'Conflict',
+    headers: new AxiosHeaders(),
+    config,
+  });
+  let syncAttempts = 0;
+  const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body?: unknown) => {
+    if (String(url).includes('/send?')) {
+      const input = JSON.parse(String(body)) as WhatsAppSendRequest;
+      return {
+        data: {
+          accountId: owner.accountId,
+          chatId: owner.chatId,
+          clientRequestId: input.clientRequestId,
+          status: 'sent',
+          providerMessageId: 'provider-message-acknowledged',
+          acknowledgedAt: '2026-11-03T02:54:00.000Z',
+          providerHistory: 'stored',
+        },
+      };
+    }
+    if (String(url).endsWith('/sync')) {
+      syncAttempts += 1;
+      if (syncAttempts === 1) throw syncRunning;
+      return {
+        data: {
+          captured: 1,
+          reconciled: 0,
+          sourceCursor: 3,
+          source: 'local_wacli_store',
+        },
+      };
+    }
+    throw new Error('UNEXPECTED_WHATSAPP_POST');
+  });
+  const hook = mount();
+
+  act(() => hook.result.current.send('Sent once'));
+  await waitFor(() => expect(hook.result.current.data?.status).toBe('sent'), { timeout: 3000 });
+
+  expect(hook.result.current.archiveError).toBeUndefined();
+  expect(syncAttempts).toBe(2);
+  expect(post.mock.calls.filter(([url]) => String(url).includes('/send?'))).toHaveLength(1);
+  expect(storedSendLedgerRequestIds()).toEqual([]);
+});
+
 test('reload restores only request IDs and blocks a new send until the prior status is conclusive', async () => {
   const first = mount();
   const original = await first.start();
