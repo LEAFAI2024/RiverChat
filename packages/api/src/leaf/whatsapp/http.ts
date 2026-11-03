@@ -143,7 +143,7 @@ export interface WhatsAppHttpOptions {
     accountId: string,
     client: PoolClient,
   ) => Promise<void>;
-  reportFailure: (code: string, diagnostic?: WhatsAppSourceBatchFailureDiagnostic) => void;
+  reportFailure: (code: string, diagnostic?: LeafFailureDiagnostic) => void;
 }
 
 function statusFor(code: string): number {
@@ -256,13 +256,14 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
           if (error.code === 'CURSOR_INVALID') code = 'WHATSAPP_CURSOR_INVALID';
         }
         if (error instanceof WhatsAppSourceBatchValidationError) {
-          options.reportFailure(code, {
+          const diagnostic: WhatsAppSourceBatchFailureDiagnostic = {
             subsystem: 'whatsapp',
             phase: 'source_batch_validation',
             source_batch_issue_count: error.diagnostic.issueCount,
             source_batch_issues: error.diagnostic.issues,
             source_batch_truncated: error.diagnostic.truncated,
-          });
+          };
+          options.reportFailure(code, diagnostic);
         } else {
           options.reportFailure(code);
         }

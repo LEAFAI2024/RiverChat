@@ -8,6 +8,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { lstat, mkdir, open, readFile, realpath, unlink } from 'node:fs/promises';
 import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppSendProviderConfig } from './sendProvider';
+import type { LeafFailureDiagnostic } from '../login/http';
 import type { WhatsAppBinding } from './types';
 import { FoundationError } from '../foundation/types';
 import { canonicalWhatsAppSource } from './bindings';
@@ -55,6 +56,117 @@ const sourceEvidence = z.object({
   file_length: z.number().int().positive().safe(),
 });
 type MediaRow = z.infer<typeof sourceRow> & z.infer<typeof sourceEvidence>;
+
+const safeProviderSignals = [
+  'SIGABRT',
+  'SIGALRM',
+  'SIGBUS',
+  'SIGFPE',
+  'SIGHUP',
+  'SIGILL',
+  'SIGINT',
+  'SIGKILL',
+  'SIGPIPE',
+  'SIGQUIT',
+  'SIGSEGV',
+  'SIGSTOP',
+  'SIGTERM',
+  'SIGTRAP',
+  'SIGBREAK',
+] as const;
+type SafeProviderSignal = (typeof safeProviderSignals)[number] | 'OTHER';
+
+const safeProviderSystemCodes = [
+  'EACCES',
+  'E2BIG',
+  'EBUSY',
+  'EIO',
+  'EISDIR',
+  'EMFILE',
+  'ENFILE',
+  'ENOENT',
+  'ENOEXEC',
+  'ENOMEM',
+  'ENOTDIR',
+  'EPERM',
+  'EPIPE',
+  'ETIMEDOUT',
+] as const;
+type SafeProviderSystemCode = (typeof safeProviderSystemCodes)[number];
+
+export interface WhatsAppMediaProviderDiagnostic extends LeafFailureDiagnostic {
+  subsystem: 'whatsapp';
+  phase: 'media_provider_execution' | 'media_provider_output';
+  provider_failure_kind:
+    | 'aborted'
+    | 'timeout'
+    | 'spawn_error'
+    | 'process_exit'
+    | 'process_signal'
+    | 'unknown'
+    | 'invalid_json'
+    | 'contract_mismatch';
+  provider_exit_code?: number;
+  provider_signal?: SafeProviderSignal;
+  provider_system_code?: SafeProviderSystemCode;
+}
+
+export class WhatsAppMediaProviderError extends FoundationError {
+  constructor(public readonly diagnostic: WhatsAppMediaProviderDiagnostic) {
+    super('WHATSAPP_MEDIA_PROVIDER_FAILED');
+  }
+}
+
+/** Return only allowlisted child-process metadata; never retain provider text or arguments. */
+export function classifyWhatsAppMediaProviderFailure(
+  error: unknown,
+): WhatsAppMediaProviderDiagnostic {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+  const killed =
+    typeof error === 'object' && error !== null && 'killed' in error
+      ? error.killed === true
+      : false;
+  const rawSignal =
+    typeof error === 'object' && error !== null && 'signal' in error ? error.signal : undefined;
+  const signal =
+    typeof rawSignal === 'string'
+      ? (safeProviderSignals.find((candidate) => candidate === rawSignal) ?? 'OTHER')
+      : undefined;
+  const base = {
+    subsystem: 'whatsapp' as const,
+    phase: 'media_provider_execution' as const,
+  };
+
+  if (code === 'ABORT_ERR') return { ...base, provider_failure_kind: 'aborted' };
+  if (code === 'ETIMEDOUT' || (killed && rawSignal === 'SIGKILL'))
+    return {
+      ...base,
+      provider_failure_kind: 'timeout',
+      ...(code === 'ETIMEDOUT' ? { provider_system_code: 'ETIMEDOUT' as const } : {}),
+      ...(signal ? { provider_signal: signal } : {}),
+    };
+  if (signal) return { ...base, provider_failure_kind: 'process_signal', provider_signal: signal };
+  if (typeof code === 'number' && Number.isInteger(code) && code >= 0 && code <= 255)
+    return { ...base, provider_failure_kind: 'process_exit', provider_exit_code: code };
+  if (typeof code === 'string' && safeProviderSystemCodes.some((candidate) => candidate === code))
+    return {
+      ...base,
+      provider_failure_kind: 'spawn_error',
+      provider_system_code: code as SafeProviderSystemCode,
+    };
+  return { ...base, provider_failure_kind: 'unknown' };
+}
+
+function providerOutputFailure(
+  provider_failure_kind: 'invalid_json' | 'contract_mismatch',
+): WhatsAppMediaProviderError {
+  return new WhatsAppMediaProviderError({
+    subsystem: 'whatsapp',
+    phase: 'media_provider_output',
+    provider_failure_kind,
+  });
+}
 
 function sameContent(first: MediaRow, second: MediaRow): boolean {
   return (
@@ -420,7 +532,8 @@ function run(
       },
       (error, stdout) => {
         if (signal?.aborted) reject(error ?? signal.reason);
-        else if (error) reject(new FoundationError('WHATSAPP_MEDIA_PROVIDER_FAILED'));
+        else if (error)
+          reject(new WhatsAppMediaProviderError(classifyWhatsAppMediaProviderFailure(error)));
         else accept(stdout);
       },
     );
@@ -564,7 +677,7 @@ export class WhatsAppMedia {
         try {
           parsed = JSON.parse(stdout);
         } catch {
-          throw new FoundationError('WHATSAPP_MEDIA_PROVIDER_FAILED');
+          throw providerOutputFailure('invalid_json');
         }
         const result = z
           .object({
@@ -582,7 +695,7 @@ export class WhatsAppMedia {
             }),
           })
           .safeParse(parsed);
-        if (!result.success) throw new FoundationError('WHATSAPP_MEDIA_PROVIDER_FAILED');
+        if (!result.success) throw providerOutputFailure('contract_mismatch');
         row = await this.row(client, binding, key);
         if (row.local_path !== output || row.mime_type !== result.data.data.mime_type)
           throw new FoundationError('WHATSAPP_MEDIA_PROVIDER_FAILED');

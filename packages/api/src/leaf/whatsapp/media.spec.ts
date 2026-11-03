@@ -1,13 +1,14 @@
 import sharp from 'sharp';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { randomUUID, createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm, symlink, link, realpath } from 'node:fs/promises';
 import type { WhatsAppBinding } from './types';
 import {
   readWhatsAppMediaRow,
   readWhatsAppMediaFile,
+  classifyWhatsAppMediaProviderFailure,
   whatsappMediaFilename,
   whatsappMediaKeySchema,
   whatsappMediaMime,
@@ -373,5 +374,79 @@ describe('verified local WhatsApp media with real SQLite and files', () => {
   test.each(['chatId', 'messageId'])('requires exact nonempty %s', (field) => {
     for (const value of [undefined, null, '', '\0'])
       expect(whatsappMediaKeySchema.safeParse({ ...key, [field]: value }).success).toBe(false);
+  });
+});
+
+describe('allowlisted WhatsApp media provider diagnostics', () => {
+  const base = { subsystem: 'whatsapp', phase: 'media_provider_execution' };
+
+  test('classifies timeouts without retaining error text, stderr, or command details', () => {
+    const secret = 'private provider text and token';
+    const diagnostic = classifyWhatsAppMediaProviderFailure(
+      Object.assign(new Error(secret), {
+        code: 'ETIMEDOUT',
+        killed: true,
+        signal: 'SIGKILL',
+        stderr: secret,
+        stdout: secret,
+        path: secret,
+      }),
+    );
+
+    expect(diagnostic).toEqual({
+      ...base,
+      provider_failure_kind: 'timeout',
+      provider_system_code: 'ETIMEDOUT',
+      provider_signal: 'SIGKILL',
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain(secret);
+  });
+
+  test('records only a bounded numeric exit code', () => {
+    expect(
+      classifyWhatsAppMediaProviderFailure(
+        Object.assign(new Error('private provider output'), { code: 7, stderr: 'private' }),
+      ),
+    ).toEqual({ ...base, provider_failure_kind: 'process_exit', provider_exit_code: 7 });
+  });
+
+  test('allowlists spawn codes and process signals', () => {
+    expect(
+      classifyWhatsAppMediaProviderFailure(Object.assign(new Error('private'), { code: 'ENOENT' })),
+    ).toEqual({
+      ...base,
+      provider_failure_kind: 'spawn_error',
+      provider_system_code: 'ENOENT',
+    });
+    expect(
+      classifyWhatsAppMediaProviderFailure(
+        Object.assign(new Error('private'), { signal: 'SIGTERM' }),
+      ),
+    ).toEqual({ ...base, provider_failure_kind: 'process_signal', provider_signal: 'SIGTERM' });
+  });
+
+  test('does not expose arbitrary error codes or signal strings', () => {
+    const secret = 'customer-address-provider-code';
+    const diagnostic = classifyWhatsAppMediaProviderFailure(
+      Object.assign(new Error(secret), { code: secret, signal: secret, stderr: secret }),
+    );
+
+    expect(diagnostic).toEqual({
+      ...base,
+      provider_failure_kind: 'process_signal',
+      provider_signal: 'OTHER',
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain(secret);
+  });
+
+  test('classifies cancellation and rejects out-of-range exit codes as unknown', () => {
+    expect(
+      classifyWhatsAppMediaProviderFailure(
+        Object.assign(new Error('private'), { code: 'ABORT_ERR' }),
+      ),
+    ).toEqual({ ...base, provider_failure_kind: 'aborted' });
+    expect(
+      classifyWhatsAppMediaProviderFailure(Object.assign(new Error('private'), { code: 9999 })),
+    ).toEqual({ ...base, provider_failure_kind: 'unknown' });
   });
 });

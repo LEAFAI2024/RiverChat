@@ -599,13 +599,29 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
     }
   });
   test('provider failure returns truthful 503 without raw output or retries', async () => {
-    failure = Object.assign(new Error('private provider credentials'), { code: 'ETIMEDOUT' });
+    failure = Object.assign(new Error('private provider credentials'), {
+      code: 'ETIMEDOUT',
+      killed: true,
+      signal: 'SIGKILL' as const,
+      stderr: 'private provider credentials',
+    });
     const response = await auth(request(app).post(route())).send({}).expect(503);
     expect(response.body).toEqual({
       success: false,
       error_code: 'WHATSAPP_MEDIA_PROVIDER_FAILED',
       write_allowed: false,
     });
+    expect(reportFailure).toHaveBeenCalledWith(
+      'WHATSAPP_MEDIA_PROVIDER_FAILED',
+      expect.objectContaining({
+        subsystem: 'whatsapp',
+        phase: 'media_provider_execution',
+        provider_failure_kind: 'timeout',
+        provider_system_code: 'ETIMEDOUT',
+        provider_signal: 'SIGKILL',
+      }),
+    );
+    expect(JSON.stringify(reportFailure.mock.calls)).not.toContain('private provider credentials');
     expect(calls).toHaveLength(2);
   });
   test('removes a partial provider file so a failed attachment can be retried', async () => {

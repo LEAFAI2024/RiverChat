@@ -4,10 +4,11 @@ import { WhatsAppAccessError } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { PoolClient } from 'pg';
 import type { WhatsAppSendProviderConfig } from './sendProvider';
+import type { LeafFailureDiagnostic } from '../login/http';
 import type { WhatsAppSendHttpOptions } from './sendHttp';
 import type { WhatsAppConnections } from './connection';
 import type { WhatsAppOwner } from './types';
-import { WhatsAppMedia, whatsappMediaKeySchema } from './media';
+import { WhatsAppMedia, WhatsAppMediaProviderError, whatsappMediaKeySchema } from './media';
 import { FoundationError } from '../foundation/types';
 import { sameOperationAccess } from './operation';
 
@@ -16,6 +17,7 @@ export interface WhatsAppMediaHttpOptions
   config: WhatsAppSendProviderConfig;
   authorizeCompanyAdminRead?: (request: Request, owner: WhatsAppOwner) => Promise<boolean>;
   withMediaDownload?: WhatsAppConnections['withMediaDownload'];
+  reportFailure: (code: string, diagnostic?: LeafFailureDiagnostic) => void;
 }
 
 function statusFor(code: string): number {
@@ -159,7 +161,9 @@ export function createWhatsAppMediaRouter(options: WhatsAppMediaHttpOptions): Ro
     } catch (error) {
       if (controller.signal.aborted) return;
       const code = error instanceof FoundationError ? error.code : 'WHATSAPP_MEDIA_REQUEST_FAILED';
-      options.reportFailure(code);
+      if (error instanceof WhatsAppMediaProviderError)
+        options.reportFailure(code, error.diagnostic);
+      else options.reportFailure(code);
       res.status(statusFor(code)).json({ success: false, error_code: code, write_allowed: false });
     } finally {
       res.off('close', abortIfDisconnected);
