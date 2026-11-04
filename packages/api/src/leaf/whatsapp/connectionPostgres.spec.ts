@@ -4,9 +4,20 @@ import { Pool, Client } from 'pg';
 import crypto, { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { WhatsAppBinding } from './types';
-import { WhatsAppConnectionRegistry } from './connectionRegistry';
+import {
+  WhatsAppConnectionRegistry,
+  connectionAuthorizationTimeoutMs,
+} from './connectionRegistry';
 import { FoundationError } from '../foundation/types';
 import { WhatsAppConnections } from './connection';
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 10000; attempt++) {
+    if (predicate()) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error('Synthetic lifecycle did not reach expected state');
+}
 
 /** SQL boundary only; real PostgreSQL acceptance remains explicitly opt-in below. */
 describe('managed allocation before external PostgreSQL writes', () => {
@@ -22,6 +33,7 @@ describe('managed allocation before external PostgreSQL writes', () => {
       storePath: join(tmpdir(), 'a712083f-03b4-46fd-b98e-8c0bdd468a91'),
       timeZone: 'Asia/Singapore',
     };
+    jest.spyOn(pool, 'connect').mockImplementation(async () => client);
     jest.spyOn(receiverPool, 'connect').mockImplementation(async () => client);
     const query = jest.spyOn(client, 'query').mockImplementation(async (sql) => ({
       command: 'UPDATE',
@@ -29,6 +41,13 @@ describe('managed allocation before external PostgreSQL writes', () => {
       oid: 0,
       fields: [],
       rows: String(sql).includes('pg_try_advisory_lock') ? [{ locked: true }] : [],
+    }));
+    const persistFinish = jest.spyOn(pool, 'query').mockImplementation(async () => ({
+      command: 'UPDATE',
+      rowCount: 1,
+      oid: 0,
+      fields: [],
+      rows: [],
     }));
     const authorize = jest.fn(async (_client: PoolClient) => {});
     try {
@@ -40,11 +59,76 @@ describe('managed allocation before external PostgreSQL writes', () => {
       expect(update?.[0]).toContain('lease_token=$3');
       expect(update?.[1]).toEqual([binding.tenantId, binding.accountId, lease.token]);
       expect(authorize).toHaveBeenCalledTimes(2);
+      await registry.finish(binding, lease.token, lease.client, 'failed', 'synthetic-failure');
+      expect(client.release).toHaveBeenLastCalledWith(true);
+      expect(persistFinish).toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE leaf_whatsapp.connections SET phase=$4'),
+        [binding.tenantId, binding.accountId, lease.token, 'failed', 'synthetic-failure'],
+      );
     } finally {
       jest.restoreAllMocks();
       await Promise.all([pool.end(), receiverPool.end()]);
     }
   });
+
+  test.each([1, 2])(
+    'claim releases the session lock when authorization check %i stalls',
+    async (blockedCheck) => {
+      const pool = new Pool();
+      const receiverPool = new Pool();
+      const leaseClient = Object.assign(new Client(), { release: jest.fn() });
+      const authClient = Object.assign(new Client(), { release: jest.fn() });
+      const binding: WhatsAppBinding = {
+        tenantId: 'synthetic-claim-tenant',
+        riverUserId: 'synthetic-owner',
+        accountId: 'a712083f-03b4-46fd-b98e-8c0bdd468a91',
+        label: 'Personal',
+        storePath: join(tmpdir(), 'a712083f-03b4-46fd-b98e-8c0bdd468a91'),
+        timeZone: 'Asia/Singapore',
+      };
+      let releaseGate!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      let checks = 0;
+      jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+      jest.spyOn(receiverPool, 'connect').mockImplementation(async () => leaseClient);
+      jest.spyOn(pool, 'connect').mockImplementation(async () => authClient);
+      jest.spyOn(leaseClient, 'query').mockImplementation(async (sql) => ({
+        command: 'UPDATE',
+        rowCount: 1,
+        oid: 0,
+        fields: [],
+        rows: String(sql).includes('pg_try_advisory_lock') ? [{ locked: true }] : [],
+      }));
+      const authorize = jest.fn(async (_client: PoolClient) => {
+        checks++;
+        if (checks === blockedCheck) await gate;
+      });
+
+      try {
+        const registry = new WhatsAppConnectionRegistry(pool, tmpdir(), receiverPool);
+        const claiming = registry.claim(binding, authorize);
+        const outcome = claiming.then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+        await waitFor(() => checks === blockedCheck);
+        await jest.advanceTimersByTimeAsync(connectionAuthorizationTimeoutMs);
+        await expect(outcome).resolves.toMatchObject({
+          ok: false,
+          error: { code: 'WHATSAPP_CONNECTION_AUTHORIZATION_TIMEOUT' },
+        });
+        expect(leaseClient.release).toHaveBeenLastCalledWith(true);
+        expect(authClient.release).toHaveBeenLastCalledWith(true);
+      } finally {
+        releaseGate();
+        jest.useRealTimers();
+        jest.restoreAllMocks();
+        await Promise.all([pool.end(), receiverPool.end()]);
+      }
+    },
+  );
 
   test('create inserts root/UUID with exact tenant/user scope and returns that binding', async () => {
     const pool = new Pool();

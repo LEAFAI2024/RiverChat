@@ -249,6 +249,13 @@ export async function stopWhatsAppReceiver(child: ChildProcessWithoutNullStreams
     }
   } else if (!child.kill('SIGTERM') && child.exitCode === null && child.signalCode === null)
     throw new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED');
-  if (!(await waitForClose(receiverStopWaitMs)))
-    throw new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED');
+  if (!(await waitForClose(receiverStopWaitMs))) {
+    if (
+      process.platform === 'win32' ||
+      (!child.kill('SIGKILL') && child.exitCode === null && child.signalCode === null)
+    )
+      throw new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED');
+    if (!(await waitForClose(receiverStopWaitMs)))
+      throw new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED');
+  }
 }

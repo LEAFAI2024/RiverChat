@@ -33,6 +33,7 @@ class RegistryFixture implements ConnectionRegistry {
   rows = new Map<string, ConnectionRecord>();
   client = Object.assign(new Client(), { release: jest.fn() });
   finishCount = 0;
+  heartbeatCount = 0;
   lock = false;
   companyLineHandoverEnables: boolean[] = [];
   async bootstrap() {}
@@ -116,6 +117,7 @@ class RegistryFixture implements ConnectionRegistry {
   }
 
   async heartbeat(binding: WhatsAppBinding) {
+    this.heartbeatCount++;
     return this.rows.get(binding.accountId)!.state.desiredRunning;
   }
 
@@ -312,6 +314,25 @@ describe('Windows WhatsApp receiver stop', () => {
       code: 'WHATSAPP_CONNECTION_STOP_FAILED',
     });
     expect(execFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('Unix WhatsApp receiver stop', () => {
+  test('escalates from TERM to KILL before releasing receiver ownership', async () => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'linux' });
+    jest.useFakeTimers();
+    const child = syntheticChild();
+    Object.assign(child, { pid: 5678, exitCode: null, signalCode: null });
+    const ownedChild = spawnSyntheticOwnedReceiver(child);
+    const kill = jest.spyOn(child, 'kill').mockImplementation((signal) => {
+      if (signal === 'SIGKILL') closeSyntheticChild(child);
+      return true;
+    });
+
+    const stopping = receiver.stopWhatsAppReceiver(ownedChild);
+    await jest.advanceTimersByTimeAsync(5000);
+    await expect(stopping).resolves.toBeUndefined();
+    expect(kill.mock.calls.map(([signal]) => signal)).toEqual(['SIGTERM', 'SIGKILL']);
   });
 });
 
@@ -570,6 +591,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
   let backgroundRevoked: boolean;
   let expectShutdownFailure: boolean;
   let capture: jest.Mock<Promise<void>, [WhatsAppBinding, ConnectionAuthorize]>;
+  let authorizeBackground: jest.Mock<Promise<void>, [WhatsAppBinding, PoolClient]>;
   let report: jest.Mock<void, [string]>;
   let app: express.Express;
   let config: receiver.WhatsAppConnectionConfig;
@@ -620,6 +642,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       storePath: join(directory, id),
     };
     registry = new RegistryFixture();
+    jest.spyOn(pool, 'connect').mockImplementation(async () => registry.client as PoolClient);
     registry.rows.set(id, {
       binding,
       registered: true,
@@ -635,6 +658,9 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     verifyConnectedIdentity = jest.fn<Promise<void>, [WhatsAppBinding, PoolClient]>(
       async () => undefined,
     );
+    authorizeBackground = jest.fn<Promise<void>, [WhatsAppBinding, PoolClient]>(async () => {
+      if (backgroundRevoked) throw new FoundationError('WHATSAPP_OWNER_UNAVAILABLE');
+    });
     capture = jest.fn(async (_binding, authorize) => authorize(registry.client));
     report = jest.fn();
     child = syntheticChild();
@@ -648,9 +674,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
         receiverPool,
         config,
         operatorBindings: () => [],
-        authorizeBackground: async () => {
-          if (backgroundRevoked) throw new FoundationError('WHATSAPP_OWNER_UNAVAILABLE');
-        },
+        authorizeBackground,
         capture,
         reportFailure: report,
         verifyConnectedIdentity,
@@ -1012,10 +1036,12 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       },
     });
     await limited.connect(owner, binding.accountId, check);
+    const connectsAfterFirstReceiver = mainConnect.mock.calls.length;
     await expect(limited.connect(owner, second.accountId, check)).rejects.toThrow(
       'CONNECTION_CAPACITY',
     );
-    expect(mainConnect).not.toHaveBeenCalled();
+    expect(connectsAfterFirstReceiver).toBeGreaterThan(0);
+    expect(mainConnect).toHaveBeenCalledTimes(connectsAfterFirstReceiver);
     expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(1);
     await limited.shutdown();
   });
@@ -1120,6 +1146,136 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     connections = construct();
     await connections.recover();
     expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(3);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      false,
+    );
+  });
+  test('receiver lease heartbeat continues while provider event authorization is pending', async () => {
+    const gate = barrier();
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    verifyConnectedIdentity.mockImplementationOnce(async () => gate.wait);
+    await connections.connect(owner, binding.accountId, check);
+    const previousHeartbeats = registry.heartbeatCount;
+    event('connected');
+    await waitFor(() => verifyConnectedIdentity.mock.calls.length === 1);
+
+    await jest.advanceTimersByTimeAsync(5000);
+    await settle();
+    expect(registry.heartbeatCount).toBeGreaterThan(previousHeartbeats);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(1);
+
+    gate.release();
+    await waitFor(() => jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length === 2);
+    event('connected');
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'connected');
+  });
+  test('stalled background authorization is bounded while lease renewal remains independent', async () => {
+    const gate = barrier();
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    capture.mockImplementation(async () => undefined);
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const previousHeartbeats = registry.heartbeatCount;
+    authorizeBackground.mockImplementationOnce(async () => gate.wait);
+
+    await jest.advanceTimersByTimeAsync(5000);
+    await settle();
+    expect(registry.heartbeatCount).toBeGreaterThan(previousHeartbeats);
+    await jest.advanceTimersByTimeAsync(10000);
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'stopped');
+    expect(registry.lock).toBe(false);
+    gate.release();
+  });
+  test('a stalled provider event authorization times out and cannot mutate state after stop', async () => {
+    const gate = barrier();
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    authorizeBackground.mockImplementationOnce(async () => gate.wait);
+
+    event('connected');
+    await waitFor(() => authorizeBackground.mock.calls.length > 0);
+    await jest.advanceTimersByTimeAsync(10000);
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'stopped');
+
+    expect(report).toHaveBeenCalledWith('WHATSAPP_CONNECTION_EVENT_TIMEOUT');
+    expect(registry.lock).toBe(false);
+    gate.release();
+    await settle();
+    expect(registry.rows.get(binding.accountId)!.state.phase).toBe('stopped');
+    expect(registry.rows.get(binding.accountId)!.state.verifiedConnected).toBe(false);
+  });
+  test('stalled startup authorization releases a claimed receiver lease before spawning', async () => {
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    let checks = 0;
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const connecting = connections.connect(owner, binding.accountId, async () => {
+      checks++;
+      if (checks === 4) await gate;
+    });
+    const outcome = connecting.then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    await waitFor(() => checks === 4);
+    await jest.advanceTimersByTimeAsync(10000);
+    await expect(outcome).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'WHATSAPP_CONNECTION_AUTHORIZATION_TIMEOUT' },
+    });
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    expect(registry.lock).toBe(false);
+    releaseGate();
+  });
+  test('confirmed child exit releases the receiver lease without waiting for capture', async () => {
+    const gate = barrier();
+    capture.mockImplementationOnce(async () => gate.wait);
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    await waitFor(() => capture.mock.calls.length === 1);
+    expect(registry.lock).toBe(true);
+
+    await connections.disconnect(owner, binding.accountId, check);
+    expect(registry.lock).toBe(false);
+    expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(false);
+    gate.release();
+  });
+  test('a failed process stop is retried and releases the lease only after a later close', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const stop = jest.mocked(receiver.stopWhatsAppReceiver);
+    stop.mockClear();
+    stop.mockRejectedValueOnce(new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED'));
+    stop.mockImplementationOnce(async () => closeSyntheticChild(child));
+
+    await expect(connections.disconnect(owner, binding.accountId, check)).rejects.toMatchObject({
+      code: 'WHATSAPP_CONNECTION_STOP_FAILED',
+    });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(registry.lock).toBe(true);
+
+    await jest.advanceTimersByTimeAsync(5000);
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'stopped');
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(registry.lock).toBe(false);
+  });
+  test('unexpected exit keeps authenticated consent and recovery starts a replacement', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const previousSpawns = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    closeSyntheticChild(child);
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'stopped');
+    expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(true);
+    expect(await registry.recoverable()).toHaveLength(1);
+
+    await connections.recover();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(previousSpawns + 1);
     expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
       config,
       binding.storePath,
@@ -1538,7 +1694,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
   test('pairing expires without scan instead of fabricating connected', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
     await connections.connect(owner, binding.accountId, check);
-    jest.advanceTimersByTime(300000);
+    await jest.advanceTimersByTimeAsync(300000);
     await settle();
     expect(await connections.state(owner, binding.accountId)).toMatchObject({
       phase: 'expired',
@@ -2017,6 +2173,37 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     }
   });
 
+  test('shutdown stops active receivers even when an in-flight recovery pass rejects', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const gate = barrier();
+    let recoveryEntered = false;
+    jest.spyOn(registry, 'recoverable').mockImplementation(async () => {
+      recoveryEntered = true;
+      await gate.wait;
+      throw new Error('synthetic recovery failure');
+    });
+    const recovery = connections.recover();
+    const recoveryOutcome = recovery.then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    try {
+      await waitFor(() => recoveryEntered);
+      const shutdown = connections.shutdown();
+      gate.release();
+      await expect(shutdown).rejects.toMatchObject({
+        code: 'WHATSAPP_CONNECTION_SHUTDOWN_RECOVERY_FAILED',
+      });
+      await expect(recoveryOutcome).resolves.toMatchObject({ ok: false });
+      expect(registry.rows.get(binding.accountId)!.state.phase).toBe('stopped');
+      expect(registry.lock).toBe(false);
+      expect(receiver.stopWhatsAppReceiver).toHaveBeenCalled();
+    } finally {
+      gate.release();
+    }
+  });
+
   test.each(['stop', 'shutdown'] as const)(
     '%s while recovery heartbeat is pending cannot spawn a receiver',
     async (action) => {
@@ -2105,6 +2292,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     await connections.connect(owner, binding.accountId, check);
     await receiveConnected();
     const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
     jest
       .mocked(receiver.stopWhatsAppReceiver)
       .mockRejectedValueOnce(new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED'));
@@ -2115,6 +2303,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(run).not.toHaveBeenCalled();
     expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
     expectShutdownFailure = true;
+    jest.clearAllTimers();
   });
   test.each(['WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED', 'WHATSAPP_SYNC_RUNNING_EXTRA'])(
     'capture failure %s is visible, stops receiver and releases registry lease',

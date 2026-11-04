@@ -36,6 +36,7 @@ interface ConnectionRow {
 }
 
 const columns = `*, lease_until > clock_timestamp() AS lease_active`;
+export const connectionAuthorizationTimeoutMs = 10000;
 const text = z
   .string()
   .min(1)
@@ -115,6 +116,8 @@ function record(row: ConnectionRow): ConnectionRecord {
 
 /** Separate additive registry. Never updates the existing accounts or source references. */
 export class WhatsAppConnectionRegistry {
+  private readonly discardedLeaseClients = new WeakSet<PoolClient>();
+
   constructor(
     private readonly pool: Pool,
     private readonly storeRoot: string,
@@ -160,6 +163,46 @@ export class WhatsAppConnectionRegistry {
       throw error;
     } finally {
       client.release(discard);
+    }
+  }
+
+  private async authorizeOutsideLease(
+    authorize: ConnectionAuthorize,
+  ): Promise<void> {
+    let client: PoolClient | undefined;
+    let timedOut = false;
+    let released = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const authorization = this.pool.connect().then(async (connected) => {
+      client = connected;
+      if (timedOut) {
+        released = true;
+        connected.release(true);
+        return;
+      }
+      try {
+        await authorize(connected);
+      } finally {
+        if (!released) {
+          released = true;
+          connected.release(timedOut);
+        }
+      }
+    });
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        if (client && !released) {
+          released = true;
+          client.release(true);
+        }
+        reject(new FoundationError('WHATSAPP_CONNECTION_AUTHORIZATION_TIMEOUT'));
+      }, connectionAuthorizationTimeoutMs);
+    });
+    try {
+      await Promise.race([authorization, deadline]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -274,7 +317,8 @@ export class WhatsAppConnectionRegistry {
   async recoverable(): Promise<ConnectionRecord[]> {
     const result = await this.pool
       .query<ConnectionRow>(`SELECT ${columns} FROM leaf_whatsapp.connections
-      WHERE desired_running=true AND authenticated=true`);
+      WHERE desired_running=true AND authenticated=true
+        AND (lease_until IS NULL OR lease_until <= clock_timestamp())`);
     return result.rows.map(record);
   }
 
@@ -296,7 +340,7 @@ export class WhatsAppConnectionRegistry {
         [this.lockKey(binding)],
       );
       if (locked.rows[0]?.locked !== true) throw new FoundationError('WHATSAPP_CONNECTION_RUNNING');
-      await authorize(client);
+      await this.authorizeOutsideLease(authorize);
       const result = await client.query(
         `UPDATE leaf_whatsapp.connections SET lease_token=$3,lease_until=clock_timestamp()+interval '15 seconds',
         phase='pairing',error_code=NULL,qr_code=NULL,qr_expires_at=NULL
@@ -304,7 +348,7 @@ export class WhatsAppConnectionRegistry {
         [...accountScope(binding), token],
       );
       if (result.rowCount !== 1) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
-      await authorize(client);
+      await this.authorizeOutsideLease(authorize);
       return { client, token };
     } catch (error) {
       client.release(true);
@@ -355,27 +399,20 @@ export class WhatsAppConnectionRegistry {
     phase: 'stopped' | 'expired' | 'failed',
     errorCode?: string,
   ): Promise<void> {
-    let discard = false;
-    try {
-      await client.query(
-        `UPDATE leaf_whatsapp.connections SET phase=$4,lease_token=NULL,lease_until=NULL,
-        qr_code=NULL,qr_expires_at=NULL,error_code=$5,
-        desired_running=CASE WHEN $4 IN ('expired','failed') THEN false ELSE desired_running END
-        WHERE tenant_id=$1 AND account_id=$2 AND lease_token=$3`,
-        [...accountScope(binding), token, phase, errorCode ?? null],
-      );
-      const result = await client.query<{ unlocked: boolean }>(
-        'SELECT pg_advisory_unlock(hashtextextended($1,0)) AS unlocked',
-        [this.lockKey(binding)],
-      );
-      if (result.rows[0]?.unlocked !== true)
-        throw new FoundationError('WHATSAPP_CONNECTION_UNLOCK_FAILED');
-    } catch (error) {
-      discard = true;
-      throw error;
-    } finally {
-      client.release(discard);
+    // The lease connection is deliberately disposable. Dropping its PostgreSQL
+    // session releases the advisory lock even when an earlier receiver query is
+    // still queued on that session. The token condition fences late writes.
+    if (!this.discardedLeaseClients.has(client)) {
+      this.discardedLeaseClients.add(client);
+      client.release(true);
     }
+    await this.pool.query(
+      `UPDATE leaf_whatsapp.connections SET phase=$4,lease_token=NULL,lease_until=NULL,
+      qr_code=NULL,qr_expires_at=NULL,error_code=$5,
+      desired_running=CASE WHEN $4 IN ('expired','failed') THEN false ELSE desired_running END
+      WHERE tenant_id=$1 AND account_id=$2 AND lease_token=$3`,
+      [...accountScope(binding), token, phase, errorCode ?? null],
+    );
   }
 
   private lockKey(binding: WhatsAppBinding): string {
