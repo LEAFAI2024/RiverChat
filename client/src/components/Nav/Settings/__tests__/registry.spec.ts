@@ -55,8 +55,8 @@ describe('settings registry', () => {
     expect(entry?.show?.(settingsContext)).toBe(false);
     expect(tab?.show?.(settingsContext)).toBe(false);
   });
-  it('makes private mailbox setup available in its own Email settings tab', () => {
-    const entry = registry.find((setting) => setting.id === 'privateEmailConnection');
+  it('makes the separate Email settings page available to every role', () => {
+    const entry = registry.find((setting) => setting.id === 'emailSettings');
     const tab = TABS.find((setting) => setting.id === 'email');
     expect(entry).toMatchObject({ tab: 'email', section: 'email' });
     expect(entry?.show).toBeUndefined();
@@ -65,13 +65,6 @@ describe('settings registry', () => {
   it('has unique ids', () => {
     const ids = registry.map((e) => e.id);
     expect(new Set(ids).size).toBe(ids.length);
-  });
-
-  it('shows company mailbox management to admins only', () => {
-    const entry = registry.find((setting) => setting.id === 'companyMailboxes');
-    expect(entry).toMatchObject({ tab: 'email', section: 'email' });
-    expect(entry?.show?.(settingsContext)).toBe(false);
-    expect(entry?.show?.({ ...settingsContext, isAdmin: true })).toBe(true);
   });
 
   it('shows role and member management to admins only', () => {

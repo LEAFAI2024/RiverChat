@@ -150,9 +150,12 @@ it('preserves existing group users when an administrator reassigns a mailbox', a
   renderPage();
 
   fireEvent.click(await screen.findByRole('button', { name: 'com_ui_edit' }));
+  await screen.findByRole('option', { name: 'Hillcrest' });
   fireEvent.change(screen.getByLabelText('com_ui_company_mailbox_assign_group'), {
     target: { value: 'group-1' },
   });
+  expect(screen.getByLabelText('com_ui_company_mailbox_assign_group')).toHaveValue('group-1');
+  await waitFor(() => expect(mockListMembers).toHaveBeenCalledWith('group-1', 100, 0));
   const existingUser = await screen.findByLabelText('Existing User (existing@example.com)');
   expect(existingUser).toBeChecked();
   fireEvent.click(screen.getByLabelText('New User (new@example.com)'));

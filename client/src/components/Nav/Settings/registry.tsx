@@ -31,7 +31,6 @@ import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
 import { ArchiveAllChats } from '../SettingsTabs/Data/ArchiveAllChats';
-import CompanyMailboxes from '../SettingsTabs/Email/CompanyMailboxes';
 import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
 import { EngineSTTSetting, EngineTTSSetting } from './SpeechControls';
@@ -41,10 +40,10 @@ import RoleManagement from '../SettingsTabs/General/RoleManagement';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
 import AdvancedPrompts from '../SettingsTabs/Chat/AdvancedPrompts';
 import DuringRunAction from '../SettingsTabs/Chat/DuringRunAction';
-import PrivateAccount from '../SettingsTabs/Email/PrivateAccount';
 import DeleteAccount from '../SettingsTabs/Account/DeleteAccount';
 import StatefulWorkspaceDefault from './StatefulWorkspaceDefault';
 import { ForkSettings } from '../SettingsTabs/Chat/ForkSettings';
+import EmailSettings from '../SettingsTabs/Email/EmailSettings';
 import ChatDirection from '../SettingsTabs/Chat/ChatDirection';
 import { DeleteCache } from '../SettingsTabs/Data/DeleteCache';
 import { ManageFiles } from '../SettingsTabs/Data/ManageFiles';
@@ -94,12 +93,12 @@ export const registry: SettingEntry[] = [
     Component: Connections,
   },
   {
-    id: 'privateEmailConnection',
+    id: 'emailSettings',
     tab: 'email',
     section: 'email',
     labelKey: 'com_ui_email_title',
-    keywords: ['email', 'mailbox', 'private', 'imap', 'roundcube'],
-    Component: PrivateAccount,
+    keywords: ['email', 'mailbox', 'private', 'company', 'roundcube'],
+    Component: EmailSettings,
   },
   // General · Appearance
   {
@@ -311,15 +310,6 @@ export const registry: SettingEntry[] = [
     keywords: ['admin', 'panel', 'dashboard'],
     Component: AdminPanel,
     show: (ctx) => ctx.adminPanelURL !== '',
-  },
-  {
-    id: 'companyMailboxes',
-    tab: 'email',
-    section: 'email',
-    labelKey: 'com_ui_company_mailboxes_title',
-    keywords: ['email', 'mail', 'company', 'mailboxes'],
-    Component: CompanyMailboxes,
-    show: (ctx) => ctx.isAdmin,
   },
   {
     id: 'roleManagement',
