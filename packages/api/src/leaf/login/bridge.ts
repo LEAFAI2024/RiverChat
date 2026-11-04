@@ -52,6 +52,8 @@ export interface BridgeLoginResult {
   expiresAt: Date;
 }
 
+export const MAX_LEAF_SESSION_TTL_MS: number = 3 * 365 * 24 * 60 * 60 * 1000;
+
 /** Separate from native authentication; both native user and bridge session are required. */
 export class LeafLoginBridge {
   constructor(private readonly options: LoginBridgeOptions) {
@@ -60,7 +62,7 @@ export class LeafLoginBridge {
       options.encryptionKey.length !== 32 ||
       !Number.isInteger(options.sessionTtlMs) ||
       options.sessionTtlMs < 60000 ||
-      options.sessionTtlMs > 7 * 86400000
+      options.sessionTtlMs > MAX_LEAF_SESSION_TTL_MS
     ) {
       throw new FoundationError('INVALID_BRIDGE_CONFIGURATION');
     }

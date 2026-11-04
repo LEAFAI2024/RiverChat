@@ -26,6 +26,7 @@ const commands = new Set([
   'reset-meili-sync',
   'migrate-search-tokens',
   'migrate-tenant-indexes',
+  'migrate-company-mailboxes-roundcube',
 ]);
 const root = path.resolve(__dirname, '..');
 const compose = path.join(root, 'infrastructure/runtime/compose.yaml');
@@ -97,6 +98,8 @@ function getMaintenanceSourceFiles(command) {
   ];
   if (command === 'delete-user') files.push('company-line-user-offboarding.js');
   if (command === 'migrate-tenant-indexes') files.push('../packages/data-schemas/dist/index.cjs');
+  if (command === 'migrate-company-mailboxes-roundcube')
+    files.push('../packages/data-schemas/dist/index.cjs');
   return files;
 }
 

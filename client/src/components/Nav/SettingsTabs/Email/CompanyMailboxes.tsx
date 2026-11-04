@@ -15,12 +15,6 @@ type Draft = Omit<CompanyMailboxInput, 'reason'> & { reason: string; active: boo
 const emptyDraft = (): Draft => ({
   displayName: '',
   emailAddress: '',
-  imapHost: '',
-  imapPort: 993,
-  imapSecure: true,
-  smtpHost: '',
-  smtpPort: 465,
-  smtpSecure: true,
   authUsername: '',
   authSecret: '',
   grants: [],
@@ -32,11 +26,31 @@ function getErrorKey(
   error: unknown,
 ):
   | 'com_ui_company_mailbox_audit_unavailable'
+  | 'com_ui_company_mailbox_credentials_rejected'
+  | 'com_ui_company_mailbox_credentials_required'
+  | 'com_ui_company_mailbox_identity_mismatch'
+  | 'com_ui_company_mailbox_login_username_invalid'
+  | 'com_ui_company_mailbox_provider_unavailable'
   | 'com_ui_company_mailbox_email_exists'
   | 'com_ui_company_mailbox_save_failed' {
   const code = (error as { response?: { data?: { error_code?: string } } })?.response?.data
     ?.error_code;
   if (code === 'COMPANY_MAILBOX_EMAIL_EXISTS') return 'com_ui_company_mailbox_email_exists';
+  if (code === 'COMPANY_MAILBOX_CREDENTIALS_REJECTED') {
+    return 'com_ui_company_mailbox_credentials_rejected';
+  }
+  if (code === 'COMPANY_MAILBOX_CREDENTIALS_REQUIRED') {
+    return 'com_ui_company_mailbox_credentials_required';
+  }
+  if (code === 'COMPANY_MAILBOX_IDENTITY_MISMATCH') {
+    return 'com_ui_company_mailbox_identity_mismatch';
+  }
+  if (code === 'COMPANY_MAILBOX_USERNAME_INVALID') {
+    return 'com_ui_company_mailbox_login_username_invalid';
+  }
+  if (code === 'COMPANY_MAILBOX_PROVIDER_UNAVAILABLE') {
+    return 'com_ui_company_mailbox_provider_unavailable';
+  }
   return code === 'COMPANY_MAILBOX_AUDIT_UNAVAILABLE'
     ? 'com_ui_company_mailbox_audit_unavailable'
     : 'com_ui_company_mailbox_save_failed';
@@ -124,12 +138,6 @@ export default function CompanyMailboxes() {
     setDraft({
       displayName: mailbox.displayName,
       emailAddress: mailbox.emailAddress,
-      imapHost: mailbox.imapHost,
-      imapPort: mailbox.imapPort,
-      imapSecure: mailbox.imapSecure,
-      smtpHost: mailbox.smtpHost,
-      smtpPort: mailbox.smtpPort,
-      smtpSecure: mailbox.smtpSecure,
       authUsername: mailbox.authUsername,
       authSecret: '',
       grants: mailbox.grants,
@@ -155,10 +163,12 @@ export default function CompanyMailboxes() {
     if (!draft) return;
     if (editingId) {
       const { reason, active, authSecret, ...fields } = draft;
+      const authUsername = fields.authUsername?.trim();
       save.mutate({
         id: editingId,
         input: {
           ...fields,
+          ...(authUsername ? { authUsername } : {}),
           ...(authSecret ? { authSecret } : {}),
           active,
           reason,
@@ -167,11 +177,16 @@ export default function CompanyMailboxes() {
       });
       return;
     }
-    save.mutate(draft);
+    const { authUsername, ...fields } = draft;
+    save.mutate({
+      ...fields,
+      ...(authUsername?.trim() ? { authUsername: authUsername.trim() } : {}),
+    });
   };
 
   const setField = <K extends keyof Draft>(key: K, value: Draft[K]) =>
     setDraft((current) => (current ? { ...current, [key]: value } : current));
+  const credentialAutoComplete = editingId ? 'current-password' : 'new-password';
 
   return (
     <section className="border-border-light space-y-3 border-t pt-4">
@@ -183,11 +198,12 @@ export default function CompanyMailboxes() {
           {localize('com_ui_company_mailboxes_description')}
         </p>
       </div>
-      {list.isLoading ? (
+      {list.isLoading && (
         <p role="status" className="text-text-secondary text-sm">
           {localize('com_ui_loading')}
         </p>
-      ) : list.isError ? (
+      )}
+      {list.isError && (
         <div className="space-y-2">
           <p role="alert" className="text-text-secondary text-sm">
             {localize('com_ui_company_mailbox_load_failed')}
@@ -196,7 +212,8 @@ export default function CompanyMailboxes() {
             {localize('com_ui_retry')}
           </Button>
         </div>
-      ) : (
+      )}
+      {!list.isLoading && !list.isError && (
         <div className="space-y-2">
           {list.data?.mailboxes.length ? (
             list.data.mailboxes.map((mailbox) => (
@@ -212,6 +229,13 @@ export default function CompanyMailboxes() {
                       0: mailbox.grants.reduce((count, grant) => count + grant.userIds.length, 0),
                     })}
                     {!mailbox.active ? ` · ${localize('com_ui_company_mailbox_inactive')}` : ''}
+                  </p>
+                  <p className="text-text-secondary text-xs">
+                    {localize(
+                      mailbox.connectionVerified
+                        ? 'com_ui_company_mailbox_connection_verified'
+                        : 'com_ui_company_mailbox_reconnect_required',
+                    )}
                   </p>
                 </div>
                 <Button variant="outline" size="sm" onClick={() => beginEdit(mailbox)}>
@@ -245,11 +269,6 @@ export default function CompanyMailboxes() {
               [
                 ['displayName', 'com_ui_company_mailbox_display_name', 'text'],
                 ['emailAddress', 'com_ui_company_mailbox_email', 'email'],
-                ['imapHost', 'com_ui_company_mailbox_imap_host', 'text'],
-                ['imapPort', 'com_ui_company_mailbox_imap_port', 'number'],
-                ['smtpHost', 'com_ui_company_mailbox_smtp_host', 'text'],
-                ['smtpPort', 'com_ui_company_mailbox_smtp_port', 'number'],
-                ['authUsername', 'com_ui_company_mailbox_username', 'text'],
                 ['authSecret', 'com_ui_company_mailbox_secret', 'password'],
               ] as const
             ).map(([key, label, type]) => (
@@ -259,41 +278,36 @@ export default function CompanyMailboxes() {
                   id={`company-mailbox-${key}`}
                   type={type}
                   required={key !== 'authSecret' || !editingId}
-                  autoComplete={key === 'authSecret' ? 'new-password' : 'off'}
+                  autoComplete={key === 'authSecret' ? credentialAutoComplete : 'off'}
                   value={draft[key]}
-                  onChange={(event) =>
-                    setField(
-                      key,
-                      (type === 'number'
-                        ? Number(event.target.value)
-                        : event.target.value) as Draft[typeof key],
-                    )
-                  }
+                  onChange={(event) => setField(key, event.target.value as Draft[typeof key])}
                 />
               </div>
             ))}
           </div>
-          <div className="flex flex-wrap gap-4">
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                aria-label={localize('com_ui_company_mailbox_imap_tls')}
-                checked={draft.imapSecure}
-                onCheckedChange={(checked) => setField('imapSecure', checked === true)}
-              />
-              {localize('com_ui_company_mailbox_imap_tls')}
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                aria-label={localize('com_ui_company_mailbox_smtp_tls')}
-                checked={draft.smtpSecure}
-                onCheckedChange={(checked) => setField('smtpSecure', checked === true)}
-              />
-              {localize('com_ui_company_mailbox_smtp_tls')}
-            </label>
-          </div>
           <p className="text-text-secondary text-xs">
-            {localize('com_ui_company_mailbox_secure_defaults')}
+            {localize('com_ui_company_mailbox_roundcube_verification')}
           </p>
+          <details className="border-border-light rounded-md border p-3">
+            <summary className="text-text-primary cursor-pointer text-sm font-medium">
+              {localize('com_ui_company_mailbox_advanced')}
+            </summary>
+            <div className="mt-3 space-y-1">
+              <Label htmlFor="company-mailbox-authUsername">
+                {localize('com_ui_company_mailbox_login_username')}
+              </Label>
+              <Input
+                id="company-mailbox-authUsername"
+                type="text"
+                autoComplete="off"
+                value={draft.authUsername}
+                onChange={(event) => setField('authUsername', event.target.value)}
+              />
+              <p className="text-text-secondary text-xs">
+                {localize('com_ui_company_mailbox_login_username_hint')}
+              </p>
+            </div>
+          </details>
           <div className="space-y-2">
             <Label htmlFor="company-mailbox-group">
               {localize('com_ui_company_mailbox_assign_group')}

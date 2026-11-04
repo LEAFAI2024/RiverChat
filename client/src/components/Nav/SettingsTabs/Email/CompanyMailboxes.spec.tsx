@@ -69,7 +69,7 @@ beforeEach(() => {
   mockUpdateMailbox.mockResolvedValue({ mailbox: { id: 'mailbox-1' } });
 });
 
-it('shows the empty state and creates an admin-managed mailbox with audit reason', async () => {
+it('shows a simple Roundcube mailbox form and creates an assigned company mailbox', async () => {
   renderPage();
 
   expect(await screen.findByText('com_ui_company_mailbox_empty')).toBeInTheDocument();
@@ -78,17 +78,19 @@ it('shows the empty state and creates an admin-managed mailbox with audit reason
   const values: Record<string, string> = {
     'company-mailbox-displayName': 'Community Services 1',
     'company-mailbox-emailAddress': 'community1@example.com',
-    'company-mailbox-imapHost': 'imap.example.com',
-    'company-mailbox-imapPort': '993',
-    'company-mailbox-smtpHost': 'smtp.example.com',
-    'company-mailbox-smtpPort': '465',
-    'company-mailbox-authUsername': 'community1@example.com',
     'company-mailbox-authSecret': 'app-password',
     'company-mailbox-reason': 'Initial company mailbox registration',
   };
   for (const [id, value] of Object.entries(values)) {
     fireEvent.change(document.getElementById(id) as HTMLInputElement, { target: { value } });
   }
+  expect([...document.querySelectorAll('input')].map((input) => input.id).sort()).toEqual([
+    'company-mailbox-authSecret',
+    'company-mailbox-authUsername',
+    'company-mailbox-displayName',
+    'company-mailbox-emailAddress',
+    'company-mailbox-reason',
+  ]);
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
 
   await waitFor(() => expect(mockCreateMailbox).toHaveBeenCalledTimes(1));
@@ -101,6 +103,7 @@ it('shows the empty state and creates an admin-managed mailbox with audit reason
       grants: [],
     }),
   );
+  expect(mockCreateMailbox.mock.calls[0][0]).not.toHaveProperty('authUsername');
 });
 
 it('surfaces mailbox list failures with a retry action', async () => {
@@ -119,14 +122,9 @@ it('preserves existing group users when an administrator reassigns a mailbox', a
         id: 'mailbox-1',
         displayName: 'Community Services 1',
         emailAddress: 'community1@example.com',
-        imapHost: 'imap.example.com',
-        imapPort: 993,
-        imapSecure: true,
-        smtpHost: 'smtp.example.com',
-        smtpPort: 465,
-        smtpSecure: true,
         authUsername: 'community1@example.com',
         credentialPresent: true,
+        connectionVerified: true,
         grants: [{ groupId: 'group-1', userIds: ['user-1'] }],
         grantHistory: [],
         active: true,

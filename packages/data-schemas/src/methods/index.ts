@@ -30,6 +30,19 @@ import type { TodoMethods } from './todo';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
 import { createScheduleMCPConsentStorage } from './scheduleConsent';
 import { createCompanyMailboxMethods } from './companyMailbox';
+import { guardCompanyMailboxWrites } from './companyMailboxGuard';
+import { createMailboxWriteFence } from './mailboxWriteFence';
+import { createPrivateMailboxMethods } from './privateMailbox';
+import { guardPrivateMailboxWrites } from './privateMailboxGuard';
+import {
+  createMailboxAddressClaimMethods,
+  type MailboxAddressClaimMethods,
+} from './mailboxAddressClaim';
+export {
+  canonicalizeMailboxAddress,
+  MailboxAddressClaimUnavailableError,
+} from './mailboxAddressClaim';
+export type { MailboxAddressClaimMethods } from './mailboxAddressClaim';
 import { createNextcloudFileResourceMethods } from './nextcloudFileResource';
 import type {
   NextcloudFileResourceMethods,
@@ -381,6 +394,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   AgentQueuedTurnMethods &
   NotebookMethods &
   CompanyMailboxMethods &
+  MailboxAddressClaimMethods &
   NextcloudFileResourceMethods &
   TodoMethods &
   WorkHandoffMethods &
@@ -392,7 +406,10 @@ export type AllMethods = ToolApprovalGrantStorage &
   MCPAuthorityMethods &
   InsightsMethods &
   UsageMetricsMethods &
-  ContextMetricsMethods;
+  ContextMetricsMethods & { privateMailboxes: PrivateMailboxMethods };
+
+/** Private mailbox methods are namespaced to keep their generic method names isolated. */
+export type PrivateMailboxMethods = ReturnType<typeof createPrivateMailboxMethods>;
 
 /** Dependencies injected from the api layer into createMethods */
 export interface CreateMethodsDeps {
@@ -412,6 +429,8 @@ export interface CreateMethodsDeps {
   getMCPAppMessageBudget?: () => Promise<number | undefined>;
   /** Recognizes agent skill IDs supplied by an external, non-database registry. */
   isExternalSkillId?: AgentDeps['isExternalSkillId'];
+  /** Authenticates the owner-bound sealed credential before it is persisted. */
+  verifyPrivateMailboxCredential?: Parameters<typeof createPrivateMailboxMethods>[1];
 }
 
 /**
@@ -624,11 +643,27 @@ export function createMethods(
     isExternalSkillId: deps.isExternalSkillId,
   };
   const agentMethods = createAgentMethods(mongoose, agentDeps);
+  const mailboxAddressClaimMethods = createMailboxAddressClaimMethods(mongoose);
+  const mailboxWriteFence = createMailboxWriteFence(mongoose);
+  const privateMailboxMethods = guardPrivateMailboxWrites(
+    createPrivateMailboxMethods(
+      mongoose,
+      deps.verifyPrivateMailboxCredential ?? (async () => false),
+    ),
+    mailboxAddressClaimMethods,
+    mailboxWriteFence,
+  );
   return {
     ...createUserMethods(mongoose, { getCache: deps.getCache }),
     ...createWorkspaceMethods(mongoose),
     ...createToolApprovalGrantMethods(mongoose),
-    ...createCompanyMailboxMethods(mongoose),
+    ...guardCompanyMailboxWrites(
+      mongoose,
+      createCompanyMailboxMethods(mongoose),
+      mailboxAddressClaimMethods,
+      mailboxWriteFence,
+    ),
+    ...mailboxAddressClaimMethods,
     ...createNextcloudFileResourceMethods(mongoose),
     ...createSessionMethods(mongoose),
     ...createTokenMethods(mongoose),
@@ -695,6 +730,7 @@ export function createMethods(
     ...createInsightsMethods(mongoose),
     ...createUsageMetricsMethods(mongoose),
     ...createContextMetricsMethods(mongoose),
+    privateMailboxes: privateMailboxMethods,
   };
 }
 

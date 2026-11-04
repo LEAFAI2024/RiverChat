@@ -28,5 +28,14 @@ describe('createMethods notebook and todo registration', () => {
         verifyWorkHandoffDraft: expect.any(Function),
       }),
     );
+    expect(methods.privateMailboxes).toEqual(
+      expect.objectContaining({
+        create: expect.any(Function),
+        find: expect.any(Function),
+        readCredential: expect.any(Function),
+        replaceCredential: expect.any(Function),
+        revoke: expect.any(Function),
+      }),
+    );
   });
 });

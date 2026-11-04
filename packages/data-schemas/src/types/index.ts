@@ -37,6 +37,7 @@ export * from './prompts';
 export * from './skill';
 export * from './skillSync';
 export * from './companyMailbox';
+export * from './mailboxAddressClaim';
 export * from './skillDeletion';
 export * from './triggerDelivery';
 export * from './queuedTurn';

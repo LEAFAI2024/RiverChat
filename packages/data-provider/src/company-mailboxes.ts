@@ -16,14 +16,9 @@ export interface CompanyMailboxSummary {
   id: string;
   displayName: string;
   emailAddress: string;
-  imapHost: string;
-  imapPort: number;
-  imapSecure: boolean;
-  smtpHost: string;
-  smtpPort: number;
-  smtpSecure: boolean;
   authUsername: string;
   credentialPresent: boolean;
+  connectionVerified: boolean;
   grants: CompanyMailboxGrant[];
   grantHistory: CompanyMailboxGrantEvent[];
   active: boolean;
@@ -32,8 +27,14 @@ export interface CompanyMailboxSummary {
 
 export type CompanyMailboxInput = Omit<
   CompanyMailboxSummary,
-  'id' | 'credentialPresent' | 'grantHistory' | 'active' | 'revision'
-> & { authSecret: string; reason: string };
+  | 'id'
+  | 'authUsername'
+  | 'credentialPresent'
+  | 'connectionVerified'
+  | 'grantHistory'
+  | 'active'
+  | 'revision'
+> & { authUsername?: string; authSecret: string; reason: string };
 
 export type CompanyMailboxUpdate = Partial<Omit<CompanyMailboxInput, 'reason'>> & {
   active?: boolean;

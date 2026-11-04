@@ -11,14 +11,9 @@ function mailboxDoc(overrides: Record<string, unknown> = {}) {
     tenantId: 'tenant-a',
     displayName: 'Community Service 1',
     emailAddress: 'service1@example.com',
-    imapHost: 'imap.example.com',
-    imapPort: 993,
-    imapSecure: true,
-    smtpHost: 'smtp.example.com',
-    smtpPort: 465,
-    smtpSecure: true,
-    authUsername: 'service1',
+    authUsername: 'service1@example.com',
     credentialPresent: true,
+    connectionVerified: true,
     grants: [],
     grantHistory: [],
     active: true,
@@ -59,6 +54,16 @@ function setup(overrides: Partial<AdminCompanyMailboxDeps> = {}) {
       .fn()
       .mockResolvedValue([{ id: userId.toString(), name: '', email: '' }]),
     encryptSecret: jest.fn((secret: string) => `encrypted:${secret}`),
+    verifyCredentials: jest.fn().mockResolvedValue({
+      ok: true,
+      identity: {
+        username: 'service1@example.com',
+        storageHost: 'mail.example.com',
+        storagePort: 993,
+        storageSecurity: 'ssl',
+      },
+    }),
+    newMailboxId: jest.fn(() => new Types.ObjectId().toString()),
     recordAuditEntry: jest.fn().mockResolvedValue(null),
     auditFailClosed: true,
     ...overrides,
@@ -79,17 +84,18 @@ function setup(overrides: Partial<AdminCompanyMailboxDeps> = {}) {
 const validBody = (groupId: Types.ObjectId, userId: Types.ObjectId) => ({
   displayName: 'Community Service 1',
   emailAddress: 'service1@example.com',
-  imapHost: 'imap.example.com',
-  imapPort: 993,
-  imapSecure: true,
-  smtpHost: 'smtp.example.com',
-  smtpPort: 465,
-  smtpSecure: true,
-  authUsername: 'service1',
+  authUsername: 'service1@example.com',
   authSecret: 'plaintext-secret',
   reason: 'Initial company mailbox setup',
   grants: [{ groupId: groupId.toString(), userIds: [userId.toString()] }],
 });
+
+const companyIdentity = {
+  username: 'service1@example.com',
+  storageHost: 'mail.example.com',
+  storagePort: 993,
+  storageSecurity: 'ssl' as const,
+};
 
 describe('admin company mailbox handlers', () => {
   it('fails closed when tenant context is absent before entering tenant-scoped storage', () => {
@@ -148,6 +154,25 @@ describe('admin company mailbox handlers', () => {
     });
   });
 
+  it.each([
+    ['COMPANY_MAILBOX_ADDRESS_CONFLICT', 409, 'COMPANY_MAILBOX_EMAIL_EXISTS'],
+    ['MAILBOX_WRITE_FENCE_UNAVAILABLE', 503, 'COMPANY_MAILBOX_WRITE_UNAVAILABLE'],
+  ])(
+    'maps guarded write failure %s without exposing its details',
+    async (code, status, errorCode) => {
+      const context = setup({
+        createCompanyMailbox: jest.fn().mockRejectedValue({ code, message: 'secret' }),
+      });
+      context.req.body = validBody(
+        context.groupId,
+        context.userId,
+      ) as unknown as typeof context.req.body;
+      await context.handlers.create(context.req, context.res);
+      expect(context.status).toHaveBeenCalledWith(status);
+      expect(context.json).toHaveBeenCalledWith({ success: false, error_code: errorCode });
+    },
+  );
+
   it('lists only the current tenant groups with bounded pagination', async () => {
     const context = setup();
     context.req.query = { limit: '500', offset: '2' } as typeof context.req.query;
@@ -180,7 +205,7 @@ describe('admin company mailbox handlers', () => {
         memberIds: [new Types.ObjectId().toString()],
       }),
     });
-    context.req.params.id = context.groupId.toString();
+    (context.req.params as { id?: string }).id = context.groupId.toString();
 
     await context.handlers.listGroupMembers(context.req, context.res);
 
@@ -197,7 +222,7 @@ describe('admin company mailbox handlers', () => {
     (context.deps.findCompanyMailboxGroupMembers as jest.Mock).mockResolvedValue([
       { id: context.userId.toString(), name: 'A. User', email: 'a@example.com' },
     ]);
-    context.req.params.id = context.groupId.toString();
+    (context.req.params as { id?: string }).id = context.groupId.toString();
     context.req.query = { limit: '10', offset: '0' } as typeof context.req.query;
 
     await context.handlers.listGroupMembers(context.req, context.res);
@@ -215,7 +240,7 @@ describe('admin company mailbox handlers', () => {
     });
   });
 
-  it('creates a stable mailbox, stores only an encrypted secret and audits initial grants', async () => {
+  it('verifies Roundcube credentials before storing an encrypted company mailbox', async () => {
     const context = setup();
     context.req.body = validBody(
       context.groupId,
@@ -224,15 +249,32 @@ describe('admin company mailbox handlers', () => {
 
     await context.handlers.create(context.req, context.res);
 
-    expect(context.deps.encryptSecret).toHaveBeenCalledWith('plaintext-secret');
+    const credentialBundle = JSON.stringify({
+      version: 1,
+      emailAddress: 'service1@example.com',
+      authUsername: 'service1@example.com',
+      password: 'plaintext-secret',
+      identity: companyIdentity,
+    });
+    expect(context.deps.verifyCredentials).toHaveBeenCalledWith(
+      'service1@example.com',
+      'plaintext-secret',
+      'service1@example.com',
+    );
+    expect(context.deps.encryptSecret).toHaveBeenCalledWith(credentialBundle);
     expect(context.deps.findCompanyMailboxGroupMembers).toHaveBeenCalledWith('tenant-a', [
       context.userId.toString(),
     ]);
+    expect(context.deps.newMailboxId).toHaveBeenCalledTimes(1);
     expect(context.deps.createCompanyMailbox).toHaveBeenCalledWith(
       expect.objectContaining({
         displayName: 'Community Service 1',
         emailAddress: 'service1@example.com',
-        encryptedAuthSecret: 'encrypted:plaintext-secret',
+        authUsername: 'service1@example.com',
+        encryptedAuthSecret: `encrypted:${credentialBundle}`,
+        connectionIdentity: companyIdentity,
+        connectionVerified: true,
+        roundcubeConfigVersion: 1,
         grants: [{ groupId: context.groupId.toString(), userIds: [context.userId.toString()] }],
         grantHistory: [
           expect.objectContaining({
@@ -249,6 +291,88 @@ describe('admin company mailbox handlers', () => {
     expect(response).not.toContain('plaintext-secret');
     expect(response).not.toContain('encrypted:plaintext-secret');
     expect(response).toContain('credentialPresent');
+  });
+
+  it('rejects invalid Roundcube credentials without storing a company mailbox', async () => {
+    const context = setup({
+      verifyCredentials: jest.fn().mockResolvedValue({
+        ok: false,
+        code: 'EMAIL_CREDENTIAL_REJECTED',
+      }),
+    });
+    context.req.body = validBody(
+      context.groupId,
+      context.userId,
+    ) as unknown as typeof context.req.body;
+
+    await context.handlers.create(context.req, context.res);
+
+    expect(context.status).toHaveBeenCalledWith(422);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'COMPANY_MAILBOX_CREDENTIALS_REJECTED',
+    });
+    expect(context.deps.encryptSecret).not.toHaveBeenCalled();
+    expect(context.deps.createCompanyMailbox).not.toHaveBeenCalled();
+  });
+
+  it('requires fresh credentials before changing the email address or login name', async () => {
+    const current = mailboxDoc({ revision: 3 });
+    const context = setup({ findCompanyMailboxById: jest.fn().mockResolvedValue(current) });
+    (context.req.params as { id?: string }).id = current.id;
+    context.req.body = {
+      expectedRevision: 3,
+      reason: 'Update mailbox login',
+      emailAddress: 'new-address@example.com',
+    } as unknown as typeof context.req.body;
+
+    await context.handlers.update(context.req, context.res);
+
+    expect(context.status).toHaveBeenCalledWith(400);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'COMPANY_MAILBOX_CREDENTIALS_REQUIRED',
+    });
+    expect(context.deps.verifyCredentials).not.toHaveBeenCalled();
+    expect(context.deps.updateCompanyMailbox).not.toHaveBeenCalled();
+  });
+
+  it('verifies updated Roundcube credentials against the normalized mailbox identity', async () => {
+    const current = mailboxDoc({ revision: 3 });
+    const customIdentity = { ...companyIdentity, username: 'custom-login' };
+    const context = setup({
+      findCompanyMailboxById: jest.fn().mockResolvedValue(current),
+      verifyCredentials: jest.fn().mockResolvedValue({ ok: true, identity: customIdentity }),
+    });
+    (context.req.params as { id?: string }).id = current.id;
+    context.req.body = {
+      expectedRevision: 3,
+      reason: 'Update mailbox credentials',
+      emailAddress: 'NEW-address@example.com',
+      authUsername: 'custom-login',
+      authSecret: 'new-password',
+    } as unknown as typeof context.req.body;
+
+    await context.handlers.update(context.req, context.res);
+
+    expect(context.deps.verifyCredentials).toHaveBeenCalledWith(
+      'new-address@example.com',
+      'new-password',
+      'custom-login',
+    );
+    expect(context.deps.updateCompanyMailbox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fields: expect.objectContaining({
+          emailAddress: 'new-address@example.com',
+          authUsername: 'custom-login',
+          connectionIdentity: customIdentity,
+          connectionVerified: true,
+          roundcubeConfigVersion: 1,
+          encryptedAuthSecret: expect.stringContaining('new-password'),
+        }),
+      }),
+    );
+    expect(JSON.stringify(context.json.mock.calls[0][0])).not.toContain('new-password');
   });
 
   it('rejects users outside the selected group without writing a mailbox', async () => {
@@ -425,7 +549,7 @@ describe('admin company mailbox handlers', () => {
     const context = setup({
       findCompanyMailboxById: jest.fn().mockResolvedValue(mailboxDoc({ revision: 4 })),
     });
-    context.req.params.id = new Types.ObjectId().toString();
+    (context.req.params as { id?: string }).id = new Types.ObjectId().toString();
     context.req.body = {
       expectedRevision: 3,
       reason: 'Concurrent staff handover',
@@ -447,11 +571,12 @@ describe('admin company mailbox handlers', () => {
       findCompanyMailboxById: jest.fn().mockResolvedValue(mailboxDoc({ revision: 4 })),
       updateCompanyMailbox: jest.fn().mockRejectedValue({ code: 11000 }),
     });
-    context.req.params.id = new Types.ObjectId().toString();
+    (context.req.params as { id?: string }).id = new Types.ObjectId().toString();
     context.req.body = {
       expectedRevision: 4,
       reason: 'Correct mailbox address',
       emailAddress: 'already-used@example.com',
+      authSecret: 'new-credential',
     } as unknown as typeof context.req.body;
 
     await context.handlers.update(context.req, context.res);

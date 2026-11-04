@@ -13,9 +13,7 @@ type CompanyEmailRequest = Request & {
 };
 
 type CompanyEmailRole = {
-  permissions?: Partial<
-    Record<PermissionTypes, Partial<Record<Permissions, boolean>>>
-  >;
+  permissions?: Partial<Record<PermissionTypes, Partial<Record<Permissions, boolean>>>>;
 } | null;
 
 export interface CompanyEmailHandlerDeps {
@@ -25,9 +23,7 @@ export interface CompanyEmailHandlerDeps {
     tenantId: string,
     userId: string,
   ) => Promise<AssignedCompanyMailbox[]>;
-  findGroupById: (
-    id: string,
-  ) => Promise<{ tenantId?: string; memberIds?: string[] } | null>;
+  findGroupById: (id: string) => Promise<{ tenantId?: string; memberIds?: string[] } | null>;
   logError: (message: string, metadata?: ReturnType<typeof getSafeErrorMetadata>) => void;
 }
 
@@ -73,7 +69,7 @@ export function createCompanyEmailHandlers(deps: CompanyEmailHandlerDeps): {
     }
     try {
       const role = await deps.getRoleByName(roleName);
-      const permission = role?.permissions?.[PermissionTypes.NEXTCLOUD_EMAIL];
+      const permission = role?.permissions?.[PermissionTypes.LEAF_EMAIL];
       if (permission?.[Permissions.USE] === true && permission[Permissions.READ] === true) {
         return next();
       }
@@ -120,7 +116,10 @@ export function createCompanyEmailHandlers(deps: CompanyEmailHandlerDeps): {
       );
       return res.status(200).json({ mailboxes: visible.filter((item) => item !== null) });
     } catch (error) {
-      deps.logError('[companyEmail] Failed to list assigned mailboxes', getSafeErrorMetadata(error));
+      deps.logError(
+        '[companyEmail] Failed to list assigned mailboxes',
+        getSafeErrorMetadata(error),
+      );
       return res.status(500).json({ success: false, error_code: 'COMPANY_MAILBOX_LIST_FAILED' });
     }
   }

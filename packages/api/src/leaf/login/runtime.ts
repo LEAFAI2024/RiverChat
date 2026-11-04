@@ -38,6 +38,7 @@ import type { WorkspaceSessionResolver } from '../../workspace/session';
 import type { WhatsAppPhotoEvidence } from '../whatsapp/photoEvidence';
 import type { LeafFeatureDependencies } from '../features/permissions';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
+import type { LeafPrivateEmailHostOptions } from '../email/runtime';
 import type { VoiceConversationIdentity } from '../../voice/http';
 import type { CommunityToolPort } from '../work/community-tools';
 import type { LeafWorkAssistantSummary } from '../work/service';
@@ -117,6 +118,7 @@ import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { readOwnedWhatsAppPhoto } from '../whatsapp/photoSource';
 import { LeafTaskMutationService } from '../work/task-mutations';
+import { createLeafPrivateEmailRuntime } from '../email/runtime';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
 import { LeafCompanyFormClient } from '../company-data/client';
@@ -295,6 +297,7 @@ export interface LeafRuntimeOptions
     ) => Promise<boolean>;
     audit: Pick<AuditLogMethods, 'recordAuditEntry'>;
   };
+  privateEmail?: LeafPrivateEmailHostOptions;
 }
 
 export function requiredLeafAccessSecret(env: Record<string, string | undefined>): string {
@@ -623,6 +626,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       findNativeUser: findNativeUserInSystem,
     }),
   });
+  const privateEmail = options.privateEmail
+    ? createLeafPrivateEmailRuntime({ ...options.privateEmail, bridge, requireAuth })
+    : undefined;
   const roleScope = createVerifiedLeafRoleScopeResolver({
     tenantId,
     resolveContext: (userId, sessionId) => bridge.context(userId, sessionId),
@@ -1860,6 +1866,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   };
   const router = Router();
   router.use(createLeafFeatureRouteGate(requireAuth, featureDependencies));
+  if (privateEmail) {
+    router.use('/email/private/connect', privateEmail.connectRouter);
+    router.use('/email/private/mailboxes', privateEmail.mailboxesRouter);
+    router.use('/email/private', privateEmail.readRouter);
+  }
   router.use(
     '/rc',
     createRcRuntimeRouter({

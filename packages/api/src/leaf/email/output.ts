@@ -1,0 +1,46 @@
+import { createHash } from 'node:crypto';
+import type { PrivateEmailActor, PrivateEmailReadResult } from './private';
+import type { PrivateEmailToolInput } from './input';
+import { privateEmailResponses } from './input';
+
+/** The hash describes the exact validated response; it is not an IMAP message revision. */
+export function privateEmailEnvelope(
+  actor: PrivateEmailActor,
+  mailboxId: string,
+  input: PrivateEmailToolInput,
+  result: Extract<PrivateEmailReadResult<unknown>, { ok: true }>,
+) {
+  if (
+    result.source.classification !== 'private_personal' ||
+    result.source.tenantId !== actor.tenantId ||
+    result.source.ownerUserId !== actor.userId ||
+    result.source.mailboxId !== mailboxId ||
+    !Number.isSafeInteger(result.source.mailboxRevision) ||
+    result.source.mailboxRevision < 1
+  ) {
+    return null;
+  }
+  const parsed = privateEmailResponses[input.operation].safeParse(result.value);
+  if (!parsed.success) return null;
+  if (
+    input.operation === 'read' &&
+    'message' in parsed.data &&
+    parsed.data.message.uid !== input.uid
+  ) {
+    return null;
+  }
+  const data = parsed.data;
+  const responseSha256 = createHash('sha256').update(JSON.stringify(data)).digest('hex');
+  return {
+    data,
+    source: {
+      classification: 'private_personal' as const,
+      tenantId: actor.tenantId,
+      ownerUserId: actor.userId,
+      mailboxId,
+      mailboxRevision: result.source.mailboxRevision,
+      responseSha256,
+      ...(input.operation === 'read' ? { folder: input.folder, messageUid: input.uid } : {}),
+    },
+  };
+}

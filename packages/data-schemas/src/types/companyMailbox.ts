@@ -28,19 +28,21 @@ export interface CompanyMailboxGrantEventDTO {
   occurredAt: string;
 }
 
+export interface CompanyMailboxProviderIdentity {
+  username: string;
+  storageHost: string;
+  storagePort: number;
+  storageSecurity: 'ssl' | 'imaps' | 'tls';
+}
+
 export interface CompanyMailboxAdminRecord {
   id: string;
   tenantId: string;
   displayName: string;
   emailAddress: string;
-  imapHost: string;
-  imapPort: number;
-  imapSecure: boolean;
-  smtpHost: string;
-  smtpPort: number;
-  smtpSecure: boolean;
   authUsername: string;
   credentialPresent: boolean;
+  connectionVerified: boolean;
   grants: CompanyMailboxGrantDTO[];
   grantHistory: CompanyMailboxGrantEventDTO[];
   active: boolean;
@@ -55,15 +57,13 @@ export interface ICompanyMailbox {
   tenantId?: string;
   displayName: string;
   emailAddress: string;
-  imapHost: string;
-  imapPort: number;
-  imapSecure: boolean;
-  smtpHost: string;
-  smtpPort: number;
-  smtpSecure: boolean;
   authUsername: string;
   encryptedAuthSecret: string;
   credentialPresent: boolean;
+  connectionIdentity?: CompanyMailboxProviderIdentity;
+  connectionVerified?: boolean;
+  /** Current Roundcube credential/config contract version. */
+  roundcubeConfigVersion?: 1;
   grants: CompanyMailboxGroupGrant[];
   grantHistory: CompanyMailboxGrantEvent[];
   active: boolean;
@@ -76,22 +76,9 @@ export interface ICompanyMailbox {
 
 export interface ICompanyMailboxDocument extends ICompanyMailbox, Document {}
 
-export type CompanyMailboxConnectionInput = Pick<
-  ICompanyMailbox,
-  | 'displayName'
-  | 'emailAddress'
-  | 'imapHost'
-  | 'imapPort'
-  | 'imapSecure'
-  | 'smtpHost'
-  | 'smtpPort'
-  | 'smtpSecure'
-  | 'authUsername'
-> & { authSecret: string };
-
 export type CompanyMailboxSummary = Omit<
   ICompanyMailbox,
-  'encryptedAuthSecret' | 'grantHistory'
+  'encryptedAuthSecret' | 'connectionIdentity' | 'grantHistory'
 > & {
   id: string;
   credentialPresent: boolean;

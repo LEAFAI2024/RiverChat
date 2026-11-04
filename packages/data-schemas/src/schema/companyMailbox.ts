@@ -21,20 +21,27 @@ const grantEventSchema = new Schema(
   { _id: false },
 );
 
+const providerIdentitySchema = new Schema(
+  {
+    username: { type: String, required: true, trim: true, maxlength: 1024 },
+    storageHost: { type: String, required: true, trim: true, maxlength: 255 },
+    storagePort: { type: Number, required: true, min: 1, max: 65535 },
+    storageSecurity: { type: String, required: true, enum: ['ssl', 'imaps', 'tls'] },
+  },
+  { _id: false },
+);
+
 const companyMailboxSchema: Schema<ICompanyMailboxDocument> = new Schema<ICompanyMailboxDocument>(
   {
     tenantId: { type: String, index: true },
     displayName: { type: String, required: true, trim: true, maxlength: 120 },
     emailAddress: { type: String, required: true, trim: true, lowercase: true, maxlength: 320 },
-    imapHost: { type: String, required: true, trim: true, maxlength: 255 },
-    imapPort: { type: Number, required: true, min: 1, max: 65535 },
-    imapSecure: { type: Boolean, required: true },
-    smtpHost: { type: String, required: true, trim: true, maxlength: 255 },
-    smtpPort: { type: Number, required: true, min: 1, max: 65535 },
-    smtpSecure: { type: Boolean, required: true },
     authUsername: { type: String, required: true, trim: true, maxlength: 320 },
     encryptedAuthSecret: { type: String, required: true, select: false },
     credentialPresent: { type: Boolean, required: true, default: true },
+    connectionIdentity: { type: providerIdentitySchema, required: false },
+    connectionVerified: { type: Boolean, required: false, default: false },
+    roundcubeConfigVersion: { type: Number, enum: [1], required: false },
     grants: { type: [grantSchema], default: [] },
     grantHistory: { type: [grantEventSchema], default: [] },
     active: { type: Boolean, required: true, default: true },

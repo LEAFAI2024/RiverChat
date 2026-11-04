@@ -1,11 +1,27 @@
 const express = require('express');
-const { createAdminCompanyMailboxRuntime } = require('@librechat/api');
+const {
+  createAdminCompanyMailboxRuntime,
+  createRoundcubeCredentialVerifier,
+} = require('@librechat/api');
 const { SystemCapabilities, tenantStorage } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
+const { Types } = require('mongoose');
 
 const router = express.Router();
+const roundcubeUrl = process.env.LEAF_EMAIL_ROUNDCUBE_URL;
+const verifyCredentials = roundcubeUrl
+  ? createRoundcubeCredentialVerifier({
+      baseUrl: roundcubeUrl,
+      fetch: (url, init) => globalThis.fetch(url, { ...init, signal: AbortSignal.timeout(20_000) }),
+      maxBodyBytes: 1024 * 1024,
+      maxCookieHeaderBytes: 16 * 1024,
+      maxIdentityAttempts: 3,
+    })
+  : async () => {
+      throw new Error('COMPANY_MAILBOX_PROVIDER_UNAVAILABLE');
+    };
 router.use((req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   next();
@@ -23,6 +39,8 @@ const handlers = createAdminCompanyMailboxRuntime(
     findCompanyMailboxGroupById: db.findCompanyMailboxGroupById,
     findCompanyMailboxGroupMembers: db.findCompanyMailboxGroupMembers,
     recordAuditEntry: db.recordAuditEntry,
+    verifyCredentials,
+    newMailboxId: () => new Types.ObjectId().toString(),
   },
   {
     CREDS_KEY: process.env.CREDS_KEY,

@@ -1,20 +1,27 @@
-import type { Model, Types } from 'mongoose';
+import type { Types } from 'mongoose';
 import type {
   CompanyMailboxAdminRecord,
   CompanyMailboxGrantDTO,
   CompanyMailboxGrantEventDTO,
+  CompanyMailboxProviderIdentity,
   ICompanyMailbox,
   ICompanyMailboxDocument,
 } from '~/types/companyMailbox';
-import type { IGroup } from '~/types/group';
-import type { IUser } from '~/types/user';
+import { createCompanyMailboxModel } from '~/models/companyMailbox';
+import { createGroupModel } from '~/models/group';
+import { createUserModel } from '~/models/user';
 
 export type CreateCompanyMailboxInput = Omit<
   CompanyMailboxAdminRecord,
   'id' | 'createdAt' | 'updatedAt' | 'credentialPresent' | 'grants' | 'grantHistory'
 > & {
+  /** Internal preallocated ID used when a shared address claim is acquired first. */
+  id?: string;
   encryptedAuthSecret: string;
   credentialPresent: boolean;
+  connectionIdentity: CompanyMailboxProviderIdentity;
+  connectionVerified: boolean;
+  roundcubeConfigVersion?: 1;
   grants?: CompanyMailboxGrantDTO[];
   grantHistory?: CompanyMailboxGrantEventDTO[];
 };
@@ -29,19 +36,16 @@ export type UpdateCompanyMailboxInput = {
       CompanyMailboxAdminRecord,
       | 'displayName'
       | 'emailAddress'
-      | 'imapHost'
-      | 'imapPort'
-      | 'imapSecure'
-      | 'smtpHost'
-      | 'smtpPort'
-      | 'smtpSecure'
       | 'authUsername'
       | 'credentialPresent'
+      | 'connectionVerified'
       | 'active'
     >
   > & {
     encryptedAuthSecret?: string;
     grants?: CompanyMailboxGrantDTO[];
+    connectionIdentity?: CompanyMailboxProviderIdentity;
+    roundcubeConfigVersion?: 1;
   };
   grantEvents?: CompanyMailboxGrantEventDTO[];
 };
@@ -104,14 +108,9 @@ function toAdminRecord(
     tenantId: row.tenantId,
     displayName: row.displayName,
     emailAddress: row.emailAddress,
-    imapHost: row.imapHost,
-    imapPort: row.imapPort,
-    imapSecure: row.imapSecure,
-    smtpHost: row.smtpHost,
-    smtpPort: row.smtpPort,
-    smtpSecure: row.smtpSecure,
     authUsername: row.authUsername,
     credentialPresent: Boolean(row.credentialPresent),
+    connectionVerified: row.connectionVerified === true,
     grants: (row.grants ?? []).map((grant) => ({
       groupId: grant.groupId.toString(),
       userIds: grant.userIds.map((userId) => userId.toString()),
@@ -159,13 +158,18 @@ function toGrantEvent(mongoose: typeof import('mongoose'), event: CompanyMailbox
 export function createCompanyMailboxMethods(
   mongoose: typeof import('mongoose'),
 ): CompanyMailboxMethods {
-  const Mailbox = mongoose.models.CompanyMailbox as Model<ICompanyMailboxDocument>;
-  const Group = mongoose.models.Group as Model<IGroup>;
-  const User = mongoose.models.User as Model<IUser>;
+  const Mailbox = createCompanyMailboxModel(mongoose);
+  const Group = createGroupModel(mongoose);
+  const User = createUserModel(mongoose);
 
   async function createCompanyMailbox(input: CreateCompanyMailboxInput) {
+    const { id, ...fields } = input;
+    if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id))) {
+      throw new TypeError('COMPANY_MAILBOX_OBJECT_ID_INVALID');
+    }
     const row = await Mailbox.create({
-      ...input,
+      ...fields,
+      ...(id ? { _id: toObjectId(mongoose, id) } : {}),
       createdBy: toObjectId(mongoose, input.createdBy),
       updatedBy: toObjectId(mongoose, input.updatedBy),
       grants: (input.grants ?? []).map((grant) => toGrant(mongoose, grant)),

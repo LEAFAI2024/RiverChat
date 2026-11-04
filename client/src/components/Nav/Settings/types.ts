@@ -1,6 +1,6 @@
 import { createElement } from 'react';
-import { MessageSquare, Info, Plug } from 'lucide-react';
 import { SettingsTabValues } from 'librechat-data-provider';
+import { MessageSquare, Info, Mail, Plug } from 'lucide-react';
 import { GearIcon, DataIcon, UserIcon, SpeechIcon } from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
@@ -8,6 +8,7 @@ import type { TranslationKeys } from '~/hooks';
 export type SettingsTab =
   | 'voiceEngine'
   | 'connections'
+  | 'email'
   | SettingsTabValues.GENERAL
   | SettingsTabValues.CHAT
   | SettingsTabValues.SPEECH
@@ -19,6 +20,7 @@ export type SettingsTab =
 export type SectionId =
   | 'voiceEngine'
   | 'whatsapp'
+  | 'email'
   | 'appearance'
   | 'layout'
   | 'notifications'
@@ -157,6 +159,12 @@ export const TABS: TabMeta[] = [
     icon: createElement(Plug, { className: 'icon-sm', 'aria-hidden': true }),
     sections: [{ id: 'whatsapp', labelKey: 'com_ui_whatsapp_title' }],
     show: (ctx) => ctx.isLeafProvider,
+  },
+  {
+    id: 'email',
+    labelKey: 'com_ui_email_title',
+    icon: createElement(Mail, { className: 'icon-sm', 'aria-hidden': true }),
+    sections: [{ id: 'email', labelKey: 'com_ui_email_title' }],
   },
   {
     id: SettingsTabValues.LANGFUSE,

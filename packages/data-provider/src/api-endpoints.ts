@@ -23,6 +23,11 @@ export const todos = (): string => `${BASE_URL}/api/todos`;
 export const workspace = (): string => `${BASE_URL}/api/workspace`;
 export const notebook = (): string => `${BASE_URL}/api/notebook`;
 export const actionLog = (): string => `${BASE_URL}/api/auth/leaf/actions`;
+export const leafPrivateEmailMailboxes = (): string =>
+  `${BASE_URL}/api/auth/leaf/email/private/mailboxes`;
+export const leafPrivateEmailConnect = (): string =>
+  `${BASE_URL}/api/auth/leaf/email/private/connect`;
+export const leafPrivateEmailRead = (): string => `${BASE_URL}/api/auth/leaf/email/private/read`;
 
 export const apiBaseUrl = () => BASE_URL;
 

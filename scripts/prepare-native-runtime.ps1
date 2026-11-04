@@ -468,7 +468,7 @@ try {
     LEAF_ACCESS_MCP_URL = $urls[0]
     LEAF_ACCESS_MCP_KEY = $token.Groups[1].Value
     LEAF_WORK_MCP_URL = 'https://kpidashboard.leaf.com.my/pms/mcp/ai-tools'
-    LEAF_SESSION_TTL_MS = '604800000'
+    LEAF_SESSION_TTL_MS = [string](3 * 365 * 24 * 60 * 60 * 1000)
     LEAF_WHATSAPP_MAX_RECEIVERS = '8'
     LEAF_WHATSAPP_BINDINGS = ConvertTo-Json -InputObject $bindings -Depth 5 -Compress
     LEAF_WORK_ASSISTANT_TOOLS = 'true'

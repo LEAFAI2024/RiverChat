@@ -4,6 +4,13 @@ export * from './common';
 export * from './crypto';
 export * from './schema';
 export * from './utils';
+export { createPrivateMailboxModel } from './models/privateMailbox';
+export { createMailboxAddressClaimModel } from './models/mailboxAddressClaim';
+export { createMailboxWriteFenceModel } from './models/mailboxWriteFence';
+export { createPrivateMailboxMethods } from './methods/privateMailbox';
+export { createGuardedPrivateMailboxMethods } from './methods/privateMailboxGuard';
+export { createMailboxClaimMigration } from './methods/mailboxMigration';
+export type { PrivateMailboxIdentity } from './types/privateMailbox';
 export {
   companyCapturedAccess,
   assertWhatsAppEngineSource,
@@ -68,6 +75,11 @@ export type {
   WhatsAppCompanyPolicyErrorCode,
 } from './methods/whatsappCompanyPolicy';
 export { createModels } from './models';
+export {
+  canonicalizeMailboxAddress,
+  createMailboxAddressClaimMethods,
+  MailboxAddressClaimUnavailableError,
+} from './methods/mailboxAddressClaim';
 export { createMemoryCoreMethods } from './methods/memorycore';
 export type * from './types/memorycore';
 export {
@@ -197,6 +209,7 @@ export {
 } from './config/tenantContext';
 export type { TenantContext, NativeDataScope } from './config/tenantContext';
 export {
+  assertCompanyMailboxMigrationTarget,
   MCPServerNameMigrationError,
   createMCPAuthorityLookupIndexes,
   dropSupersededTenantIndexes,
@@ -204,9 +217,13 @@ export {
   dropSupersededPromptGroupIndexes,
   backfillMCPServerNormalizedNames,
   backfillSearchTokens,
+  migrateCompanyMailboxesToRoundcube,
   warnOnMissingSearchTokens,
 } from './migrations';
-export type { SearchTokenBackfillResult } from './migrations';
+export type {
+  CompanyMailboxRoundcubeMigrationResult,
+  SearchTokenBackfillResult,
+} from './migrations';
 export {
   WhatsAppAccessStore,
   WhatsAppAccessError,

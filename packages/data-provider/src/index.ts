@@ -79,10 +79,14 @@ export {
   loginPage,
   registerPage,
   apiBaseUrl,
+  leafPrivateEmailConnect,
+  leafPrivateEmailMailboxes,
+  leafPrivateEmailRead,
   sharedFileDownload,
   buildLoginRedirectUrl,
 } from './api-endpoints';
 export { default as request } from './request';
+export * from './private-email';
 export * from './todo';
 export * from './notebook';
 export { dataService };

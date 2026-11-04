@@ -9,6 +9,8 @@ export enum QueryKeys {
   actionLog = 'actionLog',
   whatsappActionPhotoPreview = 'whatsappActionPhotoPreview',
   whatsappCompanySetup = 'whatsappCompanySetup',
+  leafPrivateEmailMailboxes = 'leafPrivateEmailMailboxes',
+  leafPrivateEmailRead = 'leafPrivateEmailRead',
   messagePageCursor = 'messagePageCursor',
   messagePageNewerCursor = 'messagePageNewerCursor',
   messageRecentIds = 'messageRecentIds',

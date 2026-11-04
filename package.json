@@ -145,6 +145,7 @@
     "migrate:terms-timestamp": "node config/maintenance.js migrate-terms-timestamp",
     "migrate:search-tokens": "node config/migrate-search-tokens.js",
     "migrate:search-tokens:dry-run": "node config/migrate-search-tokens.js --dry-run",
+    "migrate:company-mailboxes-roundcube": "node config/migrate-company-mailboxes-roundcube.js",
     "flush-cache": "node config/flush-cache.js",
     "migrate:agent-permissions:dry-run": "node config/maintenance.js migrate-agent-permissions --dry-run",
     "migrate:agent-permissions": "node config/maintenance.js migrate-agent-permissions",

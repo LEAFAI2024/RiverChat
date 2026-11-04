@@ -18,6 +18,7 @@ const {
   createWorkspaceSessionResolver,
   createLeafFeatureAuthorizer,
   createNativeInstructionImageOpener,
+  createPrivateEmailHostOptions,
 } = require('@librechat/api');
 const {
   CacheKeys,
@@ -51,6 +52,7 @@ const {
   getUserPrincipals,
   hasPermission,
   recordAuditEntry,
+  privateMailboxes,
 } = require('~/models');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { checkPermission } = require('~/server/services/PermissionService');
@@ -61,6 +63,16 @@ const getLogStores = require('~/cache/getLogStores');
 const middleware = require('~/server/middleware');
 const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+
+const privateEmail = createPrivateEmailHostOptions({
+  roundcubeUrl: process.env.LEAF_EMAIL_ROUNDCUBE_URL,
+  credentialKey: process.env.LEAF_EMAIL_CREDENTIAL_KEY,
+  runAsOwner: (owner, operation) =>
+    tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, operation),
+  privateMailboxes,
+  newMailboxId: () => new Types.ObjectId().toString(),
+  requireCsrf: middleware.requireSameOrigin,
+});
 
 module.exports = createLeafRuntime({
   getNativeTenantId: resolveNativeRequestTenantId,
@@ -95,6 +107,7 @@ module.exports = createLeafRuntime({
   },
   env: process.env,
   getWhatsAppRuntimeConfig: () => getAppConfig({ baseOnly: true }),
+  privateEmail,
   getRoleByName,
   handoff: {
     ...createWorkHandoffAuthority({

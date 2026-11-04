@@ -1,0 +1,100 @@
+import express from 'express';
+import type { Request, RequestHandler, Router } from 'express';
+import type { PrivateEmailActor, PrivateEmailReadResult } from './private';
+import type { PrivateEmailToolInput } from './input';
+import { FoundationError } from '../foundation/types';
+import { privateEmailReadSchema } from './input';
+import { privateEmailEnvelope } from './output';
+
+type Dependencies = {
+  requireAuth: RequestHandler;
+  /** Resolve from verified session and server-side selection, never from the request body. */
+  resolveContext: (request: Request) => Promise<{ actor: PrivateEmailActor; mailboxId: string }>;
+  read: (
+    actor: PrivateEmailActor,
+    mailboxId: string,
+    input: PrivateEmailToolInput,
+  ) => Promise<PrivateEmailReadResult<unknown>>;
+  maxBodyBytes: number;
+  maxResponseBytes: number;
+};
+
+/** Host must provide authentication, owner/project policy and a provider with bounded upstream reads. */
+export function createPrivateEmailReadRouter(deps: Dependencies): Router {
+  if (
+    !Number.isSafeInteger(deps.maxBodyBytes) ||
+    deps.maxBodyBytes <= 0 ||
+    !Number.isSafeInteger(deps.maxResponseBytes) ||
+    deps.maxResponseBytes <= 0
+  ) {
+    throw new Error('EMAIL_CONFIGURATION_INVALID');
+  }
+  const router = express.Router();
+  router.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  router.post(
+    '/read',
+    deps.requireAuth,
+    express.json({ limit: deps.maxBodyBytes }),
+    async (req, res) => {
+      if (Buffer.byteLength(JSON.stringify(req.body) ?? '', 'utf8') > deps.maxBodyBytes) {
+        res.status(413).json({ code: 'EMAIL_REQUEST_TOO_LARGE' });
+        return;
+      }
+      const input = privateEmailReadSchema.safeParse(req.body);
+      if (!input.success) {
+        res.status(400).json({ code: 'EMAIL_REQUEST_INVALID' });
+        return;
+      }
+      try {
+        const { actor, mailboxId } = await deps.resolveContext(req);
+        if (actor.surface !== 'human') {
+          res.status(403).json({ code: 'EMAIL_ACCESS_DENIED' });
+          return;
+        }
+        const result = await deps.read(actor, mailboxId, input.data);
+        if (!result.ok) {
+          res.status(403).json({ code: result.error.code });
+          return;
+        }
+        const payload = privateEmailEnvelope(actor, mailboxId, input.data, result);
+        if (!payload) {
+          res.status(502).json({ code: 'EMAIL_RESPONSE_INVALID' });
+          return;
+        }
+        if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > deps.maxResponseBytes) {
+          res.status(502).json({ code: 'EMAIL_RESPONSE_TOO_LARGE' });
+          return;
+        }
+        res.status(200).json(payload);
+      } catch (error) {
+        if (error instanceof FoundationError && error.code === 'SESSION_INVALID') {
+          res.status(401).json({ code: 'EMAIL_SESSION_REQUIRED' });
+          return;
+        }
+        if (error instanceof Error && error.message === 'EMAIL_MAILBOX_SELECTION_REQUIRED') {
+          res.status(400).json({ code: 'EMAIL_MAILBOX_SELECTION_REQUIRED' });
+          return;
+        }
+        res.status(503).json({ code: 'EMAIL_READ_FAILED' });
+      }
+    },
+  );
+  router.use(
+    (error: unknown, _req: Request, res: express.Response, _next: express.NextFunction) => {
+      const type = error && typeof error === 'object' && 'type' in error ? error.type : undefined;
+      if (type === 'entity.too.large') {
+        res.status(413).json({ code: 'EMAIL_REQUEST_TOO_LARGE' });
+        return;
+      }
+      if (type === 'entity.parse.failed') {
+        res.status(400).json({ code: 'EMAIL_REQUEST_INVALID' });
+        return;
+      }
+      res.status(500).json({ code: 'EMAIL_READ_FAILED' });
+    },
+  );
+  return router;
+}

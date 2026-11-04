@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import { Button } from '@librechat/client';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { PermissionTypes, roundcubeUrlSchema } from 'librechat-data-provider';
+import { usePrivateEmailMailboxes } from '~/data-provider/Leaf/privateEmail';
 import FeatureAccess from '~/components/Leaf/FeatureAccess';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
+import PrivateInbox from './PrivateInbox';
 
 type RoundcubeMessage = {
   type: string;
@@ -12,7 +16,26 @@ type RoundcubeMessage = {
   username?: string | null;
 };
 
-type FrameStatus = 'checking' | 'ready' | 'logging-out' | 'error';
+function getReturnToChat(state: unknown): string {
+  if (!state || typeof state !== 'object' || !('returnTo' in state)) {
+    return '/c/new';
+  }
+  const returnTo = state.returnTo;
+  if (typeof returnTo !== 'string') {
+    return '/c/new';
+  }
+  try {
+    const target = new URL(returnTo, window.location.origin);
+    if (target.origin === window.location.origin && target.pathname.startsWith('/c/')) {
+      return `${target.pathname}${target.search}${target.hash}`;
+    }
+  } catch (_error) {
+    return '/c/new';
+  }
+  return '/c/new';
+}
+
+type FrameStatus = 'checking' | 'ready' | 'logging-out' | 'login-required' | 'error';
 
 const SESSION_OWNER_KEY = 'riverchat-roundcube-session';
 const LOGOUT_TIMEOUT_MS = 10_000;
@@ -79,14 +102,21 @@ function probeRoundcube(
   );
 }
 
-export default function EmailWorkspace() {
+function EmailWorkspaceContent() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const returnToChat = getReturnToChat(location.state);
   const localize = useLocalize();
   const localizeRef = useRef(localize);
   localizeRef.current = localize;
-  const { user } = useAuthContext();
+  const { isAuthenticated, user } = useAuthContext();
+  const { data: privateMailboxList } = usePrivateEmailMailboxes(user?.id, !!user?.id);
+  const privateMailboxes = privateMailboxList?.mailboxes ?? [];
+  const privateMailboxId = privateMailboxes[0]?.id;
   const { data, isLoading, isError } = useGetStartupConfig();
   const url = data?.interface?.roundcubeUrl;
   const userId = user?.id;
+  const userEmail = user?.email?.trim().toLowerCase();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const pendingLogoutRef = useRef<string | null>(null);
   const restoreOwnerAfterCancelRef = useRef<string | null>(null);
@@ -97,7 +127,7 @@ export default function EmailWorkspace() {
   const [frameRevision, setFrameRevision] = useState(0);
 
   useEffect(() => {
-    if (!userId || !url || !hasIsolatedRoundcubeOrigin(url)) {
+    if (privateMailboxId || !userId || !url || !hasIsolatedRoundcubeOrigin(url)) {
       setReadyOwner(null);
       setFrameStatus('checking');
       return;
@@ -117,10 +147,10 @@ export default function EmailWorkspace() {
       }
       pendingLogoutRef.current = null;
     };
-  }, [url, userId]);
+  }, [privateMailboxId, url, userId]);
 
   useEffect(() => {
-    if (!userId || !url || !hasIsolatedRoundcubeOrigin(url)) {
+    if (privateMailboxId || !userId || !url || !hasIsolatedRoundcubeOrigin(url)) {
       return;
     }
 
@@ -162,17 +192,21 @@ export default function EmailWorkspace() {
         }
         const storedSession = readRoundcubeSession();
         if (event.data.task === 'login') {
-          writeRoundcubeSession(expectedOwner, null);
-          setReadyOwner(userId);
-          setFrameStatus('ready');
+          window.sessionStorage.removeItem(SESSION_OWNER_KEY);
+          setReadyOwner(null);
+          setFrameStatus('login-required');
         } else if (event.data.task === 'mail' && typeof event.data.username === 'string') {
-          if (storedSession?.owner !== expectedOwner) {
+          const roundcubeUsername = event.data.username.trim().toLowerCase();
+          if (!userEmail || roundcubeUsername !== userEmail) {
+            beginLogout();
+          } else if (storedSession && storedSession.owner !== expectedOwner) {
             beginLogout();
           } else if (
+            !storedSession ||
             storedSession.username === null ||
-            storedSession.username === event.data.username
+            storedSession.username.trim().toLowerCase() === roundcubeUsername
           ) {
-            writeRoundcubeSession(expectedOwner, event.data.username);
+            writeRoundcubeSession(expectedOwner, roundcubeUsername);
             setReadyOwner(userId);
             setFrameStatus('ready');
           } else {
@@ -195,9 +229,9 @@ export default function EmailWorkspace() {
         }
         pendingLogoutRef.current = null;
         restoreOwnerAfterCancelRef.current = null;
-        writeRoundcubeSession(expectedOwner, null);
-        setReadyOwner(userId);
-        setFrameStatus('ready');
+        window.sessionStorage.removeItem(SESSION_OWNER_KEY);
+        setReadyOwner(null);
+        setFrameStatus('login-required');
       } else if (
         event.data.type === 'riverchat:roundcube:logout-confirmation-required' &&
         event.data.nonce === pendingLogoutRef.current
@@ -252,7 +286,7 @@ export default function EmailWorkspace() {
     window.addEventListener('message', onMessage);
     probeRoundcube(frameRef, url, handshakeTimeoutRef, setFrameStatus);
     return () => window.removeEventListener('message', onMessage);
-  }, [url, userId]);
+  }, [privateMailboxId, url, userId, userEmail]);
 
   function switchEmailAccount() {
     if (!userId || !url || !hasIsolatedRoundcubeOrigin(url) || frameStatus !== 'ready') {
@@ -299,7 +333,9 @@ export default function EmailWorkspace() {
   }
 
   let content;
-  if (isLoading) {
+  if (privateMailboxId && userId) {
+    content = <PrivateInbox key={userId} userId={userId} mailboxes={privateMailboxes} />;
+  } else if (isLoading) {
     content = (
       <p className="p-4" role="status">
         {localize('com_ui_loading')}
@@ -335,6 +371,19 @@ export default function EmailWorkspace() {
         {frameStatus !== 'ready' && (
           <div className="p-4" role={frameStatus === 'error' ? 'alert' : 'status'}>
             <p>{localize(getFrameStatusMessage(frameStatus))}</p>
+            {frameStatus === 'login-required' && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}
+                >
+                  {localize('com_ui_email_sign_in')}
+                </Button>
+                <Button type="button" variant="outline" onClick={retryRoundcubeSession}>
+                  {localize('com_ui_email_retry_session')}
+                </Button>
+              </div>
+            )}
             {frameStatus === 'error' && (
               <Button
                 className="mt-3"
@@ -364,34 +413,71 @@ export default function EmailWorkspace() {
     );
   }
 
+  if (!isAuthenticated || !user?.role) {
+    return (
+      <p className="p-4" role="alert">
+        {localize('com_ui_email_user_unavailable')}
+      </p>
+    );
+  }
+
   return (
-    <FeatureAccess
-      permissionType={PermissionTypes.LEAF_EMAIL}
-      emailRAndDEnabled={Boolean(url && hasIsolatedRoundcubeOrigin(url))}
-    >
-      <main className="flex h-full min-h-0 flex-col">
-        <header className="border-border-light flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2">
-          <h1 className="text-lg font-semibold">{localize('com_ui_email_title')}</h1>
-          {url && hasIsolatedRoundcubeOrigin(url) && userId && frameStatus === 'ready' && (
+    <main className="flex h-full min-h-0 flex-col">
+      <header className="border-border-light flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            aria-label={localize('com_ui_email_back_to_chat')}
+            onClick={() => navigate(returnToChat)}
+          >
+            <ArrowLeft aria-hidden="true" className="size-4" />
+            <span>{localize('com_ui_email_back_to_chat')}</span>
+          </Button>
+          <h1 className="sr-only text-lg font-semibold sm:not-sr-only">
+            {localize('com_ui_email_title')}
+          </h1>
+        </div>
+        {!privateMailboxId &&
+          url &&
+          hasIsolatedRoundcubeOrigin(url) &&
+          userId &&
+          frameStatus === 'ready' && (
             <Button type="button" variant="outline" size="sm" onClick={switchEmailAccount}>
               {localize('com_ui_email_switch_account')}
             </Button>
           )}
-        </header>
-        {content}
-      </main>
-    </FeatureAccess>
+      </header>
+      {content}
+    </main>
   );
 }
 
 function getFrameStatusMessage(
   status: FrameStatus,
-): 'com_ui_email_logging_out' | 'com_ui_email_session_error' | 'com_ui_email_checking_session' {
+):
+  | 'com_ui_email_logging_out'
+  | 'com_ui_email_login_required'
+  | 'com_ui_email_session_error'
+  | 'com_ui_email_checking_session' {
   if (status === 'logging-out') {
     return 'com_ui_email_logging_out';
+  }
+  if (status === 'login-required') {
+    return 'com_ui_email_login_required';
   }
   if (status === 'error') {
     return 'com_ui_email_session_error';
   }
   return 'com_ui_email_checking_session';
+}
+
+export default function EmailWorkspace() {
+  return (
+    <FeatureAccess permissionType={PermissionTypes.LEAF_EMAIL} leafOnly>
+      <EmailWorkspaceContent />
+    </FeatureAccess>
+  );
 }

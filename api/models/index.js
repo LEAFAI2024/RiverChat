@@ -6,6 +6,7 @@ const {
   isDeploymentSkillId,
   createMessageBudgetReader,
   createUserRoleDirectoryReader,
+  createPrivateEmailCredentialVerifier,
 } = require('@librechat/api');
 const getLogStores = require('~/cache/getLogStores');
 
@@ -21,6 +22,9 @@ const methods = createMethods(mongoose, {
   getCache: getLogStores,
   getMCPAppMessageBudget: messageBudget.getBudget,
   getUserRoleDirectory: userRoleDirectory.getDirectory,
+  verifyPrivateMailboxCredential: createPrivateEmailCredentialVerifier(
+    process.env.LEAF_EMAIL_CREDENTIAL_KEY,
+  ),
 });
 
 const seedDatabase = async () => {

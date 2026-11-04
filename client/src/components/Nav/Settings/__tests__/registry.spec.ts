@@ -55,6 +55,13 @@ describe('settings registry', () => {
     expect(entry?.show?.(settingsContext)).toBe(false);
     expect(tab?.show?.(settingsContext)).toBe(false);
   });
+  it('makes private mailbox setup available in its own Email settings tab', () => {
+    const entry = registry.find((setting) => setting.id === 'privateEmailConnection');
+    const tab = TABS.find((setting) => setting.id === 'email');
+    expect(entry).toMatchObject({ tab: 'email', section: 'email' });
+    expect(entry?.show).toBeUndefined();
+    expect(tab?.show).toBeUndefined();
+  });
   it('has unique ids', () => {
     const ids = registry.map((e) => e.id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -62,7 +69,7 @@ describe('settings registry', () => {
 
   it('shows company mailbox management to admins only', () => {
     const entry = registry.find((setting) => setting.id === 'companyMailboxes');
-    expect(entry).toMatchObject({ tab: 'general', section: 'admin' });
+    expect(entry).toMatchObject({ tab: 'email', section: 'email' });
     expect(entry?.show?.(settingsContext)).toBe(false);
     expect(entry?.show?.({ ...settingsContext, isAdmin: true })).toBe(true);
   });
@@ -73,10 +80,6 @@ describe('settings registry', () => {
     expect(entry?.show?.(settingsContext)).toBe(false);
     expect(entry?.show?.({ ...settingsContext, isAdmin: true })).toBe(true);
   });
-  it('does not expose retired Nextcloud email settings', () => {
-    expect(registry.find((setting) => setting.id === 'nextcloudAccess')).toBeUndefined();
-  });
-
   it('references a valid tab and section for every entry', () => {
     for (const entry of registry) {
       const sections = validTabSections.get(entry.tab);

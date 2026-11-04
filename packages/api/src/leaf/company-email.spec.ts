@@ -17,7 +17,7 @@ function setup() {
   const deps = {
     withTenantContext: jest.fn((_tenantId, callback) => callback()),
     getRoleByName: jest.fn().mockResolvedValue({
-      permissions: { [PermissionTypes.NEXTCLOUD_EMAIL]: { USE: true, READ: true } },
+      permissions: { [PermissionTypes.LEAF_EMAIL]: { USE: true, READ: true } },
     }),
     listCompanyMailboxesForUser: jest.fn().mockResolvedValue([mailbox]),
     findGroupById: jest.fn().mockResolvedValue({
@@ -51,11 +51,36 @@ describe('company email handlers', () => {
 
     const denied = setup();
     denied.deps.getRoleByName.mockResolvedValue({
-      permissions: { [PermissionTypes.NEXTCLOUD_EMAIL]: { USE: true, READ: false } },
+      permissions: { [PermissionTypes.LEAF_EMAIL]: { USE: true, READ: false } },
     } as never);
     await denied.handlers.checkReadAccess(denied.req as never, denied.res as never, denied.next);
     expect(denied.res.status).toHaveBeenCalledWith(403);
     expect(denied.next).not.toHaveBeenCalled();
+  });
+
+  it('does not grant access through the retired Nextcloud permission', async () => {
+    const { deps, handlers, req, res, next } = setup();
+    deps.getRoleByName.mockResolvedValue({
+      permissions: { [PermissionTypes.NEXTCLOUD_EMAIL]: { USE: true, READ: true } },
+    } as never);
+    await handlers.checkReadAccess(req as never, res as never, next);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing USE', { USE: false, READ: true }],
+    ['missing READ', { USE: true, READ: false }],
+    ['no grant', undefined],
+  ])('does not grant an administrator implicit email access: %s', async (_label, permission) => {
+    const { deps, handlers, req, res, next } = setup();
+    req.user.role = 'ADMIN';
+    deps.getRoleByName.mockResolvedValue({
+      permissions: { [PermissionTypes.LEAF_EMAIL]: permission },
+    } as never);
+    await handlers.checkReadAccess(req as never, res as never, next);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
   });
 
   it('returns safe mailbox summaries only for current group members', async () => {
@@ -98,10 +123,7 @@ describe('company email handlers', () => {
 
     const missingActor = setup();
     missingActor.req.user._id = undefined as never;
-    await missingActor.handlers.listMailboxes(
-      missingActor.req as never,
-      missingActor.res as never,
-    );
+    await missingActor.handlers.listMailboxes(missingActor.req as never, missingActor.res as never);
     expect(missingActor.res.status).toHaveBeenCalledWith(401);
     expect(missingActor.deps.listCompanyMailboxesForUser).not.toHaveBeenCalled();
   });

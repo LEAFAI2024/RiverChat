@@ -46,15 +46,17 @@ describe('company mailbox methods', () => {
       tenantId,
       displayName: 'Community Service 1',
       emailAddress: 'service1@example.com',
-      imapHost: 'imap.example.com',
-      imapPort: 993,
-      imapSecure: true,
-      smtpHost: 'smtp.example.com',
-      smtpPort: 465,
-      smtpSecure: true,
       authUsername: 'service1@example.com',
       encryptedAuthSecret: 'encrypted-secret',
       credentialPresent: true,
+      connectionIdentity: {
+        username: 'service1@example.com',
+        storageHost: 'mail.example.test',
+        storagePort: 993,
+        storageSecurity: 'ssl' as const,
+      },
+      connectionVerified: true,
+      roundcubeConfigVersion: 1 as const,
       grants: [{ groupId: groupId.toString(), userIds: [userId.toString()] }],
       grantHistory: [
         {
@@ -84,6 +86,10 @@ describe('company mailbox methods', () => {
     });
     expect(record).not.toHaveProperty('encryptedAuthSecret');
     expect(fetched).toEqual(record);
+    const stored = await mailboxModel.collection.findOne({
+      _id: new mongoose.Types.ObjectId(record.id),
+    });
+    expect(stored).toMatchObject({ roundcubeConfigVersion: 1 });
   });
 
   it('returns tenant-filtered group and member DTOs without Mongoose documents', async () => {
@@ -130,12 +136,6 @@ describe('company mailbox methods', () => {
         tenantId,
         displayName: 'Community Service 1',
         emailAddress: 'service1@example.com',
-        imapHost: 'imap.example.com',
-        imapPort: 993,
-        imapSecure: true,
-        smtpHost: 'smtp.example.com',
-        smtpPort: 465,
-        smtpSecure: true,
         authUsername: 'service1@example.com',
         encryptedAuthSecret: 'encrypted-secret',
         grants: [{ groupId, userIds: [userId] }],
@@ -147,12 +147,6 @@ describe('company mailbox methods', () => {
         tenantId,
         displayName: 'Unassigned mailbox',
         emailAddress: 'other@example.com',
-        imapHost: 'imap.example.com',
-        imapPort: 993,
-        imapSecure: true,
-        smtpHost: 'smtp.example.com',
-        smtpPort: 465,
-        smtpSecure: true,
         authUsername: 'other@example.com',
         encryptedAuthSecret: 'other-secret',
         grants: [{ groupId, userIds: [auditUserId] }],
@@ -164,12 +158,6 @@ describe('company mailbox methods', () => {
         tenantId,
         displayName: 'Inactive mailbox',
         emailAddress: 'inactive@example.com',
-        imapHost: 'imap.example.com',
-        imapPort: 993,
-        imapSecure: true,
-        smtpHost: 'smtp.example.com',
-        smtpPort: 465,
-        smtpSecure: true,
         authUsername: 'inactive@example.com',
         encryptedAuthSecret: 'inactive-secret',
         grants: [{ groupId, userIds: [userId] }],
@@ -183,12 +171,6 @@ describe('company mailbox methods', () => {
         tenantId: 'mailbox-tenant-b',
         displayName: 'Foreign tenant mailbox',
         emailAddress: 'foreign@example.com',
-        imapHost: 'imap.example.com',
-        imapPort: 993,
-        imapSecure: true,
-        smtpHost: 'smtp.example.com',
-        smtpPort: 465,
-        smtpSecure: true,
         authUsername: 'foreign@example.com',
         encryptedAuthSecret: 'foreign-secret',
         grants: [{ groupId, userIds: [userId] }],
@@ -212,7 +194,7 @@ describe('company mailbox methods', () => {
       },
     ]);
     expect(JSON.stringify(summaries)).not.toContain('encrypted-secret');
-    expect(JSON.stringify(summaries)).not.toContain('imapHost');
+    expect(JSON.stringify(summaries)).not.toContain('connectionIdentity');
   });
 
   it('rejects invalid user IDs instead of widening the query', async () => {

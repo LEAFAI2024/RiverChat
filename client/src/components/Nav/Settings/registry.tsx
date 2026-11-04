@@ -30,8 +30,8 @@ import ClockFormatSelector from '../SettingsTabs/General/ClockFormatSelector';
 import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
-import CompanyMailboxes from '../SettingsTabs/General/CompanyMailboxes';
 import { ArchiveAllChats } from '../SettingsTabs/Data/ArchiveAllChats';
+import CompanyMailboxes from '../SettingsTabs/Email/CompanyMailboxes';
 import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
 import { EngineSTTSetting, EngineTTSSetting } from './SpeechControls';
@@ -41,6 +41,7 @@ import RoleManagement from '../SettingsTabs/General/RoleManagement';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
 import AdvancedPrompts from '../SettingsTabs/Chat/AdvancedPrompts';
 import DuringRunAction from '../SettingsTabs/Chat/DuringRunAction';
+import PrivateAccount from '../SettingsTabs/Email/PrivateAccount';
 import DeleteAccount from '../SettingsTabs/Account/DeleteAccount';
 import StatefulWorkspaceDefault from './StatefulWorkspaceDefault';
 import { ForkSettings } from '../SettingsTabs/Chat/ForkSettings';
@@ -91,6 +92,14 @@ export const registry: SettingEntry[] = [
     keywords: ['whatsapp', 'connection', 'qr', 'pairing', 'account', 'messages'],
     show: (ctx) => ctx.isLeafProvider,
     Component: Connections,
+  },
+  {
+    id: 'privateEmailConnection',
+    tab: 'email',
+    section: 'email',
+    labelKey: 'com_ui_email_title',
+    keywords: ['email', 'mailbox', 'private', 'imap', 'roundcube'],
+    Component: PrivateAccount,
   },
   // General · Appearance
   {
@@ -305,8 +314,8 @@ export const registry: SettingEntry[] = [
   },
   {
     id: 'companyMailboxes',
-    tab: GENERAL,
-    section: 'admin',
+    tab: 'email',
+    section: 'email',
     labelKey: 'com_ui_company_mailboxes_title',
     keywords: ['email', 'mail', 'company', 'mailboxes'],
     Component: CompanyMailboxes,

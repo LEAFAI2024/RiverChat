@@ -278,6 +278,15 @@ it('covers work order aliases, task work endpoints, WhatsApp contacts and planne
   ]);
   expect(leafRouteRequirements('GET', '/calendar')[0].feature).toBe(PermissionTypes.LEAF_CALENDAR);
   expect(leafRouteRequirements('GET', '/email')[0].feature).toBe(PermissionTypes.LEAF_EMAIL);
+  expect(leafRouteRequirements('POST', '/email/private/connect')).toEqual([
+    { feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] },
+  ]);
+  expect(leafRouteRequirements('GET', '/email/private/mailboxes')).toEqual([
+    { feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] },
+  ]);
+  expect(leafRouteRequirements('POST', '/email/private/read')).toEqual([
+    { feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] },
+  ]);
   expect(leafRouteRequirements('POST', '/voice/admission')).toEqual([
     { feature: PermissionTypes.LEAF_VOICE, actions: ['CREATE'] },
   ]);

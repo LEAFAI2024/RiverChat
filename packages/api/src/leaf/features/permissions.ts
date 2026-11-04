@@ -162,6 +162,12 @@ export function leafFeatureAction(method: string, path: string): LeafFeatureActi
 
 export function leafRouteRequirements(method: string, path: string): LeafFeatureRequirement[] {
   const route = path.toLowerCase().replace(/\/$/, '') || '/';
+  if (
+    (method === 'POST' && route === '/email/private/connect') ||
+    (method === 'GET' && route === '/email/private/mailboxes')
+  ) {
+    return [{ feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] }];
+  }
   if (method === 'POST' && /^\/voice\/admission\/[^/]+\/close$/.test(route)) return [];
   let feature: LeafFeature;
   if (/^\/work-orders(?:\/|$)|^\/work\/orders(?:\/|$)|^\/work\/sync\/captured-orders$/.test(route))

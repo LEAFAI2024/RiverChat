@@ -9,8 +9,6 @@ const {
   commands,
   main,
   validateRuntime,
-  validateStoppedRuntime,
-  validateOneOffApi,
   parseImagePin,
   getInspectedImageId,
   getMaintenanceSourceFiles,
@@ -207,13 +205,11 @@ function tenantMigrationHarness({
         return { status: 0, stdout: oneOffExists ? `${oneOffId}\n` : '' };
       }
       if (joined.includes('name=^/riverchat-tenant-index-')) {
+        if (oneOffExists) return { status: 0, stdout: `${oneOffId}\n` };
+        if (collisionExists && nameCollision) return { status: 0, stdout: `${collisionId}\n` };
         return {
           status: 0,
-          stdout: oneOffExists
-            ? `${oneOffId}\n`
-            : collisionExists && nameCollision
-              ? `${collisionId}\n`
-              : '',
+          stdout: '',
         };
       }
       const service = joined.match(/label=com\.docker\.compose\.service=([^\s]+)/)?.[1];
@@ -488,7 +484,10 @@ test('tenant-index check-only does not report preflight success when one-off cle
       }),
     /cleanup did not stop its container/,
   );
-  assert.equal(messages.some((message) => /preflight passed/.test(message)), false);
+  assert.equal(
+    messages.some((message) => /preflight passed/.test(message)),
+    false,
+  );
 });
 
 test('tenant-index dry-run executes only after image, environment, health, identity and source checks', () => {
@@ -670,6 +669,34 @@ test('maintenance source hash includes shared helper imported by the connection 
     fs.readFileSync(path.join(__dirname, 'create-user.js'), 'utf8'),
     /require\('\.\/helpers'\)/,
   );
+});
+
+test('company mailbox Roundcube migration is an approved, versioned maintenance command', () => {
+  assert.ok(commands.has('migrate-company-mailboxes-roundcube'));
+  const files = getMaintenanceSourceFiles('migrate-company-mailboxes-roundcube');
+  assert.ok(files.includes('migrate-company-mailboxes-roundcube.js'));
+  assert.ok(files.includes('../packages/data-schemas/dist/index.cjs'));
+  const source = fs.readFileSync(
+    path.join(__dirname, 'migrate-company-mailboxes-roundcube.js'),
+    'utf8',
+  );
+  assert.match(source, /--dry-run \[--target-db NAME\] \| --execute --target-db NAME/);
+  assert.match(
+    source,
+    /assertCompanyMailboxMigrationTarget\(connection, options\.targetDatabaseName\)/,
+  );
+});
+
+test('company mailbox migration requires an explicit action and target before maintenance dispatch', () => {
+  for (const args of [[], ['--execute']]) {
+    const result = spawnSync(
+      process.execPath,
+      ['config/migrate-company-mailboxes-roundcube.js', ...args],
+      { cwd: path.resolve(__dirname, '..'), encoding: 'utf8' },
+    );
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /--dry-run .*--execute --target-db NAME/);
+  }
 });
 
 test('legacy connected CLIs dispatch before loading dotenv or database modules', () => {
@@ -949,12 +976,18 @@ test('every connect CLI npm/Bun caller is routed through maintenance', () => {
   const scripts = require('../package.json').scripts;
   for (const [name, command] of Object.entries(scripts)) {
     const directCommand = command.match(/^(?:node|bun) config\/([^.\s]+)\.js/)?.[1];
+    const source = directCommand
+      ? fs.readFileSync(path.join(__dirname, `${directCommand}.js`), 'utf8')
+      : '';
+    const dispatchIndex = source.indexOf("require('./maintenance-dispatch')");
+    const delegatedCommand =
+      dispatchIndex < 0
+        ? undefined
+        : source
+            .slice(dispatchIndex + "require('./maintenance-dispatch')".length)
+            .match(/\(\s*['"]([^'"]+)['"]/s)?.[1];
     const directScriptDelegates =
-      directCommand &&
-      commands.has(directCommand) &&
-      fs
-        .readFileSync(path.join(__dirname, `${directCommand}.js`), 'utf8')
-        .includes(`require('./maintenance-dispatch')('${directCommand}')`);
+      directCommand && commands.has(directCommand) && delegatedCommand === directCommand;
     assert.ok(
       !/^(node|bun) config\/(?!maintenance)/.test(command) ||
         ![...commands].some((entry) => command.includes(`config/${entry}.js`)) ||

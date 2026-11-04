@@ -11,6 +11,7 @@ import type {
   UpdateCompanyMailboxInput,
 } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
+import type { RoundcubeIdentity } from '../leaf/email/identity';
 import type { ServerRequest } from '~/types/http';
 import type { RecordAuditEntry } from './audit';
 import { createCompanyMailboxCryptography } from './companyMailboxCrypto';
@@ -25,13 +26,7 @@ const groupGrantSchema = z.object({
 const mailboxFieldsSchema = z.object({
   displayName: z.string().trim().min(1).max(120),
   emailAddress: z.string().trim().email().max(320),
-  imapHost: z.string().trim().min(1).max(255),
-  imapPort: z.number().int().min(1).max(65535),
-  imapSecure: z.boolean(),
-  smtpHost: z.string().trim().min(1).max(255),
-  smtpPort: z.number().int().min(1).max(65535),
-  smtpSecure: z.boolean(),
-  authUsername: z.string().trim().min(1).max(320),
+  authUsername: z.string().trim().min(1).max(1024).optional(),
 });
 const createBodySchema = mailboxFieldsSchema.extend({
   authSecret: z.string().min(1).max(4096),
@@ -74,6 +69,14 @@ export interface AdminCompanyMailboxDeps {
     memberIds: string[],
   ) => Promise<CompanyMailboxGroupMember[]>;
   encryptSecret: (plaintext: string) => string;
+  verifyCredentials: (
+    emailAddress: string,
+    password: string,
+    loginUsername?: string,
+  ) => Promise<
+    { ok: true; identity: RoundcubeIdentity } | { ok: false; code: 'EMAIL_CREDENTIAL_REJECTED' }
+  >;
+  newMailboxId: () => string;
   recordAuditEntry?: RecordAuditEntry;
   auditFailClosed?: boolean;
 }
@@ -112,6 +115,23 @@ function isDuplicateKeyError(error: unknown): boolean {
     'code' in error &&
     (error as { code?: unknown }).code === 11000
   );
+}
+
+function hasErrorCode(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+}
+
+function emailProviderFailure(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  if (error.message === 'EMAIL_LOGIN_USERNAME_INVALID') return 'COMPANY_MAILBOX_USERNAME_INVALID';
+  if (
+    error.message === 'EMAIL_IDENTITY_MISMATCH' ||
+    error.message === 'EMAIL_LOGIN_IDENTITY_MISMATCH'
+  ) {
+    return 'COMPANY_MAILBOX_IDENTITY_MISMATCH';
+  }
+  if (error.message.startsWith('EMAIL_')) return 'COMPANY_MAILBOX_PROVIDER_UNAVAILABLE';
+  return undefined;
 }
 
 export function createAdminCompanyMailboxHandlers(
@@ -197,13 +217,14 @@ export function createAdminCompanyMailboxHandlers(
   async function listGroupMembers(req: ServerRequest, res: Response) {
     const tenantId = getTenantId(req);
     if (!tenantId) return fail(res, 403, 'TENANT_CONTEXT_REQUIRED');
-    if (!isValidObjectIdString(req.params.id)) {
+    const groupId = (req.params as { id?: unknown }).id;
+    if (typeof groupId !== 'string' || !isValidObjectIdString(groupId)) {
       return fail(res, 400, 'COMPANY_MAILBOX_GROUP_ID_INVALID');
     }
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
     try {
-      const group = await deps.findCompanyMailboxGroupById(req.params.id, tenantId);
+      const group = await deps.findCompanyMailboxGroupById(groupId, tenantId);
       if (!group || group.tenantId !== tenantId) {
         return fail(res, 404, 'COMPANY_MAILBOX_GROUP_NOT_FOUND');
       }
@@ -241,8 +262,16 @@ export function createAdminCompanyMailboxHandlers(
     if (!actorId) return fail(res, 401, 'AUTHENTICATED_ACTOR_REQUIRED');
     if (!parsed.success) return fail(res, 400, 'COMPANY_MAILBOX_INPUT_INVALID');
     try {
-      const { authSecret, reason, grants: rawGrants, ...fields } = parsed.data;
-      const validated = await validateGrants(rawGrants, tenantId);
+      const { authSecret, reason, ...fields } = parsed.data;
+      const emailAddress = fields.emailAddress.toLowerCase();
+      const authUsername = fields.authUsername ?? emailAddress;
+      const verified = await deps.verifyCredentials(emailAddress, authSecret, authUsername);
+      if (!verified.ok) return fail(res, 422, 'COMPANY_MAILBOX_CREDENTIALS_REJECTED');
+      const id = deps.newMailboxId();
+      if (!/^[a-f0-9]{24}$/.test(id)) {
+        return fail(res, 503, 'COMPANY_MAILBOX_CONFIGURATION_UNAVAILABLE');
+      }
+      const validated = await validateGrants(fields.grants ?? [], tenantId);
       if (!validated.ok) return fail(res, 400, 'COMPANY_MAILBOX_GRANT_INVALID');
       if (deps.auditFailClosed && !deps.recordAuditEntry) {
         return fail(res, 503, 'COMPANY_MAILBOX_AUDIT_UNAVAILABLE');
@@ -250,9 +279,23 @@ export function createAdminCompanyMailboxHandlers(
       const occurredAt = new Date();
       const mailbox = await deps.createCompanyMailbox({
         ...fields,
+        id,
+        emailAddress,
+        authUsername,
         tenantId,
-        encryptedAuthSecret: deps.encryptSecret(authSecret),
+        encryptedAuthSecret: deps.encryptSecret(
+          JSON.stringify({
+            version: 1,
+            emailAddress,
+            authUsername,
+            password: authSecret,
+            identity: verified.identity,
+          }),
+        ),
         credentialPresent: true,
+        connectionIdentity: verified.identity,
+        connectionVerified: true,
+        roundcubeConfigVersion: 1,
         grants: validated.value,
         grantHistory: validated.value.map((grant) => ({
           groupId: grant.groupId,
@@ -299,7 +342,14 @@ export function createAdminCompanyMailboxHandlers(
       return res.status(201).json({ mailbox: serializeMailbox(mailbox) });
     } catch (error) {
       logger.error('[adminCompanyMailboxes] create failed', getSafeErrorMetadata(error));
-      if (isDuplicateKeyError(error)) return fail(res, 409, 'COMPANY_MAILBOX_EMAIL_EXISTS');
+      const providerFailure = emailProviderFailure(error);
+      if (providerFailure) return fail(res, 503, providerFailure);
+      if (isDuplicateKeyError(error) || hasErrorCode(error, 'COMPANY_MAILBOX_ADDRESS_CONFLICT')) {
+        return fail(res, 409, 'COMPANY_MAILBOX_EMAIL_EXISTS');
+      }
+      if (hasErrorCode(error, 'MAILBOX_WRITE_FENCE_UNAVAILABLE')) {
+        return fail(res, 503, 'COMPANY_MAILBOX_WRITE_UNAVAILABLE');
+      }
       return fail(res, 500, 'COMPANY_MAILBOX_CREATE_FAILED');
     }
   }
@@ -320,13 +370,44 @@ export function createAdminCompanyMailboxHandlers(
       if (current.revision !== parsed.data.expectedRevision) {
         return fail(res, 409, 'COMPANY_MAILBOX_REVISION_CONFLICT');
       }
-      const { authSecret, grants: rawGrants, expectedRevision, reason, ...rest } = parsed.data;
+      const {
+        authSecret,
+        authUsername,
+        grants: rawGrants,
+        expectedRevision,
+        reason,
+        ...rest
+      } = parsed.data;
+      const emailAddress = rest.emailAddress?.toLowerCase() ?? current.emailAddress;
+      const nextAuthUsername = authUsername ?? current.authUsername ?? emailAddress;
+      const connectionIdentityChanged =
+        emailAddress !== current.emailAddress || nextAuthUsername !== current.authUsername;
+      if (connectionIdentityChanged && authSecret === undefined) {
+        return fail(res, 400, 'COMPANY_MAILBOX_CREDENTIALS_REQUIRED');
+      }
       if (deps.auditFailClosed && !deps.recordAuditEntry) {
         return fail(res, 503, 'COMPANY_MAILBOX_AUDIT_UNAVAILABLE');
       }
-      const fields: UpdateCompanyMailboxInput['fields'] = { ...rest };
+      const fields: UpdateCompanyMailboxInput['fields'] = {
+        ...rest,
+        ...(rest.emailAddress !== undefined ? { emailAddress } : {}),
+      };
       if (authSecret !== undefined) {
-        fields.encryptedAuthSecret = deps.encryptSecret(authSecret);
+        const verified = await deps.verifyCredentials(emailAddress, authSecret, nextAuthUsername);
+        if (!verified.ok) return fail(res, 422, 'COMPANY_MAILBOX_CREDENTIALS_REJECTED');
+        fields.authUsername = nextAuthUsername;
+        fields.connectionIdentity = verified.identity;
+        fields.connectionVerified = true;
+        fields.roundcubeConfigVersion = 1;
+        fields.encryptedAuthSecret = deps.encryptSecret(
+          JSON.stringify({
+            version: 1,
+            emailAddress,
+            authUsername: nextAuthUsername,
+            password: authSecret,
+            identity: verified.identity,
+          }),
+        );
         fields.credentialPresent = true;
       }
       let grantEvents: CompanyMailboxGrantEventDTO[] | undefined;
@@ -399,7 +480,14 @@ export function createAdminCompanyMailboxHandlers(
       return res.status(200).json({ mailbox: serializeMailbox(mailbox) });
     } catch (error) {
       logger.error('[adminCompanyMailboxes] update failed', getSafeErrorMetadata(error));
-      if (isDuplicateKeyError(error)) return fail(res, 409, 'COMPANY_MAILBOX_EMAIL_EXISTS');
+      const providerFailure = emailProviderFailure(error);
+      if (providerFailure) return fail(res, 503, providerFailure);
+      if (isDuplicateKeyError(error) || hasErrorCode(error, 'COMPANY_MAILBOX_ADDRESS_CONFLICT')) {
+        return fail(res, 409, 'COMPANY_MAILBOX_EMAIL_EXISTS');
+      }
+      if (hasErrorCode(error, 'MAILBOX_WRITE_FENCE_UNAVAILABLE')) {
+        return fail(res, 503, 'COMPANY_MAILBOX_WRITE_UNAVAILABLE');
+      }
       return fail(res, 500, 'COMPANY_MAILBOX_UPDATE_FAILED');
     }
   }

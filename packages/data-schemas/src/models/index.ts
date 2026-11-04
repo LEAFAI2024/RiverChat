@@ -6,15 +6,18 @@ import { createScheduleModel, createScheduleRunModel } from './schedule';
 import { getTenantIndexMigrationHint } from '~/migrations/tenantIndexes';
 import { createSkillSyncCredentialModel } from './skillSyncCredential';
 import { createOpenIDRefreshFlightModel } from './openidRefreshFlight';
+import { createMailboxAddressClaimModel } from './mailboxAddressClaim';
 import { createAgentTriggerUserPurgeModel } from './triggerUserPurge';
 import { createRefreshTokenBridgeModel } from './refreshTokenBridge';
 import { createAgentTriggerDeliveryModel } from './triggerDelivery';
 import { createToolApprovalGrantModel } from './toolApprovalGrant';
 import { createSkillUploadIntentModel } from './skillUploadIntent';
+import { createMailboxWriteFenceModel } from './mailboxWriteFence';
 import { createSkillSyncStatusModel } from './skillSyncStatus';
 import { createConversationTagModel } from './conversationTag';
 import { createCodeEnvironmentModel } from './codeEnvironment';
 import { createCompanyMailboxModel } from './companyMailbox';
+import { createPrivateMailboxModel } from './privateMailbox';
 import { createWorkHandoffDraftModel } from './handoffDraft';
 import { createSkillDeletionModel } from './skillDeletion';
 import { createAgentCategoryModel } from './agentCategory';
@@ -96,6 +99,9 @@ export function createModels(mongoose: typeof import('mongoose')): {
   SkillUploadIntent: ReturnType<typeof createSkillUploadIntentModel>;
   SkillSyncCredential: ReturnType<typeof createSkillSyncCredentialModel>;
   CompanyMailbox: ReturnType<typeof createCompanyMailboxModel>;
+  PrivateMailbox: ReturnType<typeof createPrivateMailboxModel>;
+  MailboxWriteFence: ReturnType<typeof createMailboxWriteFenceModel>;
+  MailboxAddressClaim: ReturnType<typeof createMailboxAddressClaimModel>;
   NextcloudFileResource: ReturnType<typeof createNextcloudFileResourceModel>;
   SkillSyncStatus: ReturnType<typeof createSkillSyncStatusModel>;
   ConversationTag: ReturnType<typeof createConversationTagModel>;
@@ -157,6 +163,9 @@ export function createModels(mongoose: typeof import('mongoose')): {
     SkillUploadIntent: createSkillUploadIntentModel(mongoose),
     SkillSyncCredential: createSkillSyncCredentialModel(mongoose),
     CompanyMailbox: createCompanyMailboxModel(mongoose),
+    PrivateMailbox: createPrivateMailboxModel(mongoose),
+    MailboxWriteFence: createMailboxWriteFenceModel(mongoose),
+    MailboxAddressClaim: createMailboxAddressClaimModel(mongoose),
     NextcloudFileResource: createNextcloudFileResourceModel(mongoose),
     SkillSyncStatus: createSkillSyncStatusModel(mongoose),
     ConversationTag: createConversationTagModel(mongoose),

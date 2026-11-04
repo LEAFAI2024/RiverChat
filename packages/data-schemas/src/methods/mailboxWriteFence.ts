@@ -1,0 +1,87 @@
+import { randomBytes } from 'node:crypto';
+import { createMailboxWriteFenceModel } from '~/models/mailboxWriteFence';
+import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+
+export class MailboxWriteFenceUnavailableError extends Error {
+  readonly code = 'MAILBOX_WRITE_FENCE_UNAVAILABLE';
+  constructor() {
+    super('MAILBOX_WRITE_FENCE_UNAVAILABLE');
+  }
+}
+
+/**
+ * Serializes writers only when every active version uses this same fence. A failed operation
+ * intentionally leaves the tenant locked for explicit reconciliation; there is no lease expiry.
+ */
+function createFenceInfrastructure(mongoose: typeof import('mongoose')) {
+  const Fence: ReturnType<typeof createMailboxWriteFenceModel> =
+    createMailboxWriteFenceModel(mongoose);
+  let indexReady: Promise<void> | undefined;
+  async function ensureIndex(): Promise<void> {
+    indexReady ??= (async () => {
+      await Fence.init();
+      const indexes = await Fence.listIndexes();
+      const valid = indexes.some(
+        (index) =>
+          index.unique === true &&
+          index.sparse !== true &&
+          !index.partialFilterExpression &&
+          (!index.collation || index.collation.locale === 'simple') &&
+          index.key.tenantId === 1 &&
+          Object.keys(index.key).length === 1,
+      );
+      if (!valid) throw new Error('MAILBOX_WRITE_FENCE_INDEX_MISSING');
+    })();
+    try {
+      await indexReady;
+    } catch (error) {
+      indexReady = undefined;
+      throw error;
+    }
+  }
+
+  async function validate(tenantId: string): Promise<void> {
+    const activeTenantId = getTenantId();
+    if (!activeTenantId || activeTenantId === SYSTEM_TENANT_ID || activeTenantId !== tenantId) {
+      throw new Error('MAILBOX_WRITE_FENCE_CONTEXT_INVALID');
+    }
+    await ensureIndex();
+  }
+  return { Fence, validate };
+}
+
+export function createMailboxWriteFence(mongoose: typeof import('mongoose')) {
+  const { Fence, validate } = createFenceInfrastructure(mongoose);
+  return async <T>(tenantId: string, operation: () => Promise<T>): Promise<T> => {
+    await validate(tenantId);
+    const token = randomBytes(32).toString('base64url');
+    const acquired = await Fence.findOneAndUpdate(
+      { tenantId, state: 'ready', lockToken: { $exists: false } },
+      { $set: { lockToken: token } },
+      { new: true },
+    )
+      .select('_id')
+      .exec();
+    if (!acquired) throw new MailboxWriteFenceUnavailableError();
+    const value = await operation();
+    const released = await Fence.updateOne(
+      { tenantId, state: 'ready', lockToken: token },
+      { $unset: { lockToken: 1 } },
+    ).exec();
+    if (released.modifiedCount !== 1) throw new Error('MAILBOX_WRITE_FENCE_RELEASE_FAILED');
+    return value;
+  };
+}
+
+/** Internal cutover primitive: only block an idle fence; old writers must already be stopped. */
+export function createMailboxWriteBlocker(mongoose: typeof import('mongoose')) {
+  const { Fence, validate } = createFenceInfrastructure(mongoose);
+  return async (tenantId: string): Promise<void> => {
+    await validate(tenantId);
+    const result = await Fence.updateOne(
+      { tenantId, state: 'ready', lockToken: { $exists: false } },
+      { $set: { state: 'blocked' } },
+    ).exec();
+    if (result.modifiedCount !== 1) throw new MailboxWriteFenceUnavailableError();
+  };
+}
