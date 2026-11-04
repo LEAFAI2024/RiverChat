@@ -116,6 +116,7 @@ import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
+import { LeafLoginBridge, leafSessionTtlFromEnv } from './bridge';
 import { readOwnedWhatsAppPhoto } from '../whatsapp/photoSource';
 import { LeafTaskMutationService } from '../work/task-mutations';
 import { createLeafPrivateEmailRuntime } from '../email/runtime';
@@ -151,7 +152,6 @@ import { LeafComposerStore } from './composer';
 import { createLeafHistory } from './history';
 import { LeafWorkStore } from '../work/store';
 import { LeafLoginClient } from './client';
-import { LeafLoginBridge } from './bridge';
 import { LeafDraftStore } from './drafts';
 
 export { getLeafRequestSessionId } from './session';
@@ -449,7 +449,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   const key = Buffer.from(keyString, 'base64');
   if (key.length !== 32 || key.toString('base64') !== keyString)
     throw new FoundationError('INVALID_ENCRYPTION_KEY');
-  const sessionTtl = Number(required('LEAF_SESSION_TTL_MS'));
+  const sessionTtl = leafSessionTtlFromEnv(options.env);
   const tenantId = required('LEAF_TENANT_ID');
   if (!options.runAsSystem || !options.tenantStorage) {
     throw new FoundationError('NATIVE_TENANT_CONTEXT_UNAVAILABLE');
@@ -637,7 +637,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     resolveScope: roleScope,
     getRoleByName: async (name, fields) => {
       if (!options.getRoleByName) throw new FoundationError('LEAF_ROLE_LOOKUP_UNAVAILABLE');
-      return await options.getRoleByName(name, fields);
+      return fields === undefined
+        ? await options.getRoleByName(name)
+        : await options.getRoleByName(name, fields);
     },
     tenantStorage: options.tenantStorage,
   });

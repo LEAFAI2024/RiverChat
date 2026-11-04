@@ -53,6 +53,13 @@ export interface BridgeLoginResult {
 }
 
 export const MAX_LEAF_SESSION_TTL_MS: number = 3 * 365 * 24 * 60 * 60 * 1000;
+export const DEFAULT_LEAF_SESSION_TTL_MS: number = MAX_LEAF_SESSION_TTL_MS;
+
+export function leafSessionTtlFromEnv(env: NodeJS.ProcessEnv): number {
+  return env.LEAF_SESSION_TTL_MS === undefined
+    ? DEFAULT_LEAF_SESSION_TTL_MS
+    : Number(env.LEAF_SESSION_TTL_MS);
+}
 
 /** Separate from native authentication; both native user and bridge session are required. */
 export class LeafLoginBridge {

@@ -1,9 +1,12 @@
 import type { MailboxAddressClaimMethods } from '~/types/mailboxAddressClaim';
-import { createMailboxAddressClaimMethods } from './mailboxAddressClaim';
+import {
+  canonicalizeMailboxAddress,
+  createMailboxAddressClaimMethods,
+} from './mailboxAddressClaim';
 import { tenantStorage, SYSTEM_TENANT_ID } from '~/config/tenantContext';
-import { canonicalizeMailboxAddress } from './mailboxAddressClaim';
 import { createPrivateMailboxMethods } from './privateMailbox';
 import { createMailboxWriteFence } from './mailboxWriteFence';
+import { setMailboxAddressClaimState } from './claimState';
 
 type Methods = ReturnType<typeof createPrivateMailboxMethods>;
 
@@ -17,7 +20,7 @@ export class PrivateMailboxAddressError extends Error {
 /** Caller must supply the same persistent fence used by company writers and cutover. */
 export function guardPrivateMailboxWrites(
   methods: Methods,
-  claims: Pick<MailboxAddressClaimMethods, 'claimMailboxAddress'>,
+  claims: MailboxAddressClaimMethods,
   withFence: <T>(tenantId: string, operation: () => Promise<T>) => Promise<T>,
 ): Methods {
   function checkOwner(owner: { tenantId: string; userId: string }): void {
@@ -39,16 +42,44 @@ export function guardPrivateMailboxWrites(
       checkOwner(owner);
       const emailAddress = canonicalizeMailboxAddress(input.emailAddress);
       const result = await withFence(owner.tenantId, async () => {
-        const claim = await claims.claimMailboxAddress({
+        const reserved = await claims.claimMailboxAddress({
           tenantId: owner.tenantId,
           ownerUserId: owner.userId,
           mailboxType: 'private',
           mailboxId: input.id,
           emailAddress,
         });
-        if (claim.kind !== 'claimed') return { ok: false as const };
-        const value = await methods.create(owner, { ...input, emailAddress });
-        return { ok: true as const, value };
+        if (reserved.kind === 'conflict' || reserved.claim.state !== 'active') {
+          return { ok: false as const };
+        }
+        if (reserved.kind === 'already_claimed') {
+          const existing = await methods.find(owner, input.id);
+          if (existing) {
+            if (canonicalizeMailboxAddress(existing.emailAddress) !== emailAddress) {
+              throw new Error('PRIVATE_MAILBOX_ADDRESS_CLAIM_IDENTITY_INVALID');
+            }
+            return { ok: true as const, value: existing };
+          }
+        }
+        try {
+          const value = await methods.create(owner, { ...input, emailAddress });
+          return { ok: true as const, value };
+        } catch (writeError) {
+          let existing;
+          try {
+            existing = await methods.find(owner, input.id);
+          } catch {
+            throw writeError;
+          }
+          if (existing) {
+            if (canonicalizeMailboxAddress(existing.emailAddress) !== emailAddress) {
+              throw new Error('PRIVATE_MAILBOX_ADDRESS_CLAIM_IDENTITY_INVALID');
+            }
+            return { ok: true as const, value: existing };
+          }
+          await setMailboxAddressClaimState(claims, reserved.claim, 'disabled');
+          throw writeError;
+        }
       });
       if (!result.ok) throw new PrivateMailboxAddressError();
       return result.value;
@@ -61,7 +92,27 @@ export function guardPrivateMailboxWrites(
     },
     async revoke(owner, mailboxId, revision) {
       checkOwner(owner);
-      return withFence(owner.tenantId, () => methods.revoke(owner, mailboxId, revision));
+      return withFence(owner.tenantId, async () => {
+        const mailbox = await methods.find(owner, mailboxId);
+        if (!mailbox || mailbox.revision !== revision) return false;
+        const address = canonicalizeMailboxAddress(mailbox.emailAddress);
+        const claim = await claims.findMailboxAddressClaim({
+          tenantId: owner.tenantId,
+          emailAddress: address,
+        });
+        if (
+          claim.kind !== 'found' ||
+          claim.claim.mailboxType !== 'private' ||
+          claim.claim.mailboxId !== mailboxId ||
+          claim.claim.ownerUserId !== owner.userId ||
+          claim.claim.state !== 'active'
+        ) {
+          throw new PrivateMailboxAddressError();
+        }
+        const revoked = await methods.revoke(owner, mailboxId, revision);
+        if (revoked) await setMailboxAddressClaimState(claims, claim.claim, 'revoked');
+        return revoked;
+      });
     },
   };
 }

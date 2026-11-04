@@ -1,5 +1,5 @@
 import { Pool } from 'pg';
-import { LeafLoginBridge, MAX_LEAF_SESSION_TTL_MS } from './bridge';
+import { LeafLoginBridge, MAX_LEAF_SESSION_TTL_MS, leafSessionTtlFromEnv } from './bridge';
 import { LeafFoundation } from '../foundation/service';
 import { LeafLoginClient } from './client';
 
@@ -34,7 +34,15 @@ describe('LeafLoginBridge session lifetime', () => {
     });
 
   it('accepts the three-year default', () => {
-    expect(() => createBridge(MAX_LEAF_SESSION_TTL_MS)).not.toThrow();
+    expect(leafSessionTtlFromEnv({})).toBe(MAX_LEAF_SESSION_TTL_MS);
+    expect(() => createBridge(leafSessionTtlFromEnv({}))).not.toThrow();
+  });
+
+  it('keeps an explicit session lifetime and rejects an invalid override', () => {
+    expect(leafSessionTtlFromEnv({ LEAF_SESSION_TTL_MS: '60000' })).toBe(60000);
+    expect(() => createBridge(leafSessionTtlFromEnv({ LEAF_SESSION_TTL_MS: 'invalid' }))).toThrow(
+      'INVALID_BRIDGE_CONFIGURATION',
+    );
   });
 
   it('rejects a session lifetime beyond three years', () => {

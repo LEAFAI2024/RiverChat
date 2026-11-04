@@ -1,12 +1,12 @@
 import { SYSTEM_TENANT_ID } from '@librechat/data-schemas';
-import type { Request } from 'express';
 import type { IRole, TenantContext } from '@librechat/data-schemas';
-import type { ServerRequest } from '~/types/http';
+import type { Request } from 'express';
 import type { AuthContext } from '../foundation/types';
+import type { ServerRequest } from '~/types/http';
 import { nativePrincipalGuard } from '../../middleware/tenant';
 import { FoundationError } from '../foundation/types';
-import { LEAF_SESSION_COOKIE } from './http';
 import { getLeafRequestSessionId } from './session';
+import { LEAF_SESSION_COOKIE } from './http';
 
 export interface LeafRoleScopeDependencies {
   tenantId: string;
@@ -36,7 +36,10 @@ export function createLeafScopedRoleReader(
     const tenantId = await deps.resolveScope(req);
     const role = await deps.tenantStorage.run(
       { ...deps.tenantStorage.getStore?.(), tenantId },
-      async () => await deps.getRoleByName(name, fields),
+      async () =>
+        fields === undefined
+          ? await deps.getRoleByName(name)
+          : await deps.getRoleByName(name, fields),
     );
     const verifiedTenantId = await deps.resolveScope(req);
     if (

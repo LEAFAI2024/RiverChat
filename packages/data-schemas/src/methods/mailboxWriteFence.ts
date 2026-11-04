@@ -9,10 +9,17 @@ export class MailboxWriteFenceUnavailableError extends Error {
   }
 }
 
-/**
- * Serializes writers only when every active version uses this same fence. A failed operation
- * intentionally leaves the tenant locked for explicit reconciliation; there is no lease expiry.
- */
+class MailboxWriteFenceReleaseError extends Error {
+  readonly code = 'MAILBOX_WRITE_FENCE_RELEASE_FAILED';
+  constructor(
+    readonly operationError: unknown,
+    readonly releaseError: unknown,
+  ) {
+    super('MAILBOX_WRITE_FENCE_RELEASE_FAILED');
+  }
+}
+
+/** Serializes writers only when every active version uses this same fence. */
 function createFenceInfrastructure(mongoose: typeof import('mongoose')) {
   const Fence: ReturnType<typeof createMailboxWriteFenceModel> =
     createMailboxWriteFenceModel(mongoose);
@@ -63,13 +70,33 @@ export function createMailboxWriteFence(mongoose: typeof import('mongoose')) {
       .select('_id')
       .exec();
     if (!acquired) throw new MailboxWriteFenceUnavailableError();
-    const value = await operation();
-    const released = await Fence.updateOne(
-      { tenantId, state: 'ready', lockToken: token },
-      { $unset: { lockToken: 1 } },
-    ).exec();
-    if (released.modifiedCount !== 1) throw new Error('MAILBOX_WRITE_FENCE_RELEASE_FAILED');
-    return value;
+    let operationOutcome: { ok: true; value: T } | { ok: false; error: unknown };
+    try {
+      operationOutcome = { ok: true, value: await operation() };
+    } catch (error) {
+      operationOutcome = { ok: false, error };
+    }
+    let releaseOutcome: { ok: true } | { ok: false; error: unknown };
+    try {
+      const released = await Fence.updateOne(
+        { tenantId, state: 'ready', lockToken: token },
+        { $unset: { lockToken: 1 } },
+      ).exec();
+      releaseOutcome =
+        released.modifiedCount === 1
+          ? { ok: true }
+          : { ok: false, error: new Error('MAILBOX_WRITE_FENCE_RELEASE_FAILED') };
+    } catch (error) {
+      releaseOutcome = { ok: false, error };
+    }
+    if (!releaseOutcome.ok) {
+      if (!operationOutcome.ok) {
+        throw new MailboxWriteFenceReleaseError(operationOutcome.error, releaseOutcome.error);
+      }
+      throw releaseOutcome.error;
+    }
+    if (!operationOutcome.ok) throw operationOutcome.error;
+    return operationOutcome.value;
   };
 }
 

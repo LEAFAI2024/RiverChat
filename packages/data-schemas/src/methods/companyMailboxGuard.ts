@@ -1,6 +1,7 @@
 import type { MailboxAddressClaimMethods } from '~/types/mailboxAddressClaim';
 import type { CompanyMailboxMethods } from './companyMailbox';
 import { canonicalizeMailboxAddress } from './mailboxAddressClaim';
+import { setMailboxAddressClaimState } from './claimState';
 
 export class CompanyMailboxAddressError extends Error {
   readonly code = 'COMPANY_MAILBOX_ADDRESS_CONFLICT';
@@ -9,11 +10,16 @@ export class CompanyMailboxAddressError extends Error {
   }
 }
 
+type ClaimMethods = Pick<
+  MailboxAddressClaimMethods,
+  'claimMailboxAddress' | 'findMailboxAddressClaim' | 'updateMailboxAddressClaimState'
+>;
+
 /** All company mailbox mutations use the same fence as migration and private mailbox writes. */
 export function guardCompanyMailboxWrites(
   mongoose: typeof import('mongoose'),
   methods: CompanyMailboxMethods,
-  claims: Pick<MailboxAddressClaimMethods, 'claimMailboxAddress' | 'findMailboxAddressClaim'>,
+  claims: ClaimMethods,
   withFence: <T>(tenantId: string, operation: () => Promise<T>) => Promise<T>,
 ): CompanyMailboxMethods {
   return {
@@ -31,9 +37,37 @@ export function guardCompanyMailboxWrites(
           mailboxType: 'company',
           mailboxId: id,
         });
-        if (reserved.kind !== 'claimed') return { ok: false as const };
-        const value = await methods.createCompanyMailbox({ ...input, id, emailAddress });
-        return { ok: true as const, value };
+        if (reserved.kind === 'conflict' || reserved.claim.state !== 'active') {
+          return { ok: false as const };
+        }
+        if (reserved.kind === 'already_claimed') {
+          const existing = await methods.findCompanyMailboxById(id, input.tenantId);
+          if (existing) {
+            if (canonicalizeMailboxAddress(existing.emailAddress) !== emailAddress) {
+              throw new Error('COMPANY_MAILBOX_ADDRESS_CLAIM_IDENTITY_INVALID');
+            }
+            return { ok: true as const, value: existing };
+          }
+        }
+        try {
+          const value = await methods.createCompanyMailbox({ ...input, id, emailAddress });
+          return { ok: true as const, value };
+        } catch (writeError) {
+          let existing;
+          try {
+            existing = await methods.findCompanyMailboxById(id, input.tenantId);
+          } catch {
+            throw writeError;
+          }
+          if (existing) {
+            if (canonicalizeMailboxAddress(existing.emailAddress) !== emailAddress) {
+              throw new Error('COMPANY_MAILBOX_ADDRESS_CLAIM_IDENTITY_INVALID');
+            }
+            return { ok: true as const, value: existing };
+          }
+          await setMailboxAddressClaimState(claims, reserved.claim, 'disabled');
+          throw writeError;
+        }
       });
       if (!result.ok) throw new CompanyMailboxAddressError();
       return result.value;
@@ -47,35 +81,76 @@ export function guardCompanyMailboxWrites(
         const current = await methods.findCompanyMailboxById(input.id, input.tenantId);
         if (!current || current.revision !== input.expectedRevision)
           return { ok: true as const, value: null };
-        const existing = await claims.findMailboxAddressClaim({
+        const oldAddress = canonicalizeMailboxAddress(current.emailAddress);
+        const oldClaimResult = await claims.findMailboxAddressClaim({
           tenantId: input.tenantId,
-          emailAddress: current.emailAddress,
+          emailAddress: oldAddress,
         });
         if (
-          existing.kind !== 'found' ||
-          existing.claim.mailboxType !== 'company' ||
-          existing.claim.mailboxId !== input.id ||
-          existing.claim.ownerUserId !== undefined ||
-          existing.claim.state !== 'active'
+          oldClaimResult.kind !== 'found' ||
+          oldClaimResult.claim.mailboxType !== 'company' ||
+          oldClaimResult.claim.mailboxId !== input.id ||
+          oldClaimResult.claim.ownerUserId !== undefined ||
+          oldClaimResult.claim.state !== 'active'
         ) {
           return { ok: false as const };
         }
-        if (emailAddress && emailAddress !== canonicalizeMailboxAddress(current.emailAddress)) {
-          const reserved = await claims.claimMailboxAddress({
-            tenantId: input.tenantId,
-            emailAddress,
-            mailboxType: 'company',
-            mailboxId: input.id,
+
+        if (!emailAddress || emailAddress === oldAddress) {
+          const value = await methods.updateCompanyMailbox({
+            ...input,
+            fields: { ...input.fields, ...(emailAddress === undefined ? {} : { emailAddress }) },
           });
-          if (reserved.kind === 'conflict' || reserved.claim.state !== 'active') {
-            return { ok: false as const };
-          }
+          return { ok: true as const, value };
         }
-        const value = await methods.updateCompanyMailbox({
-          ...input,
-          fields: { ...input.fields, ...(emailAddress === undefined ? {} : { emailAddress }) },
+
+        const reserved = await claims.claimMailboxAddress({
+          tenantId: input.tenantId,
+          emailAddress,
+          mailboxType: 'company',
+          mailboxId: input.id,
         });
-        return { ok: true as const, value };
+        if (reserved.kind === 'conflict' || reserved.claim.state !== 'active') {
+          return { ok: false as const };
+        }
+
+        const completeRename = async () =>
+          setMailboxAddressClaimState(claims, oldClaimResult.claim, 'disabled');
+        try {
+          const value = await methods.updateCompanyMailbox({
+            ...input,
+            fields: { ...input.fields, emailAddress },
+          });
+          if (!value) {
+            await setMailboxAddressClaimState(claims, reserved.claim, 'disabled');
+            return { ok: true as const, value: null };
+          }
+          await completeRename();
+          return { ok: true as const, value };
+        } catch (writeError) {
+          let latest;
+          try {
+            latest = await methods.findCompanyMailboxById(input.id, input.tenantId);
+          } catch {
+            throw writeError;
+          }
+          if (
+            latest &&
+            latest.revision === input.expectedRevision + 1 &&
+            canonicalizeMailboxAddress(latest.emailAddress) === emailAddress
+          ) {
+            await completeRename();
+            return { ok: true as const, value: latest };
+          }
+          if (
+            latest &&
+            latest.revision === input.expectedRevision &&
+            canonicalizeMailboxAddress(latest.emailAddress) === oldAddress
+          ) {
+            await setMailboxAddressClaimState(claims, reserved.claim, 'disabled');
+          }
+          throw writeError;
+        }
       });
       if (!result.ok) throw new CompanyMailboxAddressError();
       return result.value;

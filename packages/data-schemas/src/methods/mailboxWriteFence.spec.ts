@@ -74,7 +74,7 @@ describe('persistent mailbox write fence', () => {
     ).resolves.toBe('next');
   });
 
-  it('retains the lock after a failed or uncertain write, including a new fence instance', async () => {
+  it('releases the tenant lock after a failed write so another process can proceed', async () => {
     await tenantStorage.run(context, () => model.create({ tenantId, state: 'ready' }));
     await expect(
       tenantStorage.run(context, () =>
@@ -85,12 +85,12 @@ describe('persistent mailbox write fence', () => {
     ).rejects.toThrow('synthetic uncertain write');
     const nextProcess = createMailboxWriteFence(mongoose);
     await expect(
-      tenantStorage.run(context, () => nextProcess(tenantId, async () => 'unsafe')),
-    ).rejects.toThrow('MAILBOX_WRITE_FENCE_UNAVAILABLE');
+      tenantStorage.run(context, () => nextProcess(tenantId, async () => 'retry')),
+    ).resolves.toBe('retry');
     const stored = await tenantStorage.run(context, () =>
       model.findOne({ tenantId }).select('+lockToken').lean().exec(),
     );
-    expect(stored?.lockToken).toEqual(expect.any(String));
+    expect(stored).not.toHaveProperty('lockToken');
   });
 
   it('blocks cutover while a write is active and prevents new writes after blocking', async () => {

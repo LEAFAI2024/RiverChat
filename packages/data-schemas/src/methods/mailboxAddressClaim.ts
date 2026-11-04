@@ -176,9 +176,46 @@ export function createMailboxAddressClaimMethods(
       existing &&
       existing.mailboxType === claim.mailboxType &&
       existing.mailboxId === claim.mailboxId &&
-      existing.ownerUserId === claim.ownerUserId
+      existing.ownerUserId === claim.ownerUserId &&
+      existing.state === 'active'
     ) {
       return { kind: 'already_claimed', claim: toRecord(existing) };
+    }
+    if (
+      existing &&
+      existing.state !== 'active' &&
+      existing.mailboxType === claim.mailboxType &&
+      (claim.mailboxType === 'company' || existing.ownerUserId === claim.ownerUserId)
+    ) {
+      try {
+        const reassigned = await Claim.findOneAndUpdate(
+          {
+            tenantId: claim.tenantId,
+            canonicalAddress,
+            state: existing.state,
+            revision: existing.revision,
+          },
+          {
+            $set: claim,
+            ...(claim.ownerUserId ? {} : { $unset: { ownerUserId: 1 } }),
+            $inc: { revision: 1 },
+          },
+          { new: true, runValidators: true },
+        ).exec();
+        if (reassigned) return { kind: 'claimed', claim: toRecord(reassigned) };
+      } catch (error) {
+        throw new MailboxAddressClaimUnavailableError(error);
+      }
+      const latest = await findByCanonicalAddress(claim.tenantId, canonicalAddress);
+      if (
+        latest &&
+        latest.mailboxType === claim.mailboxType &&
+        latest.mailboxId === claim.mailboxId &&
+        latest.ownerUserId === claim.ownerUserId &&
+        latest.state === 'active'
+      ) {
+        return { kind: 'already_claimed', claim: toRecord(latest) };
+      }
     }
     return { kind: 'conflict' };
   }

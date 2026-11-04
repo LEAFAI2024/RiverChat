@@ -187,7 +187,7 @@ describe('mailbox address claim methods', () => {
     expect(canonicalizeMailboxAddress(' Owner@Example.com ')).toBe('owner@example.com');
   });
 
-  it('uses revision compare-and-swap and retains claims when disabled or revoked', async () => {
+  it('reclaims inactive private addresses only for the same owner', async () => {
     const created = await tenantStorage.run({ tenantId: tenantA }, () =>
       methods.claimMailboxAddress({
         tenantId: tenantA,
@@ -244,12 +244,15 @@ describe('mailbox address claim methods', () => {
 
     expect(disabled).toMatchObject({ kind: 'updated', claim: { state: 'disabled', revision: 2 } });
     expect(retryWhileDisabled).toMatchObject({
-      kind: 'already_claimed',
-      claim: { state: 'disabled', revision: 2 },
+      kind: 'claimed',
+      claim: { state: 'active', revision: 3 },
     });
     expect(stale).toEqual({ kind: 'revision_conflict' });
     expect(takeover).toEqual({ kind: 'conflict' });
-    expect(retained).toMatchObject({ kind: 'found', claim: { mailboxId: 'private-mailbox-1' } });
+    expect(retained).toMatchObject({
+      kind: 'found',
+      claim: { mailboxId: 'private-mailbox-1', state: 'active', revision: 3 },
+    });
   });
 
   it('fails closed on storage errors instead of treating them as absent claims', async () => {

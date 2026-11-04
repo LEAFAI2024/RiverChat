@@ -1,9 +1,12 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { ClaimMailboxAddressInput } from '~/types/mailboxAddressClaim';
+import {
+  createGuardedPrivateMailboxMethods,
+  guardPrivateMailboxWrites,
+} from './privateMailboxGuard';
 import { createMailboxWriteBlocker, createMailboxWriteFence } from './mailboxWriteFence';
 import { createMailboxAddressClaimModel } from '~/models/mailboxAddressClaim';
-import { createGuardedPrivateMailboxMethods } from './privateMailboxGuard';
 import { createMailboxWriteFenceModel } from '~/models/mailboxWriteFence';
 import { createMailboxAddressClaimMethods } from './mailboxAddressClaim';
 import { createCompanyMailboxModel } from '~/models/companyMailbox';
@@ -159,6 +162,133 @@ describe('claim-first writes with real synthetic mailbox repositories', () => {
         guarded.updateCompanyMailbox({ ...change, expectedRevision: 2 }),
       ),
     ).rejects.toThrow('MAILBOX_WRITE_FENCE_UNAVAILABLE');
+  });
+
+  it('releases a company reservation after a confirmed failed insert and allows a safe retry', async () => {
+    await tenantStorage.run(context, () => fenceModel.create({ tenantId, state: 'ready' }));
+    const failingMethods = {
+      ...companies,
+      createCompanyMailbox: jest
+        .fn(companies.createCompanyMailbox)
+        .mockRejectedValueOnce(new Error('synthetic rejected insert')),
+    };
+    const guarded = guardCompanyMailboxWrites(
+      mongoose,
+      failingMethods,
+      claims,
+      createMailboxWriteFence(mongoose),
+    );
+    const firstId = new mongoose.Types.ObjectId().toString();
+    await expect(
+      tenantStorage.run(context, () =>
+        guarded.createCompanyMailbox(companyData(firstId, 'retry-company@example.test')),
+      ),
+    ).rejects.toThrow('synthetic rejected insert');
+    const released = await tenantStorage.run(context, () =>
+      claims.findMailboxAddressClaim({ tenantId, emailAddress: 'retry-company@example.test' }),
+    );
+    expect(released).toMatchObject({
+      kind: 'found',
+      claim: { state: 'disabled', mailboxId: firstId },
+    });
+
+    const retry = await tenantStorage.run(context, () =>
+      guarded.createCompanyMailbox(
+        companyData(new mongoose.Types.ObjectId().toString(), 'retry-company@example.test'),
+      ),
+    );
+    expect(retry.emailAddress).toBe('retry-company@example.test');
+    expect(
+      await tenantStorage.run(context, () =>
+        companyModel.countDocuments({ emailAddress: retry.emailAddress }),
+      ),
+    ).toBe(1);
+  });
+
+  it('retires the previous company address after rename and frees a CAS-failed reservation', async () => {
+    await tenantStorage.run(context, () => fenceModel.create({ tenantId, state: 'ready' }));
+    const guarded = guardCompanyMailboxWrites(
+      mongoose,
+      companies,
+      claims,
+      createMailboxWriteFence(mongoose),
+    );
+    const id = new mongoose.Types.ObjectId().toString();
+    await tenantStorage.run(context, () =>
+      guarded.createCompanyMailbox(companyData(id, 'before-rename@example.test')),
+    );
+    const renamed = await tenantStorage.run(context, () =>
+      guarded.updateCompanyMailbox({
+        id,
+        tenantId,
+        expectedRevision: 1,
+        updatedBy: userId,
+        fields: { emailAddress: 'after-rename@example.test' },
+      }),
+    );
+    expect(renamed?.emailAddress).toBe('after-rename@example.test');
+    const oldClaim = await tenantStorage.run(context, () =>
+      claims.findMailboxAddressClaim({ tenantId, emailAddress: 'before-rename@example.test' }),
+    );
+    const newClaim = await tenantStorage.run(context, () =>
+      claims.findMailboxAddressClaim({ tenantId, emailAddress: 'after-rename@example.test' }),
+    );
+    expect(oldClaim).toMatchObject({ kind: 'found', claim: { state: 'disabled' } });
+    expect(newClaim).toMatchObject({ kind: 'found', claim: { state: 'active', mailboxId: id } });
+
+    const stale = await tenantStorage.run(context, () =>
+      guarded.updateCompanyMailbox({
+        id,
+        tenantId,
+        expectedRevision: 1,
+        updatedBy: userId,
+        fields: { emailAddress: 'unused-after-cas@example.test' },
+      }),
+    );
+    expect(stale).toBeNull();
+    const reusable = await tenantStorage.run(context, () =>
+      claims.claimMailboxAddress({
+        tenantId,
+        emailAddress: 'unused-after-cas@example.test',
+        mailboxType: 'company',
+        mailboxId: new mongoose.Types.ObjectId().toString(),
+      }),
+    );
+    expect(reusable.kind).toBe('claimed');
+
+    const failingUpdate = jest.fn(companies.updateCompanyMailbox).mockResolvedValueOnce(null);
+    const compareAndSwapGuard = guardCompanyMailboxWrites(
+      mongoose,
+      { ...companies, updateCompanyMailbox: failingUpdate },
+      claims,
+      createMailboxWriteFence(mongoose),
+    );
+    const missedCasAddress = 'missed-cas@example.test';
+    const missedCas = await tenantStorage.run(context, () =>
+      compareAndSwapGuard.updateCompanyMailbox({
+        id,
+        tenantId,
+        expectedRevision: 2,
+        updatedBy: userId,
+        fields: { emailAddress: missedCasAddress },
+      }),
+    );
+    expect(missedCas).toBeNull();
+    expect(
+      await tenantStorage.run(context, () =>
+        claims.findMailboxAddressClaim({ tenantId, emailAddress: missedCasAddress }),
+      ),
+    ).toMatchObject({ kind: 'found', claim: { state: 'disabled' } });
+    await expect(
+      tenantStorage.run(context, () =>
+        claims.claimMailboxAddress({
+          tenantId,
+          emailAddress: missedCasAddress,
+          mailboxType: 'company',
+          mailboxId: new mongoose.Types.ObjectId().toString(),
+        }),
+      ),
+    ).resolves.toMatchObject({ kind: 'claimed' });
   });
 
   it('plans and applies synthetic legacy inventory claims while the cutover fence is blocked', async () => {
@@ -329,6 +459,86 @@ describe('claim-first writes with real synthetic mailbox repositories', () => {
     await expect(
       tenantStorage.run(context, () => guardedPrivate.revoke(context, input.id, 1)),
     ).rejects.toThrow('MAILBOX_WRITE_FENCE_UNAVAILABLE');
+  });
+
+  it('revokes a private address claim and permits only its owner to reconnect it', async () => {
+    await tenantStorage.run(context, () => fenceModel.create({ tenantId, state: 'ready' }));
+    const guarded = createGuardedPrivateMailboxMethods(mongoose, async () => true);
+    const firstId = new mongoose.Types.ObjectId().toString();
+    const created = await tenantStorage.run(context, () =>
+      guarded.create(context, {
+        id: firstId,
+        emailAddress: 'reconnect@example.test',
+        authMode: 'password',
+        sealedCredential: 'v1.bm9uY2U.dGFn.Y2lwaGVydGV4dA',
+      }),
+    );
+    expect(await tenantStorage.run(context, () => guarded.revoke(context, created.id, 1))).toBe(
+      true,
+    );
+    const revokedClaim = await tenantStorage.run(context, () =>
+      claims.findMailboxAddressClaim({ tenantId, emailAddress: 'reconnect@example.test' }),
+    );
+    expect(revokedClaim).toMatchObject({
+      kind: 'found',
+      claim: { state: 'revoked', ownerUserId: userId },
+    });
+
+    const secondId = new mongoose.Types.ObjectId().toString();
+    const reconnected = await tenantStorage.run(context, () =>
+      guarded.create(context, {
+        id: secondId,
+        emailAddress: 'reconnect@example.test',
+        authMode: 'password',
+        sealedCredential: 'v1.bm9uY2U.dGFn.Y2lwaGVydGV4dA',
+      }),
+    );
+    expect(reconnected.id).toBe(secondId);
+    const otherUserId = new mongoose.Types.ObjectId().toString();
+    await expect(
+      tenantStorage.run({ tenantId, userId: otherUserId }, () =>
+        guarded.create(
+          { tenantId, userId: otherUserId },
+          {
+            id: new mongoose.Types.ObjectId().toString(),
+            emailAddress: 'reconnect@example.test',
+            authMode: 'password',
+            sealedCredential: 'v1.bm9uY2U.dGFn.Y2lwaGVydGV4dA',
+          },
+        ),
+      ),
+    ).rejects.toThrow('PRIVATE_MAILBOX_ADDRESS_CONFLICT');
+  });
+
+  it('releases a private reservation after a confirmed failed insert', async () => {
+    await tenantStorage.run(context, () => fenceModel.create({ tenantId, state: 'ready' }));
+    const create = jest
+      .fn(privateMailboxes.create)
+      .mockRejectedValueOnce(new Error('synthetic rejected private insert'));
+    const guarded = guardPrivateMailboxWrites(
+      { ...privateMailboxes, create },
+      claims,
+      createMailboxWriteFence(mongoose),
+    );
+    const firstId = new mongoose.Types.ObjectId().toString();
+    const input = {
+      emailAddress: 'retry-private@example.test',
+      authMode: 'password' as const,
+      sealedCredential: 'v1.bm9uY2U.dGFn.Y2lwaGVydGV4dA',
+    };
+    await expect(
+      tenantStorage.run(context, () => guarded.create(context, { ...input, id: firstId })),
+    ).rejects.toThrow('synthetic rejected private insert');
+    expect(
+      await tenantStorage.run(context, () =>
+        claims.findMailboxAddressClaim({ tenantId, emailAddress: input.emailAddress }),
+      ),
+    ).toMatchObject({ kind: 'found', claim: { state: 'disabled', ownerUserId: userId } });
+
+    const created = await tenantStorage.run(context, () =>
+      guarded.create(context, { ...input, id: new mongoose.Types.ObjectId().toString() }),
+    );
+    expect(created.emailAddress).toBe(input.emailAddress);
   });
 
   it('writes at most one real company/private document for concurrent identical addresses', async () => {
