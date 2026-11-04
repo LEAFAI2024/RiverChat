@@ -110,6 +110,7 @@ interface Job {
   authorizationPending: boolean;
   authorizationStartedAt?: number;
   authenticated: boolean;
+  recoveryFailureRecorded: boolean;
 }
 
 interface ReceiverOperation {
@@ -161,6 +162,7 @@ export class WhatsAppConnections {
   private readonly jobs = new Map<string, Job>();
   private readonly starting = new Map<string, Promise<void>>();
   private readonly operations = new Map<string, ReceiverOperation>();
+  private readonly recoveryFailures = new Map<string, { attempts: number; retryAt: number }>();
   private ready?: Promise<void>;
   private closing = false;
   private recoveryTimer?: ReturnType<typeof setInterval>;
@@ -753,6 +755,7 @@ export class WhatsAppConnections {
       this.registry.recoverable(),
     );
     for (const row of rows) {
+      if (this.isRecoveryCoolingDown(row.binding.accountId)) continue;
       const binding = await this.observeRecoveryStage(true, 'WHATSAPP_RECOVERY_OWNER_FAILED', () =>
         this.options.resolveRecoveryBinding
           ? this.options.resolveRecoveryBinding(bindings, row.binding)
@@ -773,9 +776,22 @@ export class WhatsAppConnections {
           this.reportRecoveryCode('WHATSAPP_RECOVERY_LAUNCH_FAILED');
           throw error;
         }
+        this.recordRecoveryFailure(binding.accountId);
         this.reportRecoveryCode(error.code);
       }
     }
+  }
+
+  private isRecoveryCoolingDown(accountId: string): boolean {
+    return (this.recoveryFailures.get(accountId)?.retryAt ?? 0) > Date.now();
+  }
+
+  private recordRecoveryFailure(accountId: string): void {
+    const previous = this.recoveryFailures.get(accountId);
+    if (previous && previous.retryAt > Date.now()) return;
+    const attempts = (previous?.attempts ?? 0) + 1;
+    const delay = Math.min(heartbeatIntervalMs * 2 ** attempts, 60000);
+    this.recoveryFailures.set(accountId, { attempts, retryAt: Date.now() + delay });
   }
 
   private reportRecoveryCode(code: string): void {
@@ -972,6 +988,7 @@ export class WhatsAppConnections {
       heartbeatPending: false,
       authorizationPending: false,
       authenticated: row.authenticated,
+      recoveryFailureRecorded: false,
     };
     this.jobs.set(binding.accountId, job);
     this.attachProcess(job);
@@ -1162,6 +1179,7 @@ export class WhatsAppConnections {
         if (job.pairingCheck) await job.pairingCheck(client);
         job.connected = true;
         job.authenticated = true;
+        this.recoveryFailures.delete(job.binding.accountId);
         job.pairingCheck = undefined;
         if (job.expiry) clearTimeout(job.expiry);
         this.requestCapture(job);
@@ -1335,6 +1353,12 @@ export class WhatsAppConnections {
       const failure = this.operations.get(job.binding.accountId)?.failure;
       const recoverableFailure =
         job.authenticated && retryableReceiverFailures.has(failure ?? code ?? '');
+      if (recoverableFailure && !job.recoveryFailureRecorded) {
+        job.recoveryFailureRecorded = true;
+        this.recordRecoveryFailure(job.binding.accountId);
+      } else if (!recoverableFailure) {
+        this.recoveryFailures.delete(job.binding.accountId);
+      }
       cleanupStage = 'LEASE';
       await this.registry.finish(
         job.binding,

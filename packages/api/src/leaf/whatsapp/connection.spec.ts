@@ -1266,6 +1266,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(registry.lock).toBe(false);
   });
   test('unexpected exit keeps authenticated consent and recovery starts a replacement', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
     await connections.connect(owner, binding.accountId, check);
     await receiveConnected();
     const previousSpawns = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
@@ -1275,6 +1276,11 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(await registry.recoverable()).toHaveLength(1);
 
     await connections.recover();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(previousSpawns);
+    await jest.advanceTimersByTimeAsync(10000);
+    await waitFor(
+      () => jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length === previousSpawns + 1,
+    );
     expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(previousSpawns + 1);
     expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
       config,
