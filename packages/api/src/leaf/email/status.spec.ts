@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import type { RequestHandler } from 'express';
-import { createPrivateEmailStatusRouter } from './status';
+import { createPrivateEmailStatusRouter, privateEmailStatusNoStore } from './status';
 
 it.each([true, false])(
   'reports configured=%s without exposing deployment details',
@@ -13,10 +13,24 @@ it.each([true, false])(
     };
     app.use('/status', createPrivateEmailStatusRouter({ requireAuth, configured }));
 
-    await request(app).get('/status').expect(401);
+    const unauthenticated = await request(app).get('/status').expect(401);
+    expect(unauthenticated.headers['cache-control']).toBe('no-store');
     const response = await request(app).get('/status').set('x-test-auth', 'allowed').expect(200);
     expect(response.headers['cache-control']).toBe('no-store');
     expect(response.body).toEqual({ configured });
     expect(JSON.stringify(response.body)).not.toMatch(/url|key|secret|credential/i);
+  },
+);
+
+it.each([401, 403, 503])(
+  'keeps no-store on outer authentication/authorization failures (%i)',
+  async (status) => {
+    const app = express();
+    app.use('/status', privateEmailStatusNoStore, (_req, res) => {
+      res.sendStatus(status);
+    });
+
+    const response = await request(app).get('/status').expect(status);
+    expect(response.headers['cache-control']).toBe('no-store');
   },
 );

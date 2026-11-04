@@ -99,6 +99,7 @@ import {
   workOrderReadPermission,
 } from '../workorders/permissions';
 import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
+import { createPrivateEmailStatusRouter, privateEmailStatusNoStore } from '../email/status';
 import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
@@ -120,7 +121,6 @@ import { LeafLoginBridge, leafSessionTtlFromEnv } from './bridge';
 import { readOwnedWhatsAppPhoto } from '../whatsapp/photoSource';
 import { LeafTaskMutationService } from '../work/task-mutations';
 import { createLeafPrivateEmailRuntime } from '../email/runtime';
-import { createPrivateEmailStatusRouter } from '../email/status';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
 import { LeafCompanyFormClient } from '../company-data/client';
@@ -1868,6 +1868,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }
   };
   const router = Router();
+  router.use('/email/private/status', privateEmailStatusNoStore);
   router.use(createLeafFeatureRouteGate(requireAuth, featureDependencies));
   router.use(
     '/email/private/status',
