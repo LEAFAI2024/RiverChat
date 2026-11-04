@@ -9,15 +9,15 @@ import {
   TwoFactorSetupScreen,
   RequestPasswordReset,
 } from '~/components/Auth';
+import WorkOrders, { LegacyWorkOrderRedirect } from '~/components/Leaf/WorkOrders';
 import WhatsAppWorkspace from '~/components/Leaf/WhatsApp/Workspace';
 import CalendarPage from '~/components/Leaf/Nextcloud/CalendarPage';
-import EmailPage from '~/components/Leaf/Email/Workspace';
 import FilesPage from '~/components/Leaf/Nextcloud/FilesPage';
 import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import FeatureAccess from '~/components/Leaf/FeatureAccess';
+import EmailPage from '~/components/Leaf/Email/Workspace';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import RouteErrorBoundary from './RouteErrorBoundary';
-import WorkOrders from '~/components/Leaf/WorkOrders';
 import { TasksWorkspace } from '~/components/Leaf';
 import Notebook from '~/components/Leaf/Notebook';
 import Contacts from '~/components/Leaf/Contacts';
@@ -225,7 +225,7 @@ export const router = createBrowserRouter(
                   element: (
                     <FeatureAccess permissionType={PermissionTypes.LEAF_TASKS} leafOnly>
                       <FeatureAccess permissionType={PermissionTypes.LEAF_WORK_ORDERS} leafOnly>
-                        <TasksWorkspace />
+                        <LegacyWorkOrderRedirect />
                       </FeatureAccess>
                     </FeatureAccess>
                   ),

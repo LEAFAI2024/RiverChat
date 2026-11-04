@@ -30,7 +30,14 @@ jest.mock('~/routes/ShareRoute', () => () => null);
 jest.mock('~/routes/ChatRoute', () => () => null);
 jest.mock('~/routes/Search', () => () => null);
 jest.mock('~/components/Leaf', () => ({ TasksWorkspace: () => mockMount() }));
-jest.mock('~/components/Leaf/WorkOrders', () => () => mockMount());
+jest.mock('~/components/Leaf/WorkOrders', () => {
+  const { Navigate } = jest.requireActual('react-router-dom');
+  return {
+    __esModule: true,
+    default: () => mockMount(),
+    LegacyWorkOrderRedirect: () => <Navigate to="/work-orders/764/1164" replace />,
+  };
+});
 jest.mock('~/components/Leaf/Todos', () => () => mockMount());
 jest.mock('~/components/Leaf/Notebook', () => () => mockMount());
 jest.mock('~/components/Leaf/WhatsApp/Workspace', () => () => mockMount());

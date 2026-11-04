@@ -1,12 +1,36 @@
-import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { WorkOrderRecord, LeafWorkTask, TMessage } from 'librechat-data-provider';
+import { OrdersList, WorkOrderForm, OrderDetail, LegacyWorkOrderRedirect } from './index';
 import { WorkSelectionProvider } from '~/components/Chat/Selection/context';
-import { OrdersList, WorkOrderForm, OrderDetail } from './index';
 import { workDraftMessage } from '../../../../test/workDraft';
 jest.mock('./CreateHandoff', () => () => null);
+
+function RouteLocation() {
+  const location = useLocation();
+  return <output data-testid="route-location">{`${location.pathname}${location.search}`}</output>;
+}
+
+test.each([
+  ['/tasks/764/work-orders/1326?task=2184', '/work-orders/764/1326?task=2184'],
+  ['/tasks/764/work-orders/1326?task=0', '/work-orders/764/1326'],
+  ['/tasks/764/work-orders/not-an-id?task=2184', '/tasks'],
+])('redirects legacy Work Order route %s to %s', (initialPath, expectedPath) => {
+  render(
+    <MemoryRouter initialEntries={[initialPath]}>
+      <Routes>
+        <Route
+          path="/tasks/:groupId/work-orders/:workOrderId"
+          element={<LegacyWorkOrderRedirect />}
+        />
+        <Route path="*" element={<RouteLocation />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  expect(screen.getByTestId('route-location')).toHaveTextContent(expectedPath);
+});
 
 let mockActionPermissions: Partial<Record<Permissions, boolean>>;
 let mockTaskPermissions: Partial<Record<Permissions, boolean>>;

@@ -1,10 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import type {
-  LeafStoredWorkOrderSnapshot,
-  LeafWorkOrderDetailResponse,
-  LeafWorkTask,
-  LeafTaskConversationsResponse,
-} from 'librechat-data-provider';
+import type { LeafWorkTask, LeafTaskConversationsResponse } from 'librechat-data-provider';
 import type { ComponentProps, ReactNode } from 'react';
 import TasksWorkspace from './TasksWorkspace';
 
@@ -25,8 +20,6 @@ const mockAttempts = jest.fn();
 const mockTask = jest.fn();
 const mockTaskChats = jest.fn();
 const mockCapture = jest.fn();
-const mockWorkOrderDetail = jest.fn();
-const mockWorkOrderReferences = jest.fn();
 const mockRelated = jest.fn();
 const mockRelation = jest.fn();
 const mockParams = jest.fn();
@@ -76,8 +69,6 @@ jest.mock('~/data-provider/Leaf', () => ({
   useLeafWorkTask: (...args: unknown[]) => mockTask(...args),
   useLeafTaskConversations: (...args: unknown[]) => mockTaskChats(...args),
   useCaptureLeafWork: (...args: unknown[]) => mockCapture(...args),
-  useLeafWorkOrder: (...args: unknown[]) => mockWorkOrderDetail(...args),
-  useLeafWorkOrderReferences: (...args: unknown[]) => mockWorkOrderReferences(...args),
   useLeafRelatedWork: () => mockRelated(),
   useLeafWorkRelation: () => mockRelation(),
 }));
@@ -247,47 +238,6 @@ beforeEach(() => {
     isLoading: false,
     isError: false,
     isSuccess: true,
-  });
-  mockWorkOrderDetail.mockReturnValue({
-    data: {
-      availability: 'reference_only',
-      groupId: '764',
-      workOrderId: 81,
-      snapshot: null,
-    } satisfies LeafWorkOrderDetailResponse,
-    isLoading: false,
-    isError: false,
-    isSuccess: true,
-  });
-  mockWorkOrderReferences.mockReturnValue({
-    data: {
-      completeness: 'bounded_captured_references',
-      linkedContent: {
-        workOrders: 'references_only',
-        houses: 'id_only',
-        complaints: 'id_only',
-      },
-      groupId: '764',
-      workOrderId: 81,
-      page: { limit: 25, offset: 0, total: 1, hasMore: false, unit: 'tasks' },
-      tasks: [
-        {
-          ...task,
-          subtasks_may_be_truncated: true,
-          subtasks: [
-            {
-              subtask_id: 209,
-              work_order_id: 81,
-              source_order: 0,
-              payload: { action: 'Inspect valve', status: 'pending' },
-              payload_integrity: 'verified',
-            },
-          ],
-        },
-      ],
-    },
-    isLoading: false,
-    isError: false,
   });
   mockRelated.mockReturnValue({
     data: { tasks: [] },
@@ -651,7 +601,7 @@ test('Task rows count only captured Subtask records and show unique positive Wor
     screen
       .getByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' })
       .getAttribute('href'),
-  ).toBe('/tasks/764/work-orders/1142?task=2061');
+  ).toBe('/work-orders/764/1142?task=2061');
   expect(
     screen.getByRole('link', {
       name: 'com_ui_leaf_work_order_reference_link:1142',
@@ -666,7 +616,7 @@ test('Task rows count only captured Subtask records and show unique positive Wor
     screen
       .getByRole('link', { name: 'com_ui_leaf_work_order_reference_link:220' })
       .getAttribute('href'),
-  ).toBe('/tasks/764/work-orders/220?task=2061');
+  ).toBe('/work-orders/764/220?task=2061');
   expect(
     screen.getAllByRole('link', {
       name: /com_ui_leaf_work_order_reference_link:/,
@@ -1184,318 +1134,6 @@ test('invalid Task ID has its own message instead of a Group error', () => {
   expect(mockTask).toHaveBeenCalledWith('A', undefined, NaN);
 });
 
-test('Work Order route shows only captured Task/Subtask references and links back to the source Task', () => {
-  mockParams.mockReturnValue({ groupId: '764', workOrderId: '81' });
-  mockSearch.mockReturnValue(new URLSearchParams('task=2061'));
-  render(<TasksWorkspace />);
-
-  expect(mockWorkOrderReferences).toHaveBeenCalledWith('A', '764', 81, true, 0);
-  expect(screen.getByText('com_ui_leaf_work_order_references_only')).toBeTruthy();
-  expect(screen.getByText('com_ui_leaf_work_order_links_partial')).toBeTruthy();
-  expect(screen.getByText('com_ui_leaf_work_page_summary_tasks')).toBeTruthy();
-  expect(screen.getAllByText('Inspect valve')).toHaveLength(1);
-  expect(screen.getByText('com_ui_leaf_work_reference_integrity_verified')).toBeTruthy();
-  expect(screen.getByText('pending')).toBeTruthy();
-  expect(
-    screen
-      .getByRole('link', { name: 'com_ui_leaf_work_order_return_task:2061' })
-      .getAttribute('href'),
-  ).toBe('/tasks/764/2061');
-  expect(
-    screen.getByRole('link', { name: 'com_ui_leaf_work_task_id:2061' }).getAttribute('href'),
-  ).toBe('/tasks/764/2061');
-  expect(mockTask).not.toHaveBeenCalled();
-  expect(mockTasks).not.toHaveBeenCalled();
-});
-
-test('Work Order route denies access and starts no Work Order reads without Work Order permission', () => {
-  mockParams.mockReturnValue({ groupId: '764', workOrderId: '81' });
-  mockCanReadWorkOrders.mockReturnValue(false);
-  render(<TasksWorkspace />);
-
-  expect(screen.getByRole('alert')).toBeInTheDocument();
-  expect(mockWorkOrderDetail).not.toHaveBeenCalled();
-  expect(mockWorkOrderReferences).not.toHaveBeenCalled();
-  expect(screen.queryByText('com_ui_leaf_work_order_references_only')).toBeNull();
-});
-
-test('Work Order references label legacy Task/Subtask payloads as unverified', () => {
-  mockParams.mockReturnValue({ groupId: '764', workOrderId: '81' });
-  mockWorkOrderReferences.mockReturnValue({
-    data: {
-      completeness: 'bounded_captured_references',
-      linkedContent: {
-        workOrders: 'references_only',
-        houses: 'id_only',
-        complaints: 'id_only',
-      },
-      groupId: '764',
-      workOrderId: 81,
-      page: { limit: 25, offset: 0, total: 1, hasMore: false, unit: 'tasks' },
-      tasks: [
-        {
-          ...task,
-          subtasks: [
-            {
-              subtask_id: 209,
-              work_order_id: 81,
-              source_order: 0,
-              payload: { action: 'Inspect valve' },
-              payload_integrity: 'unverified_legacy',
-            },
-          ],
-        },
-      ],
-    },
-    isLoading: false,
-    isError: false,
-  });
-
-  render(<TasksWorkspace />);
-
-  expect(screen.getByText('com_ui_leaf_work_reference_integrity_unverified_legacy')).toBeTruthy();
-});
-
-test('Work Order references expose bounded pages rather than an unbounded related-Task list', () => {
-  mockParams.mockReturnValue({ groupId: '764', workOrderId: '81' });
-  mockWorkOrderReferences.mockReturnValue({
-    data: {
-      completeness: 'bounded_captured_references',
-      linkedContent: {
-        workOrders: 'references_only',
-        houses: 'id_only',
-        complaints: 'id_only',
-      },
-      groupId: '764',
-      workOrderId: 81,
-      page: { limit: 25, offset: 0, total: 26, hasMore: true, unit: 'tasks' },
-      tasks: [task],
-    },
-    isLoading: false,
-    isError: false,
-  });
-  render(<TasksWorkspace />);
-
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_next' }));
-  expect(mockWorkOrderReferences).toHaveBeenLastCalledWith('A', '764', 81, true, 25);
-});
-
-test('Work Order route displays the stored payload and exact linked Task/Subtask snapshot only when present', () => {
-  const snapshot: LeafStoredWorkOrderSnapshot = {
-    capture_id: 'wo-capture-1',
-    group_id: '764',
-    work_order_id: 81,
-    source_identity: 'verified-source-id-string',
-    source_tool: 'stored-work-order-tool',
-    source_payload: {
-      completeness: 'summary_only',
-      title: 'Inspect valve',
-      status: 'Pending',
-      extra: { priority: 'high' },
-    },
-    source_payload_hash: 'stored-hash',
-    source_read_at: '2026-09-30T00:00:00Z',
-    captured_at: '2026-09-30T00:00:01Z',
-    reference_completeness: 'captured_only_unconfirmed' as const,
-    subtask_references_page: {
-      limit: 25,
-      offset: 0,
-      total: 1,
-      hasMore: false,
-      unit: 'subtask_references',
-    },
-    subtask_references: [
-      {
-        task_capture_id: 'task-capture-1',
-        task_id: 2061,
-        task_source_read_at: '2026-09-30T00:00:00Z',
-        task_payload: { name: 'Repair' },
-        task_source_payload: { task: { name: 'Repair' } },
-        subtask_id: 209,
-        payload_integrity: 'verified',
-        subtask_payload: { action: 'Inspect valve' },
-      },
-    ],
-  };
-  mockParams.mockReturnValue({ groupId: '764', workOrderId: '81' });
-  mockWorkOrderDetail.mockReturnValue({
-    data: {
-      availability: 'captured_snapshot',
-      groupId: '764',
-      workOrderId: 81,
-      snapshot,
-    } satisfies LeafWorkOrderDetailResponse,
-    isLoading: false,
-    isError: false,
-    isSuccess: true,
-  });
-  render(<TasksWorkspace />);
-  expect(screen.getByText('com_ui_leaf_work_order_summary_only')).toBeTruthy();
-
-  expect(mockWorkOrderDetail).toHaveBeenCalledWith('A', '764', 81, 0);
-  expect(mockWorkOrderReferences).toHaveBeenCalledWith('A', undefined, 81, false, 0);
-  expect(screen.getByText('com_ui_leaf_work_order_stored_snapshot')).toBeTruthy();
-  expect(screen.getByText('com_ui_leaf_work_order_snapshot_links_completeness')).toBeTruthy();
-  expect(screen.getByText('com_ui_leaf_work_payload_integrity_verified')).toBeTruthy();
-  expect(screen.getByText('com_ui_leaf_work_page_summary_references')).toBeTruthy();
-  expect(screen.getByText('title')).toBeTruthy();
-  expect(screen.getAllByText('Inspect valve')).toHaveLength(2);
-  expect(screen.getByText(/"priority": "high"/)).toBeTruthy();
-  expect(screen.getByText('verified-source-id-string')).toBeTruthy();
-  expect(screen.getByText('stored-work-order-tool')).toBeTruthy();
-  expect(screen.getByText('stored-hash')).toBeTruthy();
-  expect(screen.getByText('com_ui_leaf_work_subtask_id:209')).toBeTruthy();
-  expect(
-    screen.getByRole('link', { name: 'com_ui_leaf_work_task_id:2061' }).getAttribute('href'),
-  ).toBe('/tasks/764/2061');
-  expect(screen.queryByText('com_ui_leaf_work_order_references_only')).toBeNull();
-});
-
-test('hides cached Work Order snapshots and references when their reads fail', () => {
-  mockParams.mockReturnValue({ groupId: '764', workOrderId: '81' });
-  mockWorkOrderDetail.mockReturnValue({
-    data: {
-      availability: 'captured_snapshot',
-      groupId: '764',
-      workOrderId: 81,
-      snapshot: {
-        capture_id: 'stale-wo-capture',
-        group_id: '764',
-        work_order_id: 81,
-        source_identity: 'stale-source-identity',
-        source_tool: 'stale-source-tool',
-        source_payload: { title: 'STALE PRIVATE WORK ORDER' },
-        source_payload_hash: 'stale-hash',
-        source_read_at: '2026-09-30T00:00:00Z',
-        captured_at: '2026-09-30T00:00:01Z',
-        reference_completeness: 'captured_only_unconfirmed',
-        subtask_references_page: {
-          limit: 25,
-          offset: 0,
-          total: 0,
-          hasMore: false,
-          unit: 'subtask_references',
-        },
-        subtask_references: [],
-      },
-    } satisfies LeafWorkOrderDetailResponse,
-    isLoading: false,
-    isError: true,
-    isSuccess: false,
-  });
-  const { rerender } = render(<TasksWorkspace />);
-
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_work_error');
-  expect(screen.queryByText('com_ui_leaf_work_order_stored_snapshot')).toBeNull();
-  expect(screen.queryByText('STALE PRIVATE WORK ORDER')).toBeNull();
-
-  mockWorkOrderDetail.mockReturnValue({
-    data: {
-      availability: 'reference_only',
-      groupId: '764',
-      workOrderId: 81,
-      snapshot: null,
-    } satisfies LeafWorkOrderDetailResponse,
-    isLoading: false,
-    isError: false,
-    isSuccess: true,
-  });
-  mockWorkOrderReferences.mockReturnValue({
-    data: {
-      completeness: 'bounded_captured_references',
-      linkedContent: {
-        workOrders: 'references_only',
-        houses: 'id_only',
-        complaints: 'id_only',
-      },
-      groupId: '764',
-      workOrderId: 81,
-      page: { limit: 25, offset: 0, total: 1, hasMore: false, unit: 'tasks' },
-      tasks: [
-        {
-          ...task,
-          subtasks: [
-            {
-              subtask_id: 209,
-              work_order_id: 81,
-              source_order: 0,
-              payload: { action: 'STALE PRIVATE REFERENCE' },
-              payload_integrity: 'verified',
-            },
-          ],
-        },
-      ],
-    },
-    isLoading: false,
-    isError: true,
-    isSuccess: false,
-  });
-  rerender(<TasksWorkspace />);
-
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_work_error');
-  expect(screen.queryByText('STALE PRIVATE REFERENCE')).toBeNull();
-  expect(screen.queryByRole('link', { name: 'com_ui_leaf_work_task_id:2061' })).toBeNull();
-  expect(screen.queryByRole('navigation', { name: 'com_ui_leaf_work_pagination' })).toBeNull();
-});
-
-test('legacy Work Order links without a stored hash are visibly unverified', () => {
-  mockParams.mockReturnValue({ groupId: '764', workOrderId: '81' });
-  const legacySnapshot = {
-    capture_id: 'legacy-wo-capture',
-    group_id: '764',
-    work_order_id: 81,
-    source_identity: 'source-identity',
-    source_tool: 'work-order-detail-tool',
-    source_payload: { status: 'pending' },
-    source_payload_hash: 'work-order-hash',
-    source_read_at: '2026-09-30T00:00:00Z',
-    captured_at: '2026-09-30T00:00:01Z',
-    reference_completeness: 'captured_only_unconfirmed' as const,
-    subtask_references_page: {
-      limit: 25,
-      offset: 0,
-      total: 1,
-      hasMore: false,
-      unit: 'subtask_references' as const,
-    },
-    subtask_references: [
-      {
-        task_capture_id: 'legacy-task-capture',
-        task_id: 2061,
-        task_source_read_at: '2026-09-30T00:00:00Z',
-        task_payload: { name: 'Repair' },
-        task_source_payload: null,
-        subtask_id: 209,
-        payload_integrity: 'unverified_legacy' as const,
-        subtask_payload: { action: 'Inspect valve' },
-      },
-    ],
-  };
-  mockWorkOrderDetail.mockReturnValue({
-    data: {
-      availability: 'captured_snapshot',
-      groupId: '764',
-      workOrderId: 81,
-      snapshot: legacySnapshot,
-    } satisfies LeafWorkOrderDetailResponse,
-    isLoading: false,
-    isError: false,
-    isSuccess: true,
-  });
-  render(<TasksWorkspace />);
-
-  expect(screen.getByText('com_ui_leaf_work_payload_integrity_unverified_legacy')).toBeTruthy();
-});
-
-test('invalid Work Order ID cannot query captured references', () => {
-  mockParams.mockReturnValue({ groupId: '764', workOrderId: '0' });
-  render(<TasksWorkspace />);
-
-  expect(screen.getByRole('alert').textContent).toContain('com_ui_leaf_tasks_invalid_id');
-  expect(mockWorkOrderDetail).toHaveBeenCalledWith('A', undefined, NaN, 0);
-  expect(mockWorkOrderReferences).toHaveBeenCalledWith('A', undefined, NaN, false, 0);
-});
-
 test('locked LEAF context hides Task controls and makes no capture query', () => {
   mockContext.mockReturnValue({ data: null, locked: true });
   render(<TasksWorkspace />);
@@ -1548,18 +1186,6 @@ test.each([
     'com_ui_leaf_tasks_link_unavailable',
   ],
   ['related Tasks', mockRelated, { groupId: '764', taskId: '2061' }, 'com_ui_leaf_related_error'],
-  [
-    'Work Order',
-    mockWorkOrderDetail,
-    { groupId: '764', workOrderId: '81' },
-    'com_ui_leaf_work_error',
-  ],
-  [
-    'Work Order references',
-    mockWorkOrderReferences,
-    { groupId: '764', workOrderId: '81' },
-    'com_ui_leaf_work_error',
-  ],
 ] as const)(
   'retries only the failed %s read and disables retries while fetching',
   (_, hook, params, message) => {

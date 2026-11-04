@@ -178,10 +178,10 @@ test('links positive Work Order references with Group and originating Task scope
   });
   expect(links).toHaveLength(2);
   expect(links[0].getAttribute('href')).toBe(
-    '/tasks/764%20%2F%20Hillcrest/work-orders/1142?task=2061',
+    '/work-orders/764%20%2F%20Hillcrest/1142?task=2061',
   );
   expect(links[1].getAttribute('href')).toBe(
-    '/tasks/764%20%2F%20Hillcrest/work-orders/1142?task=2061',
+    '/work-orders/764%20%2F%20Hillcrest/1142?task=2061',
   );
 });
 

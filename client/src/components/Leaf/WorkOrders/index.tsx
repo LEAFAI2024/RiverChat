@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, ArrowLeft } from 'lucide-react';
-import { Link, Navigate, useParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Button,
   Input,
@@ -1093,6 +1093,7 @@ export function OrderDetail({
 function AccountOrders({ accountId }: { accountId: string }) {
   const localize = useLocalize();
   const { groupId, workOrderId } = useParams();
+  const [searchParams] = useSearchParams();
   const selectionKey = `leaf:tasks:selected-group:v1:${accountId}`;
   const [selected, setSelected] = useState(() => {
     const requested = new URLSearchParams(window.location.search).get('group');
@@ -1123,6 +1124,8 @@ function AccountOrders({ accountId }: { accountId: string }) {
   );
   const active = groups.find((group) => group.groupId === (groupId ?? selected));
   const id = workOrderId && /^[1-9]\d*$/.test(workOrderId) ? Number(workOrderId) : NaN;
+  const sourceTaskId = searchParams.get('task');
+  const validSourceTaskId = sourceTaskId && /^[1-9]\d*$/.test(sourceTaskId) ? sourceTaskId : null;
   let title: TranslationKeys = 'com_ui_wo_title';
   if (workOrderId) title = 'com_ui_wo_edit';
   if (workOrderId === 'new') title = 'com_ui_wo_create';
@@ -1137,7 +1140,11 @@ function AccountOrders({ accountId }: { accountId: string }) {
           {workOrderId && (
             <Link
               aria-label={localize('com_ui_wo_back')}
-              to={`/work-orders?group=${encodeURIComponent(groupId ?? '')}`}
+              to={
+                validSourceTaskId
+                  ? `/tasks/${encodeURIComponent(groupId ?? '')}/${validSourceTaskId}`
+                  : `/work-orders?group=${encodeURIComponent(groupId ?? '')}`
+              }
             >
               <ArrowLeft size={20} />
             </Link>
@@ -1197,6 +1204,18 @@ function AccountOrders({ accountId }: { accountId: string }) {
       </div>
     </main>
   );
+}
+
+export function LegacyWorkOrderRedirect() {
+  const { groupId, workOrderId } = useParams();
+  const [searchParams] = useSearchParams();
+  const taskId = searchParams.get('task');
+  const validTaskId = taskId && /^[1-9]\d*$/.test(taskId) ? taskId : null;
+  if (!groupId || !workOrderId || !/^[1-9]\d*$/.test(workOrderId)) {
+    return <Navigate to="/tasks" replace />;
+  }
+  const destination = `/work-orders/${encodeURIComponent(groupId)}/${workOrderId}`;
+  return <Navigate to={validTaskId ? `${destination}?task=${validTaskId}` : destination} replace />;
 }
 
 export default function WorkOrders() {
