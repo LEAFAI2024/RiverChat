@@ -589,7 +589,7 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
    * delta and cache reconcile, and re-running on those would drag a reader who
    * has scrolled away back to the bottom.
    */
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (conversationId == null || conversationId === Constants.NEW_CONVO) {
       return;
     }
