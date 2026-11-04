@@ -19,7 +19,6 @@ import type {
 import type { WhatsAppCompanyLineSummary } from '../whatsapp-company-lines/store';
 import type { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import type { WhatsAppBinding } from './types';
-import type { WhatsAppStore } from './store';
 import {
   authorizeWhatsAppBackground,
   authorizeWhatsAppCompanyLineBackground,
@@ -33,6 +32,7 @@ import { canonicalWhatsAppSource } from './bindings';
 import { WhatsAppConnections } from './connection';
 import { captureWhatsAppSource } from './capture';
 import { WhatsAppMedia } from './media';
+import { WhatsAppStore } from './store';
 
 jest.mock('./capture', () => ({ captureWhatsAppSource: jest.fn() }));
 
@@ -369,6 +369,9 @@ describe('company account assignment visibility', () => {
     };
     const capture = jest.mocked(captureWhatsAppSource).mockResolvedValue(receipt);
     capture.mockClear();
+    const ensureClaimedSource = jest
+      .spyOn(WhatsAppStore.prototype, 'ensureClaimedSource')
+      .mockResolvedValue(undefined);
     const runtime = createWhatsAppRuntime({
       pool,
       env: { LEAF_WHATSAPP_BINDINGS: JSON.stringify([binding]) },
@@ -387,6 +390,10 @@ describe('company account assignment visibility', () => {
         .send({})
         .expect(200);
       expect(response.body).toEqual(receipt);
+      expect(ensureClaimedSource).toHaveBeenCalledWith(
+        expect.objectContaining(binding),
+        expect.any(Function),
+      );
       const options = capture.mock.calls[0]?.[0];
       if (!options) throw new Error('COMPANY_CAPTURE_OPTIONS_MISSING');
       expect(options).not.toHaveProperty('store');
@@ -842,6 +849,7 @@ describe('background source routing', () => {
   function setup(
     companyAccount: boolean,
     activeScope: WhatsAppCompanyLineDataScope | null = scope,
+    sourceBinding: WhatsAppBinding = binding,
   ) {
     const client = { query: jest.fn(), release: jest.fn() } as unknown as PoolClient;
     const pool = { connect: jest.fn(async () => client) } as unknown as Pool;
@@ -854,7 +862,9 @@ describe('background source routing', () => {
       capture: jest.fn(),
       finishSourceScan: jest.fn(),
     } as unknown as WhatsAppCompanyLineDataStore;
-    const store = {} as WhatsAppStore;
+    const store = {
+      ensureClaimedSource: jest.fn(async () => undefined),
+    } as unknown as WhatsAppStore;
     const authorize = jest.fn(async () => undefined);
     const assertPersonalSourceWritable = jest.fn(async () => undefined);
     const captureSource = jest.mocked(captureWhatsAppSource);
@@ -881,7 +891,7 @@ describe('background source routing', () => {
           store,
           companyLineStore,
           companyDataStore,
-          binding,
+          binding: sourceBinding,
           authorize,
           assertPersonalSourceWritable,
         }),
@@ -913,32 +923,62 @@ describe('background source routing', () => {
   });
 
   test('keeps verified company accounts on the identity-generation store', async () => {
-    const state = setup(true);
+    const sourceRoot = await mkdtemp(join(tmpdir(), 'whatsapp-company-source-'));
+    const sourceBinding = { ...binding, storePath: sourceRoot };
+    await writeFile(join(sourceRoot, 'wacli.db'), 'synthetic source');
+    const state = setup(true, scope, sourceBinding);
 
-    await expect(state.run()).resolves.toEqual({
-      captured: 0,
-      reconciled: 0,
-      sourceCursor: 0,
-      source: 'local_wacli_store',
-    });
+    try {
+      await expect(state.run()).resolves.toEqual({
+        captured: 0,
+        reconciled: 0,
+        sourceCursor: 0,
+        source: 'local_wacli_store',
+      });
 
-    expect(state.companyLineStore.resolveActiveProviderAccount).toHaveBeenCalledWith(
-      binding.tenantId,
-      binding.accountId,
-    );
-    expect(state.captureSource).toHaveBeenCalledTimes(1);
-    const captureOptions = state.captureSource.mock.calls[0]?.[0];
-    expect(captureOptions).toMatchObject({
-      pool: state.pool,
-      binding,
-      sourceScopeKey: JSON.stringify([scope.tenantId, scope.lineId, scope.identityGeneration]),
-      skipUnchanged: true,
-    });
-    expect(captureOptions).not.toHaveProperty('store');
-    expect(captureOptions?.captureBatch).toEqual(expect.any(Function));
-    expect(captureOptions?.beginCaptureScan).toEqual(expect.any(Function));
-    expect(captureOptions?.finishCaptureScan).toEqual(expect.any(Function));
-    expect(state.assertPersonalSourceWritable).not.toHaveBeenCalled();
+      expect(state.companyLineStore.resolveActiveProviderAccount).toHaveBeenCalledWith(
+        sourceBinding.tenantId,
+        sourceBinding.accountId,
+      );
+      expect(state.store.ensureClaimedSource).toHaveBeenCalledWith(sourceBinding, state.authorize);
+      const claimOrder = jest.mocked(state.store.ensureClaimedSource).mock.invocationCallOrder[0];
+      const captureOrder = state.captureSource.mock.invocationCallOrder[0];
+      expect(claimOrder).toBeDefined();
+      expect(captureOrder).toBeDefined();
+      expect(claimOrder).toBeLessThan(captureOrder!);
+      expect(state.captureSource).toHaveBeenCalledTimes(1);
+      const captureOptions = state.captureSource.mock.calls[0]?.[0];
+      expect(captureOptions).toMatchObject({
+        pool: state.pool,
+        binding: sourceBinding,
+        sourceScopeKey: JSON.stringify([scope.tenantId, scope.lineId, scope.identityGeneration]),
+        skipUnchanged: true,
+      });
+      expect(captureOptions).not.toHaveProperty('store');
+      expect(captureOptions?.captureBatch).toEqual(expect.any(Function));
+      expect(captureOptions?.beginCaptureScan).toEqual(expect.any(Function));
+      expect(captureOptions?.finishCaptureScan).toEqual(expect.any(Function));
+      expect(state.assertPersonalSourceWritable).not.toHaveBeenCalled();
+    } finally {
+      await rm(sourceRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('does not start company capture when the source cannot be claimed', async () => {
+    const sourceRoot = await mkdtemp(join(tmpdir(), 'whatsapp-company-source-failure-'));
+    const sourceBinding = { ...binding, storePath: sourceRoot };
+    await writeFile(join(sourceRoot, 'wacli.db'), 'synthetic source');
+    const state = setup(true, scope, sourceBinding);
+    const failure = new Error('source claim rejected');
+    jest.mocked(state.store.ensureClaimedSource).mockRejectedValueOnce(failure);
+
+    try {
+      await expect(state.run()).rejects.toBe(failure);
+      expect(state.captureSource).not.toHaveBeenCalled();
+      expect(state.companyDataStore.beginSourceScan).not.toHaveBeenCalled();
+    } finally {
+      await rm(sourceRoot, { recursive: true, force: true });
+    }
   });
 
   test('stops personal capture if the account becomes company-managed', async () => {

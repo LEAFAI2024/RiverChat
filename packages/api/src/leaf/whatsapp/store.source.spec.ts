@@ -183,6 +183,119 @@ describe('WhatsApp source ownership and batch validation', () => {
     }
   });
 
+  test('atomically creates and claims a company source account with authorization fences', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-company-source-'));
+    const sourcePath = join(directory, 'wacli.db');
+    writeFileSync(sourcePath, 'source');
+    const expectedCanonical =
+      process.platform === 'win32'
+        ? realpathSync(sourcePath).toLowerCase()
+        : realpathSync(sourcePath);
+    const statements: string[] = [];
+    let accountInsertValues: unknown[] | undefined;
+    const client = {
+      query: jest.fn(async (sql: string, values?: unknown[]) => {
+        statements.push(sql);
+        if (sql.includes('INSERT INTO leaf_whatsapp.accounts')) accountInsertValues = values;
+        if (sql.includes('SELECT source_account_ref FROM leaf_whatsapp.accounts'))
+          return { rows: [{ source_account_ref: directory }], rowCount: 1 };
+        if (sql.includes('SELECT canonical_source_ref FROM leaf_whatsapp.accounts'))
+          return { rows: [{ canonical_source_ref: null }], rowCount: 1 };
+        return { rows: [], rowCount: 1 };
+      }),
+      release: jest.fn(),
+    };
+    const store = new WhatsAppStore({ connect: async () => client } as unknown as Pool);
+    const binding: WhatsAppBinding = {
+      ...owner,
+      accountId,
+      label: 'Company number',
+      storePath: directory,
+      timeZone: 'UTC',
+    };
+    const authorize = jest.fn(async () => undefined);
+
+    try {
+      await store.ensureClaimedSource(binding, authorize);
+
+      expect(client.query.mock.calls[0]?.[0]).toBe('BEGIN');
+      const lockIndex = statements.findIndex((sql) => sql.includes('pg_advisory_xact_lock'));
+      const insertIndex = statements.findIndex((sql) =>
+        sql.includes('INSERT INTO leaf_whatsapp.accounts'),
+      );
+      expect(lockIndex).toBeGreaterThan(0);
+      expect(insertIndex).toBeGreaterThan(lockIndex);
+      expect(client.query).toHaveBeenCalledWith(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+        [expectedCanonical],
+      );
+      expect(accountInsertValues?.[5]).toEqual(
+        JSON.stringify({
+          mode: 'off',
+          dailySummaryEnabled: false,
+          voiceTranscriptionEnabled: false,
+          summaryTime: '22:00',
+          timeZone: 'UTC',
+        }),
+      );
+      expect(statements.some((sql) => sql.includes('ON CONFLICT DO NOTHING'))).toBe(true);
+      expect(
+        statements.some((sql) => /UPDATE leaf_whatsapp\.accounts SET settings/.test(sql)),
+      ).toBe(false);
+      expect(client.query).toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE leaf_whatsapp.accounts SET canonical_source_ref=$4'),
+        [owner.tenantId, owner.riverUserId, accountId, expectedCanonical],
+      );
+      expect(authorize).toHaveBeenCalledTimes(2);
+      expect(client.release).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('rolls back a source claim if authorization is revoked before commit', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-company-source-revoked-'));
+    const sourcePath = join(directory, 'wacli.db');
+    writeFileSync(sourcePath, 'source');
+    const statements: string[] = [];
+    const client = {
+      query: jest.fn(async (sql: string) => {
+        statements.push(sql);
+        if (sql.includes('SELECT source_account_ref FROM leaf_whatsapp.accounts'))
+          return { rows: [{ source_account_ref: directory }], rowCount: 1 };
+        if (sql.includes('SELECT canonical_source_ref FROM leaf_whatsapp.accounts'))
+          return { rows: [{ canonical_source_ref: null }], rowCount: 1 };
+        return { rows: [], rowCount: 1 };
+      }),
+      release: jest.fn(),
+    };
+    const store = new WhatsAppStore({ connect: async () => client } as unknown as Pool);
+    const binding: WhatsAppBinding = {
+      ...owner,
+      accountId,
+      label: 'Company number',
+      storePath: directory,
+      timeZone: 'UTC',
+    };
+    const failure = new FoundationError('SESSION_INVALID');
+    let authorizationChecks = 0;
+    const authorize = jest.fn(async () => {
+      authorizationChecks += 1;
+      if (authorizationChecks === 2) throw failure;
+    });
+
+    try {
+      await expect(store.ensureClaimedSource(binding, authorize)).rejects.toBe(failure);
+
+      expect(authorize).toHaveBeenCalledTimes(2);
+      expect(statements).toContain('ROLLBACK');
+      expect(statements).not.toContain('COMMIT');
+      expect(client.release).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test('rejects a second account claiming the same database through another symlink', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-claim-aliases-'));
     const sourceDirectory = join(directory, 'source');

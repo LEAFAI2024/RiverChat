@@ -234,13 +234,9 @@ const sourceMessageSchema = messageSchema
     }
   })
   .transform((message) => {
-    if (
-      message.senderId === undefined ||
-      !isGroupSenderJid(message.senderId)
-    )
-      return message;
+    if (message.senderId === undefined || !isGroupSenderJid(message.senderId)) return message;
     // fromMe remains the source evidence; a group JID must not become a person identity.
-    const { senderId, ...outgoingGroupMessage } = message;
+    const { senderId: _senderId, ...outgoingGroupMessage } = message;
     return outgoingGroupMessage;
   });
 
@@ -535,6 +531,42 @@ export class WhatsAppStore {
     }
   }
 
+  private async lockCanonicalSource(client: PoolClient, canonicalSource: string): Promise<void> {
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [canonicalSource]);
+  }
+
+  private async claimCanonicalSource(
+    client: PoolClient,
+    owner: WhatsAppOwner,
+    id: string,
+    canonicalSource: string,
+  ): Promise<void> {
+    const values = scopeValues(owner, id);
+    const account = await client.query<{ canonical_source_ref: string | null }>(
+      `SELECT canonical_source_ref FROM leaf_whatsapp.accounts
+       WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 FOR UPDATE`,
+      values,
+    );
+    if (!account.rows[0]) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    if (
+      account.rows[0].canonical_source_ref !== null &&
+      account.rows[0].canonical_source_ref !== canonicalSource
+    )
+      throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
+    const existing = await client.query<{ account_id: string }>(
+      'SELECT account_id FROM leaf_whatsapp.accounts WHERE canonical_source_ref=$1',
+      [canonicalSource],
+    );
+    if (existing.rows[0] && existing.rows[0].account_id !== id)
+      throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
+    await client.query(
+      `UPDATE leaf_whatsapp.accounts SET canonical_source_ref=$4
+       WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
+         AND canonical_source_ref IS DISTINCT FROM $4`,
+      [...values, canonicalSource],
+    );
+  }
+
   async bootstrap(): Promise<void> {
     await this.transaction(async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('leaf_whatsapp.bootstrap'))");
@@ -633,13 +665,47 @@ export class WhatsAppStore {
   }
 
   /** Canonical ownership survives config changes/replicas without exposing local paths. */
+  async ensureClaimedSource(
+    binding: WhatsAppBinding,
+    authorize?: (client: PoolClient) => Promise<void>,
+  ): Promise<void> {
+    const input = validate(bindingSchema, binding, 'WHATSAPP_INVALID_BINDING');
+    const canonicalSource = canonicalWhatsAppSource(input);
+    const values = scopeValues(input, input.accountId);
+    const settings: WhatsAppSettings = {
+      mode: 'off',
+      dailySummaryEnabled: false,
+      voiceTranscriptionEnabled: false,
+      summaryTime: '22:00',
+      timeZone: input.timeZone,
+    };
+    await this.transaction(async (client) => {
+      if (authorize) await authorize(client);
+      await this.lockCanonicalSource(client, canonicalSource);
+      await client.query(
+        `INSERT INTO leaf_whatsapp.accounts
+         (tenant_id,river_user_id,account_id,label,source_account_ref,settings)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT DO NOTHING`,
+        [...values, input.label, input.storePath, JSON.stringify(settings)],
+      );
+      const account = await client.query<{ source_account_ref: string }>(
+        `SELECT source_account_ref FROM leaf_whatsapp.accounts
+         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 FOR UPDATE`,
+        values,
+      );
+      if (!account.rows[0] || account.rows[0].source_account_ref !== input.storePath)
+        throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
+      await this.claimCanonicalSource(client, input, input.accountId, canonicalSource);
+      if (authorize) await authorize(client);
+    });
+  }
+
   async claimSource(
     owner: WhatsAppOwner,
     id: string,
     canonical: string,
     authorize?: (client: PoolClient) => Promise<void>,
   ): Promise<void> {
-    const values = scopeValues(owner, id);
     const sourcePath = validate(
       z.string().min(1).max(4096).refine(isAbsolute),
       canonical,
@@ -648,30 +714,8 @@ export class WhatsAppStore {
     const canonicalSource = canonicalWhatsAppSourcePath(sourcePath);
     await this.transaction(async (client) => {
       if (authorize) await authorize(client);
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [canonicalSource]);
-      const account = await client.query<{ canonical_source_ref: string | null }>(
-        `SELECT canonical_source_ref FROM leaf_whatsapp.accounts
-         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 FOR UPDATE`,
-        values,
-      );
-      if (!account.rows[0]) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
-      if (
-        account.rows[0].canonical_source_ref !== null &&
-        account.rows[0].canonical_source_ref !== canonicalSource
-      )
-        throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
-      const existing = await client.query<{ account_id: string }>(
-        'SELECT account_id FROM leaf_whatsapp.accounts WHERE canonical_source_ref=$1',
-        [canonicalSource],
-      );
-      if (existing.rows[0] && existing.rows[0].account_id !== id)
-        throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
-      await client.query(
-        `UPDATE leaf_whatsapp.accounts SET canonical_source_ref=$4
-         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
-           AND canonical_source_ref IS DISTINCT FROM $4`,
-        [...values, canonicalSource],
-      );
+      await this.lockCanonicalSource(client, canonicalSource);
+      await this.claimCanonicalSource(client, owner, id, canonicalSource);
       if (authorize) await authorize(client);
     });
   }
