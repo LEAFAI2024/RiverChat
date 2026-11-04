@@ -146,4 +146,5 @@ it('shows loading and service-unavailable states with retry', () => {
   mockGetResponseStatus.mockReturnValue(403);
   rerender(<PrivateAccount />);
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_connection_access_denied');
+  expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
 });

@@ -284,6 +284,9 @@ it('covers work order aliases, task work endpoints, WhatsApp contacts and planne
   expect(leafRouteRequirements('GET', '/email/private/mailboxes')).toEqual([
     { feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] },
   ]);
+  expect(leafRouteRequirements('GET', '/email/private/status')).toEqual([
+    { feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] },
+  ]);
   expect(leafRouteRequirements('POST', '/email/private/read')).toEqual([
     { feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] },
   ]);

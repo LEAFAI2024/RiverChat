@@ -81,6 +81,7 @@ export {
   apiBaseUrl,
   leafPrivateEmailConnect,
   leafPrivateEmailMailboxes,
+  leafPrivateEmailStatus,
   leafPrivateEmailRead,
   sharedFileDownload,
   buildLoginRedirectUrl,

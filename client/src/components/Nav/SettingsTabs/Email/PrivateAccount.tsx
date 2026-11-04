@@ -78,12 +78,17 @@ export default function PrivateAccount() {
   }
 
   if (mailboxes.isError) {
+    const accessDenied =
+      getResponseStatus(mailboxes.error) === 403 ||
+      getResponseErrorCode<string>(mailboxes.error) === 'LEAF_FEATURE_DENIED';
     return (
       <div className="space-y-2" role="alert">
         <p className="text-text-secondary text-sm">{localize(mailboxLoadError(mailboxes.error))}</p>
-        <Button type="button" variant="outline" onClick={() => void mailboxes.refetch()}>
-          {localize('com_ui_retry')}
-        </Button>
+        {!accessDenied && (
+          <Button type="button" variant="outline" onClick={() => void mailboxes.refetch()}>
+            {localize('com_ui_retry')}
+          </Button>
+        )}
       </div>
     );
   }

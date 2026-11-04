@@ -7,6 +7,7 @@ export type PrivateEmailMailboxSummary = {
 };
 
 export type PrivateEmailMailboxListResponse = { mailboxes: PrivateEmailMailboxSummary[] };
+export type PrivateEmailStatusResponse = { configured: boolean };
 export type PrivateEmailConnectRequest = {
   emailAddress: string;
   password: string;

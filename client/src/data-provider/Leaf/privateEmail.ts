@@ -6,12 +6,14 @@ import {
   leafPrivateEmailConnect,
   leafPrivateEmailMailboxes,
   leafPrivateEmailRead,
+  leafPrivateEmailStatus,
   request,
 } from 'librechat-data-provider';
 import type {
   PrivateEmailConnectRequest,
   PrivateEmailConnectResponse,
   PrivateEmailMailboxListResponse,
+  PrivateEmailStatusResponse,
   PrivateEmailReadRequest,
   PrivateEmailReadResponse,
 } from 'librechat-data-provider';
@@ -31,6 +33,8 @@ const mailboxListSchema = z
     ),
   })
   .strict();
+
+const statusSchema = z.object({ configured: z.boolean() }).strict();
 
 const headerSchema = z
   .object({
@@ -108,6 +112,20 @@ export function usePrivateEmailMailboxes(userId: string | undefined, enabled = t
   );
   useEffect(() => () => queryClient.removeQueries(queryKey), [queryClient, queryKey]);
   return query;
+}
+
+export function usePrivateEmailStatus(userId: string | undefined, enabled = true) {
+  const queryKey = useMemo(() => [QueryKeys.leafPrivateEmailStatus, userId], [userId]);
+  return useQuery<PrivateEmailStatusResponse, Error>(
+    queryKey,
+    async () => statusSchema.parse(await request.get(leafPrivateEmailStatus())),
+    {
+      enabled: enabled && !!userId,
+      retry: false,
+      staleTime: 30_000,
+      refetchOnWindowFocus: false,
+    },
+  );
 }
 
 export function useConnectPrivateEmailMailbox(userId: string | undefined) {

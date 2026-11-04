@@ -25,6 +25,8 @@ export const notebook = (): string => `${BASE_URL}/api/notebook`;
 export const actionLog = (): string => `${BASE_URL}/api/auth/leaf/actions`;
 export const leafPrivateEmailMailboxes = (): string =>
   `${BASE_URL}/api/auth/leaf/email/private/mailboxes`;
+export const leafPrivateEmailStatus = (): string =>
+  `${BASE_URL}/api/auth/leaf/email/private/status`;
 export const leafPrivateEmailConnect = (): string =>
   `${BASE_URL}/api/auth/leaf/email/private/connect`;
 export const leafPrivateEmailRead = (): string => `${BASE_URL}/api/auth/leaf/email/private/read`;
