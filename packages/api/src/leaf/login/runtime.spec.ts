@@ -1802,6 +1802,55 @@ describe('RC selection runtime wiring', () => {
     }
   });
 });
+
+describe('private Email status cache behavior through the full runtime', () => {
+  it('sets no-store on authentication, permission, and role lookup rejections', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false);
+    const app = express();
+    app.use(cookieParser());
+    app.use((req, _res, next) => {
+      if (req.get('x-synthetic-auth') !== 'missing') {
+        req.user = fixture.request.user;
+      }
+      next();
+    });
+    app.use('/leaf', fixture.runtime.router);
+    const server = createHttpServer(app);
+
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (address == null || typeof address === 'string')
+        throw new Error('PRIVATE_EMAIL_STATUS_TEST_ADDRESS_UNAVAILABLE');
+      const url = `http://127.0.0.1:${address.port}/leaf/email/private/status`;
+      const sessionCookie = `${LEAF_SESSION_COOKIE}=${'b'.repeat(64)}`;
+
+      const unauthenticated = await fetch(url, {
+        headers: { 'x-synthetic-auth': 'missing' },
+      });
+      expect(unauthenticated.status).toBe(401);
+      expect(unauthenticated.headers.get('cache-control')).toBe('no-store');
+
+      const denied = await fetch(url, { headers: { Cookie: sessionCookie } });
+      expect(denied.status).toBe(403);
+      expect(denied.headers.get('cache-control')).toBe('no-store');
+
+      fixture.roleLookup.mockRejectedValueOnce(new Error('synthetic role lookup failure'));
+      const unavailable = await fetch(url, { headers: { Cookie: sessionCookie } });
+      expect(unavailable.status).toBe(503);
+      expect(unavailable.headers.get('cache-control')).toBe('no-store');
+    } finally {
+      try {
+        if (server.listening)
+          await new Promise<void>((resolve, reject) =>
+            server.close((error) => (error ? reject(error) : resolve())),
+          );
+      } finally {
+        await fixture.dispose();
+      }
+    }
+  });
+});
 const testDatabaseURL = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL);
 const integration = testDatabaseURL ? describe : describe.skip;
 
