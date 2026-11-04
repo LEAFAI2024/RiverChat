@@ -89,39 +89,37 @@ export default function EmailSettings() {
       {gateMessage ? (
         <GateNotice message={gateMessage} onRetry={retry} role={gateRole} />
       ) : (
-        <>
-          <section
-            aria-labelledby="email-private-heading"
-            className="border-border-light space-y-3 rounded-xl border p-4"
-          >
-            <div className="space-y-1">
-              <h3 id="email-private-heading" className="text-text-primary text-sm font-medium">
-                {localize('com_ui_email_private_scope_title')}
-              </h3>
-              <p className="text-text-secondary text-xs">
-                {localize('com_ui_email_private_scope_description')}
-              </p>
-            </div>
-            <PrivateAccount />
-          </section>
+        <section
+          aria-labelledby="email-private-heading"
+          className="border-border-light space-y-3 rounded-xl border p-4"
+        >
+          <div className="space-y-1">
+            <h3 id="email-private-heading" className="text-text-primary text-sm font-medium">
+              {localize('com_ui_email_private_scope_title')}
+            </h3>
+            <p className="text-text-secondary text-xs">
+              {localize('com_ui_email_private_scope_description')}
+            </p>
+          </div>
+          <PrivateAccount />
+        </section>
+      )}
 
-          {isAdmin && (
-            <section
-              aria-labelledby="email-company-heading"
-              className="border-border-light space-y-3 rounded-xl border p-4"
-            >
-              <div className="space-y-1">
-                <h3 id="email-company-heading" className="text-text-primary text-sm font-medium">
-                  {localize('com_ui_email_company_scope_title')}
-                </h3>
-                <p className="text-text-secondary text-xs">
-                  {localize('com_ui_email_company_scope_description')}
-                </p>
-              </div>
-              <CompanyMailboxes />
-            </section>
-          )}
-        </>
+      {isAdmin && (
+        <section
+          aria-labelledby="email-company-heading"
+          className="border-border-light space-y-3 rounded-xl border p-4"
+        >
+          <div className="space-y-1">
+            <h3 id="email-company-heading" className="text-text-primary text-sm font-medium">
+              {localize('com_ui_email_company_scope_title')}
+            </h3>
+            <p className="text-text-secondary text-xs">
+              {localize('com_ui_email_company_scope_description')}
+            </p>
+          </div>
+          <CompanyMailboxes />
+        </section>
       )}
     </div>
   );

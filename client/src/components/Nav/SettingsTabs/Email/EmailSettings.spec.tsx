@@ -97,3 +97,17 @@ it('shows private settings to staff and both ownership scopes to an administrato
   expect(screen.getByTestId('private-mailbox-connection')).toBeInTheDocument();
   expect(screen.getByTestId('company-mailbox-management')).toBeInTheDocument();
 });
+
+it('keeps company mailbox administration available without granting private email access', () => {
+  mockIsAdmin = true;
+  mockCanUseEmail = false;
+  mockCanReadEmail = false;
+  setRole('ADMIN');
+
+  render(<EmailSettings />);
+
+  expect(screen.getByText('com_ui_email_access_required')).toBeInTheDocument();
+  expect(screen.queryByTestId('private-mailbox-connection')).not.toBeInTheDocument();
+  expect(screen.getByTestId('company-mailbox-management')).toBeInTheDocument();
+  expect(mockStatusArgs).toEqual(['user-1', false]);
+});
