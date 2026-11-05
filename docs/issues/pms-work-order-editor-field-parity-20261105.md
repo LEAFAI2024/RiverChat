@@ -22,6 +22,8 @@ These details are source/documentation evidence. They do not establish that the 
 
 Read-only inspection of `D:/LIN_RD/LEAF/KpiSync/KpiSync-main.zip` found legacy routes in `routes/api.php`, including `POST /v1/update-submission-work-order` and `POST /v1/on-save-work-order`. The update controller accepts a JSON `workorder_data` payload and updates an Announcement by `id_announcement`; neither the controller nor its token middleware checks the authorized Group. This archived source does not prove either route is deployed, and these routes are not safe to call from RiverChat as-is. The PMS owner must confirm a supported Group-scoped operation or provide one with field allowlisting, actor authorization, and exact-ID readback.
 
+The archive contains Work Order photo metadata in models but no matching upload/attachment route or handler was found in the scanned PHP/JS/TS source. This is not proof that a live service lacks one; it means this archive cannot supply the missing upload contract.
+
 ### Additional legacy LeafWeb source evidence
 
 Read-only inspection of `D:/LIN_RD/LEAF/LeafWeb/LeafWeb-master` found related legacy behavior that can guide the PMS/MCP contract, but does not prove the live MCP exposes it:
