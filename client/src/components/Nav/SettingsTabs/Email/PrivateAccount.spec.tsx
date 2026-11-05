@@ -14,7 +14,7 @@ jest.mock('~/data-provider/Leaf/privateEmail', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useAuthContext: () => ({ user: { id: 'owner-a' } }),
+  useAuthContext: () => ({ user: { id: 'owner-a', email: 'owner@example.test' } }),
   useLocalize: () => (key: string) => key,
 }));
 
@@ -38,6 +38,9 @@ beforeEach(() => {
 
 it('connects the signed-in user’s own email and clears the password after success', () => {
   const { rerender } = render(<PrivateAccount />);
+  expect(screen.getByLabelText('com_ui_email_connection_address')).toHaveValue(
+    'owner@example.test',
+  );
   fireEvent.change(screen.getByLabelText('com_ui_email_connection_address'), {
     target: { value: 'owner@example.test' },
   });
@@ -55,6 +58,9 @@ it('connects the signed-in user’s own email and clears the password after succ
   const options = mockMutate.mock.calls[0][1] as { onSuccess: () => void };
   act(() => options.onSuccess());
   expect(screen.getByLabelText('com_ui_email_connection_password')).toHaveValue('');
+  expect(screen.getByLabelText('com_ui_email_connection_address')).toHaveValue(
+    'owner@example.test',
+  );
 
   mockUsePrivateEmailMailboxes.mockReturnValue({
     data: {

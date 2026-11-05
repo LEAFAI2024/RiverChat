@@ -48,7 +48,7 @@ export default function PrivateAccount() {
   const userId = user?.id;
   const mailboxes = usePrivateEmailMailboxes(userId, !!userId);
   const connect = useConnectPrivateEmailMailbox(userId);
-  const [emailAddress, setEmailAddress] = useState('');
+  const [emailAddress, setEmailAddress] = useState(user?.email ?? '');
   const [password, setPassword] = useState('');
   const [authUsername, setAuthUsername] = useState('');
   const [errorKey, setErrorKey] = useState<TranslationKeys>();
@@ -65,7 +65,6 @@ export default function PrivateAccount() {
       {
         onSuccess: () => {
           setPassword('');
-          setEmailAddress('');
           setAuthUsername('');
         },
         onError: (error) => setErrorKey(connectionError(error)),
