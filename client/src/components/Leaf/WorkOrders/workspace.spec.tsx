@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
+import { dataService, PermissionTypes, Permissions, QueryKeys } from 'librechat-data-provider';
 import type { WorkOrderRecord, LeafWorkTask, TMessage } from 'librechat-data-provider';
 import WorkOrders, {
   OrdersList,
@@ -152,11 +152,14 @@ function setup(
   readOnly = false,
   permitWriteAttempt = false,
   messages: TMessage[] = [],
+  queryClient?: QueryClient,
 ) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-    logger: { log: console.log, warn: console.warn, error: jest.fn() },
-  });
+  const client =
+    queryClient ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      logger: { log: console.log, warn: console.warn, error: jest.fn() },
+    });
   let content = (
     <WorkOrderForm
       accountId="owner"
@@ -534,6 +537,39 @@ it('shows loading and failure states for unresolved Work Order category names', 
   expect(await screen.findByText('com_ui_wo_category_load_error')).toBeVisible();
   expect(screen.getByText('com_ui_wo_subcategory_load_error')).toBeVisible();
   expect(screen.queryByText('catalog unavailable')).not.toBeInTheDocument();
+});
+
+it('does not show cached Work Order category names as current during refresh or after refresh failure', async () => {
+  const record = { ...order, categoryId: 12, subcategoryId: 31 };
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: jest.fn() },
+  });
+  client.setQueryData(
+    [QueryKeys.workOrders, 'owner', '764', 'categories', 1],
+    { ...source, categories: categoryOptions },
+    { updatedAt: 0 },
+  );
+  let rejectRefresh!: (error: Error) => void;
+  categories.mockImplementation(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectRefresh = reject;
+      }),
+  );
+
+  setup(record, false, false, true, false, [], client);
+
+  expect(await screen.findByText('com_ui_wo_category_loading')).toBeVisible();
+  expect(screen.queryByText('Maintenance')).not.toBeInTheDocument();
+  expect(screen.queryByText('Lighting')).not.toBeInTheDocument();
+
+  rejectRefresh(new Error('catalog unavailable'));
+
+  expect(await screen.findByText('com_ui_wo_category_load_error')).toBeVisible();
+  expect(screen.getByText('com_ui_wo_subcategory_load_error')).toBeVisible();
+  expect(screen.queryByText('Maintenance')).not.toBeInTheDocument();
+  expect(screen.queryByText('Lighting')).not.toBeInTheDocument();
 });
 
 it('sorts valid status timestamps chronologically and marks invalid values', () => {

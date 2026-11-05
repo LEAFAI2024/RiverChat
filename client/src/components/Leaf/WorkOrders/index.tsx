@@ -595,19 +595,20 @@ function WorkOrderReadOnlyView({
 }) {
   const localize = useLocalize();
   const categories = useWorkOrderCategories(accountId, groupId);
-  const mainCategory = categories.data?.categories.find(
-    (item) => String(item.id) === String(order.categoryId),
-  );
+  const categoryResponseCurrent = !categories.isFetching && !categories.isError;
+  const mainCategory = categoryResponseCurrent
+    ? categories.data?.categories.find((item) => String(item.id) === String(order.categoryId))
+    : undefined;
   const subcategory = mainCategory?.subcategories.find(
     (item) => String(item.id) === String(order.subcategoryId),
   );
   const categoryUnavailableLabel = (kind: 'category' | 'subcategory') => {
-    if (!categories.data && categories.isFetching) {
+    if (categories.isFetching) {
       return localize(
         kind === 'category' ? 'com_ui_wo_category_loading' : 'com_ui_wo_subcategory_loading',
       );
     }
-    if (!categories.data && categories.isError) {
+    if (categories.isError) {
       return localize(
         kind === 'category' ? 'com_ui_wo_category_load_error' : 'com_ui_wo_subcategory_load_error',
       );
