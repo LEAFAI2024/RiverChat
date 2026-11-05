@@ -323,7 +323,12 @@ test.each([
   });
 
   const result = JSON.parse(
-    await tool.invoke({ groupId: '764', dateFrom: range.dateFrom, dateTo: range.dateTo }),
+    await tool.invoke({
+      groupId: '764',
+      dateFrom: range.dateFrom,
+      dateTo: range.dateTo,
+      reportType: range.reportType,
+    }),
   );
 
   expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
