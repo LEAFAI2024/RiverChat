@@ -4254,6 +4254,13 @@ export function createMessageMethods(
       queryFilter[sortField] = { [sortOrder === 1 ? '$gt' : '$lt']: legacyDate ?? cursor };
     }
     const query = Message.find(queryFilter);
+    if (
+      sortField === 'createdAt' &&
+      typeof filter.conversationId === 'string' &&
+      typeof filter.user === 'string'
+    ) {
+      query.hint('conversation_user_page_cursor');
+    }
     if (select) {
       query.select(select);
     }

@@ -370,6 +370,16 @@ messageSchema.index({
 messageSchema.index({ conversationId: 1, user: 1, createdAt: 1, _id: 1 });
 
 /**
+ * Serves the bounded chat-history cursor query. The page API sorts by
+ * `{ createdAt, messageId }`; the `_id` conversation index above serves other
+ * chronological reads but cannot satisfy this messageId tie-break sort.
+ */
+messageSchema.index(
+  { conversationId: 1, user: 1, createdAt: 1, messageId: 1 },
+  { name: 'conversation_user_page_cursor' },
+);
+
+/**
  * Serves the batched newest-task read for child threads. `user` is an equality
  * prefix and `conversationId` is the partition key, so Mongo/DocumentDB can
  * stream each partition newest-first without materializing an unbounded sort.
