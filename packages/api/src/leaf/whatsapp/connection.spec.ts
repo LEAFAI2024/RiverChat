@@ -1306,6 +1306,33 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       false,
     );
   });
+  test('lost lease connection keeps authenticated consent and recovery starts a replacement', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const previousSpawns = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+
+    registry.client.emit('error', new Error('synthetic lease connection loss'));
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'stopped');
+    expect(registry.rows.get(binding.accountId)!.state).toMatchObject({
+      desiredRunning: true,
+      errorCode: 'WHATSAPP_CONNECTION_LEASE_LOST',
+    });
+    expect(await registry.recoverable()).toHaveLength(1);
+
+    await connections.recover();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(previousSpawns);
+    await jest.advanceTimersByTimeAsync(10000);
+    await waitFor(
+      () => jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length === previousSpawns + 1,
+    );
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(previousSpawns + 1);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      false,
+    );
+  });
   test('keeps a disconnected authenticated receiver alive for provider-side reconnection', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate'] });
     await connections.recover();
@@ -2413,9 +2440,15 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     },
   );
 
-  test.each(['WHATSAPP_CONNECTION_STOPPED', 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED'])(
-    'in-flight capture drain handles %s without weakening real failure semantics',
-    async (code) => {
+  test.each([
+    ['WHATSAPP_CONNECTION_STOPPED', true],
+    ['WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED', true],
+    ['WHATSAPP_OWNER_UNAVAILABLE', false],
+    ['WHATSAPP_COMPANY_RECEIVING_DISABLED', false],
+    ['WHATSAPP_UNRECOGNIZED_CAPTURE_POLICY', false],
+  ] as const)(
+    'in-flight capture drain handles %s without weakening authorization or receiver recovery',
+    async (code, shouldResume) => {
       const gate = barrier();
       capture.mockImplementationOnce(async (_binding, authorize) => {
         await gate.wait;
@@ -2439,11 +2472,9 @@ describe('connection lifecycle with synthetic external registry/process', () => 
           expect(await outcome).toEqual({ ok: true, value: undefined });
         else expect(await outcome).toMatchObject({ ok: false, error: { code } });
         expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(
-          spawnCount + (code === 'WHATSAPP_CONNECTION_STOPPED' ? 1 : 0),
+          spawnCount + (shouldResume ? 1 : 0),
         );
-        expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(
-          code === 'WHATSAPP_CONNECTION_STOPPED',
-        );
+        expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(shouldResume);
       } finally {
         gate.release();
       }
@@ -2467,19 +2498,104 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expectShutdownFailure = true;
     jest.clearAllTimers();
   });
-  test.each(['WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED', 'WHATSAPP_SYNC_RUNNING_EXTRA'])(
-    'capture failure %s is visible, stops receiver and releases registry lease',
-    async (code) => {
-      capture.mockRejectedValue(new FoundationError(code));
+  test.each([
+    [
+      'unsupported source schema',
+      new FoundationError('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED'),
+      'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED',
+    ],
+    [
+      'temporary archive database failure',
+      new Error('temporary archive database failure'),
+      'WHATSAPP_CONNECTION_FAILED',
+    ],
+  ] as const)(
+    'capture failure (%s) is reported while the WhatsApp receiver stays connected and retries',
+    async (_name, error, code) => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+      capture.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
       await connections.connect(owner, binding.accountId, check);
       await receiveConnected();
       expect(await connections.state(owner, binding.accountId)).toMatchObject({
+        phase: 'connected',
+        desiredRunning: true,
+        verifiedConnected: true,
+      });
+      expect(report).toHaveBeenCalledWith(code);
+      expect(registry.lock).toBe(true);
+      const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+      const stopCount = jest.mocked(receiver.stopWhatsAppReceiver).mock.calls.length;
+      jest.advanceTimersByTime(3000);
+      await settle();
+      expect(capture).toHaveBeenCalledTimes(2);
+      expect(report.mock.calls.filter(([reported]) => reported === code)).toHaveLength(1);
+      jest.advanceTimersByTime(3000);
+      await settle();
+      expect(capture).toHaveBeenCalledTimes(3);
+      expect(await connections.state(owner, binding.accountId)).toMatchObject({
+        phase: 'connected',
+        desiredRunning: true,
+        verifiedConnected: true,
+      });
+      expect(report.mock.calls.filter(([reported]) => reported === code)).toHaveLength(1);
+      expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+      expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(stopCount);
+      jest.useRealTimers();
+    },
+  );
+  test.each(['WHATSAPP_COMPANY_RECEIVING_DISABLED', 'WHATSAPP_UNRECOGNIZED_CAPTURE_POLICY'])(
+    'background policy failure %s stops the receiver and clears consent',
+    async (code) => {
+      capture.mockRejectedValueOnce(new FoundationError(code));
+      await connections.connect(owner, binding.accountId, check);
+      await receiveConnected();
+      await waitFor(() => !registry.rows.get(binding.accountId)!.state.desiredRunning);
+      expect(await connections.state(owner, binding.accountId)).toMatchObject({
         phase: 'failed',
+        desiredRunning: false,
+        verifiedConnected: false,
         errorCode: code,
       });
       expect(registry.lock).toBe(false);
     },
   );
+  test('capture authorization observes a durable remote Stop and stops this receiver immediately', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    capture.mockImplementationOnce(async (_binding, authorize) => {
+      await authorize(registry.client);
+    });
+    registry.rows.get(binding.accountId)!.state.desiredRunning = false;
+    jest.advanceTimersByTime(3000);
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'stopped');
+    expect(registry.rows.get(binding.accountId)!.state).toMatchObject({
+      phase: 'stopped',
+      desiredRunning: false,
+      verifiedConnected: false,
+    });
+    expect(registry.lock).toBe(false);
+    jest.useRealTimers();
+  });
+  test('raw database failure during capture authorization fails closed immediately', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    authorizeBackground.mockRejectedValueOnce(new Error('private database failure'));
+    capture.mockImplementationOnce(async (_binding, authorize) => {
+      await authorize(registry.client);
+    });
+    jest.advanceTimersByTime(3000);
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'failed');
+    expect(registry.rows.get(binding.accountId)!.state).toMatchObject({
+      phase: 'failed',
+      desiredRunning: false,
+      verifiedConnected: false,
+      errorCode: 'WHATSAPP_CONNECTION_FAILED',
+    });
+    expect(registry.lock).toBe(false);
+    jest.useRealTimers();
+  });
   test('HTTP requires authentication/consent/origin; wrong owner cannot poll QR or Stop', async () => {
     const route = `/whatsapp/accounts/${binding.accountId}`;
     await request(app)

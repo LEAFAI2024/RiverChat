@@ -98,6 +98,7 @@ interface Job {
   pending: Promise<void>;
   capturing?: Promise<void>;
   captureFailure?: string;
+  reportedCaptureFailure?: string;
   queued: number;
   clientError: () => void;
   pairingProcess: boolean;
@@ -128,12 +129,23 @@ const retryableReceiverFailures = new Set([
   'WHATSAPP_CONNECTION_PROCESS_EXITED',
   'WHATSAPP_CONNECTION_PROCESS_FAILED',
   'WHATSAPP_CONNECTION_HEARTBEAT_TIMEOUT',
+  'WHATSAPP_CONNECTION_LEASE_LOST',
   'WHATSAPP_CONNECTION_AUTHORIZATION_TIMEOUT',
   'WHATSAPP_CONNECTION_EVENT_TIMEOUT',
   'WHATSAPP_CONNECTION_EVENT_BACKLOG',
   'WHATSAPP_CONNECTION_RECEIVER_POOL_UNAVAILABLE',
   'WHATSAPP_CONNECTION_CAPACITY',
 ]);
+const archiveCaptureFailures = new Set([
+  'WHATSAPP_CAPTURE_STORE_REQUIRED',
+  'WHATSAPP_SYNC_RUNNING',
+  'WHATSAPP_SYNC_UNLOCK_FAILED',
+]);
+
+function isArchiveCaptureFailure(error: unknown): boolean {
+  if (!(error instanceof FoundationError)) return true;
+  return error.code.startsWith('WHATSAPP_SOURCE_') || archiveCaptureFailures.has(error.code);
+}
 type RecoveryStageCode =
   | 'WHATSAPP_RECOVERY_REGISTRY_FAILED'
   | 'WHATSAPP_RECOVERY_BINDINGS_FAILED'
@@ -606,13 +618,15 @@ export class WhatsAppConnections {
       await this.stop(job, 'stopped');
       let outcome: { ok: true; value: T } | { ok: false; error: unknown };
       try {
-        if (operation.failure) throw new FoundationError(operation.failure);
         if (this.closing) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
         const captureFailure = await this.drainCapture(job, operation);
+        if (operation.failure) {
+          await this.registry.disable(binding, authorize);
+          throw new FoundationError(operation.failure);
+        }
         if (captureFailure === 'WHATSAPP_CONNECTION_STOPPED')
           outcome = { ok: true, value: undefined as T };
         else if (captureFailure) {
-          await this.registry.disable(binding, authorize);
           throw new FoundationError(captureFailure);
         } else outcome = { ok: true, value: await run() };
       } catch (error) {
@@ -1250,20 +1264,33 @@ export class WhatsAppConnections {
   private requestCapture(job: Job): void {
     if (job.stopping || !job.connected || job.capturing) return;
     job.captureFailure = undefined;
+    let captureAuthorizationFailed = false;
     const authorize: ConnectionAuthorize = async (client) => {
-      await this.options.authorizeBackground(job.binding, client);
-      const row = await this.registry.get(job.binding, client);
-      if (job.stopping || !row?.state.desiredRunning)
-        throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+      try {
+        await this.options.authorizeBackground(job.binding, client);
+        const row = await this.registry.get(job.binding, client);
+        if (job.stopping || !row?.state.desiredRunning)
+          throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+      } catch (error) {
+        captureAuthorizationFailed = true;
+        throw error;
+      }
     };
     job.capturing = Promise.resolve()
       .then(() => this.options.capture(job.binding, authorize))
+      .then(() => {
+        job.reportedCaptureFailure = undefined;
+      })
       .catch((error) => {
         if (job.stopping) {
           const code = this.code(error);
           job.captureFailure = code;
           const operation = this.operations.get(job.binding.accountId);
-          if (operation?.reserved && code !== 'WHATSAPP_CONNECTION_STOPPED') {
+          if (
+            operation?.reserved &&
+            code !== 'WHATSAPP_CONNECTION_STOPPED' &&
+            (captureAuthorizationFailed || !isArchiveCaptureFailure(error))
+          ) {
             operation.failure = code;
             operation.cancelResume = true;
           }
@@ -1272,10 +1299,26 @@ export class WhatsAppConnections {
         if (error instanceof FoundationError && error.code === 'WHATSAPP_SYNC_RUNNING') {
           // The page or another replica already owns this account's capture lock.
           // Keep the provider connection; the existing 3s timer retries capture.
-          this.options.reportFailure(error.code);
+          if (job.reportedCaptureFailure !== error.code) {
+            job.reportedCaptureFailure = error.code;
+            this.options.reportFailure(error.code);
+          }
           return;
         }
-        this.fail(job, this.code(error));
+        const code = this.code(error);
+        if (
+          captureAuthorizationFailed ||
+          (error instanceof FoundationError && !isArchiveCaptureFailure(error))
+        ) {
+          this.fail(job, code);
+          return;
+        }
+        // Capturing the local provider archive is independent from the live
+        // WhatsApp socket. Keep receiving and retry on the existing timer.
+        if (job.reportedCaptureFailure !== code) {
+          job.reportedCaptureFailure = code;
+          this.options.reportFailure(code);
+        }
       })
       .finally(() => {
         job.capturing = undefined;
