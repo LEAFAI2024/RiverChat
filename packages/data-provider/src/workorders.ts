@@ -3,6 +3,9 @@ import { z } from 'zod';
 export interface WorkOrderRecord {
   id: number;
   groupId: string;
+  ticketNumber?: string | null;
+  severity?: string | null;
+  source?: string | null;
   title: string;
   status: string;
   priority: string;
@@ -12,6 +15,21 @@ export interface WorkOrderRecord {
   date?: string | null;
   dueDate?: string | null;
   categoryId?: number;
+  subcategoryId?: number;
+  assetId?: number | null;
+  locationId?: number | null;
+  scope?: string | null;
+  arrivalTime?: string | null;
+  deploymentDate?: string | null;
+  comment?: string | null;
+  summary?: string | null;
+  subStatus?: string | null;
+  lastUpdatedAt?: string | null;
+  statusLastUpdatedAt?: string | null;
+  inProgressAt?: string | null;
+  acknowledgedAt?: string | null;
+  completedAt?: string | null;
+  resolvedAt?: string | null;
 }
 
 export interface WorkOrderListResponse {
@@ -120,6 +138,7 @@ export interface WorkOrderCategoryOption {
 export interface WorkOrderUserOption {
   id: number;
   name: string;
+  email?: string | null;
   roles: Array<{ id: number; name: string }>;
 }
 
@@ -172,6 +191,9 @@ export interface WorkOrderErrorResponse {
 export const workOrderRecordSchema: z.ZodType<WorkOrderRecord> = z.object({
   id: z.number().int().positive().safe(),
   groupId: z.string().regex(/^[1-9]\d*$/),
+  ticketNumber: z.string().nullable().optional(),
+  severity: z.string().nullable().optional(),
+  source: z.string().nullable().optional(),
   title: z.string().min(1),
   status: z.string().min(1),
   priority: z.string().min(1),
@@ -181,6 +203,21 @@ export const workOrderRecordSchema: z.ZodType<WorkOrderRecord> = z.object({
   date: z.string().nullable().optional(),
   dueDate: z.string().nullable().optional(),
   categoryId: z.number().int().nonnegative().safe().optional(),
+  subcategoryId: z.number().int().nonnegative().safe().optional(),
+  assetId: z.number().int().nonnegative().safe().nullable().optional(),
+  locationId: z.number().int().nonnegative().safe().nullable().optional(),
+  scope: z.string().nullable().optional(),
+  arrivalTime: z.string().nullable().optional(),
+  deploymentDate: z.string().nullable().optional(),
+  comment: z.string().nullable().optional(),
+  summary: z.string().nullable().optional(),
+  subStatus: z.string().nullable().optional(),
+  lastUpdatedAt: z.string().nullable().optional(),
+  statusLastUpdatedAt: z.string().nullable().optional(),
+  inProgressAt: z.string().nullable().optional(),
+  acknowledgedAt: z.string().nullable().optional(),
+  completedAt: z.string().nullable().optional(),
+  resolvedAt: z.string().nullable().optional(),
 });
 
 export const workOrderListResponseSchema: z.ZodType<WorkOrderListResponse> = z.object({
@@ -261,6 +298,7 @@ export const workOrderCategoryOptionSchema: z.ZodType<WorkOrderCategoryOption> =
 export const workOrderUserOptionSchema: z.ZodType<WorkOrderUserOption> = z.object({
   id: z.number().int().positive().safe(),
   name: z.string().min(1),
+  email: z.string().nullable().optional(),
   roles: z.array(z.object({ id: z.number().int().positive().safe(), name: z.string().min(1) })),
 });
 

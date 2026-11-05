@@ -138,8 +138,9 @@ it('omits unselected categories and preserves only explicit create IDs', () => {
 });
 
 it('keeps existing source classification read-only without overwriting missing values', () => {
-  const values = initialWorkOrderValues({ ...orders[0], categoryId: 12 });
+  const values = initialWorkOrderValues({ ...orders[0], categoryId: 12, subcategoryId: 31 });
   expect(values.id_category).toBe('12');
+  expect(values.sub_id_category).toBe('31');
   expect(initialWorkOrderValues(orders[0]).id_category).toBe('');
   expect(buildWorkOrderInput({ ...values, title: 'Edited' }, new Set(['title']), false)).toEqual({
     title: 'Edited',

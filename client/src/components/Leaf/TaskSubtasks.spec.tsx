@@ -116,7 +116,7 @@ test('selects only the exact Subtask and returns to its parent list preserving c
   expect(screen.queryByText('Second step')).toBeNull();
   expect(
     screen.getByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' }),
-  ).toHaveAttribute('href', '/work-orders/764/1142?task=2061');
+  ).toHaveAttribute('href', '/work-orders/764/1142?task=2061&subtask=12');
   fireEvent.click(screen.getByRole('link', { name: 'com_ui_leaf_tasks_back_subtasks' }));
   expect(screen.getByTestId('location')).toHaveTextContent('/tasks/764/2061?chat=source-chat');
   expect(screen.getByRole('link', { name: 'com_ui_leaf_work_subtask_id:13' })).toBeVisible();
@@ -144,7 +144,7 @@ test('list labels and links the exact Work Order inside its owning Subtask row',
     .closest('li')!;
   expect(
     within(inspectRow).getByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' }),
-  ).toHaveAttribute('href', '/work-orders/764/1142?task=2061');
+  ).toHaveAttribute('href', '/work-orders/764/1142?task=2061&subtask=12');
   expect(within(repairRow).getByText('com_ui_leaf_tasks_subtask_no_work_order')).toBeVisible();
   expect(
     within(repairRow).queryByRole('link', { name: /com_ui_leaf_work_order_reference_link/ }),

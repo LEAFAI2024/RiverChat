@@ -103,6 +103,7 @@ const categorySchema = z.object({
 const userSchema = z.object({
   id_user: positiveId,
   legalname: text,
+  email: z.string().nullable().optional(),
   roles: z.array(z.object({ id_role: positiveId, role_name: text })),
 });
 
@@ -163,6 +164,7 @@ export function parseWorkOrderUsers(messages: string[]): WorkOrderUserOption[] {
     return {
       id: user.id_user,
       name: user.legalname,
+      ...(user.email !== undefined ? { email: user.email } : {}),
       roles: user.roles.map((role) => ({ id: role.id_role, name: role.role_name })),
     };
   });
@@ -232,6 +234,9 @@ const sourceOrder = z.object({
   due_date: z.string().nullable().optional(),
 });
 const sourceFullOrder = sourceOrder.extend({
+  ticket_number: z.union([z.string(), z.number().int().safe()]).nullable().optional(),
+  severity: z.union([z.string(), z.number().int().safe()]).nullable().optional(),
+  source: z.string().nullable().optional(),
   content: z.string().nullable(),
   entry_date: text,
   date: z.string().nullable().optional(),
@@ -239,6 +244,29 @@ const sourceFullOrder = sourceOrder.extend({
   id_category: z
     .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
     .optional(),
+  sub_id_category: z
+    .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
+    .optional(),
+  id_asset: z
+    .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
+    .nullable()
+    .optional(),
+  id_location: z
+    .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
+    .nullable()
+    .optional(),
+  scope: z.string().nullable().optional(),
+  arrival_time: z.string().nullable().optional(),
+  deployment_date: z.string().nullable().optional(),
+  comment: z.string().nullable().optional(),
+  summary: z.string().nullable().optional(),
+  sub_status: z.string().nullable().optional(),
+  lastupdate: z.string().nullable().optional(),
+  status_last_update: z.string().nullable().optional(),
+  in_progress_date: z.string().nullable().optional(),
+  acknowledged_date: z.string().nullable().optional(),
+  completed_date: z.string().nullable().optional(),
+  resolved_date: z.string().nullable().optional(),
 });
 
 function toRecord(source: z.infer<typeof sourceOrder>, groupId: string): WorkOrderRecord {
@@ -308,15 +336,48 @@ export function parseWorkOrderDetail(
   if (item.id_work_order !== workOrderId || String(item.id_group) !== groupId)
     throw new FoundationError('WORK_ORDER_SOURCE_MISMATCH');
   const categoryId = item.id_category === undefined ? undefined : Number(item.id_category);
-  if (categoryId !== undefined && !Number.isSafeInteger(categoryId))
+  const subcategoryId =
+    item.sub_id_category === undefined ? undefined : Number(item.sub_id_category);
+  const assetId = item.id_asset == null ? item.id_asset : Number(item.id_asset);
+  const locationId = item.id_location == null ? item.id_location : Number(item.id_location);
+  if (
+    (categoryId !== undefined && !Number.isSafeInteger(categoryId)) ||
+    (subcategoryId !== undefined && !Number.isSafeInteger(subcategoryId)) ||
+    (assetId != null && !Number.isSafeInteger(assetId)) ||
+    (locationId != null && !Number.isSafeInteger(locationId))
+  )
     throw new FoundationError('WORK_ORDER_SOURCE_INVALID');
   return {
     ...toRecord(item, groupId),
+    ...(item.ticket_number !== undefined
+      ? { ticketNumber: item.ticket_number == null ? null : String(item.ticket_number) }
+      : {}),
+    ...(item.severity !== undefined
+      ? { severity: item.severity == null ? null : String(item.severity) }
+      : {}),
+    ...(item.source !== undefined ? { source: item.source } : {}),
     content: item.content,
     ...(item.date !== undefined ? { date: item.date } : {}),
     ...(item.due_date !== undefined ? { dueDate: item.due_date } : {}),
     ...(categoryId !== undefined ? { categoryId } : {}),
+    ...(subcategoryId !== undefined ? { subcategoryId } : {}),
+    ...(item.id_asset !== undefined ? { assetId } : {}),
+    ...(item.id_location !== undefined ? { locationId } : {}),
+    ...(item.scope !== undefined ? { scope: item.scope } : {}),
+    ...(item.arrival_time !== undefined ? { arrivalTime: item.arrival_time } : {}),
+    ...(item.deployment_date !== undefined ? { deploymentDate: item.deployment_date } : {}),
     entryDate: item.entry_date,
+    ...(item.comment !== undefined ? { comment: item.comment } : {}),
+    ...(item.summary !== undefined ? { summary: item.summary } : {}),
+    ...(item.sub_status !== undefined ? { subStatus: item.sub_status } : {}),
+    ...(item.lastupdate !== undefined ? { lastUpdatedAt: item.lastupdate } : {}),
+    ...(item.status_last_update !== undefined
+      ? { statusLastUpdatedAt: item.status_last_update }
+      : {}),
+    ...(item.in_progress_date !== undefined ? { inProgressAt: item.in_progress_date } : {}),
+    ...(item.acknowledged_date !== undefined ? { acknowledgedAt: item.acknowledged_date } : {}),
+    ...(item.completed_date !== undefined ? { completedAt: item.completed_date } : {}),
+    ...(item.resolved_date !== undefined ? { resolvedAt: item.resolved_date } : {}),
   };
 }
 

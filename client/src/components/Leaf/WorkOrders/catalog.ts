@@ -57,7 +57,7 @@ export function initialWorkOrderValues(order?: WorkOrderRecord): WorkOrderFormVa
     date: calendarInput(order.date),
     due_date: calendarInput(order.dueDate),
     id_category: order.categoryId === undefined ? '' : String(order.categoryId),
-    sub_id_category: '',
+    sub_id_category: order.subcategoryId === undefined ? '' : String(order.subcategoryId),
   };
 }
 

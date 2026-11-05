@@ -127,7 +127,7 @@ function AssigneePanel({
   const inFlight = useRef(false);
   const users = options.isError ? [] : (options.data?.users ?? []);
   const filtered = users.filter((user) =>
-    `${user.id} ${user.name} ${user.roles.map((role) => role.name).join(' ')}`
+    `${user.name} ${user.email ?? ''} ${user.roles.map((role) => role.name).join(' ')}`
       .toLocaleLowerCase()
       .includes(query.trim().toLocaleLowerCase()),
   );
@@ -198,8 +198,8 @@ function AssigneePanel({
                 <TableHeader>
                   <TableRow>
                     <TableHead scope="col">{localize('com_ui_wo_assignees')}</TableHead>
-                    <TableHead scope="col">{localize('com_ui_wo_id')}</TableHead>
                     <TableHead scope="col">{localize('com_ui_name')}</TableHead>
+                    <TableHead scope="col">{localize('com_auth_email')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -207,7 +207,7 @@ function AssigneePanel({
                     <TableRow key={user.id}>
                       <TableCell size="compact">
                         <Checkbox
-                          aria-label={`${user.name} (${user.id})`}
+                          aria-label={user.name}
                           checked={selected.includes(user.id)}
                           disabled={unavailable}
                           onCheckedChange={(checked) => {
@@ -220,8 +220,8 @@ function AssigneePanel({
                           }}
                         />
                       </TableCell>
-                      <TableCell size="compact">{user.id}</TableCell>
                       <TableCell size="compact">{user.name}</TableCell>
+                      <TableCell size="compact">{user.email ?? '—'}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -570,7 +570,8 @@ export function WorkOrderForm({
   permitWriteAttempt?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  if (readOnly && order) return <WorkOrderReadOnlyView order={order} />;
+  if (readOnly && order)
+    return <WorkOrderReadOnlyView accountId={accountId} groupId={groupId} order={order} />;
   return (
     <WorkOrderEditorForm
       accountId={accountId}
@@ -583,18 +584,109 @@ export function WorkOrderForm({
   );
 }
 
-function WorkOrderReadOnlyView({ order }: { order: WorkOrderRecord }) {
+function WorkOrderReadOnlyView({
+  accountId,
+  groupId,
+  order,
+}: {
+  accountId: string;
+  groupId: string;
+  order: WorkOrderRecord;
+}) {
   const localize = useLocalize();
+  const categories = useWorkOrderCategories(accountId, groupId);
+  const mainCategory = categories.data?.categories.find(
+    (item) => String(item.id) === String(order.categoryId),
+  );
+  const subcategory = mainCategory?.subcategories.find(
+    (item) => String(item.id) === String(order.subcategoryId),
+  );
+  const categoryUnavailableLabel = (kind: 'category' | 'subcategory') => {
+    if (!categories.data && categories.isFetching) {
+      return localize(
+        kind === 'category' ? 'com_ui_wo_category_loading' : 'com_ui_wo_subcategory_loading',
+      );
+    }
+    if (!categories.data && categories.isError) {
+      return localize(
+        kind === 'category' ? 'com_ui_wo_category_load_error' : 'com_ui_wo_subcategory_load_error',
+      );
+    }
+    return localize(
+      kind === 'category' ? 'com_ui_wo_category_unreturned' : 'com_ui_wo_subcategory_unreturned',
+    );
+  };
+  const timeline = [
+    ['com_ui_wo_acknowledged_at', order.acknowledgedAt],
+    ['com_ui_wo_in_progress_at', order.inProgressAt],
+    ['com_ui_wo_completed_at', order.completedAt],
+    ['com_ui_wo_resolved_at', order.resolvedAt],
+  ]
+    .map(([label, value], index) => ({ label, value, index, time: Date.parse(value ?? '') }))
+    .filter((event) => event.value != null && event.value !== '')
+    .sort((left, right) => {
+      const leftInvalid = Number.isNaN(left.time);
+      const rightInvalid = Number.isNaN(right.time);
+      if (leftInvalid !== rightInvalid) return leftInvalid ? 1 : -1;
+      if (leftInvalid) return left.index - right.index;
+      return left.time - right.time || left.index - right.index;
+    });
   const fields = [
     ['com_ui_wo_requested', order.createdBy],
+    ...(order.ticketNumber == null || order.ticketNumber === ''
+      ? []
+      : [['com_ui_wo_ticket_number', order.ticketNumber] as [string, string]]),
+    ...(order.severity == null || order.severity === ''
+      ? []
+      : [['com_ui_wo_severity', order.severity] as [string, string]]),
+    ...(order.source == null || order.source === ''
+      ? []
+      : [['com_ui_wo_source_channel', order.source] as [string, string]]),
     ...(order.categoryId === undefined
       ? []
-      : [['com_ui_wo_category', String(order.categoryId)] as [string, string]]),
+      : [
+          ['com_ui_wo_category', mainCategory?.name ?? categoryUnavailableLabel('category')] as [
+            string,
+            string,
+          ],
+        ]),
+    ...(order.subcategoryId === undefined
+      ? []
+      : [
+          [
+            'com_ui_wo_subcategory',
+            subcategory?.name ?? categoryUnavailableLabel('subcategory'),
+          ] as [string, string],
+        ]),
+    ...(order.assetId == null
+      ? []
+      : [['com_ui_wo_asset_id', String(order.assetId)] as [string, string]]),
+    ...(order.locationId == null
+      ? []
+      : [['com_ui_wo_location_id', String(order.locationId)] as [string, string]]),
+    ...(order.scope == null || order.scope === ''
+      ? []
+      : [['com_ui_wo_scope', order.scope] as [string, string]]),
+    ...(order.arrivalTime == null || order.arrivalTime === ''
+      ? []
+      : [['com_ui_wo_arrival_time', order.arrivalTime] as [string, string]]),
+    ...(order.deploymentDate == null || order.deploymentDate === ''
+      ? []
+      : [['com_ui_wo_deployment_date', order.deploymentDate] as [string, string]]),
     ...(order.date == null ? [] : [['com_ui_wo_start', order.date] as [string, string]]),
     ...(order.dueDate == null ? [] : [['com_ui_wo_due', order.dueDate] as [string, string]]),
     ...(order.entryDate === undefined
       ? []
       : [['com_ui_wo_entry_date', order.entryDate] as [string, string]]),
+    ...(order.subStatus == null || order.subStatus === ''
+      ? []
+      : [['com_ui_wo_substatus', order.subStatus] as [string, string]]),
+    ...(order.statusLastUpdatedAt == null
+      ? []
+      : [['com_ui_wo_status_updated', order.statusLastUpdatedAt] as [string, string]]),
+    ...(order.lastUpdatedAt == null
+      ? []
+      : [['com_ui_wo_last_updated', order.lastUpdatedAt] as [string, string]]),
   ] as const;
   return (
     <article className="border-border-medium space-y-5 rounded-lg border p-4 sm:p-5">
@@ -640,6 +732,64 @@ function WorkOrderReadOnlyView({ order }: { order: WorkOrderRecord }) {
             {localize('com_ui_wo_description')}
           </h3>
           <p className="mt-1 text-sm break-words whitespace-pre-wrap">{order.content}</p>
+        </section>
+      )}
+      {(order.comment != null && order.comment !== '') ||
+      (order.summary != null && order.summary !== '') ? (
+        <section
+          aria-label={localize('com_ui_wo_update_notes')}
+          className="border-border-light space-y-4 rounded-md border p-3"
+        >
+          <h3 className="text-text-secondary text-xs font-medium">
+            {localize('com_ui_wo_update_notes')}
+          </h3>
+          {order.comment != null && order.comment !== '' && (
+            <div>
+              <h4 className="text-text-secondary text-xs font-medium">
+                {localize('com_ui_wo_comment')}
+              </h4>
+              <p className="mt-1 text-sm break-words whitespace-pre-wrap">{order.comment}</p>
+            </div>
+          )}
+          {order.summary != null && order.summary !== '' && (
+            <div>
+              <h4 className="text-text-secondary text-xs font-medium">
+                {localize('com_ui_wo_summary')}
+              </h4>
+              <p className="mt-1 text-sm break-words whitespace-pre-wrap">{order.summary}</p>
+            </div>
+          )}
+        </section>
+      ) : null}
+      {timeline.length > 0 && (
+        <section
+          aria-label={localize('com_ui_wo_status_timeline')}
+          className="border-border-light space-y-3 rounded-md border p-3"
+        >
+          <div>
+            <h3 className="text-text-primary text-sm font-semibold">
+              {localize('com_ui_wo_status_timeline')}
+            </h3>
+            <p className="text-text-secondary mt-1 text-xs">
+              {localize('com_ui_wo_status_timeline_note')}
+            </p>
+          </div>
+          <ol className="border-border-light space-y-3 border-s ps-4">
+            {timeline.map(({ label, value, time }) => (
+              <li key={label} className="relative">
+                <span
+                  aria-hidden="true"
+                  className="bg-surface-primary border-border-medium absolute -start-[1.3rem] top-1 size-3 rounded-full border"
+                />
+                <p className="text-text-secondary text-xs font-medium">
+                  {localize(label as TranslationKeys)}
+                </p>
+                <p className="text-text-primary mt-1 text-sm">
+                  {Number.isNaN(time) ? localize('com_ui_work_date_invalid') : value}
+                </p>
+              </li>
+            ))}
+          </ol>
         </section>
       )}
     </article>
@@ -856,6 +1006,22 @@ function WorkOrderEditorForm({
                     value={category?.name ?? localize('com_ui_wo_category_unreturned')}
                   />
                 </div>
+                {values.sub_id_category !== '' && (
+                  <div className="space-y-2">
+                    <Label htmlFor="wo-subcategory-source">
+                      {localize('com_ui_wo_subcategory')}
+                    </Label>
+                    <Input
+                      id="wo-subcategory-source"
+                      readOnly
+                      value={
+                        category?.subcategories.find(
+                          (item) => String(item.id) === values.sub_id_category,
+                        )?.name ?? localize('com_ui_wo_subcategory_unreturned')
+                      }
+                    />
+                  </div>
+                )}
                 <p className="text-text-secondary text-sm">
                   {localize('com_ui_wo_category_readonly')}
                 </p>
@@ -1126,6 +1292,9 @@ function AccountOrders({ accountId }: { accountId: string }) {
   const id = workOrderId && /^[1-9]\d*$/.test(workOrderId) ? Number(workOrderId) : NaN;
   const sourceTaskId = searchParams.get('task');
   const validSourceTaskId = sourceTaskId && /^[1-9]\d*$/.test(sourceTaskId) ? sourceTaskId : null;
+  const sourceSubtaskId = searchParams.get('subtask');
+  const validSourceSubtaskId =
+    sourceSubtaskId && /^[1-9]\d*$/.test(sourceSubtaskId) ? sourceSubtaskId : null;
   let title: TranslationKeys = 'com_ui_wo_title';
   if (workOrderId) title = 'com_ui_wo_edit';
   if (workOrderId === 'new') title = 'com_ui_wo_create';
@@ -1141,8 +1310,8 @@ function AccountOrders({ accountId }: { accountId: string }) {
             <Link
               aria-label={localize('com_ui_wo_back')}
               to={
-                validSourceTaskId
-                  ? `/tasks/${encodeURIComponent(groupId ?? '')}/${validSourceTaskId}`
+                validSourceTaskId && groupId
+                  ? `/tasks/${encodeURIComponent(groupId)}/${encodeURIComponent(validSourceTaskId)}${validSourceSubtaskId ? `?subtask=${encodeURIComponent(validSourceSubtaskId)}` : ''}`
                   : `/work-orders?group=${encodeURIComponent(groupId ?? '')}`
               }
             >
@@ -1211,11 +1380,17 @@ export function LegacyWorkOrderRedirect() {
   const [searchParams] = useSearchParams();
   const taskId = searchParams.get('task');
   const validTaskId = taskId && /^[1-9]\d*$/.test(taskId) ? taskId : null;
+  const subtaskId = searchParams.get('subtask');
+  const validSubtaskId = subtaskId && /^[1-9]\d*$/.test(subtaskId) ? subtaskId : null;
   if (!groupId || !workOrderId || !/^[1-9]\d*$/.test(workOrderId)) {
     return <Navigate to="/tasks" replace />;
   }
   const destination = `/work-orders/${encodeURIComponent(groupId)}/${workOrderId}`;
-  return <Navigate to={validTaskId ? `${destination}?task=${validTaskId}` : destination} replace />;
+  const sourceParams = new URLSearchParams();
+  if (validTaskId) sourceParams.set('task', validTaskId);
+  if (validSubtaskId) sourceParams.set('subtask', validSubtaskId);
+  const query = sourceParams.toString();
+  return <Navigate to={query ? `${destination}?${query}` : destination} replace />;
 }
 
 export default function WorkOrders() {

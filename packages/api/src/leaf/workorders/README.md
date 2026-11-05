@@ -12,7 +12,12 @@ Shared exports are in `packages/data-provider/src/workorders.ts` and its index:
 - `WorkOrderRecord`: required `id`, `groupId`, `title`, `status`, `priority`,
   `createdBy`. The exact Work Order capture reader now requests the official
   `detail_level: full` shape and validates its required fields and source IDs.
-  This is not a deployed or user-accepted RiverChat release.
+  Optional `categoryId` and `subcategoryId` are numeric source IDs used only to
+  resolve labels through the Group category catalog; the UI must not display
+  those IDs as category names. The detail response validates `id_category` and
+  `sub_id_category` when present. Update still rejects classification changes
+  because the published update tool does not support them. This is not a
+  deployed or user-accepted RiverChat release.
 - `WorkOrderListResponse`: `{groupId,orders,sourceReadAt,completeness:'source_limited',limit}`,
   plus returned count and source `total`, `hasMore`, `nextCursor`, `snapshotAt`.
   For compatibility, WorkOrder `sourceReadAt` response fields are app-side
@@ -50,6 +55,10 @@ Category and candidate-user reads are separate endpoints and separate source
 read feature gates. There is no combined `/options` endpoint or joint permission
 requirement: a denied section does not prevent reading an independently allowed
 section, and errors are not substituted with successful empty sections.
+Candidate-user options preserve the Group-scoped PMS `legalname` and `email` for
+the assignment UI. Numeric user IDs remain internal mutation identifiers; they
+are not presented as the person's primary label. Email is optional when the PMS
+source omits it.
 Unknown list query keys (including offset/limit/q) are rejected. Use the opaque
 `nextCursor` from a response with `hasMore:true` to request the next source page;
 keep the same Group and filters. `total` and `snapshotAt` are source metadata,
@@ -123,6 +132,31 @@ SHA256 of the exact returned source text:
 No raw response or PII/chat-content values were retained. This verifies one
 Group-scoped full-detail response only; it does not prove all records, nested
 Task/Subtask relationships, or pagination completeness.
+
+The detail parser maps source `id_category` to `categoryId` and
+`sub_id_category` to `subcategoryId` only when each is a safe nonnegative
+integer (the source may encode the ID as a number or digit string). The client
+resolves both values against the category catalog for the same Group and shows
+the catalog label. Missing catalog matches are presented as unreturned source
+labels; numeric IDs are never used as a display fallback. These fields remain
+read-only on existing Work Orders under the current published update contract.
+
+The exact-detail parser also maps the observed scalar fields `comment`,
+`summary`, `sub_status`, `lastupdate`, `status_last_update`,
+`in_progress_date`, `acknowledged_date`, `completed_date`, and `resolved_date`
+to optional read-only detail metadata. The client displays returned remarks,
+summary, detailed status and transition timestamps. These timestamps are not a
+complete status event history: the verified response does not provide an event
+array, and actor IDs are not resolved to people here. `images_filename` was
+observed, but filenames alone do not provide retrievable photo URLs or an
+upload/attachment contract, so the detail view does not present them as photos.
+
+The same verified full-detail payload includes scalar `ticket_number`,
+`severity`, and `source` fields. The detail parser preserves these as optional
+read-only metadata, converting a numeric ticket number to its string display
+form. The shared Work Order details view renders each field only when the
+source returned a value. This does not add fields to the list response or imply
+that the values can be changed through the published update operation.
 
 `leaf_get_captured_work_order` is a RiverChat/local captured-snapshot tool name,
 not a tool in the official PMS MCP catalog. The verified upstream operation is

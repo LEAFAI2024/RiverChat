@@ -29,12 +29,30 @@ const orderFixture = {
   title: 'Fixture inspection',
   status: 'pending',
   priority: 'normal',
+  ticket_number: 50321,
+  severity: 'high',
+  source: 'resident_portal',
   created_by_name: 'System',
   content: 'Inspect the fixture',
   entry_date: '2026-10-07 09:30:00',
   date: null,
   due_date: null,
   id_category: '0',
+  sub_id_category: '98',
+  id_asset: '24',
+  id_location: 51,
+  scope: 'Block A, Level 5',
+  arrival_time: '2026-10-14 10:15:00',
+  deployment_date: '2026-10-14',
+  comment: 'Technician checked the ceiling; moisture remains.',
+  summary: 'Awaiting contractor follow-up.',
+  sub_status: 'awaiting_contractor',
+  lastupdate: '2026-10-15 16:00:00',
+  status_last_update: '2026-10-15 15:45:00',
+  in_progress_date: '2026-10-14 10:00:00',
+  acknowledged_date: null,
+  completed_date: null,
+  resolved_date: null,
 };
 const summary = JSON.stringify({ item: orderFixture });
 const listPage = (items: object[], total = items.length, nextCursor: string | null = null) =>
@@ -277,21 +295,54 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
     expect(parseWorkOrderDetail(summary, '764', 1016)).toMatchObject({
       content: 'Inspect the fixture',
       entryDate: '2026-10-07 09:30:00',
+      ticketNumber: '50321',
+      severity: 'high',
+      source: 'resident_portal',
       date: null,
       dueDate: null,
       categoryId: 0,
+      subcategoryId: 98,
+      assetId: 24,
+      locationId: 51,
+      scope: 'Block A, Level 5',
+      arrivalTime: '2026-10-14 10:15:00',
+      deploymentDate: '2026-10-14',
+      comment: 'Technician checked the ceiling; moisture remains.',
+      summary: 'Awaiting contractor follow-up.',
+      subStatus: 'awaiting_contractor',
+      lastUpdatedAt: '2026-10-15 16:00:00',
+      statusLastUpdatedAt: '2026-10-15 15:45:00',
+      inProgressAt: '2026-10-14 10:00:00',
+      acknowledgedAt: null,
+      completedAt: null,
+      resolvedAt: null,
     });
     const {
       date: _date,
       due_date: _dueDate,
       id_category: _category,
+      sub_id_category: _subcategory,
       ...withoutOptional
     } = orderFixture;
     const record = parseWorkOrderDetail(JSON.stringify({ item: withoutOptional }), '764', 1016);
     expect(record).not.toHaveProperty('date');
     expect(record).not.toHaveProperty('dueDate');
     expect(record).not.toHaveProperty('categoryId');
+    expect(record).not.toHaveProperty('subcategoryId');
   });
+
+  test.each(['invalid', '9007199254740992'])(
+    'rejects malformed or unsafe source subcategory ID %s',
+    (subcategoryId) => {
+      expect(() =>
+        parseWorkOrderDetail(
+          JSON.stringify({ item: { ...orderFixture, sub_id_category: subcategoryId } }),
+          '764',
+          1016,
+        ),
+      ).toThrow('WORK_ORDER_SOURCE_INVALID');
+    },
+  );
 
   test('reads and returns verified exact WorkOrder detail', async () => {
     const { service, requests } = harness([summary]);
@@ -407,9 +458,14 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
   test('retries a failed exact snapshot read without repeating the PMS mutation', async () => {
     const refreshSnapshot = jest.fn().mockRejectedValueOnce(new Error('TEMPORARY_READ_FAILURE'));
     refreshSnapshot.mockResolvedValueOnce(true);
-    const { service, requests } = harness(['{"success":true,"id_work_order":1165}'], refreshSnapshot);
+    const { service, requests } = harness(
+      ['{"success":true,"id_work_order":1165}'],
+      refreshSnapshot,
+    );
 
-    await expect(service.submit(owner, '764', { title: 'User entered title' })).resolves.toMatchObject({
+    await expect(
+      service.submit(owner, '764', { title: 'User entered title' }),
+    ).resolves.toMatchObject({
       submitted: true,
       workOrderId: 1165,
       snapshotRefreshed: true,
@@ -435,7 +491,9 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
     const refreshSnapshot = jest.fn(async () => true);
     const { service } = harness(['{"success":true}'], refreshSnapshot);
 
-    await expect(service.submit(owner, '764', { title: 'User entered title' })).resolves.toMatchObject({
+    await expect(
+      service.submit(owner, '764', { title: 'User entered title' }),
+    ).resolves.toMatchObject({
       submitted: true,
       snapshotRefreshed: false,
       snapshotRefreshError: 'WORK_ORDER_ID_NOT_RETURNED',
@@ -706,9 +764,16 @@ describe('official category options and assignee integration', () => {
       groupId: '764',
       completeness: 'source_limited',
       limit: 200,
-      users: [{ id: 42, name: 'Fixture candidate', roles: [{ id: 7, name: 'Fixture role' }] }],
+      users: [
+        {
+          id: 42,
+          name: 'Fixture candidate',
+          email: 'fixture@example.invalid',
+          roles: [{ id: 7, name: 'Fixture role' }],
+        },
+      ],
     });
-    expect(users.users[0]).not.toHaveProperty('email');
+    expect(users.users[0]).toHaveProperty('email', 'fixture@example.invalid');
     expect(users.users[0]).not.toHaveProperty('phonenumber');
     expect(users).not.toHaveProperty('total');
     expect(requests).toEqual([

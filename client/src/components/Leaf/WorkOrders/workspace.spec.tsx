@@ -3,7 +3,12 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { WorkOrderRecord, LeafWorkTask, TMessage } from 'librechat-data-provider';
-import { OrdersList, WorkOrderForm, OrderDetail, LegacyWorkOrderRedirect } from './index';
+import WorkOrders, {
+  OrdersList,
+  WorkOrderForm,
+  OrderDetail,
+  LegacyWorkOrderRedirect,
+} from './index';
 import { WorkSelectionProvider } from '~/components/Chat/Selection/context';
 import { workDraftMessage } from '../../../../test/workDraft';
 jest.mock('./CreateHandoff', () => () => null);
@@ -15,6 +20,10 @@ function RouteLocation() {
 
 test.each([
   ['/tasks/764/work-orders/1326?task=2184', '/work-orders/764/1326?task=2184'],
+  [
+    '/tasks/764/work-orders/1326?task=2184&subtask=9646',
+    '/work-orders/764/1326?task=2184&subtask=9646',
+  ],
   ['/tasks/764/work-orders/1326?task=0', '/work-orders/764/1326'],
   ['/tasks/764/work-orders/not-an-id?task=2184', '/tasks'],
 ])('redirects legacy Work Order route %s to %s', (initialPath, expectedPath) => {
@@ -127,8 +136,8 @@ const categoryOptions = [
   { id: 15, groupId: '0', name: 'Administration', subcategories: [] },
 ];
 const userOptions = [
-  { id: 7, name: 'Alice', roles: [{ id: 1, name: 'Technician' }] },
-  { id: 9, name: 'Bob', roles: [] },
+  { id: 7, name: 'Alice', email: 'alice@example.invalid', roles: [{ id: 1, name: 'Technician' }] },
+  { id: 9, name: 'Bob', email: 'bob@example.invalid', roles: [] },
 ];
 
 async function choose(label: string, name: string) {
@@ -217,6 +226,33 @@ beforeEach(() => {
   Element.prototype.releasePointerCapture = jest.fn();
 });
 
+it('keeps Task-linked Work Orders on the shared page and restores the source Subtask selection', () => {
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({
+          defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+          logger: { log: console.log, warn: console.warn, error: jest.fn() },
+        })
+      }
+    >
+      <MemoryRouter initialEntries={['/work-orders/764/1326?task=2184&subtask=9646']}>
+        <WorkSelectionProvider messages={[]}>
+          <Routes>
+            <Route path="/work-orders/:groupId/:workOrderId" element={<WorkOrders />} />
+          </Routes>
+        </WorkSelectionProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  expect(screen.getByRole('heading', { name: 'com_ui_wo_edit' })).toBeVisible();
+  expect(screen.getByRole('link', { name: 'com_ui_wo_back' })).toHaveAttribute(
+    'href',
+    '/tasks/764/2184?subtask=9646',
+  );
+});
+
 it('applies a reviewed AI Work Order proposal through the real editor and existing mutation', async () => {
   const target = { kind: 'work_order' as const, groupId: '764', id: 1164 };
   const fields = { content: 'Reader repaired and tested' };
@@ -259,6 +295,49 @@ it('groups work order fields into a details column and a classification sidebar'
     'lg:col-start-2',
     'lg:row-start-3',
   );
+});
+
+it('identifies assignment candidates by name and email instead of numeric user ID', async () => {
+  setup(order);
+
+  const checkbox = await screen.findByRole('checkbox', { name: 'Alice' });
+  expect(checkbox).toBeVisible();
+  expect(screen.getByText('alice@example.invalid')).toBeVisible();
+  expect(screen.queryByRole('columnheader', { name: 'com_ui_wo_id' })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_assignee_search'), {
+    target: { value: 'bob@example.invalid' },
+  });
+  expect(screen.getByRole('checkbox', { name: 'Bob' })).toBeVisible();
+  expect(screen.queryByRole('checkbox', { name: 'Alice' })).not.toBeInTheDocument();
+});
+
+it('renders source-provided asset, location, area, arrival, and deployment details read-only', () => {
+  setup(
+    {
+      ...order,
+      assetId: 42,
+      locationId: 73,
+      scope: 'North wing, level 2',
+      arrivalTime: '2026-11-04T09:30:00Z',
+      deploymentDate: '2026-11-05',
+    },
+    false,
+    false,
+    true,
+  );
+
+  expect(screen.getByText('com_ui_wo_asset_id').parentElement).toHaveTextContent('42');
+  expect(screen.getByText('com_ui_wo_location_id').parentElement).toHaveTextContent('73');
+  expect(screen.getByText('com_ui_wo_scope').parentElement).toHaveTextContent(
+    'North wing, level 2',
+  );
+  expect(screen.getByText('com_ui_wo_arrival_time').parentElement).toHaveTextContent(
+    '2026-11-04T09:30:00Z',
+  );
+  expect(screen.getByText('com_ui_wo_deployment_date').parentElement).toHaveTextContent(
+    '2026-11-05',
+  );
+  expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 });
 
 it('applies an AI schedule to an order with unreturned dates without submitting other fields', async () => {
@@ -359,7 +438,7 @@ it.each([{}, { CREATE: false, UPDATE: false }])(
     expect(screen.getByRole('button', { name: 'com_ui_wo_submit' })).toBeDisabled();
     expect(screen.getByRole('combobox', { name: 'com_ui_wo_status' })).toBeDisabled();
     expect(screen.getByRole('combobox', { name: 'com_ui_wo_priority' })).toBeDisabled();
-    expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeDisabled();
+    expect(await screen.findByRole('checkbox', { name: 'Alice' })).toBeDisabled();
     expect(screen.getByRole('combobox', { name: 'com_ui_wo_assignee_mode' })).toBeDisabled();
     fireEvent.submit(title.closest('form')!);
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
@@ -378,7 +457,7 @@ it('keeps the Work Order source visible but blocks UPDATE and assignment for rea
   expect(screen.getByLabelText('com_ui_wo_description')).toHaveValue('Recorded inspection');
   expect(screen.getByLabelText('com_ui_wo_start')).toHaveValue('2026-10-07');
   expect(screen.getByLabelText('com_ui_wo_due')).toHaveValue('2026-10-08');
-  expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeDisabled();
+  expect(await screen.findByRole('checkbox', { name: 'Alice' })).toBeDisabled();
   fireEvent.submit(title.closest('form')!);
   expect(update).not.toHaveBeenCalled();
   expect(assign).not.toHaveBeenCalled();
@@ -388,15 +467,24 @@ it('keeps the Work Order source visible but blocks UPDATE and assignment for rea
   });
 });
 
-it('renders the exact Work Order details read-only without loading mutation controls', () => {
+it('renders source category names read-only without exposing numeric IDs', async () => {
   mockActionPermissions = {};
   const readonlyOrder = {
     ...order,
     content: 'Recorded inspection evidence',
     categoryId: 12,
+    subcategoryId: 31,
     date: '2026-10-07',
     dueDate: '2026-10-08',
     entryDate: '2026-10-06',
+    comment: 'Technician checked the ceiling; moisture remains.',
+    summary: 'Awaiting contractor follow-up.',
+    subStatus: 'awaiting_contractor',
+    statusLastUpdatedAt: '2026-10-07 09:15:00',
+    inProgressAt: '2026-10-06 11:30:00',
+    acknowledgedAt: '2026-10-06 10:30:00',
+    completedAt: '2026-10-08 14:00:00',
+    resolvedAt: '2026-10-09 08:00:00',
   };
   setup(readonlyOrder, false, false, true);
 
@@ -407,12 +495,64 @@ it('renders the exact Work Order details read-only without loading mutation cont
   expect(screen.getByText('2026-10-07')).toBeInTheDocument();
   expect(screen.getByText('2026-10-08')).toBeInTheDocument();
   expect(screen.getByText('2026-10-06')).toBeInTheDocument();
+  expect(screen.getByText('Technician checked the ceiling; moisture remains.')).toBeVisible();
+  expect(screen.getByText('Awaiting contractor follow-up.')).toBeVisible();
+  expect(screen.getByText('awaiting_contractor')).toBeVisible();
+  expect(screen.getByText('2026-10-07 09:15:00')).toBeVisible();
+  const timeline = screen.getByRole('region', { name: 'com_ui_wo_status_timeline' });
+  expect(timeline).toBeVisible();
+  const milestones = within(timeline).getAllByRole('listitem');
+  expect(milestones).toHaveLength(4);
+  expect(milestones.map((item) => item.textContent)).toEqual([
+    expect.stringContaining('2026-10-06 10:30:00'),
+    expect.stringContaining('2026-10-06 11:30:00'),
+    expect.stringContaining('2026-10-08 14:00:00'),
+    expect.stringContaining('2026-10-09 08:00:00'),
+  ]);
+  expect(within(timeline).getByText('com_ui_wo_status_timeline_note')).toBeVisible();
+  expect(await screen.findByText('Maintenance')).toBeInTheDocument();
+  expect(screen.getByText('Lighting')).toBeInTheDocument();
+  expect(screen.queryByText('12')).not.toBeInTheDocument();
+  expect(screen.queryByText('31')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'com_ui_wo_update' })).not.toBeInTheDocument();
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
-  expect(categories).not.toHaveBeenCalled();
+  expect(categories).toHaveBeenCalledWith('764');
   expect(users).not.toHaveBeenCalled();
   expect(update).not.toHaveBeenCalled();
   expect(assign).not.toHaveBeenCalled();
+});
+
+it('shows loading and failure states for unresolved Work Order category names', async () => {
+  const record = { ...order, categoryId: 12, subcategoryId: 31 };
+  categories.mockImplementation(() => new Promise(() => {}));
+  setup(record, false, false, true);
+  expect(screen.getByText('com_ui_wo_category_loading')).toBeVisible();
+  expect(screen.getByText('com_ui_wo_subcategory_loading')).toBeVisible();
+
+  categories.mockRejectedValueOnce(new Error('catalog unavailable'));
+  setup(record, false, false, true);
+  expect(await screen.findByText('com_ui_wo_category_load_error')).toBeVisible();
+  expect(screen.getByText('com_ui_wo_subcategory_load_error')).toBeVisible();
+  expect(screen.queryByText('catalog unavailable')).not.toBeInTheDocument();
+});
+
+it('sorts valid status timestamps chronologically and marks invalid values', () => {
+  const record = {
+    ...order,
+    acknowledgedAt: 'not-a-date',
+    inProgressAt: '2026-10-06T11:30:00Z',
+    completedAt: '2026-10-05T14:00:00Z',
+  };
+  setup(record, false, false, true);
+
+  const timeline = screen.getByRole('region', { name: 'com_ui_wo_status_timeline' });
+  const milestones = within(timeline).getAllByRole('listitem');
+  expect(milestones.map((item) => item.textContent)).toEqual([
+    expect.stringContaining('2026-10-05T14:00:00Z'),
+    expect.stringContaining('2026-10-06T11:30:00Z'),
+    expect.stringContaining('com_ui_work_date_invalid'),
+  ]);
+  expect(within(timeline).queryByText('not-a-date')).not.toBeInTheDocument();
 });
 
 it('groups editable Work Order fields into readable detail, description, and schedule sections', () => {
@@ -428,7 +568,7 @@ it('allows CREATE without allowing assignee UPDATE', async () => {
   setup();
   expect(screen.getByLabelText('com_ui_wo_name')).toBeEnabled();
   expect(screen.getByRole('button', { name: 'com_ui_wo_submit' })).toBeEnabled();
-  expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeDisabled();
+  expect(await screen.findByRole('checkbox', { name: 'Alice' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeDisabled();
 });
 
@@ -439,7 +579,7 @@ it('allows UPDATE without requiring CREATE for existing Work Orders', async () =
   expect(title).toBeEnabled();
   fireEvent.change(title, { target: { value: 'Updated inspection' } });
   expect(screen.getByRole('button', { name: 'com_ui_wo_update' })).toBeEnabled();
-  expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeEnabled();
+  expect(await screen.findByRole('checkbox', { name: 'Alice' })).toBeEnabled();
 });
 
 it('keeps the chat reference editor available without a client permission gate', () => {
@@ -470,7 +610,7 @@ it.each([undefined, order])(
 
 it('blocks a prepared assignment after UPDATE permission is revoked', async () => {
   const { rerenderForm } = setup(order);
-  fireEvent.click(await screen.findByRole('checkbox', { name: 'Alice (7)' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Alice' }));
   await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
@@ -600,7 +740,7 @@ it.each([undefined, 0, 12, 999])(
   'shows the category name only when the source ID matches the group catalog (%s)',
   async (categoryId) => {
     setup({ ...order, ...(categoryId === undefined ? {} : { categoryId }) });
-    await screen.findByRole('checkbox', { name: 'Alice (7)' });
+    await screen.findByRole('checkbox', { name: 'Alice' });
     expect(categories).toHaveBeenCalledWith('764');
     const category = screen.getByLabelText('com_ui_wo_category');
     expect(category).toHaveAttribute('readonly');
@@ -865,7 +1005,7 @@ it('submits selected parent and child IDs, then independently assigns the confir
   await choose('com_ui_wo_category', 'Maintenance');
   await choose('com_ui_wo_subcategory', 'Lighting');
   fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Lights' } });
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice' }));
   await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
   expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
@@ -887,8 +1027,8 @@ it('submits selected parent and child IDs, then independently assigns the confir
 it('does not claim local sync when a legacy API omits the assignment snapshot result', async () => {
   assign.mockResolvedValue({ submitted: true, sourceMessage: 'Assigned', workOrderId: order.id });
   setup(order);
-  await screen.findByRole('checkbox', { name: 'Alice (7)' });
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await screen.findByRole('checkbox', { name: 'Alice' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice' }));
   await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
 
@@ -903,14 +1043,14 @@ it('searches eligible users immediately without guessing current assignment fiel
     assignees: [{ id_user: 999, name: 'Unverified person' }],
   });
   setup(order);
-  await screen.findByRole('checkbox', { name: 'Alice (7)' });
+  await screen.findByRole('checkbox', { name: 'Alice' });
   expect(await screen.findByText('com_ui_wo_assignees_unmapped')).toBeVisible();
   expect(screen.queryByText('Unverified person')).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('com_ui_wo_assignee_search'), {
     target: { value: 'Technician' },
   });
-  expect(screen.getByRole('checkbox', { name: 'Alice (7)' })).not.toBeChecked();
-  expect(screen.queryByRole('checkbox', { name: 'Bob (9)' })).not.toBeInTheDocument();
+  expect(screen.getByRole('checkbox', { name: 'Alice' })).not.toBeChecked();
+  expect(screen.queryByRole('checkbox', { name: 'Bob' })).not.toBeInTheDocument();
   expect(screen.getByText('com_ui_wo_assignee_scope')).toBeVisible();
   expect(users).toHaveBeenCalledTimes(1);
 });
@@ -926,9 +1066,9 @@ it('keeps a confirmed update separate from a rejected assignment and sends no mi
     response: { data: { success: false, write_allowed: false, error_code: 'NOT_ALLOWED' } },
   });
   setup(order);
-  await screen.findByRole('checkbox', { name: 'Alice (7)' });
+  await screen.findByRole('checkbox', { name: 'Alice' });
   fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Revised' } });
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice' }));
   await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_replace');
   expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
@@ -957,8 +1097,8 @@ it('locks an unknown assignment outcome without retrying or erasing the draft', 
     },
   });
   setup(order);
-  await screen.findByRole('checkbox', { name: 'Alice (7)' });
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await screen.findByRole('checkbox', { name: 'Alice' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice' }));
   await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
@@ -966,7 +1106,7 @@ it('locks an unknown assignment outcome without retrying or erasing the draft', 
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
   await screen.findByText('com_ui_wo_assignment_unknown');
   expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeDisabled();
-  expect(screen.getByRole('checkbox', { name: 'Alice (7)' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Alice' })).toBeChecked();
   expect(assign).toHaveBeenCalledTimes(1);
   expect(update).not.toHaveBeenCalled();
 });
@@ -974,15 +1114,15 @@ it('locks an unknown assignment outcome without retrying or erasing the draft', 
 it('disables assignment while pending and ignores duplicate clicks', async () => {
   assign.mockImplementation(() => new Promise(() => {}));
   setup(order);
-  await screen.findByRole('checkbox', { name: 'Alice (7)' });
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await screen.findByRole('checkbox', { name: 'Alice' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice' }));
   await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
   );
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
-  await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Alice (7)' })).toBeDisabled());
+  await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Alice' })).toBeDisabled());
   expect(assign).toHaveBeenCalledTimes(1);
 });
 
@@ -991,7 +1131,7 @@ it('does not turn failed assignment reads into an empty list or permit replacing
   setup(order);
   await screen.findByText('com_ui_wo_assignees_error');
   expect(screen.queryByText('com_ui_wo_assignees_empty')).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice' }));
   await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_replace');
   expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeDisabled();
   expect(assign).not.toHaveBeenCalled();
@@ -1002,7 +1142,7 @@ it('allows title-only creation when categories fail but never supplies an invent
   create.mockResolvedValue({ submitted: true, sourceMessage: 'Created', snapshotRefreshed: false });
   setup();
   await screen.findByText('com_ui_wo_metadata_error');
-  expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeEnabled();
+  expect(await screen.findByRole('checkbox', { name: 'Alice' })).toBeEnabled();
   fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Unclassified' } });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
   await screen.findByText('com_ui_wo_submitted_sync_pending');
@@ -1024,14 +1164,14 @@ it('preserves assignment selection and the update receipt across a detail source
     snapshotRefreshed: true,
   });
   setup(undefined, false, true);
-  await screen.findByRole('checkbox', { name: 'Alice (7)' });
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await screen.findByRole('checkbox', { name: 'Alice' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice' }));
   await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
   fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Changed title' } });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
   await screen.findByText('com_ui_wo_submitted');
   await waitFor(() => expect(detail).toHaveBeenCalledTimes(2));
-  expect(screen.getByRole('checkbox', { name: 'Alice (7)' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: 'Alice' })).toBeChecked();
   expect(screen.getByText('com_ui_wo_submitted')).toBeVisible();
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
@@ -1066,8 +1206,8 @@ it('keeps category selection available when eligible-user retrieval fails', asyn
 it('blocks malformed mutation confirmation rather than claiming an assignment was successful', async () => {
   assign.mockResolvedValue({ submitted: true, sourceMessage: 'Assigned', workOrderId: 9000 });
   setup(order);
-  await screen.findByRole('checkbox', { name: 'Alice (7)' });
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await screen.findByRole('checkbox', { name: 'Alice' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice' }));
   await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
