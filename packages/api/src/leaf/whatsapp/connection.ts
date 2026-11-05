@@ -1107,6 +1107,7 @@ export class WhatsAppConnections {
               'connected',
               'disconnected',
               'stream_replaced',
+              'stale',
               'error',
               'logged_out',
               'event_handler_panic',
@@ -1269,6 +1270,7 @@ export class WhatsAppConnections {
         break;
       case 'disconnected':
       case 'stream_replaced':
+      case 'stale':
         job.connected = false;
         await this.registry.observe(job.binding, job.token, job.client, 'reconnecting');
         break;

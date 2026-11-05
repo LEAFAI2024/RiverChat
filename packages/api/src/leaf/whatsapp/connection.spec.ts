@@ -618,19 +618,23 @@ describe('connection lifecycle with synthetic external registry/process', () => 
   const check: ConnectionAuthorize = async () => {
     if (revoked) throw new FoundationError('SESSION_INVALID');
   };
-  const event = (name: string, data?: Record<string, string>) =>
-    child.stderr.emit(
+  const event = (
+    name: string,
+    data?: Record<string, string>,
+    target: ChildProcessWithoutNullStreams = child,
+  ) =>
+    target.stderr.emit(
       'data',
       Buffer.from(
         JSON.stringify({ event: name, ts: Date.now(), ...(data ? { data } : {}) }) + '\n',
       ),
     );
-  const receiveConnected = async () => {
+  const receiveConnected = async (receiverChild: ChildProcessWithoutNullStreams = child) => {
     event('connected');
     await waitFor(() =>
       jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.some((args) => args[2] === false),
     );
-    event('connected');
+    event('connected', undefined, receiverChild);
     await waitFor(() =>
       ['connected', 'failed'].includes(registry.rows.get(binding.accountId)!.state.phase),
     );
@@ -1333,14 +1337,19 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       false,
     );
   });
-  test('keeps a disconnected authenticated receiver alive for provider-side reconnection', async () => {
+  test('keeps disconnected and stale authenticated receivers for provider-side reconnection', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const receiverChild = syntheticChild();
+    jest
+      .mocked(receiver.spawnWhatsAppReceiver)
+      .mockReturnValueOnce(child)
+      .mockReturnValue(receiverChild);
     await connections.recover();
     await connections.connect(owner, binding.accountId, check);
-    await receiveConnected();
+    await receiveConnected(receiverChild);
     const previousSpawns = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
 
-    event('disconnected');
+    event('disconnected', undefined, receiverChild);
     await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'reconnecting');
     await jest.advanceTimersByTimeAsync(300000);
     expect(registry.rows.get(binding.accountId)!.state).toMatchObject({
@@ -1349,8 +1358,25 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       verifiedConnected: false,
     });
     expect(jest.mocked(receiver.spawnWhatsAppReceiver)).toHaveBeenCalledTimes(previousSpawns);
-    event('connected');
+    event('connected', undefined, receiverChild);
     await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'connected');
+    expect(jest.mocked(receiver.spawnWhatsAppReceiver)).toHaveBeenCalledTimes(previousSpawns);
+    event('stale', undefined, receiverChild);
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'reconnecting');
+    expect(registry.rows.get(binding.accountId)!.state).toMatchObject({
+      desiredRunning: true,
+      phase: 'reconnecting',
+      verifiedConnected: false,
+    });
+    expect(jest.mocked(receiver.spawnWhatsAppReceiver)).toHaveBeenCalledTimes(previousSpawns);
+
+    event('connected', undefined, receiverChild);
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'connected');
+    expect(registry.rows.get(binding.accountId)!.state).toMatchObject({
+      desiredRunning: true,
+      phase: 'connected',
+      verifiedConnected: true,
+    });
     expect(jest.mocked(receiver.spawnWhatsAppReceiver)).toHaveBeenCalledTimes(previousSpawns);
   });
   test('one permanent receiver launch failure does not block another account recovery', async () => {
