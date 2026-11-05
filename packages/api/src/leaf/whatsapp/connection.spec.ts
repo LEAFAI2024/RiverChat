@@ -1378,6 +1378,27 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(JSON.stringify(report.mock.calls)).not.toContain('private query detail');
     expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
   });
+  test('global recovery failures back off before retrying database reads', async () => {
+    let now = 1000;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const recoverable = jest
+      .spyOn(registry, 'recoverable')
+      .mockRejectedValueOnce(new Error('temporary database outage'))
+      .mockResolvedValueOnce([]);
+
+    try {
+      await expect(connections.recover()).rejects.toThrow('temporary database outage');
+      await expect(connections.recover()).resolves.toBeUndefined();
+      expect(recoverable).toHaveBeenCalledTimes(1);
+
+      now += 10001;
+      await expect(connections.recover()).resolves.toBeUndefined();
+      expect(recoverable).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+      await connections.shutdown();
+    }
+  });
   test('recovery reporter failure emits a safe warning and preserves the receiver failure', async () => {
     const row = registry.rows.get(binding.accountId)!;
     row.authenticated = true;

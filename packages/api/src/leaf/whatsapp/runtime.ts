@@ -50,6 +50,19 @@ import { WhatsAppUploads } from './uploads';
 import { WhatsAppManualSend } from './send';
 import { WhatsAppStore } from './store';
 
+function reportFailureSafely(reportFailure: (code: string) => void, code: string): void {
+  try {
+    reportFailure(code);
+  } catch {
+    process.emitWarning(
+      JSON.stringify({ event: 'leaf_failure_reporter_failed', failureCode: code }),
+      {
+        code: 'LEAF_FAILURE_REPORTER_FAILED',
+      },
+    );
+  }
+}
+
 interface WhatsAppRuntimeOptions extends Omit<WhatsAppHttpOptions, 'bindings'> {
   env: NodeJS.ProcessEnv;
   detectUploadType?: WhatsAppUploadTypeDetector;
@@ -1226,6 +1239,29 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   let closing = false;
   let startup: Promise<void> | undefined;
   let shutdown: Promise<void> | undefined;
+  let startupRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let resolveStartupRetry: (() => void) | undefined;
+  let startupRetryCount = 0;
+
+  const waitForStartupRetry = (): Promise<void> =>
+    new Promise((resolve) => {
+      resolveStartupRetry = resolve;
+      const delay = Math.min(1000 * 2 ** Math.min(startupRetryCount - 1, 5), 30000);
+      startupRetryTimer = setTimeout(() => {
+        startupRetryTimer = undefined;
+        resolveStartupRetry = undefined;
+        resolve();
+      }, delay);
+    });
+
+  const reportStartupFailure = (error: unknown): void => {
+    const code =
+      error instanceof FoundationError &&
+      /^WHATSAPP_STARTUP_(SCHEMA|STORE|SUMMARY|UPLOADS|WORKER)_FAILED$/.test(error.code)
+        ? error.code
+        : 'WHATSAPP_STARTUP_FAILED';
+    reportFailureSafely(options.reportFailure, code);
+  };
   return {
     router,
     async sendAssignedCompanyLineAction(input: AssignedCompanyLineAction) {
@@ -1374,22 +1410,49 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     start() {
       if (!startup)
         startup = (async () => {
-          await startupStage('WHATSAPP_STARTUP_SCHEMA_FAILED', () =>
-            bootstrapWhatsAppCompanyLineSchema(options.pool),
-          );
-          await startupStage('WHATSAPP_STARTUP_STORE_FAILED', () => store.bootstrap());
-          await startupStage('WHATSAPP_STARTUP_SUMMARY_FAILED', () => summaryStore.bootstrap());
-          await startupStage('WHATSAPP_STARTUP_UPLOADS_FAILED', () => uploads?.bootstrap());
-          if (closing) return;
-          await startupStage('WHATSAPP_STARTUP_WORKER_FAILED', () => worker.start());
-          await startupStage('WHATSAPP_STARTUP_RECOVERY_FAILED', () => connections?.recover());
-          if (!closing)
-            await startupStage('WHATSAPP_STARTUP_RECOVERY_FAILED', reconcileCompanyReceivers);
+          while (!closing) {
+            try {
+              await startupStage('WHATSAPP_STARTUP_SCHEMA_FAILED', () =>
+                bootstrapWhatsAppCompanyLineSchema(options.pool),
+              );
+              if (closing) return;
+              await startupStage('WHATSAPP_STARTUP_STORE_FAILED', () => store.bootstrap());
+              if (closing) return;
+              await startupStage('WHATSAPP_STARTUP_SUMMARY_FAILED', () => summaryStore.bootstrap());
+              if (closing) return;
+              await startupStage('WHATSAPP_STARTUP_UPLOADS_FAILED', () => uploads?.bootstrap());
+              if (closing) return;
+              await startupStage('WHATSAPP_STARTUP_WORKER_FAILED', () => worker.start());
+              break;
+            } catch (error) {
+              if (closing) return;
+              reportStartupFailure(error);
+              startupRetryCount += 1;
+              await waitForStartupRetry();
+            }
+          }
+          if (!closing) {
+            void connections
+              ?.recover()
+              .catch(() =>
+                reportFailureSafely(options.reportFailure, 'WHATSAPP_RECOVERY_PASS_FAILED'),
+              );
+            void reconcileCompanyReceivers().catch(() =>
+              reportFailureSafely(
+                options.reportFailure,
+                'WHATSAPP_COMPANY_RECEIVER_RECONCILE_FAILED',
+              ),
+            );
+          }
         })();
       return startup;
     },
     stop() {
       closing = true;
+      if (startupRetryTimer) clearTimeout(startupRetryTimer);
+      startupRetryTimer = undefined;
+      resolveStartupRetry?.();
+      resolveStartupRetry = undefined;
       if (!shutdown)
         shutdown = (async () => {
           const initialization = await Promise.allSettled([startup]);

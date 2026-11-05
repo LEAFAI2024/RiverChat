@@ -28,9 +28,13 @@ import {
 import { WhatsAppCompanyLineDataStore as CompanyLineDataStore } from '../whatsapp-company-lines/line-data';
 import { WhatsAppCompanyLineStore as CompanyLineStore } from '../whatsapp-company-lines/store';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
+import { WhatsAppSummaryWorker } from './summaryWorker';
+import { FoundationError } from '../foundation/types';
 import { canonicalWhatsAppSource } from './bindings';
 import { WhatsAppConnections } from './connection';
 import { captureWhatsAppSource } from './capture';
+import { WhatsAppSummaryStore } from './summary';
+import { WhatsAppUploads } from './uploads';
 import { WhatsAppMedia } from './media';
 import { WhatsAppStore } from './store';
 
@@ -728,10 +732,19 @@ describe('explicit attachment runtime configuration', () => {
 });
 
 describe('WhatsApp startup diagnostics', () => {
-  test('reports a fixed stage code while keeping the underlying schema error private', async () => {
+  test('retries a transient schema failure with a fixed diagnostic code', async () => {
     const bootstrap = jest
       .spyOn(whatsappSchema, 'bootstrapWhatsAppCompanyLineSchema')
-      .mockRejectedValue(new Error('private database detail'));
+      .mockRejectedValueOnce(new Error('private database detail'))
+      .mockResolvedValue(undefined);
+    const storeBootstrap = jest
+      .spyOn(WhatsAppStore.prototype, 'bootstrap')
+      .mockResolvedValue(undefined);
+    const summaryBootstrap = jest
+      .spyOn(WhatsAppSummaryStore.prototype, 'bootstrap')
+      .mockResolvedValue(undefined);
+    const workerStart = jest.spyOn(WhatsAppSummaryWorker.prototype, 'start').mockImplementation();
+    const reportFailure = jest.fn();
     const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
     const runtime = createWhatsAppRuntime({
       pool,
@@ -741,18 +754,85 @@ describe('WhatsApp startup diagnostics', () => {
       requireAuth: (_req, _res, next) => next(),
       context: async () => ({ tenantId: 'diagnostic', riverUserId: 'diagnostic' }),
       authorizeWrite: async () => undefined,
-      reportFailure: () => undefined,
+      reportFailure,
     });
 
     try {
-      await expect(runtime.start()).rejects.toMatchObject({
-        code: 'WHATSAPP_STARTUP_SCHEMA_FAILED',
-        message: 'WHATSAPP_STARTUP_SCHEMA_FAILED',
-      });
+      await expect(runtime.start()).resolves.toBeUndefined();
+      expect(bootstrap).toHaveBeenCalledTimes(2);
+      expect(reportFailure).toHaveBeenCalledWith('WHATSAPP_STARTUP_SCHEMA_FAILED');
+      expect(reportFailure).not.toHaveBeenCalledWith('private database detail');
     } finally {
       bootstrap.mockRestore();
+      storeBootstrap.mockRestore();
+      summaryBootstrap.mockRestore();
+      workerStart.mockRestore();
       await runtime.stop().catch(() => undefined);
       await pool.end();
+    }
+  });
+
+  test('transient provider recovery failure does not fail local runtime startup', async () => {
+    const reportFailure = jest.fn();
+    const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
+    const bootstrap = jest
+      .spyOn(whatsappSchema, 'bootstrapWhatsAppCompanyLineSchema')
+      .mockResolvedValue(undefined);
+    const storeBootstrap = jest
+      .spyOn(WhatsAppStore.prototype, 'bootstrap')
+      .mockResolvedValue(undefined);
+    const summaryBootstrap = jest
+      .spyOn(WhatsAppSummaryStore.prototype, 'bootstrap')
+      .mockResolvedValue(undefined);
+    const uploadBootstrap = jest
+      .spyOn(WhatsAppUploads.prototype, 'bootstrap')
+      .mockResolvedValue(undefined);
+    const workerStart = jest.spyOn(WhatsAppSummaryWorker.prototype, 'start').mockImplementation();
+    const recover = jest
+      .spyOn(WhatsAppConnections.prototype, 'recover')
+      .mockRejectedValue(new FoundationError('WHATSAPP_RECOVERY_LIST_FAILED'));
+    const receivingAccounts = jest
+      .spyOn(WhatsAppCompanyPolicyStore.prototype, 'receivingAccounts')
+      .mockResolvedValue([]);
+    const runtime = createWhatsAppRuntime({
+      pool,
+      env: {
+        LEAF_WHATSAPP_CONNECTIONS_ENABLED: 'true',
+        LEAF_WHATSAPP_EXECUTABLE_PATH: 'C:\\synthetic\\wacli.exe',
+        LEAF_WHATSAPP_EXECUTABLE_SHA256: 'a'.repeat(64),
+        LEAF_WHATSAPP_STORE_ROOT: 'C:\\synthetic\\stores',
+        LEAF_WHATSAPP_UPLOAD_ROOT: tmpdir(),
+        LEAF_WHATSAPP_MAX_RECEIVERS: '1',
+      },
+      detectUploadType: async () => ({ mime: 'image/png' }),
+      publicOrigin: 'http://localhost:33090',
+      findNativeUser: async () => null,
+      requireAuth: (_req, _res, next) => next(),
+      context: async () => ({ tenantId: 'startup-test', riverUserId: 'startup-test' }),
+      authorizeWrite: async () => undefined,
+      reportFailure,
+    });
+
+    try {
+      await expect(runtime.start()).resolves.toBeUndefined();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(storeBootstrap).toHaveBeenCalledTimes(1);
+      expect(summaryBootstrap).toHaveBeenCalledTimes(1);
+      expect(uploadBootstrap).toHaveBeenCalledTimes(1);
+      expect(workerStart).toHaveBeenCalledTimes(1);
+      expect(recover).toHaveBeenCalledTimes(1);
+      expect(receivingAccounts).toHaveBeenCalledTimes(1);
+      expect(reportFailure).toHaveBeenCalledWith('WHATSAPP_RECOVERY_PASS_FAILED');
+    } finally {
+      await runtime.stop();
+      await pool.end();
+      bootstrap.mockRestore();
+      storeBootstrap.mockRestore();
+      summaryBootstrap.mockRestore();
+      uploadBootstrap.mockRestore();
+      workerStart.mockRestore();
+      recover.mockRestore();
+      receivingAccounts.mockRestore();
     }
   });
 });

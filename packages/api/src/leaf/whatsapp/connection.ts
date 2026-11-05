@@ -163,6 +163,8 @@ export class WhatsAppConnections {
   private readonly starting = new Map<string, Promise<void>>();
   private readonly operations = new Map<string, ReceiverOperation>();
   private readonly recoveryFailures = new Map<string, { attempts: number; retryAt: number }>();
+  private recoveryPassFailures = 0;
+  private recoveryPassRetryAt = 0;
   private ready?: Promise<void>;
   private closing = false;
   private recoveryTimer?: ReturnType<typeof setInterval>;
@@ -619,8 +621,7 @@ export class WhatsAppConnections {
         else if (captureFailure) {
           await this.registry.disable(binding, authorize);
           throw new FoundationError(captureFailure);
-        }
-        else outcome = { ok: true, value: await run() };
+        } else outcome = { ok: true, value: await run() };
       } catch (error) {
         outcome = { ok: false, error };
       }
@@ -728,16 +729,29 @@ export class WhatsAppConnections {
 
   /** Recover only rows that still have durable user consent and provider authentication. */
   recover(): Promise<void> {
+    if (this.closing) return Promise.resolve();
+    if (this.recoveryPass) return this.recoveryPass;
+    if (Date.now() < this.recoveryPassRetryAt) return Promise.resolve();
     if (!this.closing && !this.recoveryTimer) {
       this.recoveryTimer = setInterval(() => {
         void this.recover().catch(() => this.reportRecoveryCode('WHATSAPP_RECOVERY_PASS_FAILED'));
       }, heartbeatIntervalMs);
       this.recoveryTimer.unref();
     }
-    if (this.recoveryPass) return this.recoveryPass;
-    const pass = this.runRecovery().finally(() => {
-      if (this.recoveryPass === pass) this.recoveryPass = undefined;
-    });
+    const pass = this.runRecovery()
+      .then(() => {
+        this.recoveryPassFailures = 0;
+        this.recoveryPassRetryAt = 0;
+      })
+      .catch((error: unknown) => {
+        this.recoveryPassFailures += 1;
+        const delay = Math.min(heartbeatIntervalMs * 2 ** this.recoveryPassFailures, 60000);
+        this.recoveryPassRetryAt = Date.now() + delay;
+        throw error;
+      })
+      .finally(() => {
+        if (this.recoveryPass === pass) this.recoveryPass = undefined;
+      });
     this.recoveryPass = pass;
     return pass;
   }
@@ -950,8 +964,7 @@ export class WhatsAppConnections {
         error instanceof FoundationError &&
         error.code === 'WHATSAPP_CONNECTION_STOPPED';
       const errorCode = this.code(error);
-      const recoverableFailure =
-        row.authenticated && retryableReceiverFailures.has(errorCode);
+      const recoverableFailure = row.authenticated && retryableReceiverFailures.has(errorCode);
       await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_FINISH_FAILED', () =>
         this.registry.finish(
           binding,
@@ -1137,11 +1150,7 @@ export class WhatsAppConnections {
     }, 'WHATSAPP_CONNECTION_EVENT_TIMEOUT');
   }
 
-  private async handleEvent(
-    job: Job,
-    event: ConnectionEvent,
-    client: PoolClient,
-  ): Promise<void> {
+  private async handleEvent(job: Job, event: ConnectionEvent, client: PoolClient): Promise<void> {
     switch (event.event) {
       case 'qr_code':
         if (job.connected || !event.code)
@@ -1360,18 +1369,11 @@ export class WhatsAppConnections {
         this.recoveryFailures.delete(job.binding.accountId);
       }
       cleanupStage = 'LEASE';
-      await this.registry.finish(
-        job.binding,
-        job.token,
-        job.client,
-        (phase === 'failed' && recoverableFailure) ||
-          (phase === 'stopped' && failure && recoverableFailure)
-          ? 'stopped'
-          : phase === 'stopped' && failure
-            ? 'failed'
-            : phase,
-        failure ?? code,
-      );
+      let finalPhase = phase;
+      if (phase === 'failed' && recoverableFailure) finalPhase = 'stopped';
+      else if (phase === 'stopped' && failure)
+        finalPhase = recoverableFailure ? 'stopped' : 'failed';
+      await this.registry.finish(job.binding, job.token, job.client, finalPhase, failure ?? code);
       if (job.cleanupTimer) clearTimeout(job.cleanupTimer);
       job.cleanupTimer = undefined;
       this.jobs.delete(job.binding.accountId);
