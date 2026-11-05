@@ -561,7 +561,13 @@ export class WorkOrderService {
         sourcePayload: z.string(),
       })
       .safeParse(
-        await this.call(owner, groupId, 'get_work_orders', { work_order_id: Number(workOrderId) }),
+        await this.call(owner, groupId, 'get_work_orders', {
+          id_group: Number(groupId),
+          work_order_id: Number(workOrderId),
+          limit: 1,
+          include_total: false,
+          detail_level: 'full',
+        }),
       );
     if (!result.success) throw new FoundationError('WORK_ORDER_SOURCE_INVALID');
     const order = parseWorkOrderDetail(result.data.sourcePayload, groupId, Number(workOrderId));

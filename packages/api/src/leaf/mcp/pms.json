@@ -298,7 +298,7 @@
   {
     "name": "get_work_orders",
     "title": "Get Work Orders",
-    "description": "Retrieve work orders within the current authorized Group, optionally narrowed by work_order_id, status, priority, or pagination cursor. The bridge supplies the Group and verifies exact Work Order ownership.",
+    "description": "Retrieve a page of work orders or the full details of one Work Order within the current authorized Group. The bridge supplies and verifies the Group.",
     "inputSchema": {
       "properties": {
         "work_order_id": {
@@ -327,6 +327,20 @@
           "minimum": 1,
           "maximum": 5000,
           "type": "integer"
+        },
+        "include_total": {
+          "description": "Include the count from the same snapshot.",
+          "default": true,
+          "type": "boolean"
+        },
+        "detail_level": {
+          "description": "Return summary fields or the full Work Order record.",
+          "default": "summary",
+          "enum": [
+            "summary",
+            "full"
+          ],
+          "type": "string"
         },
         "cursor": {
           "description": "Optional opaque pagination cursor returned by the source API. Pass it back unchanged; empty cursors are invalid.",
