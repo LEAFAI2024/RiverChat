@@ -5,8 +5,12 @@
 `LEAF_REPORT_GENERATION_URL` and `LEAF_REPORT_GENERATION_TOKEN` are configured.
 The production report service URL must use HTTPS and its token must be at least 32 characters. The tool checks the
 current user's work-order read right and Group membership before sending a report request. The user
-supplies the inclusive date range; the tool creates one report job, polls only that job, and returns
-Markdown content with signed PDF and Markdown links after success. It does not retry job creation.
+supplies an explicit report type and inclusive date range. Supported production types are
+`ai_manager_daily_operations_report`, `ai_manager_weekly_operations_report`,
+`hillcrest_monthly_management_summary`, and `hillcrest_monthly_complete_operations_report`.
+Hillcrest monthly reports require Group 764 and an exact calendar month. The tool creates one
+report job with that explicit type, polls only that job, and returns Markdown content with signed
+PDF and Markdown links after success. It does not retry job creation.
 
 The temporary HTTP test-console contract is exercised only by isolated unit tests. It is not
 available through authenticated assistant runtime configuration: `LEAF_REPORT_GENERATION_TEST_HTTP`

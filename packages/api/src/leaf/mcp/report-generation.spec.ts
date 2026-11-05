@@ -10,17 +10,27 @@ const input = {
   groupId: '764',
   dateFrom: '2026-10-21',
   dateTo: '2026-10-21',
+  reportType: 'ai_manager_daily_operations_report',
 };
-const markdownPath = `/report-artifacts/${jobId}/markdown?expires=1792700000&signature=${'a'.repeat(64)}`;
-const pdfPath = `/report-artifacts/${jobId}/pdf?expires=1792700000&signature=${'b'.repeat(64)}`;
+const signedArtifactPath = (format: string, signature: string) =>
+  `/report-artifacts/${jobId}/${format}?id_group=764&expires=1792700000&signature=${signature}`;
+const markdownPath = signedArtifactPath('markdown', 'a'.repeat(64));
+const pdfPath = signedArtifactPath('pdf', 'b'.repeat(64));
 
-test('requires both the secured API URL and bearer token to install the assistant runtime tool', () => {
+test('requires a secure API URL and bearer token to install the runtime tool', () => {
   expect(
     isLeafReportGenerationConfigured({
       serviceUrl: 'http://54.218.143.104:8081',
     }),
   ).toBe(false);
   expect(isLeafReportGenerationConfigured({ serviceUrl, serviceToken })).toBe(true);
+  expect(isLeafReportGenerationConfigured({ serviceUrl, serviceToken: 'short' })).toBe(false);
+  expect(
+    isLeafReportGenerationConfigured({
+      serviceUrl: 'https://reports.example.com/path',
+      serviceToken,
+    }),
+  ).toBe(false);
 });
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -30,18 +40,24 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function secureJobResponse(
+  responseJobId: string,
+  status: string,
+  extra: Record<string, unknown> = {},
+): Response {
+  return jsonResponse({ job_id: responseJobId, status, id_group: input.groupId, ...extra });
+}
+
 function mockFetch(): jest.MockedFunction<typeof fetch> {
   return jest.fn() as unknown as jest.MockedFunction<typeof fetch>;
 }
 
-test('creates, polls, and returns the source Markdown plus signed PDF and Markdown links', async () => {
+test('returns source Markdown and signed PDF and Markdown links', async () => {
   const authorize = jest.fn(async () => {});
   const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
     .mockResolvedValueOnce(
-      jsonResponse({
-        job_id: jobId,
-        status: 'succeeded',
+      secureJobResponse(jobId, 'succeeded', {
         report_type: 'daily_property_operations',
         artifact_urls: { markdown: markdownPath, pdf: pdfPath },
       }),
@@ -61,8 +77,11 @@ test('creates, polls, and returns the source Markdown plus signed PDF and Markdo
     id_group: '764',
     date_from: '2026-10-21',
     date_to: '2026-10-21',
+    report_type: 'ai_manager_daily_operations_report',
   });
-  expect(String(fetchMock.mock.calls[1][0])).toBe(`${serviceUrl}/report-jobs/${jobId}`);
+  expect(String(fetchMock.mock.calls[1][0])).toBe(
+    `${serviceUrl}/report-jobs/${jobId}?id_group=764`,
+  );
   expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({
     Authorization: `Bearer ${serviceToken}`,
   });
@@ -80,7 +99,70 @@ test('creates, polls, and returns the source Markdown plus signed PDF and Markdo
   });
 });
 
-test('uses the documented temporary HTTP test-console contract only when explicitly enabled', async () => {
+test.each([
+  'hillcrest_monthly_management_summary',
+  'hillcrest_monthly_complete_operations_report',
+] as const)('sends the explicit %s production report type', async (reportType) => {
+  const monthlyInput = {
+    groupId: '764',
+    dateFrom: '2026-10-01',
+    dateTo: '2026-10-31',
+    reportType,
+  };
+  const fetchMock = mockFetch()
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+    .mockResolvedValueOnce(
+      secureJobResponse(jobId, 'succeeded', {
+        report_type: reportType,
+        artifact_urls: { markdown: markdownPath, pdf: pdfPath },
+      }),
+    )
+    .mockResolvedValueOnce(new Response('# Monthly report', { status: 200 }));
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
+
+  expect(JSON.parse(await tool.invoke(monthlyInput))).toMatchObject({
+    success: true,
+    reportType,
+  });
+  expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({
+    id_group: '764',
+    date_from: '2026-10-01',
+    date_to: '2026-10-31',
+    report_type: reportType,
+  });
+});
+
+test.each([
+  {
+    name: 'a different Group',
+    value: { ...input, groupId: '765', reportType: 'hillcrest_monthly_complete_operations_report' },
+  },
+  {
+    name: 'a partial month',
+    value: { ...input, dateFrom: '2026-10-02', reportType: 'hillcrest_monthly_complete_operations_report' },
+  },
+])('rejects a Hillcrest monthly report for $name before calling the API', async ({ value }) => {
+  const fetchMock = mockFetch();
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
+
+  await expect(tool.invoke(value)).rejects.toThrow();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('rejects a created report job bound to a different Group', async () => {
+  const fetchMock = mockFetch().mockResolvedValueOnce(
+    jsonResponse({ job_id: jobId, status: 'queued', id_group: '999' }),
+  );
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
+
+  expect(JSON.parse(await tool.invoke(input))).toEqual({
+    success: false,
+    code: 'REPORT_GROUP_ID_MISMATCH',
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+test('uses the HTTP test-console contract only when explicitly enabled', async () => {
   const testUrl = 'http://54.218.143.104:8081';
   const authorize = jest.fn(async () => {});
   const fetchMock = mockFetch()
@@ -256,11 +338,9 @@ test('reads Markdown artifacts split across response chunks', async () => {
   const authorize = jest.fn(async () => {});
   const chunks = ['# Dai', 'ly report'].map((value) => new TextEncoder().encode(value));
   const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
     .mockResolvedValueOnce(
-      jsonResponse({
-        job_id: jobId,
-        status: 'succeeded',
+      secureJobResponse(jobId, 'succeeded', {
         artifact_urls: { markdown: markdownPath, pdf: pdfPath },
       }),
     )
@@ -285,11 +365,9 @@ test('reads Markdown artifacts split across response chunks', async () => {
 test('cancels an oversized chunked Markdown artifact and reports failure', async () => {
   let cancelled = false;
   const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
     .mockResolvedValueOnce(
-      jsonResponse({
-        job_id: jobId,
-        status: 'succeeded',
+      secureJobResponse(jobId, 'succeeded', {
         artifact_urls: { markdown: markdownPath, pdf: pdfPath },
       }),
     )
@@ -339,8 +417,8 @@ test('does not call the report service when Group authorization fails', async ()
 
 test('reports a failed job without returning artifact links', async () => {
   const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'failed' }));
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'failed'));
   const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
 
   expect(JSON.parse(await tool.invoke(input))).toEqual({
@@ -354,8 +432,8 @@ test('reports a failed job without returning artifact links', async () => {
 test('rejects a polled job whose ID differs from the created job', async () => {
   const otherJobId = '8c6d4d16-a824-4f8f-8671-c5a5f62c6401';
   const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
-    .mockResolvedValueOnce(jsonResponse({ job_id: otherJobId, status: 'succeeded' }));
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+    .mockResolvedValueOnce(secureJobResponse(otherJobId, 'succeeded'));
   const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
 
   expect(JSON.parse(await tool.invoke(input))).toEqual({
@@ -365,10 +443,60 @@ test('rejects a polled job whose ID differs from the created job', async () => {
   });
 });
 
+test('rejects a polled report job bound to a different Group', async () => {
+  const fetchMock = mockFetch()
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'succeeded', { id_group: '999' }));
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
+
+  expect(JSON.parse(await tool.invoke(input))).toEqual({
+    success: false,
+    jobId,
+    code: 'REPORT_GROUP_ID_MISMATCH',
+  });
+  expect(String(fetchMock.mock.calls[1][0])).toBe(
+    `${serviceUrl}/report-jobs/${jobId}?id_group=764`,
+  );
+});
+
 test('does not report success when a succeeded job has no signed artifacts', async () => {
   const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'succeeded' }));
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'succeeded'));
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
+
+  expect(JSON.parse(await tool.invoke(input))).toEqual({
+    success: false,
+    jobId,
+    status: 'succeeded',
+    code: 'REPORT_ARTIFACTS_UNAVAILABLE',
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+test('treats explicitly null signed artifacts as unavailable', async () => {
+  const fetchMock = mockFetch()
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'succeeded', { artifact_urls: null }));
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
+
+  expect(JSON.parse(await tool.invoke(input))).toEqual({
+    success: false,
+    jobId,
+    status: 'succeeded',
+    code: 'REPORT_ARTIFACTS_UNAVAILABLE',
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+test('treats a partially available signed artifact set as unavailable', async () => {
+  const fetchMock = mockFetch()
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+    .mockResolvedValueOnce(
+      secureJobResponse(jobId, 'succeeded', {
+        artifact_urls: { markdown: markdownPath },
+      }),
+    );
   const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
 
   expect(JSON.parse(await tool.invoke(input))).toEqual({
@@ -382,11 +510,9 @@ test('does not report success when a succeeded job has no signed artifacts', asy
 
 test('does not follow report artifact URLs outside the configured service origin', async () => {
   const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
     .mockResolvedValueOnce(
-      jsonResponse({
-        job_id: jobId,
-        status: 'succeeded',
+      secureJobResponse(jobId, 'succeeded', {
         artifact_urls: {
           markdown: `https://attacker.example${markdownPath}`,
           pdf: pdfPath,
@@ -398,6 +524,27 @@ test('does not follow report artifact URLs outside the configured service origin
   expect(JSON.parse(await tool.invoke(input))).toEqual({
     success: false,
     jobId,
+    status: 'succeeded',
+    code: 'REPORT_ARTIFACT_URL_INVALID',
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+test('rejects signed report artifact URLs scoped to a different Group', async () => {
+  const otherGroupMarkdown = markdownPath.replace('id_group=764', 'id_group=999');
+  const fetchMock = mockFetch()
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+    .mockResolvedValueOnce(
+      secureJobResponse(jobId, 'succeeded', {
+        artifact_urls: { markdown: otherGroupMarkdown, pdf: pdfPath },
+      }),
+    );
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
+
+  expect(JSON.parse(await tool.invoke(input))).toEqual({
+    success: false,
+    jobId,
+    status: 'succeeded',
     code: 'REPORT_ARTIFACT_URL_INVALID',
   });
   expect(fetchMock).toHaveBeenCalledTimes(2);
