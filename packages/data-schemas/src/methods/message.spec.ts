@@ -4880,6 +4880,71 @@ describe('Message Operations', () => {
   });
 
   describe('stored message cursor pagination', () => {
+    it('does not retry or replace unrelated MongoDB query errors', async () => {
+      const queryError = Object.assign(new Error('Mongo query failed'), { code: 2 });
+      const query = {
+        hint: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        sort: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockRejectedValue(queryError),
+      };
+      const findSpy = jest
+        .spyOn(Message, 'find')
+        .mockReturnValueOnce(query as unknown as ReturnType<typeof Message.find>);
+
+      try {
+        await expect(
+          getMessagesByCursor(
+            { conversationId: uuidv4(), user: 'user123' },
+            { sortField: 'createdAt', sortOrder: -1, limit: 2 },
+          ),
+        ).rejects.toBe(queryError);
+        expect(findSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        findSpy.mockRestore();
+      }
+    });
+
+    it('checks the MongoDB errmsg when a wrapper message is also present', async () => {
+      const wrappedMissingIndexError = Object.assign(new Error('Mongo operation failed'), {
+        code: 2,
+        errmsg: 'hint provided does not correspond to an existing index',
+      });
+      const firstQuery = {
+        hint: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        sort: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockRejectedValue(wrappedMissingIndexError),
+      };
+      const retryQuery = {
+        hint: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        sort: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockResolvedValue([]),
+      };
+      const findSpy = jest
+        .spyOn(Message, 'find')
+        .mockReturnValueOnce(firstQuery as unknown as ReturnType<typeof Message.find>)
+        .mockReturnValueOnce(retryQuery as unknown as ReturnType<typeof Message.find>);
+
+      try {
+        const result = await getMessagesByCursor(
+          { conversationId: uuidv4(), user: 'user123' },
+          { sortField: 'createdAt', sortOrder: -1, limit: 2 },
+        );
+
+        expect(result.messages).toEqual([]);
+        expect(findSpy).toHaveBeenCalledTimes(2);
+        expect(firstQuery.hint).toHaveBeenCalledWith('conversation_user_page_cursor');
+        expect(retryQuery.hint).not.toHaveBeenCalled();
+      } finally {
+        findSpy.mockRestore();
+      }
+    });
+
     it('retries without the optional cursor index hint when the index is not provisioned', async () => {
       const conversationId = uuidv4();
       const createdAt = new Date('2026-01-01T12:00:00.000Z');

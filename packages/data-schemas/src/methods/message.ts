@@ -32,15 +32,13 @@ function isMissingMessageCursorIndexHint(error: unknown): boolean {
     return false;
   }
   const candidate = error as { code?: unknown; message?: unknown; errmsg?: unknown };
-  let message = '';
-  if (typeof candidate.message === 'string') {
-    message = candidate.message;
-  } else if (typeof candidate.errmsg === 'string') {
-    message = candidate.errmsg;
-  }
   return (
     candidate.code === 2 &&
-    message.includes('hint provided does not correspond to an existing index')
+    [candidate.message, candidate.errmsg].some(
+      (message) =>
+        typeof message === 'string' &&
+        message.includes('hint provided does not correspond to an existing index'),
+    )
   );
 }
 
