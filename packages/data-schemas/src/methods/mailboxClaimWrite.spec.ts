@@ -103,7 +103,7 @@ describe('claim-first mailbox writer', () => {
     expect(reconcile).toHaveBeenCalledTimes(1);
   });
 
-  it('does not write when cutover is not ready or a reservation is disabled', async () => {
+  it('does not write when cutover is not ready or the claim is inactive', async () => {
     const write = jest.fn();
     const blocked = createClaimedMailboxWriter({
       withCutoverFence: async () => {
@@ -127,9 +127,16 @@ describe('claim-first mailbox writer', () => {
         state: 'disabled',
       }),
     );
+    const inactiveClaim = await tenantStorage.run({ tenantId: company.tenantId }, () =>
+      methods.findMailboxAddressClaim({
+        tenantId: company.tenantId,
+        emailAddress: company.emailAddress,
+      }),
+    );
+    if (inactiveClaim.kind !== 'found') throw new Error('Inactive claim was not retained');
     const writer = createClaimedMailboxWriter({
       withCutoverFence: async (_tenant, operation) => operation(),
-      claim: methods.claimMailboxAddress,
+      claim: async () => ({ kind: 'claimed', claim: inactiveClaim.claim }),
       reconcile: async () => ({ kind: 'retryable' as const }),
       write,
     });
