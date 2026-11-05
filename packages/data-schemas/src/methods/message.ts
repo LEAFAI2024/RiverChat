@@ -26,6 +26,24 @@ export class InvalidMessageCursorError extends Error {
     this.name = 'InvalidMessageCursorError';
   }
 }
+
+function isMissingMessageCursorIndexHint(error: unknown): boolean {
+  if (error == null || typeof error !== 'object') {
+    return false;
+  }
+  const candidate = error as { code?: unknown; message?: unknown; errmsg?: unknown };
+  let message = '';
+  if (typeof candidate.message === 'string') {
+    message = candidate.message;
+  } else if (typeof candidate.errmsg === 'string') {
+    message = candidate.errmsg;
+  }
+  return (
+    candidate.code === 2 &&
+    message.includes('hint provided does not correspond to an existing index')
+  );
+}
+
 const MAX_NORMALIZED_USER_SUBMITTED_PATHS = MAX_STORED_USER_SUBMITTED_PATHS + 1;
 const MAX_STORED_USER_SUBMITTED_FIELD_PATHS = MAX_NORMALIZED_USER_SUBMITTED_PATHS;
 const MAX_USER_SUBMITTED_PATH_LENGTH = 2048;
@@ -4253,21 +4271,33 @@ export function createMessageMethods(
       }
       queryFilter[sortField] = { [sortOrder === 1 ? '$gt' : '$lt']: legacyDate ?? cursor };
     }
-    const query = Message.find(queryFilter);
-    if (
+    const useCursorIndexHint =
       sortField === 'createdAt' &&
       typeof filter.conversationId === 'string' &&
-      typeof filter.user === 'string'
-    ) {
-      query.hint('conversation_user_page_cursor');
+      typeof filter.user === 'string';
+    const buildPageQuery = (withCursorIndexHint: boolean) => {
+      const query = Message.find(queryFilter);
+      if (withCursorIndexHint) {
+        query.hint('conversation_user_page_cursor');
+      }
+      if (select) {
+        query.select(select);
+      }
+      return query.sort({ [sortField]: sortOrder, messageId: sortOrder }).limit(limit + 1);
+    };
+
+    let messages: IMessage[];
+    try {
+      messages = await buildPageQuery(useCursorIndexHint).lean<IMessage[]>();
+    } catch (error) {
+      if (!useCursorIndexHint || !isMissingMessageCursorIndexHint(error)) {
+        throw error;
+      }
+      logger.warn(
+        '[getMessagesByCursor] Cursor index is not provisioned; retrying without the optional index hint',
+      );
+      messages = await buildPageQuery(false).lean<IMessage[]>();
     }
-    if (select) {
-      query.select(select);
-    }
-    const messages = await query
-      .sort({ [sortField]: sortOrder, messageId: sortOrder })
-      .limit(limit + 1)
-      .lean<IMessage[]>();
 
     let nextCursor: string | null = null;
     if (messages.length > limit) {

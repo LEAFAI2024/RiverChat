@@ -4880,6 +4880,50 @@ describe('Message Operations', () => {
   });
 
   describe('stored message cursor pagination', () => {
+    it('retries without the optional cursor index hint when the index is not provisioned', async () => {
+      const conversationId = uuidv4();
+      const createdAt = new Date('2026-01-01T12:00:00.000Z');
+      const records = [1, 2, 3].map((index) => ({
+        messageId: `missing-cursor-index-${index}-${uuidv4()}`,
+        conversationId,
+        user: 'user123',
+        text: `message-${index}`,
+        createdAt: new Date(createdAt.getTime() + index),
+        updatedAt: createdAt,
+      }));
+      await Message.collection.insertMany(records);
+
+      try {
+        await Message.collection.dropIndex('conversation_user_page_cursor');
+
+        const firstPage = await getMessagesByCursor(
+          { conversationId, user: 'user123' },
+          { sortField: 'createdAt', sortOrder: -1, limit: 2 },
+        );
+        expect(firstPage.messages.map((message) => message.text)).toEqual([
+          'message-3',
+          'message-2',
+        ]);
+        expect(firstPage.nextCursor).toBeTruthy();
+
+        const secondPage = await getMessagesByCursor(
+          { conversationId, user: 'user123' },
+          {
+            sortField: 'createdAt',
+            sortOrder: -1,
+            limit: 2,
+            cursor: firstPage.nextCursor,
+          },
+        );
+        expect(secondPage.messages.map((message) => message.text)).toEqual(['message-1']);
+      } finally {
+        await Message.collection.createIndex(
+          { conversationId: 1, user: 1, createdAt: 1, messageId: 1 },
+          { name: 'conversation_user_page_cursor' },
+        );
+      }
+    });
+
     it.each([1, -1] as const)(
       'does not skip equal-timestamp rows in sort order %i',
       async (sortOrder) => {
