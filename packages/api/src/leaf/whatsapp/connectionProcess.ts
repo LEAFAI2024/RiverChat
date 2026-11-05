@@ -12,7 +12,11 @@ export interface WhatsAppConnectionConfig {
   executableSha256: string;
   storeRoot: string;
   maxReceivers: number;
+  receiverStaleThresholdMs?: number;
 }
+
+export const defaultReceiverStaleThresholdMs = 90_000;
+const maximumReceiverStaleThresholdMs = 139_000;
 
 /** Envelope matches wacli v0.20.0 internal/out/events.go (event, data?, ts). */
 const envelope = z
@@ -99,8 +103,18 @@ export function assertWhatsAppStorePath(storePath: string): void {
     throw new FoundationError('WHATSAPP_CONNECTION_SOCKET_PATH_TOO_LONG');
 }
 
-export function connectionArguments(storePath: string, pair: boolean): string[] {
+export function connectionArguments(
+  storePath: string,
+  pair: boolean,
+  receiverStaleThresholdMs = defaultReceiverStaleThresholdMs,
+): string[] {
   assertWhatsAppStorePath(storePath);
+  if (
+    !Number.isSafeInteger(receiverStaleThresholdMs) ||
+    receiverStaleThresholdMs < 1_000 ||
+    receiverStaleThresholdMs > maximumReceiverStaleThresholdMs
+  )
+    throw new FoundationError('WHATSAPP_CONNECTION_CONFIG_INVALID');
   return [
     '--store',
     storePath,
@@ -110,6 +124,8 @@ export function connectionArguments(storePath: string, pair: boolean): string[] 
       : [
           'sync',
           '--follow',
+          '--stale-threshold',
+          `${receiverStaleThresholdMs}ms`,
           '--presence-mode',
           'quiet',
           '--max-messages',
@@ -170,12 +186,16 @@ export function spawnWhatsAppReceiver(
   const env: NodeJS.ProcessEnv = {};
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP'])
     if (process.env[key] !== undefined) env[key] = process.env[key];
-  const child = spawn(config.executablePath, connectionArguments(storePath, pair), {
-    shell: false,
-    windowsHide: true,
-    stdio: 'pipe',
-    env,
-  });
+  const child = spawn(
+    config.executablePath,
+    connectionArguments(storePath, pair, config.receiverStaleThresholdMs),
+    {
+      shell: false,
+      windowsHide: true,
+      stdio: 'pipe',
+      env,
+    },
+  );
   ownedReceiverProcesses.add(child);
   return child;
 }

@@ -124,15 +124,6 @@ const pairingTimeoutMs = 300000;
 const qrTtlMs = 45000;
 const heartbeatIntervalMs = 5000;
 const receiverOperationTimeoutMs = connectionAuthorizationTimeoutMs;
-const recoverableReceiverFailures = new Set([
-  'WHATSAPP_CONNECTION_RUNNING',
-  'WHATSAPP_CONNECTION_STORE_INVALID',
-  'WHATSAPP_CONNECTION_SOCKET_PATH_TOO_LONG',
-  'WHATSAPP_CONNECTION_STOPPED',
-  'WHATSAPP_COMPANY_RECEIVING_DISABLED',
-  'WHATSAPP_CONNECTION_AUTHORIZATION_TIMEOUT',
-  'WHATSAPP_CONNECTION_EVENT_TIMEOUT',
-]);
 const retryableReceiverFailures = new Set([
   'WHATSAPP_CONNECTION_PROCESS_EXITED',
   'WHATSAPP_CONNECTION_PROCESS_FAILED',
@@ -140,6 +131,8 @@ const retryableReceiverFailures = new Set([
   'WHATSAPP_CONNECTION_AUTHORIZATION_TIMEOUT',
   'WHATSAPP_CONNECTION_EVENT_TIMEOUT',
   'WHATSAPP_CONNECTION_EVENT_BACKLOG',
+  'WHATSAPP_CONNECTION_RECEIVER_POOL_UNAVAILABLE',
+  'WHATSAPP_CONNECTION_CAPACITY',
 ]);
 type RecoveryStageCode =
   | 'WHATSAPP_RECOVERY_REGISTRY_FAILED'
@@ -676,16 +669,14 @@ export class WhatsAppConnections {
         const client = await this.options.pool.connect();
         try {
           await this.options.authorizeBackground(binding, client);
-          const owned = await this.registry.get(receiverBinding, client);
-          if (owned?.binding.storePath !== receiverBinding.storePath)
-            throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
           const current = await this.registry.get(receiverBinding, client);
+          if (current?.binding.storePath !== receiverBinding.storePath)
+            throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
           if (
             this.closing ||
             operation.cancelResume ||
             !current?.authenticated ||
-            !current.state.desiredRunning ||
-            current.binding.storePath !== receiverBinding.storePath
+            !current.state.desiredRunning
           )
             throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
         } finally {
@@ -768,13 +759,28 @@ export class WhatsAppConnections {
     const rows = await this.observeRecoveryStage(true, 'WHATSAPP_RECOVERY_LIST_FAILED', () =>
       this.registry.recoverable(),
     );
+    const recoverableAccountIds = new Set(rows.map((row) => row.binding.accountId));
+    for (const accountId of this.recoveryFailures.keys())
+      if (!recoverableAccountIds.has(accountId)) this.recoveryFailures.delete(accountId);
     for (const row of rows) {
+      if (this.closing) return;
+      if (this.jobs.has(row.binding.accountId) || this.starting.has(row.binding.accountId))
+        continue;
       if (this.isRecoveryCoolingDown(row.binding.accountId)) continue;
-      const binding = await this.observeRecoveryStage(true, 'WHATSAPP_RECOVERY_OWNER_FAILED', () =>
-        this.options.resolveRecoveryBinding
-          ? this.options.resolveRecoveryBinding(bindings, row.binding)
-          : Promise.resolve(ownedWhatsAppBinding(bindings, row.binding, row.binding.accountId)),
-      );
+      let binding: WhatsAppBinding;
+      try {
+        binding = await this.observeRecoveryStage(true, 'WHATSAPP_RECOVERY_OWNER_FAILED', () =>
+          this.options.resolveRecoveryBinding
+            ? this.options.resolveRecoveryBinding(bindings, row.binding)
+            : Promise.resolve(ownedWhatsAppBinding(bindings, row.binding, row.binding.accountId)),
+        );
+      } catch (error) {
+        if (this.closing) return;
+        if (!(error instanceof FoundationError)) throw error;
+        this.recordRecoveryFailure(row.binding.accountId);
+        this.reportRecoveryCode('WHATSAPP_RECOVERY_ROW_FAILED');
+        continue;
+      }
       try {
         await this.launch(
           binding,
@@ -782,16 +788,13 @@ export class WhatsAppConnections {
           true,
         );
       } catch (error) {
-        if (
-          this.closing ||
-          !(error instanceof FoundationError) ||
-          !recoverableReceiverFailures.has(error.code)
-        ) {
+        if (this.closing) return;
+        if (!(error instanceof FoundationError)) {
           this.reportRecoveryCode('WHATSAPP_RECOVERY_LAUNCH_FAILED');
           throw error;
         }
-        this.recordRecoveryFailure(binding.accountId);
-        this.reportRecoveryCode(error.code);
+        this.recordRecoveryFailure(row.binding.accountId);
+        this.reportRecoveryCode(this.code(error));
       }
     }
   }
@@ -1006,17 +1009,19 @@ export class WhatsAppConnections {
     this.jobs.set(binding.accountId, job);
     this.attachProcess(job);
     lease.client.on('error', job.clientError);
-    job.expiry = setTimeout(() => {
-      void this.stop(job, 'expired', 'WHATSAPP_CONNECTION_PAIRING_EXPIRED').catch((error) =>
-        this.options.reportFailure(this.code(error)),
-      );
-    }, pairingTimeoutMs);
+    if (pairingProcess) {
+      job.expiry = setTimeout(() => {
+        void this.stop(job, 'expired', 'WHATSAPP_CONNECTION_PAIRING_EXPIRED').catch((error) =>
+          this.options.reportFailure(this.code(error)),
+        );
+      }, pairingTimeoutMs);
+    }
     job.heartbeat = setInterval(() => {
       void this.heartbeat(job);
       void this.authorizeReceiver(job);
     }, heartbeatIntervalMs);
     job.captureTimer = setInterval(() => this.requestCapture(job), 3000);
-    job.expiry.unref();
+    job.expiry?.unref();
     job.heartbeat.unref();
     job.captureTimer.unref();
   }
@@ -1180,6 +1185,8 @@ export class WhatsAppConnections {
           job.pairingProcess = false;
           job.spawnFailed = false;
           this.attachProcess(job);
+          if (job.expiry) clearTimeout(job.expiry);
+          job.expiry = undefined;
           job.transitioning = false;
           break;
         }

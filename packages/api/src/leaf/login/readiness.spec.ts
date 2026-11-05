@@ -1,10 +1,10 @@
 import express from 'express';
 import request from 'supertest';
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { createLeafReadinessHandler } from './http';
 import { createLeafInitializationReadiness } from './runtime';
+import { createLeafReadinessHandler } from './http';
 
 function pendingInitialization() {
   let complete!: () => void;
@@ -65,9 +65,11 @@ describe('native required initialization readiness', () => {
     expect((await request(app).get('/api/auth/leaf/readyz')).status).toBe(503);
     expect(startWhatsApp).toHaveBeenCalledTimes(1);
     expect(initialization.getReadiness()).toBe('starting');
+    expect(() => initialization.assertReady()).toThrow('WHATSAPP_STARTUP_UNAVAILABLE');
     expect((await request(app).get('/readyz')).status).toBe(200);
     whatsapp.complete();
     await initialization.ready;
+    expect(initialization.assertReady()).toBeUndefined();
     expect(initialization.getReadiness()).toBe('ready');
     expect((await request(app).get('/readyz')).status).toBe(200);
     expect((await request(app).get('/api/auth/leaf/readyz')).body).toEqual({ ready: true });
@@ -88,6 +90,7 @@ describe('native required initialization readiness', () => {
       }
       await expect(initialization.ready).rejects.toBe(failure);
       expect(initialization.getReadiness()).toBe('failed');
+      expect(() => initialization.assertReady()).toThrow('WHATSAPP_STARTUP_UNAVAILABLE');
       expect(startWhatsApp).toHaveBeenCalledTimes(stage === 'schema' ? 0 : 1);
       const app = genericReadinessApp(true, initialization);
       app.get('/api/auth/leaf/readyz', createLeafReadinessHandler(initialization.getReadiness));

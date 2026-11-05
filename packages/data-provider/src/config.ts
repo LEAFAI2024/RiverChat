@@ -4299,6 +4299,14 @@ export const configSchema = z.object({
     })
     .strict()
     .default(() => ({ enabled: false, claimLeaseMs: 60_000 })),
+  /** Provider-side silent socket failure detection for the LEAF WhatsApp receiver. */
+  leafWhatsApp: z
+    .object({
+      /** Keep below wacli's 140s ceiling so its keepalive deadline precedes auto-reconnect. */
+      receiverStaleThresholdMs: z.number().int().min(1_000).max(139_000).default(90_000),
+    })
+    .strict()
+    .default(() => ({ receiverStaleThresholdMs: 90_000 })),
   skillDeletion: z
     .object({
       /** Enable only after every server that can write Skill files uses upload intents. */

@@ -810,6 +810,9 @@ describe('WhatsApp startup diagnostics', () => {
       requireAuth: (_req, _res, next) => next(),
       context: async () => ({ tenantId: 'startup-test', riverUserId: 'startup-test' }),
       authorizeWrite: async () => undefined,
+      getRuntimeConfig: async () => ({
+        config: { leafWhatsApp: { receiverStaleThresholdMs: 120_000 } },
+      }),
       reportFailure,
     });
 
@@ -821,6 +824,10 @@ describe('WhatsApp startup diagnostics', () => {
       expect(uploadBootstrap).toHaveBeenCalledTimes(1);
       expect(workerStart).toHaveBeenCalledTimes(1);
       expect(recover).toHaveBeenCalledTimes(1);
+      const connectionOptions = Reflect.get(recover.mock.contexts[0], 'options') as {
+        config: { receiverStaleThresholdMs: number };
+      };
+      expect(connectionOptions.config.receiverStaleThresholdMs).toBe(120_000);
       expect(receivingAccounts).toHaveBeenCalledTimes(1);
       expect(reportFailure).toHaveBeenCalledWith('WHATSAPP_RECOVERY_PASS_FAILED');
     } finally {

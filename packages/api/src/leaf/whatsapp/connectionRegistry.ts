@@ -166,9 +166,7 @@ export class WhatsAppConnectionRegistry {
     }
   }
 
-  private async authorizeOutsideLease(
-    authorize: ConnectionAuthorize,
-  ): Promise<void> {
+  private async authorizeOutsideLease(authorize: ConnectionAuthorize): Promise<void> {
     let client: PoolClient | undefined;
     let timedOut = false;
     let released = false;
@@ -331,7 +329,7 @@ export class WhatsAppConnectionRegistry {
     try {
       client = await this.receiverPool.connect();
     } catch {
-      throw new FoundationError('WHATSAPP_CONNECTION_CAPACITY');
+      throw new FoundationError('WHATSAPP_CONNECTION_RECEIVER_POOL_UNAVAILABLE');
     }
     const token = randomUUID();
     try {
@@ -343,7 +341,8 @@ export class WhatsAppConnectionRegistry {
       await this.authorizeOutsideLease(authorize);
       const result = await client.query(
         `UPDATE leaf_whatsapp.connections SET lease_token=$3,lease_until=clock_timestamp()+interval '15 seconds',
-        phase='pairing',error_code=NULL,qr_code=NULL,qr_expires_at=NULL
+        phase=CASE WHEN authenticated THEN 'reconnecting' ELSE 'pairing' END,
+        error_code=NULL,qr_code=NULL,qr_expires_at=NULL
         WHERE tenant_id=$1 AND account_id=$2 AND desired_running=true`,
         [...accountScope(binding), token],
       );

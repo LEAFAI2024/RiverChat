@@ -131,6 +131,26 @@ describe('LEAF work handoff config', () => {
   });
 });
 
+describe('LEAF WhatsApp receiver config', () => {
+  it('sets a bounded provider stale-socket threshold', () => {
+    expect(configSchema.parse({ version: '1.0' }).leafWhatsApp).toEqual({
+      receiverStaleThresholdMs: 90_000,
+    });
+    expect(
+      configSchema.parse({
+        version: '1.0',
+        leafWhatsApp: { receiverStaleThresholdMs: 120_000 },
+      }).leafWhatsApp.receiverStaleThresholdMs,
+    ).toBe(120_000);
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        leafWhatsApp: { receiverStaleThresholdMs: 140_000 },
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe('Notebook daily log schedule config', () => {
   it('defaults to automatic Singapore-time generation and accepts an override', () => {
     expect(configSchema.parse({ version: '1.0' }).notebook.dailyLogSearchCandidates).toBe(90);

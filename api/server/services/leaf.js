@@ -94,6 +94,7 @@ module.exports = createLeafRuntime({
     loadConfig: getAppConfig,
   },
   env: process.env,
+  getWhatsAppRuntimeConfig: () => getAppConfig({ baseOnly: true }),
   getRoleByName,
   handoff: {
     ...createWorkHandoffAuthority({

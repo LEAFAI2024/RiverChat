@@ -112,7 +112,8 @@ class RegistryFixture implements ConnectionRegistry {
     if (this.lock) throw new FoundationError('WHATSAPP_CONNECTION_RUNNING');
     await authorize(this.client);
     this.lock = true;
-    this.rows.get(binding.accountId)!.state.phase = 'pairing';
+    const row = this.rows.get(binding.accountId)!;
+    row.state.phase = row.authenticated ? 'reconnecting' : 'pairing';
     return { client: this.client, token: randomUUID() };
   }
 
@@ -409,8 +410,23 @@ describe('official event and process boundary', () => {
       'auth',
       '--follow',
     ]);
-    expect(receiver.connectionArguments(join(tmpdir(), 'synthetic-store'), false)).toContain(
+    expect(receiver.connectionArguments(join(tmpdir(), 'synthetic-store'), false)).toEqual([
+      '--store',
+      join(tmpdir(), 'synthetic-store'),
+      '--events',
+      'sync',
       '--follow',
+      '--stale-threshold',
+      '90000ms',
+      '--presence-mode',
+      'quiet',
+      '--max-messages',
+      '0',
+      '--max-db-size',
+      '0',
+    ]);
+    expect(() => receiver.connectionArguments(join(tmpdir(), 'store'), false, 140_000)).toThrow(
+      'WHATSAPP_CONNECTION_CONFIG_INVALID',
     );
     expect(() => receiver.connectionArguments('relative', false)).toThrow('CONFIG_INVALID');
     expect(receiver.providerStatusArguments(join(tmpdir(), 'synthetic-store'))).toEqual([
@@ -1048,7 +1064,9 @@ describe('connection lifecycle with synthetic external registry/process', () => 
   test('actual unavailable dedicated pool fails boundedly without touching main auth pool', async () => {
     const mainConnect = jest.spyOn(pool, 'connect');
     const realRegistry = new WhatsAppConnectionRegistry(pool, directory, receiverPool);
-    await expect(realRegistry.claim(binding, check)).rejects.toThrow('CONNECTION_CAPACITY');
+    await expect(realRegistry.claim(binding, check)).rejects.toThrow(
+      'WHATSAPP_CONNECTION_RECEIVER_POOL_UNAVAILABLE',
+    );
     expect(mainConnect).not.toHaveBeenCalled();
     expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
   });
@@ -1288,11 +1306,33 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       false,
     );
   });
-  test('one failed receiver recovery keeps another account and status/retry available', async () => {
+  test('keeps a disconnected authenticated receiver alive for provider-side reconnection', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    await connections.recover();
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const previousSpawns = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+
+    event('disconnected');
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'reconnecting');
+    await jest.advanceTimersByTimeAsync(300000);
+    expect(registry.rows.get(binding.accountId)!.state).toMatchObject({
+      desiredRunning: true,
+      phase: 'reconnecting',
+      verifiedConnected: false,
+    });
+    expect(jest.mocked(receiver.spawnWhatsAppReceiver)).toHaveBeenCalledTimes(previousSpawns);
+    event('connected');
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'connected');
+    expect(jest.mocked(receiver.spawnWhatsAppReceiver)).toHaveBeenCalledTimes(previousSpawns);
+  });
+  test('one permanent receiver launch failure does not block another account recovery', async () => {
     const failed = registry.rows.get(binding.accountId)!;
     failed.authenticated = true;
     failed.state.desiredRunning = true;
-    binding.storePath = join(directory, 'old-owner', binding.accountId);
+    jest.mocked(receiver.spawnWhatsAppReceiver).mockImplementationOnce(() => {
+      throw new FoundationError('WHATSAPP_CONNECTION_ACCOUNT_POLICY_CHANGED');
+    });
     const healthyId = randomUUID();
     const healthyBinding = {
       ...binding,
@@ -1317,9 +1357,9 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       phase: 'failed',
       desiredRunning: false,
       verifiedConnected: false,
-      errorCode: 'WHATSAPP_CONNECTION_STORE_INVALID',
+      errorCode: 'WHATSAPP_CONNECTION_ACCOUNT_POLICY_CHANGED',
     });
-    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(1);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(2);
     event('connected');
     await settle();
     expect(await connections.state(owner, healthyId)).toMatchObject({
@@ -1339,19 +1379,21 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       .set('Origin', origin)
       .send({ consent: true })
       .expect(200);
-    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(2);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(3);
   });
-  test('recovery keeps authorization and global bootstrap failures fatal', async () => {
+  test('account authorization failure in one claim does not block recovery; bootstrap failure does', async () => {
     const row = registry.rows.get(binding.accountId)!;
     row.authenticated = true;
     row.state.desiredRunning = true;
     backgroundRevoked = true;
-    await expect(connections.recover()).rejects.toMatchObject({
-      code: 'WHATSAPP_OWNER_UNAVAILABLE',
-    });
+    await expect(connections.recover()).resolves.toBeUndefined();
+    expect(row.state).toMatchObject({ phase: 'idle', desiredRunning: true });
     expect(report).toHaveBeenCalledWith('WHATSAPP_RECOVERY_CLAIM_FAILED');
-    expect(report).toHaveBeenCalledWith('WHATSAPP_RECOVERY_LAUNCH_FAILED');
+    expect(report).toHaveBeenCalledWith('WHATSAPP_OWNER_UNAVAILABLE');
     expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    const authorizationAttempts = authorizeBackground.mock.calls.length;
+    await connections.recover();
+    expect(authorizeBackground).toHaveBeenCalledTimes(authorizationAttempts);
 
     backgroundRevoked = false;
     jest.spyOn(registry, 'bootstrap').mockRejectedValueOnce(new Error('private database failure'));
@@ -1371,12 +1413,105 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(report).toHaveBeenCalledWith('WHATSAPP_RECOVERY_REGISTRY_FAILED');
     await fresh.shutdown();
   });
+  test('raw database failure during one account claim fails the pass and reports no database detail', async () => {
+    let now = 1000;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const row = registry.rows.get(binding.accountId)!;
+    row.authenticated = true;
+    row.state.desiredRunning = true;
+    const claim = jest
+      .spyOn(registry, 'claim')
+      .mockRejectedValueOnce(new Error('private database failure'));
+
+    try {
+      await expect(connections.recover()).rejects.toThrow('private database failure');
+      expect(report).toHaveBeenCalledWith('WHATSAPP_RECOVERY_CLAIM_FAILED');
+      expect(JSON.stringify(report.mock.calls)).not.toContain('private database failure');
+      expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+      await expect(connections.recover()).resolves.toBeUndefined();
+      expect(claim).toHaveBeenCalledTimes(1);
+
+      now += 10_001;
+      await expect(connections.recover()).resolves.toBeUndefined();
+      expect(claim).toHaveBeenCalledTimes(2);
+      expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  test('one account owner-resolution failure does not stop recovery of later accounts', async () => {
+    const first = registry.rows.get(binding.accountId)!;
+    first.authenticated = true;
+    first.state.desiredRunning = true;
+    const healthyId = randomUUID();
+    const healthyBinding: WhatsAppBinding = {
+      ...binding,
+      accountId: healthyId,
+      storePath: join(directory, healthyId),
+    };
+    await mkdir(healthyBinding.storePath, { recursive: true });
+    registry.rows.set(healthyId, {
+      binding: healthyBinding,
+      registered: true,
+      authenticated: true,
+      state: {
+        accountId: healthyId,
+        phase: 'stopped',
+        desiredRunning: true,
+        verifiedConnected: false,
+      },
+    });
+    connections = new WhatsAppConnections(
+      {
+        pool,
+        receiverPool,
+        config,
+        operatorBindings: () => [],
+        resolveRecoveryBinding: async (_bindings, candidate) => {
+          if (candidate.accountId === binding.accountId)
+            throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+          return candidate;
+        },
+        authorizeBackground,
+        capture,
+        reportFailure: report,
+        verifyConnectedIdentity,
+      },
+      registry,
+    );
+
+    await connections.recover();
+    expect(report).toHaveBeenCalledWith('WHATSAPP_RECOVERY_ROW_FAILED');
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(1);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      healthyBinding.storePath,
+      false,
+    );
+  });
   test('recovery list failure reports a fixed safe substage and preserves the failure', async () => {
     jest.spyOn(registry, 'recoverable').mockRejectedValueOnce(new Error('private query detail'));
     await expect(connections.recover()).rejects.toThrow('private query detail');
     expect(report).toHaveBeenCalledWith('WHATSAPP_RECOVERY_LIST_FAILED');
     expect(JSON.stringify(report.mock.calls)).not.toContain('private query detail');
     expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+  });
+  test('a failed recovery pass backs off and retries after the shared registry returns', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const bootstrap = jest
+      .spyOn(registry, 'bootstrap')
+      .mockRejectedValueOnce(new Error('synthetic database outage'))
+      .mockResolvedValue(undefined);
+    await expect(connections.recover()).rejects.toThrow('synthetic database outage');
+    expect(bootstrap).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(9999);
+    await connections.recover();
+    expect(bootstrap).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(1000);
+    await connections.recover();
+    expect(bootstrap).toHaveBeenCalledTimes(2);
   });
   test('global recovery failures back off before retrying database reads', async () => {
     let now = 1000;

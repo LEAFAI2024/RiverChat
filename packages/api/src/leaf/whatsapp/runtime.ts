@@ -30,6 +30,7 @@ import { assertLegacyWhatsAppSourceWritable } from '../whatsapp-company-lines/mi
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { WhatsAppCompanyLineDataStore } from '../whatsapp-company-lines/line-data';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
+import { defaultReceiverStaleThresholdMs } from './connectionProcess';
 import { createWhatsAppConnectionRouter } from './connectionHttp';
 import { createAssignedCompanyLineSender } from './assignedSend';
 import { createWhatsAppSummaryRouter } from './summaryHttp';
@@ -65,6 +66,9 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
 
 interface WhatsAppRuntimeOptions extends Omit<WhatsAppHttpOptions, 'bindings'> {
   env: NodeJS.ProcessEnv;
+  getRuntimeConfig?: () => Promise<{
+    config?: { leafWhatsApp?: { receiverStaleThresholdMs?: number } };
+  }>;
   detectUploadType?: WhatsAppUploadTypeDetector;
   findNativeUser: (id: string) => Promise<{ provider: string; idOnTheSource?: string } | null>;
   canPairCompanyUser?: (owner: WhatsAppOwner) => Promise<boolean>;
@@ -564,9 +568,9 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
           options.detectUploadType,
         )
       : undefined;
-  const startupStage = async (code: string, run: () => Promise<void> | void): Promise<void> => {
+  const startupStage = async <T>(code: string, run: () => Promise<T> | T): Promise<T> => {
     try {
-      await run();
+      return await run();
     } catch {
       throw new FoundationError(code);
     }
@@ -579,17 +583,21 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         allowExitOnIdle: true,
       })
     : undefined;
+  const connectionConfig = enabled
+    ? {
+        executablePath: required('LEAF_WHATSAPP_EXECUTABLE_PATH'),
+        executableSha256: required('LEAF_WHATSAPP_EXECUTABLE_SHA256'),
+        storeRoot: required('LEAF_WHATSAPP_STORE_ROOT'),
+        maxReceivers: Number(required('LEAF_WHATSAPP_MAX_RECEIVERS')),
+        receiverStaleThresholdMs: defaultReceiverStaleThresholdMs,
+      }
+    : undefined;
   receiverPool?.on('error', () => options.reportFailure('WHATSAPP_RECEIVER_POOL_FAILED'));
   const connections: WhatsAppConnections | undefined = enabled
     ? new WhatsAppConnections({
         pool: options.pool,
         receiverPool: receiverPool!,
-        config: {
-          executablePath: required('LEAF_WHATSAPP_EXECUTABLE_PATH'),
-          executableSha256: required('LEAF_WHATSAPP_EXECUTABLE_SHA256'),
-          storeRoot: required('LEAF_WHATSAPP_STORE_ROOT'),
-          maxReceivers: Number(required('LEAF_WHATSAPP_MAX_RECEIVERS')),
-        },
+        config: connectionConfig!,
         operatorBindings,
         resolveBinding,
         resolvePairingBinding,
@@ -1242,6 +1250,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   let startupRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let resolveStartupRetry: (() => void) | undefined;
   let startupRetryCount = 0;
+  let receiverConfigLoaded = false;
 
   const waitForStartupRetry = (): Promise<void> =>
     new Promise((resolve) => {
@@ -1257,7 +1266,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   const reportStartupFailure = (error: unknown): void => {
     const code =
       error instanceof FoundationError &&
-      /^WHATSAPP_STARTUP_(SCHEMA|STORE|SUMMARY|UPLOADS|WORKER)_FAILED$/.test(error.code)
+      /^WHATSAPP_STARTUP_(CONFIG|SCHEMA|STORE|SUMMARY|UPLOADS|WORKER)_FAILED$/.test(error.code)
         ? error.code
         : 'WHATSAPP_STARTUP_FAILED';
     reportFailureSafely(options.reportFailure, code);
@@ -1412,6 +1421,16 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         startup = (async () => {
           while (!closing) {
             try {
+              if (connections && connectionConfig && !receiverConfigLoaded) {
+                const runtimeConfig = await startupStage(
+                  'WHATSAPP_STARTUP_CONFIG_FAILED',
+                  () => options.getRuntimeConfig?.() ?? Promise.resolve(undefined),
+                );
+                connectionConfig.receiverStaleThresholdMs =
+                  runtimeConfig?.config?.leafWhatsApp?.receiverStaleThresholdMs ??
+                  defaultReceiverStaleThresholdMs;
+                receiverConfigLoaded = true;
+              }
               await startupStage('WHATSAPP_STARTUP_SCHEMA_FAILED', () =>
                 bootstrapWhatsAppCompanyLineSchema(options.pool),
               );

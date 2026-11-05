@@ -180,6 +180,7 @@ export function createLeafInitializationReadiness(
 ): {
   ready: Promise<void>;
   getReadiness: () => 'starting' | 'ready' | 'failed';
+  assertReady: () => void;
 } {
   let state: 'starting' | 'ready' | 'failed' = 'starting';
   const ready = schemaReady.then(initializeWhatsApp).then(
@@ -191,7 +192,13 @@ export function createLeafInitializationReadiness(
       throw error;
     },
   );
-  return { ready, getReadiness: () => state };
+  return {
+    ready,
+    getReadiness: () => state,
+    assertReady: () => {
+      if (state !== 'ready') throw new FoundationError('WHATSAPP_STARTUP_UNAVAILABLE');
+    },
+  };
 }
 
 /** Work Order-only queries must not accidentally require the separate Task permission. */
@@ -251,6 +258,9 @@ export interface LeafRuntimeOptions
       | 'reportFailure'
     > {
   env: NodeJS.ProcessEnv;
+  getWhatsAppRuntimeConfig?: () => Promise<{
+    config?: { leafWhatsApp?: { receiverStaleThresholdMs?: number } };
+  }>;
   isLeafUser: (request: Request) => boolean;
   getOwnedConversation?: LeafHttpOptions['getOwnedConversation'];
   getVoiceConversation?: (
@@ -771,6 +781,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   const whatsapp = createWhatsAppRuntime({
     pool,
     env: options.env,
+    getRuntimeConfig: options.getWhatsAppRuntimeConfig,
     isGovernedAiEnabled,
     detectUploadType: options.detectWhatsAppUploadType,
     sendProvider: options.whatsappSendProvider,
@@ -810,7 +821,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     },
     context: async (req, client) => {
       await ready;
-      await whatsappStartup;
+      initialization.assertReady();
       if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
       const sessionId = getLeafRequestSessionId(req);
       if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
@@ -873,7 +884,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   void whatsappStartup.catch((error: unknown) =>
     reportBootstrapFailure(
       error instanceof FoundationError &&
-        /^WHATSAPP_STARTUP_(SCHEMA|STORE|SUMMARY|UPLOADS|WORKER|RECOVERY)_FAILED$/.test(error.code)
+        /^WHATSAPP_STARTUP_(CONFIG|SCHEMA|STORE|SUMMARY|UPLOADS|WORKER|RECOVERY)_FAILED$/.test(
+          error.code,
+        )
         ? error.code
         : 'WHATSAPP_STARTUP_FAILED',
     ),
@@ -884,7 +897,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       Permissions.READ,
     );
     await ready;
-    await whatsappStartup;
+    initialization.assertReady();
     if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
     const sessionId = getLeafRequestSessionId(req);
     if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
@@ -1526,7 +1539,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           throw new FoundationError('WHATSAPP_COMPANY_LINES_DISABLED');
         await authorizeFeature(PermissionTypes.LEAF_WHATSAPP, Permissions.READ);
         await ready;
-        await whatsappStartup;
+        initialization.assertReady();
         const currentScope = res.locals.leafScope as { groupIds?: unknown } | undefined;
         if (
           !/^[1-9][0-9]*$/.test(input.groupId) ||
