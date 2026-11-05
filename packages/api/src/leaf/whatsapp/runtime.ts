@@ -208,7 +208,11 @@ export async function captureWhatsAppRuntimeSource({
     binding.accountId,
   );
   if (!scope) throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
-  await store.ensureClaimedSource(binding, authorize);
+  const { tenantId, riverUserId, accountId, label, storePath, timeZone } = binding;
+  await store.ensureClaimedSource(
+    { tenantId, riverUserId, accountId, label, storePath, timeZone },
+    authorize,
+  );
   return captureWhatsAppSource({
     pool,
     binding,

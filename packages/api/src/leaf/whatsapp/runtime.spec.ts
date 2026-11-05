@@ -1011,7 +1011,8 @@ describe('background source routing', () => {
 
   test('keeps verified company accounts on the identity-generation store', async () => {
     const sourceRoot = await mkdtemp(join(tmpdir(), 'whatsapp-company-source-'));
-    const sourceBinding = { ...binding, storePath: sourceRoot };
+    const sourceAccount = { ...binding, storePath: sourceRoot };
+    const sourceBinding = { ...sourceAccount, companyLine: true as const };
     await writeFile(join(sourceRoot, 'wacli.db'), 'synthetic source');
     const state = setup(true, scope, sourceBinding);
 
@@ -1027,7 +1028,7 @@ describe('background source routing', () => {
         sourceBinding.tenantId,
         sourceBinding.accountId,
       );
-      expect(state.store.ensureClaimedSource).toHaveBeenCalledWith(sourceBinding, state.authorize);
+      expect(state.store.ensureClaimedSource).toHaveBeenCalledWith(sourceAccount, state.authorize);
       const claimOrder = jest.mocked(state.store.ensureClaimedSource).mock.invocationCallOrder[0];
       const captureOrder = state.captureSource.mock.invocationCallOrder[0];
       expect(claimOrder).toBeDefined();
