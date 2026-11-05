@@ -1,3 +1,4 @@
+import { PermissionTypes } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import EmailWorkspace from './Workspace';
@@ -13,7 +14,15 @@ let mockMailboxesQuery: {
   refetch: jest.Mock;
 };
 const mockNavigate = jest.fn();
-const mockFeatureAccess = jest.fn(({ children }: { children: ReactNode }) => children);
+let mockEmailAccessAllowed = true;
+const mockLocalize = (key: string) => key;
+const mockFeatureAccess = jest.fn(({ children }: { children: ReactNode }) =>
+  mockEmailAccessAllowed ? (
+    children
+  ) : (
+    <p role="alert">{mockLocalize('com_ui_leaf_feature_denied')}</p>
+  ),
+);
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
@@ -48,7 +57,7 @@ jest.mock('~/hooks', () => ({
     isAuthenticated: mockIsAuthenticated,
     user: { id: mockUserId, role: mockUserRole },
   }),
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => mockLocalize,
 }));
 
 beforeEach(() => {
@@ -58,6 +67,7 @@ beforeEach(() => {
   mockLocationState = null;
   mockNavigate.mockReset();
   mockFeatureAccess.mockClear();
+  mockEmailAccessAllowed = true;
   mockMailboxesQuery = {
     data: { mailboxes: [] },
     isLoading: false,
@@ -69,11 +79,25 @@ beforeEach(() => {
 it('guides a new user to RiverChat Email settings without showing the Roundcube login page', () => {
   render(<EmailWorkspace />);
 
+  expect(mockFeatureAccess).toHaveBeenCalledWith(
+    expect.objectContaining({ permissionType: PermissionTypes.LEAF_EMAIL }),
+  );
   expect(screen.getByText('com_ui_email_private_not_connected')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_connection_configure' }));
 
   expect(screen.getByTestId('settings-dialog')).toHaveAttribute('data-initial-tab', 'email');
   expect(document.querySelector('iframe')).toBeNull();
+});
+
+it('does not render the private mailbox when its Email access wrapper denies access', () => {
+  mockEmailAccessAllowed = false;
+  mockMailboxesQuery.data = {
+    mailboxes: [{ id: 'mailbox-a', emailAddress: 'owner@example.test' }],
+  };
+  render(<EmailWorkspace />);
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
+  expect(screen.queryByTestId('private-inbox')).not.toBeInTheDocument();
 });
 
 it('renders only the signed-in owner mailbox through the private inbox', () => {

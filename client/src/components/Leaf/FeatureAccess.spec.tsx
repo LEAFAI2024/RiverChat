@@ -115,6 +115,26 @@ it('keeps the R&D Email workspace unavailable to unauthenticated users', () => {
   expect(mockMount).not.toHaveBeenCalled();
 });
 
+it.each([
+  undefined,
+  { USE: false, READ: true },
+  { USE: true, READ: false },
+  { USE: true },
+  { READ: true },
+])('requires LEAF_EMAIL USE and READ without the R&D override: %j', (bits) => {
+  mockAuth.mockReturnValue(authFor(PermissionTypes.LEAF_EMAIL, bits, 'USER'));
+  renderFeature(PermissionTypes.LEAF_EMAIL);
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
+  expect(mockMount).not.toHaveBeenCalled();
+});
+
+it('mounts Email only when the role has both USE and READ', () => {
+  mockAuth.mockReturnValue(authFor(PermissionTypes.LEAF_EMAIL, { USE: true, READ: true }, 'USER'));
+  renderFeature(PermissionTypes.LEAF_EMAIL);
+  expect(screen.getByTestId('feature-page')).toBeInTheDocument();
+  expect(mockMount).toHaveBeenCalledTimes(1);
+});
+
 beforeEach(() => {
   mockMount.mockReturnValue(null);
 });

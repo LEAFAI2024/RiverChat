@@ -109,7 +109,7 @@ function EmailWorkspaceContent() {
 
 export default function EmailWorkspace() {
   return (
-    <FeatureAccess permissionType={PermissionTypes.LEAF_EMAIL} leafOnly>
+    <FeatureAccess permissionType={PermissionTypes.LEAF_EMAIL}>
       <EmailWorkspaceContent />
     </FeatureAccess>
   );
