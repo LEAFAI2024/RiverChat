@@ -41,6 +41,13 @@ completion.
 This plugin does not authenticate a mailbox or store mail credentials. Users still authenticate
 with the mailbox credentials configured for their Roundcube/IMAP service.
 
+## RiverChat session lifetime
+
+The RiverChat LEAF bridge session defaults to three years from sign-in (`LEAF_SESSION_TTL_MS`
+unset). Deployments may set a shorter lifetime, but the configured value cannot exceed three years.
+Signing out revokes the bridge session immediately; the three-year expiry is not a promise that an
+upstream identity provider or Roundcube cookie will remain valid for the same duration.
+
 ## Container build
 
 The adjacent Dockerfile adds the session plugin to the pinned Roundcube 1.7.5 image. The plugin is
