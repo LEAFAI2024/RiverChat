@@ -4513,6 +4513,8 @@
   "com_ui_wo_completed_at": "Completed at",
   "com_ui_wo_resolved_at": "Resolved at",
   "com_ui_wo_update_notes": "Remarks and summary",
+  "com_ui_wo_source_details": "PMS operational details",
+  "com_ui_wo_source_readonly_note": "These source values are read-only here. The current PMS update API does not support saving them.",
   "com_ui_wo_comment": "Remark / comment",
   "com_ui_wo_summary": "Summary",
   "com_ui_wo_replace_description": "Replace the existing description",

@@ -343,6 +343,34 @@ it('renders source-provided asset, location, area, arrival, and deployment detai
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 });
 
+it('shows PMS remarks, operational metadata, and returned milestones in the edit page', () => {
+  setup({
+    ...order,
+    assetId: 42,
+    locationId: 73,
+    scope: 'North wing, level 2',
+    comment: 'Technician inspected the ceiling.',
+    summary: 'Awaiting contractor follow-up.',
+    acknowledgedAt: '2026-11-04T09:30:00Z',
+  });
+
+  expect(screen.getByRole('region', { name: 'com_ui_wo_source_details' })).toBeVisible();
+  expect(screen.getByText('com_ui_wo_asset_id').parentElement).toHaveTextContent('42');
+  expect(screen.getByText('com_ui_wo_location_id').parentElement).toHaveTextContent('73');
+  expect(screen.getByText('com_ui_wo_scope').parentElement).toHaveTextContent(
+    'North wing, level 2',
+  );
+  expect(screen.getByRole('region', { name: 'com_ui_wo_update_notes' })).toHaveTextContent(
+    'Technician inspected the ceiling.',
+  );
+  expect(screen.getByRole('region', { name: 'com_ui_wo_update_notes' })).toHaveTextContent(
+    'Awaiting contractor follow-up.',
+  );
+  expect(screen.getByRole('region', { name: 'com_ui_wo_status_timeline' })).toHaveTextContent(
+    '2026-11-04T09:30:00Z',
+  );
+});
+
 it('applies an AI schedule to an order with unreturned dates without submitting other fields', async () => {
   const fields = { date: '2026-10-27', due_date: '2026-10-28' };
   const messages = [workDraftMessage({ kind: 'work_order', groupId: '764', id: order.id }, fields)];

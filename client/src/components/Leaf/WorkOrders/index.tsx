@@ -617,32 +617,8 @@ function WorkOrderReadOnlyView({
       kind === 'category' ? 'com_ui_wo_category_unreturned' : 'com_ui_wo_subcategory_unreturned',
     );
   };
-  const timeline = [
-    ['com_ui_wo_acknowledged_at', order.acknowledgedAt],
-    ['com_ui_wo_in_progress_at', order.inProgressAt],
-    ['com_ui_wo_completed_at', order.completedAt],
-    ['com_ui_wo_resolved_at', order.resolvedAt],
-  ]
-    .map(([label, value], index) => ({ label, value, index, time: Date.parse(value ?? '') }))
-    .filter((event) => event.value != null && event.value !== '')
-    .sort((left, right) => {
-      const leftInvalid = Number.isNaN(left.time);
-      const rightInvalid = Number.isNaN(right.time);
-      if (leftInvalid !== rightInvalid) return leftInvalid ? 1 : -1;
-      if (leftInvalid) return left.index - right.index;
-      return left.time - right.time || left.index - right.index;
-    });
   const fields = [
     ['com_ui_wo_requested', order.createdBy],
-    ...(order.ticketNumber == null || order.ticketNumber === ''
-      ? []
-      : [['com_ui_wo_ticket_number', order.ticketNumber] as [string, string]]),
-    ...(order.severity == null || order.severity === ''
-      ? []
-      : [['com_ui_wo_severity', order.severity] as [string, string]]),
-    ...(order.source == null || order.source === ''
-      ? []
-      : [['com_ui_wo_source_channel', order.source] as [string, string]]),
     ...(order.categoryId === undefined
       ? []
       : [
@@ -659,35 +635,11 @@ function WorkOrderReadOnlyView({
             subcategory?.name ?? categoryUnavailableLabel('subcategory'),
           ] as [string, string],
         ]),
-    ...(order.assetId == null
-      ? []
-      : [['com_ui_wo_asset_id', String(order.assetId)] as [string, string]]),
-    ...(order.locationId == null
-      ? []
-      : [['com_ui_wo_location_id', String(order.locationId)] as [string, string]]),
-    ...(order.scope == null || order.scope === ''
-      ? []
-      : [['com_ui_wo_scope', order.scope] as [string, string]]),
-    ...(order.arrivalTime == null || order.arrivalTime === ''
-      ? []
-      : [['com_ui_wo_arrival_time', order.arrivalTime] as [string, string]]),
-    ...(order.deploymentDate == null || order.deploymentDate === ''
-      ? []
-      : [['com_ui_wo_deployment_date', order.deploymentDate] as [string, string]]),
     ...(order.date == null ? [] : [['com_ui_wo_start', order.date] as [string, string]]),
     ...(order.dueDate == null ? [] : [['com_ui_wo_due', order.dueDate] as [string, string]]),
     ...(order.entryDate === undefined
       ? []
       : [['com_ui_wo_entry_date', order.entryDate] as [string, string]]),
-    ...(order.subStatus == null || order.subStatus === ''
-      ? []
-      : [['com_ui_wo_substatus', order.subStatus] as [string, string]]),
-    ...(order.statusLastUpdatedAt == null
-      ? []
-      : [['com_ui_wo_status_updated', order.statusLastUpdatedAt] as [string, string]]),
-    ...(order.lastUpdatedAt == null
-      ? []
-      : [['com_ui_wo_last_updated', order.lastUpdatedAt] as [string, string]]),
   ] as const;
   return (
     <article className="border-border-medium space-y-5 rounded-lg border p-4 sm:p-5">
@@ -735,8 +687,96 @@ function WorkOrderReadOnlyView({
           <p className="mt-1 text-sm break-words whitespace-pre-wrap">{order.content}</p>
         </section>
       )}
-      {(order.comment != null && order.comment !== '') ||
-      (order.summary != null && order.summary !== '') ? (
+      <WorkOrderSourceDetails order={order} />
+    </article>
+  );
+}
+
+function WorkOrderSourceDetails({ order }: { order: WorkOrderRecord }) {
+  const localize = useLocalize();
+  const fields = [
+    ...(order.ticketNumber == null || order.ticketNumber === ''
+      ? []
+      : [['com_ui_wo_ticket_number', order.ticketNumber] as [string, string]]),
+    ...(order.severity == null || order.severity === ''
+      ? []
+      : [['com_ui_wo_severity', order.severity] as [string, string]]),
+    ...(order.source == null || order.source === ''
+      ? []
+      : [['com_ui_wo_source_channel', order.source] as [string, string]]),
+    ...(order.assetId == null
+      ? []
+      : [['com_ui_wo_asset_id', String(order.assetId)] as [string, string]]),
+    ...(order.locationId == null
+      ? []
+      : [['com_ui_wo_location_id', String(order.locationId)] as [string, string]]),
+    ...(order.scope == null || order.scope === ''
+      ? []
+      : [['com_ui_wo_scope', order.scope] as [string, string]]),
+    ...(order.arrivalTime == null || order.arrivalTime === ''
+      ? []
+      : [['com_ui_wo_arrival_time', order.arrivalTime] as [string, string]]),
+    ...(order.deploymentDate == null || order.deploymentDate === ''
+      ? []
+      : [['com_ui_wo_deployment_date', order.deploymentDate] as [string, string]]),
+    ...(order.subStatus == null || order.subStatus === ''
+      ? []
+      : [['com_ui_wo_substatus', order.subStatus] as [string, string]]),
+    ...(order.statusLastUpdatedAt == null
+      ? []
+      : [['com_ui_wo_status_updated', order.statusLastUpdatedAt] as [string, string]]),
+    ...(order.lastUpdatedAt == null
+      ? []
+      : [['com_ui_wo_last_updated', order.lastUpdatedAt] as [string, string]]),
+  ] as const;
+  const timeline = [
+    ['com_ui_wo_acknowledged_at', order.acknowledgedAt],
+    ['com_ui_wo_in_progress_at', order.inProgressAt],
+    ['com_ui_wo_completed_at', order.completedAt],
+    ['com_ui_wo_resolved_at', order.resolvedAt],
+  ]
+    .map(([label, value], index) => ({ label, value, index, time: Date.parse(value ?? '') }))
+    .filter((event) => event.value != null && event.value !== '')
+    .sort((left, right) => {
+      const leftInvalid = Number.isNaN(left.time);
+      const rightInvalid = Number.isNaN(right.time);
+      if (leftInvalid !== rightInvalid) return leftInvalid ? 1 : -1;
+      if (leftInvalid) return left.index - right.index;
+      return left.time - right.time || left.index - right.index;
+    });
+  const hasNotes =
+    (order.comment != null && order.comment !== '') ||
+    (order.summary != null && order.summary !== '');
+
+  if (fields.length === 0 && timeline.length === 0 && !hasNotes) return null;
+
+  return (
+    <section
+      aria-label={localize('com_ui_wo_source_details')}
+      className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5"
+    >
+      <header className="space-y-1 border-b pb-3">
+        <h2 className="text-base font-semibold">{localize('com_ui_wo_source_details')}</h2>
+        <p className="text-text-secondary text-sm">{localize('com_ui_wo_source_readonly_note')}</p>
+      </header>
+      {fields.length > 0 && (
+        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {fields.map(([label, value]) => (
+            <div
+              key={label}
+              className="bg-surface-secondary border-border-light min-w-0 rounded-md border p-3"
+            >
+              <dt className="text-text-secondary text-xs font-medium">
+                {localize(label as TranslationKeys)}
+              </dt>
+              <dd className="text-text-primary mt-1 text-sm break-words whitespace-pre-wrap">
+                {value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {hasNotes && (
         <section
           aria-label={localize('com_ui_wo_update_notes')}
           className="border-border-light space-y-4 rounded-md border p-3"
@@ -761,7 +801,7 @@ function WorkOrderReadOnlyView({
             </div>
           )}
         </section>
-      ) : null}
+      )}
       {timeline.length > 0 && (
         <section
           aria-label={localize('com_ui_wo_status_timeline')}
@@ -793,7 +833,7 @@ function WorkOrderReadOnlyView({
           </ol>
         </section>
       )}
-    </article>
+    </section>
   );
 }
 
@@ -1197,6 +1237,11 @@ function WorkOrderEditorForm({
           </div>
         </fieldset>
       </form>
+      {order && (
+        <div className="lg:col-span-2">
+          <WorkOrderSourceDetails order={order} />
+        </div>
+      )}
       <AssigneePanel
         accountId={accountId}
         groupId={groupId}
