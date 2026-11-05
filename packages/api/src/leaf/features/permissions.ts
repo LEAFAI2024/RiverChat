@@ -20,6 +20,7 @@ export interface LeafFeatureDependencies {
   getRoleByName?: CheckAccessParams['getRoleByName'];
   getRoleForRequest?: (req: Request, name: string) => Promise<IRole | null>;
 }
+type LeafFeatureRequest = Request & { user?: { id?: string; role?: string } };
 export type LeafFeatureAuthorizer = (
   feature: LeafFeature,
   ...actions: LeafFeatureAction[]
@@ -44,12 +45,14 @@ const actionPermissions = {
 } as const;
 
 export function createLeafRequestAuth(requireAuth: RequestHandler): RequestHandler {
-  const authenticated = new WeakMap<Request, Request['user']>();
+  const authenticated = new WeakMap<Request, object>();
   return (req, res, next) => {
-    if (req.user && authenticated.get(req) === req.user) return next();
+    const leafRequest = req as LeafFeatureRequest;
+    const user = leafRequest.user;
+    if (user && authenticated.get(req) === user) return next();
     requireAuth(req, res, (error) => {
       if (error) return next(error);
-      if (req.user) authenticated.set(req, req.user);
+      if (leafRequest.user) authenticated.set(req, leafRequest.user);
       next();
     });
   };
@@ -68,8 +71,8 @@ export function getLeafFeatureAuthorizer(res: Response): LeafFeatureAuthorizer {
   );
 }
 
-function requestRole(req: Request, deps: LeafFeatureDependencies): Promise<IRole> {
-  const user = req.user as IUser | undefined;
+function requestRole(req: LeafFeatureRequest, deps: LeafFeatureDependencies): Promise<IRole> {
+  const user = req.user;
   if (!user?.id || !user.role) throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
   const roleName = user.role;
   // Scoped lookups must revalidate the current session even on the same request.
@@ -116,15 +119,17 @@ export function createLeafFeatureAuthorizer(
   req: Request,
   deps: LeafFeatureDependencies,
 ): LeafFeatureAuthorizer {
+  const leafRequest = req as LeafFeatureRequest;
   return async (feature, ...actions) => {
-    if (!req.user) throw new LeafFeatureError('LEAF_AUTH_REQUIRED', 401);
+    const user = leafRequest.user;
+    if (!user) throw new LeafFeatureError('LEAF_AUTH_REQUIRED', 401);
     if (
       feature === PermissionTypes.LEAF_CALENDAR ||
       (feature === PermissionTypes.LEAF_EMAIL &&
         (actions.length === 0 || actions.some((action) => action !== 'READ')))
     )
       throw new LeafFeatureError('LEAF_FEATURE_NOT_AVAILABLE', 403);
-    const role = await requestRole(req, deps);
+    const role = await requestRole(leafRequest, deps);
     const permissions: Array<Permissions.USE | (typeof actionPermissions)[LeafFeatureAction]> = [
       Permissions.USE,
       ...actions.map((action) => actionPermissions[action]),
@@ -134,8 +139,8 @@ export function createLeafFeatureAuthorizer(
     if (!parsed.success || permissions.some((permission) => parsed.data[permission] !== true))
       throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
     const allowed = await checkAccessWithRequestCache({
-      req,
-      user: req.user as IUser,
+      req: leafRequest,
+      user: user as IUser,
       permissionType: feature,
       permissions,
       getRoleByName: async () => role,
