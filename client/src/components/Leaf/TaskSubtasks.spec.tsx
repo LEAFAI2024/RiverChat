@@ -92,7 +92,7 @@ test('Task landing lists Subtasks without rendering their full payloads', () => 
 test('hides Work Order references when the user has no Work Order read access', () => {
   setup('?subtask=12', task, false);
   expect(
-    screen.queryByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' }),
+    screen.queryByRole('link', { name: 'com_ui_leaf_work_order_detail_link:1142' }),
   ).toBeNull();
   expect(screen.queryByText('id_work_order')).toBeNull();
   expect(screen.queryByText('1142')).toBeNull();
@@ -115,7 +115,7 @@ test('selects only the exact Subtask and returns to its parent list preserving c
   expect(screen.getByText('Roof')).toBeVisible();
   expect(screen.queryByText('Second step')).toBeNull();
   expect(
-    screen.getByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' }),
+    screen.getByRole('link', { name: 'com_ui_leaf_work_order_detail_link:1142' }),
   ).toHaveAttribute('href', '/work-orders/764/1142?task=2061&subtask=12');
   fireEvent.click(screen.getByRole('link', { name: 'com_ui_leaf_tasks_back_subtasks' }));
   expect(screen.getByTestId('location')).toHaveTextContent('/tasks/764/2061?chat=source-chat');
@@ -143,11 +143,11 @@ test('list labels and links the exact Work Order inside its owning Subtask row',
     .getByRole('link', { name: 'com_ui_leaf_work_subtask_id:13' })
     .closest('li')!;
   expect(
-    within(inspectRow).getByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' }),
+    within(inspectRow).getByRole('link', { name: 'com_ui_leaf_work_order_detail_link:1142' }),
   ).toHaveAttribute('href', '/work-orders/764/1142?task=2061&subtask=12');
   expect(within(repairRow).getByText('com_ui_leaf_tasks_subtask_no_work_order')).toBeVisible();
   expect(
-    within(repairRow).queryByRole('link', { name: /com_ui_leaf_work_order_reference_link/ }),
+    within(repairRow).queryByRole('link', { name: /com_ui_leaf_work_order_detail_link/ }),
   ).toBeNull();
 });
 
@@ -158,12 +158,12 @@ test.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
     const view = setup('', data);
     expect(screen.getByText('com_ui_leaf_tasks_subtask_work_order_unresolved')).toBeVisible();
     expect(
-      screen.queryByRole('link', { name: /com_ui_leaf_work_order_reference_link/ }),
+      screen.queryByRole('link', { name: /com_ui_leaf_work_order_detail_link/ }),
     ).toBeNull();
     fireEvent.click(screen.getByRole('link', { name: 'com_ui_leaf_work_subtask_id:12' }));
     expect(screen.getByText('com_ui_leaf_tasks_subtask_work_order_unresolved')).toBeVisible();
     expect(
-      screen.queryByRole('link', { name: /com_ui_leaf_work_order_reference_link/ }),
+      screen.queryByRole('link', { name: /com_ui_leaf_work_order_detail_link/ }),
     ).toBeNull();
     view.unmount();
   },
@@ -175,6 +175,6 @@ test('two Subtasks can display the same source Work Order without losing either 
     subtasks: task.subtasks.map((entry) => ({ ...entry, work_order_id: 1142 })),
   });
   expect(
-    screen.getAllByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' }),
+    screen.getAllByRole('link', { name: 'com_ui_leaf_work_order_detail_link:1142' }),
   ).toHaveLength(2);
 });

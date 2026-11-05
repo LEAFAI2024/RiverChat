@@ -4621,7 +4621,7 @@
   "com_ui_leaf_work_order_invalid_reference": "Subtask #{{subtaskId}} has an invalid or unverified Work Order ID ({{workOrderId}}). No link is shown.",
   "com_ui_leaf_work_order_zero_unresolved": "Work Order source value 0 is unresolved; LEAF has not confirmed its meaning. Subtasks: {{ids}}.",
   "com_ui_leaf_work_order_group": "Work Order #{{id}}",
-  "com_ui_leaf_work_order_reference_link": "Work Order #{{id}} reference (not full details)",
+  "com_ui_leaf_work_order_detail_link": "Work Order #{{id}}",
   "com_ui_leaf_work_order_reference_page": "Work Order references · #{{id}}",
   "com_ui_leaf_work_order_detail_page": "Work Order · #{{id}}",
   "com_ui_leaf_work_order_stored_snapshot": "Stored Work Order snapshot",

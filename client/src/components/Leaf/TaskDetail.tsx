@@ -248,7 +248,7 @@ function WorkOrderReferenceLink({ task, workOrderId }: { task: TaskView; workOrd
       className="text-link rounded-sm font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
       to={`/work-orders/${encodeURIComponent(task.group_id)}/${workOrderId}?task=${task.task_id}`}
     >
-      {localize('com_ui_leaf_work_order_reference_link', {
+      {localize('com_ui_leaf_work_order_detail_link', {
         id: String(workOrderId),
       })}
     </Link>

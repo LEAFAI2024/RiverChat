@@ -376,7 +376,7 @@ test('Task index hides Work Order details when Work Order read access is absent'
   expect(screen.queryByText('com_ui_leaf_tasks_column_work_orders')).toBeNull();
   expect(
     screen.queryByRole('link', {
-      name: 'com_ui_leaf_work_order_reference_link:81',
+      name: 'com_ui_leaf_work_order_detail_link:81',
     }),
   ).toBeNull();
 });
@@ -422,17 +422,17 @@ test('Task index shows invalid Work Order references without linking or hiding t
   ).toBeInTheDocument();
   expect(
     within(table).queryByRole('link', {
-      name: 'com_ui_leaf_work_order_reference_link:-4',
+      name: 'com_ui_leaf_work_order_detail_link:-4',
     }),
   ).not.toBeInTheDocument();
   expect(
     within(table).queryByRole('link', {
-      name: 'com_ui_leaf_work_order_reference_link:1.5',
+      name: 'com_ui_leaf_work_order_detail_link:1.5',
     }),
   ).not.toBeInTheDocument();
   expect(
     within(table).queryByRole('link', {
-      name: `com_ui_leaf_work_order_reference_link:${Number.MAX_SAFE_INTEGER + 1}`,
+      name: `com_ui_leaf_work_order_detail_link:${Number.MAX_SAFE_INTEGER + 1}`,
     }),
   ).not.toBeInTheDocument();
 });
@@ -599,27 +599,27 @@ test('Task rows count only captured Subtask records and show unique positive Wor
   expect(screen.getByText('com_ui_leaf_work_order_reference_count:2')).toBeTruthy();
   expect(
     screen
-      .getByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' })
+      .getByRole('link', { name: 'com_ui_leaf_work_order_detail_link:1142' })
       .getAttribute('href'),
   ).toBe('/work-orders/764/1142?task=2061');
   expect(
     screen.getByRole('link', {
-      name: 'com_ui_leaf_work_order_reference_link:1142',
+      name: 'com_ui_leaf_work_order_detail_link:1142',
     }),
   ).toHaveTextContent('com_ui_leaf_work_order_group:1142');
   expect(
     screen.getByRole('link', {
-      name: 'com_ui_leaf_work_order_reference_link:1142',
+      name: 'com_ui_leaf_work_order_detail_link:1142',
     }),
   ).toHaveClass('whitespace-nowrap');
   expect(
     screen
-      .getByRole('link', { name: 'com_ui_leaf_work_order_reference_link:220' })
+      .getByRole('link', { name: 'com_ui_leaf_work_order_detail_link:220' })
       .getAttribute('href'),
   ).toBe('/work-orders/764/220?task=2061');
   expect(
     screen.getAllByRole('link', {
-      name: /com_ui_leaf_work_order_reference_link:/,
+      name: /com_ui_leaf_work_order_detail_link:/,
     }),
   ).toHaveLength(2);
   expect(screen.getByRole('link', { name: 'Repair' })).toHaveAttribute('href', '/tasks/764/2061');
@@ -648,7 +648,7 @@ test('Work Order source value 0 is shown as unresolved and never linked', () => 
   expect(screen.getByText('com_ui_leaf_work_order_unresolved_zero_card')).toBeTruthy();
   expect(
     screen.queryByRole('link', {
-      name: /com_ui_leaf_work_order_reference_link:/,
+      name: /com_ui_leaf_work_order_detail_link:/,
     }),
   ).toBeNull();
 });

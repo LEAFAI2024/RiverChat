@@ -174,7 +174,7 @@ test('links positive Work Order references with Group and originating Task scope
   renderTaskDetail({ ...task, group_id: '764 / Hillcrest' });
 
   const links = screen.getAllByRole('link', {
-    name: 'com_ui_leaf_work_order_reference_link:1142',
+    name: 'com_ui_leaf_work_order_detail_link:1142',
   });
   expect(links).toHaveLength(2);
   expect(links[0].getAttribute('href')).toBe(
@@ -189,7 +189,7 @@ test('hides Work Order references when the user has no Work Order read access', 
   renderTaskDetail(task, false);
   expect(screen.queryByRole('region', { name: 'com_ui_leaf_tasks_work_orders' })).toBeNull();
   expect(
-    screen.queryByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' }),
+    screen.queryByRole('link', { name: 'com_ui_leaf_work_order_detail_link:1142' }),
   ).toBeNull();
   expect(screen.queryByText('id_work_order')).toBeNull();
   expect(screen.queryByText('1142')).toBeNull();
@@ -218,7 +218,7 @@ test('does not turn a zero Work Order source value into a link or confirmed refe
 
   expect(screen.getByText('com_ui_leaf_work_order_zero_unresolved:#12')).toBeTruthy();
   expect(screen.queryByRole('link')).toBeNull();
-  expect(screen.queryByText('com_ui_leaf_work_order_reference_link:0')).toBeNull();
+  expect(screen.queryByText('com_ui_leaf_work_order_detail_link:0')).toBeNull();
 });
 
 it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1])(

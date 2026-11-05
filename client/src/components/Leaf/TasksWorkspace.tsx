@@ -320,7 +320,7 @@ function TaskIndex({
                                 <li key={workOrderId}>
                                   <Link
                                     className="text-link font-medium whitespace-nowrap underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
-                                    aria-label={localize('com_ui_leaf_work_order_reference_link', {
+                                    aria-label={localize('com_ui_leaf_work_order_detail_link', {
                                       id: String(workOrderId),
                                     })}
                                     to={`/work-orders/${encodeURIComponent(groupId)}/${workOrderId}?task=${task.task_id}`}
