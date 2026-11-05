@@ -1,4 +1,4 @@
-import { createRoundcubeIdentityTransport } from './identityTransport';
+import { createRoundcubeIdentityTransport, parseRoundcubeBase } from './identityTransport';
 
 function setup() {
   const fetch = jest.fn().mockResolvedValue(
@@ -93,4 +93,16 @@ it('rejects unsafe destinations and cookie headers', async () => {
   ).toThrow('EMAIL_IDENTITY_CONFIGURATION_INVALID');
   await expect(make('session=one\r\nInjected: true')).rejects.toThrow('EMAIL_SESSION_INVALID');
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('allows the configured Docker host gateway and rejects other HTTP destinations', () => {
+  expect(parseRoundcubeBase('http://host.docker.internal:33095/').href).toBe(
+    'http://host.docker.internal:33095/',
+  );
+  expect(() => parseRoundcubeBase('http://host.docker.internal:33096/')).toThrow(
+    'EMAIL_IDENTITY_CONFIGURATION_INVALID',
+  );
+  expect(() => parseRoundcubeBase('http://remote.example.test:33095/')).toThrow(
+    'EMAIL_IDENTITY_CONFIGURATION_INVALID',
+  );
 });

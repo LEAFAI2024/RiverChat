@@ -7,6 +7,16 @@ type Dependencies = {
   maxCookieHeaderBytes: number;
 };
 
+const loopbackHosts = new Set(['127.0.0.1', 'localhost']);
+const roundcubeDockerGateway = { hostname: 'host.docker.internal', port: '33095' };
+
+function isAllowedHttpBase(base: URL): boolean {
+  return (
+    loopbackHosts.has(base.hostname) ||
+    (base.hostname === roundcubeDockerGateway.hostname && base.port === roundcubeDockerGateway.port)
+  );
+}
+
 export function parseRoundcubeBase(baseUrl: string): URL {
   let base: URL;
   try {
@@ -20,10 +30,7 @@ export function parseRoundcubeBase(baseUrl: string): URL {
     base.search ||
     base.hash ||
     !base.pathname.endsWith('/') ||
-    !(
-      base.protocol === 'https:' ||
-      (base.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(base.hostname))
-    )
+    !(base.protocol === 'https:' || (base.protocol === 'http:' && isAllowedHttpBase(base)))
   ) {
     throw new Error('EMAIL_IDENTITY_CONFIGURATION_INVALID');
   }
