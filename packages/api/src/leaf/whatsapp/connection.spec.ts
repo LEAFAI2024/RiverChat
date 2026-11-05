@@ -2086,6 +2086,29 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect((await connections.state(owner, binding.accountId)).desiredRunning).toBe(true);
   });
 
+  test('periodic recovery does not restart a receiver during an active media download', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    const gate = barrier();
+    let downloadEntered = false;
+    const download = connections.withMediaDownload(binding, check, async () => {
+      downloadEntered = true;
+      await gate.wait;
+    });
+    try {
+      await waitFor(() => downloadEntered);
+      await connections.recover();
+      expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+      expect(report).not.toHaveBeenCalledWith('WHATSAPP_CONNECTION_RUNNING');
+      gate.release();
+      await download;
+      expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount + 1);
+    } finally {
+      gate.release();
+    }
+  });
+
   test.each(['tenant', 'user', 'store'] as const)(
     '%s mismatch cannot pause a verified local receiver',
     async (mismatch) => {
@@ -2577,22 +2600,57 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(registry.lock).toBe(false);
     jest.useRealTimers();
   });
-  test('raw database failure during capture authorization fails closed immediately', async () => {
+  test.each([
+    [
+      'PostgreSQL connection failure',
+      Object.assign(new Error('private database failure'), { code: '08006' }),
+    ],
+    ['PostgreSQL pool checkout timeout', new Error('timeout exceeded when trying to connect')],
+  ])('transient %s in periodic authorization recovers with consent', async (_name, failure) => {
     jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
     await connections.connect(owner, binding.accountId, check);
     await receiveConnected();
-    authorizeBackground.mockRejectedValueOnce(new Error('private database failure'));
-    capture.mockImplementationOnce(async (_binding, authorize) => {
-      await authorize(registry.client);
+    authorizeBackground.mockRejectedValueOnce(failure);
+    capture.mockImplementation(async () => undefined);
+    jest.advanceTimersByTime(5000);
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'stopped');
+    expect(registry.rows.get(binding.accountId)!.state).toMatchObject({
+      phase: 'stopped',
+      desiredRunning: true,
+      verifiedConnected: false,
+      errorCode: 'WHATSAPP_CONNECTION_DEPENDENCY_UNAVAILABLE',
     });
+    expect(registry.lock).toBe(false);
+
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    await jest.advanceTimersByTimeAsync(10_000);
+    await connections.recover();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount + 1);
+    event('connected');
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'connected');
+    expect(registry.rows.get(binding.accountId)!.state).toMatchObject({
+      desiredRunning: true,
+      verifiedConnected: true,
+    });
+    await connections.disconnect(owner, binding.accountId, check);
+    jest.useRealTimers();
+  });
+  test('revoked receiver authorization stops permanently and is not recovered', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    backgroundRevoked = true;
     jest.advanceTimersByTime(3000);
     await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'failed');
     expect(registry.rows.get(binding.accountId)!.state).toMatchObject({
       phase: 'failed',
       desiredRunning: false,
       verifiedConnected: false,
-      errorCode: 'WHATSAPP_CONNECTION_FAILED',
+      errorCode: 'WHATSAPP_OWNER_UNAVAILABLE',
     });
+    await connections.recover();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
     expect(registry.lock).toBe(false);
     jest.useRealTimers();
   });

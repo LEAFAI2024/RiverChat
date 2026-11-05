@@ -126,6 +126,7 @@ const qrTtlMs = 45000;
 const heartbeatIntervalMs = 5000;
 const receiverOperationTimeoutMs = connectionAuthorizationTimeoutMs;
 const retryableReceiverFailures = new Set([
+  'WHATSAPP_CONNECTION_DEPENDENCY_UNAVAILABLE',
   'WHATSAPP_CONNECTION_PROCESS_EXITED',
   'WHATSAPP_CONNECTION_PROCESS_FAILED',
   'WHATSAPP_CONNECTION_HEARTBEAT_TIMEOUT',
@@ -145,6 +146,53 @@ const archiveCaptureFailures = new Set([
 function isArchiveCaptureFailure(error: unknown): boolean {
   if (!(error instanceof FoundationError)) return true;
   return error.code.startsWith('WHATSAPP_SOURCE_') || archiveCaptureFailures.has(error.code);
+}
+
+const retryablePostgresFailures = new Set([
+  '40001',
+  '40P01',
+  '53300',
+  '53400',
+  '55P03',
+  '57014',
+  '57P01',
+  '57P02',
+  '57P03',
+]);
+const retryableNetworkFailures = new Set([
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'EAI_AGAIN',
+  'ENETDOWN',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ERR_SOCKET_CLOSED',
+  'ERR_STREAM_PREMATURE_CLOSE',
+]);
+
+function isTransientDependencyFailure(error: unknown): boolean {
+  const seen = new Set<object>();
+  let current = error;
+  while (typeof current === 'object' && current !== null && !seen.has(current)) {
+    if (current instanceof FoundationError) return false;
+    seen.add(current);
+    const details = current as { code?: unknown; cause?: unknown; message?: unknown };
+    const code = details.code;
+    if (details.message === 'timeout exceeded when trying to connect') return true;
+    if (
+      typeof code === 'string' &&
+      (code.startsWith('08') ||
+        retryablePostgresFailures.has(code) ||
+        retryableNetworkFailures.has(code))
+    )
+      return true;
+    current = details.cause;
+  }
+  return false;
 }
 type RecoveryStageCode =
   | 'WHATSAPP_RECOVERY_REGISTRY_FAILED'
@@ -621,7 +669,8 @@ export class WhatsAppConnections {
         if (this.closing) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
         const captureFailure = await this.drainCapture(job, operation);
         if (operation.failure) {
-          await this.registry.disable(binding, authorize);
+          if (!retryableReceiverFailures.has(operation.failure))
+            await this.registry.disable(binding, authorize);
           throw new FoundationError(operation.failure);
         }
         if (captureFailure === 'WHATSAPP_CONNECTION_STOPPED')
@@ -778,7 +827,11 @@ export class WhatsAppConnections {
       if (!recoverableAccountIds.has(accountId)) this.recoveryFailures.delete(accountId);
     for (const row of rows) {
       if (this.closing) return;
-      if (this.jobs.has(row.binding.accountId) || this.starting.has(row.binding.accountId))
+      if (
+        this.jobs.has(row.binding.accountId) ||
+        this.starting.has(row.binding.accountId) ||
+        this.operations.has(row.binding.accountId)
+      )
         continue;
       if (this.isRecoveryCoolingDown(row.binding.accountId)) continue;
       let binding: WhatsAppBinding;
@@ -1444,7 +1497,10 @@ export class WhatsAppConnections {
   }
 
   private code(error: unknown): string {
-    return error instanceof FoundationError ? error.code : 'WHATSAPP_CONNECTION_FAILED';
+    if (error instanceof FoundationError) return error.code;
+    return isTransientDependencyFailure(error)
+      ? 'WHATSAPP_CONNECTION_DEPENDENCY_UNAVAILABLE'
+      : 'WHATSAPP_CONNECTION_FAILED';
   }
 
   private async withPoolClient<T>(
