@@ -353,6 +353,118 @@ describe('claim-first writes with real synthetic mailbox repositories', () => {
     expect(await tenantStorage.run(context, () => claimModel.countDocuments({ tenantId }))).toBe(0);
   });
 
+  it('previews a populated tenant without creating collections or indexes', async () => {
+    const companyId = new mongoose.Types.ObjectId().toString();
+    const privateId = new mongoose.Types.ObjectId().toString();
+    const collectionName = claimModel.collection.name;
+    await tenantStorage.run(context, async () => {
+      await companies.createCompanyMailbox(companyData(companyId, 'dry-company@example.test'));
+      await privateMailboxes.create(context, {
+        id: privateId,
+        emailAddress: 'dry-private@example.test',
+        authMode: 'password',
+        sealedCredential: 'v1.bm9uY2U.dGFn.Y2lwaGVydGV4dA',
+      });
+    });
+
+    await claimModel.collection.drop();
+    await mongoose.connection.db!.createCollection(collectionName);
+    const now = new Date();
+    await mongoose.connection.db!.collection(collectionName).insertOne({
+      _id: new mongoose.Types.ObjectId(),
+      tenantId,
+      canonicalAddress: 'dry-company@example.test',
+      mailboxType: 'company',
+      mailboxId: companyId,
+      state: 'active',
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const init = jest.spyOn(claimModel, 'init');
+    const readDatabaseState = async () => {
+      const names = (
+        await mongoose.connection.db!.listCollections({}, { nameOnly: true }).toArray()
+      )
+        .map(({ name }) => name)
+        .sort();
+      return Promise.all(
+        names.map(async (name) => {
+          const collection = mongoose.connection.db!.collection(name);
+          const [indexes, count] = await Promise.all([
+            collection.indexes(),
+            collection.countDocuments({}),
+          ]);
+          return {
+            name,
+            indexes: indexes.map((index) => JSON.stringify(index)).sort(),
+            count,
+          };
+        }),
+      );
+    };
+
+    const before = await readDatabaseState();
+    try {
+      await expect(
+        tenantStorage.run(context, () =>
+          createMailboxClaimMigration(mongoose)(tenantId, { dryRun: true }),
+        ),
+      ).resolves.toMatchObject({
+        dryRun: true,
+        companyMailboxes: 1,
+        privateMailboxes: 1,
+        claimsToCreate: 1,
+        claimsToDisable: 0,
+      });
+      expect(init).not.toHaveBeenCalled();
+      expect(await readDatabaseState()).toEqual(before);
+
+      const duplicateId = new mongoose.Types.ObjectId();
+      await mongoose.connection.db!.collection(collectionName).insertOne({
+        _id: duplicateId,
+        tenantId,
+        canonicalAddress: 'dry-company@example.test',
+        mailboxType: 'company',
+        mailboxId: companyId,
+        state: 'active',
+        revision: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const beforeConflict = await readDatabaseState();
+      await expect(
+        tenantStorage.run(context, () =>
+          createMailboxClaimMigration(mongoose)(tenantId, { dryRun: true }),
+        ),
+      ).rejects.toThrow('MAILBOX_MIGRATION_CLAIM_CONFLICT');
+      expect(init).not.toHaveBeenCalled();
+      expect(await readDatabaseState()).toEqual(beforeConflict);
+      await mongoose.connection.db!.collection(collectionName).deleteOne({ _id: duplicateId });
+
+      await claimModel.collection.drop();
+      const beforeMissingCollection = await readDatabaseState();
+      await expect(
+        tenantStorage.run(context, () =>
+          createMailboxClaimMigration(mongoose)(tenantId, { dryRun: true }),
+        ),
+      ).resolves.toMatchObject({
+        dryRun: true,
+        companyMailboxes: 1,
+        privateMailboxes: 1,
+        claimsToCreate: 2,
+      });
+      expect(init).not.toHaveBeenCalled();
+      expect(await readDatabaseState()).toEqual(beforeMissingCollection);
+    } finally {
+      init.mockRestore();
+      await claimModel.collection.createIndex(
+        { tenantId: 1, canonicalAddress: 1 },
+        { unique: true },
+      );
+    }
+  });
+
   it('initializes an empty tenant, completes claim cutover, then accepts a private mailbox', async () => {
     const cutover = createMailboxClaimCutover(mongoose);
     await expect(tenantStorage.run(context, () => cutover(tenantId))).resolves.toEqual({

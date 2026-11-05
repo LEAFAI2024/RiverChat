@@ -1,13 +1,56 @@
 import type { Model } from 'mongoose';
-import type { MailboxAddressClaimRecord } from '~/types/mailboxAddressClaim';
+import type {
+  FindMailboxAddressClaimResult,
+  MailboxAddressClaimRecord,
+} from '~/types/mailboxAddressClaim';
 import type { ICompanyMailboxDocument } from '~/types/companyMailbox';
 import type { IPrivateMailboxDocument } from '~/types/privateMailbox';
 import type { MailboxBackfillClaim } from './mailboxBackfill';
+import { MAILBOX_ADDRESS_CLAIMS_COLLECTION } from '~/schema/mailboxAddressClaim';
 import { createMailboxWriteFenceModel } from '~/models/mailboxWriteFence';
 import { createMailboxAddressClaimMethods } from './mailboxAddressClaim';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createMailboxWriteBlocker } from './mailboxWriteFence';
 import { planMailboxBackfill } from './mailboxBackfill';
+
+function toMigrationClaimRecord(value: unknown): MailboxAddressClaimRecord {
+  if (typeof value !== 'object' || value === null) {
+    throw new Error('MAILBOX_MIGRATION_CLAIM_INVALID');
+  }
+  const row = value as Record<string, unknown>;
+  const id = row._id;
+  if (
+    typeof id !== 'object' ||
+    id === null ||
+    !('toString' in id) ||
+    typeof id.toString !== 'function' ||
+    typeof row.tenantId !== 'string' ||
+    typeof row.canonicalAddress !== 'string' ||
+    (row.mailboxType !== 'company' && row.mailboxType !== 'private') ||
+    typeof row.mailboxId !== 'string' ||
+    (row.ownerUserId !== undefined && typeof row.ownerUserId !== 'string') ||
+    (row.state !== 'active' && row.state !== 'disabled' && row.state !== 'revoked') ||
+    typeof row.revision !== 'number' ||
+    !Number.isSafeInteger(row.revision) ||
+    row.revision < 1 ||
+    (row.createdAt !== undefined && !(row.createdAt instanceof Date)) ||
+    (row.updatedAt !== undefined && !(row.updatedAt instanceof Date))
+  ) {
+    throw new Error('MAILBOX_MIGRATION_CLAIM_INVALID');
+  }
+  return {
+    id: id.toString(),
+    tenantId: row.tenantId,
+    canonicalAddress: row.canonicalAddress,
+    mailboxType: row.mailboxType,
+    mailboxId: row.mailboxId,
+    ...(row.ownerUserId ? { ownerUserId: row.ownerUserId } : {}),
+    state: row.state,
+    revision: row.revision,
+    ...(row.createdAt ? { createdAt: new Date(row.createdAt) } : {}),
+    ...(row.updatedAt ? { updatedAt: new Date(row.updatedAt) } : {}),
+  };
+}
 
 /**
  * Run only after every legacy writer has been drained and the tenant fence is blocked.
@@ -108,6 +151,21 @@ export function createMailboxClaimMigration(mongoose: typeof import('mongoose'))
     }
     if (!dryRun) await assertBlocked();
     const rows = await inventory();
+    const database = mongoose.connection.db;
+    if (!database) throw new Error('MAILBOX_MIGRATION_DATABASE_UNAVAILABLE');
+    const dryRunClaims = dryRun
+      ? await database
+          .collection(MAILBOX_ADDRESS_CLAIMS_COLLECTION)
+          .find({ tenantId, canonicalAddress: { $in: rows.map((row) => row.emailAddress) } })
+          .toArray()
+      : undefined;
+    const dryRunClaimsByAddress = new Map<string, MailboxAddressClaimRecord[]>();
+    for (const rawClaim of dryRunClaims ?? []) {
+      const claim = toMigrationClaimRecord(rawClaim);
+      const records = dryRunClaimsByAddress.get(claim.canonicalAddress) ?? [];
+      records.push(claim);
+      dryRunClaimsByAddress.set(claim.canonicalAddress, records);
+    }
     let claimsToCreate = 0;
     let claimsToDisable = 0;
     function matches(row: MailboxBackfillClaim, claim: MailboxAddressClaimRecord): boolean {
@@ -120,10 +178,19 @@ export function createMailboxClaimMigration(mongoose: typeof import('mongoose'))
       );
     }
     for (const row of rows) {
-      const found = await claims.findMailboxAddressClaim({
-        tenantId,
-        emailAddress: row.emailAddress,
-      });
+      const candidates = dryRunClaimsByAddress.get(row.emailAddress) ?? [];
+      if (candidates.length > 1) throw new Error('MAILBOX_MIGRATION_CLAIM_CONFLICT');
+      let found: FindMailboxAddressClaimResult;
+      if (dryRunClaims === undefined) {
+        found = await claims.findMailboxAddressClaim({
+          tenantId,
+          emailAddress: row.emailAddress,
+        });
+      } else if (candidates[0]) {
+        found = { kind: 'found', claim: candidates[0] };
+      } else {
+        found = { kind: 'not_found' };
+      }
       if (
         found.kind === 'found' &&
         (!matches(row, found.claim) || (row.active && found.claim.state !== 'active'))
