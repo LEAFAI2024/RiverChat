@@ -26,6 +26,7 @@ const commands = new Set([
   'reset-meili-sync',
   'migrate-search-tokens',
   'migrate-tenant-indexes',
+  'migrate-email-mailbox-claims',
   'migrate-company-mailboxes-roundcube',
 ]);
 const root = path.resolve(__dirname, '..');
@@ -98,6 +99,8 @@ function getMaintenanceSourceFiles(command) {
   ];
   if (command === 'delete-user') files.push('company-line-user-offboarding.js');
   if (command === 'migrate-tenant-indexes') files.push('../packages/data-schemas/dist/index.cjs');
+  if (command === 'migrate-email-mailbox-claims')
+    files.push('../packages/data-schemas/dist/index.cjs');
   if (command === 'migrate-company-mailboxes-roundcube')
     files.push('../packages/data-schemas/dist/index.cjs');
   return files;
@@ -526,7 +529,8 @@ function tenantProbe(files) {
     .catch(()=>process.exit(1));`;
 }
 
-function runTenantIndexMigration(
+function runStoppedApiMigration(
+  command,
   forwarded,
   {
     checkOnly = false,
@@ -536,14 +540,35 @@ function runTenantIndexMigration(
     makeId = randomUUID,
   } = {},
 ) {
-  if (forwarded.length > 1 || forwarded.some((argument) => argument !== '--dry-run')) {
-    throw new Error('Tenant-index maintenance accepts only the optional --dry-run argument.');
+  if (command === 'migrate-tenant-indexes') {
+    if (forwarded.length > 1 || forwarded.some((argument) => argument !== '--dry-run')) {
+      throw new Error('Tenant-index maintenance accepts only the optional --dry-run argument.');
+    }
+  } else if (
+    command === 'migrate-email-mailbox-claims' &&
+    (forwarded.length !== 3 ||
+      (forwarded[0] !== '--dry-run' && forwarded[0] !== '--execute') ||
+      forwarded[1] !== '--tenant-id' ||
+      !forwarded[2] ||
+      forwarded[2].trim() !== forwarded[2] ||
+      forwarded[2].length > 128 ||
+      forwarded[2] === '__SYSTEM__')
+  ) {
+    throw new Error(
+      'Email mailbox claim maintenance requires --dry-run or --execute and a tenant ID.',
+    );
+  } else if (command !== 'migrate-email-mailbox-claims') {
+    throw new Error('Stopped API migration command is not supported.');
   }
+  const migrationLabel =
+    command === 'migrate-tenant-indexes' ? 'Tenant-index' : 'Email mailbox claim';
+  const migrationSlug =
+    command === 'migrate-tenant-indexes' ? 'tenant-index' : 'email-mailbox-claims';
   const runDocker = (args, options = INSPECTION_OPTIONS) => execute('docker', args, options);
   const output = (args, options = INSPECTION_OPTIONS) => {
     const result = runDocker(args, options);
     if (result.error || result.status !== 0) {
-      throw new Error('Guarded tenant-index migration preflight failed.');
+      throw new Error(`Guarded ${migrationLabel.toLowerCase()} migration preflight failed.`);
     }
     return String(result.stdout ?? '');
   };
@@ -561,7 +586,7 @@ function runTenantIndexMigration(
   if (parseImagePin(readFileSync(releaseEnv, 'utf8')) !== pin) {
     throw new Error('Formal release environment changed during migration preflight.');
   }
-  const sourceFiles = getMaintenanceSourceFiles('migrate-tenant-indexes');
+  const sourceFiles = getMaintenanceSourceFiles(command);
   const sourceHashes = sourceFiles.map((file) =>
     createHash('sha256')
       .update(readFileSync(path.resolve(__dirname, file)))
@@ -592,7 +617,7 @@ function runTenantIndexMigration(
   assertNoUnverifiedDatabaseNetworkPeers(output, mongo, postgres);
 
   assertFileSnapshot(runtimeSnapshot, readFileSync);
-  const containerName = `riverchat-tenant-index-${makeId()}`;
+  const containerName = `riverchat-${migrationSlug}-${makeId()}`;
   let creationAttempted = false;
   let oneOffId;
   let operationError;
@@ -773,14 +798,14 @@ function runTenantIndexMigration(
           MAINTENANCE_RUNNER,
           '--',
           oneOffId,
-          'migrate-tenant-indexes',
+          command,
           ...forwarded,
         ],
         INTERACTIVE_OPTIONS,
       );
       if (migration.error || migration.status === null) {
         throw new Error(
-          'Tenant-index migration was interrupted; inspect the database before retrying.',
+          `${migrationLabel} migration was interrupted; inspect the database before retrying.`,
         );
       }
       exitCode = migration.status;
@@ -846,17 +871,21 @@ function runTenantIndexMigration(
   if (operationError && cleanupError) {
     throw new AggregateError(
       [operationError, cleanupError],
-      'Tenant-index migration failed and one-off cleanup is incomplete.',
+      `${migrationLabel} migration failed and one-off cleanup is incomplete.`,
     );
   }
   if (cleanupError) throw cleanupError;
   if (operationError) throw operationError;
   if (checkOnlyPassed) {
     log(
-      'Formal tenant-index preflight passed; the isolated one-off API container was removed; no database migration was executed.',
+      `Formal ${migrationLabel.toLowerCase()} preflight passed; the isolated one-off API container was removed; no database migration was executed.`,
     );
   }
   return exitCode;
+}
+
+function runTenantIndexMigration(forwarded, dependencies = {}) {
+  return runStoppedApiMigration('migrate-tenant-indexes', forwarded, dependencies);
 }
 
 function main(args, dependencies = {}) {
@@ -868,6 +897,9 @@ function main(args, dependencies = {}) {
   }
   if (command === 'migrate-tenant-indexes') {
     return runTenantIndexMigration(forwarded, { ...dependencies, checkOnly });
+  }
+  if (command === 'migrate-email-mailbox-claims') {
+    return runStoppedApiMigration(command, forwarded, { ...dependencies, checkOnly });
   }
   const release = fs.readFileSync(
     path.join(root, 'infrastructure/runtime/private/release.env'),
@@ -1001,5 +1033,6 @@ module.exports = {
   TENANT_MIGRATION_IDLE,
   MAINTENANCE_RUNNER,
   runTenantIndexMigration,
+  runStoppedApiMigration,
   main,
 };

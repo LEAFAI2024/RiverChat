@@ -150,3 +150,44 @@ have been dropped. Keep writers stopped, correct the reported problem, and rerun
 A later failure can leave a partial migration; rerunning safely completes it.
 Index builds may take time on large collections. Do not drop all indexes to
 resolve a failure.
+
+## Email mailbox address claims
+
+The Email cutover creates one tenant-scoped address claim for each existing
+company or private mailbox. It also establishes the tenant write fence, so a
+company and private mailbox cannot claim the same address. Startup does not
+run this cutover automatically. Run it only from the formal RiverChat
+repository after every legacy API writer has been stopped; the guarded
+maintenance launcher refuses to run while the persistent API is active.
+
+1. Stop the API with the guarded launcher and keep MongoDB and PostgreSQL
+   healthy:
+
+   ```powershell
+   pwsh -NoProfile -File ./start-leaf-chat.ps1 -Stop -StopServices api
+   ```
+
+2. Review the tenant-scoped preview:
+
+   ```powershell
+   npm run migrate:email-mailbox-claims:dry-run -- --tenant-id TENANT_ID
+   ```
+
+   It reports company/private mailbox counts, missing or disabled claims,
+   fence state, and whether the required fence index exists. It does not create
+   indexes, fences, or address claims.
+
+3. Apply the cutover only for the reviewed tenant:
+
+   ```powershell
+   npm run migrate:email-mailbox-claims -- --tenant-id TENANT_ID
+   ```
+
+   The command blocks the tenant fence before backfilling address claims,
+   checks that the mailbox inventory did not change, and reopens the fence only
+   after the full migration succeeds. If it fails, the fence remains blocked;
+   keep API writers stopped and investigate before retrying. The guarded
+   launcher runs a detached one-off API container from the exact immutable
+   image and official Compose files, verifies source and database identity, and
+   removes the one-off container. Restart formal services only after a zero
+   exit status.

@@ -39,6 +39,22 @@ describe('persistent mailbox write fence', () => {
     expect(operation).not.toHaveBeenCalled();
   });
 
+  it('creates a missing fence in the blocked state and never opens writes implicitly', async () => {
+    const block = createMailboxWriteBlocker(mongoose);
+    await tenantStorage.run(context, () => block(tenantId));
+
+    await expect(
+      tenantStorage.run(context, () =>
+        model.findOne({ tenantId }).select('+lockToken').lean().exec(),
+      ),
+    ).resolves.toMatchObject({ state: 'blocked' });
+    await expect(tenantStorage.run(context, () => block(tenantId))).resolves.toBeUndefined();
+    await expect(
+      tenantStorage.run(context, () => fence(tenantId, async () => 'write')),
+    ).rejects.toThrow('MAILBOX_WRITE_FENCE_UNAVAILABLE');
+    expect(await tenantStorage.run(context, () => model.countDocuments({ tenantId }))).toBe(1);
+  });
+
   it('serializes tenant writes and releases the lock only after successful completion', async () => {
     await tenantStorage.run(context, () => model.create({ tenantId, state: 'ready' }));
     let signalEntered: () => void = () => {};

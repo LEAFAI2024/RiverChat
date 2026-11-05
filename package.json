@@ -142,6 +142,8 @@
     "reset-terms": "node config/maintenance.js reset-terms",
     "migrate:tenant-indexes": "node config/migrate-tenant-indexes.js",
     "migrate:tenant-indexes:dry-run": "node config/migrate-tenant-indexes.js --dry-run",
+    "migrate:email-mailbox-claims:dry-run": "node config/migrate-email-mailbox-claims.js --dry-run",
+    "migrate:email-mailbox-claims": "node config/migrate-email-mailbox-claims.js --execute",
     "migrate:terms-timestamp": "node config/maintenance.js migrate-terms-timestamp",
     "migrate:search-tokens": "node config/migrate-search-tokens.js",
     "migrate:search-tokens:dry-run": "node config/migrate-search-tokens.js --dry-run",

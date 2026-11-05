@@ -3,8 +3,10 @@ import type { MailboxAddressClaimRecord } from '~/types/mailboxAddressClaim';
 import type { ICompanyMailboxDocument } from '~/types/companyMailbox';
 import type { IPrivateMailboxDocument } from '~/types/privateMailbox';
 import type { MailboxBackfillClaim } from './mailboxBackfill';
+import { createMailboxWriteFenceModel } from '~/models/mailboxWriteFence';
 import { createMailboxAddressClaimMethods } from './mailboxAddressClaim';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { createMailboxWriteBlocker } from './mailboxWriteFence';
 import { planMailboxBackfill } from './mailboxBackfill';
 
 /**
@@ -14,30 +16,50 @@ import { planMailboxBackfill } from './mailboxBackfill';
 export function createMailboxClaimMigration(mongoose: typeof import('mongoose')) {
   const companies: Model<ICompanyMailboxDocument> = mongoose.models.CompanyMailbox;
   const personal: Model<IPrivateMailboxDocument> = mongoose.models.PrivateMailbox;
-  const fence = mongoose.models.MailboxWriteFence;
+  const fence = createMailboxWriteFenceModel(mongoose);
   if (!companies || !personal || !fence || !mongoose.models.MailboxAddressClaim) {
     throw new Error('MAILBOX_MIGRATION_MODEL_MISSING');
   }
   const claims = createMailboxAddressClaimMethods(mongoose);
-  return async (tenantId: string): Promise<{ migrated: number }> => {
+  return async (
+    tenantId: string,
+    options: { dryRun?: boolean } = {},
+  ): Promise<
+    | { migrated: number }
+    | {
+        dryRun: true;
+        fenceState: 'missing' | 'ready' | 'blocked';
+        fenceIndexReady: boolean;
+        companyMailboxes: number;
+        privateMailboxes: number;
+        claimsToCreate: number;
+        claimsToDisable: number;
+      }
+  > => {
     if (!tenantId || tenantId === SYSTEM_TENANT_ID || getTenantId() !== tenantId) {
       throw new Error('MAILBOX_MIGRATION_CONTEXT_INVALID');
     }
-    await fence.init();
-    const indexes = await fence.listIndexes();
-    if (
-      !indexes.some(
-        (index) =>
-          index.unique === true &&
-          index.sparse !== true &&
-          !index.partialFilterExpression &&
-          (!index.collation || index.collation.locale === 'simple') &&
-          index.key.tenantId === 1 &&
-          Object.keys(index.key).length === 1,
-      )
-    ) {
-      throw new Error('MAILBOX_WRITE_FENCE_INDEX_MISSING');
+    const dryRun = options.dryRun === true;
+    if (!dryRun) await fence.init();
+    let indexes;
+    try {
+      indexes = await fence.listIndexes();
+    } catch (error) {
+      const namespaceMissing =
+        typeof error === 'object' && error !== null && 'code' in error && error.code === 26;
+      if (!dryRun || !namespaceMissing) throw error;
+      indexes = [];
     }
+    const fenceIndexReady = indexes.some(
+      (index) =>
+        index.unique === true &&
+        index.sparse !== true &&
+        !index.partialFilterExpression &&
+        (!index.collation || index.collation.locale === 'simple') &&
+        index.key.tenantId === 1 &&
+        Object.keys(index.key).length === 1,
+    );
+    if (!dryRun && !fenceIndexReady) throw new Error('MAILBOX_WRITE_FENCE_INDEX_MISSING');
     async function assertBlocked(): Promise<void> {
       const found = await fence.exists({
         tenantId,
@@ -80,8 +102,14 @@ export function createMailboxClaimMigration(mongoose: typeof import('mongoose'))
       }
       return plan.claims;
     }
-    await assertBlocked();
+    const fenceState = await fence.findOne({ tenantId }).select('state +lockToken').lean().exec();
+    if (fenceState && Object.prototype.hasOwnProperty.call(fenceState, 'lockToken')) {
+      throw new Error('MAILBOX_MIGRATION_FENCE_BUSY');
+    }
+    if (!dryRun) await assertBlocked();
     const rows = await inventory();
+    let claimsToCreate = 0;
+    let claimsToDisable = 0;
     function matches(row: MailboxBackfillClaim, claim: MailboxAddressClaimRecord): boolean {
       return (
         claim.tenantId === tenantId &&
@@ -102,6 +130,19 @@ export function createMailboxClaimMigration(mongoose: typeof import('mongoose'))
       ) {
         throw new Error('MAILBOX_MIGRATION_CLAIM_CONFLICT');
       }
+      if (found.kind === 'not_found') claimsToCreate += 1;
+      else if (!row.active && found.claim.state === 'active') claimsToDisable += 1;
+    }
+    if (dryRun) {
+      return {
+        dryRun: true,
+        fenceState: fenceState?.state ?? 'missing',
+        fenceIndexReady,
+        companyMailboxes: rows.filter((row) => row.kind === 'company').length,
+        privateMailboxes: rows.filter((row) => row.kind === 'private').length,
+        claimsToCreate,
+        claimsToDisable,
+      };
     }
     for (const row of rows) {
       await assertBlocked();
@@ -138,5 +179,25 @@ export function createMailboxClaimMigration(mongoose: typeof import('mongoose'))
     }
     await assertBlocked();
     return { migrated: rows.length };
+  };
+}
+
+/** Cutover command: stop writers, migrate every tenant mailbox claim, then open the fence. */
+export function createMailboxClaimCutover(mongoose: typeof import('mongoose')) {
+  const fence = createMailboxWriteFenceModel(mongoose);
+  const block = createMailboxWriteBlocker(mongoose);
+  const migrate = createMailboxClaimMigration(mongoose);
+  return async (tenantId: string): Promise<{ migrated: number }> => {
+    await block(tenantId);
+    const result = await migrate(tenantId);
+    if (!('migrated' in result)) throw new Error('MAILBOX_MIGRATION_CUTOVER_RESULT_INVALID');
+    const opened = await fence
+      .updateOne(
+        { tenantId, state: 'blocked', lockToken: { $exists: false } },
+        { $set: { state: 'ready' } },
+      )
+      .exec();
+    if (opened.modifiedCount !== 1) throw new Error('MAILBOX_WRITE_FENCE_OPEN_FAILED');
+    return result;
   };
 }

@@ -100,15 +100,40 @@ export function createMailboxWriteFence(mongoose: typeof import('mongoose')) {
   };
 }
 
-/** Internal cutover primitive: only block an idle fence; old writers must already be stopped. */
+/** Internal cutover primitive: establish a blocked fence; old writers must already be stopped. */
 export function createMailboxWriteBlocker(mongoose: typeof import('mongoose')) {
   const { Fence, validate } = createFenceInfrastructure(mongoose);
   return async (tenantId: string): Promise<void> => {
     await validate(tenantId);
+    const current = await Fence.findOne({ tenantId }).select('state +lockToken').lean().exec();
+    if (!current) {
+      try {
+        await Fence.create({ tenantId, state: 'blocked' });
+        return;
+      } catch (error) {
+        const duplicateKey =
+          typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
+        if (!duplicateKey) throw error;
+        const raced = await Fence.findOne({ tenantId }).select('state +lockToken').lean().exec();
+        if (raced?.state === 'blocked' && !Object.prototype.hasOwnProperty.call(raced, 'lockToken'))
+          return;
+        if (!raced) throw error;
+        throw new MailboxWriteFenceUnavailableError();
+      }
+    }
+    if (current.state === 'blocked' && !Object.prototype.hasOwnProperty.call(current, 'lockToken'))
+      return;
+    if (current.state !== 'ready' || Object.prototype.hasOwnProperty.call(current, 'lockToken')) {
+      throw new MailboxWriteFenceUnavailableError();
+    }
     const result = await Fence.updateOne(
       { tenantId, state: 'ready', lockToken: { $exists: false } },
       { $set: { state: 'blocked' } },
     ).exec();
-    if (result.modifiedCount !== 1) throw new MailboxWriteFenceUnavailableError();
+    if (result.modifiedCount === 1) return;
+    const raced = await Fence.findOne({ tenantId }).select('state +lockToken').lean().exec();
+    if (raced?.state === 'blocked' && !Object.prototype.hasOwnProperty.call(raced, 'lockToken'))
+      return;
+    throw new MailboxWriteFenceUnavailableError();
   };
 }

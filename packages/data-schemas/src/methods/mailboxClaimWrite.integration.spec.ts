@@ -5,6 +5,7 @@ import {
   createGuardedPrivateMailboxMethods,
   guardPrivateMailboxWrites,
 } from './privateMailboxGuard';
+import { createMailboxClaimCutover, createMailboxClaimMigration } from './mailboxMigration';
 import { createMailboxWriteBlocker, createMailboxWriteFence } from './mailboxWriteFence';
 import { createMailboxAddressClaimModel } from '~/models/mailboxAddressClaim';
 import { createMailboxWriteFenceModel } from '~/models/mailboxWriteFence';
@@ -13,7 +14,6 @@ import { createCompanyMailboxModel } from '~/models/companyMailbox';
 import { createPrivateMailboxModel } from '~/models/privateMailbox';
 import { guardCompanyMailboxWrites } from './companyMailboxGuard';
 import { createClaimedMailboxWriter } from './mailboxClaimWrite';
-import { createMailboxClaimMigration } from './mailboxMigration';
 import { createPrivateMailboxMethods } from './privateMailbox';
 import { createCompanyMailboxMethods } from './companyMailbox';
 import { tenantStorage } from '~/config/tenantContext';
@@ -324,6 +324,84 @@ describe('claim-first writes with real synthetic mailbox repositories', () => {
         guarded.createCompanyMailbox(
           companyData(new mongoose.Types.ObjectId().toString(), 'blocked@example.test'),
         ),
+      ),
+    ).rejects.toThrow('MAILBOX_WRITE_FENCE_UNAVAILABLE');
+  });
+
+  it('previews an uninitialized tenant without writing a fence or address claims', async () => {
+    const migrate = createMailboxClaimMigration(mongoose);
+    const init = jest.spyOn(fenceModel, 'init');
+    const listIndexes = jest.spyOn(fenceModel, 'listIndexes').mockResolvedValueOnce([] as never);
+    try {
+      await expect(
+        tenantStorage.run(context, () => migrate(tenantId, { dryRun: true })),
+      ).resolves.toEqual({
+        dryRun: true,
+        fenceState: 'missing',
+        fenceIndexReady: false,
+        companyMailboxes: 0,
+        privateMailboxes: 0,
+        claimsToCreate: 0,
+        claimsToDisable: 0,
+      });
+      expect(init).not.toHaveBeenCalled();
+    } finally {
+      init.mockRestore();
+      listIndexes.mockRestore();
+    }
+    expect(await tenantStorage.run(context, () => fenceModel.countDocuments({ tenantId }))).toBe(0);
+    expect(await tenantStorage.run(context, () => claimModel.countDocuments({ tenantId }))).toBe(0);
+  });
+
+  it('initializes an empty tenant, completes claim cutover, then accepts a private mailbox', async () => {
+    const cutover = createMailboxClaimCutover(mongoose);
+    await expect(tenantStorage.run(context, () => cutover(tenantId))).resolves.toEqual({
+      migrated: 0,
+    });
+    await expect(
+      tenantStorage.run(context, () => fenceModel.findOne({ tenantId }).lean().exec()),
+    ).resolves.toMatchObject({ state: 'ready' });
+
+    const privateMailboxes = createGuardedPrivateMailboxMethods(mongoose, async () => true);
+    const mailbox = await tenantStorage.run(context, () =>
+      privateMailboxes.create(context, {
+        id: new mongoose.Types.ObjectId().toString(),
+        emailAddress: 'owner@example.test',
+        authMode: 'password',
+        sealedCredential: 'v1.bm9uY2U.dGFn.Y2lwaGVydGV4dA',
+      }),
+    );
+    expect(mailbox.emailAddress).toBe('owner@example.test');
+    expect(await tenantStorage.run(context, () => claimModel.countDocuments({ tenantId }))).toBe(1);
+  });
+
+  it('keeps the newly initialized fence blocked when legacy addresses conflict', async () => {
+    await tenantStorage.run(context, async () => {
+      await companies.createCompanyMailbox(
+        companyData(new mongoose.Types.ObjectId().toString(), 'collision@example.test'),
+      );
+      await privateMailboxes.create(context, {
+        id: new mongoose.Types.ObjectId().toString(),
+        emailAddress: 'collision@example.test',
+        authMode: 'password',
+        sealedCredential: 'v1.bm9uY2U.dGFn.Y2lwaGVydGV4dA',
+      });
+    });
+
+    await expect(
+      tenantStorage.run(context, () => createMailboxClaimCutover(mongoose)(tenantId)),
+    ).rejects.toThrow('MAILBOX_MIGRATION_INVENTORY_CONFLICT');
+    await expect(
+      tenantStorage.run(context, () => fenceModel.findOne({ tenantId }).lean().exec()),
+    ).resolves.toMatchObject({ state: 'blocked' });
+    await expect(
+      tenantStorage.run(context, () =>
+        createGuardedPrivateMailboxMethods(mongoose, async () => true).create(context, {
+          id: new mongoose.Types.ObjectId().toString(),
+          emailAddress: 'another@example.test',
+          authMode: 'password',
+          sealedCredential: 'v1.bm9uY2U.dGFn.Y2lwaGVydGV4dA',
+        }),
       ),
     ).rejects.toThrow('MAILBOX_WRITE_FENCE_UNAVAILABLE');
   });

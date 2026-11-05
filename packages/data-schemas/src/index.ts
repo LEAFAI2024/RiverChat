@@ -9,7 +9,7 @@ export { createMailboxAddressClaimModel } from './models/mailboxAddressClaim';
 export { createMailboxWriteFenceModel } from './models/mailboxWriteFence';
 export { createPrivateMailboxMethods } from './methods/privateMailbox';
 export { createGuardedPrivateMailboxMethods } from './methods/privateMailboxGuard';
-export { createMailboxClaimMigration } from './methods/mailboxMigration';
+export { createMailboxClaimCutover, createMailboxClaimMigration } from './methods/mailboxMigration';
 export type { PrivateMailboxIdentity } from './types/privateMailbox';
 export {
   companyCapturedAccess,

@@ -17,10 +17,16 @@ const {
   INTERACTIVE_OPTIONS,
   MAINTENANCE_RUNNER,
   runTenantIndexMigration,
+  runStoppedApiMigration,
   TENANT_MIGRATION_IDLE,
 } = require('./maintenance');
 const { validateEnvironment, validateContainerIdentity } = require('./maintenance-gate');
 const dispatchMaintenance = require('./maintenance-dispatch');
+const {
+  getSafeErrorCode: getSafeMailboxMigrationErrorCode,
+  parseOptions: parseMailboxMigrationOptions,
+  run: runMailboxMigrationCli,
+} = require('./migrate-email-mailbox-claims');
 const { invalidateUsers, updateUserDocuments } = require('./user-cache');
 const { AUTH_USER_DOC_BY_ID_PREFIX } = require('librechat-data-provider');
 
@@ -86,6 +92,7 @@ function fixtures({ voiceOverlay = false, imageReference = pin, imageId = pin } 
 }
 
 function tenantMigrationHarness({
+  command = 'migrate-tenant-indexes',
   apiRunning = false,
   wrongSource = false,
   cleanupFails = false,
@@ -98,6 +105,9 @@ function tenantMigrationHarness({
   nameCollision = false,
   digestPin = false,
 } = {}) {
+  const migrationSlug =
+    command === 'migrate-tenant-indexes' ? 'tenant-index' : 'email-mailbox-claims';
+  const fixtureName = `/riverchat-${migrationSlug}-fixture`;
   const imageReference = digestPin ? `registry.example.com/leaf/api@sha256:${'c'.repeat(64)}` : pin;
   const imageId = digestPin ? `sha256:${'f'.repeat(64)}` : pin;
   const [api, mongo, postgres] = fixtures({ imageReference, imageId });
@@ -132,7 +142,7 @@ function tenantMigrationHarness({
   postgres.NetworkSettings.Networks.riverchat_default.IPAddress = '172.19.0.3';
   const oneOff = structuredClone(api);
   oneOff.Id = oneOffId;
-  oneOff.Name = '/riverchat-tenant-index-fixture';
+  oneOff.Name = fixtureName;
   oneOff.State = { Running: true, Status: 'running' };
   oneOff.Config.Labels['com.docker.compose.oneoff'] = 'True';
   oneOff.Config.Entrypoint = ['node'];
@@ -166,7 +176,7 @@ function tenantMigrationHarness({
   collision.Config.Image = 'unrelated:latest';
   collision.HostConfig.NetworkMode = 'bridge';
   collision.NetworkSettings.Networks = { bridge: { NetworkID: '6'.repeat(64), Aliases: [] } };
-  collision.Name = '/riverchat-tenant-index-fixture';
+  collision.Name = fixtureName;
   const releasePath = path.resolve(__dirname, '../infrastructure/runtime/private/release.env');
   const apiEnvPath = path.resolve(__dirname, '../infrastructure/runtime/private/api.env');
   const composePath = path.resolve(__dirname, '../infrastructure/runtime/compose.yaml');
@@ -181,7 +191,7 @@ function tenantMigrationHarness({
     if (content === undefined) return fs.readFileSync(file, encoding);
     return encoding ? content : Buffer.from(content);
   };
-  const sourceFiles = getMaintenanceSourceFiles('migrate-tenant-indexes');
+  const sourceFiles = getMaintenanceSourceFiles(command);
   const sourceHashes = sourceFiles.map((file) =>
     require('node:crypto')
       .createHash('sha256')
@@ -191,8 +201,8 @@ function tenantMigrationHarness({
   const calls = [];
   let oneOffExists = false;
   let collisionExists = false;
-  const execute = (command, args, options) => {
-    calls.push({ command, args, options });
+  const execute = (binary, args, options) => {
+    calls.push({ command: binary, args, options });
     const joined = args.join(' ');
     if (args[0] === 'image' && args[1] === 'inspect') {
       return {
@@ -204,7 +214,7 @@ function tenantMigrationHarness({
       if (joined.includes(`id=${oneOffId}`)) {
         return { status: 0, stdout: oneOffExists ? `${oneOffId}\n` : '' };
       }
-      if (joined.includes('name=^/riverchat-tenant-index-')) {
+      if (joined.includes(`name=^/riverchat-${migrationSlug}-`)) {
         if (oneOffExists) return { status: 0, stdout: `${oneOffId}\n` };
         if (collisionExists && nameCollision) return { status: 0, stdout: `${collisionId}\n` };
         return {
@@ -272,10 +282,7 @@ function tenantMigrationHarness({
           }),
         };
       }
-      return {
-        status: args.includes('migrate-tenant-indexes') ? migrationStatus : 0,
-        stdout: '',
-      };
+      return { status: args.includes(command) ? migrationStatus : 0, stdout: '' };
     }
     if (args[0] === 'stop') {
       if (!cleanupFails) oneOffExists = false;
@@ -330,6 +337,97 @@ test('tenant-index maintenance checks the compiled migration module source in th
       '../packages/data-schemas/dist/index.cjs',
     ),
   );
+});
+
+test('email mailbox-claim migration is guarded, tenant-scoped and source-verified', () => {
+  const command = 'migrate-email-mailbox-claims';
+  assert.ok(commands.has(command));
+  const files = getMaintenanceSourceFiles(command);
+  assert.ok(files.includes('migrate-email-mailbox-claims.js'));
+  assert.ok(files.includes('../packages/data-schemas/dist/index.cjs'));
+
+  const invalid = tenantMigrationHarness({ command });
+  assert.throws(
+    () =>
+      runStoppedApiMigration(command, ['--execute', '--tenant-id', '__SYSTEM__'], {
+        execute: invalid.execute,
+        readFileSync: invalid.readFileSync,
+      }),
+    /Email mailbox claim maintenance requires/,
+  );
+  assert.equal(invalid.calls.length, 0);
+
+  const harness = tenantMigrationHarness({ command });
+  assert.equal(
+    runStoppedApiMigration(command, ['--dry-run', '--tenant-id', 'tenant-fixture'], {
+      execute: harness.execute,
+      readFileSync: harness.readFileSync,
+      log: () => {},
+      makeId: () => 'fixture',
+    }),
+    0,
+  );
+  const migration = harness.calls.find(({ args }) => args[0] === 'exec' && args.includes(command));
+  assert.ok(migration);
+  assert.ok(migration.args.includes('--dry-run'));
+  assert.ok(migration.args.includes('--tenant-id'));
+  assert.ok(migration.args.includes('tenant-fixture'));
+  assert.ok(
+    harness.calls.some(({ args }) => args[0] === 'stop' && args.includes(harness.oneOffId)),
+  );
+});
+
+test('email mailbox-claim CLI validates scope, selects dry-run and redacts operational errors', async () => {
+  assert.deepEqual(parseMailboxMigrationOptions(['--dry-run', '--tenant-id', 'tenant-a']), {
+    mode: 'dry-run',
+    tenantId: 'tenant-a',
+  });
+  for (const args of [
+    [],
+    ['--execute'],
+    ['--dry-run', '--tenant-id', '__SYSTEM__'],
+    ['--tenant-id', 'tenant-a', '--execute'],
+    ['--dry-run', '--tenant-id', ''],
+    ['--dry-run', '--tenant-id', ' tenant-a'],
+  ]) {
+    assert.throws(() => parseMailboxMigrationOptions(args), /EMAIL_MAILBOX_CLAIM_OPTIONS_INVALID/);
+  }
+  assert.equal(
+    getSafeMailboxMigrationErrorCode(new Error('database URI and submitted credentials')),
+    'MAILBOX_CUTOVER_FAILED',
+  );
+
+  const events = [];
+  const result = await runMailboxMigrationCli(['--dry-run', '--tenant-id', 'tenant-a'], {
+    dispatch: () => null,
+    connect: async () => events.push('connect'),
+    mongoose: { disconnect: async () => events.push('disconnect') },
+    schemas: {
+      createMailboxClaimMigration:
+        () =>
+        async (...args) => {
+          events.push(['dry-run', ...args]);
+          return { dryRun: true, claimsToCreate: 1 };
+        },
+      createMailboxClaimCutover: () => async () => {
+        events.push('unexpected-cutover');
+      },
+      tenantStorage: {
+        run: (context, operation) => {
+          events.push(context);
+          return operation();
+        },
+      },
+    },
+    write: (line) => events.push(JSON.parse(line)),
+    writeError: (line) => events.push(line),
+  });
+  assert.equal(result, 0);
+  assert.ok(events.some((event) => Array.isArray(event) && event[0] === 'dry-run'));
+  assert.ok(!events.includes('unexpected-cutover'));
+  assert.ok(events.some((event) => typeof event === 'object' && event?.tenantId === 'tenant-a'));
+  assert.ok(events.some((event) => typeof event === 'object' && event?.claimsToCreate === 1));
+  assert.ok(events.includes('disconnect'));
 });
 
 test('tenant-index upgrade instructions use the guarded launcher and supported npm commands', () => {
@@ -680,7 +778,10 @@ test('company mailbox Roundcube migration is an approved, versioned maintenance 
     path.join(__dirname, 'migrate-company-mailboxes-roundcube.js'),
     'utf8',
   );
-  assert.match(source, /--dry-run \[--target-db NAME\] \| --execute --target-db NAME/);
+  assert.match(
+    source,
+    /--dry-run --target-db NAME --target-host HOST \| --execute --target-db NAME --target-host HOST/,
+  );
   assert.match(
     source,
     /assertCompanyMailboxMigrationTarget\(connection, options\.targetDatabaseName\)/,
