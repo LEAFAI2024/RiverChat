@@ -751,39 +751,40 @@ function WorkOrderSourceDetails({ order }: { order: WorkOrderRecord }) {
   if (fields.length === 0 && timeline.length === 0 && !hasNotes) return null;
 
   return (
-    <section
-      aria-label={localize('com_ui_wo_source_details')}
-      className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5"
-    >
-      <header className="space-y-1 border-b pb-3">
-        <h2 className="text-base font-semibold">{localize('com_ui_wo_source_details')}</h2>
-        <p className="text-text-secondary text-sm">{localize('com_ui_wo_source_readonly_note')}</p>
-      </header>
+    <section className="space-y-4" aria-label={localize('com_ui_wo_source_details')}>
       {fields.length > 0 && (
-        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {fields.map(([label, value]) => (
-            <div
-              key={label}
-              className="bg-surface-secondary border-border-light min-w-0 rounded-md border p-3"
-            >
-              <dt className="text-text-secondary text-xs font-medium">
-                {localize(label as TranslationKeys)}
-              </dt>
-              <dd className="text-text-primary mt-1 text-sm break-words whitespace-pre-wrap">
-                {value}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <section className="border-border-medium space-y-3 rounded-lg border p-4 sm:p-5">
+          <header className="space-y-1 border-b pb-3">
+            <h2 className="text-base font-semibold">{localize('com_ui_wo_source_details')}</h2>
+            <p className="text-text-secondary text-sm">
+              {localize('com_ui_wo_source_readonly_note')}
+            </p>
+          </header>
+          <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {fields.map(([label, value]) => (
+              <div
+                key={label}
+                className="bg-surface-secondary border-border-light min-w-0 rounded-md border p-3"
+              >
+                <dt className="text-text-secondary text-xs font-medium">
+                  {localize(label as TranslationKeys)}
+                </dt>
+                <dd className="text-text-primary mt-1 text-sm break-words whitespace-pre-wrap">
+                  {value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
       )}
       {hasNotes && (
         <section
-          aria-label={localize('com_ui_wo_update_notes')}
-          className="border-border-light space-y-4 rounded-md border p-3"
+          aria-label={localize('com_ui_wo_findings_summary')}
+          className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5"
         >
-          <h3 className="text-text-secondary text-xs font-medium">
-            {localize('com_ui_wo_update_notes')}
-          </h3>
+          <h2 className="border-b pb-3 text-base font-semibold">
+            {localize('com_ui_wo_findings_summary')}
+          </h2>
           {order.comment != null && order.comment !== '' && (
             <div>
               <h4 className="text-text-secondary text-xs font-medium">
@@ -804,13 +805,13 @@ function WorkOrderSourceDetails({ order }: { order: WorkOrderRecord }) {
       )}
       {timeline.length > 0 && (
         <section
-          aria-label={localize('com_ui_wo_status_timeline')}
-          className="border-border-light space-y-3 rounded-md border p-3"
+          aria-label={localize('com_ui_wo_status_history')}
+          className="border-border-medium space-y-3 rounded-lg border p-4 sm:p-5"
         >
           <div>
-            <h3 className="text-text-primary text-sm font-semibold">
-              {localize('com_ui_wo_status_timeline')}
-            </h3>
+            <h2 className="text-text-primary border-b pb-3 text-base font-semibold">
+              {localize('com_ui_wo_status_history')}
+            </h2>
             <p className="text-text-secondary mt-1 text-xs">
               {localize('com_ui_wo_status_timeline_note')}
             </p>
@@ -880,7 +881,7 @@ function WorkOrderEditorForm({
   const descriptionPosition = order ? 'lg:row-start-3' : 'lg:row-start-2';
   const schedulePosition = order ? 'lg:row-start-4' : 'lg:row-start-3';
   const notesPosition = order ? 'lg:row-start-5' : 'lg:row-start-4';
-  const submitPosition = order ? 'lg:row-start-6' : 'lg:row-start-5';
+  const submitPosition = order ? 'lg:col-start-2 lg:row-start-4' : 'lg:col-start-1 lg:row-start-5';
   const assigneePosition = order ? 'lg:row-start-3' : 'lg:row-start-2';
   let submitLabel: TranslationKeys = order ? 'com_ui_wo_update' : 'com_ui_wo_submit';
   if (submit.isLoading) submitLabel = 'com_ui_wo_submitting';
@@ -1214,7 +1215,7 @@ function WorkOrderEditorForm({
               {localize('com_ui_wo_submitted')}
             </p>
           )}
-          <div className={`flex gap-3 lg:col-start-1 ${submitPosition}`}>
+          <div className={`flex gap-3 ${submitPosition}`}>
             <Button
               type="submit"
               disabled={
@@ -1238,7 +1239,7 @@ function WorkOrderEditorForm({
         </fieldset>
       </form>
       {order && (
-        <div className="lg:col-span-2">
+        <div className="lg:col-start-1 lg:row-start-6">
           <WorkOrderSourceDetails order={order} />
         </div>
       )}

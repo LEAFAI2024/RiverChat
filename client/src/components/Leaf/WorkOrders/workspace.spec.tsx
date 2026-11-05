@@ -360,13 +360,13 @@ it('shows PMS remarks, operational metadata, and returned milestones in the edit
   expect(screen.getByText('com_ui_wo_scope').parentElement).toHaveTextContent(
     'North wing, level 2',
   );
-  expect(screen.getByRole('region', { name: 'com_ui_wo_update_notes' })).toHaveTextContent(
+  expect(screen.getByRole('region', { name: 'com_ui_wo_findings_summary' })).toHaveTextContent(
     'Technician inspected the ceiling.',
   );
-  expect(screen.getByRole('region', { name: 'com_ui_wo_update_notes' })).toHaveTextContent(
+  expect(screen.getByRole('region', { name: 'com_ui_wo_findings_summary' })).toHaveTextContent(
     'Awaiting contractor follow-up.',
   );
-  expect(screen.getByRole('region', { name: 'com_ui_wo_status_timeline' })).toHaveTextContent(
+  expect(screen.getByRole('region', { name: 'com_ui_wo_status_history' })).toHaveTextContent(
     '2026-11-04T09:30:00Z',
   );
 });
@@ -530,7 +530,7 @@ it('renders source category names read-only without exposing numeric IDs', async
   expect(screen.getByText('Awaiting contractor follow-up.')).toBeVisible();
   expect(screen.getByText('awaiting_contractor')).toBeVisible();
   expect(screen.getByText('2026-10-07 09:15:00')).toBeVisible();
-  const timeline = screen.getByRole('region', { name: 'com_ui_wo_status_timeline' });
+  const timeline = screen.getByRole('region', { name: 'com_ui_wo_status_history' });
   expect(timeline).toBeVisible();
   const milestones = within(timeline).getAllByRole('listitem');
   expect(milestones).toHaveLength(4);
@@ -609,7 +609,7 @@ it('sorts valid status timestamps chronologically and marks invalid values', () 
   };
   setup(record, false, false, true);
 
-  const timeline = screen.getByRole('region', { name: 'com_ui_wo_status_timeline' });
+  const timeline = screen.getByRole('region', { name: 'com_ui_wo_status_history' });
   const milestones = within(timeline).getAllByRole('listitem');
   expect(milestones.map((item) => item.textContent)).toEqual([
     expect.stringContaining('2026-10-05T14:00:00Z'),
