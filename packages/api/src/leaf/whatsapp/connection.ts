@@ -1241,6 +1241,8 @@ export class WhatsAppConnections {
           job.detachProcess();
           await this.options.verifyConnectedIdentity?.(job.binding, client);
           if (job.pairingCheck) await job.pairingCheck(client);
+          if (job.expiry) clearTimeout(job.expiry);
+          job.expiry = undefined;
           await this.registry.authenticated(job.binding, job.token, job.client);
           job.authenticated = true;
           if (job.stopping || !(await this.registry.heartbeat(job.binding, job.token, job.client)))
@@ -1253,8 +1255,6 @@ export class WhatsAppConnections {
           job.pairingProcess = false;
           job.spawnFailed = false;
           this.attachProcess(job);
-          if (job.expiry) clearTimeout(job.expiry);
-          job.expiry = undefined;
           job.transitioning = false;
           break;
         }

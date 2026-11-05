@@ -1918,6 +1918,32 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     });
     expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(1);
   });
+  test('confirmed pairing cannot expire while authentication promotion is pending', async () => {
+    const gate = barrier();
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    await connections.connect(owner, binding.accountId, check);
+    await jest.advanceTimersByTimeAsync(299999);
+    const persistAuthentication = registry.authenticated.bind(registry);
+    jest.spyOn(registry, 'authenticated').mockImplementationOnce(async (accountBinding) => {
+      await gate.wait;
+      return persistAuthentication(accountBinding);
+    });
+
+    event('connected');
+    await waitFor(() => jest.mocked(registry.authenticated).mock.calls.length === 1);
+    await jest.advanceTimersByTimeAsync(2);
+    await settle();
+
+    expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(true);
+    expect(registry.rows.get(binding.accountId)!.state.phase).toBe('pairing');
+    expect(registry.finishCount).toBe(0);
+    expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(1);
+
+    gate.release();
+    await waitFor(() => jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length === 2);
+    expect(registry.rows.get(binding.accountId)!.authenticated).toBe(true);
+    expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(true);
+  });
   test('explicit Stop clears startup preference; shutdown preserves it and recovery uses sync, not QR auth', async () => {
     await connections.connect(owner, binding.accountId, check);
     await receiveConnected();
