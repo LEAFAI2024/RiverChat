@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from '@librechat/client';
 import type { LeafGroup } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { WhatsAppContact } from '../../../../../packages/data-provider/src/contacts';
 import {
   contactHumanName,
@@ -217,7 +218,13 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
   );
 }
 
-function AccountContacts({ userId }: { userId: string }) {
+function AccountContacts({
+  userId,
+  renderHeader,
+}: {
+  userId: string;
+  renderHeader: (accountPicker?: ReactNode) => ReactNode;
+}) {
   const localize = useLocalize();
   const accounts = useWhatsAppAccounts(userId);
   const [chosenId, setChosenId] = useState<string>();
@@ -237,63 +244,67 @@ function AccountContacts({ userId }: { userId: string }) {
     accounts.active && !accounts.isError
       ? accounts.data?.accounts.find((account) => account.id === candidate)
       : undefined;
+  const accountPicker = accounts.active && !accounts.isError && available.length > 0 && (
+    <div className="ms-auto w-full min-w-0 sm:w-64">
+      <Label htmlFor="contacts-account" className="sr-only">
+        {localize('com_ui_contacts_account')}
+      </Label>
+      <Select value={selected?.id ?? ''} onValueChange={setChosenId}>
+        <SelectTrigger id="contacts-account" className="w-full min-w-0">
+          <SelectValue placeholder={localize('com_ui_contacts_select_account')} />
+        </SelectTrigger>
+        <SelectContent>
+          {available.map((account) => (
+            <SelectItem key={account.id} value={account.id}>
+              {account.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
   return (
-    <main className="bg-surface-primary text-text-primary flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-      <header className="border-border-light flex shrink-0 flex-wrap items-center gap-3 border-b p-3">
+    <>
+      {renderHeader(accountPicker)}
+      <main className="bg-surface-primary text-text-primary flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {!accounts.active && (
+          <p role="alert" className="p-4">
+            {localize('com_ui_contacts_session_locked')}
+          </p>
+        )}
+        {accounts.active && (
+          <ReadStatus
+            loading={accounts.isLoading}
+            error={accounts.error}
+            retry={() => void accounts.refetch()}
+          />
+        )}
+        {accounts.active && !accounts.isError && accounts.data?.accounts.length === 0 && (
+          <p role="status" className="text-text-secondary p-6">
+            {localize('com_ui_contacts_no_account')}
+          </p>
+        )}
         {accounts.active &&
           !accounts.isError &&
           accounts.data &&
-          accounts.data.accounts.length > 0 && (
-            <div className="flex min-w-0 items-center gap-2 sm:ml-auto">
-              <Label htmlFor="contacts-account">{localize('com_ui_contacts_account')}</Label>
-              <Select value={selected?.id ?? ''} onValueChange={setChosenId}>
-                <SelectTrigger id="contacts-account" className="w-48 min-w-0">
-                  <SelectValue placeholder={localize('com_ui_contacts_select_account')} />
-                </SelectTrigger>
-                <SelectContent>
-                  {accounts.data.accounts.map((account) => (
-                    <SelectItem key={account.id} value={account.id}>
-                      {account.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+          accounts.data.accounts.length > 0 &&
+          !selected && (
+            <p role="status" className="text-text-secondary p-6">
+              {localize('com_ui_contacts_select_account')}
+            </p>
           )}
-      </header>
-      {!accounts.active && (
-        <p role="alert" className="p-4">
-          {localize('com_ui_contacts_session_locked')}
-        </p>
-      )}
-      {accounts.active && (
-        <ReadStatus
-          loading={accounts.isLoading}
-          error={accounts.error}
-          retry={() => void accounts.refetch()}
-        />
-      )}
-      {accounts.active && !accounts.isError && accounts.data?.accounts.length === 0 && (
-        <p role="status" className="text-text-secondary p-6">
-          {localize('com_ui_contacts_no_account')}
-        </p>
-      )}
-      {accounts.active &&
-        !accounts.isError &&
-        accounts.data &&
-        accounts.data.accounts.length > 0 &&
-        !selected && (
-          <p role="status" className="text-text-secondary p-6">
-            {localize('com_ui_contacts_select_account')}
-          </p>
+        {accounts.active && !accounts.isError && accounts.data && selected?.kind === 'company' && (
+          <CompanyContacts
+            key={`${userId}:${selected.id}`}
+            userId={userId}
+            accountId={selected.id}
+          />
         )}
-      {accounts.active && !accounts.isError && accounts.data && selected?.kind === 'company' && (
-        <CompanyContacts key={`${userId}:${selected.id}`} userId={userId} accountId={selected.id} />
-      )}
-      {accounts.active && !accounts.isError && accounts.data && selected?.kind === 'personal' && (
-        <ContactList userId={userId} accountId={selected.id} />
-      )}
-    </main>
+        {accounts.active && !accounts.isError && accounts.data && selected?.kind === 'personal' && (
+          <ContactList userId={userId} accountId={selected.id} />
+        )}
+      </main>
+    </>
   );
 }
 
@@ -367,11 +378,11 @@ function ContactsWorkspace({ userId }: { userId: string }) {
   const localize = useLocalize();
   const { setSidebarOpen } = useSidebarToggle();
   const [scope, setScope] = useState<'personal' | 'community'>('personal');
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+  const renderHeader = (accountPicker?: ReactNode) => (
+    <header className="border-border-light flex shrink-0 flex-wrap items-center gap-2 border-b p-3">
       <nav
         aria-label={localize('com_ui_contacts_scope')}
-        className="border-border-light flex shrink-0 gap-2 border-b p-3"
+        className="flex min-w-0 flex-wrap items-center gap-2"
       >
         <Button
           variant="header-action"
@@ -397,10 +408,18 @@ function ContactsWorkspace({ userId }: { userId: string }) {
           {localize('com_ui_contacts_community')}
         </Button>
       </nav>
+      {accountPicker}
+    </header>
+  );
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {scope === 'personal' ? (
-        <AccountContacts userId={userId} />
+        <AccountContacts userId={userId} renderHeader={renderHeader} />
       ) : (
-        <CommunityGroups userId={userId} />
+        <>
+          {renderHeader()}
+          <CommunityGroups userId={userId} />
+        </>
       )}
     </div>
   );

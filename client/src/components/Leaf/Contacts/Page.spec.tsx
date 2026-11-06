@@ -374,7 +374,11 @@ test('account switch removes prior detail/cache and only reads selected authoriz
   const { client } = mount();
   fireEvent.click(await screen.findByRole('button', { name: /Work supplier/ }));
   expect(screen.getByRole('button', { name: 'Open WhatsApp' })).toBeInTheDocument();
-  await user.click(screen.getByRole('combobox', { name: 'WhatsApp account' }));
+  const picker = screen.getByRole('combobox', { name: 'WhatsApp account' });
+  expect(picker.closest('header')).toBe(
+    screen.getByRole('heading', { name: 'Contacts' }).closest('header'),
+  );
+  await user.click(picker);
   await user.click(await screen.findByRole('option', { name: 'Second account' }));
   expect(screen.queryByRole('button', { name: 'Open WhatsApp' })).not.toBeInTheDocument();
   expect(screen.queryByText('Original full name')).not.toBeInTheDocument();
@@ -503,6 +507,7 @@ test('Community uses the active Group and reads its local snapshot without synci
   await user.click(screen.getByRole('button', { name: 'Community' }));
   expect(screen.getByText('Hillcrest')).toBeInTheDocument();
   expect(screen.queryByRole('combobox', { name: 'Group' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('combobox', { name: 'WhatsApp account' })).not.toBeInTheDocument();
   expect(
     await screen.findByRole('button', { name: 'Synthetic community person' }),
   ).toBeInTheDocument();
