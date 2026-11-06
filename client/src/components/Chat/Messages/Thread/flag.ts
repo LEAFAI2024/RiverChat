@@ -1,15 +1,31 @@
-/**
- * Renderer switch for the message thread, read once per page load. The flat
- * renderer is the default; `VITE_FLAT_THREAD=false` at build time or
- * `LC_FLAT_THREAD=false` in localStorage falls back to the recursive one.
- */
+/** Resolve the renderer switch; production always uses the virtualized list. */
+export function resolveFlatThreadFlag(
+  isDevelopment: boolean,
+  configuredFlag: string | undefined,
+  storedFlag: string | null,
+): boolean {
+  if (!isDevelopment) {
+    return true;
+  }
+
+  const fallback = configuredFlag !== 'false';
+  return storedFlag == null ? fallback : storedFlag !== 'false';
+}
+
+/** Read the renderer switch once per page load. */
 function readFlag(): boolean {
-  const fallback = import.meta.env.VITE_FLAT_THREAD !== 'false';
+  if (!import.meta.env.DEV) {
+    return true;
+  }
+
   try {
-    const stored = localStorage.getItem('LC_FLAT_THREAD');
-    return stored == null ? fallback : stored !== 'false';
+    return resolveFlatThreadFlag(
+      true,
+      import.meta.env.VITE_FLAT_THREAD,
+      localStorage.getItem('LC_FLAT_THREAD'),
+    );
   } catch {
-    return fallback;
+    return resolveFlatThreadFlag(true, import.meta.env.VITE_FLAT_THREAD, null);
   }
 }
 
