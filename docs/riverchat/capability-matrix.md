@@ -12,7 +12,7 @@
 | M02 组织 | 管理 Projects/Prompts/书签/分享 | 聊天组织与指令上下文 | 不推断正式工作关系 | 不自动绑定 Group/Task |
 | M03 Access | 登录、选择 Group、刷新、草稿 | 服务器绑定会话范围 | 不由模型修改权限 | READ 与 EXECUTE 分开；过期/撤销范围拒绝 |
 | M04 Tasks | 搜索/读快照、准确 ID 刷新、关联聊天 | `LEAF_TASKS READ` 下读取 Task/Subtask；来源中的 Work Order ID 是关联编号，不是工单明细 | 聊天关联是本地元数据；不代表 PMS Task 写入 | 账号同步与系统 Group 同步已实现；UI账号快照不自动等于系统完整库存 |
-| M05 工单 | 有创建/更新/指派专用路由 | `LEAF_WORK_ORDERS READ` 下读取系统 SQL 工单来源或获授权远端 full detail；列表为有界来源页 | 通用 AI 写入需人工批准且通过 execute 权限；不能由专用 UI API 存在推断 AI 可写 | 读工单明细与读 Task/Subtask 中的关联编号分开授权；指派另需 `ASSIGN_USER` |
+| M05 工单 | 有创建/更新/指派专用路由；33090 有 Hub 日期探索候选 | `LEAF_WORK_ORDERS READ` 下读取系统 SQL 工单来源或获授权远端 full detail；列表为有界来源页 | 通用 AI 写入需人工批准且通过 execute 权限；不能由专用 UI API 存在推断 AI 可写 | K 回报一次 Hillcrest 指定日期查询重试后成功；首次`INVALID_WORK_SQL`根因待查，不能代表 Hub 全流程验收 |
 | M06 To-Do | 一次性紀錄CRUD/狀態；Recurring走Schedule | Recurring指定Agent；一次性wake adapter在未提交候選中 | `notify_user`未接通；候選只接受`resume_work`/`prepare_content` delivery | wake adapter尚未證實接入正式source/worker；Recurring實際執行待驗收 |
 | M07 Notebook | 创建/编辑/分类/归档/删除、Daily Log | `leaf_save_note` / `leaf_search_notes`；工作樹候選有伺服器排程與來源快照 | 保存笔记不自动创建 Task 或发送消息 | 自動Daily Log的候選啟動接線可見；同版部署、時區及實際排程執行待驗收 |
 | M08 WhatsApp | 读消息、媒体、手动发/转发 | 个人4工具/公司3工具只读消息查询；另有摘要及用户触发转文字 | approved-reply注册/来源绑定/发送接口已实现；自动回复与消息→AI/Task闭合未确认 | 个人所有权、公司指派与聊天Group分别校验；只读工具已接线，当前部署待验收 |

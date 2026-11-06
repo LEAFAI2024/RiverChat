@@ -7,7 +7,7 @@
 | 證據層 | 本次核對 | 能證明什麼 |
 |---|---|---|
 | 共享 checkout Git 基線 | `codex/leaf-access-foundation`，HEAD `83b5ade605137285d5394968ef78ceb401b148a1`；最後提交日期 2026-10-20 | 可閱讀的已提交原始碼基線；不等於部署版本 |
-| 本機 API 回報 | 統籌於 2026-11-07 回報：33090 API image `sha256:b1ded761f8086f0a4357b8860371dd0048fa5d9645e093468d8c97adf5652340`，來源 revision `0596be3b74d3d4aa7c29d5ed44e00d87001254b3`，parent `aef6693e`；健康；`/login`、`/email`、`/work-orders` 回 200 | 只證明這個本機 API image 健康且三個路由有回應；不能證明其 UI 同版、任何模組功能通過或正式部署 |
+| 本機 API 最新回報 | 統籌於 2026-11-07 後續回報：33090 API image `sha256:9aa40afebcde2003dd330dabfa395b53b11fae56007bc998722523dfebc62366`，來源 revision `fe0a9f928549492e8d93299d01fabf5fa8f2767a`，parent `0596be3b74d3d4aa7c29d5ed44e00d87001254b3`；啟動器 `RUNTIME_READY`、API healthy；`/login`、`/email`、`/work-orders` 回 200 | 只證明此 33090 本機快照的服務/路由狀態；不證明正式生產部署或整體功能驗收 |
 | 共享工作樹 | 2026-11-07 本次盤點開始時，`git status` 可見逾 500 個 tracked/untracked 路徑，跨越 client、API、資料層、runtime、OpenSpec 與文件；`docs/riverchat/modules/notebook.md` 已有其他窗口修改 | 工作樹同時包含多個未提交候選；路徑變更不等於完成的功能、測試通過或可部署交付。本次保留既有修改，不覆蓋 Notebook 文件 |
 | 生產／使用者驗收 | 本次未取得可識別生產版本及同版操作證據 | 不把本機 API 狀態升格為生產已部署或功能已驗收 |
 
@@ -47,8 +47,9 @@
 | 狀態 | 目前可列項目 |
 |---|---|
 | 已確認（有限範圍） | 共享 checkout HEAD 與路徑狀態；統籌回報的本機 33090 image/revision、健康狀態及三個 HTTP 200 回應 |
-| 仍阻塞 | P0 Chrome 驗收尚未完成；Email 私人 Memory/MCP 尚未完成；Hub 試點未完成，候選 `fe0a9f` 未上線。上述為統籌 2026-11-07 回報 |
-| 待補證據 | 各候選模組的 owner/正式主線 SHA、同版測試結果、前後端/API image 對應、實際功能路徑及使用者驗收；正式部署版本與各功能對應關係 |
+| 局部已驗證 | K 在統籌指定的 33090 對 Hillcrest 指定日期執行工單查詢並取得結果；首次查詢回 `INVALID_WORK_SQL`，重試成功。這只驗證一次指定查詢的重試結果 |
+| 仍阻塞 | `INVALID_WORK_SQL` 的首次失敗原因待 K 查明；P0 正式頁面驗收尚未完成；Email 私人 Memory/MCP 尚未完成；Hub 試點仍未完成。上述為統籌 2026-11-07 後續回報 |
+| 待補證據 | `fe0a9f` Hub 工單探索之失敗根因、不同篩選條件/邊界案例及正式頁面流程；各候選模組的 owner/正式主線 SHA、同版測試結果、前後端/API image 對應及使用者驗收 |
 | 本次未做 | 未跑測試或 typecheck；未操作瀏覽器、模型、MCP/PMS、WhatsApp、Voice、資料庫、Docker 或部署；未修改 `docs/riverchat/modules/notebook.md` |
 
 ### 建議的文件整理順序

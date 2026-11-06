@@ -95,18 +95,30 @@ manifest宣告`assets/index.CBO2malA.js`的SHA256為`f6418089e904c52fb49258390be
 
 2026-10-20來源owner已更正provenance部署段落，本窗口重新實算上述新hash並讀取更正內容。現在明確區分：standalone Task candidate `1f82998c...`未直接部署；依統籌回報，後續正式`22335bd1...`是繼承此Task dist的另一個overlay。該證據目錄沒有後續overlay的image/release pin/啟用時間，**仍不能作正式部署證明**。更正前資料依owner回報保留於provenance-history；本窗口未另核歷史副本。此次是來源文件修正，不是部署或測試重新通過，也未重建/逐檔核390份bundle，bee150等價限制不變。正式image及Chrome結果仍以E01/E02有界運行回報為準；完整正式overlay manifest、原始Chrome/HTTP/ledger收據仍待統籌補齊。
 
-## 2026-11-07 本機 API 版本回報（BB NEW 2）
+## 2026-11-07 本機 API 版本歷史回報（BB NEW 2）
 
 統籌於 2026-11-07 回報以下唯讀狀態；本窗口未自行連線或重測：
 
 | 項目 | 回報值 | 證據邊界 |
 |---|---|---|
-| API image | `sha256:b1ded761f8086f0a4357b8860371dd0048fa5d9645e093468d8c97adf5652340` | 本機 33090；不是正式生產版本識別 |
+| API image | `sha256:b1ded761f8086f0a4357b8860371dd0048fa5d9645e093468d8c97adf5652340` | 本機 33090 的先前快照；後續已被下方 revision 取代，不是正式生產版本識別 |
 | Source revision | `0596be3b74d3d4aa7c29d5ed44e00d87001254b3`，parent `aef6693e` | 統籌稱僅額外加入 P0 快取四檔；本窗口未獨立核對 image provenance 或 diff |
 | 服務狀態 | API healthy | 僅服務健康 |
 | 路由 | `/login`、`/email`、`/work-orders` 回應 200 | 只證明路由可回應；未驗證登入、私人信箱、工單操作或 UI 同版本行為 |
 | P0 Chrome | 尚未完成 | 待補使用者可見流程及對應版本證據 |
 | Email Private Memory/MCP | 尚未完成 | 待 owner 提交同版功能及權限隔離證據 |
-| Hub 試點 | 候選 `fe0a9f` 未上線 | 不視為部署或已驗收功能 |
+| Hub 試點 | 當時候選 `fe0a9f` 尚未上線 | 這是初次回報快照；以下後續回報已更新 33090 image revision，但 Hub 試點仍未完成驗收 |
 
-以上是統籌回報，不更新 2026-10-20 歷史 image 為目前部署，也不解除其餘模組待補項。本次沒有執行 API、瀏覽器、資料庫、模型或服務操作。
+以上是統籌當時回報，隨後於 2026-11-07 更新 33090 快照如下；本窗口沒有執行 API、瀏覽器、資料庫、模型或服務操作。
+
+### 2026-11-07 後續快照：Hub 工單探索（BB NEW 2）
+
+| 項目 | 最新回報 | 證據邊界 |
+|---|---|---|
+| API image | `sha256:9aa40afebcde2003dd330dabfa395b53b11fae56007bc998722523dfebc62366` | 本機 33090 最新回報 |
+| Source revision | `fe0a9f928549492e8d93299d01fabf5fa8f2767a`，parent `0596be3b74d3d4aa7c29d5ed44e00d87001254b3` | 統籌稱只加 K 的 Hub 工單探索；本窗口未獨立核對 image provenance 或 diff |
+| 啟動/健康/路由 | 正式啟動器 `RUNTIME_READY`、API healthy；`/login`、`/email`、`/work-orders` 回 200 | 只證明此本機版本服務健康及路由可回應，不代表功能完整驗收 |
+| 工單日期查詢 | K 在正式 33090 查 Hillcrest 指定日期並取得結果；首次 SQL 回 `INVALID_WORK_SQL`，重試成功 | 一個帶重試的查詢有結果；首次失敗原因待 K 查明，其它日期/條件、正式頁面及使用者驗收仍待補 |
+| 未完成 | P0 正式頁面驗收；Email 私人 Memory/MCP；Hub 試點完整驗收 | 仍是阻塞/待補項，不因 API revision 已更新而視為完成 |
+
+此更新把 `0596be3` 保留為歷史快照、將 `fe0a9f` 記為 33090 最新回報版本。它不更新 2026-10-20 歷史 image，也不代表正式生產部署。本窗口未重測上述操作。
