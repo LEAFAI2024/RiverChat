@@ -1,7 +1,7 @@
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import type { WhatsAppActionPort } from './action-tools';
+import { whatsappActionInputs, createWhatsAppActionTools } from './action-tools';
 import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
-import { createWhatsAppActionTools } from './action-tools';
 import { FoundationError } from '../foundation/types';
 import { whatsappSendActionSchema } from './inputs';
 
@@ -63,6 +63,25 @@ async function invoke(
 }
 
 describe('request-owned WhatsApp action tool factory with the real SDK', () => {
+  test('requires a keyword or complete time window when no chat is specified', () => {
+    const scope = { groupId, accountId };
+    expect(whatsappActionInputs.messages.safeParse(scope).success).toBe(false);
+    expect(
+      whatsappActionInputs.messages.safeParse({ ...scope, after: '2026-11-06T00:00:00Z' }).success,
+    ).toBe(false);
+    expect(whatsappActionInputs.messages.parse({ ...scope, search: 'invoice' })).toEqual({
+      ...scope,
+      search: 'invoice',
+    });
+    expect(
+      whatsappActionInputs.messages.safeParse({
+        ...scope,
+        after: '2026-11-06T00:00:00Z',
+        before: '2026-11-07T00:00:00Z',
+      }).success,
+    ).toBe(true);
+  });
+
   test('reports an unavailable captured chat without treating it as a service outage', async () => {
     const port = jest.fn().mockRejectedValue(new WhatsAppCompanyLineError('CHAT_NOT_FOUND'));
     const messages = createWhatsAppActionTools(port, agentId, limit)[2];

@@ -1,7 +1,9 @@
 import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
+import { WHATSAPP_COMPANY_ACCESS_SCHEMA } from '@librechat/data-schemas';
 import { bootstrapWhatsAppCompanyLineSchema } from './postgres';
 import { WhatsAppCompanyLineDataStore } from './line-data';
+import { bootstrapSQL } from '../foundation/migration';
 import { WhatsAppCompanyLineStore } from './store';
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
@@ -267,7 +269,9 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
     ) {
       throw new Error('ONLY_OWNED_ISOLATED_DATABASE_ALLOWED');
     }
+    await pool.query(bootstrapSQL);
     await bootstrapWhatsAppCompanyLineSchema(pool);
+    for (const statement of WHATSAPP_COMPANY_ACCESS_SCHEMA) await pool.query(statement);
     schemaReady = true;
   });
 
@@ -381,5 +385,91 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
     await expect(
       data.readMessages(scopeC, { platformUserId: userA }, chatId),
     ).rejects.toMatchObject({ code: 'CHAT_NOT_FOUND' });
+
+    const groupChatId = '12025550124-987654321@g.us';
+    await pool.query(
+      `INSERT INTO leaf_whatsapp_company.chats
+        (tenant_id,line_id,identity_generation,chat_id,title,is_group)
+       VALUES ($1,$2,1,$3,'Synthetic second group',true)`,
+      [tenantA, lineId, groupChatId],
+    );
+    const searchTime = '2026-11-07T00:00:00Z';
+    await pool.query(
+      `INSERT INTO leaf_whatsapp_company.messages
+        (tenant_id,line_id,identity_generation,chat_id,message_id,source_timestamp,source_cursor,payload)
+       SELECT $1,$2,1,fixture.chat_id,fixture.id,$5::timestamptz,1,
+         jsonb_build_object('chatId',fixture.chat_id,'id',fixture.id,
+           'timestamp',$5::text,'fromMe',false,'text','Synthetic pagination needle')
+       FROM (
+         SELECT $3::text AS chat_id, 'page-' || n AS id FROM generate_series(1,49) n
+         UNION ALL SELECT $3::text,'page-0'
+         UNION ALL SELECT $4::text,'page-0'
+       ) fixture`,
+      [tenantA, lineId, chatId, groupChatId, searchTime],
+    );
+    const search = {
+      search: 'PAGINATION NEEDLE',
+      after: '2026-11-07T07:59:59+08:00',
+      before: '2026-11-07T08:00:01+08:00',
+    };
+    const firstPage = await data.readMessages(
+      scopeA,
+      { platformUserId: userA },
+      undefined,
+      undefined,
+      search,
+    );
+    expect(firstPage.items).toHaveLength(50);
+    expect(firstPage.nextCursor).toEqual(expect.any(String));
+    const cursor = firstPage.nextCursor ?? undefined;
+    const secondPage = await data.readMessages(
+      scopeA,
+      { platformUserId: userA },
+      undefined,
+      cursor,
+      search,
+    );
+    expect(secondPage.nextCursor).toBeNull();
+    expect(secondPage.items).toHaveLength(1);
+    const results = [...firstPage.items, ...secondPage.items];
+    expect(new Set(results.map((item) => JSON.stringify([item.chatId, item.id]))).size).toBe(51);
+    expect(
+      new Set(results.filter((item) => item.id === 'page-0').map((item) => item.chatId)),
+    ).toEqual(new Set([chatId, groupChatId]));
+    await expect(
+      data.readMessages(scopeA, { platformUserId: userA }, undefined, undefined, {
+        after: search.after,
+        before: search.before,
+      }),
+    ).resolves.toEqual({ items: firstPage.items, nextCursor: expect.any(String) });
+    const singleChatPage = await data.readMessages(scopeA, { platformUserId: userA }, chatId);
+    expect(singleChatPage.items).toHaveLength(50);
+    expect(singleChatPage.nextCursor).toEqual(expect.any(String));
+    await expect(
+      data.readMessages(
+        scopeA,
+        { platformUserId: userA },
+        chatId,
+        singleChatPage.nextCursor ?? undefined,
+      ),
+    ).resolves.toMatchObject({
+      items: [{ id: sourceMessageId, text: 'Tenant marker A' }],
+      nextCursor: null,
+    });
+    await expect(
+      data.readMessages(scopeB, { platformUserId: userB }, undefined, cursor, search),
+    ).rejects.toMatchObject({ code: 'CURSOR_INVALID' });
+    await expect(
+      data.readMessages(scopeA, { platformUserId: userA }, chatId, cursor, search),
+    ).rejects.toMatchObject({ code: 'CURSOR_INVALID' });
+    await expect(
+      data.readMessages(scopeA, { platformUserId: userA }, undefined, cursor, {
+        ...search,
+        search: 'other',
+      }),
+    ).rejects.toMatchObject({ code: 'CURSOR_INVALID' });
+    await expect(
+      data.readMessages(scopeA, { platformUserId: userB }, undefined, undefined, search),
+    ).resolves.toEqual({ items: [], nextCursor: null });
   });
 });

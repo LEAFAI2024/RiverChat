@@ -49,7 +49,10 @@ interface ReadCursor {
   readonly chatId?: string;
 }
 
-function cursorScope(kind: 'chats' | 'messages' | 'contacts', values: readonly string[]): string {
+function cursorScope(
+  kind: 'chats' | 'messages' | 'message-search' | 'contacts',
+  values: readonly string[],
+): string {
   return createHash('sha256')
     .update(JSON.stringify([kind, ...values]))
     .digest('hex');
@@ -673,43 +676,57 @@ export class WhatsAppCompanyLineDataStore {
   async readMessages(
     scope: WhatsAppCompanyLineDataScope,
     access: WhatsAppCompanyLineDataAccess,
-    chatId: string,
+    chatId: string | undefined,
     cursor?: string,
     query?: WhatsAppMessageQuery,
   ): Promise<WhatsAppPage<WhatsAppMessage>> {
     validateScope(scope);
     validateAccess(access);
-    if (typeof chatId !== 'string' || chatId.length === 0 || chatId.trim() !== chatId)
-      throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
     const filters = validateMessageQuery(query);
-    const values = [scope.tenantId, scope.lineId, String(scope.identityGeneration), chatId];
+    const crossChat = chatId === undefined;
+    if (
+      crossChat
+        ? filters.type !== undefined ||
+          filters.senderId !== undefined ||
+          (!filters.search?.trim() && !(filters.after && filters.before))
+        : typeof chatId !== 'string' || chatId.length === 0 || chatId.trim() !== chatId
+    )
+      throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+    const values = [scope.tenantId, scope.lineId, String(scope.identityGeneration), chatId ?? ''];
     const filterScope =
       Object.keys(filters).length === 0 ? values : [...values, JSON.stringify(filters)];
-    const scopeHash = cursorScope('messages', filterScope);
-    let anchor = decodeCursor(cursor, scopeHash);
-    const result = await this.pool.connect();
-    try {
-      const chatAssignment = currentAssignmentExists('chat', '$5', '$6');
-      const chat = await result.query<{ chat_id: string }>(
-        `SELECT chat.chat_id FROM leaf_whatsapp_company.chats chat
+    const scopeHash = cursorScope(crossChat ? 'message-search' : 'messages', filterScope);
+    let anchor = decodeCursor(cursor, scopeHash, false, crossChat);
+    const read = async (result: PostgresClient): Promise<WhatsAppPage<WhatsAppMessage>> => {
+      if (crossChat) {
+        // A keyword can scan the entire captured line. Bound the SQL work before it starts.
+        await result.query("SET LOCAL statement_timeout = '8s'");
+      } else {
+        const chatAssignment = currentAssignmentExists('chat', '$5', '$6');
+        const chat = await result.query<{ chat_id: string }>(
+          `SELECT chat.chat_id FROM leaf_whatsapp_company.chats chat
          JOIN leaf_whatsapp_company.identity_generations identity
            ON identity.tenant_id=chat.tenant_id AND identity.line_id=chat.line_id
              AND identity.generation=chat.identity_generation
          WHERE chat.tenant_id=$1 AND chat.line_id=$2 AND chat.identity_generation=$3
            AND chat.chat_id=$4 AND identity.lifecycle IN ('active','disconnected')
            AND ${chatAssignment}`,
-        [
-          scope.tenantId,
-          scope.lineId,
-          scope.identityGeneration,
-          chatId,
-          access.platformUserId,
-          access.companyAdminAuthorized ?? false,
-        ],
-      );
-      if (chat.rows.length !== 1) throw new WhatsAppCompanyLineError('CHAT_NOT_FOUND');
+          [
+            scope.tenantId,
+            scope.lineId,
+            scope.identityGeneration,
+            chatId,
+            access.platformUserId,
+            access.companyAdminAuthorized ?? false,
+          ],
+        );
+        if (chat.rows.length !== 1) throw new WhatsAppCompanyLineError('CHAT_NOT_FOUND');
+      }
 
       const messageAssignment = currentAssignmentExists('m', '$12', '$13');
+      const cursorComparison = crossChat
+        ? '(m.source_timestamp,m.message_id,m.chat_id) < ($5::timestamptz,$6::text COLLATE "C",$14::text COLLATE "C")'
+        : '(m.source_timestamp,m.message_id) < ($5::timestamptz,$6::text COLLATE "C")';
       const matches: Array<{ payload: WhatsAppMessage; at: string }> = [];
       while (matches.length <= pageSize) {
         const rows = await result.query<{ payload: WhatsAppMessage; at: string }>(
@@ -720,8 +737,9 @@ export class WhatsAppCompanyLineDataStore {
            ON g.tenant_id=m.tenant_id AND g.line_id=m.line_id
              AND g.generation=m.identity_generation
          WHERE m.tenant_id=$1 AND m.line_id=$2 AND m.identity_generation=$3
-           AND m.chat_id=$4 AND NOT m.removed AND g.lifecycle IN ('active','disconnected')
-           AND ($5::timestamptz IS NULL OR (m.source_timestamp,m.message_id) < ($5::timestamptz,$6::text COLLATE "C"))
+           AND ($4::text IS NULL OR m.chat_id=$4)
+           AND NOT m.removed AND g.lifecycle IN ('active','disconnected')
+           AND ($5::timestamptz IS NULL OR ${cursorComparison})
            AND ($7::text IS NULL OR strpos(lower(m.payload->>'text'),lower($7)) > 0
              OR strpos(lower(m.payload->'media'->>'caption'),lower($7)) > 0
              OR strpos(lower(m.payload->'media'->>'filename'),lower($7)) > 0)
@@ -732,12 +750,13 @@ export class WhatsAppCompanyLineDataStore {
            AND ($10::timestamptz IS NULL OR m.source_timestamp > $10::timestamptz)
            AND ($11::timestamptz IS NULL OR m.source_timestamp < $11::timestamptz)
            AND ${messageAssignment}
-         ORDER BY m.source_timestamp DESC,m.message_id DESC LIMIT 51`,
+         ORDER BY m.source_timestamp DESC,m.message_id DESC${crossChat ? ',m.chat_id DESC' : ''}
+         LIMIT 51`,
           [
             scope.tenantId,
             scope.lineId,
             scope.identityGeneration,
-            chatId,
+            chatId ?? null,
             anchor?.at ?? null,
             anchor?.id ?? null,
             filters.search ?? null,
@@ -747,6 +766,7 @@ export class WhatsAppCompanyLineDataStore {
             filters.before ?? null,
             access.platformUserId,
             access.companyAdminAuthorized ?? false,
+            ...(crossChat ? [anchor?.chatId ?? null] : []),
           ],
         );
         for (const row of rows.rows) {
@@ -755,7 +775,12 @@ export class WhatsAppCompanyLineDataStore {
         }
         if (matches.length > pageSize || rows.rows.length <= pageSize) break;
         const lastCandidate = rows.rows[rows.rows.length - 1];
-        anchor = { v: 1, scope: scopeHash, at: lastCandidate.at, id: lastCandidate.payload.id };
+        anchor = {
+          v: 1,
+          scope: scopeHash,
+          at: lastCandidate.at,
+          id: lastCandidate.payload.id,
+        };
       }
       const items = matches.slice(0, pageSize);
       const last = items[items.length - 1];
@@ -763,11 +788,22 @@ export class WhatsAppCompanyLineDataStore {
         items: items.map(({ payload }) => payload),
         nextCursor:
           matches.length > pageSize && last
-            ? encodeCursor(scopeHash, last.at, last.payload.id)
+            ? encodeCursor(
+                scopeHash,
+                last.at,
+                last.payload.id,
+                undefined,
+                crossChat ? last.payload.chatId : undefined,
+              )
             : null,
       };
+    };
+    if (crossChat) return this.transaction(read);
+    const client = await this.pool.connect();
+    try {
+      return await read(client);
     } finally {
-      result.release();
+      client.release();
     }
   }
 

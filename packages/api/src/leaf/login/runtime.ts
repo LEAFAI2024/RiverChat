@@ -1623,7 +1623,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             input.cursor,
           );
         if (operation === 'messages') {
-          if (!input.chatId) throw new FoundationError('WHATSAPP_INVALID_CHAT_ID');
+          if (!input.chatId && !input.search?.trim() && !(input.after && input.before))
+            throw new FoundationError('WHATSAPP_READ_INPUT_INVALID');
           return whatsapp.readAssignedCompanyLineMessages(
             owner,
             input.groupId,

@@ -69,6 +69,20 @@ describe('company WhatsApp assistant read tools', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  test('passes cross-chat search without widening the account or Group', async () => {
+    const invoke = jest.fn().mockResolvedValue({ coverage: 'captured_only', page: { items: [] } });
+    const tool = createWhatsAppCompanyLineAssistantReadTools(invoke, 1000)[2] as InvokableTool;
+    const scope = { groupId: '901', accountId };
+    await expect(invokeTool(tool, scope)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+    const args = { ...scope, search: 'invoice' };
+    expect(JSON.parse(await invokeTool(tool, args))).toMatchObject({
+      success: true,
+      data: { coverage: 'captured_only', page: { items: [] } },
+    });
+    expect(invoke).toHaveBeenCalledWith('messages', args);
+  });
+
   test('returns a stable denial code without exposing exception details', async () => {
     const tool = createWhatsAppCompanyLineAssistantReadTools(async () => {
       throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');

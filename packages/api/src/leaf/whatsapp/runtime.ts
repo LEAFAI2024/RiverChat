@@ -1369,15 +1369,15 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       owner: WhatsAppOwner,
       groupId: string,
       accountId: string,
-      chatId: string,
+      chatId: string | undefined,
       query: { search?: string; after?: string; before?: string },
       cursor?: string,
     ) {
       const scope = await resolveAssistantCompanyLineScope(owner, groupId, accountId);
       return {
         accountId,
-        chatId,
-        page: await companyLines.readMessages(
+        ...(chatId === undefined ? { coverage: 'captured_only' as const } : { chatId }),
+        page: await companyDataStore.readMessages(
           scope,
           { platformUserId: owner.riverUserId },
           chatId,
