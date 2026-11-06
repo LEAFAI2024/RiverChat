@@ -95,6 +95,33 @@ describe('CameraCaptureDialog', () => {
     expect(onCapture).not.toHaveBeenCalled();
   });
 
+  it('recovers when camera access is granted after a denied request', async () => {
+    const stream = { getTracks: () => [{ stop: jest.fn() }] } as unknown as MediaStream;
+    const getUserMedia = jest
+      .fn()
+      .mockRejectedValueOnce(new DOMException('Permission denied', 'NotAllowedError'))
+      .mockResolvedValueOnce(stream);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia },
+    });
+    const onCapture = jest.fn();
+    render(<CameraCaptureDialog open onOpenChange={jest.fn()} onCapture={onCapture} />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_camera_denied');
+    const captureButton = screen.getByRole('button', { name: 'com_ui_camera_capture' });
+    expect(captureButton).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+    expect(await screen.findByLabelText('com_ui_camera_preview')).toHaveProperty(
+      'srcObject',
+      stream,
+    );
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(onCapture).not.toHaveBeenCalled();
+  });
+
   it('reports unsupported browsers without requesting a stream', async () => {
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined });
     render(<CameraCaptureDialog open onOpenChange={jest.fn()} onCapture={jest.fn()} />);
