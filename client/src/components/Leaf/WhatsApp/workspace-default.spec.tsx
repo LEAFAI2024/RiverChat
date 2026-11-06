@@ -388,6 +388,9 @@ test('Contacts deep link opens the exact owned account instead of the preferred 
     `/whatsapp?accountId=${encodeURIComponent(second.id)}&chatId=${encodeURIComponent(chatId)}`,
   );
   await screen.findByText(`${second.label} latest source message`);
+  const header = screen.getByRole('button', { name: 'Navigation' }).closest('header');
+  expect(header).toHaveClass('md:hidden');
+  expect(screen.queryByText(second.label)).not.toBeInTheDocument();
   expect(get.mock.calls.some(([url]) => url === messageUrl(personal.id))).toBe(false);
 });
 

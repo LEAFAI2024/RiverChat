@@ -272,7 +272,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
       className={`bg-surface-primary text-text-primary h-full min-w-0 flex-1 overflow-hidden ${selected && !displaySettings ? 'grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[var(--whatsapp-list-width)_minmax(0,1fr)]' : 'flex flex-col'}`}
     >
       <header
-        className={`border-border-light relative flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-1 ${selected && !displaySettings ? 'md:col-start-2' : ''}`}
+        className={`border-border-light relative flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-1 ${selected && !displaySettings ? 'md:col-start-2' : ''} ${selected?.kind === 'personal' ? 'md:hidden' : ''}`}
       >
         <Button
           variant="ghost"
@@ -291,31 +291,19 @@ function AccountWorkspace({ userId }: { userId: string }) {
             {localize('com_ui_whatsapp_title')}
           </span>
         )}
-        {accounts.data && !accounts.isError && accounts.data.accounts.length > 0 && (
+        {selected?.kind === 'company' && (
           <div className="ml-auto flex min-w-0 items-center gap-1">
-            {selected?.kind === 'personal' && (
-              <span
-                className="text-text-secondary max-w-52 truncate text-sm"
-                title={selected.label}
-              >
-                {selected.label}
-              </span>
-            )}
-            {selected?.kind === 'company' && (
-              <span className="text-text-secondary max-w-52 truncate text-sm">
-                {selected.phoneNumber}
-              </span>
-            )}
-            {selected?.kind === 'company' && (
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-expanded={showSettings}
-                onClick={() => setShowSettings(!showSettings)}
-              >
-                {localize('com_ui_whatsapp_daily_summary')}
-              </Button>
-            )}
+            <span className="text-text-secondary max-w-52 truncate text-sm">
+              {selected.phoneNumber}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-expanded={showSettings}
+              onClick={() => setShowSettings(!showSettings)}
+            >
+              {localize('com_ui_whatsapp_daily_summary')}
+            </Button>
           </div>
         )}
       </header>
