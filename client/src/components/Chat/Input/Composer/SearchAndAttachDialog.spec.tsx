@@ -56,8 +56,16 @@ jest.mock('../../../../data-provider/Leaf/companyContacts', () => ({
 }));
 jest.mock('./SearchSourcePreview', () => ({
   __esModule: true,
-  default: ({ reference, onClose }: { reference: SelectedReference; onClose: () => void }) => (
-    <button type="button" data-testid="source-preview" onClick={onClose}>
+  default: ({
+    reference,
+    onClose,
+    backRef,
+  }: {
+    reference: SelectedReference;
+    onClose: () => void;
+    backRef: React.RefObject<HTMLButtonElement>;
+  }) => (
+    <button ref={backRef} type="button" data-testid="source-preview" onClick={onClose}>
       {reference.kind}
     </button>
   ),
@@ -188,12 +196,22 @@ test('opens a work order preview and returns to the same search', async () => {
   });
   setup();
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Door' } });
-  fireEvent.click(
-    await screen.findByRole('button', { name: 'com_ui_leaf_search_preview_source: Door repair' }),
-  );
+  const trigger = await screen.findByRole('button', {
+    name: 'com_ui_leaf_search_preview_source: Door repair',
+  });
+  const results = screen.getByRole('tabpanel');
+  results.scrollTop = 180;
+  fireEvent.click(trigger);
+  expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
   expect(screen.getByTestId('source-preview')).toHaveTextContent('work_order');
+  expect(screen.getByTestId('source-preview')).toHaveFocus();
+  results.scrollTop = 0;
   fireEvent.click(screen.getByTestId('source-preview'));
   expect(screen.getByRole('searchbox')).toHaveValue('Door');
+  expect(screen.getByRole('tabpanel')).toBe(results);
+  expect(results.scrollTop).toBe(180);
+  expect(trigger).toHaveFocus();
 });
 
 test('keeps the work order page and snapshot when returning from preview', async () => {

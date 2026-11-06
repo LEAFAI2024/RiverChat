@@ -1,5 +1,6 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
+import { OGDialog, OGDialogContent } from '@librechat/client';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import SearchSourcePreview from '../Input/Composer/SearchSourcePreview';
 import { WorkSelectionProvider, useWorkSelection } from './context';
@@ -92,11 +93,16 @@ test('previews a shared search result with the shared detail reader', () => {
     data: { task_id: 2124, name: 'Shared task details' },
   });
   render(
-    <SearchSourcePreview
-      reference={existingSearchTask}
-      onClose={jest.fn()}
-      onOpenSource={jest.fn()}
-    />,
+    <OGDialog open>
+      <OGDialogContent aria-describedby={undefined}>
+        <SearchSourcePreview
+          reference={existingSearchTask}
+          backRef={React.createRef<HTMLButtonElement>()}
+          onClose={jest.fn()}
+          onOpenSource={jest.fn()}
+        />
+      </OGDialogContent>
+    </OGDialog>,
   );
   expect(screen.getByText('Shared task details')).toBeInTheDocument();
   expect(mockUseSystemTask).toHaveBeenCalledWith('account-1', '764', 2124);
@@ -582,9 +588,9 @@ test('selects an exact WhatsApp chat without mistaking it for send approval', ()
   fireEvent.click(
     screen.getByRole('checkbox', { name: `Resident A-4-2, account ${accountId}, chat ${chatId}` }),
   );
-  expect(
-    screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' }),
-  ).toHaveTextContent(accountId);
+  const tray = screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' });
+  expect(tray).toHaveTextContent('Resident A-4-2');
+  expect(tray).not.toHaveTextContent(accountId);
   expect(screen.queryByRole('button', { name: /send/i })).toBeNull();
 });
 
@@ -691,9 +697,9 @@ test('adds a source-verified PMS contact by clicking its name', () => {
       name: 'com_ui_leaf_add_reference_to_chat: com_ui_leaf_work_type_group_user #162088: Chan Ee Lin',
     }),
   );
-  expect(
-    screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' }),
-  ).toHaveTextContent('com_ui_leaf_work_type_group_user #162088');
+  const tray = screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' });
+  expect(tray).toHaveTextContent('Chan Ee Lin');
+  expect(tray).not.toHaveTextContent('162088');
   expect(
     screen.getByRole('link', {
       name: 'com_ui_contacts_community_phone: +60164154938',
