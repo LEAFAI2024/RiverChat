@@ -60,10 +60,12 @@ export default function EmailSettings() {
     gateMessage = 'com_ui_leaf_roles_load_failed';
     retry = retryRoles;
     gateRole = 'alert';
-  } else if (waitingForRole || status.isLoading) {
+  } else if (waitingForRole) {
     gateMessage = 'com_ui_loading';
   } else if (!hasEmailAccess) {
     gateMessage = 'com_ui_email_access_required';
+  } else if (status.isLoading) {
+    gateMessage = 'com_ui_loading';
   } else if (status.isError) {
     gateMessage =
       getResponseStatus(status.error) === 403

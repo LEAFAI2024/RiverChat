@@ -51,9 +51,12 @@ beforeEach(() => {
 
 it('keeps the Email entry visible while withholding private data and connect controls without USE + READ', () => {
   mockCanReadEmail = false;
+  // React Query v4 reports isLoading for a disabled query without cached data.
+  mockStatus = { data: undefined, isLoading: true, isError: false };
   render(<EmailSettings />);
 
   expect(screen.getByText('com_ui_email_access_required')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_loading')).not.toBeInTheDocument();
   expect(screen.queryByTestId('private-mailbox-connection')).not.toBeInTheDocument();
   expect(mockStatusArgs).toEqual(['user-1', false]);
 });
