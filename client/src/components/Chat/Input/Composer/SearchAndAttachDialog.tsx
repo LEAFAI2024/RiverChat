@@ -51,10 +51,12 @@ export default function SearchAndAttachDialog({
   open,
   onOpenChange,
   conversationId,
+  onReferencesSelected,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   conversationId?: string;
+  onReferencesSelected: (references: SelectedReference[]) => void;
 }) {
   const localize = useLocalize();
   const navigate = useNavigate();
@@ -224,6 +226,7 @@ export default function SearchAndAttachDialog({
       return;
     }
     additions.forEach((reference) => selection.toggle(reference));
+    if (additions.length > 0) onReferencesSelected(additions);
     changeOpen(false);
   };
 
@@ -274,6 +277,7 @@ export default function SearchAndAttachDialog({
       return;
     }
     selection.toggle(reference);
+    onReferencesSelected([reference]);
     changeOpen(false);
   };
   let selectionErrorMessage: string | undefined;

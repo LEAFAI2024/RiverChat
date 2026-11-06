@@ -23,6 +23,7 @@ import type { TChatProject, TMessage, TConversation } from 'librechat-data-provi
 import type { SetterOrUpdater } from 'recoil';
 import type { ExtendedFile, FileSetter, ConvoGenerator, TAskFunction } from '~/common';
 import type { QueuedMessageContext } from '~/hooks/Chat/useSteering';
+import type { SelectedReference } from '../Selection/work';
 import {
   cn,
   getModelSpec,
@@ -58,6 +59,7 @@ import {
   PendingToolApprovalButton,
   PendingToolApprovalPanel,
 } from '~/components/Chat/approval/Review';
+import { appendSelectedReferenceLabels, withSelectedReferences } from '../Selection/work';
 import { LeafComposerScopeRecovery } from '~/data-provider/Leaf/composer-provider';
 import { NaturalVoiceProvider, useNaturalVoice } from '~/voice/Provider';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
@@ -68,7 +70,6 @@ import AskUserQuestionPopover from './AskUserQuestionPopover';
 import useComposerItems from '~/hooks/Input/useComposerItems';
 import useAttachTarget from '~/hooks/Input/useAttachTarget';
 import { getComposerActionState } from './Composer/actions';
-import { withSelectedReferences } from '../Selection/work';
 import Hints, { composerHintId } from './Composer/Hints';
 import PastedTextDialog from './Files/PastedTextDialog';
 import DuringRunSendButton from './DuringRunSendButton';
@@ -570,6 +571,17 @@ const ChatForm = memo(function ChatForm({
     ),
   });
 
+  const insertSelectedReferences = useCallback(
+    (references: SelectedReference[]) => {
+      if (composerReserved || disableInputs) return;
+      const draft = methods.getValues('text') ?? '';
+      const next = appendSelectedReferenceLabels(draft, references);
+      if (next === draft) return;
+      methods.setValue('text', next, { shouldDirty: true, shouldValidate: true });
+      settleText(next);
+    },
+    [composerReserved, disableInputs, methods, settleText],
+  );
   const textValue = useWatch({ control: methods.control, name: 'text' });
   const hasComposerDraft = (textValue?.trim() ?? '') !== '' || submittableFileCount > 0;
 
@@ -1042,6 +1054,7 @@ const ChatForm = memo(function ChatForm({
                 observeToolAuthorization={showTools}
               >
                 <Bar
+                  onReferencesSelected={insertSelectedReferences}
                   index={index}
                   isRTL={isRTL}
                   disabled={disableInputs}

@@ -5,6 +5,7 @@ import { IconButton, TooltipAnchor, SendIcon } from '@librechat/client';
 import type { TConversation, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
 import type { PaletteEntry, PaletteMode } from '~/hooks/Input/usePaletteEntries';
 import type { ExtendedFile, FileSetter, MenuItemProps } from '~/common';
+import type { SelectedReference } from '../../Selection/work';
 import type { Dictation } from '~/hooks/Input/useDictation';
 import usePaletteEntries from '~/hooks/Input/usePaletteEntries';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
@@ -211,6 +212,7 @@ interface BarProps {
   actionSlot: React.ReactNode;
   /** Owned by `ChatForm`, which also paints the trace over the textarea. */
   dictation: Dictation;
+  onReferencesSelected: (references: SelectedReference[]) => void;
 }
 
 /**
@@ -243,6 +245,7 @@ function Bar({
   textSlot,
   actionSlot,
   dictation,
+  onReferencesSelected,
 }: BarProps) {
   const localize = useLocalize();
   const context = useBadgeRowContext();
@@ -462,6 +465,7 @@ function Bar({
           )}
         >
           <Attach
+            onReferencesSelected={onReferencesSelected}
             index={index}
             disabled={disabled}
             dictating={dictating}

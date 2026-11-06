@@ -89,19 +89,24 @@ function SeedSelection({ references }: { references?: SelectedReference[] }) {
 
 function setup(seed?: SelectedReference | SelectedReference[]) {
   const onOpenChange = jest.fn();
+  const onReferencesSelected = jest.fn();
   let references: SelectedReference[] | undefined;
   if (Array.isArray(seed)) references = seed;
   else if (seed) references = [seed];
   const view = render(
     <MemoryRouter>
       <WorkSelectionProvider>
-        <SearchAndAttachDialog open onOpenChange={onOpenChange} />
+        <SearchAndAttachDialog
+          open
+          onOpenChange={onOpenChange}
+          onReferencesSelected={onReferencesSelected}
+        />
         <SeedSelection references={references} />
         <SelectionSummary />
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
-  return { ...view, onOpenChange };
+  return { ...view, onOpenChange, onReferencesSelected };
 }
 
 beforeEach(() => {
@@ -148,10 +153,13 @@ test('selects a work order from the authorized group search', async () => {
       page: { hasMore: false, snapshotToken: 'a'.repeat(64) },
     },
   });
-  setup();
+  const { onReferencesSelected } = setup();
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Door' } });
   fireEvent.click(await screen.findByText('Door repair'));
   expect(screen.getByTestId('selected-references')).toHaveTextContent('system:work_order:1201');
+  expect(onReferencesSelected).toHaveBeenCalledWith([
+    expect.objectContaining({ kind: 'work_order', id: 1201, label: 'Door repair' }),
+  ]);
 });
 
 test('passes the snapshot token to the next page and restarts after a changed snapshot', async () => {
@@ -252,13 +260,38 @@ test('clears pending references when the LEAF session is locked', async () => {
       page: { hasMore: false },
     },
   });
-  setup();
+  const { onReferencesSelected } = setup();
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Door' } });
   fireEvent.click(await screen.findByRole('button', { name: 'com_ui_select Door repair' }));
   expect(screen.getByRole('button', { name: /com_ui_add/ })).toBeInTheDocument();
   fireEvent(window, new Event('leaf:lock'));
   expect(screen.queryByRole('button', { name: /com_ui_add/ })).toBeNull();
   expect(screen.getByTestId('selected-references')).not.toHaveTextContent('system:work_order:1201');
+  expect(onReferencesSelected).not.toHaveBeenCalled();
+});
+
+test('passes checked results to the draft together only after confirmation', async () => {
+  mockOrders.mockReturnValue({
+    isLoading: false,
+    data: {
+      orders: [
+        { id: 1201, groupId: '764', title: 'Door repair' },
+        { id: 1202, groupId: '764', title: 'Door replacement' },
+      ],
+      page: { hasMore: false },
+    },
+  });
+  const { onReferencesSelected } = setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Door' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_select Door repair' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_select Door replacement' }));
+  expect(onReferencesSelected).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_add (2)' }));
+  expect(onReferencesSelected).toHaveBeenCalledTimes(1);
+  expect(onReferencesSelected).toHaveBeenCalledWith([
+    expect.objectContaining({ id: 1201 }),
+    expect.objectContaining({ id: 1202 }),
+  ]);
 });
 
 test('keeps the task page when returning from preview', async () => {

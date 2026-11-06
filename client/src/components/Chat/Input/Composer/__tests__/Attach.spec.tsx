@@ -29,6 +29,7 @@ function Composer({ dictating, disabled, canAttach, onCancel, onSubmit }: Contro
           }}
         >
           <Attach
+            onReferencesSelected={jest.fn()}
             index={0}
             conversationId="native-attachments"
             conversation={null}

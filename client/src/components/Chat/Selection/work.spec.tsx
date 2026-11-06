@@ -4,6 +4,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { WorkReference } from './work';
 import {
+  appendSelectedReferenceLabels,
   withSelectedReferences,
   referencesFromTool,
   referencesFromAssistantMessage as assistantEvidence,
@@ -13,6 +14,26 @@ import {
 } from './work';
 import { WorkSelectionProvider, useWorkSelection } from './context';
 import { legacyWorkOutput } from 'test/workLegacy';
+
+test('adds editable source names while keeping scoped IDs out of the draft', () => {
+  const references = [
+    { kind: 'whatsapp_chat', accountId: 'private-1', chatId: 'chat-2', label: '賴先生' },
+    {
+      kind: 'work_order',
+      groupId: '764',
+      id: 1201,
+      sourceId: 'system:work_order:1201',
+      label: 'Door repair',
+    },
+  ] as const;
+  const draft = appendSelectedReferenceLabels('請比較', [...references]);
+  expect(draft).toBe('請比較\n賴先生\nDoor repair');
+  expect(appendSelectedReferenceLabels(draft, [...references])).toBe(draft);
+  expect(withSelectedReferences(draft, [...references])).toContain(
+    '- Personal WhatsApp account private-1, chat chat-2',
+  );
+  expect(withSelectedReferences(draft, [...references])).toContain('- Group 764, Work Order #1201');
+});
 
 const referencesFromAssistantMessage = (...args: Parameters<typeof assistantEvidence>) =>
   assistantEvidence(...args).references;

@@ -2,6 +2,7 @@ import { useRef, useState, useEffect } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { Plus, Search, X } from 'lucide-react';
 import { DropdownPopup, FileUpload, IconButton, TooltipAnchor } from '@librechat/client';
+import type { SelectedReference } from '../../Selection/work';
 import { SharePointPickerDialog } from '~/components/SharePoint';
 import SearchAndAttachDialog from './SearchAndAttachDialog';
 import useAttachItems from '~/hooks/Input/useAttachItems';
@@ -16,6 +17,7 @@ type AttachProps = Parameters<typeof useAttachItems>[0] & {
   dictating: boolean;
   onCancel: () => void;
   onOpened?: () => void;
+  onReferencesSelected: (references: SelectedReference[]) => void;
 };
 
 const getMainLandmark = () => document.querySelector<HTMLElement>('main');
@@ -27,6 +29,7 @@ export default function Attach({
   dictating,
   onCancel,
   onOpened,
+  onReferencesSelected,
   ...params
 }: AttachProps) {
   const localize = useLocalize();
@@ -118,6 +121,7 @@ export default function Attach({
         onCapture={attach.onCameraPhoto}
       />
       <SearchAndAttachDialog
+        onReferencesSelected={onReferencesSelected}
         open={searchOpen}
         onOpenChange={setSearchOpen}
         conversationId={params.conversationId}

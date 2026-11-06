@@ -591,7 +591,7 @@ export function selectableWorkReferences(evidence: WorkReferenceEvidence): WorkR
     .map(([, reference]) => reference);
 }
 
-/** A readable, editable marker inserted into the draft when a search result is chosen. */
+/** Recognizes the identifier-bearing markers stored by older drafts. */
 export function selectedReferenceDraftText(reference: SelectedReference): string {
   if (reference.kind === 'whatsapp_chat')
     return `[WhatsApp chat: ${reference.label} · account ${reference.accountId} · chat ${reference.chatId}]`;
@@ -606,6 +606,24 @@ export function selectedReferenceDraftText(reference: SelectedReference): string
   if (reference.kind === 'resident')
     return `[Resident: ${reference.label} · ID ${reference.id} · House ID ${reference.houseId} · Group ${reference.groupId}]`;
   return `[Contact: ${reference.label} · User ID ${reference.id} · Group ${reference.groupId}]`;
+}
+
+/** Keep the editable display text separate from the scoped source identity. */
+export function appendSelectedReferenceLabels(
+  draft: string,
+  references: SelectedReference[],
+): string {
+  const labels = new Set(draft.split('\n'));
+  const additions: string[] = [];
+  for (const reference of references) {
+    const name = displayReferenceName(reference.label).replace(/\s+/g, ' ');
+    if (!name || labels.has(name)) continue;
+    labels.add(name);
+    additions.push(name);
+  }
+  if (additions.length === 0) return draft;
+  const separator = draft && !draft.endsWith('\n') ? '\n' : '';
+  return draft + separator + additions.join('\n');
 }
 
 /** Selected references are sent as explicit IDs, never as guessed identities. */
