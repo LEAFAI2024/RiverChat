@@ -4,7 +4,9 @@ import { CSSTransition } from 'react-transition-group';
 import { composerOverlayCountFamily } from '~/components/Chat/Input/overlay';
 import ScrollToBottom from '~/components/Messages/ScrollToBottom';
 
-const intersectionThreshold = 0.85;
+// The observed messages-end marker has zero height. A positive ratio threshold
+// can never reliably represent its visibility, so use intersection itself.
+const intersectionThreshold = 0;
 const visibilityDebounceRate = 150;
 
 /**

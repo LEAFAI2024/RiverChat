@@ -68,10 +68,8 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
    * state never re-renders the message tree host) and reports intersection back
    * through this callback.
    *
-   * It reports only. The sentinel it watches has no height and is observed at a
-   * 0.85 threshold, a ratio a zero-area box cannot reach, so it flickers while an
-   * answer streams. Letting it decide whether to ride the stream is what made the
-   * thread attach and detach on its own.
+   * It reports visibility only. Whether the thread follows streaming content is
+   * controlled by the reader's scroll state, not by this observer.
    */
   const handleNearBottomChange = useCallback((isNearBottom: boolean) => {
     isNearBottomRef.current = isNearBottom;

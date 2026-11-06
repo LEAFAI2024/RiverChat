@@ -24,13 +24,15 @@ class MockIntersectionObserver {
   }
 
   callback: IntersectionObserverCallback;
+  options?: IntersectionObserverInit;
   observe = jest.fn();
   unobserve = jest.fn();
   disconnect = jest.fn();
   takeRecords = jest.fn(() => []);
 
-  constructor(callback: IntersectionObserverCallback) {
+  constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
     this.callback = callback;
+    this.options = options;
     MockIntersectionObserver.instances.push(this);
   }
 
@@ -102,8 +104,23 @@ describe('ScrollButton', () => {
     renderButton();
     expect(button()).toBeNull();
 
+    expect(MockIntersectionObserver.last().options?.threshold).toBe(0);
     scrollAway();
     expect(button()).toBeInTheDocument();
+  });
+
+  it('stays hidden when the zero-height thread end intersects the viewport', () => {
+    renderButton();
+    scrollAway();
+    expect(button()).toBeInTheDocument();
+
+    act(() => {
+      MockIntersectionObserver.last().trigger(true);
+      jest.advanceTimersByTime(VISIBILITY_DEBOUNCE + 1);
+    });
+    finishExit();
+
+    expect(button()).toBeNull();
   });
 
   /* A pause panel floats up from the composer over the same corner; rather
