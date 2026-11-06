@@ -75,6 +75,7 @@ export * from './keys';
 /* api call helpers */
 export * from './headers-helpers';
 export * from './auth-lifetime';
+export * from './private-email-search';
 export {
   loginPage,
   registerPage,

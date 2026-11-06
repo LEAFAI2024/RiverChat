@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Check, ListTodo, MessageCircle, Search, UserRound, X } from 'lucide-react';
+import {
+  ArrowRight,
+  Check,
+  ListTodo,
+  Mail,
+  MessageCircle,
+  Search,
+  UserRound,
+  X,
+} from 'lucide-react';
 import {
   Button,
   Input,
@@ -33,8 +42,9 @@ import { displayReferenceName } from '../../Selection/work';
 import { useWorkSelection } from '../../Selection/context';
 import useLocalize from '../../../../hooks/useLocalize';
 import SearchSourcePreview from './SearchSourcePreview';
+import EmailSearch from './EmailSearch';
 
-type Tab = 'all' | 'contacts' | 'tasks' | 'whatsapp';
+type Tab = 'all' | 'contacts' | 'tasks' | 'whatsapp' | 'email';
 type OrderPage = { scope: string; offset: number; snapshotToken?: string };
 
 export default function SearchAndAttachDialog({
@@ -68,7 +78,9 @@ export default function SearchAndAttachDialog({
     view?.room?.state === 'READY' && view.room.type === 'single'
       ? view.room.groupIds[0]
       : undefined;
-  const [tab, setTab] = useState<Tab>('all');
+  const [requestedTab, setTab] = useState<Tab>('all');
+  const emailUserId = user?.provider === 'leaf' ? user.id : undefined;
+  const tab = requestedTab === 'email' && !emailUserId ? 'all' : requestedTab;
   const [query, setQuery] = useState('');
   const [selectionError, setSelectionError] = useState<
     'scope' | 'whatsapp_limit' | 'selection_limit' | 'editor_blocked' | 'unavailable' | null
@@ -97,6 +109,7 @@ export default function SearchAndAttachDialog({
     contacts: null,
     tasks: null,
     whatsapp: null,
+    email: null,
   });
   const changeOpen = (next: boolean) => {
     if (!next) {
@@ -270,6 +283,9 @@ export default function SearchAndAttachDialog({
     { id: 'tasks', label: localize('com_ui_leaf_search_tasks'), Icon: ListTodo },
     { id: 'whatsapp', label: localize('com_ui_leaf_search_whatsapp'), Icon: MessageCircle },
   ];
+  if (emailUserId) {
+    tabs.push({ id: 'email', label: localize('com_ui_email_title'), Icon: Mail });
+  }
   return (
     <>
       <Dialog open={open && !sourcePreview} onOpenChange={changeOpen}>
@@ -295,16 +311,18 @@ export default function SearchAndAttachDialog({
                 <X className="size-4" aria-hidden="true" />
               </Button>
             </div>
-            <div className="border-border-medium bg-surface-primary focus-within:border-border-heavy flex min-h-12 items-center gap-3 rounded-xl border px-3 shadow-sm transition-colors">
-              <Search className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-              <Input
-                role="searchbox"
-                aria-label={localize('com_ui_leaf_search_placeholder')}
-                placeholder={localize('com_ui_leaf_search_placeholder')}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </div>
+            {tab !== 'email' && (
+              <div className="border-border-medium bg-surface-primary focus-within:border-border-heavy flex min-h-12 items-center gap-3 rounded-xl border px-3 shadow-sm transition-colors">
+                <Search className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+                <Input
+                  role="searchbox"
+                  aria-label={localize('com_ui_leaf_search_placeholder')}
+                  placeholder={localize('com_ui_leaf_search_placeholder')}
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </div>
+            )}
             <div
               className="flex gap-1 overflow-x-auto pb-1"
               role="tablist"
@@ -356,7 +374,8 @@ export default function SearchAndAttachDialog({
                   {selectionErrorMessage}
                 </p>
               )}
-              {query.trim().length > 0 && (
+              {tab === 'email' && open && emailUserId && <EmailSearch userId={emailUserId} />}
+              {tab !== 'email' && query.trim().length > 0 && (
                 <>
                   {tab === 'all' && (
                     <div className="divide-y">
@@ -481,7 +500,7 @@ export default function SearchAndAttachDialog({
                 </>
               )}
             </div>
-            {pendingReferences.length > 0 && (
+            {tab !== 'email' && pendingReferences.length > 0 && (
               <div className="border-border-light flex shrink-0 items-center justify-between gap-3 border-t pt-3">
                 <span className="text-text-secondary text-sm" aria-live="polite">
                   {pendingReferences.length}

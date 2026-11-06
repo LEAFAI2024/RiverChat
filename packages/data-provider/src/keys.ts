@@ -1,4 +1,5 @@
 export enum QueryKeys {
+  leafPrivateEmailSearch = 'leafPrivateEmailSearch',
   leafRcAccounts = 'leafRcAccounts',
   leafRcEnsure = 'leafRcEnsure',
   leafRcAuto = 'leafRcAuto',
