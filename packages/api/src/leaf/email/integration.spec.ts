@@ -289,6 +289,9 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
         tenantStorage.run(actor, () => methods.readCredential(actor, mailbox, revision)),
       readProvider: provider,
       selectMailbox: async () => id,
+      signInBridgeKey: Buffer.alloc(32, 8),
+      issueSignInTicket: async () => ({ ticket: `${id}.${'a'.repeat(43)}` }),
+      redeemSignInTicket: async () => null,
     });
     const app = express();
     app.use('/mailboxes', runtime.mailboxesRouter);

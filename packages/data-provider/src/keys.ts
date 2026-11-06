@@ -11,6 +11,7 @@ export enum QueryKeys {
   whatsappCompanySetup = 'whatsappCompanySetup',
   leafPrivateEmailMailboxes = 'leafPrivateEmailMailboxes',
   leafPrivateEmailStatus = 'leafPrivateEmailStatus',
+  leafEmailSignInTicket = 'leafEmailSignInTicket',
   messagePageCursor = 'messagePageCursor',
   messagePageNewerCursor = 'messagePageNewerCursor',
   messageRecentIds = 'messageRecentIds',
@@ -179,6 +180,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  leafEmailSignInTicket = 'leafEmailSignInTicket',
   submitWorkOrder = 'submitWorkOrder',
   createTodo = 'createTodo',
   createNotebook = 'createNotebook',

@@ -1,10 +1,34 @@
+import { createHmac, hkdfSync } from 'node:crypto';
 import type { PrivateEmailHostDependencies } from './hostOptions';
 import type { PrivateEmailActor } from './private';
+import { createPrivateEmailCredentialVault } from './credential';
 import { createPrivateEmailHostOptions } from './hostOptions';
+import { sealPrivateEmailBundle } from './credentialBundle';
 
 const owner = { tenantId: 'tenant', userId: 'owner' };
 const mailboxId = '0123456789abcdef01234567';
 const credentialKey = Buffer.alloc(32, 7).toString('base64url');
+const signInBridgeKey = Buffer.alloc(32, 8).toString('base64url');
+
+function readinessResponse(url: URL): Response {
+  const challenge = url.searchParams.get('challenge') ?? '';
+  const hmacKey = Buffer.from(
+    hkdfSync(
+      'sha256',
+      Buffer.from(signInBridgeKey, 'base64url'),
+      '',
+      'leaf-email-roundcube-bridge-v1/hmac',
+      32,
+    ),
+  );
+  const signature = createHmac('sha256', hmacKey)
+    .update(`GET\nriverchat_signin_status\n${challenge}\nready`)
+    .digest('hex');
+  return new Response(JSON.stringify({ ready: true, version: 1, challenge, signature }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
 
 function setup(overrides: Partial<PrivateEmailHostDependencies> = {}) {
   const ownerRuns: Array<{ tenantId: string; userId: string }> = [];
@@ -22,10 +46,14 @@ function setup(overrides: Partial<PrivateEmailHostDependencies> = {}) {
     find: async () => null,
     list: async () => listedMailboxes,
     readCredential: async () => null,
+    issueSignInTicket: async () => false,
+    consumeSignInTicket: async () => null,
   };
   const dependencies = {
     roundcubeUrl: 'https://mail.example.test/',
     credentialKey,
+    signInBridgeKey,
+    fetch: jest.fn((url: URL) => Promise.resolve(readinessResponse(url))),
     runAsOwner,
     privateMailboxes,
     newMailboxId: () => mailboxId,
@@ -48,6 +76,7 @@ it('disables mailbox integration only when both server settings are absent', () 
     createPrivateEmailHostOptions({
       roundcubeUrl: undefined,
       credentialKey: undefined,
+      signInBridgeKey: undefined,
       runAsOwner: async (_owner, operation) => operation(),
       privateMailboxes: setup().privateMailboxes,
       newMailboxId: () => mailboxId,
@@ -62,6 +91,16 @@ it('fails fast when only one required deployment setting exists', () => {
   expect(() => createPrivateEmailHostOptions(dependencies)).toThrow(
     'LEAF_EMAIL_CONFIGURATION_INCOMPLETE',
   );
+});
+
+it('requires an independent 32-byte Roundcube bridge key', () => {
+  const { dependencies } = setup({ signInBridgeKey: undefined });
+  expect(() => createPrivateEmailHostOptions(dependencies)).toThrow(
+    'LEAF_EMAIL_CONFIGURATION_INCOMPLETE',
+  );
+  expect(() =>
+    createPrivateEmailHostOptions({ ...dependencies, signInBridgeKey: 'invalid' }),
+  ).toThrow('LEAF_EMAIL_SIGN_IN_BRIDGE_KEY_INVALID');
 });
 
 it('keeps AI reads disabled until a verified private-context contract exists', async () => {
@@ -105,4 +144,164 @@ it('runs mailbox reads in verified owner context and selects the mailbox from a 
     runtime.selectMailbox(request as unknown as Parameters<typeof runtime.selectMailbox>[0]),
   ).resolves.toBe(mailboxId);
   expect(request.get).toHaveBeenCalledWith('X-Leaf-Private-Mailbox-Id');
+});
+
+it('issues a bounded opaque sign-in ticket and redeems only its atomic mailbox credential', async () => {
+  const sealedCredential = sealPrivateEmailBundle(
+    createPrivateEmailCredentialVault(Buffer.alloc(32, 7)),
+    { ...owner, mailboxId },
+    'owner@example.test',
+    'mailbox-secret',
+    {
+      username: 'imap-owner',
+      storageHost: 'imap.example.test',
+      storagePort: 993,
+      storageSecurity: 'ssl',
+    },
+  );
+  const issueSignInTicket = jest.fn().mockResolvedValue(true);
+  const consumeSignInTicket = jest
+    .fn()
+    .mockResolvedValueOnce({
+      id: mailboxId,
+      tenantId: owner.tenantId,
+      ownerUserId: owner.userId,
+      emailAddress: 'owner@example.test',
+      authMode: 'password',
+      active: true,
+      revision: 1,
+      sealedCredential,
+    })
+    .mockResolvedValue(null);
+  const privateMailboxes: PrivateEmailHostDependencies['privateMailboxes'] = {
+    create: async () => ({
+      id: mailboxId,
+      ...owner,
+      ownerUserId: owner.userId,
+      emailAddress: 'owner@example.test',
+      authMode: 'password',
+      active: true,
+      revision: 1,
+    }),
+    find: async () => ({
+      id: mailboxId,
+      ...owner,
+      ownerUserId: owner.userId,
+      emailAddress: 'owner@example.test',
+      authMode: 'password',
+      active: true,
+      revision: 1,
+    }),
+    list: async () => [],
+    readCredential: async () => ({
+      emailAddress: 'owner@example.test',
+      authMode: 'password',
+      sealedCredential,
+      revision: 1,
+    }),
+    issueSignInTicket,
+    consumeSignInTicket,
+  };
+  const { dependencies } = setup({ privateMailboxes });
+  const runtime = createPrivateEmailHostOptions(dependencies)!;
+  const actor: PrivateEmailActor = {
+    ...owner,
+    sessionId: 'session',
+    surface: 'human',
+    projectId: null,
+  };
+
+  const issued = await runtime.issueSignInTicket(actor, mailboxId);
+  expect(issued.ticket).toMatch(/^[a-f0-9]{24}\.[A-Za-z0-9_-]{43}$/);
+  expect(issueSignInTicket).toHaveBeenCalledWith(
+    owner,
+    mailboxId,
+    1,
+    expect.stringMatching(/^[a-f0-9]{64}$/),
+    expect.any(Date),
+  );
+  await expect(runtime.redeemSignInTicket(issued.ticket)).resolves.toEqual({
+    emailAddress: 'owner@example.test',
+    username: 'imap-owner',
+    password: 'mailbox-secret',
+    storageHost: 'imap.example.test',
+    storagePort: 993,
+    storageSecurity: 'ssl',
+  });
+  expect(consumeSignInTicket).toHaveBeenCalledWith(
+    mailboxId,
+    expect.stringMatching(/^[a-f0-9]{64}$/),
+    expect.any(Date),
+  );
+  await expect(runtime.redeemSignInTicket(issued.ticket)).resolves.toBeNull();
+});
+
+it('does not issue a ticket until the Roundcube sign-in plugin is ready', async () => {
+  const issueSignInTicket = jest.fn().mockResolvedValue(true);
+  const sealedCredential = sealPrivateEmailBundle(
+    createPrivateEmailCredentialVault(Buffer.alloc(32, 7)),
+    { ...owner, mailboxId },
+    'owner@example.test',
+    'mailbox-secret',
+    {
+      username: 'imap-owner',
+      storageHost: 'imap.example.test',
+      storagePort: 993,
+      storageSecurity: 'ssl',
+    },
+  );
+  const privateMailboxes: PrivateEmailHostDependencies['privateMailboxes'] = {
+    create: async () => {
+      throw new Error('NOT_USED');
+    },
+    find: async () => ({
+      id: mailboxId,
+      ...owner,
+      ownerUserId: owner.userId,
+      emailAddress: 'owner@example.test',
+      authMode: 'password',
+      active: true,
+      revision: 1,
+    }),
+    list: async () => [],
+    readCredential: async () => ({
+      emailAddress: 'owner@example.test',
+      authMode: 'password',
+      sealedCredential,
+      revision: 1,
+    }),
+    issueSignInTicket,
+    consumeSignInTicket: async () => null,
+  };
+  const { dependencies } = setup({
+    privateMailboxes,
+    fetch: jest
+      .fn()
+      .mockResolvedValue(new Response('<html>Roundcube login</html>', { status: 200 })),
+  });
+  const runtime = createPrivateEmailHostOptions(dependencies)!;
+  const actor: PrivateEmailActor = {
+    ...owner,
+    sessionId: 'session',
+    surface: 'human',
+    projectId: null,
+  };
+
+  await expect(runtime.issueSignInTicket(actor, mailboxId)).rejects.toThrow(
+    'EMAIL_SIGN_IN_UNAVAILABLE',
+  );
+  expect(issueSignInTicket).not.toHaveBeenCalled();
+});
+
+it('bounds the Roundcube readiness response before parsing it', async () => {
+  const { dependencies } = setup({
+    fetch: jest.fn().mockResolvedValue(
+      new Response('x'.repeat(513), {
+        status: 200,
+        headers: { 'Content-Length': '513' },
+      }),
+    ),
+  });
+  const runtime = createPrivateEmailHostOptions(dependencies)!;
+  await expect(runtime.isSignInBridgeReady()).resolves.toBe(false);
 });

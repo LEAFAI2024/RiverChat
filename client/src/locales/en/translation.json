@@ -38,6 +38,7 @@
   "com_ui_email_roundcube_identity_mismatch": "Roundcube is signed in to a mailbox that is not connected to your LEAF AI Assistant account. Its contents are hidden.",
   "com_ui_email_roundcube_session_changed": "The Roundcube mailbox changed. Its contents are hidden until the account is checked again.",
   "com_ui_email_roundcube_unavailable": "The Roundcube email page did not respond. Try again or ask your administrator to check the service.",
+  "com_ui_email_roundcube_signin_failed": "Email could not sign in securely. Retry or ask your administrator to check the connection.",
   "com_ui_email_roundcube_retry": "Retry email",
   "com_ui_email_no_folders": "No email folders are available.",
   "com_ui_email_no_messages": "This folder has no messages.",

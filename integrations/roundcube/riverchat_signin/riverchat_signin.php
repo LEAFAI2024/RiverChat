@@ -1,0 +1,277 @@
+<?php
+
+/** Creates a native Roundcube session from a one-time RiverChat ticket. */
+class riverchat_signin extends rcube_plugin
+{
+    const REDEEM_URL = 'http://api:33080/api/auth/leaf/email/private/session-tickets/redeem';
+    const BRIDGE_STATUS_URL = 'http://api:33080/api/auth/leaf/email/private/session-tickets/redeem/bridge-status';
+
+    public function init()
+    {
+        $this->load_config();
+        $this->register_action('plugin.riverchat_signin', [$this, 'signIn']);
+        $this->register_action('plugin.riverchat_signin_status', [$this, 'status']);
+    }
+
+    /** Readiness probe: never falls through to Roundcube's interactive login form. */
+    public function status()
+    {
+        $this->noStore();
+        header('Content-Type: application/json; charset=UTF-8');
+        $bridgeKey = $this->decodeBridgeKey((string) getenv('ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY'));
+        $challenge = rcube_utils::get_input_string('challenge', rcube_utils::INPUT_GET);
+        $ready = function_exists('curl_init')
+            && function_exists('openssl_decrypt')
+            && function_exists('hash_hkdf')
+            && is_string($bridgeKey)
+            && is_string($challenge)
+            && preg_match('/^[A-Za-z0-9_-]{43}$/D', $challenge)
+            && $this->apiBridgeReady($bridgeKey, $challenge);
+        http_response_code($ready ? 200 : 503);
+        $payload = ['ready' => (bool) $ready, 'version' => 1];
+        if ($ready) {
+            $hmacKey = $this->deriveBridgeKey($bridgeKey, 'hmac');
+            $payload['challenge'] = $challenge;
+            $payload['signature'] = hash_hmac(
+                'sha256',
+                "GET\nriverchat_signin_status\n" . $challenge . "\nready",
+                $hmacKey,
+            );
+        }
+        echo json_encode($payload);
+        exit;
+    }
+
+    public function signIn()
+    {
+        $rcmail = rcmail::get_instance();
+        $this->noStore();
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
+            || !$this->validParentOrigin($rcmail)
+        ) {
+            $this->fail($rcmail, 403);
+        }
+
+        $ticket = rcube_utils::get_input_string('ticket', rcube_utils::INPUT_POST);
+        if (!is_string($ticket)
+            || !preg_match('/^[a-f0-9]{24}\.[A-Za-z0-9_-]{43}$/D', $ticket)
+        ) {
+            $this->fail($rcmail, 400);
+        }
+
+        $credential = $this->redeem($ticket);
+        if (!$credential) {
+            $this->fail($rcmail, 503);
+        }
+
+        if (!empty($_SESSION['user_id'])) {
+            $rcmail->kill_session();
+        }
+
+        $security = $credential['storageSecurity'];
+        $host = $security . '://' . $credential['storageHost'] . ':' . $credential['storagePort'];
+        if (!$rcmail->login($credential['username'], $credential['password'], $host, false)) {
+            $this->fail($rcmail, 503);
+        }
+
+        $rcmail->session->remove('temp');
+        $rcmail->session->regenerate_id(false);
+        $rcmail->session->set_auth_cookie();
+        $rcmail->log_login();
+        $rcmail->output->redirect(['_task' => 'mail', '_mbox' => 'INBOX'], 0, true);
+    }
+
+    private function validParentOrigin($rcmail)
+    {
+        $origin = $_SERVER['HTTP_ORIGIN'] ?? null;
+        $allowed = $rcmail->config->get('riverchat_session_parent_origins', []);
+        return is_string($origin) && is_array($allowed) && in_array($origin, $allowed, true);
+    }
+
+    private function redeem($ticket)
+    {
+        if (!function_exists('curl_init') || !function_exists('openssl_decrypt')) {
+            return null;
+        }
+
+        $bridgeKey = $this->decodeBridgeKey((string) getenv('ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY'));
+        if (!is_string($bridgeKey)) {
+            return null;
+        }
+
+        $curl = curl_init(self::REDEEM_URL);
+        if ($curl === false) {
+            return null;
+        }
+        $payload = json_encode(['ticket' => $ticket], JSON_UNESCAPED_SLASHES);
+        if (!is_string($payload)) {
+            return null;
+        }
+        $timestamp = (string) time();
+        $message = "POST\n/api/auth/leaf/email/private/session-tickets/redeem\n"
+            . $timestamp . "\n" . $ticket;
+        $signature = hash_hmac('sha256', $message, $this->deriveBridgeKey($bridgeKey, 'hmac'));
+        curl_setopt_array($curl, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $payload,
+            CURLOPT_HTTPHEADER => [
+                'Content-Type: application/json',
+                'Accept: application/json',
+                'X-Roundcube-Bridge-Timestamp: ' . $timestamp,
+                'X-Roundcube-Bridge-Signature: ' . $signature,
+            ],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_CONNECTTIMEOUT => 3,
+            CURLOPT_TIMEOUT => 10,
+        ]);
+        $body = curl_exec($curl);
+        $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+        curl_close($curl);
+        if (!is_string($body) || $status !== 200 || strlen($body) > 8192) {
+            return null;
+        }
+
+        $envelope = json_decode($body, true);
+        if (!is_array($envelope)
+            || ($envelope['version'] ?? null) !== 1
+            || !isset($envelope['iv'], $envelope['tag'], $envelope['ciphertext'])
+            || !is_string($envelope['iv'])
+            || !is_string($envelope['tag'])
+            || !is_string($envelope['ciphertext'])
+        ) {
+            return null;
+        }
+        $iv = $this->decodeBase64Url($envelope['iv']);
+        $tag = $this->decodeBase64Url($envelope['tag']);
+        $ciphertext = $this->decodeBase64Url($envelope['ciphertext']);
+        if (!is_string($iv) || strlen($iv) !== 12 || !is_string($tag) || strlen($tag) !== 16
+            || !is_string($ciphertext) || $ciphertext === ''
+        ) {
+            return null;
+        }
+        $plaintext = openssl_decrypt(
+            $ciphertext,
+            'aes-256-gcm',
+            $this->deriveBridgeKey($bridgeKey, 'encryption'),
+            OPENSSL_RAW_DATA,
+            $iv,
+            $tag,
+        );
+        if (!is_string($plaintext)) {
+            return null;
+        }
+        $value = json_decode($plaintext, true);
+        if (!is_array($value)
+            || !isset($value['emailAddress'], $value['username'], $value['password'], $value['storageHost'], $value['storagePort'], $value['storageSecurity'])
+            || !is_string($value['emailAddress'])
+            || !filter_var($value['emailAddress'], FILTER_VALIDATE_EMAIL)
+            || !is_string($value['username']) || $value['username'] === ''
+            || !is_string($value['password']) || $value['password'] === ''
+            || !is_string($value['storageHost']) || !preg_match('/^[A-Za-z0-9.-]+$/D', $value['storageHost'])
+            || !is_int($value['storagePort']) || $value['storagePort'] < 1 || $value['storagePort'] > 65535
+            || !in_array($value['storageSecurity'], ['ssl', 'imaps', 'tls'], true)
+        ) {
+            return null;
+        }
+        return $value;
+    }
+
+    private function apiBridgeReady($bridgeKey, $challenge)
+    {
+        $url = self::BRIDGE_STATUS_URL . '?challenge=' . rawurlencode($challenge);
+        $timestamp = (string) time();
+        $message = "GET\n/api/auth/leaf/email/private/session-tickets/redeem/bridge-status\n"
+            . $timestamp . "\n" . $challenge;
+        $signature = hash_hmac('sha256', $message, $this->deriveBridgeKey($bridgeKey, 'hmac'));
+        $curl = curl_init($url);
+        if ($curl === false) {
+            return false;
+        }
+        curl_setopt_array($curl, [
+            CURLOPT_HTTPGET => true,
+            CURLOPT_HTTPHEADER => [
+                'Accept: application/json',
+                'X-Roundcube-Bridge-Timestamp: ' . $timestamp,
+                'X-Roundcube-Bridge-Signature: ' . $signature,
+            ],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_CONNECTTIMEOUT => 3,
+            CURLOPT_TIMEOUT => 5,
+        ]);
+        $body = curl_exec($curl);
+        $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+        curl_close($curl);
+        if (!is_string($body) || $status !== 200 || strlen($body) > 1024) {
+            return false;
+        }
+        $payload = json_decode($body, true);
+        if (!is_array($payload)
+            || ($payload['ready'] ?? null) !== true
+            || ($payload['version'] ?? null) !== 1
+            || ($payload['challenge'] ?? null) !== $challenge
+            || !is_string($payload['signature'] ?? null)
+            || !preg_match('/^[a-f0-9]{64}$/D', $payload['signature'])
+        ) {
+            return false;
+        }
+        $expected = hash_hmac(
+            'sha256',
+            "GET\n/api/auth/leaf/email/private/session-tickets/redeem/bridge-status\n"
+                . $challenge . "\nready",
+            $this->deriveBridgeKey($bridgeKey, 'hmac'),
+        );
+        return hash_equals($expected, $payload['signature']);
+    }
+
+    private function deriveBridgeKey($bridgeKey, $purpose)
+    {
+        return hash_hkdf('sha256', $bridgeKey, 32, 'leaf-email-roundcube-bridge-v1/' . $purpose, '');
+    }
+
+    private function decodeBridgeKey($encoded)
+    {
+        $decoded = $this->decodeBase64Url($encoded);
+        return is_string($decoded) && strlen($decoded) === 32 ? $decoded : null;
+    }
+
+    private function decodeBase64Url($value)
+    {
+        if (!is_string($value) || !preg_match('/^[A-Za-z0-9_-]+$/D', $value)) {
+            return null;
+        }
+        $padding = (4 - strlen($value) % 4) % 4;
+        $decoded = base64_decode(strtr($value, '-_', '+/') . str_repeat('=', $padding), true);
+        if (!is_string($decoded)
+            || rtrim(strtr(base64_encode($decoded), '+/', '-_'), '=') !== $value
+        ) {
+            return null;
+        }
+        return $decoded;
+    }
+
+    private function noStore()
+    {
+        header('Cache-Control: no-store, no-cache, must-revalidate, private');
+        header('Pragma: no-cache');
+        header('X-Content-Type-Options: nosniff');
+    }
+
+    private function fail($rcmail, $status)
+    {
+        http_response_code($status);
+        header('Content-Type: text/html; charset=UTF-8');
+        $origins = $rcmail->config->get('riverchat_session_parent_origins', []);
+        $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+        if (is_array($origins) && is_string($origin) && in_array($origin, $origins, true)) {
+            $target = json_encode($origin, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+            echo '<!doctype html><meta charset="utf-8"><title>Email sign-in failed</title>'
+                . '<p>Email sign-in could not be completed. Return to LEAF AI Assistant and retry.</p>'
+                . '<script>parent.postMessage({type:"riverchat:roundcube:signin-failed"},' . $target . ');</script>';
+        } else {
+            echo 'Email sign-in could not be completed.';
+        }
+        exit;
+    }
+}

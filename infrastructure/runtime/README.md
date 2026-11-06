@@ -96,6 +96,15 @@ reach the same API on 33080. The API runs the image's ordinary
 No resolver preload, host API bridge, foreign project environment or PMS SQL
 connection is part of this contract.
 
+## Email runtime connection
+
+The RiverChat Email page embeds the dedicated Roundcube web origin configured as `interface.roundcubeUrl`. It keeps the frame covered until the exact-origin session bridge confirms the `mail` task and registered owner mailbox identity. It never exposes Roundcube's login form or submits mailbox credentials from the browser. Roundcube's browser origin must allow the exact RiverChat origin in its frame policy and `riverchat_session` configuration.
+
+The API reaches Roundcube through the external `leaf-roundcube_default` Docker network (`http://roundcube`); Roundcube redeems sign-in tickets through the API service alias `http://api:33080`. The browser continues to use the public Roundcube origin, not either internal Docker hostname.
+
+The API receives `LEAF_EMAIL_ROUNDCUBE_URL=http://roundcube`, `LEAF_EMAIL_CREDENTIAL_KEY`, and a separate `LEAF_EMAIL_SIGNIN_BRIDGE_KEY` from the protected private release environment. Roundcube receives the same bridge key as `ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY`. Generate each key from 32 random bytes encoded as unpadded base64url, keep them stable across restarts, and never commit or print them. Never reuse the credential-encryption key as the bridge key.
+
+Roundcube loads `riverchat_session`, `riverchat_signin`, and `riverchat_identity`. The Email page requests a 60-second, one-time ticket after the current RiverChat user and Email READ permission are checked. The Roundcube plugin redeems it server-to-server and creates a native session. Invalid, expired, replayed, or unauthorized tickets fail closed. Existing mailbox records need no migration; ticket fields are optional and written on the first sign-in request.
 RAG/vector/search services are not added to this stack: enabling those optional
 services requires their own verified configuration. LEAF PostgreSQL is not the
 old RAG pgvector database. Do not point LEAF at that database.

@@ -1869,6 +1869,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   };
   const router = Router();
   router.use('/email/private/status', privateEmailStatusNoStore);
+  if (privateEmail) {
+    // A public exchange is safe only because its bearer ticket is short-lived and single-use.
+    router.use('/email/private/session-tickets/redeem', privateEmail.signInRedeemRouter);
+  }
   router.use(createLeafFeatureRouteGate(requireAuth, featureDependencies));
   router.use(
     '/email/private/status',
@@ -1877,6 +1881,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   if (privateEmail) {
     router.use('/email/private/connect', privateEmail.connectRouter);
     router.use('/email/private/mailboxes', privateEmail.mailboxesRouter);
+    router.use('/email/private/session-tickets', privateEmail.signInRouter);
     router.use('/email/private', privateEmail.readRouter);
   }
   router.use(

@@ -10,18 +10,26 @@ function riverchatRoundcubeEmailContractError(
     array $config,
     string|false $sessionLifetimeValue,
     string $roundcubeRoot,
+    string|false $signInBridgeKey,
 ): ?string {
     $configuredPlugins = $config['plugins'] ?? null;
     if (!is_array($configuredPlugins)) {
         return 'ROUNDCUBE_EMAIL_PLUGIN_CONFIG_INVALID';
     }
-    foreach (['riverchat_session', 'riverchat_identity'] as $plugin) {
+    foreach (['riverchat_session', 'riverchat_signin', 'riverchat_identity'] as $plugin) {
         if (!in_array($plugin, $configuredPlugins, true)) {
             return 'ROUNDCUBE_EMAIL_PLUGIN_CONFIG_INVALID';
         }
         if (!is_file($roundcubeRoot . '/plugins/' . $plugin . '/' . $plugin . '.php')) {
             return 'ROUNDCUBE_EMAIL_PLUGIN_FILES_MISSING';
         }
+    }
+
+    if ($signInBridgeKey === false
+        || !preg_match('/^[A-Za-z0-9_-]{43}$/D', $signInBridgeKey)
+        || strlen((string) base64_decode(strtr($signInBridgeKey, '-_', '+/') . '=', true)) !== 32
+    ) {
+        return 'ROUNDCUBE_EMAIL_SIGNIN_BRIDGE_KEY_INVALID';
     }
 
     $expectedLifetime = ROUNDCUBE_EMAIL_SESSION_DEFAULT_MINUTES;
@@ -58,6 +66,7 @@ function riverchatVerifyRoundcubeEmailRuntime(): void
         $config,
         getenv('ROUNDCUBE_SESSION_LIFETIME_MINUTES'),
         '/var/www/html',
+        getenv('ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY'),
     );
     if ($error !== null) {
         throw new RuntimeException($error);

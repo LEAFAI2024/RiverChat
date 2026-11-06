@@ -27,6 +27,12 @@ services:
       LEAF_WHATSAPP_EXECUTABLE_SHA256: ${WACLI_LINUX_SHA256:?Verify the Linux executable digest}
       LEAF_WHATSAPP_STORE_ROOT: /app/data/whatsapp
       LEAF_WHATSAPP_UPLOAD_ROOT: /app/data/whatsapp-uploads
+      LEAF_EMAIL_ROUNDCUBE_URL: http://roundcube
+      LEAF_EMAIL_CREDENTIAL_KEY: ${LEAF_EMAIL_CREDENTIAL_KEY:?Set a stable 32-byte base64url email credential key}
+      LEAF_EMAIL_SIGNIN_BRIDGE_KEY: ${LEAF_EMAIL_SIGNIN_BRIDGE_KEY:?Set a separate stable 32-byte base64url Roundcube sign-in bridge key}
+    networks:
+      - default
+      - email-roundcube
     ports:
       - '127.0.0.1:33080:33080'
     volumes:

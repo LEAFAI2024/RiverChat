@@ -1,7 +1,17 @@
 # RiverChat Roundcube identity and read-only API
 
+The `riverchat_signin` plugin exchanges a short-lived, single-use RiverChat ticket server-to-server
+and creates a native Roundcube session. The mailbox password is returned only to the Roundcube
+server and is never sent to browser JavaScript or HTML. RiverChat and Roundcube must have the same
+separate 32-byte base64url bridge key configured as `LEAF_EMAIL_SIGNIN_BRIDGE_KEY` and
+`ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY`; this key is distinct from the credential-encryption key.
+Before issuing a ticket, RiverChat checks the Roundcube `plugin.riverchat_signin_status` action and
+fails closed unless it returns the exact ready contract. Redemption is HMAC-signed with the bridge
+key, and the credential response uses AES-256-GCM; neither the key nor mailbox password is sent to
+the browser. Deploy the Roundcube plugin before the RiverChat frontend that submits tickets, so an
+older Roundcube instance cannot fall through to its interactive login page.
 The `riverchat_identity` plugin exposes the authenticated Roundcube identity, a CSRF request token,
-and bounded read-only mailbox operations. The API transport and plugin use the same
+and bounded read-only mailbox operations. The API transport and plugins use the same
 `riverchat_*` actions; this plugin does not grant RiverChat mailbox access by itself. API callers
 must verify the authenticated RiverChat user against the private mailbox owner before forwarding
 the Roundcube session.
@@ -9,7 +19,7 @@ the Roundcube session.
 ## Container configuration
 
 The Compose override is the single source of the `ROUNDCUBEMAIL_PLUGINS` list for this deployment;
-it includes both `riverchat_session` and `riverchat_identity`. The Roundcube container also needs
+it includes `riverchat_session`, `riverchat_signin` and `riverchat_identity`. The Roundcube container also needs
 `riverchat-session.php` in `/var/roundcube/config`. The deployment's config-directory mount hides
 the copy in the image; the Compose override adds the versioned file as a read-only single-file mount
 while keeping `local-frame.php` visible.

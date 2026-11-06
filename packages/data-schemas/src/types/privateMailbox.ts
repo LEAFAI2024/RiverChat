@@ -6,6 +6,8 @@ export interface IPrivateMailbox {
   emailAddress: string;
   authMode: 'password' | 'oauth2';
   sealedCredential?: string;
+  signInTicketHash?: string;
+  signInTicketExpiresAt?: Date;
   active: boolean;
   revision: number;
 }

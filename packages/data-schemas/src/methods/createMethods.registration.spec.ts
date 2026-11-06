@@ -33,6 +33,8 @@ describe('createMethods notebook and todo registration', () => {
         create: expect.any(Function),
         find: expect.any(Function),
         readCredential: expect.any(Function),
+        issueSignInTicket: expect.any(Function),
+        consumeSignInTicket: expect.any(Function),
         replaceCredential: expect.any(Function),
         revoke: expect.any(Function),
       }),

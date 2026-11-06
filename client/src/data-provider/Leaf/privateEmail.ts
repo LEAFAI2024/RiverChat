@@ -6,13 +6,17 @@ import {
   leafPrivateEmailConnect,
   leafPrivateEmailMailboxes,
   leafPrivateEmailStatus,
+  leafPrivateEmailSignInTicket,
   request,
+  MutationKeys,
 } from 'librechat-data-provider';
 import type {
   PrivateEmailConnectRequest,
   PrivateEmailConnectResponse,
   PrivateEmailMailboxListResponse,
   PrivateEmailStatusResponse,
+  PrivateEmailSignInTicketRequest,
+  PrivateEmailSignInTicketResponse,
 } from 'librechat-data-provider';
 
 const mailboxListSchema = z
@@ -70,5 +74,12 @@ export function useConnectPrivateEmailMailbox(userId: string | undefined) {
   return useMutation<PrivateEmailConnectResponse, Error, PrivateEmailConnectRequest>(
     (input) => request.post(leafPrivateEmailConnect(), input),
     { onSuccess: () => queryClient.invalidateQueries(queryKey) },
+  );
+}
+
+export function usePrivateEmailSignInTicket() {
+  return useMutation<PrivateEmailSignInTicketResponse, Error, PrivateEmailSignInTicketRequest>(
+    [MutationKeys.leafEmailSignInTicket],
+    (input) => request.post(leafPrivateEmailSignInTicket(), input),
   );
 }

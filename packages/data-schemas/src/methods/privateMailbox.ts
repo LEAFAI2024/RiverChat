@@ -1,5 +1,5 @@
 import type { IPrivateMailboxDocument, PrivateMailboxIdentity } from '~/types/privateMailbox';
-import { tenantStorage, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { runAsSystem, tenantStorage, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createPrivateMailboxModel } from '~/models/privateMailbox';
 
 type Owner = { tenantId: string; userId: string };
@@ -8,6 +8,12 @@ type Credential = {
   authMode: 'password' | 'oauth2';
   sealedCredential: string;
   revision: number;
+};
+type ConsumedSignInTicket = Credential & {
+  tenantId: string;
+  ownerUserId: string;
+  id: string;
+  active: boolean;
 };
 
 function validOwner(owner: Owner): boolean {
@@ -151,7 +157,11 @@ export function createPrivateMailboxMethods(
       }
       const record = await PrivateMailbox.findOneAndUpdate(
         { ...criteria, revision },
-        { $set: { sealedCredential }, $inc: { revision: 1 } },
+        {
+          $set: { sealedCredential },
+          $unset: { signInTicketHash: 1, signInTicketExpiresAt: 1 },
+          $inc: { revision: 1 },
+        },
         { new: true, runValidators: true },
       );
       return record ? identity(record) : null;
@@ -162,9 +172,85 @@ export function createPrivateMailboxMethods(
         throw new Error('PRIVATE_MAILBOX_REVISION_INVALID');
       const result = await PrivateMailbox.updateOne(
         { ...filter(owner, mailboxId), revision },
-        { $set: { active: false }, $unset: { sealedCredential: 1 }, $inc: { revision: 1 } },
+        {
+          $set: { active: false },
+          $unset: {
+            sealedCredential: 1,
+            signInTicketHash: 1,
+            signInTicketExpiresAt: 1,
+          },
+          $inc: { revision: 1 },
+        },
       );
       return result.modifiedCount === 1;
+    },
+
+    /** Store only a hash; issuing another ticket invalidates every previous ticket. */
+    async issueSignInTicket(
+      owner: Owner,
+      mailboxId: string,
+      revision: number,
+      ticketHash: string,
+      expiresAt: Date,
+    ): Promise<boolean> {
+      if (!Number.isSafeInteger(revision) || revision < 1) {
+        throw new Error('PRIVATE_MAILBOX_REVISION_INVALID');
+      }
+      if (
+        !/^[a-f0-9]{64}$/.test(ticketHash) ||
+        !(expiresAt instanceof Date) ||
+        !Number.isFinite(expiresAt.getTime())
+      ) {
+        throw new Error('PRIVATE_MAILBOX_SIGN_IN_TICKET_INVALID');
+      }
+      const lifetime = expiresAt.getTime() - Date.now();
+      if (lifetime < 1 || lifetime > 120_000) {
+        throw new Error('PRIVATE_MAILBOX_SIGN_IN_TICKET_INVALID');
+      }
+      const result = await PrivateMailbox.updateOne(
+        { ...filter(owner, mailboxId), revision },
+        { $set: { signInTicketHash: ticketHash, signInTicketExpiresAt: expiresAt } },
+      );
+      return result.modifiedCount === 1;
+    },
+
+    /** Redeem a bearer ticket atomically across tenants; the 256-bit ticket is the authority. */
+    async consumeSignInTicket(
+      mailboxId: string,
+      ticketHash: string,
+      now: Date,
+    ): Promise<ConsumedSignInTicket | null> {
+      validateId(mongoose, mailboxId);
+      if (
+        !/^[a-f0-9]{64}$/.test(ticketHash) ||
+        !(now instanceof Date) ||
+        !Number.isFinite(now.getTime())
+      ) {
+        throw new Error('PRIVATE_MAILBOX_SIGN_IN_TICKET_INVALID');
+      }
+      return runAsSystem(async () => {
+        const record = await PrivateMailbox.findOneAndUpdate(
+          {
+            _id: mailboxId,
+            active: true,
+            signInTicketHash: ticketHash,
+            signInTicketExpiresAt: { $gt: now },
+          },
+          { $unset: { signInTicketHash: 1, signInTicketExpiresAt: 1 } },
+          { new: true },
+        ).select('+sealedCredential');
+        if (!record || typeof record.sealedCredential !== 'string') return null;
+        return {
+          id: record._id.toString(),
+          tenantId: record.tenantId,
+          ownerUserId: record.ownerUserId,
+          active: record.active,
+          emailAddress: record.emailAddress,
+          authMode: record.authMode,
+          sealedCredential: record.sealedCredential,
+          revision: record.revision,
+        };
+      });
     },
   };
 }

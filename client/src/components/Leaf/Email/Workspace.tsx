@@ -4,7 +4,10 @@ import { Button } from '@librechat/client';
 import { PermissionTypes } from 'librechat-data-provider';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TranslationKeys } from '~/hooks';
-import { usePrivateEmailMailboxes } from '~/data-provider/Leaf/privateEmail';
+import {
+  usePrivateEmailMailboxes,
+  usePrivateEmailSignInTicket,
+} from '~/data-provider/Leaf/privateEmail';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
 import FeatureAccess from '~/components/Leaf/FeatureAccess';
 import { useGetStartupConfig } from '~/data-provider';
@@ -66,6 +69,8 @@ function EmailWorkspaceContent() {
   const userId = user?.id;
   const startupConfig = useGetStartupConfig();
   const mailboxes = usePrivateEmailMailboxes(userId, !!userId);
+  const signInTicket = usePrivateEmailSignInTicket();
+  const signInWithTicket = signInTicket.mutateAsync;
   const privateMailboxes = useMemo(
     () => mailboxes.data?.mailboxes ?? [],
     [mailboxes.data?.mailboxes],
@@ -75,6 +80,7 @@ function EmailWorkspaceContent() {
     [startupConfig.data?.interface?.roundcubeUrl],
   );
   const roundcubeFrame = useRef<HTMLIFrameElement>(null);
+  const signInSubmitted = useRef(false);
   const [roundcubeFrameKey, setRoundcubeFrameKey] = useState(0);
   const [frameState, setFrameState] = useState<RoundcubeFrameState>({ status: 'loading' });
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -82,6 +88,8 @@ function EmailWorkspaceContent() {
   useEffect(() => {
     setFrameState({ status: 'loading' });
     if (!roundcubeUrl || !userId || privateMailboxes.length === 0) return;
+    const mailbox = privateMailboxes[0];
+    if (!mailbox) return;
 
     const expectedAddresses = new Map(
       privateMailboxes.map((mailbox) => [
@@ -109,6 +117,11 @@ function EmailWorkspaceContent() {
         setFrameState({ status: 'error', messageKey: 'com_ui_email_roundcube_session_changed' });
         return;
       }
+      if (message.type === 'riverchat:roundcube:signin-failed') {
+        window.clearTimeout(timeout);
+        setFrameState({ status: 'error', messageKey: 'com_ui_email_roundcube_signin_failed' });
+        return;
+      }
       if (message.type !== 'riverchat:roundcube:ready') return;
 
       window.clearTimeout(timeout);
@@ -129,13 +142,48 @@ function EmailWorkspaceContent() {
     };
 
     window.addEventListener('message', handleMessage);
+    let active = true;
+    signInSubmitted.current = false;
+    void signInWithTicket({ mailboxId: mailbox.id })
+      .then(({ ticket }) => {
+        if (!active) return;
+        const frame = roundcubeFrame.current;
+        if (!frame) throw new Error('EMAIL_SIGN_IN_FRAME_UNAVAILABLE');
+        const action = new URL(roundcubeUrl.href);
+        action.searchParams.set('_task', 'login');
+        action.searchParams.set('_action', 'plugin.riverchat_signin');
+        action.searchParams.delete('_mbox');
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = action.href;
+        form.target = 'riverchat-email-frame';
+        form.hidden = true;
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = 'ticket';
+        input.value = ticket;
+        form.append(input);
+        document.body.append(form);
+        signInSubmitted.current = true;
+        form.submit();
+        form.remove();
+      })
+      .catch(() => {
+        if (active) {
+          window.clearTimeout(timeout);
+          setFrameState({ status: 'error', messageKey: 'com_ui_email_roundcube_signin_failed' });
+        }
+      });
     return () => {
+      active = false;
+      signInSubmitted.current = false;
       window.clearTimeout(timeout);
       window.removeEventListener('message', handleMessage);
     };
-  }, [privateMailboxes, roundcubeUrl, roundcubeFrameKey, userId]);
+  }, [privateMailboxes, roundcubeUrl, roundcubeFrameKey, userId, signInWithTicket]);
 
   const probeRoundcube = () => {
+    if (!signInSubmitted.current) return;
     setFrameState({ status: 'loading' });
     if (!roundcubeUrl) return;
     roundcubeFrame.current?.contentWindow?.postMessage(
@@ -253,7 +301,8 @@ function EmailWorkspaceContent() {
             key={roundcubeFrameKey}
             ref={roundcubeFrame}
             title={localize('com_ui_email_title')}
-            src={roundcubeUrl.href}
+            name="riverchat-email-frame"
+            src="about:blank"
             referrerPolicy="no-referrer"
             onLoad={probeRoundcube}
             className={`absolute inset-0 size-full border-0 ${frameState.status === 'ready' ? 'visible' : 'invisible'}`}

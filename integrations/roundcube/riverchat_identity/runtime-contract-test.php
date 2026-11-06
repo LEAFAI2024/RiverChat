@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/boot-check.php';
+require __DIR__ . '/protocol-contract-test.php';
 
 function expectEmailRuntimeError(?string $actual, ?string $expected, string $case): void
 {
@@ -12,7 +13,12 @@ function expectEmailRuntimeError(?string $actual, ?string $expected, string $cas
 }
 
 $root = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'roundcube-runtime-' . bin2hex(random_bytes(8));
-$plugins = ['riverchat_session', 'riverchat_identity'];
+$plugins = ['riverchat_session', 'riverchat_signin', 'riverchat_identity'];
+$configDirectory = $root . '/config';
+$configFile = $configDirectory . '/config.inc.php';
+$dockerConfigFile = $configDirectory . '/config.docker.inc.php';
+$sessionConfigFile = $configDirectory . '/riverchat-session.php';
+$invalidConfigFile = $configDirectory . '/invalid.inc.php';
 
 try {
     foreach ($plugins as $plugin) {
@@ -24,11 +30,12 @@ try {
     }
 
     $config = [
-        'plugins' => ['archive', 'zipdownload', 'riverchat_session', 'riverchat_identity'],
+        'plugins' => ['archive', 'zipdownload', 'riverchat_session', 'riverchat_signin', 'riverchat_identity'],
         'session_lifetime' => ROUNDCUBE_EMAIL_SESSION_DEFAULT_MINUTES,
     ];
+    $bridgeKey = rtrim(strtr(base64_encode(str_repeat('x', 32)), '+/', '-_'), '=');
     expectEmailRuntimeError(
-        riverchatRoundcubeEmailContractError($config, false, $root),
+        riverchatRoundcubeEmailContractError($config, false, $root, $bridgeKey),
         null,
         'three-year default and both plugins',
     );
@@ -36,26 +43,26 @@ try {
     $missingIdentity = $config;
     $missingIdentity['plugins'] = ['archive', 'zipdownload', 'riverchat_session'];
     expectEmailRuntimeError(
-        riverchatRoundcubeEmailContractError($missingIdentity, false, $root),
+        riverchatRoundcubeEmailContractError($missingIdentity, false, $root, $bridgeKey),
         'ROUNDCUBE_EMAIL_PLUGIN_CONFIG_INVALID',
         'effective plugin override omits identity',
     );
 
     unlink($root . '/plugins/riverchat_identity/riverchat_identity.php');
     expectEmailRuntimeError(
-        riverchatRoundcubeEmailContractError($config, false, $root),
+        riverchatRoundcubeEmailContractError($config, false, $root, $bridgeKey),
         'ROUNDCUBE_EMAIL_PLUGIN_FILES_MISSING',
         'identity plugin file missing',
     );
     file_put_contents($root . '/plugins/riverchat_identity/riverchat_identity.php', "<?php\n");
 
     expectEmailRuntimeError(
-        riverchatRoundcubeEmailContractError($config, 'invalid', $root),
+        riverchatRoundcubeEmailContractError($config, 'invalid', $root, $bridgeKey),
         'ROUNDCUBE_EMAIL_SESSION_POLICY_INVALID',
         'nonnumeric session override',
     );
     expectEmailRuntimeError(
-        riverchatRoundcubeEmailContractError($config, (string) (ROUNDCUBE_EMAIL_SESSION_MAX_MINUTES + 1), $root),
+        riverchatRoundcubeEmailContractError($config, (string) (ROUNDCUBE_EMAIL_SESSION_MAX_MINUTES + 1), $root, $bridgeKey),
         'ROUNDCUBE_EMAIL_SESSION_POLICY_INVALID',
         'session override exceeds ten-year maximum',
     );
@@ -63,7 +70,7 @@ try {
     $shorterLifetime = $config;
     $shorterLifetime['session_lifetime'] = 525_600;
     expectEmailRuntimeError(
-        riverchatRoundcubeEmailContractError($shorterLifetime, '525600', $root),
+        riverchatRoundcubeEmailContractError($shorterLifetime, '525600', $root, $bridgeKey),
         null,
         'valid shorter session override',
     );
@@ -75,6 +82,7 @@ try {
             $maximumLifetime,
             (string) ROUNDCUBE_EMAIL_SESSION_MAX_MINUTES,
             $root,
+            $bridgeKey,
         ),
         null,
         'valid ten-year maximum',

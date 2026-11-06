@@ -7,6 +7,7 @@ import {
   createLeafPrivateEmailActorResolver,
   createLeafPrivateEmailSessionCheck,
 } from './leafActor';
+import { createPrivateEmailSignInRedeemRouter, createPrivateEmailSignInRouter } from './signinHttp';
 import { createPrivateEmailMailboxesRouter } from './mailboxesHttp';
 import { createPrivateEmailConnectRouter } from './connectHttp';
 import { createPrivateMailboxConnector } from './connect';
@@ -45,7 +46,13 @@ type Dependencies = Pick<
     selectMailbox: (request: Request, actor: PrivateEmailActor) => Promise<string>;
     maxBodyBytes: number;
     maxResponseBytes: number;
-  } & Pick<PrivateEmailHostOptions, 'reportConnectFailure'>;
+  } & Pick<
+    PrivateEmailHostOptions,
+    | 'reportConnectFailure'
+    | 'issueSignInTicket'
+    | 'redeemSignInTicket'
+    | 'signInBridgeKey'
+  >;
 
 export type LeafPrivateEmailHostOptions = Omit<Dependencies, 'bridge' | 'requireAuth'>;
 
@@ -54,6 +61,8 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   mailboxesRouter: Router;
   connectRouter: Router;
   readRouter: Router;
+  signInRouter: Router;
+  signInRedeemRouter: Router;
 } {
   const resolveActor = createLeafPrivateEmailActorResolver(deps.bridge);
   const isSessionValid = createLeafPrivateEmailSessionCheck(deps.bridge);
@@ -99,6 +108,21 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
         return { actor, mailboxId: await deps.selectMailbox(request, actor) };
       },
       read,
+    }),
+    signInRouter: createPrivateEmailSignInRouter({
+      requireAuth: deps.requireAuth,
+      requireCsrf: deps.requireCsrf,
+      resolveActor,
+      isSessionValid,
+      canReadEmail: deps.canReadEmail,
+      issueTicket: deps.issueSignInTicket,
+      redeemTicket: deps.redeemSignInTicket,
+      maxBodyBytes: deps.maxBodyBytes,
+    }),
+    signInRedeemRouter: createPrivateEmailSignInRedeemRouter({
+      redeemTicket: deps.redeemSignInTicket,
+      maxBodyBytes: deps.maxBodyBytes,
+      bridgeKey: deps.signInBridgeKey,
     }),
   };
 }

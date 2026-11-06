@@ -14,3 +14,5 @@ export type PrivateEmailConnectRequest = {
   authUsername?: string;
 };
 export type PrivateEmailConnectResponse = { id: string };
+export type PrivateEmailSignInTicketRequest = { mailboxId: string };
+export type PrivateEmailSignInTicketResponse = { ticket: string; expiresInSeconds: 60 };

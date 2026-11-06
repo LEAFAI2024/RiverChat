@@ -231,6 +231,66 @@ describe('private mailbox repository', () => {
     expect(stored?.sealedCredential).toBeUndefined();
   });
 
+  it('redeems a sign-in ticket once and rejects expired or superseded tickets', async () => {
+    const id = new mongoose.Types.ObjectId().toString();
+    await tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, () =>
+      methods.create(owner, {
+        id,
+        emailAddress: 'owner@example.com',
+        authMode: 'password',
+        sealedCredential: ciphertext,
+      }),
+    );
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const now = new Date();
+    await tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, async () => {
+      await expect(
+        methods.issueSignInTicket(owner, id, 1, hashA, new Date(now.getTime() + 60_000)),
+      ).resolves.toBe(true);
+      await expect(
+        methods.issueSignInTicket(owner, id, 1, hashB, new Date(now.getTime() + 60_000)),
+      ).resolves.toBe(true);
+    });
+    await expect(methods.consumeSignInTicket(id, hashA, now)).resolves.toBeNull();
+    const [first, replay] = await Promise.all([
+      methods.consumeSignInTicket(id, hashB, now),
+      methods.consumeSignInTicket(id, hashB, now),
+    ]);
+    expect([first, replay].filter(Boolean)).toHaveLength(1);
+    expect(first ?? replay).toMatchObject({
+      id,
+      tenantId: owner.tenantId,
+      ownerUserId: owner.userId,
+      emailAddress: 'owner@example.com',
+      sealedCredential: ciphertext,
+      active: true,
+    });
+
+    await tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, () =>
+      model.updateOne(
+        { _id: id },
+        { $set: { signInTicketHash: hashA, signInTicketExpiresAt: new Date(now.getTime() - 1) } },
+      ),
+    );
+    await expect(methods.consumeSignInTicket(id, hashA, now)).resolves.toBeNull();
+  });
+
+  it('invalidates a pending sign-in ticket when mailbox credentials change', async () => {
+    const id = new mongoose.Types.ObjectId().toString();
+    await tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, async () => {
+      await methods.create(owner, {
+        id,
+        emailAddress: 'owner@example.com',
+        authMode: 'password',
+        sealedCredential: ciphertext,
+      });
+      await methods.issueSignInTicket(owner, id, 1, 'c'.repeat(64), new Date(Date.now() + 60_000));
+      await methods.replaceCredential(owner, id, 1, 'v1.bm9uY2U.dGFn.bmV3');
+    });
+    await expect(methods.consumeSignInTicket(id, 'c'.repeat(64), new Date())).resolves.toBeNull();
+  });
+
   it('rejects plaintext credential input', async () => {
     const id = new mongoose.Types.ObjectId().toString();
     await expect(

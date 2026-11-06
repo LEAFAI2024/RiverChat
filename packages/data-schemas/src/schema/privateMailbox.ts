@@ -15,6 +15,8 @@ const privateMailboxSchema: Schema<IPrivateMailboxDocument> = new Schema<IPrivat
     },
     authMode: { type: String, required: true, enum: ['password', 'oauth2'] },
     sealedCredential: { type: String, select: false },
+    signInTicketHash: { type: String, select: false },
+    signInTicketExpiresAt: { type: Date, select: false },
     active: { type: Boolean, required: true },
     revision: { type: Number, required: true, min: 1 },
   },

@@ -77,6 +77,24 @@ test('API waits for both authoritative databases', () => {
   assert.equal(compose.services.api.init, true);
 });
 
+test('Email API uses the private Roundcube network and requires its credential key', () => {
+  assert.deepEqual(compose.services.api.networks, ['default', 'email-roundcube']);
+  assert.deepEqual(compose.networks['email-roundcube'], {
+    external: true,
+    name: 'leaf-roundcube_default',
+  });
+  assert.equal(compose.services.api.environment.LEAF_EMAIL_ROUNDCUBE_URL, 'http://roundcube');
+  assert.equal(
+    compose.services.api.environment.LEAF_EMAIL_CREDENTIAL_KEY,
+    '${LEAF_EMAIL_CREDENTIAL_KEY:?Set a stable 32-byte base64url email credential key}',
+  );
+  assert.equal(
+    compose.services.api.environment.LEAF_EMAIL_SIGNIN_BRIDGE_KEY,
+    '${LEAF_EMAIL_SIGNIN_BRIDGE_KEY:?Set a separate stable 32-byte base64url Roundcube sign-in bridge key}',
+  );
+  assert.equal(compose.services.api.ports.includes('127.0.0.1:80:80'), false);
+});
+
 test('MongoDB uses the canonical single-node rs0 replica set and gates API readiness on PRIMARY', () => {
   assert.equal(
     compose.services.api.environment.MONGO_URI,

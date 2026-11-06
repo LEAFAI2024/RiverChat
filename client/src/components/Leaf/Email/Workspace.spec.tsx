@@ -21,6 +21,8 @@ let mockStartupQuery: {
 };
 const mockNavigate = jest.fn();
 let mockEmailAccessAllowed = true;
+const mockSignInTicket = jest.fn();
+const mockSubmittedForms: Array<{ action: string; ticket: string }> = [];
 const mockLocalize = (key: string) => key;
 const mockFeatureAccess = jest.fn(({ children }: { children: ReactNode }) =>
   mockEmailAccessAllowed ? (
@@ -51,6 +53,7 @@ jest.mock('~/components/Nav/Settings/Dialog', () => ({
 
 jest.mock('~/data-provider/Leaf/privateEmail', () => ({
   usePrivateEmailMailboxes: () => mockMailboxesQuery,
+  usePrivateEmailSignInTicket: () => ({ mutateAsync: mockSignInTicket }),
 }));
 
 jest.mock('~/hooks', () => ({
@@ -80,6 +83,20 @@ function announceRoundcube(message: Record<string, unknown>, origin = roundcubeO
 }
 
 beforeEach(() => {
+  jest.restoreAllMocks();
+  mockSubmittedForms.length = 0;
+  jest.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function (
+    this: HTMLFormElement,
+  ) {
+    mockSubmittedForms.push({
+      action: this.action,
+      ticket: (this.elements.namedItem('ticket') as HTMLInputElement | null)?.value ?? '',
+    });
+  });
+  mockSignInTicket.mockResolvedValue({
+    ticket: '0123456789abcdef01234567.' + 'a'.repeat(43),
+    expiresInSeconds: 60,
+  });
   mockIsAuthenticated = true;
   mockUserId = 'user-a';
   mockUserRole = 'USER';
@@ -128,7 +145,7 @@ it('shows Roundcube only after its exact-origin handshake confirms the owner mai
   render(<EmailWorkspace />);
 
   const frame = screen.getByTitle('com_ui_email_title');
-  expect(frame).toHaveAttribute('src', `${roundcubeOrigin}/?_task=mail&_mbox=INBOX`);
+  expect(frame).toHaveAttribute('src', 'about:blank');
   expect(frame).toHaveClass('invisible');
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_email_roundcube_loading');
 
@@ -140,6 +157,23 @@ it('shows Roundcube only after its exact-origin handshake confirms the owner mai
 
   await waitFor(() => expect(frame).toHaveClass('visible'));
   expect(screen.getByText('owner@example.test')).toBeInTheDocument();
+});
+
+it('never loads the Roundcube login page directly or places credentials in the browser DOM', async () => {
+  mockMailboxesQuery.data = { mailboxes };
+  render(<EmailWorkspace />);
+
+  await waitFor(() => expect(HTMLFormElement.prototype.submit).toHaveBeenCalled());
+  const frame = screen.getByTitle('com_ui_email_title');
+  expect(frame).toHaveAttribute('src', 'about:blank');
+  expect(document.querySelector('input[type="password"]')).toBeNull();
+  expect(document.body.innerHTML).not.toContain('synthetic-password');
+  expect(mockSubmittedForms).toEqual([
+    {
+      action: `${roundcubeOrigin}/?_task=login&_action=plugin.riverchat_signin`,
+      ticket: '0123456789abcdef01234567.' + 'a'.repeat(43),
+    },
+  ]);
 });
 
 it('hides Roundcube and gives a safe error instead of exposing its login form', () => {

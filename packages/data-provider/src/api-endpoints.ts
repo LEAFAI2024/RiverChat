@@ -29,6 +29,8 @@ export const leafPrivateEmailStatus = (): string =>
   `${BASE_URL}/api/auth/leaf/email/private/status`;
 export const leafPrivateEmailConnect = (): string =>
   `${BASE_URL}/api/auth/leaf/email/private/connect`;
+export const leafPrivateEmailSignInTicket = (): string =>
+  `${BASE_URL}/api/auth/leaf/email/private/session-tickets`;
 
 export const apiBaseUrl = () => BASE_URL;
 
