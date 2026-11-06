@@ -193,6 +193,21 @@ describe('isolated LEAF work SQL sandbox', () => {
     ).toEqual([{ id: 1110, house_id: 160016, subtask_id: 9300 }]);
   });
 
+  test('accepts one terminal semicolon while retaining the authorized Group scope', () => {
+    expect(
+      executeLocalWorkSql({
+        ...base,
+        sql: "SELECT id,group_id FROM work_orders WHERE group_id='764';  ",
+      }).rows,
+    ).toEqual([{ id: 1110, group_id: '764' }]);
+  });
+
+  test('rejects multiple statements even when the final statement ends with a semicolon', () => {
+    expect(() =>
+      executeLocalWorkSql({ ...base, sql: 'SELECT id FROM tasks; SELECT id FROM work_orders;' }),
+    ).toThrow();
+  });
+
   test.each([
     'DELETE FROM tasks',
     'SELECT * FROM sqlite_schema',
@@ -213,7 +228,7 @@ describe('isolated LEAF work SQL sandbox', () => {
         rows: [order],
         currentUserId: '27',
         assigneeReadAllowed: true,
-        sql: 'SELECT * FROM tasks',
+        sql: 'SELECT * FROM tasks;',
       }),
     ).toThrow();
   });

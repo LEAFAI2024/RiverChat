@@ -430,7 +430,8 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
     const rows: object[] = [];
     let bytes = 0;
     let truncated = false;
-    for (const row of db.prepare(`SELECT * FROM (${request.sql}) LIMIT 101`).iterate()) {
+    const query = request.sql.trim().replace(/;$/, '');
+    for (const row of db.prepare(`SELECT * FROM (${query}) LIMIT 101`).iterate()) {
       if (rows.length === 100) {
         truncated = true;
         break;
