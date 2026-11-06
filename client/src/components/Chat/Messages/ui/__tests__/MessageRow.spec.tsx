@@ -4,8 +4,18 @@ import MessageRow from '../MessageRow';
 
 jest.mock('../MessageTimestamp', () => ({
   __esModule: true,
-  default: ({ className }: { className?: string }) => (
-    <span data-testid="message-timestamp" className={className} />
+  default: ({
+    className,
+    revealOnHover = true,
+  }: {
+    className?: string;
+    revealOnHover?: boolean;
+  }) => (
+    <span
+      data-testid="message-timestamp"
+      data-reveal-on-hover={revealOnHover}
+      className={className}
+    />
   ),
 }));
 
@@ -146,6 +156,9 @@ describe('MessageRow', () => {
     expect(messageSurface).toHaveClass('bg-surface-user-message', 'rounded-theme-surface');
     expect(screen.queryByTestId('message-icon')).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { hidden: true })).toHaveClass('sr-only');
+    const timestamp = screen.getByTestId('message-timestamp');
+    expect(timestamp).toHaveAttribute('data-reveal-on-hover', 'false');
+    expect(timestamp.previousElementSibling).toBe(messageSurface);
   });
 
   it('keeps assistant identity visible beside an open reading column', () => {

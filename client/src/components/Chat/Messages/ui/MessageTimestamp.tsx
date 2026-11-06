@@ -14,18 +14,19 @@ function TimestampText({
   className?: string;
   revealOnHover?: boolean;
 }) {
+  const showRelative = revealOnHover && timestamp.isRecent;
   return (
     <time
       dateTime={timestamp.iso}
-      title={timestamp.isRecent ? timestamp.absolute : undefined}
+      title={showRelative ? timestamp.absolute : undefined}
       className={cn(
-        'message-timestamp text-xs font-normal text-text-secondary',
+        'text-text-secondary text-xs font-normal',
         revealOnHover &&
-          'ml-2 transition-opacity duration-theme-normal ease-out motion-reduce:transition-none',
+          'message-timestamp duration-theme-normal ml-2 transition-opacity ease-out motion-reduce:transition-none',
         className,
       )}
     >
-      {timestamp.isRecent ? timestamp.relative : timestamp.absolute}
+      {showRelative ? timestamp.relative : timestamp.absolute}
     </time>
   );
 }
@@ -37,13 +38,11 @@ function RecentTimestamp({
   language,
   hour12,
   className,
-  revealOnHover,
 }: {
   value?: string | null;
   language: string;
   hour12: boolean;
   className?: string;
-  revealOnHover?: boolean;
 }) {
   useTimeTick();
   const timestamp = getMessageTimestamp(value, language, hour12);
@@ -52,9 +51,7 @@ function RecentTimestamp({
     return null;
   }
 
-  return (
-    <TimestampText timestamp={timestamp} className={className} revealOnHover={revealOnHover} />
-  );
+  return <TimestampText timestamp={timestamp} className={className} />;
 }
 
 /**
@@ -62,12 +59,13 @@ function RecentTimestamp({
  * On hover-capable pointers it reveals on row hover/focus; on touch and other
  * non-hover devices it stays visible. Recent messages show the relative form
  * ("10 minutes ago") with the absolute date on hover; older messages show the
- * absolute date directly.
+ * absolute date directly. With revealOnHover disabled, the local date and
+ * time stay visible without subscribing to the relative time ticker.
  */
 export default function MessageTimestamp({
   value,
   className,
-  revealOnHover,
+  revealOnHover = true,
 }: {
   value?: string | null;
   className?: string;
@@ -81,14 +79,13 @@ export default function MessageTimestamp({
     return null;
   }
 
-  if (timestamp.isRecent) {
+  if (revealOnHover && timestamp.isRecent) {
     return (
       <RecentTimestamp
         value={value}
         language={i18n.language}
         hour12={hour12}
         className={className}
-        revealOnHover={revealOnHover}
       />
     );
   }

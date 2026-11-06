@@ -156,7 +156,7 @@ export default function MessageRow({
           <h2 className="sr-only">
             {headerPrefix}
             {label}
-            <MessageTimestamp value={timestamp} />
+            {isEditing && <MessageTimestamp value={timestamp} />}
           </h2>
         )}
         {!hasParallelContent &&
@@ -189,6 +189,9 @@ export default function MessageRow({
           >
             {children}
           </div>
+          {isUserSide && !showAuthor && !isEditing && (
+            <MessageTimestamp value={timestamp} className="mr-1 self-end" revealOnHover={false} />
+          )}
           {isEditing ? (
             <div className={cn('w-full', isCreatedByUser && 'flex justify-end')}>{footer}</div>
           ) : (
