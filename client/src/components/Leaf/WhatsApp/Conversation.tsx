@@ -116,6 +116,9 @@ export function Composer({
       : {}),
   };
   const unlinked = connection.data?.verifiedConnected === false;
+  const connectionReady =
+    features.data?.connections !== true ||
+    (connection.data?.verifiedConnected === true && connection.data.desiredRunning === true);
   const unavailable = features.data?.manualSend !== true;
   const knownUnavailable = features.data?.manualSend === false;
   const pending =
@@ -177,6 +180,7 @@ export function Composer({
       ));
   const ready =
     send.active &&
+    connectionReady &&
     !pending &&
     !queryError &&
     !inactive &&

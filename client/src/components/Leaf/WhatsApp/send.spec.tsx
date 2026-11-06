@@ -652,6 +652,36 @@ test('inactive connection disables sending without asking the user to open Conne
   expect(post).not.toHaveBeenCalled();
 });
 
+test.each(['connecting', 'reconnecting'])(
+  'Composer preserves the draft and blocks sending while %s is not verified',
+  async (phase) => {
+    jest.spyOn(axios, 'get').mockImplementation(async (url) => ({
+      data: url.endsWith('/features')
+        ? features
+        : { connection: { accountId, phase, desiredRunning: true } },
+    }));
+    const post = jest.spyOn(axios, 'post');
+    const view = mount();
+    const input = await screen.findByRole('textbox', { name: 'Message' });
+    await userEvent.type(input, 'Keep this draft while connecting');
+
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    fireEvent.submit(input.closest('form')!);
+    expect(post).not.toHaveBeenCalled();
+    expect(input).toHaveValue('Keep this draft while connecting');
+
+    act(() => {
+      const connectionKey = view.client
+        .getQueriesData(['leaf-whatsapp', userId])
+        .find(([key]) => key.includes('connection'))![0];
+      view.client.setQueryData(connectionKey, connected);
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+    expect(input).toHaveValue('Keep this draft while connecting');
+    expect(post).not.toHaveBeenCalled();
+  },
+);
+
 test('logout clears private draft and ignores late send acknowledgement without sync', async () => {
   const pending = deferred<{ data: ReturnType<typeof sent> }>();
   let request!: WhatsAppSendRequest;
