@@ -197,11 +197,29 @@ describe('Work Order keyword search over verified Group captures', () => {
       if (defect === 'wrong-payload') row.sourceJson = order(1202, 'Fixture', null).sourceJson;
       if (defect === 'bad-time') row.sourceReadAt = 'invalid';
       const { service } = harness(defect === 'duplicate' ? [row, row] : [row]);
-      await expect(service.search(owner, '764', { query: 'fixture' })).rejects.toBeInstanceOf(
-        FoundationError,
-      );
+      const expectedCode =
+        defect === 'wrong-payload' ? 'WORK_ORDER_SOURCE_MISMATCH' : 'WORK_ORDER_SEARCH_ROW_INVALID';
+      await expect(service.search(owner, '764', { query: 'fixture' })).rejects.toMatchObject({
+        code: expectedCode,
+      });
     },
   );
+
+  test('distinguishes malformed source details from stored row mismatches', async () => {
+    const malformed = order(1201, 'Fixture', null);
+    malformed.sourceJson = 'not-json';
+    const malformedHarness = harness([malformed]);
+    await expect(
+      malformedHarness.service.search(owner, '764', { query: 'fixture' }),
+    ).rejects.toMatchObject({ code: 'WORK_ORDER_SEARCH_DETAIL_INVALID' });
+
+    const mismatch = order(1201, 'Fixture', null);
+    mismatch.title = 'Different normalized title';
+    const mismatchHarness = harness([mismatch]);
+    await expect(
+      mismatchHarness.service.search(owner, '764', { query: 'fixture' }),
+    ).rejects.toMatchObject({ code: 'WORK_ORDER_SEARCH_ROW_MISMATCH' });
+  });
 
   test('does not hide read failure as zero results', async () => {
     const { service, read } = harness([]);

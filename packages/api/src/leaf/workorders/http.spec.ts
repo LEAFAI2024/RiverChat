@@ -289,6 +289,18 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
     expect(await response.json()).toMatchObject({ error_code: code, write_allowed: false });
   });
 
+  test.each([
+    'WORK_ORDER_SEARCH_ROW_INVALID',
+    'WORK_ORDER_SEARCH_DETAIL_INVALID',
+    'WORK_ORDER_SEARCH_ROW_MISMATCH',
+    'WORK_ORDER_SEARCH_RESPONSE_INVALID',
+  ])('maps safe source diagnosis to 502: %s', async (code) => {
+    searchError = code;
+    const response = await call('/search?query=inspection');
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error_code: code, write_allowed: false });
+  });
+
   test('reports a changed search snapshot as a conflict', async () => {
     searchError = 'WORK_ORDER_SEARCH_SNAPSHOT_CHANGED';
     const response = await call('/search?query=inspection');

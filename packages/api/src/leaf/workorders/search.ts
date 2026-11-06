@@ -66,11 +66,18 @@ export class WorkOrderSearchService {
         ids.has(row.id) ||
         !z.string().datetime().safeParse(row.sourceReadAt).success
       )
-        throw new FoundationError('WORK_ORDER_SOURCE_INVALID');
+        throw new FoundationError('WORK_ORDER_SEARCH_ROW_INVALID');
       ids.add(row.id);
-      const order = parseWorkOrderDetail(row.sourceJson, groupId, row.id);
+      let order: ReturnType<typeof parseWorkOrderDetail>;
+      try {
+        order = parseWorkOrderDetail(row.sourceJson, groupId, row.id);
+      } catch (error) {
+        if (error instanceof FoundationError && error.code === 'WORK_ORDER_SOURCE_INVALID')
+          throw new FoundationError('WORK_ORDER_SEARCH_DETAIL_INVALID');
+        throw error;
+      }
       if (order.title !== row.title || order.status !== row.status)
-        throw new FoundationError('WORK_ORDER_SOURCE_INVALID');
+        throw new FoundationError('WORK_ORDER_SEARCH_ROW_MISMATCH');
       if (
         numberQuery !== undefined
           ? order.id !== numberQuery
@@ -122,7 +129,7 @@ export class WorkOrderSearchService {
         snapshotToken,
       },
     });
-    if (!response.success) throw new FoundationError('WORK_ORDER_SOURCE_INVALID');
+    if (!response.success) throw new FoundationError('WORK_ORDER_SEARCH_RESPONSE_INVALID');
     return response.data;
   }
 }

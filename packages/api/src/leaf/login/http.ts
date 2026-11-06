@@ -240,6 +240,7 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
               statusCode = 403;
             if (
               code.startsWith('WORK_ORDER_SOURCE_') ||
+              code.startsWith('WORK_ORDER_SEARCH_') ||
               code.startsWith('WORK_SOURCE_') ||
               code.startsWith('MCP_') ||
               [
