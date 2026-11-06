@@ -64,6 +64,31 @@ describe('WhatsAppStore rejects invalid input before persistence', () => {
     );
     await expect(store.ensureAccount(input)).rejects.toThrow('WHATSAPP_INVALID_BINDING');
   });
+  test.each(['privateLine', 'companyLine'] as const)(
+    'registers a resolved binding marked %s after pairing',
+    async (kind) => {
+      const query = jest.fn(async (statement: string) => ({
+        rows: statement.includes('SELECT label, source_account_ref')
+          ? [{ label: binding.label, source_account_ref: binding.storePath }]
+          : [],
+      }));
+      const resolvedStore = new WhatsAppStore({
+        connect: async () => ({ query, release: jest.fn() }),
+      } as unknown as Pool);
+      await expect(
+        resolvedStore.ensureAccount({ ...binding, [kind]: true }, 'off'),
+      ).resolves.toBeUndefined();
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO leaf_whatsapp.accounts'),
+        expect.any(Array),
+      );
+    },
+  );
+  test('rejects a binding classified as both private and company', async () => {
+    await expect(
+      store.ensureAccount({ ...binding, privateLine: true, companyLine: true }),
+    ).rejects.toThrow('WHATSAPP_INVALID_BINDING');
+  });
   test('rejects invalid owner and account identifiers', async () => {
     await expect(store.accounts({ ...binding, tenantId: '' })).rejects.toThrow(
       'WHATSAPP_INVALID_OWNER',

@@ -70,8 +70,12 @@ const bindingSchema = ownerSchema
       .max(4096)
       .refine((value) => value.trim().length > 0 && !value.includes('\0')),
     timeZone: timeZoneSchema,
+    // The trusted assignment resolver adds these flags after operator binding validation.
+    privateLine: z.literal(true).optional(),
+    companyLine: z.literal(true).optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ privateLine, companyLine }) => !(privateLine && companyLine));
 const settingsSchema = z
   .object({
     mode: z.enum(['off', 'draft']),
