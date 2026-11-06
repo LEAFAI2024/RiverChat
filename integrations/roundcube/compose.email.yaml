@@ -7,7 +7,7 @@ services:
     environment:
       ROUNDCUBEMAIL_PLUGINS: archive,zipdownload,riverchat_session,riverchat_signin,riverchat_identity
       ROUNDCUBE_SESSION_LIFETIME_MINUTES: ${ROUNDCUBE_SESSION_LIFETIME_MINUTES:-1576800}
-      ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY: ${ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY:?Set the same separate 32-byte base64url bridge key used by RiverChat}
+      ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY: ${LEAF_EMAIL_SIGNIN_BRIDGE_KEY:?Set the separate stable 32-byte base64url Roundcube sign-in bridge key}
     volumes:
       - type: bind
         source: ${RIVERCHAT_ROUNDCUBE_SESSION_CONFIG_SOURCE:?Set the versioned riverchat-session.php path}

@@ -84,15 +84,23 @@ test('Email API uses the private Roundcube network and requires its credential k
     name: 'leaf-roundcube_default',
   });
   assert.equal(compose.services.api.environment.LEAF_EMAIL_ROUNDCUBE_URL, 'http://roundcube');
-  assert.equal(
-    compose.services.api.environment.LEAF_EMAIL_CREDENTIAL_KEY,
-    '${LEAF_EMAIL_CREDENTIAL_KEY:?Set a stable 32-byte base64url email credential key}',
-  );
+  assert.deepEqual(compose.services.api.env_file, ['./private/api.env']);
+  assert.equal(compose.services.api.environment.LEAF_EMAIL_CREDENTIAL_KEY, undefined);
   assert.equal(
     compose.services.api.environment.LEAF_EMAIL_SIGNIN_BRIDGE_KEY,
     '${LEAF_EMAIL_SIGNIN_BRIDGE_KEY:?Set a separate stable 32-byte base64url Roundcube sign-in bridge key}',
   );
   assert.equal(compose.services.api.ports.includes('127.0.0.1:80:80'), false);
+});
+
+test('Roundcube receives the same protected bridge key under its service-specific variable name', () => {
+  const roundcube = YAML.parse(
+    readFileSync(join(__dirname, '../../integrations/roundcube/compose.email.yaml'), 'utf8'),
+  );
+  assert.equal(
+    roundcube.services.roundcube.environment.ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY,
+    '${LEAF_EMAIL_SIGNIN_BRIDGE_KEY:?Set the separate stable 32-byte base64url Roundcube sign-in bridge key}',
+  );
 });
 
 test('MongoDB uses the canonical single-node rs0 replica set and gates API readiness on PRIMARY', () => {

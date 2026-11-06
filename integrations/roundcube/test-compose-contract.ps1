@@ -51,19 +51,20 @@ Assert-Contract (Test-Path -LiteralPath $dockerfilePath -PathType Leaf) 'ROUNDCU
 $previousRepository = $env:RIVERCHAT_LIBRECHAT_REPO
 $previousSessionConfig = $env:RIVERCHAT_ROUNDCUBE_SESSION_CONFIG_SOURCE
 $previousSessionLifetime = $env:ROUNDCUBE_SESSION_LIFETIME_MINUTES
-$previousSignInBridgeKey = $env:ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY
+$previousSignInBridgeKey = $env:LEAF_EMAIL_SIGNIN_BRIDGE_KEY
+$testSignInBridgeKey = 'A'.PadRight(43, 'A')
 try {
   $env:RIVERCHAT_LIBRECHAT_REPO = $RepositoryRoot
   $env:RIVERCHAT_ROUNDCUBE_SESSION_CONFIG_SOURCE = $SessionConfigPath
   $env:ROUNDCUBE_SESSION_LIFETIME_MINUTES = '1576800'
-  $env:ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY = 'A'.PadRight(43, 'A')
+  $env:LEAF_EMAIL_SIGNIN_BRIDGE_KEY = $testSignInBridgeKey
   $baseConfig = Read-RenderedCompose @('compose', '-f', $BaseComposePath, 'config', '--format', 'json')
   $config = Read-RenderedCompose @('compose', '-f', $BaseComposePath, '-f', $composeOverride, 'config', '--format', 'json')
 } finally {
   $env:RIVERCHAT_LIBRECHAT_REPO = $previousRepository
   $env:RIVERCHAT_ROUNDCUBE_SESSION_CONFIG_SOURCE = $previousSessionConfig
   $env:ROUNDCUBE_SESSION_LIFETIME_MINUTES = $previousSessionLifetime
-  $env:ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY = $previousSignInBridgeKey
+  $env:LEAF_EMAIL_SIGNIN_BRIDGE_KEY = $previousSignInBridgeKey
 }
 
 $service = $config.services.roundcube
@@ -101,7 +102,7 @@ foreach ($environmentName in @(
   Assert-Contract ($null -ne $baseValue) ('ROUNDCUBE_BASE_ENVIRONMENT_MISSING:' + $environmentName)
   Assert-Contract ($service.environment.$environmentName -eq $baseValue) ('ROUNDCUBE_ENVIRONMENT_CHANGED:' + $environmentName)
 }
-Assert-Contract ($service.environment.ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY -eq '${ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY:?Set the same separate 32-byte base64url bridge key used by RiverChat}') 'ROUNDCUBE_SIGNIN_BRIDGE_KEY_NOT_REQUIRED'
+Assert-Contract ($service.environment.ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY -eq $testSignInBridgeKey) 'ROUNDCUBE_SIGNIN_BRIDGE_KEY_NOT_REQUIRED'
 
 $configDirectorySource = Normalize-Path (Join-Path (Split-Path -Parent $BaseComposePath) 'config')
 $directoryMount = @($service.volumes | Where-Object {

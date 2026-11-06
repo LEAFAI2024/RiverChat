@@ -32,6 +32,7 @@ const releaseKeys = [
   'RIVERCHAT_SKILL_ROOT',
   'RIVERCHAT_LOG_ROOT',
   'WACLI_LINUX_SHA256',
+  'LEAF_EMAIL_SIGNIN_BRIDGE_KEY',
 ];
 const apiKeys = [
   'JWT_SECRET',
@@ -47,8 +48,15 @@ const apiKeys = [
   'LEAF_WORK_MCP_URL',
   'LEAF_SESSION_TTL_MS',
   'LEAF_WHATSAPP_MAX_RECEIVERS',
+  'LEAF_EMAIL_CREDENTIAL_KEY',
 ];
 const digest = /^(?:sha256:[a-f0-9]{64}|[^\s@]+@sha256:[a-f0-9]{64})$/;
+
+function is32ByteBase64Url(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value)) return false;
+  const decoded = Buffer.from(value, 'base64url');
+  return decoded.length === 32 && decoded.toString('base64url') === value;
+}
 
 function pathKey(value) {
   const normalized = resolve(value).replace(/[\\/]+$/, '');
@@ -212,6 +220,15 @@ function validateConfiguration(release, api) {
     if (typeof api[name] !== 'string' || api[name].length < 32)
       errors.push(`CREDENTIAL_FORMAT_INVALID_${name}`);
   }
+  if (!is32ByteBase64Url(api.LEAF_EMAIL_CREDENTIAL_KEY))
+    errors.push('EMAIL_CREDENTIAL_KEY_INVALID');
+  if (!is32ByteBase64Url(release.LEAF_EMAIL_SIGNIN_BRIDGE_KEY))
+    errors.push('EMAIL_SIGNIN_BRIDGE_KEY_INVALID');
+  if (
+    is32ByteBase64Url(api.LEAF_EMAIL_CREDENTIAL_KEY) &&
+    api.LEAF_EMAIL_CREDENTIAL_KEY === release.LEAF_EMAIL_SIGNIN_BRIDGE_KEY
+  )
+    errors.push('EMAIL_KEYS_MUST_BE_DISTINCT');
   for (const name of ['LEAF_SESSION_TTL_MS', 'LEAF_WHATSAPP_MAX_RECEIVERS']) {
     if (!/^[1-9]\d*$/.test(api[name] || '') || !Number.isSafeInteger(Number(api[name])))
       errors.push(`POSITIVE_INTEGER_REQUIRED_${name}`);
@@ -292,7 +309,13 @@ function runPreflight(directory) {
   return errors;
 }
 
-module.exports = { assertFormalDirectory, assertRegularFile, validateConfiguration, runPreflight };
+module.exports = {
+  assertFormalDirectory,
+  assertRegularFile,
+  is32ByteBase64Url,
+  validateConfiguration,
+  runPreflight,
+};
 if (require.main === module) {
   const errors = runPreflight(join(__dirname, 'private'));
   console.log(

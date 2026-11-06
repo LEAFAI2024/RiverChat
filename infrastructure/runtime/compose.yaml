@@ -28,7 +28,6 @@ services:
       LEAF_WHATSAPP_STORE_ROOT: /app/data/whatsapp
       LEAF_WHATSAPP_UPLOAD_ROOT: /app/data/whatsapp-uploads
       LEAF_EMAIL_ROUNDCUBE_URL: http://roundcube
-      LEAF_EMAIL_CREDENTIAL_KEY: ${LEAF_EMAIL_CREDENTIAL_KEY:?Set a stable 32-byte base64url email credential key}
       LEAF_EMAIL_SIGNIN_BRIDGE_KEY: ${LEAF_EMAIL_SIGNIN_BRIDGE_KEY:?Set a separate stable 32-byte base64url Roundcube sign-in bridge key}
     networks:
       - default
@@ -179,3 +178,8 @@ volumes:
   leaf-postgres-data:
     external: true
     name: ${RIVERCHAT_POSTGRES_VOLUME:?Use the verified preserved volume}
+
+networks:
+  email-roundcube:
+    external: true
+    name: leaf-roundcube_default

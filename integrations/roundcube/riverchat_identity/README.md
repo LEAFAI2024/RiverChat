@@ -30,6 +30,8 @@ plugins, and mounts the versioned session policy read-only as a single file insi
 config bind mount. This keeps the deployment's `local-frame.php` and its named config/database
 volumes. Set `RIVERCHAT_LIBRECHAT_REPO` and
 `RIVERCHAT_ROUNDCUBE_SESSION_CONFIG_SOURCE` to the checked out source paths when invoking Compose.
+Set `LEAF_EMAIL_SIGNIN_BRIDGE_KEY` from the protected runtime `release.env`; it is mapped to the
+Roundcube-only `ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY` service variable.
 The session policy defaults to three years; an optional `ROUNDCUBE_SESSION_LIFETIME_MINUTES` may
 shorten it, up to the verified ten-year ceiling.
 

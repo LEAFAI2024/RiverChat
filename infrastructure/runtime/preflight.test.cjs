@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
   assertFormalDirectory,
   assertRegularFile,
+  is32ByteBase64Url,
   validateConfiguration,
   runPreflight,
 } = require('./preflight.cjs');
@@ -35,6 +36,35 @@ test('temporary storage and invalid session keys fail closed', () => {
   );
   assert.ok(errors.includes('STORAGE_NOT_FORMAL_RIVERCHAT_DATA_ROOT'));
   assert.ok(errors.includes('LEAF_SESSION_KEY_INVALID'));
+});
+
+test('Email keys use separate protected sources and require distinct canonical 32-byte base64url values', () => {
+  const credentialKey = Buffer.alloc(32, 7).toString('base64url');
+  const bridgeKey = Buffer.alloc(32, 9).toString('base64url');
+  assert.equal(is32ByteBase64Url(credentialKey), true);
+  assert.equal(is32ByteBase64Url(bridgeKey), true);
+  assert.equal(is32ByteBase64Url('invalid-test-secret'), false);
+
+  const valid = validateConfiguration(
+    { LEAF_EMAIL_SIGNIN_BRIDGE_KEY: bridgeKey },
+    { LEAF_EMAIL_CREDENTIAL_KEY: credentialKey },
+  );
+  assert.ok(!valid.includes('EMAIL_CREDENTIAL_KEY_INVALID'));
+  assert.ok(!valid.includes('EMAIL_SIGNIN_BRIDGE_KEY_INVALID'));
+  assert.ok(!valid.includes('EMAIL_KEYS_MUST_BE_DISTINCT'));
+
+  const reused = validateConfiguration(
+    { LEAF_EMAIL_SIGNIN_BRIDGE_KEY: credentialKey },
+    { LEAF_EMAIL_CREDENTIAL_KEY: credentialKey },
+  );
+  assert.ok(reused.includes('EMAIL_KEYS_MUST_BE_DISTINCT'));
+  const invalid = validateConfiguration(
+    { LEAF_EMAIL_SIGNIN_BRIDGE_KEY: 'bridge-secret-for-test' },
+    { LEAF_EMAIL_CREDENTIAL_KEY: 'credential-secret-for-test' },
+  );
+  assert.ok(invalid.includes('EMAIL_CREDENTIAL_KEY_INVALID'));
+  assert.ok(invalid.includes('EMAIL_SIGNIN_BRIDGE_KEY_INVALID'));
+  assert.doesNotMatch(JSON.stringify(invalid), /bridge-secret-for-test|credential-secret-for-test/);
 });
 test('storage preflight requires every bind root to match its formal repository path', () => {
   const wrong = validateConfiguration(

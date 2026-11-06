@@ -102,7 +102,32 @@ The RiverChat Email page embeds the dedicated Roundcube web origin configured as
 
 The API reaches Roundcube through the external `leaf-roundcube_default` Docker network (`http://roundcube`); Roundcube redeems sign-in tickets through the API service alias `http://api:33080`. The browser continues to use the public Roundcube origin, not either internal Docker hostname.
 
-The API receives `LEAF_EMAIL_ROUNDCUBE_URL=http://roundcube`, `LEAF_EMAIL_CREDENTIAL_KEY`, and a separate `LEAF_EMAIL_SIGNIN_BRIDGE_KEY` from the protected private release environment. Roundcube receives the same bridge key as `ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY`. Generate each key from 32 random bytes encoded as unpadded base64url, keep them stable across restarts, and never commit or print them. Never reuse the credential-encryption key as the bridge key.
+The API receives `LEAF_EMAIL_ROUNDCUBE_URL=http://roundcube` through Compose and
+`LEAF_EMAIL_CREDENTIAL_KEY` from the protected `private/api.env` via its
+`env_file`. Preserve the existing 32-byte base64url key; do not regenerate or
+rotate it while mailbox records exist, because that would make their encrypted
+credentials unreadable. Runtime preflight validates the key format without
+printing its value. Compose must not source this existing encryption key from
+`release.env`.
+
+The Roundcube image must load both riverchat_session and riverchat_identity
+using integrations/roundcube/compose.email.yaml. RiverChat Settings collects a
+mailbox password once and stores it encrypted; users must not send mailbox
+passwords through chat. If the API URL, key, network or identity plugin is
+missing, mailbox connection and reading are unavailable and must fail visibly.
+The Email page requests a 60-second, one-time sign-in ticket after checking the
+current RiverChat user and Email read access. The Roundcube sign-in plugin
+redeems it server-to-server, using a separate shared bridge key, and creates a
+native Roundcube session. The password remains server-side; the browser only
+submits the one-time ticket. Configure a separate random 32-byte base64url
+value as `LEAF_EMAIL_SIGNIN_BRIDGE_KEY` in protected `private/release.env`. Both
+Compose files read this one variable; Roundcube maps it to
+`ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY`. Runtime preflight rejects a missing,
+malformed, or reused key without printing its value. Never reuse
+`LEAF_EMAIL_CREDENTIAL_KEY`.
+Missing bridge configuration or an invalid,
+expired, replayed or unauthorized ticket fails closed without loading the
+Roundcube login form.
 
 Roundcube loads `riverchat_session`, `riverchat_signin`, and `riverchat_identity`. The Email page requests a 60-second, one-time ticket after the current RiverChat user and Email READ permission are checked. The Roundcube plugin redeems it server-to-server and creates a native session. Invalid, expired, replayed, or unauthorized tickets fail closed. Existing mailbox records need no migration; ticket fields are optional and written on the first sign-in request.
 RAG/vector/search services are not added to this stack: enabling those optional
