@@ -195,7 +195,11 @@ function EmailWorkspaceContent() {
       if (message.type !== 'riverchat:roundcube:ready') return;
 
       window.clearTimeout(timeout);
-      if (message.task !== 'mail') {
+      if (
+        message.task !== 'mail' &&
+        message.task !== 'addressbook' &&
+        message.task !== 'settings'
+      ) {
         fail('com_ui_email_roundcube_session_missing');
         return;
       }

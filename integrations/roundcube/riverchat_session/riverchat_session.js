@@ -62,7 +62,7 @@
     };
     sessionChannel.postMessage({
       type: 'identity',
-      username: rcmail.env.task === 'mail' ? activeUsername : null,
+      username: activeUsername,
     });
   }
 

@@ -154,6 +154,16 @@ test('broadcasts mailbox identity and notifies RiverChat when another tab change
   });
 });
 
+for (const task of ['addressbook', 'settings', 'login']) {
+  test(`broadcasts the actual session identity on ${task}`, async () => {
+    const username = task === 'login' ? null : 'alice@example.test';
+    const page = await createPage(task, null, { username });
+    assert.deepEqual(JSON.parse(JSON.stringify(page.channelMessages)), [
+      { type: 'identity', username },
+    ]);
+  });
+}
+
 test('requests native CSRF-protected logout and persists a completion nonce', async () => {
   const page = await createPage('mail');
   page.send({ type: 'riverchat:roundcube:logout', nonce });

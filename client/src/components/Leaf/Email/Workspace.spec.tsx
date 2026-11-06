@@ -257,6 +257,35 @@ it('covers an established Roundcube frame again when it navigates for a new sess
   expect(frame).toHaveClass('invisible');
 });
 
+it.each(['addressbook', 'settings'])(
+  'keeps the owner signed in when navigating to %s',
+  async (task) => {
+    renderConnectedMailbox();
+    const frame = getFrame();
+    const ready = { type: 'riverchat:roundcube:ready', username: 'owner@example.test' };
+    await announceRoundcube({ ...ready, task: 'mail' });
+
+    fireEvent.load(frame);
+    expect(frame).toHaveClass('invisible');
+
+    await announceRoundcube({ ...ready, task });
+    expect(frame).toHaveClass('visible');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(mockSignInTicket).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(['addressbook', 'settings'])('rejects a different mailbox on %s', async (task) => {
+  renderConnectedMailbox();
+  await announceRoundcube({
+    type: 'riverchat:roundcube:ready',
+    task,
+    username: 'another-user@example.test',
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_roundcube_identity_mismatch');
+  expect(getFrame()).toHaveClass('invisible');
+});
+
 it('keeps Roundcube hidden when its active identity does not match the selected mailbox', async () => {
   renderConnectedMailbox();
 
