@@ -136,7 +136,7 @@ export async function loginRoundcube(
     });
     if (
       !result.redirected &&
-      result.status === 200 &&
+      (result.status === 401 || result.status === 200) &&
       result.headers.get('x-riverchat-roundcube-login') === 'rejected' &&
       /^text\/html(?:\s*;|$)/i.test(result.headers.get('content-type') ?? '')
     ) {

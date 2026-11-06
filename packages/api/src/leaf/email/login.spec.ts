@@ -125,11 +125,15 @@ it('does not expose provider errors that contain credentials', async () => {
 });
 
 it.each([
-  ['rejected', 'EMAIL_LOGIN_REJECTED'],
-  [undefined, 'EMAIL_LOGIN_UNAVAILABLE'],
+  [401, 'rejected', 'text/html; charset=utf-8', 'EMAIL_LOGIN_REJECTED'],
+  [401, undefined, 'text/html', 'EMAIL_LOGIN_UNAVAILABLE'],
+  [401, 'rejected', 'application/json', 'EMAIL_LOGIN_UNAVAILABLE'],
+  [200, 'rejected', 'text/html', 'EMAIL_LOGIN_REJECTED'],
+  [200, undefined, 'text/html', 'EMAIL_LOGIN_UNAVAILABLE'],
+  [503, 'rejected', 'text/html', 'EMAIL_LOGIN_UNAVAILABLE'],
 ])(
-  'only treats an explicitly rejected HTTP 200 login as invalid credentials (%s)',
-  async (marker, code) => {
+  'classifies Roundcube login response %i with marker %s and content type %s',
+  async (status, marker, contentType, code) => {
     const deps = setup();
     deps.fetch
       .mockReset()
@@ -141,9 +145,9 @@ it.each([
       )
       .mockResolvedValueOnce(
         new Response(loginHtml, {
-          status: 200,
+          status,
           headers: {
-            'content-type': 'text/html; charset=utf-8',
+            'content-type': contentType,
             ...(marker ? { 'x-riverchat-roundcube-login': marker } : {}),
           },
         }),
