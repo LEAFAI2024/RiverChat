@@ -150,6 +150,16 @@ test('a completed lookup returning a known failure is not disguised as an unknow
   expect(screen.queryByText('com_ui_whatsapp_read_unconfirmed')).not.toBeInTheDocument();
 });
 
+test('a stale WhatsApp search cursor gives an actionable read failure', () => {
+  render(
+    <WhatsAppReceipt
+      readOnly
+      output={JSON.stringify({ success: false, code: 'WHATSAPP_CURSOR_INVALID' })}
+    />,
+  );
+  expect(screen.getByText('com_ui_whatsapp_read_restart_search')).toBeVisible();
+});
+
 test.each(['WHATSAPP_SEND_UNCERTAIN', 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN'])(
   'an uncertain provider outcome remains unconfirmed even when the tool failed: %s',
   (code) => {

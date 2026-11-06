@@ -1,6 +1,7 @@
 import { z, ZodError } from 'zod';
 import { tool } from '@librechat/agents/langchain/tools';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
 import { FoundationError } from '../foundation/types';
 
 const groupId = z.string().regex(/^[1-9][0-9]*$/);
@@ -62,6 +63,39 @@ export type WhatsAppCompanyLineReadPort = (
   input: WhatsAppCompanyLineReadInput,
 ) => Promise<unknown>;
 
+const publicReadCodes = new Set([
+  'GROUP_NOT_AUTHORIZED',
+  'SESSION_INVALID',
+  'WHATSAPP_ACCOUNT_NOT_FOUND',
+  'WHATSAPP_ACTION_AUTHORIZATION_CHANGED',
+  'WHATSAPP_ACTION_CANCELLED',
+  'WHATSAPP_ACTION_FORBIDDEN',
+  'WHATSAPP_ACTION_IN_PROGRESS',
+  'WHATSAPP_ACTION_INPUT_INVALID',
+  'WHATSAPP_ACTION_INVOCATION_INVALID',
+  'WHATSAPP_ACTION_SINGLE_PROJECT_REQUIRED',
+  'WHATSAPP_CHAT_NOT_FOUND',
+  'WHATSAPP_CURSOR_INVALID',
+  'WHATSAPP_INVALID_ACCOUNT_ID',
+  'WHATSAPP_INVALID_CHAT_ID',
+  'WHATSAPP_READ_INPUT_INVALID',
+  'WHATSAPP_READ_RESULT_TOO_LARGE',
+  'WHATSAPP_READ_UNAVAILABLE',
+]);
+
+export function whatsappReadErrorCode(
+  error: unknown,
+  unavailable = 'WHATSAPP_READ_UNAVAILABLE',
+): string {
+  if (error instanceof ZodError) return 'WHATSAPP_READ_INPUT_INVALID';
+  if (error instanceof FoundationError && publicReadCodes.has(error.code)) return error.code;
+  if (error instanceof WhatsAppCompanyLineError) {
+    if (error.code === 'CHAT_NOT_FOUND') return 'WHATSAPP_CHAT_NOT_FOUND';
+    if (error.code === 'CURSOR_INVALID') return 'WHATSAPP_CURSOR_INVALID';
+  }
+  return unavailable;
+}
+
 /** Read-only tools for messages the current user may access in the exact conversation Project. */
 export function createWhatsAppCompanyLineAssistantReadTools(
   invoke: WhatsAppCompanyLineReadPort,
@@ -107,10 +141,7 @@ export function createWhatsAppCompanyLineAssistantReadTools(
             return JSON.stringify({ success: false, code: 'WHATSAPP_READ_RESULT_TOO_LARGE' });
           return output;
         } catch (error) {
-          let code = 'WHATSAPP_READ_UNAVAILABLE';
-          if (error instanceof ZodError) code = 'WHATSAPP_READ_INPUT_INVALID';
-          else if (error instanceof FoundationError) code = error.code;
-          return JSON.stringify({ success: false, code });
+          return JSON.stringify({ success: false, code: whatsappReadErrorCode(error) });
         }
       },
       { name, description, schema },

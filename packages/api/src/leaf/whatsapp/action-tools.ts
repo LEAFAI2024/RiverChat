@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { tool } from '@librechat/agents/langchain/tools';
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
-import { whatsappTimestampMicroseconds } from './assistant-tools';
+import { whatsappReadErrorCode, whatsappTimestampMicroseconds } from './assistant-tools';
 import { FoundationError } from '../foundation/types';
 import { whatsappSendActionSchema } from './inputs';
 
@@ -127,8 +127,9 @@ export function createWhatsAppActionTools(
           return JSON.stringify(result);
         } catch (error) {
           let code = 'WHATSAPP_ACTION_UNAVAILABLE';
-          if (error instanceof FoundationError) code = error.code;
-          else if (error instanceof z.ZodError) code = 'WHATSAPP_ACTION_INPUT_INVALID';
+          if (error instanceof z.ZodError) code = 'WHATSAPP_ACTION_INPUT_INVALID';
+          else if (operation !== 'send') code = whatsappReadErrorCode(error, code);
+          else if (error instanceof FoundationError) code = error.code;
           return JSON.stringify({
             success: false,
             code,

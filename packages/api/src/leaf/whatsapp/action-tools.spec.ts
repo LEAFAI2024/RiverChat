@@ -1,5 +1,6 @@
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import type { WhatsAppActionPort } from './action-tools';
+import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
 import { createWhatsAppActionTools } from './action-tools';
 import { FoundationError } from '../foundation/types';
 import { whatsappSendActionSchema } from './inputs';
@@ -62,6 +63,21 @@ async function invoke(
 }
 
 describe('request-owned WhatsApp action tool factory with the real SDK', () => {
+  test('reports an unavailable captured chat without treating it as a service outage', async () => {
+    const port = jest.fn().mockRejectedValue(new WhatsAppCompanyLineError('CHAT_NOT_FOUND'));
+    const messages = createWhatsAppActionTools(port, agentId, limit)[2];
+    expect(JSON.parse(await invoke(messages, cases[2].args))).toEqual({
+      success: false,
+      code: 'WHATSAPP_CHAT_NOT_FOUND',
+    });
+    expect(port).toHaveBeenCalledWith(
+      'messages',
+      cases[2].args,
+      expect.objectContaining({ toolCallId: 'synthetic-actual-sdk-call' }),
+      limit,
+    );
+  });
+
   test('photo-only actions preserve an empty caption and require a server-verified image identifier', () => {
     const photo = { groupId, accountId, chatId, text: '', imageFileId: 'user-photo-id' };
     expect(whatsappSendActionSchema.parse(photo)).toEqual(photo);
