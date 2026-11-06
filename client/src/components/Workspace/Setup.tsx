@@ -90,8 +90,14 @@ export default function Setup() {
       )}
       {agentConfig && agents.isSuccess && choices?.length === 0 && (
         <>
-          <p>{localize('com_ui_workspace_no_agents')}</p>
-          <Builder enabled={agentConfig.disableBuilder !== true} />
+          {agentConfig.disableBuilder === true ? (
+            <p>{localize('com_ui_workspace_admin_managed_agents')}</p>
+          ) : (
+            <>
+              <p>{localize('com_ui_workspace_no_agents')}</p>
+              <Builder />
+            </>
+          )}
           <Button
             variant="outline"
             disabled={agents.isFetching}

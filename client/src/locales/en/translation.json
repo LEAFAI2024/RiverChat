@@ -5235,6 +5235,7 @@
   "com_ui_workspace_builder_access": "Agent Builder is unavailable. Ask your administrator for agent creation access or access to an existing saved agent.",
   "com_ui_workspace_agents_disabled": "The Agents endpoint is unavailable. Ask your administrator to enable Agents before setting up Master.",
   "com_ui_workspace_agents_loading": "Loading saved agents…",
+  "com_ui_workspace_admin_managed_agents": "No saved agents are available to your account. Ask your administrator to configure a Master agent or provide access to a saved agent.",
   "com_ui_workspace_agents_error": "Cannot load saved agents. Retry to refresh your available choices.",
   "com_ui_workspace_refresh_agents": "Refresh saved agents",
   "com_ui_workspace_setup_done": "Master setup was saved. Refresh Workspace settings if the setup form remains visible.",
