@@ -228,7 +228,7 @@ describe('Work Order keyword search over verified Group captures', () => {
         id_work_order: row.id,
         id_group: 764,
         title: row.title,
-        content: row.content,
+        content: 'Block A access',
         status: row.status,
         priority: 'high',
         created_by_name: 'Fixture requester',
