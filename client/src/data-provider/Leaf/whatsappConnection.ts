@@ -154,11 +154,19 @@ export function useWhatsAppFeatures(userId: string) {
   return { ...query, data: scope.active ? query.data : undefined };
 }
 
+export function whatsappConnectionQueryKey(
+  userId: string,
+  generation: number,
+  accountId: string,
+) {
+  return ['leaf-whatsapp', userId, generation, accountId, 'connection'] as const;
+}
+
 export function useWhatsAppConnection(userId: string, accountId: string, enabled = true) {
   const scope = useWhatsAppOwnerScope(userId, accountId);
   const generation = scope.session.generation;
   const queryKey = useMemo(
-    () => ['leaf-whatsapp', userId, generation, accountId, 'connection'],
+    () => whatsappConnectionQueryKey(userId, generation, accountId),
     [userId, generation, accountId],
   );
   const readable = scope.active && !!accountId && enabled;

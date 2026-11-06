@@ -17,7 +17,11 @@ import type {
 } from '../../../../packages/data-provider/src/whatsapp';
 import type { LeafSessionLifetime } from './session';
 import { whatsappAcknowledgedMessagesQueryKey, whatsappMessagesQueryKey } from './whatsapp';
-import { useWhatsAppOwnerScope, whatsappAccountUrl } from './whatsappConnection';
+import {
+  useWhatsAppOwnerScope,
+  whatsappAccountUrl,
+  whatsappConnectionQueryKey,
+} from './whatsappConnection';
 import { whatsappUploadProofKey } from './whatsappUpload';
 import { whatsappMessageSchema } from './whatsappGroup';
 import { isLeafSessionCurrent } from './session';
@@ -1020,11 +1024,9 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
       undefined,
       'features',
     ]);
-    const connection = queryClient.getQueryData<{ verifiedConnected: boolean }>([
-      ...scope.key,
-      'connection',
-      false,
-    ]);
+    const connection = queryClient.getQueryData<{ verifiedConnected: boolean }>(
+      whatsappConnectionQueryKey(userId, session.generation, accountId),
+    );
     return (
       features?.connections === true &&
       features.manualSend === true &&
