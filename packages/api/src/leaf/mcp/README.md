@@ -11,6 +11,7 @@ supplies an explicit report type and inclusive date range. Supported production 
 Hillcrest monthly reports require Group 764 and an exact calendar month. The tool creates one
 report job with that explicit type, polls only that job, and returns Markdown content with signed
 PDF and Markdown links after success. It does not retry job creation.
+Status polling retries at most twice after the initial read, and only for transport failures, timeouts, and HTTP 408/425/429/5xx responses. Authorization failures and invalid response schemas fail immediately.
 
 The temporary HTTP test-console contract is exercised only by isolated unit tests. It is not
 available through authenticated assistant runtime configuration: `LEAF_REPORT_GENERATION_TEST_HTTP`

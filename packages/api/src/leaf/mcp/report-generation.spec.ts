@@ -139,7 +139,11 @@ test.each([
   },
   {
     name: 'a partial month',
-    value: { ...input, dateFrom: '2026-10-02', reportType: 'hillcrest_monthly_complete_operations_report' },
+    value: {
+      ...input,
+      dateFrom: '2026-10-02',
+      reportType: 'hillcrest_monthly_complete_operations_report',
+    },
   },
 ])('rejects a Hillcrest monthly report for $name before calling the API', async ({ value }) => {
   const fetchMock = mockFetch();
@@ -418,6 +422,117 @@ test('does not call the report service when Group authorization fails', async ()
     code: 'REPORT_ACCESS_DENIED',
   });
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['network failure', () => new TypeError('fetch failed')],
+  ['request abort', () => new DOMException('aborted', 'AbortError')],
+  ['request timeout', () => new DOMException('timed out', 'TimeoutError')],
+])(
+  'retries a transient status read %s without creating another report job',
+  async (_name, error) => {
+    const fetchMock = mockFetch()
+      .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+      .mockRejectedValueOnce(error())
+      .mockResolvedValueOnce(
+        secureJobResponse(jobId, 'succeeded', {
+          report_type: 'daily_property_operations',
+          artifact_urls: { markdown: markdownPath, pdf: pdfPath },
+        }),
+      )
+      .mockResolvedValueOnce(new Response('# Daily report', { status: 200 }));
+    const tool = createLeafReportGenerationTool(
+      serviceUrl,
+      serviceToken,
+      async () => {},
+      fetchMock,
+    );
+
+    expect(JSON.parse(await tool.invoke(input))).toMatchObject({ success: true, jobId });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock.mock.calls.map((call) => call[1]?.method)).toEqual([
+      'POST',
+      'GET',
+      'GET',
+      'GET',
+    ]);
+    expect(String(fetchMock.mock.calls[1][0])).toBe(String(fetchMock.mock.calls[2][0]));
+  },
+);
+
+test.each([408, 425, 429, 500, 503])(
+  'retries a temporary report status HTTP %i response',
+  async (statusCode) => {
+    const fetchMock = mockFetch()
+      .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+      .mockResolvedValueOnce(new Response('{}', { status: statusCode }))
+      .mockResolvedValueOnce(
+        secureJobResponse(jobId, 'succeeded', {
+          report_type: 'daily_property_operations',
+          artifact_urls: { markdown: markdownPath, pdf: pdfPath },
+        }),
+      )
+      .mockResolvedValueOnce(new Response('# Daily report', { status: 200 }));
+    const tool = createLeafReportGenerationTool(
+      serviceUrl,
+      serviceToken,
+      async () => {},
+      fetchMock,
+    );
+
+    expect(JSON.parse(await tool.invoke(input))).toMatchObject({ success: true, jobId });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock.mock.calls.map((call) => call[1]?.method)).toEqual([
+      'POST',
+      'GET',
+      'GET',
+      'GET',
+    ]);
+  },
+);
+
+test.each([400, 401, 403, 404])(
+  'does not retry a permanent report status HTTP %i response',
+  async (statusCode) => {
+    const fetchMock = mockFetch()
+      .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+      .mockResolvedValueOnce(new Response('{}', { status: statusCode }));
+    const tool = createLeafReportGenerationTool(
+      serviceUrl,
+      serviceToken,
+      async () => {},
+      fetchMock,
+    );
+
+    expect(JSON.parse(await tool.invoke(input))).toMatchObject({
+      success: false,
+      jobId,
+      code: 'REPORT_API_RESPONSE_FAILED',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  },
+);
+
+test('stops after the bounded status-read retry attempts', async () => {
+  const fetchMock = mockFetch()
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
+    .mockRejectedValueOnce(new TypeError('fetch failed'))
+    .mockRejectedValueOnce(new TypeError('fetch failed'))
+    .mockRejectedValueOnce(new TypeError('fetch failed'));
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
+
+  expect(JSON.parse(await tool.invoke(input))).toMatchObject({
+    success: false,
+    jobId,
+    code: 'REPORT_JOB_STATUS_UNKNOWN',
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  expect(fetchMock.mock.calls.map((call) => call[1]?.method)).toEqual([
+    'POST',
+    'GET',
+    'GET',
+    'GET',
+  ]);
 });
 
 test('reports a failed job without returning artifact links', async () => {

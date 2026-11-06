@@ -90,14 +90,24 @@ const testJobStatus = z.object({
 });
 
 const pollIntervalMs = 3000;
+const maxStatusReadAttempts = 3;
 const maxPollDurationMs = 310_000;
 const maxMarkdownBytes = 2 * 1024 * 1024;
 
 export class ReportGenerationError extends Error {
-  constructor(readonly code: string) {
+  constructor(
+    readonly code: string,
+    readonly retryable = false,
+  ) {
     super(code);
     this.name = 'ReportGenerationError';
   }
+}
+
+function isRetryableStatusReadError(error: unknown): boolean {
+  if (error instanceof ReportGenerationError) return error.retryable;
+  if (error instanceof TypeError) return true;
+  return error instanceof DOMException && ['AbortError', 'TimeoutError'].includes(error.name);
 }
 
 export function isLeafReportGenerationConfigured(config: {
@@ -159,12 +169,17 @@ function reportTestServiceOrigin(value: string): URL {
 
 async function responseJson(response: Response): Promise<unknown> {
   if (!response.ok) {
+    const retryable =
+      response.status === 408 ||
+      response.status === 425 ||
+      response.status === 429 ||
+      response.status >= 500;
     try {
       await response.body?.cancel();
     } catch {
-      throw new ReportGenerationError('REPORT_API_RESPONSE_FAILED');
+      throw new ReportGenerationError('REPORT_API_RESPONSE_FAILED', retryable);
     }
-    throw new ReportGenerationError('REPORT_API_RESPONSE_FAILED');
+    throw new ReportGenerationError('REPORT_API_RESPONSE_FAILED', retryable);
   }
   try {
     return await response.json();
@@ -326,6 +341,7 @@ export function createLeafReportGenerationTool(
 
       const deadline = Date.now() + maxPollDurationMs;
       let status: z.infer<typeof jobStatus> | z.infer<typeof testJobStatus> | undefined;
+      let statusReadFailures = 0;
       while (Date.now() < deadline) {
         try {
           const response = await fetchImpl(
@@ -353,12 +369,19 @@ export function createLeafReportGenerationTool(
           }
           status = receivedStatus;
         } catch (error) {
-          return JSON.stringify({
-            success: false,
-            jobId: created.job_id,
-            code: error instanceof ReportGenerationError ? error.code : 'REPORT_JOB_STATUS_UNKNOWN',
-          });
+          const code =
+            error instanceof ReportGenerationError ? error.code : 'REPORT_JOB_STATUS_UNKNOWN';
+          if (!isRetryableStatusReadError(error)) {
+            return JSON.stringify({ success: false, jobId: created.job_id, code });
+          }
+          statusReadFailures += 1;
+          if (statusReadFailures < maxStatusReadAttempts && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+            continue;
+          }
+          return JSON.stringify({ success: false, jobId: created.job_id, code });
         }
+        statusReadFailures = 0;
 
         if (status.job_id !== created.job_id)
           return JSON.stringify({
