@@ -22,11 +22,10 @@ class riverchat_signin extends rcube_plugin
         }
 
         $method = $_SERVER['REQUEST_METHOD'] ?? '';
-        $source = $method === 'POST' ? rcube_utils::INPUT_POST : rcube_utils::INPUT_GET;
-        $action = rcube_utils::get_input_string('_action', $source);
-        if ($action === 'plugin.riverchat_signin_status') {
+        $action = rcube_utils::get_input_string('_action', rcube_utils::INPUT_GET);
+        if ($method === 'GET' && $action === 'plugin.riverchat_signin_status') {
             $this->status();
-        } elseif ($action === 'plugin.riverchat_signin') {
+        } elseif ($method === 'POST' && $action === 'plugin.riverchat_signin') {
             $this->signIn();
         }
 

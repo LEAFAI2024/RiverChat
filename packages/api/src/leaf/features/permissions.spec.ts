@@ -281,6 +281,9 @@ it('covers work order aliases, task work endpoints, WhatsApp contacts and planne
   expect(leafRouteRequirements('POST', '/email/private/connect')).toEqual([
     { feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] },
   ]);
+  expect(leafRouteRequirements('POST', '/email/private/session-tickets')).toEqual([
+    { feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] },
+  ]);
   expect(leafRouteRequirements('GET', '/email/private/mailboxes')).toEqual([
     { feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] },
   ]);
@@ -322,6 +325,50 @@ it('applies the outer gate before a handler or scope lookup', async () => {
   }
   expect(context).not.toHaveBeenCalled();
 });
+
+it('allows private email sign-in tickets with USE and READ without requiring CREATE', async () => {
+  const app = express();
+  const getRoleByName = jest.fn(async () =>
+    role({
+      [PermissionTypes.LEAF_EMAIL]: {
+        USE: true,
+        READ: true,
+        CREATE: false,
+        UPDATE: false,
+        DELETE: false,
+      },
+    }),
+  );
+  app.use('/leaf', createLeafFeatureRouteGate(auth, { getRoleByName }), (_req, res) => {
+    res.sendStatus(204);
+  });
+
+  const result = await request(app).post('/leaf/email/private/session-tickets');
+
+  expect(result.status).toBe(204);
+  expect(getRoleByName).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['USE', { USE: false, READ: true, CREATE: false, UPDATE: false, DELETE: false }],
+  ['READ', { USE: true, READ: false, CREATE: false, UPDATE: false, DELETE: false }],
+])(
+  'denies private email sign-in tickets when %s is absent',
+  async (_permission, emailPermissions) => {
+    const app = express();
+    const getRoleByName = jest.fn(async () =>
+      role({ [PermissionTypes.LEAF_EMAIL]: emailPermissions }),
+    );
+    app.use('/leaf', createLeafFeatureRouteGate(auth, { getRoleByName }), (_req, res) => {
+      res.sendStatus(204);
+    });
+
+    const result = await request(app).post('/leaf/email/private/session-tickets');
+
+    expect(result.status).toBe(403);
+    expect(getRoleByName).toHaveBeenCalledTimes(1);
+  },
+);
 
 it('authenticates once across outer/child mounts and reauthenticates a changed principal', async () => {
   const app = express();

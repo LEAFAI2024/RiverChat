@@ -169,6 +169,7 @@ export function leafRouteRequirements(method: string, path: string): LeafFeature
   const route = path.toLowerCase().replace(/\/$/, '') || '/';
   if (
     (method === 'POST' && route === '/email/private/connect') ||
+    (method === 'POST' && route === '/email/private/session-tickets') ||
     (method === 'GET' && route === '/email/private/mailboxes')
   ) {
     return [{ feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] }];

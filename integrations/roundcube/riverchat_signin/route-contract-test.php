@@ -58,15 +58,23 @@ routeAssert($plugin->routed === ['status'], 'anonymous readiness request is hand
 routeAssert($returned === $options, 'hook leaves Roundcube options unchanged after a returning test handler');
 
 $_SERVER['REQUEST_METHOD'] = 'POST';
+$_POST = ['ticket' => 'test-ticket'];
+$_GET = ['_action' => 'plugin.riverchat_signin'];
+$route($options);
+routeAssert($plugin->routed === ['status', 'signin'], 'query-routed sign-in POST is handled before login output');
+
 $_POST = ['_action' => 'plugin.riverchat_signin'];
 $_GET = [];
 $route($options);
-routeAssert($plugin->routed === ['status', 'signin'], 'anonymous sign-in POST is handled before login output');
+routeAssert($plugin->routed === ['status', 'signin'], 'POST body cannot spoof the query-routed action');
 
 $_SERVER['REQUEST_METHOD'] = 'GET';
-$_COOKIE = ['_action' => 'plugin.riverchat_signin'];
-$_GET = ['_action' => 'plugin.unrelated'];
+$_GET = ['_action' => 'plugin.riverchat_signin'];
 $_POST = [];
+$route($options);
+routeAssert($plugin->routed === ['status', 'signin'], 'sign-in action is not accepted over GET');
+
+$_GET = ['_action' => 'plugin.unrelated'];
 $route($options);
 routeAssert($plugin->routed === ['status', 'signin'], 'unrelated anonymous actions are not intercepted');
 
