@@ -5,6 +5,7 @@ import { DropdownPopup, FileUpload, IconButton, TooltipAnchor } from '@librechat
 import { SharePointPickerDialog } from '~/components/SharePoint';
 import SearchAndAttachDialog from './SearchAndAttachDialog';
 import useAttachItems from '~/hooks/Input/useAttachItems';
+import CameraCaptureDialog from './CameraCaptureDialog';
 import { isUnifiedUploadMode } from '~/utils';
 import { useLocalize } from '~/hooks';
 
@@ -110,6 +111,11 @@ export default function Attach({
         isDownloading={attach.isProcessing}
         downloadProgress={attach.downloadProgress}
         maxSelectionCount={attach.maxSelectionCount}
+      />
+      <CameraCaptureDialog
+        open={attach.isCameraDialogOpen}
+        onOpenChange={attach.setIsCameraDialogOpen}
+        onCapture={attach.onCameraPhoto}
       />
       <SearchAndAttachDialog
         open={searchOpen}

@@ -4,6 +4,7 @@ import { useRecoilState, useRecoilValue } from 'recoil';
 import {
   FileSearch,
   ImageUpIcon,
+  Camera,
   FileType2Icon,
   FileImageIcon,
   TerminalSquareIcon,
@@ -81,6 +82,9 @@ export interface UseAttachItems {
   onFileChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
   isSharePointDialogOpen: boolean;
   setIsSharePointDialogOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  isCameraDialogOpen: boolean;
+  setIsCameraDialogOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  onCameraPhoto: (file: File) => void;
   onSharePointFilesSelected: (files: SharePointFile[]) => Promise<void>;
   isProcessing: boolean;
   downloadProgress: ReturnType<typeof useSharePointFileHandlingNoChatContext>['downloadProgress'];
@@ -133,6 +137,7 @@ export default function useAttachItems({
   const toolResourceRef = useRef<EToolResources | undefined>();
   const [sharePointResource, setSharePointResource] = useState<EToolResources | undefined>();
   const [isSharePointDialogOpen, setIsSharePointDialogOpen] = useState(false);
+  const [isCameraDialogOpen, setIsCameraDialogOpen] = useState(false);
   const [, setEphemeralAgent] = useRecoilState(ephemeralAgentByConvoId(conversationId));
 
   const { handleFileChange } = useFileHandlingNoChatContext(undefined, {
@@ -209,6 +214,19 @@ export default function useAttachItems({
       setSharePointResource(value);
     };
 
+    const addCameraEntry = (items: AttachEntry[]) => {
+      items.push({
+        id: 'local:camera',
+        label: localize('com_files_take_photo'),
+        primary: true,
+        icon: <Camera className="icon-md" aria-hidden="true" />,
+        onSelect: () => {
+          setToolResource(undefined);
+          setIsCameraDialogOpen(true);
+        },
+      });
+    };
+
     const build = (onAction: (fileType?: FileUploadType) => void, prefix: string) => {
       const items: AttachEntry[] = [];
       /* Unified mode keeps the destination implicit and exposes only the
@@ -237,6 +255,9 @@ export default function useAttachItems({
             }
           },
         });
+        if (prefix === 'local') {
+          addCameraEntry(items);
+        }
         return items;
       }
       /* Assistants own their own file handling: whatever the assistant is
@@ -254,6 +275,9 @@ export default function useAttachItems({
             onAction();
           },
         });
+        if (prefix === 'local') {
+          addCameraEntry(items);
+        }
         return items;
       }
 
@@ -309,6 +333,10 @@ export default function useAttachItems({
             onAction('image');
           },
         });
+      }
+
+      if (prefix === 'local') {
+        addCameraEntry(items);
       }
 
       if (contextEnabled) {
@@ -412,12 +440,24 @@ export default function useAttachItems({
     [handleSharePointFiles],
   );
 
+  const onCameraPhoto = useCallback((file: File) => {
+    const input = inputRef.current;
+    if (!input) return;
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }, []);
+
   return {
     entries,
     inputRef,
     onFileChange,
     isSharePointDialogOpen,
     setIsSharePointDialogOpen,
+    isCameraDialogOpen,
+    setIsCameraDialogOpen,
+    onCameraPhoto,
     onSharePointFilesSelected,
     isProcessing,
     downloadProgress,

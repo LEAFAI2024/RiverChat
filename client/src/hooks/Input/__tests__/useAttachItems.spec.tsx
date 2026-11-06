@@ -152,7 +152,12 @@ const pickFile = (input: HTMLInputElement, onFileChange: (e: never) => void) => 
 };
 
 describe('useAttachItems', () => {
+  const originalDataTransfer = globalThis.DataTransfer;
+
   beforeEach(() => jest.clearAllMocks());
+  afterEach(() => {
+    globalThis.DataTransfer = originalDataTransfer;
+  });
 
   describe('provider upload versus image-only upload', () => {
     it('offers a provider upload for a custom endpoint type', () => {
@@ -206,7 +211,7 @@ describe('useAttachItems', () => {
           fileSearchEnabled: true,
           codeEnabled: true,
         });
-        expect(ids).toEqual(['local:assistants']);
+        expect(ids).toEqual(['local:assistants', 'local:camera']);
       },
     );
 
@@ -222,7 +227,7 @@ describe('useAttachItems', () => {
           fileSearchEnabled: true,
           codeEnabled: true,
         }),
-      ).toEqual(['local:unified', 'sharepoint:unified']);
+      ).toEqual(['local:unified', 'local:camera', 'sharepoint:unified']);
     });
   });
 
@@ -241,6 +246,7 @@ describe('useAttachItems', () => {
     it('offers every destination when every capability is on', () => {
       expect(renderEntries(allCapabilities)).toEqual([
         'local:image',
+        'local:camera',
         'local:context',
         'local:file_search',
         'local:execute_code',
@@ -290,6 +296,7 @@ describe('useAttachItems', () => {
     it('mirrors every local destination when it is enabled', () => {
       expect(renderEntries({ ...allCapabilities, sharePointEnabled: true })).toEqual([
         'local:image',
+        'local:camera',
         'local:context',
         'local:file_search',
         'local:execute_code',
@@ -301,14 +308,14 @@ describe('useAttachItems', () => {
     });
 
     it('adds nothing when it is disabled', () => {
-      expect(renderEntries({ ...allCapabilities, sharePointEnabled: false })).toHaveLength(4);
+      expect(renderEntries({ ...allCapabilities, sharePointEnabled: false })).toHaveLength(5);
     });
   });
 
   describe('what the palette folds away', () => {
-    /* The disclosure keeps one row out and hides the rest, so exactly one row
-       may claim to be the ordinary destination. */
-    it('marks the provider row as the only primary destination', () => {
+    /* The provider remains the default upload destination; the camera is a
+       separate direct action that should also stay visible in the palette. */
+    it('keeps provider upload and camera visible as primary actions', () => {
       mockUseAgentToolPermissions.mockReturnValue({ tools: undefined, provider: undefined });
       mockUseAgentCapabilities.mockReturnValue(allCapabilities);
       mockUseGetAgentsConfig.mockReturnValue({ agentsConfig: { capabilities: [] } });
@@ -336,7 +343,7 @@ describe('useAttachItems', () => {
       );
 
       const primary = result.current.entries.filter((entry) => entry.primary === true);
-      expect(primary.map((entry) => entry.id)).toEqual(['local:provider']);
+      expect(primary.map((entry) => entry.id)).toEqual(['local:provider', 'local:camera']);
       /* Including the SharePoint copy of the provider row: it is a second way
          to reach a destination that is already out. */
       expect(
@@ -346,6 +353,52 @@ describe('useAttachItems', () => {
   });
 
   describe('where the picked file is routed', () => {
+    it('opens the camera dialog and routes its captured photo through normal upload', () => {
+      const { result } = renderAttach();
+      expect(result.current.entries.find((entry) => entry.id === 'local:camera')?.primary).toBe(
+        true,
+      );
+      const input = document.createElement('input');
+      Object.defineProperty(result.current.inputRef, 'current', { value: input, writable: true });
+      const file = new File(['captured photo'], 'photo.jpg', { type: 'image/jpeg' });
+      const files = Object.create(FileList.prototype) as FileList;
+      Object.defineProperties(files, {
+        0: { value: file },
+        length: { value: 1 },
+        item: { value: (index: number) => (index === 0 ? file : null) },
+      });
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        writable: true,
+        value: files,
+      });
+      const add = jest.fn();
+      const dataTransfer = { items: { add }, files };
+      globalThis.DataTransfer = jest.fn(() => dataTransfer) as unknown as typeof DataTransfer;
+      const dispatchEvent = jest.spyOn(input, 'dispatchEvent');
+
+      act(() => {
+        result.current.entries.find((entry) => entry.id === 'local:camera')?.onSelect();
+      });
+
+      expect(result.current.isCameraDialogOpen).toBe(true);
+
+      act(() => result.current.onCameraPhoto(file));
+      expect(add).toHaveBeenCalledWith(file);
+      expect(input.files).toBe(files);
+      expect(dispatchEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'change',
+          bubbles: true,
+        }),
+      );
+      act(() => result.current.onFileChange({ target: input } as never));
+      expect(mockHandleFileChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ target: input }),
+        undefined,
+      );
+    });
+
     /* The destination is held in a ref precisely because the picker can fire
        its change event before React has committed any state, so losing it here
        lands a File Search upload as a plain provider attachment. */

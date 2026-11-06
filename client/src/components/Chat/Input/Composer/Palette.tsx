@@ -32,6 +32,7 @@ import useElementSize from '~/hooks/Generic/useElementSize';
 import useRecentFiles from '~/hooks/Input/useRecentFiles';
 import useAttachItems from '~/hooks/Input/useAttachItems';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
+import CameraCaptureDialog from './CameraCaptureDialog';
 import { isMacPlatform } from '~/utils/shortcuts';
 import { useBadgeRowContext } from '~/Providers';
 import { composerLiftFamily } from './state';
@@ -1399,6 +1400,11 @@ function Palette({
         isDownloading={attach.isProcessing}
         downloadProgress={attach.downloadProgress}
         maxSelectionCount={attach.maxSelectionCount}
+      />
+      <CameraCaptureDialog
+        open={attach.isCameraDialogOpen}
+        onOpenChange={attach.setIsCameraDialogOpen}
+        onCapture={attach.onCameraPhoto}
       />
       <Catalog
         section={catalog}
