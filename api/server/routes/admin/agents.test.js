@@ -1,0 +1,162 @@
+const express = require('express');
+const request = require('supertest');
+
+jest.mock(
+  '@librechat/data-schemas',
+  () => ({
+    logger: { error: jest.fn() },
+    SystemCapabilities: {
+      ACCESS_ADMIN: 'access:admin',
+      READ_AGENTS: 'read:agents',
+      MANAGE_AGENTS: 'manage:agents',
+    },
+  }),
+  { virtual: true },
+);
+jest.mock(
+  'librechat-data-provider',
+  () => ({
+    PermissionTypes: { AGENTS: 'AGENTS' },
+    Permissions: { USE: 'USE' },
+    PermissionBits: { VIEW: 1 },
+    ResourceType: { AGENT: 'agent' },
+  }),
+  { virtual: true },
+);
+jest.mock(
+  '@librechat/api',
+  () => ({
+    generateCheckAccess:
+      ({ permissionType, permissions }) =>
+      (req, res, next) =>
+        permissionType === 'AGENTS' && permissions.includes('USE') && req.get('x-use') === 'yes'
+          ? next()
+          : res.sendStatus(403),
+    mapMarketplaceListError: (error) =>
+      error.code === 'AGENT_SORT_CURSOR_INVALID'
+        ? { status: 409, body: { error: 'cursor_ordering_mismatch' } }
+        : undefined,
+  }),
+  { virtual: true },
+);
+jest.mock('~/server/middleware', () => ({
+  requireJwtAuth: (req, res, next) => {
+    if (!req.get('x-test-user')) return res.sendStatus(401);
+    req.user = { id: 'reader', role: 'USER', tenantId: 'tenant-a' };
+    return next();
+  },
+  checkBan: (req, res, next) => (req.get('x-banned') ? res.sendStatus(403) : next()),
+}));
+jest.mock('~/server/middleware/roles/capabilities', () => ({
+  hasCapability: jest.fn(),
+  requireCapability: (capability) => (req, res, next) =>
+    (req.get('x-test-capabilities') || '').split(',').includes(capability)
+      ? next()
+      : res.sendStatus(403),
+}));
+jest.mock('~/models', () => ({
+  getRoleByName: jest.fn(),
+  getUserPrincipals: jest.fn(),
+  findAccessibleResources: jest.fn(),
+  getListAgentsByAccess: jest.fn(),
+}));
+
+const db = require('~/models');
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
+const app = express();
+app.use('/api/admin/agents', require('./agents'));
+
+const path = '/api/admin/agents';
+const call = (method = 'get', target = path, capabilities = 'access:admin,read:agents') =>
+  request(app)
+    [method](target)
+    .set('x-test-user', 'yes')
+    .set('x-test-capabilities', capabilities)
+    .set('x-use', 'yes');
+
+beforeEach(() => {
+  jest.resetAllMocks();
+  hasCapability.mockResolvedValue(false);
+  db.getUserPrincipals.mockResolvedValue([{ principalType: 'user', principalId: 'reader' }]);
+  db.findAccessibleResources.mockResolvedValue(['acl-agent']);
+  db.getListAgentsByAccess.mockResolvedValue({
+    data: [
+      { id: 'public-id', name: 'Visible agent', description: 'Summary', support_contact: 'hidden' },
+    ],
+    has_more: true,
+    after: 'next',
+  });
+});
+
+describe('admin Agent list', () => {
+  it('requires authentication, ban check, system capabilities and role use', async () => {
+    await request(app).get(path).expect(401);
+    await call().set('x-banned', 'yes').expect(403);
+    await call('get', path, 'read:agents').expect(403);
+    await call('get', path, 'access:admin').expect(403);
+    await call().set('x-use', 'no').expect(403);
+    expect(db.getListAgentsByAccess).not.toHaveBeenCalled();
+  });
+
+  it('reads only VIEW IDs in the authenticated tenant and returns only list fields', async () => {
+    await call('get', path + '?limit=1&cursor=page%2B2&tenantId=other&requiredPermission=2')
+      .expect('Cache-Control', 'private, no-store')
+      .expect(200, {
+        data: [{ id: 'public-id', name: 'Visible agent', description: 'Summary' }],
+        has_more: true,
+        after: 'next',
+      });
+    expect(db.getUserPrincipals).toHaveBeenCalledWith({ userId: 'reader', role: 'USER' });
+    expect(db.findAccessibleResources).toHaveBeenCalledWith(
+      [{ principalType: 'user', principalId: 'reader' }],
+      'agent',
+      1,
+    );
+    expect(db.getListAgentsByAccess).toHaveBeenCalledWith({
+      accessibleIds: ['acl-agent'],
+      tenantId: 'tenant-a',
+      otherParams: { tenantId: 'tenant-a' },
+      limit: 1,
+      after: 'page+2',
+    });
+  });
+
+  it('keeps agent managers scoped to their authenticated tenant', async () => {
+    hasCapability.mockResolvedValue(true);
+    await call().expect(200);
+    expect(db.findAccessibleResources).not.toHaveBeenCalled();
+    expect(db.getListAgentsByAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accessibleIds: null,
+        tenantId: 'tenant-a',
+        otherParams: { tenantId: 'tenant-a' },
+      }),
+    );
+  });
+
+  it('fails closed on ACL errors without exposing internal details', async () => {
+    db.findAccessibleResources.mockRejectedValueOnce(new Error('internal diagnostic'));
+    await call().expect(500, { error: 'AGENT_LIST_UNAVAILABLE' });
+    expect(db.getListAgentsByAccess).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid limits and exposes a safe cursor error', async () => {
+    await call('get', path + '?limit=101').expect(400, { error: 'INVALID_AGENT_LIST_QUERY' });
+    expect(db.getListAgentsByAccess).not.toHaveBeenCalled();
+    db.getListAgentsByAccess.mockRejectedValueOnce(
+      Object.assign(new Error('internal cursor'), {
+        code: 'AGENT_SORT_CURSOR_INVALID',
+      }),
+    );
+    await call('get', path + '?cursor=invalid').expect(409, { error: 'cursor_ordering_mismatch' });
+  });
+
+  it('does not expose individual or write routes', async () => {
+    await call('get', path + '/agent-1').expect(404);
+    await call('get', path + '/agent-1/expanded').expect(404);
+    await call('post').expect(404);
+    await call('patch', path + '/agent-1').expect(404);
+    await call('delete', path + '/agent-1').expect(404);
+    expect(db.getListAgentsByAccess).not.toHaveBeenCalled();
+  });
+});

@@ -1,0 +1,74 @@
+const express = require('express');
+const { z } = require('zod');
+const { logger, SystemCapabilities } = require('@librechat/data-schemas');
+const { generateCheckAccess, mapMarketplaceListError } = require('@librechat/api');
+const {
+  PermissionTypes,
+  Permissions,
+  PermissionBits,
+  ResourceType,
+} = require('librechat-data-provider');
+const { requireJwtAuth, checkBan } = require('~/server/middleware');
+const { hasCapability, requireCapability } = require('~/server/middleware/roles/capabilities');
+const db = require('~/models');
+
+const router = express.Router();
+
+const checkAgentAccess = generateCheckAccess({
+  permissionType: PermissionTypes.AGENTS,
+  permissions: [Permissions.USE],
+  getRoleByName: db.getRoleByName,
+});
+const listQuery = z.object({
+  cursor: z.string().min(1).max(4096).optional(),
+  limit: z
+    .string()
+    .regex(/^[1-9][0-9]{0,2}$/)
+    .transform(Number)
+    .pipe(z.number().max(100))
+    .optional(),
+});
+
+router.use(requireJwtAuth, checkBan, requireCapability(SystemCapabilities.ACCESS_ADMIN));
+router.get(
+  '/',
+  requireCapability(SystemCapabilities.READ_AGENTS),
+  checkAgentAccess,
+  async (req, res) => {
+    const query = listQuery.safeParse(req.query);
+    if (!query.success) return res.status(400).json({ error: 'INVALID_AGENT_LIST_QUERY' });
+
+    try {
+      const { id: userId, role, idOnTheSource, tenantId = null } = req.user;
+      const canManage = await hasCapability(req.user, SystemCapabilities.MANAGE_AGENTS);
+      // Read ACLs directly so lookup failures surface instead of appearing as an empty list.
+      const accessibleIds = canManage
+        ? null
+        : await db.findAccessibleResources(
+            await db.getUserPrincipals({ userId, role, idOnTheSource }),
+            ResourceType.AGENT,
+            PermissionBits.VIEW,
+          );
+      const { data, has_more, after } = await db.getListAgentsByAccess({
+        accessibleIds,
+        tenantId,
+        otherParams: { tenantId },
+        limit: query.data.limit,
+        after: query.data.cursor,
+      });
+      res.set('Cache-Control', 'private, no-store');
+      return res.json({
+        data: data.map(({ id, name, description }) => ({ id, name, description })),
+        has_more,
+        after,
+      });
+    } catch (error) {
+      const mappedError = mapMarketplaceListError(error);
+      if (mappedError) return res.status(mappedError.status).json(mappedError.body);
+      logger.error('[/Admin/Agents] Agent list query failed');
+      return res.status(500).json({ error: 'AGENT_LIST_UNAVAILABLE' });
+    }
+  },
+);
+
+module.exports = router;

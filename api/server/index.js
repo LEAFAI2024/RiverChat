@@ -437,6 +437,7 @@ const startServer = async () => {
   app.use('/api/auth', preAuthTenantMiddleware, routes.auth);
   app.use('/api/insights', routes.insights);
   app.use('/api/admin', routes.adminAuth);
+  app.use('/api/admin/agents', routes.adminAgents);
   app.use('/api/admin/config', routes.adminConfig);
   app.use('/api/admin/voice', routes.adminVoice);
   app.use('/api/admin/whatsapp-company-lines', routes.adminWhatsAppCompanyLines);

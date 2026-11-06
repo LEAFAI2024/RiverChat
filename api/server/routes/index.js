@@ -2,6 +2,7 @@ const accessPermissions = require('./accessPermissions');
 const assistants = require('./assistants');
 const categories = require('./categories');
 const adminAuth = require('./admin/auth');
+const adminAgents = require('./admin/agents');
 const adminConfig = require('./admin/config');
 const adminCodeEnvironments = require('./admin/code');
 const codeEnvironments = require('./code-environments');
@@ -65,6 +66,7 @@ module.exports = {
   mcp,
   auth,
   adminAuth,
+  adminAgents,
   adminConfig,
   adminCodeEnvironments,
   codeEnvironments,
