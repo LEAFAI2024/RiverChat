@@ -70,8 +70,8 @@ const mailboxes = [{ id: 'mailbox-a', emailAddress: 'owner@example.test' }];
 function announceRoundcube(message: Record<string, unknown>, origin = roundcubeOrigin) {
   const frame = document.querySelector('iframe');
   if (!frame) throw new Error('Expected Roundcube iframe');
-  fireEvent.load(frame);
   act(() => {
+    fireEvent.load(frame);
     window.dispatchEvent(
       new MessageEvent('message', {
         origin,
@@ -184,6 +184,32 @@ it('hides Roundcube and gives a safe error instead of exposing its login form', 
 
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_roundcube_session_missing');
   expect(screen.getByTitle('com_ui_email_title')).toHaveClass('invisible');
+});
+
+it('maps a trusted Roundcube origin-policy failure to safe Email copy', () => {
+  mockMailboxesQuery.data = { mailboxes };
+  render(<EmailWorkspace />);
+
+  announceRoundcube({
+    type: 'riverchat:roundcube:signin-failed',
+    code: 'origin_rejected',
+  });
+
+  expect(screen.getByRole('alert')).toHaveTextContent(/^com_ui_email_roundcube_origin_rejected$/);
+});
+
+it('shows a safe mail-service failure when Roundcube rejects the mailbox login', () => {
+  mockMailboxesQuery.data = { mailboxes };
+  render(<EmailWorkspace />);
+
+  announceRoundcube({
+    type: 'riverchat:roundcube:signin-failed',
+    code: 'mailbox_login_failed',
+  });
+
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    /^com_ui_email_roundcube_mailbox_login_failed$/,
+  );
 });
 
 it('covers an established Roundcube frame again when it navigates for a new session check', async () => {

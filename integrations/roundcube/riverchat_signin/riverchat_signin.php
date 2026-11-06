@@ -18,13 +18,20 @@ class riverchat_signin extends rcube_plugin
      */
     public function routeBridgeAction($options)
     {
-        if (!is_array($options) || !in_array($options['task'] ?? null, ['login', 'mail'], true)) {
+        if (!is_array($options)) {
             return $options;
         }
 
         $action = rcube_utils::get_input_string('_action', rcube_utils::INPUT_GET);
-        if (!is_string($action) || ($options['action'] ?? null) !== $action) {
+        if (!in_array($action, ['plugin.riverchat_signin_status', 'plugin.riverchat_signin'], true)) {
             return $options;
+        }
+
+        if (!in_array($options['task'] ?? null, ['login', 'mail'], true)) {
+            $this->fail(rcmail::get_instance(), 400, 'route_task_rejected');
+        }
+        if (($options['action'] ?? null) !== $action) {
+            $this->fail(rcmail::get_instance(), 400, 'route_action_mismatch');
         }
 
         if ($action === 'plugin.riverchat_signin_status') {
@@ -74,22 +81,23 @@ class riverchat_signin extends rcube_plugin
     {
         $rcmail = rcmail::get_instance();
         $this->noStore();
-        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
-            || !$this->validParentOrigin($rcmail)
-        ) {
-            $this->fail($rcmail, 403);
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            $this->fail($rcmail, 403, 'method_rejected');
+        }
+        if (!$this->validParentOrigin($rcmail)) {
+            $this->fail($rcmail, 403, 'origin_rejected');
         }
 
         $ticket = rcube_utils::get_input_string('ticket', rcube_utils::INPUT_POST);
         if (!is_string($ticket)
             || !preg_match('/^[a-f0-9]{24}\.[A-Za-z0-9_-]{43}$/D', $ticket)
         ) {
-            $this->fail($rcmail, 400);
+            $this->fail($rcmail, 400, 'ticket_invalid');
         }
 
         $credential = $this->redeem($ticket);
         if (!$credential) {
-            $this->fail($rcmail, 503);
+            $this->fail($rcmail, 503, 'ticket_redeem_failed');
         }
 
         if (!empty($_SESSION['user_id'])) {
@@ -99,7 +107,7 @@ class riverchat_signin extends rcube_plugin
         $security = $credential['storageSecurity'];
         $host = $security . '://' . $credential['storageHost'] . ':' . $credential['storagePort'];
         if (!$rcmail->login($credential['username'], $credential['password'], $host, false)) {
-            $this->fail($rcmail, 503);
+            $this->fail($rcmail, 503, 'mailbox_login_failed');
         }
 
         $rcmail->session->remove('temp');
@@ -286,20 +294,41 @@ class riverchat_signin extends rcube_plugin
         header('X-Content-Type-Options: nosniff');
     }
 
-    private function fail($rcmail, $status)
+    protected function reportFailure($code)
     {
+        error_log('LEAF_EMAIL_SIGNIN_FAILURE code=' . $code);
+    }
+
+    protected function fail($rcmail, $status, $code)
+    {
+        $this->reportFailure($code);
         http_response_code($status);
         header('Content-Type: text/html; charset=UTF-8');
-        $origins = $rcmail->config->get('riverchat_session_parent_origins', []);
-        $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
-        if (is_array($origins) && is_string($origin) && in_array($origin, $origins, true)) {
-            $target = json_encode($origin, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
-            echo '<!doctype html><meta charset="utf-8"><title>Email sign-in failed</title>'
-                . '<p>Email sign-in could not be completed. Return to LEAF AI Assistant and retry.</p>'
-                . '<script>parent.postMessage({type:"riverchat:roundcube:signin-failed"},' . $target . ');</script>';
-        } else {
-            echo 'Email sign-in could not be completed.';
-        }
+        echo $this->failurePage($rcmail, $code);
         exit;
+    }
+
+    protected function failurePage($rcmail, $code)
+    {
+        $origins = $rcmail->config->get('riverchat_session_parent_origins', []);
+        $messages = [];
+        $jsonFlags = JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
+        $safeCode = json_encode($code, $jsonFlags);
+        // Only trusted parents receive diagnostics; an untrusted embedding origin remains log-only.
+        if (is_array($origins) && is_string($safeCode)) {
+            foreach ($origins as $origin) {
+                if (!is_string($origin)) {
+                    continue;
+                }
+                $target = json_encode($origin, $jsonFlags);
+                if (is_string($target)) {
+                    $messages[] = '<script>parent.postMessage({type:"riverchat:roundcube:signin-failed",code:'
+                        . $safeCode . '},' . $target . ');</script>';
+                }
+            }
+        }
+        return '<!doctype html><meta charset="utf-8"><title>Email sign-in failed</title>'
+            . '<p>Email sign-in could not be completed. Return to LEAF AI Assistant and retry.</p>'
+            . implode('', $messages);
     }
 }

@@ -18,6 +18,20 @@ type RoundcubeFrameState =
   | { status: 'ready'; emailAddress: string }
   | { status: 'error'; messageKey: TranslationKeys };
 
+function getSignInFailureMessage(code: unknown): TranslationKeys {
+  switch (code) {
+    case 'origin_rejected':
+      return 'com_ui_email_roundcube_origin_rejected';
+    case 'ticket_invalid':
+    case 'ticket_redeem_failed':
+      return 'com_ui_email_roundcube_ticket_failed';
+    case 'mailbox_login_failed':
+      return 'com_ui_email_roundcube_mailbox_login_failed';
+    default:
+      return 'com_ui_email_roundcube_signin_failed';
+  }
+}
+
 function getRoundcubeMailUrl(configuredUrl: string | undefined): URL | undefined {
   if (!configuredUrl) return undefined;
   try {
@@ -111,7 +125,12 @@ function EmailWorkspaceContent() {
         return;
       }
 
-      const message = event.data as { type?: unknown; task?: unknown; username?: unknown };
+      const message = event.data as {
+        type?: unknown;
+        task?: unknown;
+        username?: unknown;
+        code?: unknown;
+      };
       if (message.type === 'riverchat:roundcube:session-changed') {
         window.clearTimeout(timeout);
         setFrameState({ status: 'error', messageKey: 'com_ui_email_roundcube_session_changed' });
@@ -119,7 +138,7 @@ function EmailWorkspaceContent() {
       }
       if (message.type === 'riverchat:roundcube:signin-failed') {
         window.clearTimeout(timeout);
-        setFrameState({ status: 'error', messageKey: 'com_ui_email_roundcube_signin_failed' });
+        setFrameState({ status: 'error', messageKey: getSignInFailureMessage(message.code) });
         return;
       }
       if (message.type !== 'riverchat:roundcube:ready') return;
@@ -184,7 +203,7 @@ function EmailWorkspaceContent() {
 
   const probeRoundcube = () => {
     if (!signInSubmitted.current) return;
-    setFrameState({ status: 'loading' });
+    if (frameState.status === 'ready') setFrameState({ status: 'loading' });
     if (!roundcubeUrl) return;
     roundcubeFrame.current?.contentWindow?.postMessage(
       { type: 'riverchat:roundcube:probe' },

@@ -29,9 +29,47 @@ require __DIR__ . '/riverchat_signin.php';
 class route_contract_signin extends riverchat_signin
 {
     public $routed = [];
+    public $failures = [];
 
     public function status() { $this->routed[] = 'status'; }
     public function signIn() { $this->routed[] = 'signin'; }
+    protected function fail($rcmail, $status, $code)
+    {
+        $this->failures[] = [$status, $code];
+        throw new RuntimeException('ROUTE_REJECTED');
+    }
+}
+
+class route_contract_config
+{
+    public function get($name, $default = null)
+    {
+        return $name === 'riverchat_session_parent_origins' ? ['http://127.0.0.1:33090'] : $default;
+    }
+}
+
+class rcmail
+{
+    public static $instance;
+    public $config;
+
+    public static function get_instance() { return self::$instance; }
+}
+
+class sign_in_handler_contract extends riverchat_signin
+{
+    public $rejections = [];
+
+    public function renderFailurePage($rcmail, $code)
+    {
+        return $this->failurePage($rcmail, $code);
+    }
+
+    protected function fail($rcmail, $status, $code)
+    {
+        $this->rejections[] = [$status, $code];
+        throw new RuntimeException('SIGNIN_REJECTED');
+    }
 }
 
 function routeAssert($condition, $message)
@@ -40,6 +78,10 @@ function routeAssert($condition, $message)
         throw new RuntimeException('EMAIL_SIGNIN_ROUTE_CONTRACT_FAILED:' . $message);
     }
 }
+
+$rcmail = new rcmail();
+$rcmail->config = new route_contract_config();
+rcmail::$instance = $rcmail;
 
 $plugin = new route_contract_signin();
 $plugin->init();
@@ -84,10 +126,18 @@ routeAssert(
 $_GET = ['_action' => 'plugin.riverchat_signin'];
 $_POST = ['_action' => 'plugin.unrelated', 'ticket' => 'test-ticket'];
 $authenticatedOptions['action'] = 'plugin.unrelated';
-$route($authenticatedOptions);
+try {
+    $route($authenticatedOptions);
+} catch (RuntimeException $error) {
+    routeAssert($error->getMessage() === 'ROUTE_REJECTED', 'mismatched action fails closed');
+}
 routeAssert(
     $plugin->routed === ['status', 'signin', 'signin'],
-    'conflicting Roundcube action is not intercepted',
+    'conflicting Roundcube action is not passed to a sign-in handler',
+);
+routeAssert(
+    $plugin->failures === [[400, 'route_action_mismatch']],
+    'conflicting action records a safe route mismatch code',
 );
 
 $_SERVER['REQUEST_METHOD'] = 'GET';
@@ -117,10 +167,72 @@ routeAssert(
     'unrelated actions are not intercepted',
 );
 
-$route(['task' => 'settings', 'action' => 'plugin.riverchat_signin']);
+$_GET = ['_action' => 'plugin.riverchat_signin'];
+try {
+    $route(['task' => 'settings', 'action' => 'plugin.riverchat_signin']);
+} catch (RuntimeException $error) {
+    routeAssert($error->getMessage() === 'ROUTE_REJECTED', 'unexpected task fails closed');
+}
 routeAssert(
     $plugin->routed === ['status', 'signin', 'signin', 'signin', 'status'],
     'tasks outside login and mail are not intercepted',
+);
+routeAssert(
+    $plugin->failures === [[400, 'route_action_mismatch'], [400, 'route_task_rejected']],
+    'bridge requests rejected by the route fail closed with safe reason codes',
+);
+
+$handler = new sign_in_handler_contract();
+$_SERVER['HTTP_ORIGIN'] = 'https://attacker.example';
+$failurePage = $handler->renderFailurePage($rcmail, 'origin_rejected');
+routeAssert(
+    strpos($failurePage, 'parent.postMessage') !== false,
+    'failure page emits a diagnostic message for a configured trusted origin',
+);
+routeAssert(
+    strpos($failurePage, 'http://127.0.0.1:33090') !== false,
+    'failure message targets the configured RiverChat origin',
+);
+routeAssert(
+    strpos($failurePage, 'https://attacker.example') === false,
+    'failure page never targets the rejected Origin',
+);
+
+$_POST = [];
+$_SERVER['REQUEST_METHOD'] = 'GET';
+try {
+    $handler->signIn();
+} catch (RuntimeException $error) {
+    routeAssert($error->getMessage() === 'SIGNIN_REJECTED', 'method rejection is caught');
+}
+routeAssert($handler->rejections === [[403, 'method_rejected']], 'sign-in requires POST');
+
+$_SERVER['REQUEST_METHOD'] = 'POST';
+$_SERVER['HTTP_ORIGIN'] = 'https://attacker.example';
+try {
+    $handler->signIn();
+} catch (RuntimeException $error) {
+    routeAssert($error->getMessage() === 'SIGNIN_REJECTED', 'origin rejection is caught');
+}
+routeAssert(
+    $handler->rejections === [[403, 'method_rejected'], [403, 'origin_rejected']],
+    'sign-in requires an exact configured parent Origin',
+);
+
+$_SERVER['HTTP_ORIGIN'] = 'http://127.0.0.1:33090';
+$_POST = ['ticket' => 'invalid'];
+try {
+    $handler->signIn();
+} catch (RuntimeException $error) {
+    routeAssert($error->getMessage() === 'SIGNIN_REJECTED', 'invalid ticket rejection is caught');
+}
+routeAssert(
+    $handler->rejections === [
+        [403, 'method_rejected'],
+        [403, 'origin_rejected'],
+        [400, 'ticket_invalid'],
+    ],
+    'valid POST and Origin still require a one-time ticket',
 );
 
 fwrite(STDOUT, "Roundcube early sign-in route contract passed.\n");
