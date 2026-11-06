@@ -1,6 +1,8 @@
 # RiverChat 系统文档总目录
 
-基础盘点：2026-10-12；M01–M17模組文件複查：2026-10-17（Asia/Singapore）。来源：当前工作区代码与本地 OpenSpec；包含未提交变更，不代表某个已发布版本。
+基础盘点：2026-10-12；M01–M17模組文件複查：2026-10-17；功能更新盤點：2026-11-07（Asia/Singapore）。來源包含共享提交基線、統籌提供的本機版本回報及未提交工作樹候選，彼此分開記錄，不代表全部已發布或驗收。
+
+最新功能更新請先看[2026-11-07 現有功能更新盤點](current-function-update-2026-11-07.md)。共享工作樹含多窗口未提交修改；各模組細節須以 owner 確認的提交及部署證據逐批刷新。
 
 ## 阅读入口
 
@@ -13,7 +15,7 @@
 | [Tasks](modules/tasks.md)、[Subtasks](modules/subtasks.md)、[Work Orders](modules/work-orders.md) | 详细功能、页面、数据、权限与当前代码接线 | 已补工作模块；实际部署待验收 |
 | [PMS](modules/pms.md)、[SOP](modules/sop.md)、[MCP](modules/mcp.md) | 整合契約與工具；維持單一模組文件，未另建重複integrations目錄 | 已補；實際接通待驗收 |
 | [Task / Work Order Workflow](workflows/task-work-order.md) | 浏览关联、同步、AI SQL、工单写入与失败状态 | 已补第一批；实际流程待验收 |
-| [部署與驗收證據帳本](governance/verification-status.md) | 目前部署識別、局部驗收、歷史同步與待補證據 | 2026-10-20統籌/owner回報；非本窗口重測 |
+| [部署與驗收證據帳本](governance/verification-status.md) | 目前部署識別、局部驗收、歷史同步與待補證據 | 含2026-11-07本機API版本回報；路由200不等同功能驗收 |
 
 ## 状态规则
 
@@ -26,7 +28,7 @@
 - **待验收**：本轮没有在对应版本执行实际操作验证。旧测试和旧截图只能作历史证据。
 - **待核对**：未取得足够证据；不能推断已启用或不存在。
 
-模組表的待驗收是源碼盤點基準。2026-10-20已取得Tasks及WhatsApp讀取的局部實測回報，見[驗收帳本](governance/verification-status.md)；其餘缺證據項不升級。本窗口沒有調用遠端業務工具、讀取私人消息或生產資料庫，也未啟動瀏覽器。
+模組表的待驗收是源碼盤點基準。2026-10-20曾取得Tasks及WhatsApp讀取的局部實測回報；2026-11-07收到本機API健康與三個路由回應的統籌回報。見[驗收帳本](governance/verification-status.md)；路由回應不能替代模組實測，其餘缺證據項不升級。本窗口沒有調用遠端業務工具、讀取私人消息或生產資料庫，也未啟動瀏覽器。
 
 ## 资料关系
 

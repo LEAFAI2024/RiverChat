@@ -1,27 +1,29 @@
 # Capability Matrix
 
-基础盘点：2026-10-12；Task/Subtask/Work Order、Contacts/WhatsApp、PMS/MCP/SOP 复查：2026-10-17。参见 [Module Catalog](module-catalog.md) 与 [状态定义](README.md)。这是源代码能力盘点，部署驗收以[2026-10-20帳本](governance/verification-status.md)為準；僅Tasks/WhatsApp部分讀取有實測回報，授權拒絕/工具批准等仍缺新證據。
+基础盘点：2026-10-12；Task/Subtask/Work Order、Contacts/WhatsApp、PMS/MCP/SOP 复查：2026-10-17；2026-11-07 更新边界见[功能更新盘点](current-function-update-2026-11-07.md)。参见 [Module Catalog](module-catalog.md) 与 [状态定义](README.md)。这是源代码能力盘点；部署与验收以[验收证据帐本](governance/verification-status.md)为准。本机路由回200不等同工具成功或模块验收。
 
 ## 人与 AI 的能力
 
+2026-11-07 共享工作樹可見但未提交的能力差異，按[功能更新盤點](current-function-update-2026-11-07.md)列為候選；未經模組 owner 確認及同版驗收不升級為已接通。
+
 | 模块 | 用户读取／操作 | AI 读取／分析 | AI 修改／执行 | 接通与限制 |
 |---|---|---|---|---|
-| M01 Chat | 提问、历史、文件、批准工具 | 模型回答、调用已配置工具 | 经工具独立授权 | 模型与工具运行配置待核对 |
+| M01 Chat | 提问、历史、文件、批准工具 | 模型回答、调用已配置工具 | 经工具独立授权 | 已提交基线含 SSE/recovery 修正；延迟发现 LEAF 工具仅见未提交候选且配置默认关闭 |
 | M02 组织 | 管理 Projects/Prompts/书签/分享 | 聊天组织与指令上下文 | 不推断正式工作关系 | 不自动绑定 Group/Task |
 | M03 Access | 登录、选择 Group、刷新、草稿 | 服务器绑定会话范围 | 不由模型修改权限 | READ 与 EXECUTE 分开；过期/撤销范围拒绝 |
 | M04 Tasks | 搜索/读快照、准确 ID 刷新、关联聊天 | `LEAF_TASKS READ` 下读取 Task/Subtask；来源中的 Work Order ID 是关联编号，不是工单明细 | 聊天关联是本地元数据；不代表 PMS Task 写入 | 账号同步与系统 Group 同步已实现；UI账号快照不自动等于系统完整库存 |
 | M05 工单 | 有创建/更新/指派专用路由 | `LEAF_WORK_ORDERS READ` 下读取系统 SQL 工单来源或获授权远端 full detail；列表为有界来源页 | 通用 AI 写入需人工批准且通过 execute 权限；不能由专用 UI API 存在推断 AI 可写 | 读工单明细与读 Task/Subtask 中的关联编号分开授权；指派另需 `ASSIGN_USER` |
-| M06 To-Do | 一次性紀錄CRUD/狀態；Recurring走Schedule | Recurring指定Agent；一次性不enqueue | 一次性notify_user未接通；Recurring仍需當次工具權限 | wake adapter無production source/worker；Schedule實際執行待驗收 |
-| M07 Notebook | 创建/编辑/分类/归档/删除、Daily Log | leaf_save_note / leaf_search_notes | 保存笔记不自动创建 Task 或发送消息 | Daily Log 来源有限；自动生产启用未确认 |
+| M06 To-Do | 一次性紀錄CRUD/狀態；Recurring走Schedule | Recurring指定Agent；一次性wake adapter在未提交候選中 | `notify_user`未接通；候選只接受`resume_work`/`prepare_content` delivery | wake adapter尚未證實接入正式source/worker；Recurring實際執行待驗收 |
+| M07 Notebook | 创建/编辑/分类/归档/删除、Daily Log | `leaf_save_note` / `leaf_search_notes`；工作樹候選有伺服器排程與來源快照 | 保存笔记不自动创建 Task 或发送消息 | 自動Daily Log的候選啟動接線可見；同版部署、時區及實際排程執行待驗收 |
 | M08 WhatsApp | 读消息、媒体、手动发/转发 | 个人4工具/公司3工具只读消息查询；另有摘要及用户触发转文字 | approved-reply注册/来源绑定/发送接口已实现；自动回复与消息→AI/Task闭合未确认 | 个人所有权、公司指派与聊天Group分别校验；只读工具已接线，当前部署待验收 |
 | M09 Contacts | 搜索、详情、来源关联、准确聊天跳转 | 社区单位/住户/角色人员读取；WhatsApp消息另经个人/公司专用工具 | 不按同名/电话自动合并；无自动多收件人发送证明 | WhatsApp 联系人另需 CONTACTS READ |
-| M10 Voice | 启停语音、原生录音/播放 | 文字进入当前原生 Agent 聊天 | 沿用聊天工具权限，语音不自动授权动作 | Engine 与真实通话待验收 |
+| M10 Voice | 启停语音、原生录音/播放 | 文字进入当前原生 Agent 聊天 | 沿用聊天工具权限，语音不自动授权动作 | Engine 与真实通话待验收；room benchmark/reconnect 診斷仍是未提交候選 |
 | M11 Skills | 创建/上传/编辑/分享/启用 | 加载工作指令及关联文件 | Skill 不赋予工具、权限或排程 | 本地文件/数据库 Skill 分开 |
 | M12 Memory | 读写删除记忆、Opt-out | 按配置与 Agent 分区使用记忆 | 使用已授权记忆工具 | 不等于 Notebook 或业务原始事实 |
 | M13 PMS | 专用业务页与批准入口 | 获授权远端工具 | 通用 mutation 需批准与在线 execute 检查 | 定义≠注册≠授权≠调用通过 |
 | M14 SOP/表单 | 23定义支持SOP/表单操作 | LEAF_WIKI READ与Group/资源校验后可进入RPC | 对应CREATE/UPDATE/DELETE、mutation批准及资源归属；错误日志/裁图生成仍阻挡 | 条件接线已实现；Token/开关/真实调用待验收 |
 | M15 MCP | 配置服务器/Actions/OAuth | 加载可用工具 | 依据对应服务器与授权 | 任意配置工具不能宣称全部受 LEAF feature gate 分类 |
-| M16 管理 | 用户/角色/Group/功能、公司号码基础 | 不从聊天获得管理权限 | 按管理 capability 与审计 | 公司号码开关、迁移及分析运行闭合待核对 |
+| M16 管理 | 用户/角色/Group/功能、公司号码基础 | 不从聊天获得管理权限 | 按管理 capability 与审计 | usage/context metrics、diagnostics 有未提交候選；端點/角色/UI/數值待核對 |
 | M17 Runtime | 有启停/备份/部署脚本 | 支撑执行，不是业务知识来源 | 本轮未运行 | 服务在线、恢复能力与版本匹配待验收 |
 | M18 预留 | Calendar/Email 占位 | 无已接通证明 | 无已接通证明 | 当前关闭；跨模块选人发送只有提案证据 |
 

@@ -1,6 +1,8 @@
 # 部署與驗收證據帳本
 
-更新日期：2026-10-20（Asia/Singapore）。此帳本記錄收到的有界證據，補充各模組2026-10-17的源碼盤點。**局部驗收通過不等於整個模組已驗收。** 本窗口只讀Git/協調窗口回報，沒有操作Docker、服務、正式DB、模型、麥克風或真實消息。
+> 最新本機版本回報見文末 2026-11-07 更新。下方 2026-10-20 證據保留為歷史快照，不代表目前部署。
+
+歷史主體：2026-10-20（Asia/Singapore）；最近追加：2026-11-07。此帳本記錄收到的有界證據，補充各模組源碼盤點。**局部驗收通過不等於整個模組已驗收。** 本窗口只讀Git/協調窗口回報，沒有操作Docker、服務、正式DB、模型、麥克風或真實消息。
 
 ## 證據來源與分類
 
@@ -92,3 +94,19 @@ Tasks舊故障根因由統籌確認為前端拒絕合法house_id=0/complaint_id=
 manifest宣告`assets/index.CBO2malA.js`的SHA256為`f6418089e904c52fb49258390bead1c3a463f0953d351db2209b0b31a829657c`，與E01統籌回報的正式asset一致。這是manifest宣告值比對，不是本窗口重新hash所有bundle或檢查image內asset。
 
 2026-10-20來源owner已更正provenance部署段落，本窗口重新實算上述新hash並讀取更正內容。現在明確區分：standalone Task candidate `1f82998c...`未直接部署；依統籌回報，後續正式`22335bd1...`是繼承此Task dist的另一個overlay。該證據目錄沒有後續overlay的image/release pin/啟用時間，**仍不能作正式部署證明**。更正前資料依owner回報保留於provenance-history；本窗口未另核歷史副本。此次是來源文件修正，不是部署或測試重新通過，也未重建/逐檔核390份bundle，bee150等價限制不變。正式image及Chrome結果仍以E01/E02有界運行回報為準；完整正式overlay manifest、原始Chrome/HTTP/ledger收據仍待統籌補齊。
+
+## 2026-11-07 本機 API 版本回報（BB NEW 2）
+
+統籌於 2026-11-07 回報以下唯讀狀態；本窗口未自行連線或重測：
+
+| 項目 | 回報值 | 證據邊界 |
+|---|---|---|
+| API image | `sha256:b1ded761f8086f0a4357b8860371dd0048fa5d9645e093468d8c97adf5652340` | 本機 33090；不是正式生產版本識別 |
+| Source revision | `0596be3b74d3d4aa7c29d5ed44e00d87001254b3`，parent `aef6693e` | 統籌稱僅額外加入 P0 快取四檔；本窗口未獨立核對 image provenance 或 diff |
+| 服務狀態 | API healthy | 僅服務健康 |
+| 路由 | `/login`、`/email`、`/work-orders` 回應 200 | 只證明路由可回應；未驗證登入、私人信箱、工單操作或 UI 同版本行為 |
+| P0 Chrome | 尚未完成 | 待補使用者可見流程及對應版本證據 |
+| Email Private Memory/MCP | 尚未完成 | 待 owner 提交同版功能及權限隔離證據 |
+| Hub 試點 | 候選 `fe0a9f` 未上線 | 不視為部署或已驗收功能 |
+
+以上是統籌回報，不更新 2026-10-20 歷史 image 為目前部署，也不解除其餘模組待補項。本次沒有執行 API、瀏覽器、資料庫、模型或服務操作。
