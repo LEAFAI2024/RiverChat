@@ -221,6 +221,30 @@ describe('Work Order keyword search over verified Group captures', () => {
     ).rejects.toMatchObject({ code: 'WORK_ORDER_SEARCH_ROW_MISMATCH' });
   });
 
+  test('searches Work Orders with an explicit null subcategory ID', async () => {
+    const row = order(1201, 'Security access restriction briefing', 'Block A access');
+    row.sourceJson = JSON.stringify({
+      item: {
+        id_work_order: row.id,
+        id_group: 764,
+        title: row.title,
+        content: row.content,
+        status: row.status,
+        priority: 'high',
+        created_by_name: 'Fixture requester',
+        entry_date: '2026-10-26',
+        id_category: 2,
+        sub_id_category: null,
+      },
+    });
+    const { service } = harness([row]);
+    await expect(
+      service.search(owner, '764', { query: 'Security access' }),
+    ).resolves.toMatchObject({
+      orders: [{ id: 1201, title: 'Security access restriction briefing' }],
+    });
+  });
+
   test('does not hide read failure as zero results', async () => {
     const { service, read } = harness([]);
     read.mockRejectedValue(new Error('Fixture operational failure'));

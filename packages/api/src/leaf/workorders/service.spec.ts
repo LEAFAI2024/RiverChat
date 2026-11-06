@@ -329,6 +329,14 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
     expect(record).not.toHaveProperty('dueDate');
     expect(record).not.toHaveProperty('categoryId');
     expect(record).not.toHaveProperty('subcategoryId');
+
+    const uncategorized = parseWorkOrderDetail(
+      JSON.stringify({ item: { ...orderFixture, id_category: null, sub_id_category: null } }),
+      '764',
+      1016,
+    );
+    expect(uncategorized).not.toHaveProperty('categoryId');
+    expect(uncategorized).not.toHaveProperty('subcategoryId');
   });
 
   test.each(['invalid', '9007199254740992'])(

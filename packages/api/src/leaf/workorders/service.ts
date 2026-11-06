@@ -243,9 +243,11 @@ const sourceFullOrder = sourceOrder.extend({
   due_date: z.string().nullable().optional(),
   id_category: z
     .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
+    .nullable()
     .optional(),
   sub_id_category: z
     .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
+    .nullable()
     .optional(),
   id_asset: z
     .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
@@ -335,9 +337,8 @@ export function parseWorkOrderDetail(
   const item = parsed.data.item;
   if (item.id_work_order !== workOrderId || String(item.id_group) !== groupId)
     throw new FoundationError('WORK_ORDER_SOURCE_MISMATCH');
-  const categoryId = item.id_category === undefined ? undefined : Number(item.id_category);
-  const subcategoryId =
-    item.sub_id_category === undefined ? undefined : Number(item.sub_id_category);
+  const categoryId = item.id_category == null ? undefined : Number(item.id_category);
+  const subcategoryId = item.sub_id_category == null ? undefined : Number(item.sub_id_category);
   const assetId = item.id_asset == null ? item.id_asset : Number(item.id_asset);
   const locationId = item.id_location == null ? item.id_location : Number(item.id_location);
   if (
