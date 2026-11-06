@@ -1272,7 +1272,10 @@ function CompanyWhatsAppAccountSearchResults({
     chatRows,
     contactRows.map((contact) => ({
       id: contact.chatId,
-      title: contact.observedName?.trim() || searchableContactId(contact),
+      // In a group the observed name belongs to a member, not the conversation.
+      title: contact.chatId.endsWith('@g.us')
+        ? contact.chatTitle?.trim()
+        : contact.observedName?.trim() || searchableContactId(contact),
     })),
   );
   return (
@@ -1365,9 +1368,10 @@ function WhatsAppSearchResultsList({
       {rows.length > 0 && (
         <ul className="divide-y">
           {rows.map((chat) => {
-            const displayName =
-              displayReferenceName(chat.title?.trim() ?? '') ||
-              localize('com_ui_leaf_search_whatsapp');
+            const isGroup = chat.id.endsWith('@g.us');
+            const source = localize('com_ui_leaf_search_whatsapp');
+            const category = isGroup ? `${source} · ${localize('com_ui_group')}` : source;
+            const displayName = displayReferenceName(chat.title?.trim() ?? '') || category;
             const reference: SelectedReference = {
               kind: 'whatsapp_chat',
               accountId,
@@ -1383,9 +1387,9 @@ function WhatsAppSearchResultsList({
                   onTogglePending={onTogglePending}
                 >
                   <span className="block font-medium">{displayName}</span>
-                  <span className="text-text-secondary block text-xs">
-                    {localize('com_ui_leaf_search_whatsapp')}
-                  </span>
+                  {displayName !== category && (
+                    <span className="text-text-secondary block text-xs">{category}</span>
+                  )}
                 </SearchResultRow>
               </li>
             );

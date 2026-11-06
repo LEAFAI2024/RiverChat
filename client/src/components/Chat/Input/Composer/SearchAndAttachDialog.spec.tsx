@@ -549,7 +549,7 @@ test('searches all server-authorized WhatsApp accounts, including admin-readable
   expect(mockWhatsAppCompanyContacts).toHaveBeenCalledWith('user-1', 'company-admin-read', '93');
 });
 
-test('finds and attaches a company WhatsApp contact through its linked chat', async () => {
+test('keeps company WhatsApp member matches distinct from direct conversations', async () => {
   mockAccounts.mockReturnValue({
     isLoading: false,
     data: {
@@ -576,16 +576,17 @@ test('finds and attaches a company WhatsApp contact through its linked chat', as
     data: {
       pages: [
         {
-          items: [
-            {
-              chatId: '60123456789@s.whatsapp.net',
+          items: ['60123456789@s.whatsapp.net', 'titled-room@g.us', 'untitled-room@g.us'].map(
+            (chatId) => ({
+              chatId,
+              ...(chatId === 'titled-room@g.us' ? { chatTitle: 'Facilities team' } : {}),
               contactId: '60123456789@s.whatsapp.net',
               observedName: '陳怡君',
               firstSeenAt: '2026-11-03T00:00:00.000Z',
               lastSeenAt: '2026-11-03T00:00:00.000Z',
               lastSourceMessageId: 'message-1',
-            },
-          ],
+            }),
+          ),
         },
       ],
     },
@@ -595,7 +596,14 @@ test('finds and attaches a company WhatsApp contact through its linked chat', as
 
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: '陳怡君' } });
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_whatsapp' }));
-  fireEvent.click(await screen.findByText('陳怡君'));
+  expect(screen.getAllByText('陳怡君')).toHaveLength(1);
+  fireEvent.click(screen.getByText('陳怡君'));
+  fireEvent.click(screen.getByText('Facilities team'));
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'com_ui_leaf_search_whatsapp · com_ui_group',
+    }),
+  );
 
   expect(mockWhatsAppCompanyContacts).toHaveBeenCalledWith(
     'user-1',
@@ -604,6 +612,12 @@ test('finds and attaches a company WhatsApp contact through its linked chat', as
   );
   expect(screen.getByTestId('selected-references')).toHaveTextContent(
     '"kind":"whatsapp_chat","accountId":"company-admin-read","chatId":"60123456789@s.whatsapp.net","label":"陳怡君"',
+  );
+  expect(screen.getByTestId('selected-references')).toHaveTextContent(
+    '"chatId":"titled-room@g.us","label":"Facilities team"',
+  );
+  expect(screen.getByTestId('selected-references')).toHaveTextContent(
+    '"chatId":"untitled-room@g.us","label":"com_ui_leaf_search_whatsapp · com_ui_group"',
   );
 });
 
