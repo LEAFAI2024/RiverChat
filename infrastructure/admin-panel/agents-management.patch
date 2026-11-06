@@ -1,0 +1,406 @@
+diff --git a/src/server/agents.ts b/src/server/agents.ts
+--- a/src/server/agents.ts
++++ b/src/server/agents.ts
+@@ -30,3 +30,82 @@ export const listAgentsFn = createServerFn({ method: 'GET' })
+     const suffix = query.toString();
+     return readAgentPage(await apiFetch(`/api/admin/agents${suffix ? `?${suffix}` : ''}`));
+   });
++
++const advancedSchema = z.object({
++  model_parameters: z.record(z.string(), z.json()).optional(),
++  tools: z.array(z.string()).optional(),
++  tool_options: z.record(z.string(), z.json()).optional(),
++  skills: z.array(z.string()).optional(),
++  skills_enabled: z.boolean().optional(),
++  skills_scope: z.string().optional(),
++  memory_scope: z.string().optional(),
++  recursion_limit: z.number().optional(),
++  conversation_starters: z.array(z.string()).optional(),
++  support_contact: z.record(z.string(), z.json()).optional(),
++  subagents: z.record(z.string(), z.json()).optional(),
++}).strict();
++
++const detailsSchema = agentSchema.merge(advancedSchema).strip().extend({
++  instructions: z.string().nullish(),
++  category: z.string().optional(),
++  provider: z.string().optional(),
++  model: z.string().nullish(),
++});
++
++export function readAdvancedAgentSettings(details: z.infer<typeof detailsSchema> | undefined) {
++  return Object.fromEntries(
++    Object.keys(advancedSchema.shape).flatMap((name) => {
++      const key = name as keyof z.infer<typeof advancedSchema>;
++      return details?.[key] === undefined ? [] : [[key, details[key]]];
++    }),
++  );
++}
++
++export function parseAdvancedAgentSettings(text: string) {
++  return advancedSchema.parse(JSON.parse(text));
++}
++const idSchema = z.object({ id: z.string().min(1) });
++const profileSchema = advancedSchema.extend({
++  name: z.string().trim().min(1),
++  description: z.string(),
++  instructions: z.string(),
++  category: z.string().optional(),
++});
++const createSchema = profileSchema.extend({
++  provider: z.string().trim().min(1),
++  model: z.string().trim().min(1),
++});
++const updateSchema = profileSchema.merge(idSchema).extend({
++  provider: z.string().trim().min(1).optional(),
++  model: z.string().trim().min(1).optional(),
++});
++
++async function readAgentDetails(response: Response) {
++  if (!response.ok) throw new Error('AGENT_MANAGEMENT_REQUEST_FAILED');
++  return detailsSchema.parse(await response.json());
++}
++
++export const getAgentFn = createServerFn({ method: 'GET' })
++  .inputValidator(idSchema)
++  .handler(async ({ data }) =>
++    readAgentDetails(await apiFetch(`/api/admin/agents/${encodeURIComponent(data.id)}`)),
++  );
++
++export const createAgentFn = createServerFn({ method: 'POST' })
++  .inputValidator(createSchema)
++  .handler(async ({ data }) =>
++    readAgentDetails(
++      await apiFetch('/api/admin/agents', { method: 'POST', body: JSON.stringify(data) }),
++    ),
++  );
++
++export const updateAgentFn = createServerFn({ method: 'POST' })
++  .inputValidator(updateSchema)
++  .handler(async ({ data: { id, ...profile } }) =>
++    readAgentDetails(
++      await apiFetch(`/api/admin/agents/${encodeURIComponent(id)}`, {
++        method: 'PATCH',
++        body: JSON.stringify(profile),
++      }),
++    ),
++  );
+diff --git a/src/routes/_app/agents.tsx b/src/routes/_app/agents.tsx
+--- a/src/routes/_app/agents.tsx
++++ b/src/routes/_app/agents.tsx
+@@ -1,10 +1,17 @@
+ import { useState } from 'react';
+-import { useQuery } from '@tanstack/react-query';
++import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+ import { createFileRoute, getRouteApi } from '@tanstack/react-router';
+ import { AccessDenied, PermissionsUnavailable } from '@/components/shared';
+ import { SystemCapabilities } from '@/constants';
+ import { useCapabilities, useLocalize } from '@/hooks';
+-import { listAgentsFn } from '@/server/agents';
++import {
++  createAgentFn,
++  getAgentFn,
++  listAgentsFn,
++  parseAdvancedAgentSettings,
++  readAdvancedAgentSettings,
++  updateAgentFn,
++} from '@/server/agents';
+
+ export const Route = createFileRoute('/_app/agents')({ component: AgentsRoute });
+ const parentRoute = getRouteApi('/_app');
+@@ -15,12 +22,19 @@ export function AgentsRoute() {
+   if (isLoading) return null;
+   if (isError) return <PermissionsUnavailable />;
+   if (!hasCapability(SystemCapabilities.READ_AGENTS)) return <AccessDenied />;
+-  return <AgentsPage key={user.id} accountId={user.id} />;
++  return (
++    <AgentsPage
++      key={user.id}
++      accountId={user.id}
++      canManage={hasCapability(SystemCapabilities.MANAGE_AGENTS)}
++    />
++  );
+ }
+
+-function AgentsPage({ accountId }: { accountId: string }) {
++function AgentsPage({ accountId, canManage }: { accountId: string; canManage: boolean }) {
+   const localize = useLocalize();
+   const [cursors, setCursors] = useState<(string | null)[]>([null]);
++  const [editor, setEditor] = useState<{ id?: string }>();
+   const cursor = cursors[cursors.length - 1];
+   const list = useQuery({
+     queryKey: ['admin-agents', accountId, cursor],
+@@ -31,6 +45,23 @@ function AgentsPage({ accountId }: { accountId: string }) {
+   return (
+     <main className="p-6">
+       <h1 className="mb-6 text-xl font-semibold">{localize('com_agents_title')}</h1>
++      {canManage && (
++        <button type="button" onClick={() => setEditor({})}>
++          {localize('com_agents_create')}
++        </button>
++      )}
++      {canManage && editor && (
++        <AgentEditor
++          key={editor.id ?? 'new'}
++          accountId={accountId}
++          id={editor.id}
++          onClose={() => setEditor(undefined)}
++          onSaved={() => {
++            setCursors([null]);
++            setEditor(undefined);
++          }}
++        />
++      )}
+       {list.isPending && <p role="status">{localize('com_agents_loading')}</p>}
+       {list.isError && (
+         <p role="alert">
+@@ -51,6 +82,11 @@ function AgentsPage({ accountId }: { accountId: string }) {
+               >
+                 <h2 className="font-semibold">{agent.name || agent.id}</h2>
+                 {agent.description && <p>{agent.description}</p>}
++                {canManage && (
++                  <button type="button" onClick={() => setEditor({ id: agent.id })}>
++                    {localize('com_agents_edit')}
++                  </button>
++                )}
+               </li>
+             ))}
+           </ul>
+@@ -71,3 +107,123 @@ function AgentsPage({ accountId }: { accountId: string }) {
+     </main>
+   );
+ }
++
++function AgentEditor({
++  accountId,
++  id,
++  onClose,
++  onSaved,
++}: {
++  accountId: string;
++  id?: string;
++  onClose: () => void;
++  onSaved: () => void;
++}) {
++  const localize = useLocalize();
++  const queryClient = useQueryClient();
++  const details = useQuery({
++    queryKey: ['admin-agent-details', accountId, id],
++    queryFn: () => getAgentFn({ data: { id: id! } }),
++    enabled: id !== undefined,
++    gcTime: 0,
++    retry: false,
++  });
++  const advancedSettings = JSON.stringify(readAdvancedAgentSettings(details.data), null, 2);
++  const save = useMutation({
++    mutationFn: (form: FormData) => {
++      const value = (key: string) => String(form.get(key) ?? '');
++      const advanced = value('advanced');
++      const provider = value('provider').trim();
++      const model = value('model').trim();
++      const category = value('category').trim();
++      const profile = {
++        ...(advanced === advancedSettings ? {} : parseAdvancedAgentSettings(advanced)),
++        ...(category !== (details.data?.category ?? '') ? { category } : {}),
++        name: value('name'),
++        description: value('description'),
++        instructions: value('instructions'),
++      };
++      return id
++        ? updateAgentFn({
++            data: {
++              id,
++              ...profile,
++              ...(provider && provider !== details.data?.provider ? { provider } : {}),
++              ...(model && model !== details.data?.model ? { model } : {}),
++            },
++          })
++        : createAgentFn({
++            data: { ...profile, provider, model },
++          });
++    },
++    onSuccess: async () => {
++      await queryClient.invalidateQueries({ queryKey: ['admin-agents', accountId] });
++      onSaved();
++    },
++  });
++
++  return (
++    <section aria-labelledby="agent-editor-title" className="my-4 space-y-3">
++      <h2 id="agent-editor-title" className="font-semibold">
++        {localize(id ? 'com_agents_edit' : 'com_agents_create')}
++      </h2>
++      {id && details.isPending && <p role="status">{localize('com_agents_loading')}</p>}
++      {id && details.isError && (
++        <p role="alert">
++          {localize('com_agents_load_error')}{' '}
++          <button type="button" onClick={() => details.refetch()}>
++            {localize('com_agents_retry')}
++          </button>
++        </p>
++      )}
++      {(!id || details.isSuccess) && (
++        <form
++          className="space-y-3"
++          onSubmit={(event) => {
++            event.preventDefault();
++            if (!save.isPending) save.mutate(new FormData(event.currentTarget));
++          }}
++        >
++          <fieldset disabled={save.isPending} className="grid gap-3">
++            <label className="grid gap-1">
++              {localize('com_agents_name')}
++              <input name="name" required defaultValue={details.data?.name ?? ''} />
++            </label>
++            <label className="grid gap-1">
++              {localize('com_agents_description')}
++              <textarea name="description" defaultValue={details.data?.description ?? ''} />
++            </label>
++            <label className="grid gap-1">
++              {localize('com_agents_instructions')}
++              <textarea name="instructions" defaultValue={details.data?.instructions ?? ''} />
++            </label>
++            <label className="grid gap-1">
++              {localize('com_agents_category')}
++              <input name="category" defaultValue={details.data?.category ?? ''} />
++            </label>
++            <label className="grid gap-1">
++              {localize('com_agents_provider')}
++              <input name="provider" required={!id} defaultValue={details.data?.provider ?? ''} />
++            </label>
++            <label className="grid gap-1">
++              {localize('com_agents_model')}
++              <input name="model" required={!id} defaultValue={details.data?.model ?? ''} />
++            </label>
++            <details>
++              <summary>{localize('com_agents_advanced')}</summary>
++              <label className="grid gap-1">
++                {localize('com_agents_advanced_settings')}
++                <textarea name="advanced" rows={10} defaultValue={advancedSettings} />
++              </label>
++            </details>
++            <button type="submit">{localize('com_agents_save')}</button>
++          </fieldset>
++          {save.isError && <p role="alert">{localize('com_agents_save_error')}</p>}
++        </form>
++      )}
++      <button type="button" onClick={onClose} disabled={save.isPending}>
++        {localize('com_agents_cancel')}
++      </button>
++    </section>
++  );
++}
+diff --git a/src/routes/_app/-agents.test.tsx b/src/routes/_app/-agents.test.tsx
+--- a/src/routes/_app/-agents.test.tsx
++++ b/src/routes/_app/-agents.test.tsx
+@@ -2,11 +2,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+ import { AgentsRoute } from './agents';
+-import { listAgentsFn } from '@/server/agents';
++import { createAgentFn, getAgentFn, listAgentsFn, updateAgentFn } from '@/server/agents';
+
+ const state = vi.hoisted(() => ({
+   accountId: 'account-a',
+   canRead: true,
++  canManage: false,
+   permissionsError: false,
+ }));
+ vi.mock('@tanstack/react-router', () => ({
+@@ -17,16 +18,22 @@ vi.mock('@/components/shared', () => ({
+   AccessDenied: () => <p>Access denied</p>,
+   PermissionsUnavailable: () => <p>Permissions unavailable</p>,
+ }));
+-vi.mock('@/constants', () => ({ SystemCapabilities: { READ_AGENTS: 'READ_AGENTS' } }));
++vi.mock('@/constants', () => ({ SystemCapabilities: { READ_AGENTS: 'READ_AGENTS', MANAGE_AGENTS: 'MANAGE_AGENTS' } }));
+ vi.mock('@/hooks', () => ({
+   useCapabilities: () => ({
+-    hasCapability: () => state.canRead,
++    hasCapability: (capability: string) => capability === 'MANAGE_AGENTS' ? state.canManage : state.canRead,
+     isLoading: false,
+     isError: state.permissionsError,
+   }),
+   useLocalize: () => (key: string) => key,
+ }));
+-vi.mock('@/server/agents', () => ({ listAgentsFn: vi.fn() }));
++vi.mock('@/server/agents', async (importOriginal) => ({
++  ...(await importOriginal<typeof import('@/server/agents')>()),
++  listAgentsFn: vi.fn(),
++  getAgentFn: vi.fn(),
++  createAgentFn: vi.fn(),
++  updateAgentFn: vi.fn(),
++}));
+
+ function renderPage() {
+   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+@@ -42,6 +49,7 @@ function renderPage() {
+ beforeEach(() => {
+   state.accountId = 'account-a';
+   state.canRead = true;
++  state.canManage = false;
+   state.permissionsError = false;
+ });
+ afterEach(() => {
+@@ -119,4 +127,46 @@ describe('AI Agents admin page', () => {
+     expect(await screen.findByText('new-account')).toBeInTheDocument();
+     expect(listAgentsFn).toHaveBeenLastCalledWith({ data: { cursor: null } });
+   });
++  it('offers creation to managers and refreshes the list after a successful save', async () => {
++    state.canManage = true;
++    const agent = { id: 'agent-1', name: 'Operations' };
++    vi.mocked(listAgentsFn)
++      .mockResolvedValueOnce({ data: [], has_more: false, after: null })
++      .mockResolvedValue({ data: [agent], has_more: false, after: null });
++    vi.mocked(createAgentFn).mockResolvedValue(agent);
++    renderPage();
++    await screen.findByText('com_agents_empty');
++    fireEvent.click(screen.getByRole('button', { name: 'com_agents_create' }));
++    fireEvent.change(screen.getByLabelText('com_agents_name'), { target: { value: agent.name } });
++    fireEvent.change(screen.getByLabelText('com_agents_provider'), { target: { value: 'openai' } });
++    fireEvent.change(screen.getByLabelText('com_agents_model'), { target: { value: 'gpt-4' } });
++    fireEvent.change(screen.getByLabelText('com_agents_category'), { target: { value: 'operations' } });
++    fireEvent.change(screen.getByLabelText('com_agents_advanced_settings'), {
++      target: { value: JSON.stringify({ model_parameters: { temperature: 0.3 }, tools: ['calculator'] }) },
++    });
++    fireEvent.click(screen.getByRole('button', { name: 'com_agents_save' }));
++    await screen.findByText(agent.name);
++    expect(createAgentFn).toHaveBeenCalledWith({
++      data: {
++        name: agent.name, description: '', instructions: '', provider: 'openai', model: 'gpt-4',
++        category: 'operations', model_parameters: { temperature: 0.3 }, tools: ['calculator'],
++      },
++    });
++  });
++
++  it('loads saved details for edit and retains unsaved values when saving fails', async () => {
++    state.canManage = true;
++    const agent = { id: 'agent-1', name: 'Operations', instructions: 'Saved instructions' };
++    vi.mocked(listAgentsFn).mockResolvedValue({ data: [agent], has_more: false, after: null });
++    vi.mocked(getAgentFn).mockResolvedValue(agent);
++    vi.mocked(updateAgentFn).mockRejectedValueOnce(new Error('denied'));
++    renderPage();
++    fireEvent.click(await screen.findByRole('button', { name: 'com_agents_edit' }));
++    expect(await screen.findByLabelText('com_agents_instructions')).toHaveValue(agent.instructions);
++    fireEvent.change(screen.getByLabelText('com_agents_name'), { target: { value: 'New name' } });
++    fireEvent.click(screen.getByRole('button', { name: 'com_agents_save' }));
++    expect(await screen.findByRole('alert')).toHaveTextContent('com_agents_save_error');
++    expect(screen.getByLabelText('com_agents_name')).toHaveValue('New name');
++  });
++
+ });
+diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -2657,5 +2657,12 @@
+   "com_agents_description": "Description",
+   "com_agents_save_error": "Changes could not be saved. Please try again.",
+   "com_agents_save": "Save",
+-  "com_agents_cancel": "Cancel"
++  "com_agents_cancel": "Cancel",
++  "com_agents_create": "Create agent",
++  "com_agents_instructions": "Instructions",
++  "com_agents_category": "Category",
++  "com_agents_advanced": "Advanced settings",
++  "com_agents_advanced_settings": "Tool, skill, memory, model, and sub-agent settings (JSON)",
++  "com_agents_provider": "Model provider",
++  "com_agents_model": "Model"
+ }
