@@ -46,7 +46,7 @@ export function createPrivateEmailReadOnlySession(deps: Dependencies) {
     return mailbox;
   };
   return {
-    async issue(actor: PrivateEmailActor, mailboxId: string) {
+    async issue(actor: PrivateEmailActor, mailboxId: string): Promise<string | undefined> {
       if (!deps.mailboxAddressForOwner(actor)) return undefined;
       if (actor.surface !== 'human') throw new Error('EMAIL_ACCESS_DENIED');
       const mailbox = await findScopedMailbox(actor, mailboxId);
@@ -60,7 +60,7 @@ export function createPrivateEmailReadOnlySession(deps: Dependencies) {
       const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
       return payload + '.' + signature(payload).toString('base64url');
     },
-    async check(scope: string, ticketMailboxId?: string) {
+    async check(scope: string, ticketMailboxId?: string): Promise<boolean> {
       const match = /^([A-Za-z0-9_-]{1,768})\.([A-Za-z0-9_-]{43})$/.exec(scope);
       if (!match) return false;
       const supplied = Buffer.from(match[2], 'base64url');
