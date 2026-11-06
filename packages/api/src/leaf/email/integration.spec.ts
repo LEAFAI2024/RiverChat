@@ -268,6 +268,7 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
         next();
       },
       requireCsrf: (_req, _res, next) => next(),
+      reportConnectFailure: jest.fn(),
       maxBodyBytes: 4096,
       maxResponseBytes: 4096,
       maxPasswordBytes: 128,

@@ -3,12 +3,50 @@ import type { Request, RequestHandler, Router } from 'express';
 import type { PrivateEmailActor } from './private';
 import { FoundationError } from '../foundation/types';
 
+const privateEmailConnectFailureCodes = [
+  'EMAIL_ACCESS_DENIED',
+  'EMAIL_CONNECT_CONFIGURATION_INVALID',
+  'EMAIL_CONNECT_FAILED',
+  'EMAIL_CONNECT_REQUEST_INVALID',
+  'EMAIL_CONNECT_STORE_INVALID',
+  'EMAIL_CONNECT_VERIFICATION_FAILED',
+  'EMAIL_IDENTITY_CONFIGURATION_INVALID',
+  'EMAIL_IDENTITY_MISMATCH',
+  'EMAIL_IDENTITY_UNAVAILABLE',
+  'EMAIL_LOGIN_CONFIGURATION_INVALID',
+  'EMAIL_LOGIN_IDENTITY_MISMATCH',
+  'EMAIL_LOGIN_IDENTITY_UNAVAILABLE',
+  'EMAIL_LOGIN_REJECTED',
+  'EMAIL_LOGIN_REQUEST_INVALID',
+  'EMAIL_LOGIN_RESPONSE_INVALID',
+  'EMAIL_LOGIN_SESSION_CLEANUP_FAILED',
+  'EMAIL_LOGIN_UNAVAILABLE',
+  'EMAIL_LOGIN_USERNAME_INVALID',
+  'EMAIL_SESSION_REQUIRED',
+  'EMAIL_SESSION_ROTATION_UNSTABLE',
+] as const;
+
+export type PrivateEmailConnectFailure = {
+  stage: 'actor_resolution' | 'mailbox_connection' | 'request_parsing';
+  code: (typeof privateEmailConnectFailureCodes)[number];
+};
+
+const privateEmailConnectFailureCodeSet = new Set<string>(privateEmailConnectFailureCodes);
+
+function getPrivateEmailConnectFailureCode(error: unknown) {
+  const message = error instanceof Error ? error.message : '';
+  return privateEmailConnectFailureCodeSet.has(message)
+    ? (message as PrivateEmailConnectFailure['code'])
+    : 'EMAIL_CONNECT_FAILED';
+}
+
 type Dependencies = {
   requireAuth: RequestHandler;
   requireCsrf: RequestHandler;
   /** Must use the verified server-side session, never an identity from the request body. */
   resolveActor: (request: Request) => Promise<PrivateEmailActor>;
   connect: (actor: PrivateEmailActor, input: unknown) => Promise<{ id: string }>;
+  reportFailure: (failure: PrivateEmailConnectFailure) => void;
   maxBodyBytes: number;
 };
 
@@ -32,8 +70,10 @@ export function createPrivateEmailConnectRouter(deps: Dependencies): Router {
         res.status(413).json({ code: 'EMAIL_CONNECT_REQUEST_TOO_LARGE' });
         return;
       }
+      let stage: PrivateEmailConnectFailure['stage'] = 'actor_resolution';
       try {
         const actor = await deps.resolveActor(req);
+        stage = 'mailbox_connection';
         const mailbox = await deps.connect(actor, req.body);
         res.status(201).json({ id: mailbox.id });
       } catch (error) {
@@ -68,6 +108,7 @@ export function createPrivateEmailConnectRouter(deps: Dependencies): Router {
           res.status(422).json({ code: 'EMAIL_CONNECT_IDENTITY_MISMATCH' });
           return;
         }
+        deps.reportFailure({ stage, code: getPrivateEmailConnectFailureCode(error) });
         res.status(503).json({ code: 'EMAIL_CONNECT_FAILED' });
       }
     },
@@ -83,6 +124,7 @@ export function createPrivateEmailConnectRouter(deps: Dependencies): Router {
         res.status(400).json({ code: 'EMAIL_CONNECT_REQUEST_INVALID' });
         return;
       }
+      deps.reportFailure({ stage: 'request_parsing', code: 'EMAIL_CONNECT_FAILED' });
       res.status(500).json({ code: 'EMAIL_CONNECT_FAILED' });
     },
   );

@@ -32,6 +32,7 @@ function setup() {
     newMailboxId: () => id,
     createMailbox,
   });
+  const reportFailure = jest.fn();
   let authenticated = true;
   let csrfAllowed = true;
   const app = express();
@@ -54,6 +55,7 @@ function setup() {
       },
       resolveActor: async () => actor,
       connect: connector,
+      reportFailure,
       maxBodyBytes: 256,
     }),
   );
@@ -61,6 +63,7 @@ function setup() {
     app,
     verifyCredentials,
     createMailbox,
+    reportFailure,
     unauthenticate: () => (authenticated = false),
     rejectCsrf: () => (csrfAllowed = false),
   };
@@ -111,12 +114,31 @@ it('returns a safe error when the provider rejects credentials', async () => {
 });
 
 it('reports a provider outage as unavailable without exposing provider details', async () => {
-  const { app, verifyCredentials, createMailbox } = setup();
+  const { app, verifyCredentials, createMailbox, reportFailure } = setup();
   verifyCredentials.mockRejectedValue(new Error(`provider unavailable ${input.password}`));
   const response = await request(app).post('/email/connect').send(input).expect(503);
   expect(response.body).toEqual({ code: 'EMAIL_CONNECT_FAILED' });
+  expect(reportFailure).toHaveBeenCalledWith({
+    stage: 'mailbox_connection',
+    code: 'EMAIL_CONNECT_FAILED',
+  });
+  expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(input.emailAddress);
+  expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(input.password);
   expect(JSON.stringify(response.body)).not.toContain(input.password);
   expect(createMailbox).not.toHaveBeenCalled();
+});
+
+it('logs an allowlisted provider failure code without changing the public response', async () => {
+  const { app, verifyCredentials, reportFailure } = setup();
+  verifyCredentials.mockRejectedValue(new Error('EMAIL_LOGIN_RESPONSE_INVALID'));
+  const response = await request(app).post('/email/connect').send(input).expect(503);
+  expect(response.body).toEqual({ code: 'EMAIL_CONNECT_FAILED' });
+  expect(reportFailure).toHaveBeenCalledWith({
+    stage: 'mailbox_connection',
+    code: 'EMAIL_LOGIN_RESPONSE_INVALID',
+  });
+  expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(input.emailAddress);
+  expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(input.password);
 });
 
 it('does not disclose unexpected storage errors or credentials', async () => {

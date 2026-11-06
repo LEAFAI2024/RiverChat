@@ -72,6 +72,8 @@ const privateEmail = createPrivateEmailHostOptions({
   privateMailboxes,
   newMailboxId: () => new Types.ObjectId().toString(),
   requireCsrf: middleware.requireSameOrigin,
+  reportConnectFailure: ({ stage, code }) =>
+    logger.error('[leaf-email] private mailbox connection failed', { stage, code }),
 });
 
 module.exports = createLeafRuntime({

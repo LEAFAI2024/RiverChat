@@ -30,6 +30,7 @@ function setup(overrides: Partial<PrivateEmailHostDependencies> = {}) {
     privateMailboxes,
     newMailboxId: () => mailboxId,
     requireCsrf: jest.fn(),
+    reportConnectFailure: jest.fn(),
     ...overrides,
   };
   return {
@@ -51,6 +52,7 @@ it('disables mailbox integration only when both server settings are absent', () 
       privateMailboxes: setup().privateMailboxes,
       newMailboxId: () => mailboxId,
       requireCsrf: jest.fn(),
+      reportConnectFailure: jest.fn(),
     }),
   ).toBeUndefined();
 });

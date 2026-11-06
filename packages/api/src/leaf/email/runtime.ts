@@ -1,5 +1,6 @@
 import type { PrivateMailboxIdentity } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Router } from 'express';
+import type { PrivateEmailHostOptions } from './hostOptions';
 import type { LeafLoginBridge } from '../login/bridge';
 import type { PrivateEmailActor } from './private';
 import {
@@ -44,7 +45,7 @@ type Dependencies = Pick<
     selectMailbox: (request: Request, actor: PrivateEmailActor) => Promise<string>;
     maxBodyBytes: number;
     maxResponseBytes: number;
-  };
+  } & Pick<PrivateEmailHostOptions, 'reportConnectFailure'>;
 
 export type LeafPrivateEmailHostOptions = Omit<Dependencies, 'bridge' | 'requireAuth'>;
 
@@ -84,6 +85,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
     connectRouter: createPrivateEmailConnectRouter({
       requireAuth: deps.requireAuth,
       requireCsrf: deps.requireCsrf,
+      reportFailure: deps.reportConnectFailure,
       maxBodyBytes: deps.maxBodyBytes,
       resolveActor,
       connect,

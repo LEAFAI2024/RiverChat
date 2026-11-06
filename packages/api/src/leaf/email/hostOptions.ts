@@ -1,5 +1,6 @@
 import type { Request, RequestHandler } from 'express';
 import type { PrivateEmailActor, PrivateMailbox } from './private';
+import type { PrivateEmailConnectFailure } from './connectHttp';
 import { createRoundcubePrivateReadProvider } from './roundcubeProvider';
 import { createRoundcubeCredentialVerifier } from './verifyCredentials';
 import { decodePrivateEmailCredentialKey } from './storageVerifier';
@@ -49,6 +50,7 @@ export type PrivateEmailHostDependencies = {
   privateMailboxes: MailboxRepository;
   newMailboxId: () => string;
   requireCsrf: RequestHandler;
+  reportConnectFailure: (failure: PrivateEmailConnectFailure) => void;
   fetch?: (url: URL, init: RequestInit) => Promise<Response>;
 };
 
@@ -58,6 +60,7 @@ export type PrivateEmailHostOptions = {
   maxBodyBytes: number;
   maxResponseBytes: number;
   requireCsrf: RequestHandler;
+  reportConnectFailure: (failure: PrivateEmailConnectFailure) => void;
   canConnect: (actor: PrivateEmailActor) => Promise<boolean>;
   canReadEmail: (actor: PrivateEmailActor) => Promise<boolean>;
   isProjectAllowed: (actor: PrivateEmailActor) => Promise<boolean>;
@@ -116,6 +119,7 @@ export function createPrivateEmailHostOptions(
     maxBodyBytes: 8192,
     maxResponseBytes: 1024 * 1024,
     requireCsrf: deps.requireCsrf,
+    reportConnectFailure: deps.reportConnectFailure,
     canConnect: async (actor: PrivateEmailActor) => actor.surface === 'human',
     canReadEmail: async (actor: PrivateEmailActor) => actor.surface === 'human',
     isProjectAllowed: async (actor: PrivateEmailActor) =>
