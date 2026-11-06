@@ -9,8 +9,28 @@ class riverchat_signin extends rcube_plugin
     public function init()
     {
         $this->load_config();
+        $this->add_hook('unauthenticated', [$this, 'routeUnauthenticated']);
         $this->register_action('plugin.riverchat_signin', [$this, 'signIn']);
         $this->register_action('plugin.riverchat_signin_status', [$this, 'status']);
+    }
+
+    /** Route only the two bridge actions before Roundcube sends its anonymous login page. */
+    public function routeUnauthenticated($options)
+    {
+        if (!is_array($options) || ($options['task'] ?? null) !== 'login') {
+            return $options;
+        }
+
+        $method = $_SERVER['REQUEST_METHOD'] ?? '';
+        $source = $method === 'POST' ? rcube_utils::INPUT_POST : rcube_utils::INPUT_GET;
+        $action = rcube_utils::get_input_string('_action', $source);
+        if ($action === 'plugin.riverchat_signin_status') {
+            $this->status();
+        } elseif ($action === 'plugin.riverchat_signin') {
+            $this->signIn();
+        }
+
+        return $options;
     }
 
     /** Readiness probe: never falls through to Roundcube's interactive login form. */
@@ -18,6 +38,11 @@ class riverchat_signin extends rcube_plugin
     {
         $this->noStore();
         header('Content-Type: application/json; charset=UTF-8');
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
+            http_response_code(405);
+            echo json_encode(['ready' => false, 'version' => 1]);
+            exit;
+        }
         $bridgeKey = $this->decodeBridgeKey((string) getenv('ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY'));
         $challenge = rcube_utils::get_input_string('challenge', rcube_utils::INPUT_GET);
         $ready = function_exists('curl_init')
