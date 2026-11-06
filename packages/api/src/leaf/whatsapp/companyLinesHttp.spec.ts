@@ -57,6 +57,7 @@ const contactPage: WhatsAppPage<WhatsAppCompanyLineContact> = {
       chatId,
       contactId: '12025550123@s.whatsapp.net',
       observedName: 'Facilities contact',
+      chatTitle: 'Facilities group',
       firstSeenAt: '2026-10-12T00:00:00.000Z',
       lastSeenAt: '2026-10-12T01:00:00.000Z',
       lastSourceMessageId: 'company-message-1',

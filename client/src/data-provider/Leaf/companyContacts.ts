@@ -31,6 +31,7 @@ const sourceTimestamp = z
 const companyContactSchema = z
   .object({
     chatId: routeText,
+    chatTitle: sourceText.optional(),
     contactId: contactText,
     observedName: sourceText.optional(),
     firstSeenAt: sourceTimestamp,

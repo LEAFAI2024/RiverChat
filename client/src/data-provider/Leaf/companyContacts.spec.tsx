@@ -49,6 +49,8 @@ afterEach(() => {
 
 test('validates company contacts without coercing them into personal contact fields', () => {
   expect(validateWhatsAppCompanyContactsPage(page)).toEqual(page);
+  const titledPage = { ...page, items: [{ ...contact, chatTitle: 'Building Committee' }] };
+  expect(validateWhatsAppCompanyContactsPage(titledPage)).toEqual(titledPage);
   expect(whatsappCompanyContactPath('company/line', contact.chatId)).toBe(
     '/whatsapp?accountId=company%2Fline&chatId=12025550123-123456%40g.us',
   );

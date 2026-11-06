@@ -339,6 +339,45 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
     expect(chatsA.items).toMatchObject([{ id: chatId, title: 'Synthetic A group' }]);
     expect(chatsB.items).toMatchObject([{ id: chatId, title: 'Synthetic B group' }]);
     expect(chatsC.items).toMatchObject([{ id: chatId, title: 'Synthetic C group' }]);
+    const memberSearch = { chatId, search: 'A sender' };
+    const memberPage = await data.listContacts(scopeA, { platformUserId: userA }, memberSearch);
+    expect(memberPage.items).toMatchObject([
+      {
+        chatId,
+        contactId: '12025550124@s.whatsapp.net',
+        observedName: 'Synthetic A sender',
+        chatTitle: 'Synthetic A group',
+      },
+    ]);
+    for (const [scope, user] of [
+      [scopeB, userB],
+      [scopeC, userC],
+      [scopeA, userB],
+    ] as const) {
+      await expect(
+        data.listContacts(scope, { platformUserId: user }, memberSearch),
+      ).resolves.toEqual({
+        items: [],
+        nextCursor: null,
+      });
+    }
+    await expect(
+      data.listContacts(
+        scopeA,
+        { platformUserId: userA },
+        { ...memberSearch, chatId: 'wrong@g.us' },
+      ),
+    ).resolves.toEqual({ items: [], nextCursor: null });
+    for (const unavailableTitle of [null, chatId]) {
+      await pool.query(
+        `UPDATE leaf_whatsapp_company.chats SET title=$4
+         WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1 AND chat_id=$3`,
+        [tenantA, lineId, chatId, unavailableTitle],
+      );
+      const untitled = await data.listContacts(scopeA, { platformUserId: userA }, memberSearch);
+      expect(untitled.items).toHaveLength(1);
+      expect(untitled.items[0]).not.toHaveProperty('chatTitle');
+    }
     await expect(data.listChats(scopeA, { platformUserId: userB })).resolves.toEqual({
       items: [],
       nextCursor: null,

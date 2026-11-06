@@ -4,6 +4,8 @@
  */
 export interface WhatsAppCompanyContact {
   chatId: string;
+  /** Captured title of the group chat containing this contact, when available. */
+  chatTitle?: string;
   contactId: string;
   observedName?: string;
   firstSeenAt: string;

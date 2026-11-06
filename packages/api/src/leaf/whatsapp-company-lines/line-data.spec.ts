@@ -586,6 +586,7 @@ describe('WhatsApp company-line data store', () => {
         chat_id: message.chatId,
         contact_id: message.senderId,
         observed_name: message.senderName,
+        chat_title: 'Facilities group',
         first_seen_at: '2026-10-11T12:30:00.000000Z',
         last_seen_at: '2026-10-11T12:30:00.000000Z',
         last_source_message_id: message.id,
@@ -601,6 +602,7 @@ describe('WhatsApp company-line data store', () => {
           chatId: message.chatId,
           contactId: message.senderId,
           observedName: message.senderName,
+          chatTitle: 'Facilities group',
           firstSeenAt: '2026-10-11T12:30:00.000000Z',
           lastSeenAt: '2026-10-11T12:30:00.000000Z',
           lastSourceMessageId: message.id,
@@ -611,8 +613,9 @@ describe('WhatsApp company-line data store', () => {
     const read = pool.calls[0];
     expect(read.sql).toContain('contact.identity_generation=$3');
     expect(read.sql).toContain("identity.lifecycle IN ('active','disconnected')");
-    expect(read.sql).toContain('line_assignment_events assignment');
-    expect(read.sql).toContain("staff.status='active'");
+    expect(read.sql).toContain('CASE WHEN chat.is_group THEN chat.title END AS chat_title');
+    expect(read.sql).toContain('member.river_user_id=$9');
+    expect(read.sql).toContain('member.revoked_at IS NULL');
     expect(read.sql).toContain(
       'ORDER BY contact.last_seen_at DESC,contact.contact_id DESC,contact.chat_id DESC',
     );
@@ -648,6 +651,7 @@ describe('WhatsApp company-line data store', () => {
     const lastSeenAt = '2026-10-11T12:30:00.000000Z';
     const contacts = Array.from({ length: 51 }, (_, index) => ({
       chat_id: `contact-chat-${String(51 - index).padStart(3, '0')}`,
+      chat_title: null,
       contact_id: 'shared-contact-id',
       observed_name: 'Facilities contact',
       first_seen_at: lastSeenAt,

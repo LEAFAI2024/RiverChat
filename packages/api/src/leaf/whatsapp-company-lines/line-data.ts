@@ -3,6 +3,7 @@ import { companyLineAccessSql } from '@librechat/data-schemas';
 import type {
   WhatsAppChat,
   WhatsAppChatPreferences,
+  WhatsAppCompanyContact,
   WhatsAppMessage,
   WhatsAppMessageQuery,
   WhatsAppPage,
@@ -28,14 +29,7 @@ export interface WhatsAppCompanyLineDataAccess {
   readonly companyAdminAuthorized?: true;
 }
 
-export interface WhatsAppCompanyLineContact {
-  readonly chatId: string;
-  readonly contactId: string;
-  readonly observedName?: string;
-  readonly firstSeenAt: string;
-  readonly lastSeenAt: string;
-  readonly lastSourceMessageId: string;
-}
+export type WhatsAppCompanyLineContact = Readonly<WhatsAppCompanyContact>;
 
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
 const pageSize = 50;
@@ -840,6 +834,7 @@ export class WhatsAppCompanyLineDataStore {
       const assignment = currentAssignmentExists('chat', '$9', '$10');
       const rows = await result.query<{
         chat_id: string;
+        chat_title: string | null;
         contact_id: string;
         observed_name: string | null;
         first_seen_at: string;
@@ -847,6 +842,7 @@ export class WhatsAppCompanyLineDataStore {
         last_source_message_id: string;
       }>(
         `SELECT contact.chat_id,contact.contact_id,contact.observed_name,
+           CASE WHEN chat.is_group THEN chat.title END AS chat_title,
            to_char(contact.first_seen_at AT TIME ZONE 'UTC',
              'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS first_seen_at,
            to_char(contact.last_seen_at AT TIME ZONE 'UTC',
@@ -890,6 +886,7 @@ export class WhatsAppCompanyLineDataStore {
           row.chat_id.length === 0 ||
           typeof row.contact_id !== 'string' ||
           row.contact_id.length === 0 ||
+          (row.chat_title !== null && typeof row.chat_title !== 'string') ||
           (row.observed_name !== null && typeof row.observed_name !== 'string') ||
           typeof row.first_seen_at !== 'string' ||
           !Number.isFinite(Date.parse(row.first_seen_at)) ||
@@ -899,8 +896,10 @@ export class WhatsAppCompanyLineDataStore {
           row.last_source_message_id.length === 0
         )
           throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+        const chatTitle = row.chat_title?.trim();
         return {
           chatId: row.chat_id,
+          ...(chatTitle && chatTitle !== row.chat_id ? { chatTitle } : {}),
           contactId: row.contact_id,
           ...(row.observed_name === null ? {} : { observedName: row.observed_name }),
           firstSeenAt: row.first_seen_at,
