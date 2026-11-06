@@ -589,7 +589,15 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
    */
   useLayoutEffect(() => {
     if (conversationId == null || conversationId === Constants.NEW_CONVO) {
+      landedConversationRef.current = null;
       return;
+    }
+
+    /** A different conversation id can arrive before its rows mount. Forget
+     *  the previous landing immediately so navigating back before that fetch
+     *  completes still lands at the latest message again. */
+    if (landedConversationRef.current !== conversationId) {
+      landedConversationRef.current = null;
     }
 
     if (!scrollToBottom || !messagesEndRef.current || !scrollableRef.current) {

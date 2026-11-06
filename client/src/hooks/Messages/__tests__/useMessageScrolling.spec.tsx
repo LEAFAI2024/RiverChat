@@ -2,7 +2,7 @@ import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { Provider, createStore } from 'jotai';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import type { TConversation, TMessage } from 'librechat-data-provider';
+import { Constants, type TConversation, type TMessage } from 'librechat-data-provider';
 import {
   MessagesViewContext,
   type MessagesViewContextValue,
@@ -822,6 +822,30 @@ describe('useMessageScrolling navigation landing', () => {
     expect(mockScrollToBottom).toHaveBeenCalledTimes(1);
 
     rerenderWith('conversation-3', treeFor('conversation-3'));
+    expect(mockScrollToBottom).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([null, Constants.NEW_CONVO.toString()])(
+    'lands again when reopening a conversation after leaving it for %s',
+    (emptyConversationId) => {
+      const { rerenderWith } = renderLanding('conversation-2', treeFor('conversation-2'));
+      expect(mockScrollToBottom).toHaveBeenCalledTimes(1);
+
+      rerenderWith(emptyConversationId, null);
+      rerenderWith('conversation-2', treeFor('conversation-2'));
+
+      expect(mockScrollToBottom).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('lands again when returning before the next conversation rows mount', () => {
+    const { rerenderWith } = renderLanding('conversation-2', treeFor('conversation-2'));
+    expect(mockScrollToBottom).toHaveBeenCalledTimes(1);
+
+    /** Navigation changes the id before the next room has rendered rows. */
+    rerenderWith('conversation-3', treeFor('conversation-2'));
+    rerenderWith('conversation-2', treeFor('conversation-2'));
+
     expect(mockScrollToBottom).toHaveBeenCalledTimes(2);
   });
 
