@@ -23,13 +23,13 @@ jest.mock('librechat-data-provider', () => {
     ...actual,
     dataService: {
       ...actual.dataService,
-      getMessagesByConvoId: jest.fn(),
+      listMessages: jest.fn(),
       getStartupConfig: jest.fn(),
     },
   };
 });
 
-const getMessagesByConvoId = jest.mocked(dataService.getMessagesByConvoId);
+const listMessages = jest.mocked(dataService.listMessages);
 const getStartupConfig = jest.mocked(dataService.getStartupConfig);
 
 /** A deployment-configured grace, distinct from the default, to prove the config is applied. */
@@ -78,7 +78,7 @@ const isCached = (queryClient: QueryClient, conversationId: string) =>
   queryClient.getQueryData([QueryKeys.messages, conversationId]) != null;
 
 const fetchesOf = (conversationId: string) =>
-  getMessagesByConvoId.mock.calls.filter(([id]) => id === conversationId).length;
+  listMessages.mock.calls.filter(([params]) => params?.conversationId === conversationId).length;
 
 describe('useMessagesRetention', () => {
   let queryClient: QueryClient;
@@ -98,7 +98,10 @@ describe('useMessagesRetention', () => {
 
   beforeEach(() => {
     jest.useFakeTimers();
-    getMessagesByConvoId.mockImplementation(async (id: string) => history(id));
+    listMessages.mockImplementation(async (params) => ({
+      messages: history(params?.conversationId ?? ''),
+      nextCursor: null,
+    }));
     getStartupConfig.mockResolvedValue({
       interface: { historyCacheTtlMs: TTL, historyCacheRecent: 1 },
     } as TStartupConfig);
