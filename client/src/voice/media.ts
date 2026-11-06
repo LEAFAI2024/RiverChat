@@ -17,6 +17,7 @@ export function createVoiceMedia(
 ) {
   let active = true;
   let attached: RemoteTrack | undefined;
+  let hasAttachedAudioTrack = false;
   const pendingDetach = new Set<RemoteTrack>();
   let trackLossTimer: number | undefined;
   const changed = new Set<() => void>();
@@ -48,7 +49,13 @@ export function createVoiceMedia(
     room.canPlaybackAudio;
   const ready = () => canStartMicrophone() && attached !== undefined;
   const waitForReplacement = () => {
-    if (!active || room.state !== ConnectionState.Connected || attached) return;
+    if (
+      !active ||
+      room.state !== ConnectionState.Connected ||
+      attached ||
+      !hasAttachedAudioTrack
+    )
+      return;
     clearTrackLossTimer();
     trackLossTimer = window.setTimeout(() => {
       trackLossTimer = undefined;
@@ -76,6 +83,7 @@ export function createVoiceMedia(
     try {
       track.attach(audio);
       attached = track;
+      hasAttachedAudioTrack = true;
     } catch (cause) {
       pendingDetach.add(track);
       const cleanupFailures = releaseAudioElement();

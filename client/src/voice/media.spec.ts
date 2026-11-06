@@ -414,6 +414,35 @@ it('reports an absent verified agent after native reconnection', () => {
   expect(fixture.onFailure).toHaveBeenCalledWith(new Error('VOICE_AGENT_DISCONNECTED'));
   fixture.media.dispose();
 });
+it('waits for the first subscribed audio track after reconnect without reporting track loss', () => {
+  jest.useFakeTimers();
+  try {
+    const fixture = setup();
+    fixture.publication.track = undefined;
+    fixture.verify();
+    fixture.room.state = ConnectionState.Reconnecting;
+    fixture.room.emit(RoomEvent.Reconnecting);
+    fixture.room.state = ConnectionState.Connected;
+    fixture.room.emit(RoomEvent.Reconnected);
+    fixture.room.emit(RoomEvent.TrackPublished, fixture.publication, fixture.participant);
+    jest.advanceTimersByTime(750);
+    expect(fixture.onFailure).not.toHaveBeenCalled();
+    expect(fixture.media.isReady()).toBe(false);
+
+    fixture.publication.track = fixture.track;
+    fixture.room.emit(
+      RoomEvent.TrackSubscribed,
+      fixture.track,
+      fixture.publication,
+      fixture.participant,
+    );
+    expect(fixture.media.isReady()).toBe(true);
+    expect(fixture.onFailure).not.toHaveBeenCalled();
+    fixture.media.dispose();
+  } finally {
+    jest.useRealTimers();
+  }
+});
 it('preserves the existing track-replacement bound after native reconnection', () => {
   jest.useFakeTimers();
   try {
