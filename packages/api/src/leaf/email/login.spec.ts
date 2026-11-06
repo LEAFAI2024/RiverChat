@@ -124,6 +124,37 @@ it('does not expose provider errors that contain credentials', async () => {
   expect(deps.jar.clearCookies).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+  ['rejected', 'EMAIL_LOGIN_REJECTED'],
+  [undefined, 'EMAIL_LOGIN_UNAVAILABLE'],
+])(
+  'only treats an explicitly rejected HTTP 200 login as invalid credentials (%s)',
+  async (marker, code) => {
+    const deps = setup();
+    deps.fetch
+      .mockReset()
+      .mockResolvedValueOnce(
+        new Response(loginHtml, {
+          status: 200,
+          headers: { 'content-type': 'text/html', 'set-cookie': 'session=fresh' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(loginHtml, {
+          status: 200,
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            ...(marker ? { 'x-riverchat-roundcube-login': marker } : {}),
+          },
+        }),
+      );
+    await expect(
+      loginRoundcube({ username: 'owner@example.test', secret: 'synthetic-password' }, deps),
+    ).rejects.toThrow(code);
+    expect(deps.verifyIdentity).not.toHaveBeenCalled();
+  },
+);
+
 it('distinguishes a provider outage from rejected credentials', async () => {
   const deps = setup();
   deps.fetch

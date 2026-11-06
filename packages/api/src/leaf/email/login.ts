@@ -134,6 +134,15 @@ export async function loginRoundcube(
       body,
       redirect: 'manual',
     });
+    if (
+      !result.redirected &&
+      result.status === 200 &&
+      result.headers.get('x-riverchat-roundcube-login') === 'rejected' &&
+      /^text\/html(?:\s*;|$)/i.test(result.headers.get('content-type') ?? '')
+    ) {
+      await result.body?.cancel();
+      throw new Error('EMAIL_LOGIN_REJECTED');
+    }
     if (result.redirected || result.status !== 302) {
       await result.body?.cancel();
       throw new Error(

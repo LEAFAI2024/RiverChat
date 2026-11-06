@@ -10,6 +10,24 @@ class riverchat_signin extends rcube_plugin
     {
         $this->load_config();
         $this->add_hook('startup', [$this, 'routeBridgeAction']);
+        $this->add_hook('login_failed', [$this, 'reportNativeLoginFailure']);
+    }
+
+    /** Distinguish IMAP authentication rejection from an unavailable mail service. */
+    public function reportNativeLoginFailure($options)
+    {
+        if (!array_key_exists('code', $options) || $options['code'] !== null) {
+            return $options;
+        }
+
+        $storage = rcmail::get_instance()->get_storage();
+        if ($storage instanceof rcube_imap && $storage->conn
+            && $storage->get_error_code() === rcube_imap_generic::ERROR_NO
+        ) {
+            header('X-RiverChat-Roundcube-Login: rejected');
+        }
+
+        return $options;
     }
 
     /**
