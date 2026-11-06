@@ -22,6 +22,18 @@ import { captureLeafSession, isLeafSessionCurrent, subscribeLeafSession } from '
 const rootKey = 'leaf-whatsapp';
 const base = () => `${apiBaseUrl()}/api/auth/leaf/whatsapp`;
 const accountUrl = (id: string) => `${base()}/accounts/${encodeURIComponent(id)}`;
+export const whatsappMessagesQueryKey = (
+  userId: string,
+  generation: number,
+  accountId: string,
+  chatId: string,
+) => [rootKey, userId, generation, accountId, chatId, 'messages'] as const;
+export const whatsappAcknowledgedMessagesQueryKey = (
+  userId: string,
+  generation: number,
+  accountId: string,
+  chatId: string,
+) => [...whatsappMessagesQueryKey(userId, generation, accountId, chatId), 'acknowledged'] as const;
 const cursorQuery = (cursor?: string) =>
   cursor === undefined ? '' : `?cursor=${encodeURIComponent(cursor)}`;
 const validString = (value: string) => typeof value === 'string' && value.trim().length > 0;
@@ -229,17 +241,20 @@ function useWhatsAppPages<T extends { id: string }>(
   const scope = useScope(userId, accountId, chatId);
   const generation = scope.session.generation;
   const queryKey = useMemo(
-    () => [
-      rootKey,
-      userId,
-      generation,
-      accountId,
-      chatId,
-      kind,
-      ...(kind === 'chats' ? [search] : []),
-      ...(kind === 'chats' && filter !== 'all' ? [filter] : []),
-      ...(kind === 'chats' && sort !== 'newest' ? ['sort', sort] : []),
-    ],
+    () =>
+      kind === 'messages' && chatId !== undefined
+        ? whatsappMessagesQueryKey(userId, generation, accountId, chatId)
+        : [
+            rootKey,
+            userId,
+            generation,
+            accountId,
+            chatId,
+            kind,
+            ...(kind === 'chats' ? [search] : []),
+            ...(kind === 'chats' && filter !== 'all' ? [filter] : []),
+            ...(kind === 'chats' && sort !== 'newest' ? ['sort', sort] : []),
+          ],
     [userId, generation, accountId, chatId, kind, search, filter, sort],
   );
   const identity = JSON.stringify(queryKey);
@@ -401,6 +416,17 @@ export function useWhatsAppMessages(
     live,
     chatId,
   );
+}
+
+/** Provider-acknowledged sends stay visible until captured history includes their exact IDs. */
+export function useWhatsAppAcknowledgedMessages(userId: string, accountId: string, chatId: string) {
+  const scope = useScope(userId, accountId, chatId);
+  const query = useQuery<WhatsAppMessage[], Error>(
+    whatsappAcknowledgedMessagesQueryKey(userId, scope.session.generation, accountId, chatId),
+    async () => [],
+    { ...queryOptions, enabled: false, cacheTime: 5 * 60 * 1000 },
+  );
+  return { ...query, data: scope.active ? (query.data ?? []) : [] };
 }
 
 export function useWhatsAppSync(userId: string, accountId: string) {

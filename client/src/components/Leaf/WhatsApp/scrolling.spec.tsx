@@ -28,6 +28,7 @@ jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Dialog'),
   ...jest.requireActual('../../../../../packages/client/src/components/Table'),
   ...jest.requireActual('../../../../../packages/client/src/svgs'),
+  useToastContext: () => ({ showToast: () => undefined }),
 }));
 
 const userId = 'synthetic-scroll-owner';
@@ -480,6 +481,7 @@ test('expanding and collapsing long text preserves the reading position across l
   const scrollToBottom = screen.getByRole('button', {
     name: translation.com_ui_scroll_to_bottom,
   });
+  expect(scrollToBottom).toHaveTextContent('');
   expect(scrollToBottom.closest('footer')).not.toBeNull();
   expect(scrollToBottom.parentElement).toHaveClass('absolute', 'pointer-events-none');
   await userEvent.click(scrollToBottom);

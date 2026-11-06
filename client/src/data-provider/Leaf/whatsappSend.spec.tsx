@@ -4,8 +4,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { WhatsAppSendRequest } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import type { WhatsAppMessage } from '../../../../packages/data-provider/src/whatsapp';
 import type { WhatsAppSendDecision } from './whatsappSend';
 import { beginLeafSession, captureLeafSession, lockActiveLeafSession } from './session';
+import { whatsappAcknowledgedMessagesQueryKey } from './whatsapp';
 import { useWhatsAppSend } from './whatsappSend';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
@@ -137,6 +139,74 @@ test('send returns the accepted request ID and explicitly refuses a second in-fl
   await waitFor(() => expect(hook.result.current.isError).toBe(true));
 });
 
+test('allows a distinct send after an acknowledged send when archive-pending ledger persistence fails', async () => {
+  const config = { headers: new AxiosHeaders() };
+  const syncFailure = new AxiosError('SYNC_FAILED', 'ERR_BAD_REQUEST', config, undefined, {
+    data: { error_code: 'WHATSAPP_SYNC_FAILED' },
+    status: 400,
+    statusText: 'Bad Request',
+    headers: new AxiosHeaders(),
+    config,
+  });
+  const originalSetItem = Storage.prototype.setItem;
+  const setItem = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string,
+  ) {
+    if (value === 'archive_pending') throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    return originalSetItem.call(this, key, value);
+  });
+  const sendInputs: WhatsAppSendRequest[] = [];
+  jest.spyOn(axios, 'post').mockImplementation(async (url, body?: unknown) => {
+    if (String(url).includes('/send?')) {
+      const input = JSON.parse(String(body)) as WhatsAppSendRequest;
+      sendInputs.push(input);
+      return {
+        data: {
+          accountId: owner.accountId,
+          chatId: owner.chatId,
+          clientRequestId: input.clientRequestId,
+          status: 'sent',
+          providerMessageId: `provider-storage-ack-${sendInputs.length}`,
+          acknowledgedAt: '2026-11-03T02:54:00.000Z',
+          providerHistory: 'stored',
+        },
+      };
+    }
+    if (String(url).endsWith('/sync')) throw syncFailure;
+    throw new Error('UNEXPECTED_WHATSAPP_POST');
+  });
+  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    const providerMessageId = String(url).slice(String(url).lastIndexOf('/') + 1);
+    return {
+      data: {
+        id: decodeURIComponent(providerMessageId),
+        chatId: owner.chatId,
+        timestamp: '2026-11-03T02:54:01.000Z',
+        fromMe: true,
+      },
+    };
+  });
+  const hook = mount();
+
+  act(() => hook.result.current.send('Sent once'));
+  await waitFor(() => expect(hook.result.current.data?.status).toBe('sent'));
+
+  expect(hook.result.current.isError).toBe(false);
+  expect(hook.result.current.archiveError).toBeDefined();
+  expect(hook.result.current.ledgerPersistenceError).toBe(true);
+  expect(hook.result.current.unresolved).toBe(false);
+  let secondDecision: ReturnType<typeof hook.result.current.send> | undefined;
+  act(() => {
+    secondDecision = hook.result.current.send('A distinct second message');
+  });
+  expect(secondDecision?.accepted).toBe(true);
+  await waitFor(() => expect(sendInputs).toHaveLength(2));
+  expect(sendInputs.map(({ text }) => text)).toEqual(['Sent once', 'A distinct second message']);
+  expect(setItem).toHaveBeenCalledWith(expect.stringContaining(':request:'), 'archive_pending');
+});
+
 test('retries a busy archive refresh without dispatching the acknowledged message again', async () => {
   const config = { headers: new AxiosHeaders() };
   const syncRunning = new AxiosError('SYNC_RUNNING', 'ERR_BAD_REQUEST', config, undefined, {
@@ -176,6 +246,14 @@ test('retries a busy archive refresh without dispatching the acknowledged messag
     }
     throw new Error('UNEXPECTED_WHATSAPP_POST');
   });
+  jest.spyOn(axios, 'get').mockResolvedValue({
+    data: {
+      id: 'provider-message-acknowledged',
+      chatId: owner.chatId,
+      timestamp: '2026-11-03T02:54:01.000Z',
+      fromMe: true,
+    },
+  });
   const hook = mount();
 
   act(() => hook.result.current.send('Sent once'));
@@ -185,6 +263,154 @@ test('retries a busy archive refresh without dispatching the acknowledged messag
   expect(syncAttempts).toBe(2);
   expect(post.mock.calls.filter(([url]) => String(url).includes('/send?'))).toHaveLength(1);
   expect(storedSendLedgerRequestIds()).toEqual([]);
+});
+
+test('waits for the acknowledged message to enter the archive before finishing the send UI update', async () => {
+  const config = { headers: new AxiosHeaders() };
+  const messageMissing = new AxiosError('MESSAGE_NOT_FOUND', 'ERR_BAD_REQUEST', config, undefined, {
+    data: { error_code: 'WHATSAPP_MESSAGE_NOT_FOUND' },
+    status: 404,
+    statusText: 'Not Found',
+    headers: new AxiosHeaders(),
+    config,
+  });
+  let syncAttempts = 0;
+  const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body?: unknown) => {
+    if (String(url).includes('/send?')) {
+      const input = JSON.parse(String(body)) as WhatsAppSendRequest;
+      return {
+        data: {
+          accountId: owner.accountId,
+          chatId: owner.chatId,
+          clientRequestId: input.clientRequestId,
+          status: 'sent',
+          providerMessageId: 'provider-message-late-capture',
+          acknowledgedAt: '2026-11-03T02:54:00.000Z',
+          providerHistory: 'stored',
+        },
+      };
+    }
+    if (String(url).endsWith('/sync')) {
+      syncAttempts += 1;
+      return {
+        data: {
+          captured: syncAttempts === 1 ? 0 : 1,
+          reconciled: 0,
+          sourceCursor: syncAttempts,
+          source: 'local_wacli_store',
+        },
+      };
+    }
+    throw new Error('UNEXPECTED_WHATSAPP_POST');
+  });
+  let messageReads = 0;
+  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    if (!String(url).includes('/chats/')) throw new Error('UNEXPECTED_WHATSAPP_GET');
+    messageReads += 1;
+    if (messageReads === 1) throw messageMissing;
+    return {
+      data: {
+        id: 'provider-message-late-capture',
+        chatId: owner.chatId,
+        timestamp: '2026-11-03T02:54:01.000Z',
+        fromMe: true,
+      },
+    };
+  });
+  const hook = mount();
+
+  act(() => hook.result.current.send('Sent once'));
+  await waitFor(() => expect(hook.result.current.data?.status).toBe('sent'), { timeout: 3000 });
+
+  expect(hook.result.current.archiveError).toBeUndefined();
+  expect(syncAttempts).toBe(2);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls.filter(([url]) => String(url).includes('/send?'))).toHaveLength(1);
+});
+
+test('shows an acknowledged image message while the archive refresh is still pending', async () => {
+  const hook = mount();
+  const generation = captureLeafSession(owner.userId).generation;
+  const upload = {
+    uploadId: 'upload-image-1',
+    chatId: owner.chatId,
+    filename: 'site-photo.png',
+    mimeType: 'image/png',
+    byteLength: 16,
+    sha256: 'a'.repeat(64),
+    expiresAt: '2026-11-03T03:54:00.000Z',
+  };
+  const sync = deferred<{
+    data: {
+      captured: number;
+      reconciled: number;
+      sourceCursor: number;
+      source: 'local_wacli_store';
+    };
+  }>();
+  const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body?: unknown) => {
+    if (String(url).includes('/send?')) {
+      const input = JSON.parse(String(body)) as WhatsAppSendRequest;
+      return {
+        data: {
+          accountId: owner.accountId,
+          chatId: owner.chatId,
+          clientRequestId: input.clientRequestId,
+          status: 'sent',
+          providerMessageId: 'provider-image-acknowledged',
+          acknowledgedAt: '2026-11-03T02:54:00.000Z',
+          providerHistory: 'stored',
+        },
+      };
+    }
+    if (String(url).endsWith('/sync')) return sync.promise;
+    throw new Error('UNEXPECTED_WHATSAPP_POST');
+  });
+  jest.spyOn(axios, 'get').mockResolvedValue({
+    data: {
+      id: 'provider-image-acknowledged',
+      chatId: owner.chatId,
+      timestamp: '2026-11-03T02:54:01.000Z',
+      fromMe: true,
+      text: 'See attached',
+      media: { type: 'image', mimeType: upload.mimeType, filename: upload.filename },
+    },
+  });
+
+  act(() =>
+    hook.result.current.send('See attached', { attachment: { uploadId: upload.uploadId } }, upload),
+  );
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+
+  const messageKey = whatsappAcknowledgedMessagesQueryKey(
+    owner.userId,
+    generation,
+    owner.accountId,
+    owner.chatId,
+  );
+  const cached = hook.client.getQueryData<WhatsAppMessage[]>(messageKey);
+  expect(cached).toContainEqual(
+    expect.objectContaining({
+      id: 'provider-image-acknowledged',
+      chatId: owner.chatId,
+      fromMe: true,
+      text: 'See attached',
+      media: expect.objectContaining({
+        type: 'image',
+        filename: upload.filename,
+        mimeType: upload.mimeType,
+      }),
+    }),
+  );
+
+  sync.resolve({
+    data: { captured: 1, reconciled: 0, sourceCursor: 1, source: 'local_wacli_store' },
+  });
+  await waitFor(() => expect(hook.result.current.data?.status).toBe('sent'));
+  expect(post.mock.calls.filter(([url]) => String(url).includes('/send?'))).toHaveLength(1);
+  const sendCall = post.mock.calls.find(([url]) => String(url).includes('/send?'));
+  expect(JSON.parse(String(sendCall?.[1]))).not.toHaveProperty('attachmentDisplay');
+  expect(JSON.parse(String(sendCall?.[1]))).not.toHaveProperty('attachmentProof');
 });
 
 test('reload restores only request IDs and blocks a new send until the prior status is conclusive', async () => {
@@ -230,7 +456,22 @@ test('reload restores only request IDs and blocks a new send until the prior sta
         acknowledgedAt: '2026-10-17T00:00:00.000Z',
         providerHistory: 'stored',
       },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        id: 'provider-message-1',
+        chatId: owner.chatId,
+        timestamp: '2026-10-17T00:00:00.000Z',
+        fromMe: true,
+      },
     });
+  jest.spyOn(axios, 'post').mockImplementation(async (url) => {
+    if (String(url).endsWith('/sync'))
+      return {
+        data: { captured: 1, reconciled: 0, sourceCursor: 1, source: 'local_wacli_store' },
+      };
+    throw new Error('UNEXPECTED_WHATSAPP_POST');
+  });
 
   act(() => restored.result.current.recover());
   await waitFor(() => expect(restored.result.current.data?.status).toBe('uncertain'));
@@ -247,7 +488,7 @@ test('reload restores only request IDs and blocks a new send until the prior sta
   expect(restored.result.current.unresolved).toBe(false);
   expect(storedSendLedgerRequestIds()).toEqual([]);
   expect(storedSendLedgerEntries()).toEqual([]);
-  expect(axios.get).toHaveBeenCalledTimes(2);
+  expect(axios.get).toHaveBeenCalledTimes(3);
   expect(axios.get).toHaveBeenNthCalledWith(
     1,
     `/api/auth/leaf/whatsapp/accounts/personal%2Fa/sends/${original.clientRequestId}`,
@@ -649,16 +890,33 @@ test('existing v1 request-ID arrays remain recoverable and terminal results supp
   const hook = mount();
   expect(hook.result.current.unresolved).toBe(true);
   expect(hook.result.current.unresolvedRequestId).toBe(legacyRequestId);
-  jest.spyOn(axios, 'get').mockResolvedValueOnce({
-    data: {
-      accountId: owner.accountId,
-      chatId: owner.chatId,
-      clientRequestId: legacyRequestId,
-      status: 'sent',
-      providerMessageId: 'provider-message-legacy',
-      acknowledgedAt: '2026-10-17T00:00:00.000Z',
-      providerHistory: 'stored',
-    },
+  jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({
+      data: {
+        accountId: owner.accountId,
+        chatId: owner.chatId,
+        clientRequestId: legacyRequestId,
+        status: 'sent',
+        providerMessageId: 'provider-message-legacy',
+        acknowledgedAt: '2026-10-17T00:00:00.000Z',
+        providerHistory: 'stored',
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        id: 'provider-message-legacy',
+        chatId: owner.chatId,
+        timestamp: '2026-10-17T00:00:00.000Z',
+        fromMe: true,
+      },
+    });
+  jest.spyOn(axios, 'post').mockImplementation(async (url) => {
+    if (String(url).endsWith('/sync'))
+      return {
+        data: { captured: 1, reconciled: 0, sourceCursor: 1, source: 'local_wacli_store' },
+      };
+    throw new Error('UNEXPECTED_WHATSAPP_POST');
   });
 
   act(() => hook.result.current.recover());

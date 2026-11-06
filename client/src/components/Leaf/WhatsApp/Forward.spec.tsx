@@ -1,13 +1,13 @@
 import { useState } from 'react';
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
 import i18next from 'i18next';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { setTokenHeader } from 'librechat-data-provider';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
 import type { ServerResponse } from 'node:http';
+import type { ReactNode } from 'react';
 import type {
   WhatsAppChat,
   WhatsAppMessage,
@@ -18,12 +18,12 @@ import type {
   WhatsAppSendStatus,
 } from '../../../../../packages/data-provider/src/whatsappSend';
 import type { HttpCall } from '~/data-provider/Leaf/whatsappUpload.fixture';
-import { openWhatsAppHttp } from '~/data-provider/Leaf/whatsappUpload.fixture';
 import {
   beginLeafSession,
   captureLeafSession,
   lockActiveLeafSession,
 } from '~/data-provider/Leaf/session';
+import { openWhatsAppHttp } from '~/data-provider/Leaf/whatsappUpload.fixture';
 import translation from '~/locales/en/translation.json';
 import Conversation from './Conversation';
 import Forward from './Forward';
@@ -627,7 +627,7 @@ test.each([group, direct])(
     expect(sends()[0].path).toBe(`${accountPath(accountId)}/send`);
     await screen.findByText(translation.com_ui_whatsapp_send_ack);
     expect(screen.getByText(translation.com_ui_whatsapp_send_ack)).toHaveTextContent(
-      'Delivery has not been confirmed',
+      'Sent to WhatsApp.',
     );
     frozen();
     fireEvent.click(screen.getByRole('button', { name: 'Confirm forward' }));

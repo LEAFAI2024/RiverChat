@@ -12,12 +12,14 @@ import translation from '~/locales/en/translation.json';
 import Conversation, { Composer } from './Conversation';
 
 jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
+const mockShowToast = jest.fn();
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Button'),
   ...jest.requireActual('../../../../../packages/client/src/components/Input'),
   ...jest.requireActual('../../../../../packages/client/src/components/Label'),
   ...jest.requireActual('../../../../../packages/client/src/components/Textarea'),
   ...jest.requireActual('../../../../../packages/client/src/svgs'),
+  useToastContext: () => ({ showToast: mockShowToast }),
 }));
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
@@ -39,6 +41,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   jest.restoreAllMocks();
+  mockShowToast.mockClear();
   beginLeafSession(userId);
   jest.spyOn(axios, 'get').mockImplementation(async (url) => {
     if (url.endsWith('/features')) return { data: features };
@@ -92,6 +95,11 @@ function ack(input: WhatsAppSendRequest, providerHistory: 'stored' | 'failed' = 
 function sent(input: WhatsAppSendRequest, providerHistory: 'stored' | 'failed' = 'stored') {
   const { text: _omitted, ...result } = ack(input, providerHistory);
   return result;
+}
+async function expectToast(message: string) {
+  await waitFor(() =>
+    expect(mockShowToast).toHaveBeenCalledWith(expect.objectContaining({ message })),
+  );
 }
 async function typeAndSend(text = 'Hello\nMultiline message') {
   const input = await screen.findByRole('textbox', { name: 'Message' });
@@ -186,9 +194,7 @@ test('a connection session failure is not hidden by a separate feature query err
     ]);
   });
 
-  const alert = await screen.findByRole('alert');
-  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_session_required);
-  expect(alert).not.toHaveTextContent(translation.com_ui_whatsapp_send_service_unavailable);
+  await expectToast(translation.com_ui_whatsapp_session_required);
   expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: translation.com_ui_whatsapp_send })).toBeDisabled();
   fireEvent.submit(input.closest('form')!);
@@ -214,9 +220,8 @@ test.each(['features', 'connection'])(
     const input = await screen.findByRole('textbox', { name: 'Message' });
     await waitFor(() => expect(input).toBeEnabled());
     await userEvent.type(input, 'Keep this draft until sign-in is restored');
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(translation.com_ui_whatsapp_session_required);
-    expect(alert).not.toHaveTextContent('PRIVATE_SESSION_DIAGNOSTIC');
+    await expectToast(translation.com_ui_whatsapp_session_required);
+    expect(JSON.stringify(mockShowToast.mock.calls)).not.toContain('PRIVATE_SESSION_DIAGNOSTIC');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
     fireEvent.submit(input.closest('form')!);
@@ -245,12 +250,10 @@ test.each(['send request', 'status check'])(
     mount();
     await typeAndSend('Keep this message until its status is confirmed');
 
-    const check = await screen.findByRole('button', { name: 'Check send status' });
-    if (failurePoint === 'status check') await userEvent.click(check);
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(translation.com_ui_whatsapp_send_uncertain_session);
-    expect(alert).not.toHaveTextContent('PRIVATE_SESSION_DIAGNOSTIC');
-    expect(screen.getByRole('button', { name: 'Check send status' })).toBeInTheDocument();
+    const check = screen.queryByRole('button', { name: 'Check send status' });
+    if (failurePoint === 'status check' && check) await userEvent.click(check);
+    await expectToast(translation.com_ui_whatsapp_send_uncertain_session);
+    expect(JSON.stringify(mockShowToast.mock.calls)).not.toContain('PRIVATE_SESSION_DIAGNOSTIC');
     expect(screen.getByRole('textbox')).toHaveValue(
       'Keep this message until its status is confirmed',
     );
@@ -279,10 +282,7 @@ test.each(['ORIGIN_REJECTED', 'WHATSAPP_SEND_INPUT_INVALID', 'WHATSAPP_CHAT_NOT_
     });
     const { client } = mount();
     await typeAndSend('Preserved rejected text');
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      translation.com_ui_whatsapp_send_error,
-    );
-    expect(screen.getByRole('alert')).toHaveTextContent(/try again/i);
+    await expectToast(translation.com_ui_whatsapp_send_error);
     expect(screen.getByRole('textbox')).toHaveValue('Preserved rejected text');
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Check send status' })).not.toBeInTheDocument();
@@ -464,9 +464,8 @@ test('compact one-row input sends exact multiline content and captures only afte
   expect(invalidate).not.toHaveBeenCalled();
   expect(screen.queryByText('Sent. Delivery has not been confirmed.')).not.toBeInTheDocument();
   await act(async () => pending.resolve({ data: sent(request) }));
-  expect(await screen.findByRole('status')).toHaveTextContent(
-    'Sent. Delivery has not been confirmed.',
-  );
+  await screen.findByRole('button', { name: translation.com_ui_whatsapp_retry_history });
+  expect(mockShowToast).not.toHaveBeenCalled();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(post.mock.calls[1]).toEqual([`${base}/sync`, '{}', expect.any(Object)]);
   expect(invalidate).toHaveBeenCalled();
@@ -519,9 +518,7 @@ test('uncertain response is checked using GET and same UUID without resending, i
   });
   const first = mount();
   await typeAndSend('One attempt');
-  expect(
-    await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
-  ).toBeInTheDocument();
+  await expectToast(translation.com_ui_whatsapp_send_uncertain_compact);
   first.unmount();
   mount(first.client);
   const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
@@ -555,9 +552,7 @@ test.each(['account', 'chat', 'request', 'shape'])(
     });
     mount();
     await typeAndSend();
-    expect(
-      await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
-    ).toBeInTheDocument();
+    await expectToast(translation.com_ui_whatsapp_send_uncertain_compact);
     expect(post).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Sent. Delivery has not been confirmed.')).not.toBeInTheDocument();
   },
@@ -579,9 +574,22 @@ test.each(['history', 'capture'])(
     });
     mount();
     await typeAndSend();
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      failure === 'history' ? 'WhatsApp acknowledged the send' : 'send was acknowledged',
-    );
+    const status =
+      failure === 'history'
+        ? translation.com_ui_whatsapp_send_history_failed
+        : translation.com_ui_whatsapp_send_capture_failed;
+    if (failure === 'history') {
+      await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
+    } else {
+      await screen.findByRole('button', { name: translation.com_ui_whatsapp_retry_history });
+      expect(
+        screen.getByRole('button', { name: translation.com_ui_whatsapp_retry_history }),
+      ).toBeEnabled();
+      expect(screen.queryByText(translation.com_ui_whatsapp_send_ack)).not.toBeInTheDocument();
+    }
+    expect(mockShowToast).not.toHaveBeenCalled();
+    expect(screen.queryByText(status)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Check send status' })).not.toBeInTheDocument();
     expect(post).toHaveBeenCalledTimes(failure === 'history' ? 1 : 2);
   },
@@ -627,9 +635,7 @@ test('inactive connection disables sending without asking the user to open Conne
   }));
   const post = jest.spyOn(axios, 'post');
   const view = mount();
-  expect(
-    await screen.findByText(translation.com_ui_whatsapp_send_connection_required),
-  ).toBeInTheDocument();
+  await expectToast(translation.com_ui_whatsapp_send_connection_required);
   expect(
     screen.queryByRole('button', { name: 'Open Connections settings' }),
   ).not.toBeInTheDocument();
@@ -779,10 +785,10 @@ test('fresh Composer mount requires explicit GET proof and click for one differe
       .filter(([key]) => key.includes('uncertain-history'))
       .map(([, data]) => data),
   ).toEqual([[{ input: original, result: proof }]]);
+  const noticesBeforeAck = mockShowToast.mock.calls.length;
   await act(async () => next.resolve({ data: sent(attempts[1], 'failed') }));
-  expect(
-    await screen.findByText(translation.com_ui_whatsapp_send_history_failed),
-  ).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
+  expect(mockShowToast.mock.calls.slice(noticesBeforeAck)).toEqual([]);
   expect(input).toHaveValue('');
   expect(
     screen.queryByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),

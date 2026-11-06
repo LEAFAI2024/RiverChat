@@ -16,6 +16,12 @@ import Conversation, { Composer, Message } from './Conversation';
 import translation from '~/locales/en/translation.json';
 import ForwardDialog from './Forward';
 
+const mockShowToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockShowToast }),
+}));
+
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 const userId = 'composer-test-owner';
 const accountId = 'personal/a';
@@ -73,6 +79,7 @@ beforeAll(async () => {
   });
 });
 beforeEach(async () => {
+  mockShowToast.mockClear();
   clearSendLedger();
   beginLeafSession(userId);
   groupFailure = false;
@@ -185,6 +192,12 @@ async function ready() {
   await waitFor(() => expect(input).toBeEnabled());
   await waitFor(() => expect(screen.getByRole('button', { name: 'Attach file' })).toBeEnabled());
   return input;
+}
+
+async function expectToast(message: string) {
+  await waitFor(() =>
+    expect(mockShowToast).toHaveBeenCalledWith(expect.objectContaining({ message })),
+  );
 }
 function replyComposer() {
   function Harness() {
@@ -336,9 +349,12 @@ test('native recording stays local through preview and confirmation; explicit Se
       text: '',
       attachment: { uploadId: 'staged/a', voice: true },
     });
+    await expectToast(translation.com_ui_whatsapp_send_uncertain_compact);
     expect(
-      await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
-    ).toBeInTheDocument();
+      mockShowToast.mock.calls.some(
+        ([notice]) => notice.message === translation.com_ui_whatsapp_send_pending,
+      ),
+    ).toBe(false);
     expect(screen.getByText(filename)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
     expect(writes().map((call) => call.path.split('?')[0].split('/').pop())).toEqual([
@@ -390,9 +406,7 @@ test('source Reply creates compact cancellable quote; actual group members are s
   );
   expect(sendInputs[0].mentions?.every((jid) => visible.has(jid.split('@')[0]))).toBe(true);
   expect(sendInputs[0].text).not.toContain('@Source Alice');
-  expect(
-    await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
-  ).toBeInTheDocument();
+  await expectToast(translation.com_ui_whatsapp_send_uncertain_compact);
   expect(input).toHaveValue('Reply with selected member @60111111111');
   expect(screen.getByRole('button', { name: 'Cancel reply' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: `Remove mention ${aliceId}` })).toBeInTheDocument();
@@ -563,9 +577,7 @@ test('expired staged image receipt is replaced before a new send', async () => {
     fireEvent.change(input, { target: { value: 'Original caption' } });
     fireEvent.drop(input.closest('form')!, { dataTransfer: { files: [file] } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    expect(
-      await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
-    ).toBeInTheDocument();
+    await expectToast(translation.com_ui_whatsapp_send_uncertain_compact);
     fireEvent.click(screen.getByRole('button', { name: 'Check send status' }));
     await waitFor(() =>
       expect(fixture.calls.some((call) => call.path.includes('/sends/'))).toBe(true),
@@ -604,9 +616,7 @@ test('explicit Send stages one file, permits empty caption, and preserves file/q
   fireEvent.drop(input.closest('form')!, { dataTransfer: { files: [file] } });
   expect(writes()).toEqual([]);
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  expect(
-    await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
-  ).toBeInTheDocument();
+  await expectToast(translation.com_ui_whatsapp_send_uncertain_compact);
   expect(writes().map((call) => call.path.split('?')[0].split('/').pop())).toEqual([
     'uploads',
     'send',
@@ -637,7 +647,7 @@ test('failed upload preserves draft, local file and reply and never calls send',
     dataTransfer: { files: [new File(['bytes'], 'kept.txt')] },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Attachment upload failed');
+  await expectToast(translation.com_ui_whatsapp_upload_failed);
   expect(input).toHaveValue('Kept draft');
   expect(screen.getByText('kept.txt')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Cancel reply' })).toBeInTheDocument();
@@ -674,18 +684,20 @@ test('retries a DWG upload after a transient failure and sends the exact receipt
   });
 
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Attachment upload failed');
+  await expectToast(translation.com_ui_whatsapp_upload_failed);
   expect(input).toHaveValue('Floor plan');
   expect(screen.getByText(file.name)).toBeInTheDocument();
   expect(uploadAttempts).toBe(1);
   expect(sendInputs).toEqual([]);
 
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  await waitFor(() =>
-    expect(screen.getByRole('status')).toHaveTextContent('Message status is unconfirmed.'),
-  );
-  expect(uploadAttempts).toBe(2);
-  expect(sendInputs).toHaveLength(1);
+  await waitFor(() => {
+    expect(uploadAttempts).toBe(2);
+    expect(sendInputs).toHaveLength(1);
+  });
+  expect(
+    screen.queryByText(translation.com_ui_whatsapp_send_uncertain_compact),
+  ).not.toBeInTheDocument();
   expect(sendInputs[0]).toMatchObject({
     text: 'Floor plan',
     attachment: { uploadId: 'staged/a' },
@@ -720,9 +732,7 @@ test('uncertain attachment cannot be resent via a new receipt; different bytes r
     dataTransfer: { files: [new File(['same bytes'], 'first.txt', { type: 'text/plain' })] },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  expect(
-    await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
-  ).toBeInTheDocument();
+  await expectToast(translation.com_ui_whatsapp_send_uncertain_compact);
   fireEvent.click(screen.getByRole('button', { name: 'Check send status' }));
   await waitFor(() =>
     expect(fixture.calls.some((call) => call.path.includes('/sends/'))).toBe(true),
@@ -894,9 +904,7 @@ test('attachment plus mentions fails closed before upload and retains each contr
   fireEvent.drop(input.closest('form')!, {
     dataTransfer: { files: [new File(['bytes'], 'with-mention.txt')] },
   });
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    'Mentions are not supported with attachments',
-  );
+  await expectToast(translation.com_ui_whatsapp_attachment_mentions_unsupported);
   expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   fireEvent.submit(input.closest('form')!);
   expect(writes()).toEqual([]);
@@ -931,7 +939,14 @@ test('acknowledgement clears only the exact file, text and quote draft; no synth
   fireEvent.change(input, { target: { value: 'caption' } });
   fireEvent.drop(input.closest('form')!, { dataTransfer: { files: [file] } });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('WhatsApp acknowledged the send');
+  await waitFor(() => expect(writes()).toHaveLength(2));
+  await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
+  expect(mockShowToast).not.toHaveBeenCalled();
+  await waitFor(() => expect(input).toHaveValue(''));
+  expect(
+    screen.queryByText(translation.com_ui_whatsapp_send_history_failed),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(input).toHaveValue('');
   expect(screen.queryByText(file.name)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Cancel reply' })).not.toBeInTheDocument();

@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Forward,
   Ellipsis,
+  RefreshCw,
   Reply,
   Search,
   Send,
@@ -21,10 +22,16 @@ import {
   DialogTitle,
   Label,
   Textarea,
+  useToastContext,
 } from '@librechat/client';
 import type { WhatsAppChat } from 'librechat-data-provider';
 import type { WhatsAppUploadResult } from '../../../../../packages/data-provider/src/whatsappSend';
 import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
+import {
+  useWhatsAppAcknowledgedMessages,
+  useWhatsAppMessages,
+  whatsappAcknowledgedMessagesQueryKey,
+} from '~/data-provider/Leaf/whatsapp';
 import {
   useWhatsAppConnection,
   useWhatsAppFeatures,
@@ -39,7 +46,6 @@ import {
 import { useWhatsAppGroupInfo, useWhatsAppQuotedMessage } from '~/data-provider/Leaf/whatsappGroup';
 import { FilePicker, FileStrip, MemberSelector, ReplyStrip } from './ComposerControls';
 import { useWhatsAppUpload } from '~/data-provider/Leaf/whatsappUpload';
-import { useWhatsAppMessages } from '~/data-provider/Leaf/whatsapp';
 import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
 import { isWhatsAppSessionInvalid } from './errors';
@@ -70,6 +76,7 @@ export function Composer({
   cancelReply?: () => void;
 }) {
   const localize = useLocalize();
+  const { showToast } = useToastContext();
   const id = useId();
   const [draft, setDraft] = useState(emptyMentionDraft);
   const { text, mentions } = draft;
@@ -78,6 +85,7 @@ export function Composer({
   const [staged, setStaged] = useState<{ file: File; result: WhatsAppUploadResult }>();
   const [uploadError, setUploadError] = useState<Error>();
   const input = useRef<HTMLTextAreaElement>(null);
+  const lastNotice = useRef('');
   const features = useWhatsAppFeatures(userId);
   const connection = useWhatsAppConnection(userId, accountId, features.data?.connections === true);
   const send = useWhatsAppSend(userId, accountId, chatId);
@@ -178,7 +186,10 @@ export function Composer({
     !invalidVoice &&
     !unsupportedMentions &&
     !invalidMentions;
-  const canSendNew = ready && (!file || staged?.file === file) && send.canSendNew(text, options);
+  const canSendNew =
+    ready &&
+    (!file || staged?.file === file) &&
+    send.canSendNew(text, options, file && staged?.file === file ? staged.result : undefined);
   const hasComposerContent = !!text.trim() || !!file;
   const selectFile = (selected: File) => {
     if (!ready || file || operation.busy) return;
@@ -212,6 +223,8 @@ export function Composer({
       const stagedExpired =
         !!file && staged?.file === file && Date.parse(staged.result.expiresAt) <= Date.now();
       let attachment = stagedExpired ? undefined : options.attachment;
+      let uploadReceipt =
+        !stagedExpired && file && staged?.file === file ? staged.result : undefined;
       if (stagedExpired) setStaged(undefined);
       if (file && (staged?.file !== file || stagedExpired)) {
         const result = await upload.upload(file);
@@ -219,14 +232,15 @@ export function Composer({
         if (operation.retired || operation.version !== version) return;
         setStaged({ file, result });
         attachment = { uploadId: result.uploadId, ...(voice ? { voice: true as const } : {}) };
+        uploadReceipt = result;
       }
       if (operation.retired || operation.version !== version) return;
       scope.check();
       setUploadError(undefined);
       if (kind === 'upload') return;
       const content = { ...options, ...(attachment ? { attachment } : {}) };
-      if (kind === 'new') send.sendNew(text, content);
-      else send.send(text, content);
+      if (kind === 'new') send.sendNew(text, content, uploadReceipt);
+      else send.send(text, content, uploadReceipt);
     } catch (error) {
       if (!operation.retired && operation.version === version)
         setUploadError(error instanceof Error ? error : new Error('WHATSAPP_UPLOAD_FAILED'));
@@ -238,7 +252,16 @@ export function Composer({
   let alert = false;
   let action: (() => void) | undefined;
   let actionLabel = '';
-  if (!send.active) {
+  if (send.errorCode === 'SESSION_INVALID') {
+    feedback = localize(
+      send.unresolved
+        ? 'com_ui_whatsapp_send_uncertain_session'
+        : 'com_ui_whatsapp_session_required',
+    );
+    alert = true;
+  } else if (inactive) {
+    feedback = localize('com_ui_whatsapp_send_connection_required');
+  } else if (!send.active) {
     feedback = localize('com_ui_leaf_session_locked');
     alert = true;
   } else if (upload.isLoading) {
@@ -261,25 +284,8 @@ export function Composer({
       action = send.recover;
       actionLabel = localize('com_ui_whatsapp_send_check');
     }
-  } else if (send.data?.status === 'sent') {
-    feedback = localize('com_ui_whatsapp_send_ack');
-    if (send.archiveError) feedback = localize('com_ui_whatsapp_send_capture_failed');
-    if (send.data.providerHistory === 'failed')
-      feedback = localize('com_ui_whatsapp_send_history_failed');
-    alert = send.data.providerHistory === 'failed' || !!send.archiveError;
-    if (send.unresolvedRequestId) {
-      action = send.recover;
-      actionLabel = localize('com_ui_whatsapp_send_check');
-    }
-  } else if (send.unresolved) {
-    feedback = localize(
-      send.errorCode === 'SESSION_INVALID'
-        ? 'com_ui_whatsapp_send_uncertain_session'
-        : 'com_ui_whatsapp_send_uncertain_compact',
-    );
-    alert = send.errorCode === 'SESSION_INVALID';
-    action = send.recover;
-    actionLabel = localize('com_ui_whatsapp_send_check');
+  } else if (send.unresolved && send.data?.status !== 'sent') {
+    feedback = localize('com_ui_whatsapp_send_uncertain_compact');
   } else if (send.data?.status === 'rejected') {
     feedback = localize('com_ui_whatsapp_send_rejected');
     alert = true;
@@ -291,16 +297,32 @@ export function Composer({
         : 'com_ui_whatsapp_send_service_unavailable',
     );
     alert = true;
-  } else if (inactive || knownUnavailable) {
-    feedback = localize(
-      inactive ? 'com_ui_whatsapp_send_connection_required' : 'com_ui_whatsapp_send_unavailable',
-    );
+  } else if (knownUnavailable) {
+    feedback = localize('com_ui_whatsapp_send_unavailable');
   } else if (send.error) {
     feedback = localize('com_ui_whatsapp_send_error');
     alert = true;
   } else if (pending) {
     feedback = localize('com_ui_loading');
   }
+  if (send.unresolved) {
+    action = send.recover;
+    actionLabel = localize('com_ui_whatsapp_send_check');
+  }
+  const shouldNotify =
+    !!feedback && !pending && (!!alert || inactive || knownUnavailable || send.unresolved);
+  const notificationKey = shouldNotify
+    ? `${operationIdentity}:${send.data?.clientRequestId ?? send.errorCode ?? feedback}`
+    : '';
+  useEffect(() => {
+    if (!notificationKey) {
+      lastNotice.current = '';
+      return;
+    }
+    if (lastNotice.current === notificationKey) return;
+    lastNotice.current = notificationKey;
+    showToast({ message: feedback, status: 'error' });
+  }, [feedback, notificationKey, showToast]);
   return (
     <form
       className="space-y-1"
@@ -443,31 +465,45 @@ export function Composer({
             }}
           />
         )}
+        {action && (
+          <Button
+            variant="text-action"
+            size="bare"
+            disabled={!send.active || send.archiveRetrying}
+            onClick={action}
+          >
+            {actionLabel}
+          </Button>
+        )}
+        {send.archiveError && (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={localize('com_ui_whatsapp_retry_history')}
+            title={localize('com_ui_whatsapp_retry_history')}
+            aria-busy={send.archiveRetrying}
+            disabled={!send.active || send.archiveRetrying}
+            onClick={send.retryArchive}
+          >
+            <RefreshCw aria-hidden="true" className="size-4" />
+          </Button>
+        )}
+        {canSendNew && (
+          <Button variant="text-action" size="bare" onClick={() => void submit('new')}>
+            {localize('com_ui_whatsapp_send_new')}
+          </Button>
+        )}
+        {send.unresolved && file && staged?.file !== file && (
+          <Button
+            variant="text-action"
+            size="bare"
+            disabled={!ready}
+            onClick={() => void submit('upload')}
+          >
+            {localize('com_ui_whatsapp_upload_confirm')}
+          </Button>
+        )}
       </div>
-      {(feedback || action || canSendNew) && (
-        <div className="text-text-secondary flex flex-wrap items-center gap-x-2 text-xs leading-4">
-          {feedback && (
-            <p role={alert ? 'alert' : 'status'} className="min-w-0 [overflow-wrap:anywhere]">
-              {feedback}
-            </p>
-          )}
-          {action && (
-            <Button variant="text-action" size="bare" onClick={action}>
-              {actionLabel}
-            </Button>
-          )}
-          {canSendNew && (
-            <Button variant="outline" size="sm" onClick={() => void submit('new')}>
-              {localize('com_ui_whatsapp_send_new')}
-            </Button>
-          )}
-        </div>
-      )}
-      {send.unresolved && file && staged?.file !== file && (
-        <Button variant="outline" size="sm" disabled={!ready} onClick={() => void submit('upload')}>
-          {localize('com_ui_whatsapp_upload_confirm')}
-        </Button>
-      )}
     </form>
   );
 }
@@ -588,7 +624,7 @@ export function Message({
       aria-label={localize(
         message.fromMe ? 'com_ui_whatsapp_outgoing' : 'com_ui_whatsapp_incoming',
       )}
-      className={`rounded-theme-surface group relative w-fit max-w-[90%] min-w-0 space-y-1 px-3 py-2 text-sm leading-5 shadow-sm sm:max-w-[75%] ${message.fromMe ? 'bg-accent-primary/15 rounded-br-theme-control ml-auto' : 'bg-surface-primary rounded-bl-theme-control mr-auto'}`}
+      className={`group rounded-theme-surface relative w-fit max-w-[90%] min-w-0 space-y-1 px-3 py-2 text-sm leading-5 shadow-sm sm:max-w-[75%] ${message.fromMe ? 'bg-accent-primary/15 rounded-br-theme-control ml-auto' : 'bg-surface-primary rounded-bl-theme-control mr-auto'}`}
     >
       {actions}
       {showSender && (
@@ -764,6 +800,7 @@ export default function Conversation({
 }) {
   const localize = useLocalize();
   const messages = useWhatsAppMessages(userId, accountId, chat.id, live);
+  const acknowledgedMessages = useWhatsAppAcknowledgedMessages(userId, accountId, chat.id);
   const scope = useWhatsAppOwnerScope(userId, accountId);
   const [showSettings, setShowSettings] = useState(false);
   const [showGroup, setShowGroup] = useState(false);
@@ -807,25 +844,44 @@ export default function Conversation({
   useEffect(() => {
     if (!messages.isError && !messages.isFetching) paging.attempted = false;
   }, [messages.isError, messages.isFetching, messages.dataUpdatedAt, paging]);
-  const items = useMemo(
-    () =>
-      messages.data?.pages
-        .flatMap((page) => page.items)
-        .sort((a, b) => {
-          const timestampOrder = Date.parse(a.timestamp) - Date.parse(b.timestamp);
-          if (timestampOrder !== 0) {
-            return timestampOrder;
-          }
-          if (a.id < b.id) {
-            return -1;
-          }
-          if (a.id > b.id) {
-            return 1;
-          }
-          return 0;
-        }),
+  const archivedItems = useMemo(
+    () => messages.data?.pages.flatMap((page) => page.items) ?? [],
     [messages.data],
   );
+  const archivedIds = useMemo(
+    () => new Set(archivedItems.map((message) => message.id)),
+    [archivedItems],
+  );
+  const acknowledgedKey = useMemo(
+    () =>
+      whatsappAcknowledgedMessagesQueryKey(userId, scope.session.generation, accountId, chat.id),
+    [userId, scope.session.generation, accountId, chat.id],
+  );
+  useEffect(() => {
+    if (archivedIds.size === 0) return;
+    scope.queryClient.setQueryData<WhatsAppMessage[]>(acknowledgedKey, (current = []) =>
+      current.filter((message) => !archivedIds.has(message.id)),
+    );
+  }, [acknowledgedKey, acknowledgedMessages.data, archivedIds, scope.queryClient]);
+  const items = useMemo(() => {
+    const byId = new Map(archivedItems.map((message) => [message.id, message]));
+    for (const message of acknowledgedMessages.data) {
+      if (!byId.has(message.id)) byId.set(message.id, message);
+    }
+    return [...byId.values()].sort((a, b) => {
+      const timestampOrder = Date.parse(a.timestamp) - Date.parse(b.timestamp);
+      if (timestampOrder !== 0) {
+        return timestampOrder;
+      }
+      if (a.id < b.id) {
+        return -1;
+      }
+      if (a.id > b.id) {
+        return 1;
+      }
+      return 0;
+    });
+  }, [acknowledgedMessages.data, archivedItems]);
   const groups = useMemo<WhatsAppMessage[][]>(
     () => (mediaEnabled ? groupPhotoMessages(items ?? []) : (items?.map((item) => [item]) ?? [])),
     [items, mediaEnabled],
@@ -1149,12 +1205,14 @@ export default function Conversation({
           <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex -translate-y-full justify-center pb-2">
             <Button
               variant="floating"
-              size="sm"
+              size="icon-sm"
               className="pointer-events-auto"
               onClick={jumpToLatest}
+              aria-label={localize(
+                newMessages ? 'com_ui_whatsapp_new_messages' : 'com_ui_scroll_to_bottom',
+              )}
             >
-              <ArrowDown aria-hidden="true" className="mr-1 size-4" />
-              {localize(newMessages ? 'com_ui_whatsapp_new_messages' : 'com_ui_scroll_to_bottom')}
+              <ArrowDown aria-hidden="true" className="size-4" />
             </Button>
           </div>
         )}
@@ -1166,6 +1224,7 @@ export default function Conversation({
             chatId={chat.id}
             viewport={viewport}
             messages={messageById}
+            archivedMessageIds={archivedIds}
           />
         )}
         <Composer
