@@ -265,6 +265,7 @@ export interface IConversation extends Document {
   title?: string;
   titleSetByUser?: boolean;
   titleRevision?: number;
+  privateEmailProtected?: boolean;
   workspaceRole?: 'master';
   workspaceDescription?: string;
   workspaceDescriptionRevision?: number;

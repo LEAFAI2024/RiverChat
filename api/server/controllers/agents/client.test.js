@@ -336,6 +336,7 @@ jest.mock('@librechat/api', () => ({
   initializeAgent: jest.fn(),
   isHITLEnabled: (...args) => mockIsHITLEnabled(...args),
   createMemoryProcessor: jest.fn(),
+  createLeafMemoryCaptureGuard: jest.fn(),
   isMemoryAgentEnabled: jest.fn((config) => {
     if (!config || config.disabled === true) return false;
     const agent = config.agent;

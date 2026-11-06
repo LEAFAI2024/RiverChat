@@ -3,6 +3,7 @@ const {
   cloneLineage,
   saveCopiedMessage,
   createNativeCopyPreflight,
+  assertNativeConversationCopyAllowed,
   withoutTraceRefs,
   isTemporaryRecord,
   forkFileScope,
@@ -11,7 +12,12 @@ const {
 } = require('@librechat/api');
 const { logger, tenantStorage } = require('@librechat/data-schemas');
 const { EModelEndpoint, Constants, ForkOptions } = require('librechat-data-provider');
-const { getConvo, getMessages, getSharedMessages } = require('~/models');
+const {
+  getConvo,
+  getMessages,
+  getSharedMessages,
+  isUnclassifiedConversation,
+} = require('~/models');
 const { createImportBatchBuilder } = require('./importBatchBuilder');
 const { getAppConfig } = require('~/server/services/Config');
 const { resolveImportDefaultEndpoint } = require('./defaults');
@@ -98,6 +104,11 @@ async function forkConversation({
       '+privateTextTokens',
     );
 
+    await assertNativeConversationCopyAllowed(
+      requestUserId,
+      originalConvoId,
+      isUnclassifiedConversation,
+    );
     let targetMessageId = targetId;
     if (splitAtTarget && !latestMessageId) {
       throw new Error('Latest `messageId` is required for forking from target message.');
@@ -542,6 +553,7 @@ async function duplicateConversation({
     '+privateTextTokens',
   );
 
+  await assertNativeConversationCopyAllowed(userId, conversationId, isUnclassifiedConversation);
   const messagesToClone = getMessagesUpToTargetLevel(
     originalMessages,
     originalMessages[originalMessages.length - 1].messageId,

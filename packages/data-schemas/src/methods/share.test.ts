@@ -27,6 +27,18 @@ describe('Share Methods', () => {
   let Conversation: SchemaWithMeiliMethods;
   let File: mongoose.Model<t.IMongoFile>;
 
+  async function createShareFixture(input: Partial<t.ISharedLink> | Partial<t.ISharedLink>[]) {
+    const links = Array.isArray(input) ? input : [input];
+    for (const { conversationId, user, tenantId } of links) {
+      await Conversation.updateOne(
+        { conversationId, user, ...(tenantId != null && { tenantId }) },
+        { $setOnInsert: { conversationId, user, tenantId } },
+        { upsert: true },
+      );
+    }
+    return SharedLink.create(links);
+  }
+
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
     const mongoUri = mongoServer.getUri();
@@ -117,6 +129,8 @@ describe('Share Methods', () => {
         endpointType: String,
         modelLabel: String,
         chatGptLabel: String,
+        tenantId: String,
+        privateEmailProtected: { type: Boolean, select: false },
       },
       { timestamps: true },
     );
@@ -149,6 +163,56 @@ describe('Share Methods', () => {
   });
 
   describe('createSharedLink', () => {
+    test('rejects new and existing shares once a conversation is protected for private Email', async () => {
+      const user = new mongoose.Types.ObjectId().toString();
+      const conversationId = nanoid();
+      await Conversation.create({ user, conversationId });
+      const message = await Message.create({
+        user,
+        conversationId,
+        messageId: nanoid(),
+        text: 'before',
+      });
+      const { shareId } = await shareMethods.createSharedLink(user, conversationId);
+      expect(await shareMethods.getSharedMessages(shareId)).not.toBeNull();
+
+      await Conversation.updateOne(
+        { user, conversationId },
+        { $set: { privateEmailProtected: true, tenantId: 'migrated-tenant' } },
+      );
+      await Message.updateOne({ _id: message._id }, { $set: { text: 'private mail' } });
+
+      await expect(
+        shareMethods.createSharedLink(user, conversationId, message.messageId),
+      ).rejects.toMatchObject({ code: 'PRIVATE_EMAIL_CONVERSATION' });
+      await expect(shareMethods.updateSharedLink(user, shareId)).rejects.toMatchObject({
+        code: 'PRIVATE_EMAIL_CONVERSATION',
+      });
+      await expect(shareMethods.getSharedMessages(shareId)).resolves.toBeNull();
+      await expect(shareMethods.backfillSharedLinkFiles(shareId)).resolves.toBeNull();
+      await Conversation.deleteOne({ user, conversationId });
+      await expect(shareMethods.getSharedMessages(shareId)).resolves.toBeNull();
+      await expect(shareMethods.backfillSharedLinkFiles(shareId)).resolves.toBeNull();
+    });
+
+    test('checks private Email protection again after preparing a share', async () => {
+      const user = new mongoose.Types.ObjectId().toString();
+      const conversationId = nanoid();
+      await Conversation.create({ user, conversationId });
+      await Message.create({ user, conversationId, messageId: nanoid(), text: 'before' });
+
+      const mark = async () => {
+        await Conversation.updateOne(
+          { user, conversationId },
+          { $set: { privateEmailProtected: true } },
+        );
+      };
+      await expect(
+        shareMethods.createSharedLink(user, conversationId, undefined, undefined, false, mark),
+      ).rejects.toMatchObject({ code: 'PRIVATE_EMAIL_CONVERSATION' });
+      await expect(SharedLink.countDocuments({ conversationId })).resolves.toBe(0);
+    });
+
     test('should create a new shared link', async () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
@@ -274,7 +338,7 @@ describe('Share Methods', () => {
         isCreatedByUser: true,
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId: expiredShareId,
         conversationId,
         user: userId,
@@ -688,7 +752,7 @@ describe('Share Methods', () => {
       ]);
 
       // Create shared link
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -744,7 +808,7 @@ describe('Share Methods', () => {
     test('should return null for expired share', async () => {
       const shareId = `share_${nanoid()}`;
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId: 'conv123',
         user: 'user123',
@@ -770,7 +834,7 @@ describe('Share Methods', () => {
         },
       ]);
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -803,7 +867,7 @@ describe('Share Methods', () => {
         ],
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -866,7 +930,7 @@ describe('Share Methods', () => {
         ],
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -920,7 +984,7 @@ describe('Share Methods', () => {
           ],
           attachments: [{ type: Tools.ui_resources, [Tools.ui_resources]: [] }],
         });
-        await SharedLink.create({
+        await createShareFixture({
           shareId,
           conversationId,
           user: userId,
@@ -998,7 +1062,7 @@ describe('Share Methods', () => {
         ],
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -1084,7 +1148,7 @@ describe('Share Methods', () => {
         ],
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -1145,7 +1209,7 @@ describe('Share Methods', () => {
         ],
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -1203,7 +1267,7 @@ describe('Share Methods', () => {
 
       // Create multiple shared links
       const sharePromises = Array.from({ length: 15 }, (_, i) =>
-        SharedLink.create({
+        createShareFixture({
           shareId: `share_${i}`,
           conversationId: `conv_${i}`,
           user: userId,
@@ -1231,7 +1295,7 @@ describe('Share Methods', () => {
 
       await Promise.all(
         Array.from({ length: 6 }, (_, i) =>
-          SharedLink.create({
+          createShareFixture({
             shareId: `dupe_${i}`,
             conversationId: `conv_dupe_${i}`,
             user: userId,
@@ -1260,14 +1324,14 @@ describe('Share Methods', () => {
 
       await Promise.all([
         ...Array.from({ length: 3 }, (_, i) =>
-          SharedLink.create({
+          createShareFixture({
             shareId: `untitled_${i}`,
             conversationId: `conv_untitled_${i}`,
             user: userId,
           }),
         ),
         ...Array.from({ length: 3 }, (_, i) =>
-          SharedLink.create({
+          createShareFixture({
             shareId: `titled_${i}`,
             conversationId: `conv_titled_${i}`,
             user: userId,
@@ -1321,7 +1385,7 @@ describe('Share Methods', () => {
         parentMessageId: `msg_${nanoid()}`,
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -1338,7 +1402,7 @@ describe('Share Methods', () => {
     test('should exclude expired shares', async () => {
       const userId = new mongoose.Types.ObjectId().toString();
 
-      await SharedLink.create([
+      await createShareFixture([
         {
           shareId: 'active_share',
           conversationId: 'conv1',
@@ -1370,7 +1434,7 @@ describe('Share Methods', () => {
       });
       Conversation.meiliSearch = meiliSearchMock;
 
-      await SharedLink.create([
+      await createShareFixture([
         {
           shareId: 'share1',
           conversationId: 'conv1',
@@ -1441,7 +1505,7 @@ describe('Share Methods', () => {
       Conversation.meiliSearch = meiliSearchMock;
 
       // Create shares for different users
-      await SharedLink.create([
+      await createShareFixture([
         {
           shareId: 'share1',
           conversationId: 'conv1',
@@ -1510,7 +1574,7 @@ describe('Share Methods', () => {
       const userId2 = new mongoose.Types.ObjectId().toString();
 
       // Create shares for different users
-      await SharedLink.create([
+      await createShareFixture([
         {
           shareId: 'share1',
           conversationId: 'conv1',
@@ -1560,7 +1624,7 @@ describe('Share Methods', () => {
       ]);
 
       // Create shared link
-      await SharedLink.create({
+      await createShareFixture({
         shareId: oldShareId,
         conversationId,
         user: userId,
@@ -1595,7 +1659,7 @@ describe('Share Methods', () => {
       const shareId = `share_${nanoid()}`;
       const expiresAt = new Date('2030-01-01T00:00:00.000Z');
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -1622,7 +1686,7 @@ describe('Share Methods', () => {
       const shareId = `share_${nanoid()}`;
       const expiresAt = new Date('2030-01-01T00:00:00.000Z');
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -1659,7 +1723,7 @@ describe('Share Methods', () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
-      await SharedLink.create({ shareId, conversationId, user: userId, messages: [] });
+      await createShareFixture({ shareId, conversationId, user: userId, messages: [] });
       await Message.create({
         messageId: `msg_${nanoid()}`,
         conversationId,
@@ -1682,7 +1746,7 @@ describe('Share Methods', () => {
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
       const errorSpy = jest.spyOn(logger, 'error').mockImplementation(() => logger);
-      await SharedLink.create({ shareId, conversationId, user: userId, messages: [] });
+      await createShareFixture({ shareId, conversationId, user: userId, messages: [] });
       await Message.create({
         messageId: `msg_${nanoid()}`,
         conversationId,
@@ -1708,7 +1772,7 @@ describe('Share Methods', () => {
       const shareId = `share_${nanoid()}`;
 
       // Create initial share
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -1778,7 +1842,7 @@ describe('Share Methods', () => {
         },
       ]);
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -1829,7 +1893,7 @@ describe('Share Methods', () => {
       const shareId = `share_${nanoid()}`;
       const targetMessageId = `msg_${nanoid()}`;
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -1881,7 +1945,7 @@ describe('Share Methods', () => {
         },
       ]);
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -1940,7 +2004,7 @@ describe('Share Methods', () => {
         parentMessageId: Constants.NO_PARENT,
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -2016,7 +2080,7 @@ describe('Share Methods', () => {
         createdAt: new Date(Date.now() - 60_000),
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -2090,7 +2154,7 @@ describe('Share Methods', () => {
         createdAt: new Date(Date.now() - 90_000),
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -2173,7 +2237,7 @@ describe('Share Methods', () => {
         createdAt: new Date(),
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -2196,7 +2260,7 @@ describe('Share Methods', () => {
       const shareId = `share_${nanoid()}`;
 
       // Create shared link owned by ownerUserId
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: ownerUserId,
@@ -2220,7 +2284,7 @@ describe('Share Methods', () => {
       const shareId = `share_${nanoid()}`;
       const rejection = new Error('blocked by current policy');
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         title: 'Protected Share',
@@ -2266,7 +2330,7 @@ describe('Share Methods', () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         title: 'Protected Share',
@@ -2310,7 +2374,7 @@ describe('Share Methods', () => {
       const siblingMessageId = `msg_${nanoid()}`;
       const targetCreatedAt = Date.now();
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         title: 'Branched Share',
@@ -2388,7 +2452,7 @@ describe('Share Methods', () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const shareId = `share_${nanoid()}`;
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId: 'conv123',
         user: userId,
@@ -2415,7 +2479,7 @@ describe('Share Methods', () => {
       const userId2 = new mongoose.Types.ObjectId().toString();
       const shareId = `share_${nanoid()}`;
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId: 'conv123',
         user: userId1,
@@ -2446,7 +2510,7 @@ describe('Share Methods', () => {
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -2470,7 +2534,7 @@ describe('Share Methods', () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId: 'share123',
         conversationId,
         user: userId,
@@ -2488,7 +2552,7 @@ describe('Share Methods', () => {
       const userId2 = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId: 'share123',
         conversationId,
         user: userId1,
@@ -2517,7 +2581,7 @@ describe('Share Methods', () => {
       const otherUserId = new mongoose.Types.ObjectId().toString();
 
       // Create shares for different users
-      await SharedLink.create([
+      await createShareFixture([
         { shareId: 'share1', conversationId: 'conv1', user: userId },
         { shareId: 'share2', conversationId: 'conv2', user: userId },
         { shareId: 'share3', conversationId: 'conv3', user: otherUserId },
@@ -2547,7 +2611,7 @@ describe('Share Methods', () => {
       const userId3 = new mongoose.Types.ObjectId().toString();
 
       // Create multiple shares for different users
-      await SharedLink.create([
+      await createShareFixture([
         { shareId: 'share1', conversationId: 'conv1', user: userId1 },
         { shareId: 'share2', conversationId: 'conv2', user: userId1 },
         { shareId: 'share3', conversationId: 'conv3', user: userId2 },
@@ -2579,7 +2643,7 @@ describe('Share Methods', () => {
       const conversationId1 = 'conv-to-delete';
       const conversationId2 = 'conv-to-keep';
 
-      await SharedLink.create([
+      await createShareFixture([
         { shareId: 'share1', conversationId: conversationId1, user: userId },
         { shareId: 'share2', conversationId: conversationId1, user: userId },
         { shareId: 'share3', conversationId: conversationId2, user: userId },
@@ -2600,7 +2664,7 @@ describe('Share Methods', () => {
       const userId2 = new mongoose.Types.ObjectId().toString();
       const conversationId = 'shared-conv';
 
-      await SharedLink.create([
+      await createShareFixture([
         { shareId: 'share1', conversationId, user: userId1 },
         { shareId: 'share2', conversationId, user: userId2 },
         { shareId: 'share3', conversationId: 'other-conv', user: userId1 },
@@ -2646,7 +2710,7 @@ describe('Share Methods', () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = 'conv-with-many-shares';
 
-      await SharedLink.create([
+      await createShareFixture([
         { shareId: 'share1', conversationId, user: userId },
         {
           shareId: 'share2',
@@ -2712,7 +2776,7 @@ describe('Share Methods', () => {
         model: 'asst_123456',
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -2822,7 +2886,7 @@ describe('Share Methods', () => {
         },
       ]);
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -2855,7 +2919,7 @@ describe('Share Methods', () => {
         isCreatedByUser: true,
         parentMessageId: Constants.NO_PARENT,
       });
-      await SharedLink.create([
+      await createShareFixture([
         {
           shareId: firstShareId,
           conversationId,
@@ -2891,7 +2955,7 @@ describe('Share Methods', () => {
         parentMessageId: Constants.NO_PARENT,
       });
 
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -3170,7 +3234,7 @@ describe('Share Methods', () => {
 
       const shareId = `share_${nanoid()}`;
       // legacy share: no fileSnapshots
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -3304,7 +3368,7 @@ describe('Share Methods', () => {
       });
 
       const shareId = `share_${nanoid()}`;
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -3347,7 +3411,7 @@ describe('Share Methods', () => {
         ],
       });
       const shareId = `share_${nanoid()}`;
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -3415,7 +3479,7 @@ describe('Share Methods', () => {
         files: [{ file_id: docId, filename: 'report.pdf', type: 'application/pdf' }],
       });
       const shareId = `share_${nanoid()}`;
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,
@@ -3457,7 +3521,7 @@ describe('Share Methods', () => {
         files: [{ file_id: docId, filepath: `/uploads/${userId}/${docId}` }],
       });
       const shareId = `share_${nanoid()}`;
-      await SharedLink.create({
+      await createShareFixture({
         shareId,
         conversationId,
         user: userId,

@@ -52,6 +52,17 @@ export function isConversationImportError(error: unknown): error is Conversation
   return error instanceof ConversationImportError;
 }
 
+/** Check after fetching source messages so a concurrent Email read cannot make a copied snapshot public. */
+export async function assertNativeConversationCopyAllowed(
+  userId: string,
+  conversationId: string,
+  isUnclassifiedConversation: (userId: string, conversationId: string) => Promise<boolean>,
+): Promise<void> {
+  if (!(await isUnclassifiedConversation(userId, conversationId))) {
+    throw new ConversationImportError('This conversation cannot be copied', 403);
+  }
+}
+
 export function assertConversationImportWriteSize(batch: ConversationImportWriteBatch): void {
   const assertDocumentSize = (document: Document): void => {
     let size: number;

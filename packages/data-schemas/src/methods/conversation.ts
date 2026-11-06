@@ -83,6 +83,7 @@ function stripActorCheckpointFields(record: Record<string, unknown>): void {
 const LANE_PRIVATE_FIELDS = ['laneGit', 'laneGitSeq', 'codeAttachmentEpoch'] as const;
 
 const WORKSPACE_PRIVATE_FIELDS = [
+  'privateEmailProtected',
   'workspaceRole',
   'workspaceDescription',
   'workspaceDescriptionRevision',
@@ -303,8 +304,17 @@ export type ConversationTitleState = Pick<
   'title' | 'titleSetByUser' | 'titleRevision'
 >;
 
+type PrivateEmailConversationScope = {
+  tenantId: string;
+  userId: string;
+  projectId: string;
+  conversationId: string;
+};
+
 export interface ConversationMethods {
   getConvoFiles(conversationId: string): Promise<string[]>;
+  isUnclassifiedConversation(userId: string, conversationId: string): Promise<boolean>;
+  protectPrivateEmailConversation(scope: PrivateEmailConversationScope): Promise<boolean>;
   searchConversation(
     conversationId: string,
     fieldsToSelect?: string | null,
@@ -4655,7 +4665,41 @@ export function createConversationMethods(
     }
   }
 
+  async function isUnclassifiedConversation(userId: string, conversationId: string) {
+    const rows = await mongoose.models.Conversation.find({ user: userId, conversationId })
+      .select('_id +privateEmailProtected')
+      .limit(2)
+      .lean<Pick<IConversation, 'privateEmailProtected'>[]>();
+    return rows.length === 1 && rows[0].privateEmailProtected !== true;
+  }
+
+  async function protectPrivateEmailConversation({
+    tenantId,
+    userId,
+    projectId,
+    conversationId,
+  }: PrivateEmailConversationScope): Promise<boolean> {
+    if (!tenantId || !userId || !projectId || !conversationId) return false;
+    const result = await mongoose.models.Conversation.updateOne(
+      {
+        tenantId,
+        user: userId,
+        conversationId,
+        chatProjectId: projectId,
+        isTemporary: { $ne: true },
+        subagentThread: null,
+        workspaceRole: { $ne: 'master' },
+        ...activeExpirationFilter<IConversation>(),
+      },
+      { $set: { privateEmailProtected: true } },
+      { timestamps: false },
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
   return {
+    isUnclassifiedConversation,
+    protectPrivateEmailConversation,
     getConvoFiles,
     searchConversation,
     stampForcedRetention,
