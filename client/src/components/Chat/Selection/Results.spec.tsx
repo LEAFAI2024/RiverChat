@@ -1,7 +1,8 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { WorkSelectionProvider } from './context';
+import SearchSourcePreview from '../Input/Composer/SearchSourcePreview';
+import { WorkSelectionProvider, useWorkSelection } from './context';
 import WorkSelectionResults from './Results';
 import WorkSelectionTray from './Tray';
 
@@ -19,6 +20,12 @@ jest.mock('~/data-provider/Leaf/workorders', () => ({
   useWorkOrderDetail: (...args: unknown[]) => mockUseWorkOrderDetail(...args),
 }));
 jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => false }));
+jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: 'account-1' } }) }));
+jest.mock('~/components/Leaf/FeatureAccess', () => ({ useFeatureAccess: () => false }));
+jest.mock('~/components/Leaf/TaskDetail', () => ({
+  __esModule: true,
+  default: ({ task }: { task: { name: string } }) => <p>{task.name}</p>,
+}));
 jest.mock('~/components/Leaf/TaskEditor', () => ({
   __esModule: true,
   default: ({
@@ -68,6 +75,57 @@ beforeEach(() => {
   mockUseLeafWorkTask.mockReturnValue({ isLoading: false, isError: false, isSuccess: false });
   mockUseWorkOrderDetail.mockReset();
   mockUseWorkOrderDetail.mockReturnValue({ isLoading: false, isError: false });
+});
+
+const existingSearchTask = {
+  kind: 'task' as const,
+  groupId: '764',
+  id: 2124,
+  sourceId: 'system:task:2124',
+  label: 'Shared task',
+};
+
+test('previews a shared search result with the shared detail reader', () => {
+  mockUseSystemTask.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    data: { task_id: 2124, name: 'Shared task details' },
+  });
+  render(
+    <SearchSourcePreview
+      reference={existingSearchTask}
+      onClose={jest.fn()}
+      onOpenSource={jest.fn()}
+    />,
+  );
+  expect(screen.getByText('Shared task details')).toBeInTheDocument();
+  expect(mockUseSystemTask).toHaveBeenCalledWith('account-1', '764', 2124);
+  expect(mockUseLeafWorkTask).toHaveBeenCalledWith('account-1', undefined, 2124);
+});
+
+test('opens a task already attached by search even if its draft has no explicit scope', () => {
+  mockUseSystemTask.mockReturnValue({ isLoading: false, isError: false, data: { task_id: 2124 } });
+  function AttachTask() {
+    const selection = useWorkSelection();
+    return (
+      <button
+        type="button"
+        aria-label={existingSearchTask.label}
+        onClick={() => selection?.toggle(existingSearchTask)}
+      />
+    );
+  }
+  render(
+    <WorkSelectionProvider accountId="account-1">
+      <AttachTask />
+      <WorkSelectionTray />
+    </WorkSelectionProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: existingSearchTask.label }));
+  fireEvent.click(screen.getByRole('button', { name: /com_ui_leaf_task_view.*Shared task/ }));
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-task-id', '2124');
+  expect(mockUseSystemTask).toHaveBeenLastCalledWith('account-1', '764', 2124);
+  expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', undefined, 2124);
 });
 
 test('routes verified system references to the shared reader, never the account capture reader', () => {

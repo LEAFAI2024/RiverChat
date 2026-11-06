@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import { Button } from '@librechat/client';
-import { displayReferenceName } from './work';
 import type { SelectedReference, WorkReference } from './work';
+import { isSharedTaskReference, referenceKey, workTypeLabel } from './work';
 import { useWorkOrderDetail } from '~/data-provider/Leaf/workorders';
 import { useLeafSystemWorkTask } from '~/data-provider/Leaf/system';
 import InteractionPanel from '~/components/InteractionPanel';
 import { WorkOrderForm } from '~/components/Leaf/WorkOrders';
 import { useLeafWorkTask } from '~/data-provider/Leaf/work';
 import TaskEditor from '~/components/Leaf/TaskEditor';
-import { referenceKey, workTypeLabel } from './work';
+import { displayReferenceName } from './work';
 import useLocalize from '~/hooks/useLocalize';
 import { useWorkSelection } from './context';
 import WorkReadNotice from './Notice';
@@ -176,7 +176,7 @@ function AuthorizedSelectedWorkEditor({
   const selection = useWorkSelection();
   const taskId = reference.kind === 'task' ? reference.id : reference.taskId;
   const groupId = active ? reference.groupId : undefined;
-  const shared = reference.scope === 'authorized_group_system_captures';
+  const shared = isSharedTaskReference(reference);
   const captured = useLeafWorkTask(accountId, shared ? undefined : groupId, taskId);
   const system = useLeafSystemWorkTask(accountId, shared ? groupId : undefined, taskId);
   const task = shared ? system : captured;
@@ -254,12 +254,14 @@ export default function WorkSelectionTray() {
       <div className="flex max-h-[5.5rem] min-w-0 flex-wrap items-start gap-1 overflow-y-auto pr-1">
         {selection.references.map((reference) => {
           const name = displayReferenceName(reference.label);
-          const displayLabel =
-            reference.kind === 'whatsapp_chat'
-              ? name || localize('com_ui_leaf_search_whatsapp')
-              : reference.kind === 'group_user'
-                ? name || localize('com_ui_leaf_work_type_group_user')
-                : `${localize(workTypeLabel(reference))} #${reference.id}`;
+          let displayLabel: string;
+          if (reference.kind === 'whatsapp_chat') {
+            displayLabel = name || localize('com_ui_leaf_search_whatsapp');
+          } else if (reference.kind === 'group_user') {
+            displayLabel = name || localize('com_ui_leaf_work_type_group_user');
+          } else {
+            displayLabel = `${localize(workTypeLabel(reference))} #${reference.id}`;
+          }
           return (
             <span
               key={referenceKey(reference)}

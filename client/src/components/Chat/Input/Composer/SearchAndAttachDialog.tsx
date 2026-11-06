@@ -801,6 +801,7 @@ function TaskResults({
             groupId: task.group_id,
             id: task.task_id,
             sourceId: `system:task:${task.task_id}`,
+            scope: 'authorized_group_system_captures',
             label:
               task.name?.trim() ||
               localize('com_ui_leaf_work_task_id', { id: String(task.task_id) }),

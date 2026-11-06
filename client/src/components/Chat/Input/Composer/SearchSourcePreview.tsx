@@ -8,9 +8,11 @@ import {
 } from '@librechat/client';
 import type { WorkReference } from '../../Selection/work';
 import { useWorkOrderDetail } from '../../../../data-provider/Leaf/workorders';
+import { useLeafSystemWorkTask } from '../../../../data-provider/Leaf/system';
 import { useLeafWorkTask } from '../../../../data-provider/Leaf/work';
 import { useAuthContext } from '../../../../hooks/AuthContext';
 import { useFeatureAccess } from '../../../Leaf/FeatureAccess';
+import { isSharedTaskReference } from '../../Selection/work';
 import { WorkOrderForm } from '../../../Leaf/WorkOrders';
 import useLocalize from '../../../../hooks/useLocalize';
 import TaskDetail from '../../../Leaf/TaskDetail';
@@ -92,7 +94,15 @@ export default function SearchSourcePreview({
 
 function TaskPreview({ reference }: { reference: WorkReference }) {
   const { user } = useAuthContext();
-  const task = useLeafWorkTask(user?.id ?? '', reference.groupId, reference.id);
+  const accountId = user?.id ?? '';
+  const shared = isSharedTaskReference(reference);
+  const captured = useLeafWorkTask(accountId, shared ? undefined : reference.groupId, reference.id);
+  const system = useLeafSystemWorkTask(
+    accountId,
+    shared ? reference.groupId : undefined,
+    reference.id,
+  );
+  const task = shared ? system : captured;
   const canReadWorkOrders = useFeatureAccess(PermissionTypes.LEAF_WORK_ORDERS, true);
   if (!task.isLoading && task.data && !task.isError)
     return <TaskDetail task={task.data} canReadWorkOrders={canReadWorkOrders} />;

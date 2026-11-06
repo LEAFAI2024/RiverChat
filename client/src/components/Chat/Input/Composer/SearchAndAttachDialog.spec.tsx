@@ -386,7 +386,7 @@ test('searches shared Group Tasks and attaches their system reference', async ()
 
   expect(mockTasks).toHaveBeenCalledWith('leaf-account-1', '764', 'lift', 0);
   expect(screen.getByTestId('selected-references')).toHaveTextContent(
-    '"kind":"task","groupId":"764","id":2032,"sourceId":"system:task:2032"',
+    '"kind":"task","groupId":"764","id":2032,"sourceId":"system:task:2032","scope":"authorized_group_system_captures"',
   );
 });
 

@@ -19,6 +19,15 @@ export type WhatsAppChatReference = {
   label: string;
 };
 export type SelectedReference = WorkReference | WhatsAppChatReference;
+
+export function isSharedTaskReference(reference: WorkReference): boolean {
+  return (
+    reference.scope === 'authorized_group_system_captures' ||
+    // Existing search drafts may have the canonical source ID without an explicit scope.
+    (reference.kind === 'task' && reference.sourceId === `system:task:${reference.id}`)
+  );
+}
+
 export type WorkReferenceEvidence = {
   references: WorkReference[];
   conflicts: string[];
@@ -26,7 +35,9 @@ export type WorkReferenceEvidence = {
 
 /** Remove UUID-shaped source identifiers accidentally appended to user-facing names. */
 export function displayReferenceName(value: string): string {
-  return value.replace(/(?:\s*[·•|—-]\s*)?[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\s*$/i, '').trim();
+  return value
+    .replace(/(?:\s*[·•|—-]\s*)?[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\s*$/i, '')
+    .trim();
 }
 
 export const MAX_WHATSAPP_REPLY_RECIPIENTS = 20;
