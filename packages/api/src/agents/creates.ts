@@ -42,6 +42,25 @@ function mapCreateStatus(status: number): Parameters<typeof mapAgentManagementEr
   return 'internal_error';
 }
 
+/** Let both grants finish before removing the Agent and its ACLs on failure. */
+export async function completeAgentOwnerGrants(
+  grants: readonly Promise<unknown>[],
+  removeAgent: () => Promise<unknown>,
+): Promise<void> {
+  const results = await Promise.allSettled(grants);
+  const failures = results.flatMap((result) =>
+    result.status === 'rejected' ? [result.reason] : [],
+  );
+  if (failures.length === 0) return;
+
+  try {
+    await removeAgent();
+  } catch (error) {
+    throw new AggregateError([...failures, error], 'Agent creation and owner grant cleanup failed');
+  }
+  throw new AggregateError(failures, 'Agent owner grants failed');
+}
+
 function createResponseAdapter(res: Response): {
   response: Response;
   getResult: () => Response | undefined;

@@ -1,18 +1,55 @@
 const express = require('express');
 const { z } = require('zod');
 const { logger, SystemCapabilities } = require('@librechat/data-schemas');
-const { generateCheckAccess, mapMarketplaceListError } = require('@librechat/api');
+const {
+  createAgentManagementCreateHandler,
+  createAgentManagementReadHandlers,
+  createAgentManagementUpdateHandler,
+  generateCheckAccess,
+  mapMarketplaceListError,
+} = require('@librechat/api');
 const {
   PermissionTypes,
   Permissions,
   PermissionBits,
   ResourceType,
 } = require('librechat-data-provider');
-const { requireJwtAuth, checkBan } = require('~/server/middleware');
+const {
+  requireJwtAuth,
+  checkBan,
+  configMiddleware,
+  requireTermsAcceptance,
+} = require('~/server/middleware');
 const { hasCapability, requireCapability } = require('~/server/middleware/roles/capabilities');
+const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
+const { createAgent, updateAgent } = require('~/server/controllers/agents/v1');
 const db = require('~/models');
 
 const router = express.Router();
+const manageAgents = requireCapability(SystemCapabilities.MANAGE_AGENTS);
+const managementDeps = {
+  getRoleByName: db.getRoleByName,
+  getAgentWithVersionCount: db.getAgentWithVersionCount,
+  checkPermission,
+  hasCapability,
+};
+const { get: getAgentDetails } = createAgentManagementReadHandlers({
+  ...managementDeps,
+  findAccessibleResources,
+  getAgentManagementListByAccess: db.getAgentManagementListByAccess,
+});
+const createAgentHandler = createAgentManagementCreateHandler({
+  getRoleByName: db.getRoleByName,
+  createAgent,
+});
+const updateAgentHandler = createAgentManagementUpdateHandler({
+  ...managementDeps,
+  updateAgent,
+});
+const preventCaching = (_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+};
 
 const checkAgentAccess = generateCheckAccess({
   permissionType: PermissionTypes.AGENTS,
@@ -70,5 +107,8 @@ router.get(
     }
   },
 );
+router.get('/:id', manageAgents, preventCaching, getAgentDetails);
+router.post('/', manageAgents, requireTermsAcceptance, configMiddleware, createAgentHandler);
+router.patch('/:id', manageAgents, requireTermsAcceptance, configMiddleware, updateAgentHandler);
 
 module.exports = router;

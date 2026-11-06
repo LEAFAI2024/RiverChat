@@ -11,6 +11,7 @@ const {
   agentCreateSchema,
   agentUpdateSchema,
   agentSubagentsSchema,
+  completeAgentOwnerGrants,
   resolveAvatarRefresh,
   applyCachedAvatarUrl,
   collectEdgeAgentIds,
@@ -874,8 +875,8 @@ const createAgentHandler = async (req, res) => {
 
     const agent = await db.createAgent(agentData);
 
-    try {
-      await Promise.all([
+    await completeAgentOwnerGrants(
+      [
         grantPermission({
           principalType: PrincipalType.USER,
           principalId: userId,
@@ -892,16 +893,9 @@ const createAgentHandler = async (req, res) => {
           accessRoleId: AccessRoleIds.REMOTE_AGENT_OWNER,
           grantedBy: userId,
         }),
-      ]);
-      logger.debug(
-        `[createAgent] Granted owner permissions to user ${userId} for agent ${agent.id}`,
-      );
-    } catch (permissionError) {
-      logger.error(
-        `[createAgent] Failed to grant owner permissions for agent ${agent.id}:`,
-        permissionError,
-      );
-    }
+      ],
+      () => db.deleteAgent({ _id: agent._id }),
+    );
 
     res.status(201).json(agent);
   } catch (error) {

@@ -3,7 +3,28 @@ import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IRole, IUser } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { AgentManagementCreateDeps } from './creates';
-import { createAgentManagementCreateHandler } from './creates';
+import { completeAgentOwnerGrants, createAgentManagementCreateHandler } from './creates';
+
+describe('completeAgentOwnerGrants', () => {
+  it('cleans up only after both grants settle, and reports the failed creation', async () => {
+    const removeAgent = jest.fn().mockResolvedValue(undefined);
+    let finishGrant!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finishGrant = resolve;
+    });
+    const completion = completeAgentOwnerGrants(
+      [Promise.reject(new Error('grant failed')), pending],
+      removeAgent,
+    ).catch((error: unknown) => error);
+    await Promise.resolve();
+    expect(removeAgent).not.toHaveBeenCalled();
+    finishGrant();
+    expect(await completion).toEqual(
+      expect.objectContaining({ message: 'Agent owner grants failed' }),
+    );
+    expect(removeAgent).toHaveBeenCalledTimes(1);
+  });
+});
 
 jest.mock('@librechat/data-schemas', () => {
   const actual = jest.requireActual('@librechat/data-schemas');

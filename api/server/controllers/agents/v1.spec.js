@@ -285,6 +285,17 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
   });
 
   describe('createAgentHandler', () => {
+    test('removes a newly saved Agent when an owner grant fails', async () => {
+      grantPermission.mockRejectedValueOnce(new Error('Owner grant failed'));
+      mockReq.body = { name: 'Agent without owner grant', provider: 'openai', model: 'gpt-4' };
+
+      await createAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(500);
+      expect(mockRes.status).not.toHaveBeenCalledWith(201);
+      expect(await Agent.countDocuments()).toBe(0);
+    });
+
     test('removes programmatic tool options when Code Interpreter capability is disabled', async () => {
       mockReq.body = {
         name: 'Invalid Programmatic Agent',

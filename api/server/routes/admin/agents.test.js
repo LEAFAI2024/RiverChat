@@ -26,6 +26,13 @@ jest.mock(
 jest.mock(
   '@librechat/api',
   () => ({
+    createAgentManagementReadHandlers: () => ({
+      get: (req, res) => res.json({ id: req.params.id, tenant: req.user.tenantId }),
+    }),
+    createAgentManagementCreateHandler: () => (req, res) =>
+      res.status(201).json({ tenant: req.user.tenantId, configured: req.configured }),
+    createAgentManagementUpdateHandler: () => (req, res) =>
+      res.json({ id: req.params.id, tenant: req.user.tenantId, configured: req.configured }),
     generateCheckAccess:
       ({ permissionType, permissions }) =>
       (req, res, next) =>
@@ -46,6 +53,20 @@ jest.mock('~/server/middleware', () => ({
     return next();
   },
   checkBan: (req, res, next) => (req.get('x-banned') ? res.sendStatus(403) : next()),
+  requireTermsAcceptance: (req, res, next) =>
+    req.get('x-terms-required') ? res.sendStatus(403) : next(),
+  configMiddleware: (req, _res, next) => {
+    req.configured = true;
+    next();
+  },
+}));
+jest.mock('~/server/services/PermissionService', () => ({
+  checkPermission: jest.fn(),
+  findAccessibleResources: jest.fn(),
+}));
+jest.mock('~/server/controllers/agents/v1', () => ({
+  createAgent: jest.fn(),
+  updateAgent: jest.fn(),
 }));
 jest.mock('~/server/middleware/roles/capabilities', () => ({
   hasCapability: jest.fn(),
@@ -151,12 +172,33 @@ describe('admin Agent list', () => {
     await call('get', path + '?cursor=invalid').expect(409, { error: 'cursor_ordering_mismatch' });
   });
 
-  it('does not expose individual or write routes', async () => {
-    await call('get', path + '/agent-1').expect(404);
-    await call('get', path + '/agent-1/expanded').expect(404);
-    await call('post').expect(404);
-    await call('patch', path + '/agent-1').expect(404);
-    await call('delete', path + '/agent-1').expect(404);
+  it('requires manage access for all management routes and accepted terms for writes', async () => {
+    await call('get', path + '/agent-1').expect(403);
+    for (const [method, target] of [
+      ['post', path],
+      ['patch', path + '/agent-1'],
+    ]) {
+      await call(method, target).expect(403);
+      await call(method, target, 'access:admin,manage:agents')
+        .set('x-terms-required', 'yes')
+        .expect(403);
+    }
+    expect(db.getListAgentsByAccess).not.toHaveBeenCalled();
+  });
+
+  it('routes management calls through the native handlers with the authenticated context', async () => {
+    const caps = 'access:admin,manage:agents';
+    await call('get', path + '/agent-1', caps)
+      .expect('Cache-Control', 'private, no-store')
+      .expect(200, { id: 'agent-1', tenant: 'tenant-a' });
+    await call('post', path, caps).expect(201, { tenant: 'tenant-a', configured: true });
+    await call('patch', path + '/agent-1', caps).expect(200, {
+      id: 'agent-1',
+      tenant: 'tenant-a',
+      configured: true,
+    });
+    await call('get', path + '/agent-1/expanded', caps).expect(404);
+    await call('delete', path + '/agent-1', caps).expect(404);
     expect(db.getListAgentsByAccess).not.toHaveBeenCalled();
   });
 });
