@@ -182,7 +182,7 @@ function AccountConnections({ userId }: { userId: string }) {
     <section className="text-text-primary min-w-0 space-y-4">
       <h3 className="font-semibold">{localize('com_ui_whatsapp_title')}</h3>
       {!accounts.active && <p role="alert">{localize('com_ui_leaf_session_locked')}</p>}
-      {(accounts.isFetching || features.isLoading) && (
+      {((accounts.isFetching && !accounts.data) || features.isLoading) && (
         <p role="status">{localize('com_ui_loading')}</p>
       )}
       {(accounts.isError || features.isError) && (

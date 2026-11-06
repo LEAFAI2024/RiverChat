@@ -31,6 +31,8 @@ let mockAccounts: WhatsAppCompanySetupLine[] = [mockAccount];
 let mockConnectionsEnabled = true;
 let mockSetupActive = true;
 let mockSetupError = false;
+let mockSetupFetching = false;
+let mockSetupLoaded = true;
 let mockConnectionActive = true;
 let mockConnectionError = false;
 let mockPhase: 'idle' | 'pairing' | 'connected' = 'connected';
@@ -45,8 +47,8 @@ jest.mock('~/data-provider/Leaf/whatsapp', () => ({
   useWhatsAppSession: () => ({ session: { generation: 1 } }),
   useWhatsAppCompanySetup: () => ({
     active: mockSetupActive,
-    data: { lines: mockAccounts },
-    isFetching: false,
+    data: mockSetupLoaded ? { lines: mockAccounts } : undefined,
+    isFetching: mockSetupFetching,
     isError: mockSetupError,
   }),
 }));
@@ -83,6 +85,8 @@ beforeEach(() => {
   mockConnectionsEnabled = true;
   mockSetupActive = true;
   mockSetupError = false;
+  mockSetupFetching = false;
+  mockSetupLoaded = true;
   mockConnectionActive = true;
   mockConnectionError = false;
   mockPhase = 'connected';
@@ -105,6 +109,27 @@ test('shows the assigned number and read-only policy without personal or receive
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   expect(screen.queryByRole('switch')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /stop receiving/i })).not.toBeInTheDocument();
+});
+
+test('keeps the assigned number in place when setup refreshes in the background', () => {
+  mockSetupFetching = true;
+  mockSetupLoaded = false;
+  const rendered = mount();
+  expect(screen.getByText(translation.com_ui_loading)).toBeInTheDocument();
+  const refresh = () =>
+    rendered.rerender(
+      <I18nextProvider i18n={i18n}>
+        <Connections />
+      </I18nextProvider>,
+    );
+  mockSetupLoaded = true;
+  mockSetupFetching = false;
+  refresh();
+  const number = screen.getByText(mockAccount.phoneNumber!);
+  mockSetupFetching = true;
+  refresh();
+  expect(screen.getByText(mockAccount.phoneNumber!)).toBe(number);
+  expect(screen.queryByText(translation.com_ui_loading)).not.toBeInTheDocument();
 });
 
 test('initiates pairing once and displays the QR for the assigned number', async () => {
