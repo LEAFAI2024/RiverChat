@@ -3702,6 +3702,7 @@
   "com_ui_leaf_search_selection_limit": "You can include up to {{count}} references in one reply. Remove an item before adding another.",
   "com_ui_leaf_search_selection_unavailable": "The selected item could not be added. Keep this dialog open and try again.",
   "com_ui_leaf_search_account": "WhatsApp account",
+  "com_ui_leaf_search_all_accounts": "All accounts",
   "com_ui_upload_icon": "Upload icon image",
   "com_ui_upload_image": "Upload an image",
   "com_ui_upload_image_input": "Upload Image",

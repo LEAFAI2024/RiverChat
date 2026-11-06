@@ -9,6 +9,7 @@ import {
   OGDialogContent as DialogContent,
   OGDialogTitle as DialogTitle,
 } from '@librechat/client';
+import type { WhatsAppCompanyContact } from 'librechat-data-provider';
 import type { LeafSessionLifetime } from '../../../../data-provider/Leaf/session';
 import type { SelectedReference } from '../../Selection/work';
 import {
@@ -17,11 +18,13 @@ import {
   subscribeLeafSession,
 } from '../../../../data-provider/Leaf/session';
 import { useWhatsAppAccounts, useWhatsAppChats } from '../../../../data-provider/Leaf/whatsapp';
+import { useWhatsAppCompanyContacts } from '../../../../data-provider/Leaf/companyContacts';
 import { useCommunityContacts } from '../../../../data-provider/Leaf/communityContacts';
-import { MAX_WHATSAPP_REPLY_RECIPIENTS, referenceKey } from '../../Selection/work';
 import { useOptionalLeafLifecycle } from '../../../../data-provider/Leaf/provider';
+import { MAX_WHATSAPP_REPLY_RECIPIENTS, referenceKey } from '../../Selection/work';
 import { useLeafConversationRoom } from '../../../../data-provider/Leaf/hooks';
 import { useWorkOrderSearch } from '../../../../data-provider/Leaf/workorders';
+import { useWhatsAppContacts } from '../../../../data-provider/Leaf/contacts';
 import { currentContext } from '../../../../data-provider/Leaf/context';
 import { useLeafWorkTasks } from '../../../../data-provider/Leaf/work';
 import { MAX_SELECTED_REFERENCES } from '../../Selection/context';
@@ -1026,29 +1029,31 @@ function WhatsAppResults({
 }) {
   const localize = useLocalize();
   const accounts = useWhatsAppAccounts(userId);
-  const personalAccounts =
-    accounts.data?.accounts.filter((account) => account.kind === 'personal') ?? [];
-  const [selectedAccountId, setSelectedAccountId] = useState('');
-  const accountId =
-    personalAccounts.find((account) => account.id === selectedAccountId)?.id ||
-    personalAccounts.find((account) => account.id === accounts.data?.preferredAccountId)?.id ||
-    personalAccounts[0]?.id ||
-    '';
-  const chats = useWhatsAppChats(userId, accountId, false, query.trim());
-  const rows = chats.data?.pages.flatMap((page) => page.items) ?? [];
-  if (accounts.isLoading || (accountId && chats.isLoading))
+  // The accounts endpoint only returns lines the current user is authorized to read.
+  const searchableAccounts =
+    accounts.data?.accounts.filter(
+      (account) => account.kind === 'personal' || account.kind === 'company',
+    ) ?? [];
+  const [accountFilter, setAccountFilter] = useState('all');
+  const selectedAccountId = searchableAccounts.some((account) => account.id === accountFilter)
+    ? accountFilter
+    : 'all';
+  const selectedAccounts = searchableAccounts.filter(
+    (account) => selectedAccountId === 'all' || account.id === selectedAccountId,
+  );
+  if (accounts.isLoading)
     return (
       <p role="status" className="p-4 text-sm">
         {localize('com_ui_loading')}
       </p>
     );
-  if (accounts.error || chats.error)
+  if (accounts.error)
     return (
       <p role="alert" className="p-4 text-sm">
         {localize('com_ui_leaf_search_failed')}
       </p>
     );
-  if (!accountId)
+  if (searchableAccounts.length === 0)
     return showEmpty ? (
       <p role="status" className="text-text-secondary p-4 text-sm">
         {localize('com_ui_leaf_search_no_results')}
@@ -1056,21 +1061,247 @@ function WhatsAppResults({
     ) : null;
   return (
     <>
-      {personalAccounts.length > 1 && (
+      {searchableAccounts.length > 1 && (
         <label className="text-text-secondary flex items-center gap-2 p-2 text-sm">
           <span>{localize('com_ui_leaf_search_account')}</span>
           <select
             className="border-border-medium text-text-primary min-w-0 flex-1 rounded-md border bg-transparent px-2 py-1"
-            value={accountId}
-            onChange={(event) => setSelectedAccountId(event.target.value)}
+            value={selectedAccountId}
+            onChange={(event) => setAccountFilter(event.target.value)}
           >
-            {personalAccounts.map((account) => (
+            <option value="all">{localize('com_ui_leaf_search_all_accounts')}</option>
+            {searchableAccounts.map((account) => (
               <option key={account.id} value={account.id}>
                 {account.label}
               </option>
             ))}
           </select>
         </label>
+      )}
+      {selectedAccounts.map((account) => (
+        <WhatsAppAccountSearchResults
+          key={account.id}
+          userId={userId}
+          accountId={account.id}
+          accountKind={account.kind}
+          accountLabel={account.label}
+          query={query}
+          onChoose={onChoose}
+          pendingReferences={pendingReferences}
+          onTogglePending={onTogglePending}
+          showEmpty={showEmpty}
+        />
+      ))}
+    </>
+  );
+}
+
+type WhatsAppAccountSearchResultsProps = {
+  userId: string;
+  accountId: string;
+  accountKind: 'personal' | 'company';
+  accountLabel: string;
+  query: string;
+  onChoose: (reference: SelectedReference) => void;
+  pendingReferences: SelectedReference[];
+  onTogglePending: (reference: SelectedReference) => void;
+  showEmpty: boolean;
+};
+
+type WhatsAppAccountSearchProps = Omit<WhatsAppAccountSearchResultsProps, 'accountKind'>;
+
+function WhatsAppAccountSearchResults({
+  userId,
+  accountId,
+  accountKind,
+  accountLabel,
+  query,
+  onChoose,
+  pendingReferences,
+  onTogglePending,
+  showEmpty,
+}: WhatsAppAccountSearchResultsProps) {
+  if (accountKind === 'company') {
+    return (
+      <CompanyWhatsAppAccountSearchResults
+        userId={userId}
+        accountId={accountId}
+        accountLabel={accountLabel}
+        query={query}
+        onChoose={onChoose}
+        pendingReferences={pendingReferences}
+        onTogglePending={onTogglePending}
+        showEmpty={showEmpty}
+      />
+    );
+  }
+  return (
+    <PersonalWhatsAppAccountSearchResults
+      userId={userId}
+      accountId={accountId}
+      accountLabel={accountLabel}
+      query={query}
+      onChoose={onChoose}
+      pendingReferences={pendingReferences}
+      onTogglePending={onTogglePending}
+      showEmpty={showEmpty}
+    />
+  );
+}
+
+type WhatsAppSearchRow = { id: string; title?: string };
+
+function PersonalWhatsAppAccountSearchResults({
+  userId,
+  accountId,
+  accountLabel,
+  query,
+  onChoose,
+  pendingReferences,
+  onTogglePending,
+  showEmpty,
+}: WhatsAppAccountSearchProps) {
+  const chats = useWhatsAppChats(userId, accountId, false, query.trim());
+  const contacts = useWhatsAppContacts(userId, accountId, query.trim());
+  const chatRows = chats.data?.pages.flatMap((page) => page.items) ?? [];
+  const contactRows = contacts.data?.pages.flatMap((page) => page.items) ?? [];
+  const rows = mergeWhatsAppSearchRows(
+    chatRows,
+    contactRows.map((contact) => ({
+      id: contact.id,
+      title: contact.displayName ?? contact.phone,
+    })),
+  );
+  return (
+    <WhatsAppSearchResultsList
+      accountId={accountId}
+      accountLabel={accountLabel}
+      rows={rows}
+      loading={
+        chats.isSearchPending || chats.isLoading || contacts.isSearchPending || contacts.isLoading
+      }
+      error={!!chats.error || !!contacts.error}
+      hasNextPage={!!chats.hasNextPage || !!contacts.hasNextPage}
+      fetchNextPage={() => {
+        if (chats.hasNextPage) void chats.fetchNextPage();
+        if (contacts.hasNextPage) void contacts.fetchNextPage();
+      }}
+      isFetchingNextPage={chats.isFetchingNextPage || contacts.isFetchingNextPage}
+      onChoose={onChoose}
+      pendingReferences={pendingReferences}
+      onTogglePending={onTogglePending}
+      showEmpty={showEmpty}
+    />
+  );
+}
+
+function CompanyWhatsAppAccountSearchResults({
+  userId,
+  accountId,
+  accountLabel,
+  query,
+  onChoose,
+  pendingReferences,
+  onTogglePending,
+  showEmpty,
+}: WhatsAppAccountSearchProps) {
+  const chats = useWhatsAppChats(userId, accountId, false, query.trim());
+  const contacts = useWhatsAppCompanyContacts(userId, accountId, query.trim());
+  const chatRows = chats.data?.pages.flatMap((page) => page.items) ?? [];
+  const contactRows = contacts.data?.pages.flatMap((page) => page.items) ?? [];
+  const rows = mergeWhatsAppSearchRows(
+    chatRows,
+    contactRows.map((contact) => ({
+      id: contact.chatId,
+      title: contact.observedName?.trim() || searchableContactId(contact),
+    })),
+  );
+  return (
+    <WhatsAppSearchResultsList
+      accountId={accountId}
+      accountLabel={accountLabel}
+      rows={rows}
+      loading={
+        chats.isSearchPending || chats.isLoading || contacts.isSearchPending || contacts.isLoading
+      }
+      error={!!chats.error || !!contacts.error}
+      hasNextPage={!!chats.hasNextPage || !!contacts.hasNextPage}
+      fetchNextPage={() => {
+        if (chats.hasNextPage) void chats.fetchNextPage();
+        if (contacts.hasNextPage) void contacts.fetchNextPage();
+      }}
+      isFetchingNextPage={chats.isFetchingNextPage || contacts.isFetchingNextPage}
+      onChoose={onChoose}
+      pendingReferences={pendingReferences}
+      onTogglePending={onTogglePending}
+      showEmpty={showEmpty}
+    />
+  );
+}
+
+function mergeWhatsAppSearchRows(
+  chats: WhatsAppSearchRow[],
+  contacts: WhatsAppSearchRow[],
+): WhatsAppSearchRow[] {
+  const rows = new Map<string, WhatsAppSearchRow>();
+  for (const chat of chats) rows.set(chat.id, chat);
+  for (const contact of contacts) {
+    if (!rows.has(contact.id) || contact.title) rows.set(contact.id, contact);
+  }
+  return [...rows.values()];
+}
+
+function searchableContactId(contact: WhatsAppCompanyContact): string | undefined {
+  const candidate = contact.contactId.split('@', 1)[0];
+  return /^\+?\d{5,20}$/.test(candidate) ? candidate : undefined;
+}
+
+function WhatsAppSearchResultsList({
+  accountId,
+  accountLabel,
+  rows,
+  loading,
+  error,
+  hasNextPage,
+  fetchNextPage,
+  isFetchingNextPage,
+  onChoose,
+  pendingReferences,
+  onTogglePending,
+  showEmpty,
+}: {
+  accountId: string;
+  accountLabel: string;
+  rows: WhatsAppSearchRow[];
+  loading: boolean;
+  error: boolean;
+  hasNextPage: boolean;
+  fetchNextPage: () => void;
+  isFetchingNextPage: boolean;
+  onChoose: (reference: SelectedReference) => void;
+  pendingReferences: SelectedReference[];
+  onTogglePending: (reference: SelectedReference) => void;
+  showEmpty: boolean;
+}) {
+  const localize = useLocalize();
+  if (loading)
+    return (
+      <p role="status" className="p-4 text-sm">
+        {localize('com_ui_loading')} · {accountLabel}
+      </p>
+    );
+  if (error && rows.length === 0)
+    return (
+      <p role="alert" className="p-4 text-sm">
+        {localize('com_ui_leaf_search_failed')} · {accountLabel}
+      </p>
+    );
+  return (
+    <>
+      {error && rows.length > 0 && (
+        <p role="status" className="text-text-secondary p-3 text-xs">
+          {localize('com_ui_leaf_search_failed')} · {accountLabel}
+        </p>
       )}
       {rows.length > 0 && (
         <ul className="divide-y">
@@ -1102,19 +1333,14 @@ function WhatsAppResults({
           })}
         </ul>
       )}
-      {rows.length === 0 && showEmpty && (
+      {rows.length === 0 && showEmpty && !error && (
         <p role="status" className="text-text-secondary p-4 text-sm">
           {localize('com_ui_leaf_search_no_results')}
         </p>
       )}
-      {chats.hasNextPage && (
+      {hasNextPage && (
         <div className="border-t p-2 text-right">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={chats.isFetchingNextPage}
-            onClick={() => void chats.fetchNextPage()}
-          >
+          <Button variant="outline" size="sm" disabled={isFetchingNextPage} onClick={fetchNextPage}>
             {localize('com_ui_load_more')}
           </Button>
         </div>

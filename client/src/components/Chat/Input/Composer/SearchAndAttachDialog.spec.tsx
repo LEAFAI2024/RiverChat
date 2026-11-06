@@ -10,6 +10,8 @@ const mockTasks = jest.fn();
 const mockOrders = jest.fn();
 const mockAccounts = jest.fn();
 const mockChats = jest.fn();
+const mockWhatsAppContacts = jest.fn();
+const mockWhatsAppCompanyContacts = jest.fn();
 const mockLifecycle = jest.fn();
 
 jest.mock('../../../../hooks/useLocalize', () => ({
@@ -45,6 +47,12 @@ jest.mock('../../../../data-provider/Leaf/session', () => ({
 jest.mock('../../../../data-provider/Leaf/whatsapp', () => ({
   useWhatsAppAccounts: (...args: unknown[]) => mockAccounts(...args),
   useWhatsAppChats: (...args: unknown[]) => mockChats(...args),
+}));
+jest.mock('../../../../data-provider/Leaf/contacts', () => ({
+  useWhatsAppContacts: (...args: unknown[]) => mockWhatsAppContacts(...args),
+}));
+jest.mock('../../../../data-provider/Leaf/companyContacts', () => ({
+  useWhatsAppCompanyContacts: (...args: unknown[]) => mockWhatsAppCompanyContacts(...args),
 }));
 jest.mock('./SearchSourcePreview', () => ({
   __esModule: true,
@@ -100,15 +108,24 @@ beforeEach(() => {
     isLoading: false,
     data: {
       preferredAccountId: 'personal-1',
-      accounts: [
-        { id: 'personal-1', kind: 'personal', label: 'My WhatsApp' },
-        { id: 'community-1', kind: 'community', label: 'Community' },
-      ],
+      accounts: [{ id: 'personal-1', kind: 'personal', label: 'My WhatsApp' }],
     },
   });
   mockChats.mockReturnValue({
     isLoading: false,
     data: { pages: [{ items: [{ id: '60123456789@s.whatsapp.net', title: 'Aaron' }] }] },
+    hasNextPage: false,
+  });
+  mockWhatsAppContacts.mockReturnValue({
+    isLoading: false,
+    isSearchPending: false,
+    data: { pages: [{ items: [] }] },
+    hasNextPage: false,
+  });
+  mockWhatsAppCompanyContacts.mockReturnValue({
+    isLoading: false,
+    isSearchPending: false,
+    data: { pages: [{ items: [] }] },
     hasNextPage: false,
   });
 });
@@ -410,6 +427,138 @@ test('limits WhatsApp search to personal accounts and attaches the chosen chat i
   expect(onOpenChange).toHaveBeenCalledWith(false);
 });
 
+test('finds and attaches a personal WhatsApp contact when chat-title search has no match', async () => {
+  mockChats.mockReturnValue({
+    isLoading: false,
+    isSearchPending: false,
+    data: { pages: [{ items: [] }] },
+    hasNextPage: false,
+  });
+  mockWhatsAppContacts.mockReturnValue({
+    isLoading: false,
+    isSearchPending: false,
+    data: {
+      pages: [
+        {
+          items: [
+            {
+              id: '60123456789@s.whatsapp.net',
+              displayName: 'Lai Chen Fei',
+              phone: '60123456789',
+            },
+          ],
+        },
+      ],
+    },
+    hasNextPage: false,
+  });
+  setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Lai' } });
+  fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_whatsapp' }));
+  fireEvent.click(await screen.findByText('Lai Chen Fei'));
+
+  expect(mockWhatsAppContacts).toHaveBeenCalledWith('user-1', 'personal-1', 'Lai');
+  expect(screen.getByTestId('selected-references')).toHaveTextContent(
+    '"kind":"whatsapp_chat","accountId":"personal-1","chatId":"60123456789@s.whatsapp.net","label":"Lai Chen Fei"',
+  );
+});
+
+test('searches all server-authorized WhatsApp accounts, including admin-readable company lines', async () => {
+  mockAccounts.mockReturnValue({
+    isLoading: false,
+    data: {
+      preferredAccountId: 'company-assigned',
+      accounts: [
+        { id: 'personal-1', kind: 'personal', label: 'My WhatsApp' },
+        {
+          id: 'company-assigned',
+          kind: 'company',
+          label: 'LEAF Support',
+          assignedToCurrentUser: true,
+        },
+        {
+          id: 'company-admin-read',
+          kind: 'company',
+          label: 'Admin-readable line',
+          assignedToCurrentUser: false,
+        },
+        { id: 'community-1', kind: 'community', label: 'Community' },
+      ],
+    },
+  });
+  setup();
+
+  fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_whatsapp' }));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '93' } });
+
+  await waitFor(() =>
+    expect(mockChats).toHaveBeenCalledWith('user-1', 'company-assigned', false, '93'),
+  );
+  expect(screen.getByRole('combobox')).toHaveDisplayValue('com_ui_leaf_search_all_accounts');
+  expect(screen.getByRole('option', { name: 'Admin-readable line' })).toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: 'Community' })).not.toBeInTheDocument();
+  expect(mockChats).toHaveBeenCalledWith('user-1', 'company-admin-read', false, '93');
+  expect(mockWhatsAppCompanyContacts).toHaveBeenCalledWith('user-1', 'company-admin-read', '93');
+});
+
+test('finds and attaches a company WhatsApp contact through its linked chat', async () => {
+  mockAccounts.mockReturnValue({
+    isLoading: false,
+    data: {
+      preferredAccountId: 'company-admin-read',
+      accounts: [
+        {
+          id: 'company-admin-read',
+          kind: 'company',
+          label: 'Management line',
+          assignedToCurrentUser: false,
+        },
+      ],
+    },
+  });
+  mockChats.mockReturnValue({
+    isLoading: false,
+    isSearchPending: false,
+    data: { pages: [{ items: [] }] },
+    hasNextPage: false,
+  });
+  mockWhatsAppCompanyContacts.mockReturnValue({
+    isLoading: false,
+    isSearchPending: false,
+    data: {
+      pages: [
+        {
+          items: [
+            {
+              chatId: '60123456789@s.whatsapp.net',
+              contactId: '60123456789@s.whatsapp.net',
+              observedName: '陳怡君',
+              firstSeenAt: '2026-11-03T00:00:00.000Z',
+              lastSeenAt: '2026-11-03T00:00:00.000Z',
+              lastSourceMessageId: 'message-1',
+            },
+          ],
+        },
+      ],
+    },
+    hasNextPage: false,
+  });
+  setup();
+
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '陳怡君' } });
+  fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_whatsapp' }));
+  fireEvent.click(await screen.findByText('陳怡君'));
+
+  expect(mockWhatsAppCompanyContacts).toHaveBeenCalledWith(
+    'user-1',
+    'company-admin-read',
+    '陳怡君',
+  );
+  expect(screen.getByTestId('selected-references')).toHaveTextContent(
+    '"kind":"whatsapp_chat","accountId":"company-admin-read","chatId":"60123456789@s.whatsapp.net","label":"陳怡君"',
+  );
+});
+
 test('keeps the dialog open and reports the WhatsApp recipient limit when a new chat is rejected', async () => {
   const seededChats: SelectedReference[] = Array.from({ length: 20 }, (_, index) => ({
     kind: 'whatsapp_chat',
@@ -461,7 +610,7 @@ test('allows removing an already selected WhatsApp chat when the recipient limit
   expect(onOpenChange).toHaveBeenCalledWith(false);
 });
 
-test('supports selecting among personal WhatsApp accounts and excludes community accounts', async () => {
+test('supports selecting among all authorized WhatsApp accounts', async () => {
   mockAccounts.mockReturnValue({
     isLoading: false,
     data: {
@@ -469,7 +618,7 @@ test('supports selecting among personal WhatsApp accounts and excludes community
       accounts: [
         { id: 'personal-1', kind: 'personal', label: 'Personal One' },
         { id: 'personal-2', kind: 'personal', label: 'Personal Two' },
-        { id: 'community-1', kind: 'community', label: 'Community' },
+        { id: 'company-1', kind: 'company', label: 'Company' },
       ],
     },
   });
@@ -478,8 +627,9 @@ test('supports selecting among personal WhatsApp accounts and excludes community
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_whatsapp' }));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Aaron' } });
   const accountPicker = screen.getByRole('combobox');
-  expect(accountPicker).toHaveDisplayValue('Personal One');
-  expect(screen.queryByRole('option', { name: 'Community' })).not.toBeInTheDocument();
+  expect(accountPicker).toHaveDisplayValue('com_ui_leaf_search_all_accounts');
+  expect(screen.getByRole('option', { name: 'Personal One' })).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'Company' })).toBeInTheDocument();
   fireEvent.change(accountPicker, { target: { value: 'personal-2' } });
   fireEvent.click(await screen.findByText('Aaron'));
 
