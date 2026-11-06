@@ -35,7 +35,10 @@ let mockSetupFetching = false;
 let mockSetupLoaded = true;
 let mockConnectionActive = true;
 let mockConnectionError = false;
-let mockPhase: 'idle' | 'pairing' | 'connected' = 'connected';
+let mockPhase: 'idle' | 'pairing' | 'connected' | 'stopped' = 'connected';
+let mockDesiredRunning: boolean | undefined;
+let mockIncludeQr = false;
+let mockQrExpiresAt = '2099-01-01T00:00:00.000Z';
 
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({
@@ -58,21 +61,29 @@ jest.mock('~/data-provider/Leaf/whatsappConnection', () => ({
     isLoading: false,
     isError: false,
   }),
-  useWhatsAppConnection: () => ({
-    active: mockConnectionActive,
-    data: {
-      accountId: mockAccount.accountId,
-      phase: mockPhase,
-      desiredRunning: mockPhase !== 'idle',
-      verifiedConnected: mockPhase === 'connected',
-      ...(mockPhase === 'pairing'
-        ? { qrCode: 'synthetic-qr', qrExpiresAt: '2099-01-01T00:00:00.000Z' }
-        : {}),
-    },
-    isLoading: false,
-    isError: mockConnectionError,
-    refetch: jest.fn(),
-  }),
+  useWhatsAppConnection: (
+    _userId: string,
+    _accountId: string,
+    _enabled: boolean,
+    includeQr: boolean,
+  ) => {
+    mockIncludeQr = includeQr;
+    return {
+      active: mockConnectionActive,
+      data: {
+        accountId: mockAccount.accountId,
+        phase: mockPhase,
+        desiredRunning: mockDesiredRunning ?? mockPhase !== 'idle',
+        verifiedConnected: mockPhase === 'connected',
+        ...(mockPhase === 'pairing' && includeQr
+          ? { qrCode: 'synthetic-qr', qrExpiresAt: mockQrExpiresAt }
+          : {}),
+      },
+      isLoading: false,
+      isError: mockConnectionError,
+      refetch: jest.fn(),
+    };
+  },
   useWhatsAppConnectionAction: () => ({ mutate: mockStart, isLoading: false, isError: false }),
 }));
 
@@ -90,7 +101,10 @@ beforeEach(() => {
   mockConnectionActive = true;
   mockConnectionError = false;
   mockPhase = 'connected';
+  mockDesiredRunning = undefined;
   mockStart.mockClear();
+  mockIncludeQr = false;
+  mockQrExpiresAt = '2099-01-01T00:00:00.000Z';
 });
 
 function mount() {
@@ -132,9 +146,11 @@ test('keeps the assigned number in place when setup refreshes in the background'
   expect(screen.queryByText(translation.com_ui_loading)).not.toBeInTheDocument();
 });
 
-test('initiates pairing once and displays the QR for the assigned number', async () => {
+test('does not start pairing on load and requests then displays the QR on demand', async () => {
   mockPhase = 'idle';
   const rendered = mount();
+  expect(mockStart).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Request QR code' }));
   await waitFor(() => expect(mockStart).toHaveBeenCalledTimes(1));
   expect(mockStart).toHaveBeenCalledWith({ kind: 'start' });
   mockPhase = 'pairing';
@@ -147,6 +163,31 @@ test('initiates pairing once and displays the QR for the assigned number', async
     screen.getByTitle('In WhatsApp, open Linked devices and scan this QR code.'),
   ).toBeInTheDocument();
   expect(mockStart).toHaveBeenCalledTimes(1);
+  expect(mockIncludeQr).toBe(true);
+});
+
+test('requests an existing pairing QR explicitly instead of showing it on page load', () => {
+  mockPhase = 'pairing';
+  const rendered = mount();
+  const title = 'In WhatsApp, open Linked devices and scan this QR code.';
+  expect(screen.queryByTitle(title)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Request QR code' }));
+  rendered.rerender(
+    <I18nextProvider i18n={i18n}>
+      <Connections />
+    </I18nextProvider>,
+  );
+  expect(screen.getByTitle(title)).toBeInTheDocument();
+  expect(mockIncludeQr).toBe(true);
+});
+
+test('does not display an expired QR after the holder requests it', () => {
+  mockPhase = 'pairing';
+  mockQrExpiresAt = '2000-01-01T00:00:00.000Z';
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Request QR code' }));
+  expect(mockIncludeQr).toBe(true);
+  expect(screen.queryByTitle(translation.com_ui_whatsapp_scan_qr)).not.toBeInTheDocument();
 });
 
 test('shows all assigned company numbers without requiring a default selection', () => {
@@ -174,11 +215,12 @@ test('pairing denial hides a cached QR and does not initiate a connection', () =
   expect(mockStart).not.toHaveBeenCalled();
 });
 
-test('a private assigned number can pair without a company policy', async () => {
+test('a private assigned number can request pairing without a company policy', async () => {
   mockAccounts = [{ ...mockAccount, numberType: 'private', policy: null, canPair: true }];
   mockPhase = 'idle';
   mount();
   expect(screen.getByText('Private number')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Request QR code' }));
   await waitFor(() => expect(mockStart).toHaveBeenCalledWith({ kind: 'start' }));
   expect(screen.queryByText('Receiving: On')).not.toBeInTheDocument();
 });
@@ -200,6 +242,32 @@ test('lets the assigned holder cancel an unfinished pairing QR', () => {
   expect(mockStart).toHaveBeenCalledWith({ kind: 'cancel' });
 });
 
+test('offers an explicit retry when the receiver stopped but receiving is still enabled', () => {
+  mockPhase = 'stopped';
+  mount();
+  expect(
+    screen.getByText(
+      'The connection stopped while receiving is enabled. Retry the connection if needed.',
+    ),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(mockStart).toHaveBeenCalledWith({ kind: 'start' });
+});
+
+test('allows an explicit QR request after a stopped receiver is disabled', () => {
+  mockPhase = 'stopped';
+  mockDesiredRunning = false;
+  mount();
+  expect(
+    screen.queryByText(
+      'The connection stopped while receiving is enabled. Retry the connection if needed.',
+    ),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Request QR code' }));
+  expect(mockStart).toHaveBeenCalledWith({ kind: 'start' });
+});
+
 test('retains the assigned phone when the receiver feature is unavailable', () => {
   mockConnectionsEnabled = false;
   mockPhase = 'idle';
@@ -214,6 +282,13 @@ test.each(['setup error', 'setup inactive', 'connection error', 'connection inac
     mockPhase = 'pairing';
     const rendered = mount();
     const title = 'In WhatsApp, open Linked devices and scan this QR code.';
+    expect(screen.queryByTitle(title)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Request QR code' }));
+    rendered.rerender(
+      <I18nextProvider i18n={i18n}>
+        <Connections />
+      </I18nextProvider>,
+    );
     expect(screen.getByTitle(title)).toBeInTheDocument();
     if (failure === 'setup error') mockSetupError = true;
     if (failure === 'setup inactive') mockSetupActive = false;

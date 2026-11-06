@@ -154,21 +154,22 @@ export function useWhatsAppFeatures(userId: string) {
   return { ...query, data: scope.active ? query.data : undefined };
 }
 
-export function whatsappConnectionQueryKey(
-  userId: string,
-  generation: number,
-  accountId: string,
-) {
+export function whatsappConnectionQueryKey(userId: string, generation: number, accountId: string) {
   return ['leaf-whatsapp', userId, generation, accountId, 'connection'] as const;
 }
 
-export function useWhatsAppConnection(userId: string, accountId: string, enabled = true) {
+export function useWhatsAppConnection(
+  userId: string,
+  accountId: string,
+  enabled = true,
+  includeQr = false,
+) {
   const scope = useWhatsAppOwnerScope(userId, accountId);
   const generation = scope.session.generation;
-  const queryKey = useMemo(
-    () => whatsappConnectionQueryKey(userId, generation, accountId),
-    [userId, generation, accountId],
-  );
+  const queryKey = useMemo(() => {
+    const key = whatsappConnectionQueryKey(userId, generation, accountId);
+    return includeQr ? [...key, true] : key;
+  }, [userId, generation, accountId, includeQr]);
   const readable = scope.active && !!accountId && enabled;
   const query = useQuery<WhatsAppConnectionState, Error>(
     queryKey,
@@ -186,7 +187,12 @@ export function useWhatsAppConnection(userId: string, accountId: string, enabled
       const result = z
         .object({ connection: connectionSchema })
         .strict()
-        .parse(await request.get(`${whatsappAccountUrl(accountId)}/connection`, { signal }));
+        .parse(
+          await request.get(
+            `${whatsappAccountUrl(accountId)}/connection${includeQr ? '?includeQr=true' : ''}`,
+            { signal },
+          ),
+        );
       if (result.connection.accountId !== accountId)
         throw new Error('WHATSAPP_CONNECTION_RESPONSE_INVALID');
       check();

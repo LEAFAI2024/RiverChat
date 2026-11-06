@@ -174,6 +174,34 @@ test('hidden page pauses status GET polling and visible page resumes it', async 
   expect(result.current.data).toEqual(connected);
 });
 
+test('QR data is fetched only by the explicit includeQr query', async () => {
+  const qrState: WhatsAppConnectionState = {
+    ...stopped,
+    phase: 'pairing',
+    desiredRunning: true,
+    qrCode: 'synthetic-test-qr',
+    qrExpiresAt: '2099-01-01T00:00:00.000Z',
+  };
+  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => ({
+    data: {
+      connection: url.endsWith('?includeQr=true') ? qrState : stopped,
+    },
+  }));
+  const { wrapper } = setup();
+  const { result, rerender } = renderHook(
+    ({ includeQr }) => useWhatsAppConnection(userId, accountId, true, includeQr),
+    { wrapper, initialProps: { includeQr: false } },
+  );
+
+  await waitFor(() => expect(result.current.data).toEqual(stopped));
+  expect(get).toHaveBeenCalledWith(`${base}/connection`, expect.anything());
+  expect(result.current.data).not.toHaveProperty('qrCode');
+
+  rerender({ includeQr: true });
+  await waitFor(() => expect(result.current.data?.qrCode).toBe('synthetic-test-qr'));
+  expect(get).toHaveBeenCalledWith(`${base}/connection?includeQr=true`, expect.anything());
+});
+
 test('connection status gets one delayed recovery read after a transient error', async () => {
   const failure = transientError('WHATSAPP_STATUS_SERVER_FAILED');
   const get = jest

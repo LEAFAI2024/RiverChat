@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Button } from '@librechat/client';
 import type { WhatsAppCompanySetupLine } from 'librechat-data-provider';
@@ -8,6 +8,7 @@ import {
   useWhatsAppFeatures,
 } from '~/data-provider/Leaf/whatsappConnection';
 import { useWhatsAppCompanySetup, useWhatsAppSession } from '~/data-provider/Leaf/whatsapp';
+import { isWhatsAppSessionInvalid } from '~/components/Leaf/WhatsApp/errors';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -21,47 +22,25 @@ function CompanyConnection({
   enabled: boolean;
 }) {
   const localize = useLocalize();
-  const connection = useWhatsAppConnection(userId, account.accountId, enabled);
-  const action = useWhatsAppConnectionAction(userId, account.accountId);
-  const start = action.mutate;
-  const refetch = connection.refetch;
-  const attempted = useRef(false);
-  const [notice, setNotice] = useState(false);
-  const state = connection.data;
-  const expiresAt = state?.qrExpiresAt;
+  const [qrRequested, setQrRequested] = useState(false);
   const pairingAllowed =
     account.numberType === 'private' || account.policy?.receivingEnabled === true;
+  const requestQrData = qrRequested && account.canPair && pairingAllowed;
+  const connection = useWhatsAppConnection(userId, account.accountId, enabled, requestQrData);
+  const action = useWhatsAppConnectionAction(userId, account.accountId);
+  const refetch = connection.refetch;
+  const [notice, setNotice] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  const state = connection.isError ? undefined : connection.data;
+  const expiresAt = state?.qrExpiresAt;
+  const stoppedWhileEnabled = state?.phase === 'stopped' && state.desiredRunning;
 
   useEffect(() => {
-    if (
-      !enabled ||
-      !connection.active ||
-      connection.isError ||
-      !account.canPair ||
-      !pairingAllowed ||
-      !state ||
-      state.desiredRunning ||
-      attempted.current
-    )
-      return;
-    attempted.current = true;
-    start({ kind: 'start' });
-  }, [
-    enabled,
-    connection.active,
-    connection.isError,
-    account.canPair,
-    pairingAllowed,
-    start,
-    state,
-  ]);
-
-  useEffect(() => {
-    if (!connection.error && !action.error && !state?.errorCode) return;
+    if (!action.error && !state?.errorCode) return;
     setNotice(true);
     const timeout = window.setTimeout(() => setNotice(false), 6000);
     return () => window.clearTimeout(timeout);
-  }, [connection.error, action.error, state?.errorCode]);
+  }, [action.error, state?.errorCode]);
 
   useEffect(() => {
     if (!expiresAt) return;
@@ -71,6 +50,27 @@ function CompanyConnection({
     );
     return () => window.clearTimeout(timeout);
   }, [expiresAt, refetch]);
+
+  useEffect(() => {
+    if (!expiresAt) return;
+    const interval = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [expiresAt]);
+
+  const secondsRemaining = expiresAt
+    ? Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / 1000))
+    : 0;
+  const expiryTime = `${Math.floor(secondsRemaining / 60)
+    .toString()
+    .padStart(2, '0')}:${(secondsRemaining % 60).toString().padStart(2, '0')}`;
+
+  const requestQr = () => {
+    setQrRequested(true);
+    if (state?.phase === 'pairing') {
+      return;
+    }
+    action.mutate({ kind: 'start' });
+  };
 
   return (
     <div className="space-y-3">
@@ -113,8 +113,20 @@ function CompanyConnection({
         <p role="status">{localize('com_ui_whatsapp_pairing_admin_required')}</p>
       )}
       {connection.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
+      {connection.isError && (
+        <p role="status">
+          {localize(
+            isWhatsAppSessionInvalid(connection.error)
+              ? 'com_ui_whatsapp_session_required'
+              : 'com_ui_whatsapp_connection_status_unavailable',
+          )}
+        </p>
+      )}
       {state?.verifiedConnected && (
         <p role="status">{localize('com_ui_whatsapp_connection_connected')}</p>
+      )}
+      {stoppedWhileEnabled && (
+        <p role="status">{localize('com_ui_whatsapp_connection_stopped_retry')}</p>
       )}
       {enabled &&
         connection.active &&
@@ -127,6 +139,9 @@ function CompanyConnection({
         Date.parse(expiresAt) > Date.now() && (
           <div className="w-fit max-w-full space-y-2">
             <p>{localize('com_ui_whatsapp_scan_qr')}</p>
+            <p role="status" className="text-text-secondary text-sm">
+              {localize('com_ui_whatsapp_qr_expires_in', { time: expiryTime })}
+            </p>
             <div className="bg-surface-qr rounded-theme-control p-3">
               <QRCodeSVG
                 value={state.qrCode}
@@ -139,14 +154,24 @@ function CompanyConnection({
           </div>
         )}
       {enabled && account.canPair && pairingAllowed && state?.phase === 'pairing' && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={action.isLoading}
-          onClick={() => action.mutate({ kind: 'cancel' })}
-        >
-          {localize('com_ui_whatsapp_cancel_pairing')}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {!qrRequested && (
+            <Button variant="outline" size="sm" disabled={action.isLoading} onClick={requestQr}>
+              {localize('com_ui_whatsapp_request_qr')}
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={action.isLoading}
+            onClick={() => {
+              setQrRequested(false);
+              action.mutate({ kind: 'cancel' });
+            }}
+          >
+            {localize('com_ui_whatsapp_cancel_pairing')}
+          </Button>
+        </div>
       )}
       {notice && <p role="alert">{localize('com_ui_whatsapp_error')}</p>}
       {enabled &&
@@ -154,6 +179,7 @@ function CompanyConnection({
         pairingAllowed &&
         (connection.isError ||
           action.isError ||
+          stoppedWhileEnabled ||
           state?.phase === 'failed' ||
           state?.phase === 'expired') && (
           <Button
@@ -161,13 +187,26 @@ function CompanyConnection({
             size="sm"
             disabled={action.isLoading}
             onClick={() => {
-              attempted.current = true;
-              start({ kind: 'start' });
+              setQrRequested(true);
+              action.mutate({ kind: 'start' });
             }}
           >
             {localize('com_ui_whatsapp_retry')}
           </Button>
         )}
+      {enabled &&
+        account.canPair &&
+        pairingAllowed &&
+        !connection.isError &&
+        !action.isError &&
+        (state?.phase === 'idle' || (state?.phase === 'stopped' && !state.desiredRunning)) && (
+          <Button variant="outline" size="sm" disabled={action.isLoading} onClick={requestQr}>
+            {localize('com_ui_whatsapp_request_qr')}
+          </Button>
+        )}
+      {qrRequested && state?.phase === 'pairing' && !state.qrCode && (
+        <p role="status">{localize('com_ui_whatsapp_qr_preparing')}</p>
+      )}
     </div>
   );
 }

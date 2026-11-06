@@ -102,12 +102,14 @@ export function createWhatsAppConnectionRouter(options: WhatsAppConnectionHttpOp
     '/accounts/:accountId/connection',
     handle(async (req, owner) => {
       const connection = await options.connections.state(owner, req.params.accountId);
+      const includeQr = req.query.includeQr === 'true';
       const isCompany = await options.isCompanyAccount?.(owner, req.params.accountId);
       const isPrivate =
         !isCompany && (await options.isPrivateAccount?.(owner, req.params.accountId));
       if (
         connection.qrCode &&
-        ((isCompany && !(await options.canPairCompanyAccount?.(owner, req.params.accountId))) ||
+        (!includeQr ||
+          (isCompany && !(await options.canPairCompanyAccount?.(owner, req.params.accountId))) ||
           (isPrivate && !(await options.canPairPrivateAccount?.(owner, req.params.accountId))))
       ) {
         return { connection: { ...connection, qrCode: undefined, qrExpiresAt: undefined } };

@@ -58,6 +58,11 @@ describe('WhatsApp private number pairing routes', () => {
     const state = await request(app).get(`/accounts/${accountId}/connection`).expect(200);
     expect(state.body.connection).not.toHaveProperty('qrCode');
     expect(state.body.connection).not.toHaveProperty('qrExpiresAt');
+    const explicitRequestWithoutPermission = await request(app)
+      .get(`/accounts/${accountId}/connection?includeQr=true`)
+      .expect(200);
+    expect(explicitRequestWithoutPermission.body.connection).not.toHaveProperty('qrCode');
+    expect(explicitRequestWithoutPermission.body.connection).not.toHaveProperty('qrExpiresAt');
 
     await request(app)
       .post(`/accounts/${accountId}/connect`)
@@ -78,6 +83,12 @@ describe('WhatsApp private number pairing routes', () => {
       .send({ consent: true })
       .expect(200);
     expect(connect).toHaveBeenCalledTimes(1);
+
+    const requestedQr = await request(app)
+      .get(`/accounts/${accountId}/connection?includeQr=true`)
+      .expect(200);
+    expect(requestedQr.body.connection.qrCode).toBe('synthetic-qr');
+    expect(requestedQr.body.connection.qrExpiresAt).toBe(pairingState.qrExpiresAt);
 
     canPair = false;
     await request(app)
