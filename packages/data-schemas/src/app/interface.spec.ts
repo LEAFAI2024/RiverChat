@@ -154,14 +154,25 @@ describe('loadDefaultInterface', () => {
         interface: {
           historyCacheTtlMs: 0,
           historyCacheRecent: 3,
-          historyMessageCacheLimit: 160,
+          historyMessageCacheLimit: 100,
         },
       },
       configDefaults,
     });
     expect(configuredInterface?.historyCacheTtlMs).toBe(0);
     expect(configuredInterface?.historyCacheRecent).toBe(3);
-    expect(configuredInterface?.historyMessageCacheLimit).toBe(160);
+    expect(configuredInterface?.historyMessageCacheLimit).toBe(100);
+  });
+
+  it('keeps unparsed history cache overrides within the supported range', async () => {
+    const configDefaults = getConfigDefaults();
+    for (const value of [39, 121, 160]) {
+      const configuredInterface = await loadDefaultInterface({
+        config: { interface: { historyMessageCacheLimit: value } },
+        configDefaults,
+      });
+      expect(configuredInterface?.historyMessageCacheLimit).toBe(120);
+    }
   });
 
   it('uses and preserves the schema default for steer arm confirmation', async () => {

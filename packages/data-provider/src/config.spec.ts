@@ -2977,6 +2977,20 @@ describe('conversation title ownership rollout', () => {
   });
 });
 
+describe('history message cache limit', () => {
+  it('defaults to and caps the retained message count at 120', () => {
+    expect(interfaceSchema.parse({}).historyMessageCacheLimit).toBe(120);
+    expect(interfaceSchema.parse({ historyMessageCacheLimit: 40 }).historyMessageCacheLimit).toBe(
+      40,
+    );
+    expect(interfaceSchema.parse({ historyMessageCacheLimit: 120 }).historyMessageCacheLimit).toBe(
+      120,
+    );
+    expect(interfaceSchema.safeParse({ historyMessageCacheLimit: 39 }).success).toBe(false);
+    expect(interfaceSchema.safeParse({ historyMessageCacheLimit: 121 }).success).toBe(false);
+  });
+});
+
 describe('Nextcloud app URLs', () => {
   it('accepts configured HTTPS app URLs', () => {
     expect(

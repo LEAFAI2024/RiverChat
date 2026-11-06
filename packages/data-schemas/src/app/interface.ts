@@ -1,4 +1,4 @@
-import { removeNullishValues } from 'librechat-data-provider';
+import { normalizeHistoryMessageCacheLimit, removeNullishValues } from 'librechat-data-provider';
 import type { TCustomConfig, TConfigDefaults } from 'librechat-data-provider';
 import type { AppConfig } from '~/types/app';
 import { isMemoryEnabled } from './memory';
@@ -66,8 +66,9 @@ export async function loadDefaultInterface({
     composerRecentFiles: interfaceConfig?.composerRecentFiles ?? defaults.composerRecentFiles,
     historyCacheTtlMs: interfaceConfig?.historyCacheTtlMs ?? defaults.historyCacheTtlMs,
     historyCacheRecent: interfaceConfig?.historyCacheRecent ?? defaults.historyCacheRecent,
-    historyMessageCacheLimit:
+    historyMessageCacheLimit: normalizeHistoryMessageCacheLimit(
       interfaceConfig?.historyMessageCacheLimit ?? defaults.historyMessageCacheLimit,
+    ),
 
     // Permissions and related settings - only include if explicitly configured
     bookmarks: interfaceConfig?.bookmarks,

@@ -2616,6 +2616,18 @@ export const DEFAULT_HISTORY_CACHE_TTL_MS = 60_000;
 export const DEFAULT_HISTORY_CACHE_RECENT = 1;
 /** Maximum full message records retained while paging through one conversation. */
 export const DEFAULT_HISTORY_MESSAGE_CACHE_LIMIT = 120;
+export const HISTORY_MESSAGE_CACHE_LIMIT_MIN = 40;
+
+/** Runtime guard for values that bypass `interfaceSchema`, including raw YAML
+ * and scoped config overrides. Invalid values use the published default. */
+export function normalizeHistoryMessageCacheLimit(value: unknown): number {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= HISTORY_MESSAGE_CACHE_LIMIT_MIN &&
+    value <= DEFAULT_HISTORY_MESSAGE_CACHE_LIMIT
+    ? value
+    : DEFAULT_HISTORY_MESSAGE_CACHE_LIMIT;
+}
 
 const mcpServersSchema = z
   .object({
@@ -2649,10 +2661,7 @@ export const traceViewerDefaults = {
 } as const;
 
 type TraceViewerLimitField =
-  | 'maxRecords'
-  | 'maxContentLength'
-  | 'requestsPerMinute'
-  | 'requestTimeoutMs';
+  'maxRecords' | 'maxContentLength' | 'requestsPerMinute' | 'requestTimeoutMs';
 
 /** Inclusive bounds for the numeric `interface.traceViewer` fields. */
 export const traceViewerLimits: Readonly<
@@ -3136,8 +3145,8 @@ export const interfaceSchema = z
     historyMessageCacheLimit: z
       .number()
       .int()
-      .min(40)
-      .max(500)
+      .min(HISTORY_MESSAGE_CACHE_LIMIT_MIN)
+      .max(DEFAULT_HISTORY_MESSAGE_CACHE_LIMIT)
       .default(DEFAULT_HISTORY_MESSAGE_CACHE_LIMIT),
   })
   .default({
@@ -5905,7 +5914,7 @@ export type TSpecialVarLabel = `com_ui_special_var_${keyof typeof specialVariabl
  * Does not infer or default any endpoint type when absent.
  */
 export function getEndpointField<
-  K extends TConfig[keyof TConfig] extends never ? never : keyof TConfig,
+  K extends (TConfig[keyof TConfig] extends never ? never : keyof TConfig),
 >(
   endpointsConfig: TEndpointsConfig | undefined | null,
   endpoint: EModelEndpoint | string | null | undefined,
