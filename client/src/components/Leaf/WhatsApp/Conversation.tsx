@@ -799,6 +799,7 @@ export default function Conversation({
   const [showSettings, setShowSettings] = useState(false);
   const [showGroup, setShowGroup] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
+  const searchTrigger = useRef<HTMLButtonElement>(null);
   const [reply, setReply] = useState<WhatsAppMessage>();
   const [forward, setForward] = useState<WhatsAppMessage>();
   const [selectedQuote, setSelectedQuote] = useState<string>();
@@ -1028,6 +1029,7 @@ export default function Conversation({
           size="icon-sm"
           className="shrink-0"
           aria-label={localize('com_ui_whatsapp_message_search')}
+          ref={searchTrigger}
           onClick={() => setShowSearch(true)}
         >
           <Search aria-hidden="true" className="size-4" />
@@ -1040,6 +1042,7 @@ export default function Conversation({
           accountId={accountId}
           chatId={chat.id}
           open={showSearch}
+          returnFocusRef={searchTrigger}
           onOpenChange={setShowSearch}
           onSelect={(messageId) => {
             setSelectedQuote(messageId);

@@ -10,6 +10,8 @@ import type { WhatsAppMessageQuery } from '../../../../packages/data-provider/sr
 import { useWhatsAppOwnerScope, whatsappAccountUrl } from './whatsappConnection';
 import { whatsappMessageSchema } from './whatsappGroup';
 
+export const WHATSAPP_SEARCH_MAX_LENGTH = 256;
+
 const pageSchema = z
   .object({
     items: z.array(whatsappMessageSchema),

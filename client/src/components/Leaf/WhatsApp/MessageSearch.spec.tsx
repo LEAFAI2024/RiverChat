@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import axios from 'axios';
 import i18next from 'i18next';
 import { webcrypto } from 'node:crypto';
@@ -93,6 +94,70 @@ afterEach(() => {
   for (const client of clients) client.clear();
   clients.clear();
   jest.restoreAllMocks();
+});
+
+test('limits the submitted search term and explains the limit', async () => {
+  const get = jest.spyOn(axios, 'get').mockResolvedValue({
+    data: { items: [message], nextCursor: null },
+  });
+  mount();
+  await screen.findByText('actual-quote.pdf');
+  const search = screen.getByRole('searchbox');
+  expect(search).toHaveAttribute('maxlength', '256');
+  fireEvent.change(search, { target: { value: 'a'.repeat(257) } });
+  expect(screen.getByText('Search is limited to 256 characters.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  const url = new URL(String(get.mock.calls[1][0]), 'https://local.test');
+  expect(url.searchParams.get('search')).toBe('a'.repeat(256));
+});
+
+test.each(['Escape', 'Close'])('returns focus to the trigger after %s', async (action) => {
+  jest.spyOn(axios, 'get').mockResolvedValue({ data: { items: [], nextCursor: null } });
+  const client = new QueryClient();
+  clients.add(client);
+  const triggerLabel = 'Open message search';
+  function SearchFixture() {
+    const [open, setOpen] = useState(false);
+    const trigger = useRef<HTMLButtonElement>(null);
+    return (
+      <>
+        <button
+          ref={trigger}
+          type="button"
+          aria-label={triggerLabel}
+          onClick={() => setOpen(true)}
+        />
+        {open && (
+          <MessageSearch
+            userId="user-A"
+            accountId="personal"
+            chatId={message.chatId}
+            open={open}
+            onOpenChange={setOpen}
+            onSelect={jest.fn()}
+            returnFocusRef={trigger}
+          />
+        )}
+      </>
+    );
+  }
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <SearchFixture />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  const trigger = screen.getByRole('button', { name: triggerLabel });
+  fireEvent.click(trigger);
+  const dialog = await screen.findByRole('dialog');
+  if (action === 'Escape') {
+    fireEvent.keyDown(within(dialog).getByRole('searchbox'), { key: 'Escape' });
+  } else {
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+  }
+  await waitFor(() => expect(trigger).toHaveFocus());
 });
 test('result buttons expose distinct sender, time and content context and open exact IDs', async () => {
   const get = jest

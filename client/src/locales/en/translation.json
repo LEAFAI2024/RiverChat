@@ -4814,6 +4814,7 @@
   "com_ui_whatsapp_resize_chats": "Resize WhatsApp chat list",
   "com_ui_whatsapp_search_chats": "Search captured chats",
   "com_ui_whatsapp_search_placeholder": "Search name, group or phone",
+  "com_ui_whatsapp_search_limit": "Search is limited to {{count}} characters.",
   "com_ui_whatsapp_search_no_results": "No captured chats match your search.",
   "com_ui_whatsapp_select_chat": "Select a chat to read its original messages.",
   "com_ui_whatsapp_conversation": "Conversation",

@@ -22,6 +22,7 @@ import {
   useWhatsAppPreferences,
   useWhatsAppPreferredChats,
 } from '~/data-provider/Leaf/whatsappPreferences';
+import { WHATSAPP_SEARCH_MAX_LENGTH } from '~/data-provider/Leaf/whatsappSearch';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
 import Status from './Status';
@@ -186,10 +187,13 @@ export default function Chats({
               type="text"
               role="searchbox"
               value={search}
+              maxLength={WHATSAPP_SEARCH_MAX_LENGTH}
               aria-label={localize('com_ui_whatsapp_search_chats')}
               placeholder={localize('com_ui_whatsapp_search_placeholder')}
               className="h-8 min-w-0 flex-1"
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) =>
+                setSearch(event.target.value.slice(0, WHATSAPP_SEARCH_MAX_LENGTH))
+              }
             />
             {search.length > 0 && (
               <Button
@@ -207,6 +211,11 @@ export default function Chats({
             )}
           </div>
         </div>
+        {search.length === WHATSAPP_SEARCH_MAX_LENGTH && (
+          <p role="status" className="text-text-secondary px-3 pb-1 text-xs">
+            {localize('com_ui_whatsapp_search_limit', { count: WHATSAPP_SEARCH_MAX_LENGTH })}
+          </p>
+        )}
         <div
           className="flex flex-wrap items-center gap-1 px-3 pb-1"
           role="group"

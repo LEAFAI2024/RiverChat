@@ -10,8 +10,12 @@ import {
   Input,
   Label,
 } from '@librechat/client';
+import type { RefObject } from 'react';
 import type { WhatsAppMessageQuery } from '../../../../../packages/data-provider/src/whatsappSearch';
-import { useWhatsAppMessageSearch } from '~/data-provider/Leaf/whatsappSearch';
+import {
+  WHATSAPP_SEARCH_MAX_LENGTH,
+  useWhatsAppMessageSearch,
+} from '~/data-provider/Leaf/whatsappSearch';
 import useLocalize from '~/hooks/useLocalize';
 import Status from './Status';
 
@@ -103,10 +107,11 @@ function SearchPanel({
           <Input
             type="search"
             value={input}
+            maxLength={WHATSAPP_SEARCH_MAX_LENGTH}
             className="min-w-0 flex-1"
             aria-label={localize('com_ui_whatsapp_message_search_placeholder')}
             placeholder={localize('com_ui_whatsapp_message_search_placeholder')}
-            onChange={(event) => setInput(event.target.value)}
+            onChange={(event) => setInput(event.target.value.slice(0, WHATSAPP_SEARCH_MAX_LENGTH))}
           />
           <Button
             type="submit"
@@ -134,6 +139,11 @@ function SearchPanel({
           >
             {localize('com_ui_reset')}
           </Button>
+          {input.length === WHATSAPP_SEARCH_MAX_LENGTH && (
+            <p role="status" className="text-text-secondary w-full text-xs">
+              {localize('com_ui_whatsapp_search_limit', { count: WHATSAPP_SEARCH_MAX_LENGTH })}
+            </p>
+          )}
           <details className="text-text-secondary w-full text-xs">
             <summary className="cursor-pointer">
               {localize('com_ui_whatsapp_search_filters')}
@@ -219,7 +229,7 @@ function SearchPanel({
               <Button
                 variant="row-action"
                 size="row"
-                className="w-full justify-start whitespace-normal text-left"
+                className="w-full justify-start text-left whitespace-normal"
                 onClick={() => {
                   query.assertCurrent();
                   onSelect(message.id);
@@ -246,7 +256,7 @@ function SearchPanel({
                     </p>
                   )}
                   {(message.text || message.media?.caption) && (
-                    <p className="line-clamp-2 whitespace-pre-wrap break-words text-sm font-normal">
+                    <p className="line-clamp-2 text-sm font-normal break-words whitespace-pre-wrap">
                       {message.text || message.media?.caption}
                     </p>
                   )}
@@ -278,6 +288,7 @@ export default function MessageSearch({
   open,
   onOpenChange,
   onSelect,
+  returnFocusRef,
 }: {
   userId: string;
   accountId: string;
@@ -285,6 +296,7 @@ export default function MessageSearch({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (messageId: string) => void;
+  returnFocusRef?: RefObject<HTMLButtonElement>;
 }) {
   const localize = useLocalize();
   if (!open) return null;
@@ -292,7 +304,13 @@ export default function MessageSearch({
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="inset-y-4 left-auto right-4 flex max-h-full w-[calc(100%-2rem)] max-w-lg translate-x-0 translate-y-0 flex-col gap-3 overflow-hidden p-0 sm:inset-y-4 sm:right-4 sm:m-0"
+        onCloseAutoFocus={(event) => {
+          const trigger = returnFocusRef?.current;
+          if (!trigger?.isConnected) return;
+          event.preventDefault();
+          trigger.focus();
+        }}
+        className="inset-y-4 right-4 left-auto flex max-h-full w-[calc(100%-2rem)] max-w-lg translate-x-0 translate-y-0 flex-col gap-3 overflow-hidden p-0 sm:inset-y-4 sm:right-4 sm:m-0"
       >
         <DialogHeader className="shrink-0 pr-4">
           <div className="flex items-center justify-between gap-2">

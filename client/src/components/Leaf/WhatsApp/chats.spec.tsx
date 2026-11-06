@@ -4,7 +4,7 @@ import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
 import Chats from './Chats';
@@ -78,6 +78,22 @@ function setup(accountId = 'account/a', select = jest.fn()) {
     select,
   };
 }
+
+test('limits chat search before it reaches the API', async () => {
+  const get = jest.spyOn(axios, 'get').mockResolvedValue({
+    data: { items: [entry('first')], nextCursor: null },
+  });
+  setup();
+  await screen.findByText('Source first');
+  const search = screen.getByRole('searchbox');
+  expect(search).toHaveAttribute('maxlength', '256');
+  fireEvent.change(search, { target: { value: 'a'.repeat(257) } });
+  expect(screen.getByText('Search is limited to 256 characters.')).toBeInTheDocument();
+  await waitFor(() => {
+    const url = new URL(String(get.mock.calls.at(-1)?.[0]), 'https://local.test');
+    expect(url.searchParams.get('search')).toBe('a'.repeat(256));
+  });
+});
 
 test('uses real primitives, displays exact unread/unknown, preserves server sections and keeps pin separate from selection/read', async () => {
   const first = entry('first', 12001, true);
