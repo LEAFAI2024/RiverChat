@@ -41,14 +41,17 @@ Use an ordinary visible Chrome tab in the existing profile, not a hidden/headles
 At `http://127.0.0.1:33126/`, first scroll upward once using actual browser input. This
 establishes reader intent; directly exercising an older-page hook with no reader intent
 correctly triggers the production initial-latest recovery and is not a traversal test.
-Then click **Traverse 10000**. This invokes the actual paging hook sequentially; it does
-not claim that every intermediate page was manually scrolled. The driver aborts on failure,
-timeout, a nonvirtual renderer, wrong-room IDs, discontinuity/duplicate IDs, nonprogress,
-or a body cache larger than 120. The oracle tracks 10,000 IDs in a 10 KB bitmap; it does
-not retain old message bodies. `maxBodiesAfterPage` is sampled after each page settles,
-not a continuous heap measurement. The run must start on the latest page and uniquely
-cover all IDs down to zero; starting again at the oldest boundary fails. Other controls
-are disabled during traversal, and an overall 120-second timeout bounds the run.
+Then click **Stress history window**. This uses the actual paging hook for eight older
+pages against the 10,000-message corpus, enough to exceed the 120-body retention window.
+The browser run verifies progress, contiguous IDs, room identity, bounded body cache and
+virtualized DOM without spending minutes fetching every historical page. The independent
+`coverage.test.mjs` oracle checks complete 10,000-ID traversal with varied synthetic
+page-boundary advances; it does not exercise variable HTTP response sizes. The deterministic
+test retains only a 10 KB bitmap, not message bodies.
+The browser run starts at the latest page and is bounded to 30 seconds. It does not claim
+that every intermediate page was manually scrolled or provide continuous heap measurements.
+Cache and DOM counts are sampled observations, not a byte budget or proof that every old
+reference has been collected.
 
 Run the independent oracle checks with `node --test e2e/chat-cache/coverage.test.mjs`.
 

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { Component, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider } from 'jotai';
 import { BrowserRouter } from 'react-router-dom';
@@ -14,6 +15,28 @@ import MessagesView from '../../client/src/components/Chat/Messages/MessagesView
 import { Host } from './host';
 import { coverage } from './coverage.mjs';
 import './style.css';
+
+class FixtureErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('Chat cache fixture render failed', error);
+  }
+
+  render() {
+    if (this.state.error)
+      return (
+        <pre role="alert" data-testid="fixture-render-error">
+          {this.state.error.stack ?? this.state.error.message}
+        </pre>
+      );
+    return this.props.children;
+  }
+}
 
 const client = new QueryClient({
   defaultOptions: {
@@ -73,22 +96,38 @@ function Room({
       gap: element ? element.scrollHeight - element.clientHeight - element.scrollTop : null,
     });
   };
-  const traverse = async () => {
+  const stressHistoryWindow = async () => {
     onBusy(true);
     const started = Date.now();
     const run = coverage(room);
+    const maxPages = 8;
+    let pages = 0;
     const inspect = () => {
       if (!active.current) throw new Error('Traversal room unmounted');
-      if (!document.querySelector('[data-testid="virtualized-message-list"] [data-row]'))
+      const list = document.querySelector<HTMLElement>('[data-testid="virtualized-message-list"]');
+      if (!list?.querySelector('[data-row]'))
         throw new Error('Production virtualized rows are not mounted');
+      const renderedRowsAttribute = list.getAttribute('data-rendered-rows');
+      const renderedRows = Number(renderedRowsAttribute);
+      const actualRows = list.querySelectorAll('[data-row]').length;
+      if (
+        renderedRowsAttribute === null ||
+        !Number.isSafeInteger(renderedRows) ||
+        renderedRows <= 0 ||
+        actualRows !== renderedRows ||
+        renderedRows > 40
+      )
+        throw new Error(
+          `Virtualized row count is invalid or unbounded: attribute=${renderedRowsAttribute}, actual=${actualRows}`,
+        );
       return (client.getQueryData<TMessage[]>([QueryKeys.messages, room]) ?? []).map(
         (m) => m.messageId,
       );
     };
     try {
       run.observe(inspect(), true);
-      while (latest.current.hasOlder) {
-        if (Date.now() - started > 120000) throw new Error('Traversal overall deadline exceeded');
+      while (latest.current.hasOlder && pages < maxPages) {
+        if (Date.now() - started > 30000) throw new Error('History-window test deadline exceeded');
         const before = latest.current.completedOlderRequest;
         if (!latest.current.loadOlder())
           throw new Error('Synthetic traversal could not start page');
@@ -98,16 +137,31 @@ function Room({
         } while (latest.current.completedOlderRequest === before && Date.now() < deadline);
         if (latest.current.completedOlderRequest === before || latest.current.loadOlderError)
           throw new Error('Synthetic page failed or timed out');
-        run.observe(inspect());
+        const ids = inspect();
+        run.observe(ids);
+        if (ids.length > 120) throw new Error('Message body cache exceeded 120');
+        pages++;
         await frame();
       }
       await pause(1050);
-      if (Date.now() - started > 120000) throw new Error('Traversal overall deadline exceeded');
+      if (pages !== maxPages) throw new Error('History-window test stopped before its page budget');
+      if (Date.now() - started > 30000) throw new Error('History-window test deadline exceeded');
+      const retainedBodies = inspect().length;
+      if (retainedBodies !== 120)
+        throw new Error(`History window did not reach the 120-body limit: ${retainedBodies}`);
       setTraversals((previous) => [
         ...previous,
-        { ...run.result(), started, elapsedMs: Date.now() - started, virtualized: true },
+        {
+          room,
+          olderPages: pages,
+          retainedBodies,
+          started,
+          elapsedMs: Date.now() - started,
+          virtualized: true,
+          fullCoverage: false,
+        },
       ]);
-      report('traversal complete');
+      report('history window complete');
     } catch (error) {
       setTraversals((previous) => [
         ...previous,
@@ -154,8 +208,8 @@ function Room({
   return (
     <Host.Provider value={{ room, messages: rows, streaming, busy }}>
       <div className="status">
-        <button disabled={busy || query.isLoading} onClick={() => void traverse()}>
-          Traverse 10000
+        <button disabled={busy || query.isLoading} onClick={() => void stressHistoryWindow()}>
+          Stress history window
         </button>
         <button disabled={busy} onClick={() => void stream()}>
           Stream
@@ -248,7 +302,9 @@ createRoot(document.getElementById('root')!).render(
   <Provider>
     <BrowserRouter>
       <QueryClientProvider client={client}>
-        <App />
+        <FixtureErrorBoundary>
+          <App />
+        </FixtureErrorBoundary>
       </QueryClientProvider>
     </BrowserRouter>
   </Provider>,
