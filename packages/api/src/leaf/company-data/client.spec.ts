@@ -9,7 +9,30 @@ function createFetch(responses: unknown[]) {
         params: { name: string; arguments: Record<string, unknown> };
       };
       calls.push({ name: request.params.name, args: request.params.arguments });
-      const result = responses.shift();
+      const response = responses.shift();
+      let result = response;
+      if (Array.isArray(response)) {
+        if (request.params.name === 'sop_smartio_list_forms') {
+          result = {
+            ok: true,
+            status: 200,
+            group_id: request.params.arguments.group_id,
+            count: response.length,
+            forms: response,
+          };
+        } else if (request.params.name === 'sop_smartio_list_submissions') {
+          result = {
+            ok: true,
+            status: 200,
+            group_id: request.params.arguments.group_id,
+            count: response.length,
+            filters: { group_id: request.params.arguments.group_id },
+            submissions: response,
+          };
+        } else {
+          result = response.map((row) => ({ ok: true, status: 200, ...row }))[0];
+        }
+      }
       return new Response(
         JSON.stringify({
           jsonrpc: '2.0',
@@ -150,12 +173,12 @@ describe('LeafCompanyFormClient', () => {
     });
   });
 
-  test('accepts a form shared with the Group and submission rows scoped by submitter Group', async () => {
+  test('accepts an object-shared form owned by another Group and scopes submissions by submitter', async () => {
     const { fetchImpl } = createFetch([
       [
         {
           group_id: null,
-          shared_with_groups: ['764', '1'],
+          shared_with_groups: [{ id: 764 }, '1'],
           thread_id: 'vendor-thread',
           form_id: 'vendor-form',
           label: 'Vendor Staff Registration Form',
@@ -166,7 +189,7 @@ describe('LeafCompanyFormClient', () => {
       [
         {
           group_id: '764',
-          form_group_id: null,
+          form_group_id: '765',
           thread_id: 'vendor-thread',
           form_id: 'vendor-form',
           id: 'vendor-submission',
@@ -213,6 +236,57 @@ describe('LeafCompanyFormClient', () => {
     await expect(client.readGroup('764')).rejects.toMatchObject({
       code: 'WIKI_FORM_INVENTORY_INCOMPLETE',
     });
+  });
+
+  test('fails closed when the source envelope count does not match its rows', async () => {
+    const { fetchImpl } = createFetch([
+      {
+        ok: true,
+        status: 200,
+        group_id: '764',
+        count: 1,
+        forms: [],
+      },
+    ]);
+    const client = new LeafCompanyFormClient(
+      'https://doc.leaf.com.my/api/ai/sop/mcp',
+      () => 'test-token',
+      fetchImpl,
+    );
+
+    await expect(client.readGroup('764')).rejects.toMatchObject({
+      code: 'WIKI_FORM_INVENTORY_INCOMPLETE',
+    });
+  });
+
+  test('does not import a broad company profile as an operating-hours form', async () => {
+    const { fetchImpl, calls } = createFetch([
+      [
+        {
+          group_id: '764',
+          thread_id: 'profile-thread',
+          form_id: 'profile-form',
+          label: 'Company Profile & Operating Details',
+          submission_count: 1,
+        },
+      ],
+      [{ ok: true, status: 200, thread_id: 'profile-thread', form_id: 'profile-form' }],
+    ]);
+    const client = new LeafCompanyFormClient(
+      'https://doc.leaf.com.my/api/ai/sop/mcp',
+      () => 'test-token',
+      fetchImpl,
+    );
+
+    await expect(client.readGroup('764')).resolves.toMatchObject({
+      catalog: [{ title: 'Company Profile & Operating Details' }],
+      forms: [],
+      submissions: [],
+    });
+    expect(calls.map(({ name }) => name)).toEqual([
+      'sop_smartio_list_forms',
+      'sop_smartio_get_form',
+    ]);
   });
 
   test('fails closed when the Wiki omits a form submission count', async () => {

@@ -39,10 +39,13 @@ function sourceGroupId(value: unknown): string | undefined {
 
 function visibleToGroup(form: Record<string, unknown>, groupId: string): boolean {
   if (sourceGroupId(form.group_id) === groupId) return true;
-  return (
-    Array.isArray(form.shared_with_groups) &&
-    form.shared_with_groups.some((sharedGroupId) => sourceGroupId(sharedGroupId) === groupId)
-  );
+  if (!Array.isArray(form.shared_with_groups)) return false;
+  return form.shared_with_groups.some((value) => {
+    if (typeof value === 'string' || typeof value === 'number')
+      return sourceGroupId(value) === groupId;
+    const sharedGroup = objectSchema.safeParse(value);
+    return sharedGroup.success && sourceGroupId(sharedGroup.data.id) === groupId;
+  });
 }
 
 function sourceId(value: unknown): string | undefined {
@@ -58,7 +61,7 @@ function requiredText(value: unknown): string | undefined {
 }
 
 function formTitle(form: Record<string, unknown>): string | undefined {
-  for (const key of ['title', 'form_title', 'form_name', 'name', 'label']) {
+  for (const key of ['label', 'title', 'form_title', 'form_name', 'name']) {
     const value = requiredText(form[key]);
     if (value) return value;
   }
@@ -94,6 +97,21 @@ function parseRows(result: z.infer<typeof rpcEnvelope>['result']): Record<string
     }
   }
   return output;
+}
+
+function sourceRows(value: unknown): Record<string, unknown>[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const output: Record<string, unknown>[] = [];
+  for (const item of value) {
+    const row = objectSchema.safeParse(item);
+    if (!row.success) return undefined;
+    output.push(row.data);
+  }
+  return output;
+}
+
+function validGroupEnvelope(row: Record<string, unknown>, groupId: string): boolean {
+  return row.ok === true && row.status === 200 && sourceGroupId(row.group_id) === groupId;
 }
 
 function kindForTitle(title: string): CompanyFormKind | undefined {
@@ -215,12 +233,20 @@ export class LeafCompanyFormClient {
   async readGroup(groupId: string): Promise<CompanyFormSnapshot> {
     if (!groupIdSchema.safeParse(groupId).success) throw new FoundationError('INVALID_WIKI_GROUP');
     const observedAt = new Date().toISOString();
-    const listedForms = await this.call('sop_smartio_list_forms', {
+    const listResponse = await this.call('sop_smartio_list_forms', {
       group_id: groupId,
       with_counts: true,
       limit: formLimit,
     });
+    if (listResponse.length !== 1 || !validGroupEnvelope(listResponse[0], groupId))
+      throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
+    const listEnvelope = listResponse[0];
+    const listedForms = sourceRows(listEnvelope.forms);
+    const listedCount = submissionCount(listEnvelope.count);
     if (
+      !listedForms ||
+      listedCount === undefined ||
+      listedCount !== listedForms.length ||
       listedForms.length >= formLimit ||
       !listedForms.every(
         (form) =>
@@ -241,17 +267,20 @@ export class LeafCompanyFormClient {
       if (!title || !threadId || !formId || count === undefined)
         throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
       const kind = title ? kindForTitle(title) : undefined;
-      const detail = await this.call('sop_smartio_get_form', {
+      const detailResponse = await this.call('sop_smartio_get_form', {
         thread_id: threadId,
         form_id: formId,
       });
+      const detail = detailResponse.length === 1 ? detailResponse[0] : undefined;
       if (
-        detail.length !== 1 ||
-        sourceId(detail[0].thread_id) !== threadId ||
-        sourceId(detail[0].form_id) !== formId
+        !detail ||
+        detail.ok !== true ||
+        detail.status !== 200 ||
+        sourceId(detail.thread_id) !== threadId ||
+        sourceId(detail.form_id) !== formId
       )
         throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
-      const schemaJson = serialize(detail[0]);
+      const schemaJson = serialize(detail);
       catalog.push({
         groupId,
         threadId,
@@ -285,23 +314,37 @@ export class LeafCompanyFormClient {
         complete = false;
         continue;
       }
-      const rows = await this.call('sop_smartio_list_submissions', {
+      const submissionResponse = await this.call('sop_smartio_list_submissions', {
         group_id: groupId,
         thread_id: form.threadId,
         form_id: form.formId,
         include_data: true,
         limit: submissionLimit,
       });
+      if (submissionResponse.length !== 1 || !validGroupEnvelope(submissionResponse[0], groupId))
+        throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
+      const submissionEnvelope = submissionResponse[0];
+      const rows = sourceRows(submissionEnvelope.submissions);
+      const returnedCount = submissionCount(submissionEnvelope.count);
+      const filters = objectSchema.safeParse(submissionEnvelope.filters);
+      if (
+        !rows ||
+        returnedCount === undefined ||
+        returnedCount !== rows.length ||
+        !filters.success ||
+        sourceGroupId(filters.data.group_id) !== groupId
+      )
+        throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
       if (rows.length !== form.submissionCount || rows.length >= submissionLimit) complete = false;
       const seenIds = new Set<string>();
       for (const row of rows) {
-        const submissionId = sourceId(row.submission_id ?? row.id);
+        const submissionId = sourceId(row.id) ?? sourceId(row.submission_id);
         const submittedAt = requiredText(row.submitted_at);
         const data = objectSchema.safeParse(row.data);
         if (
           sourceGroupId(row.group_id) !== groupId ||
-          sourceId(row.thread_id) !== form.threadId ||
-          sourceId(row.form_id) !== form.formId ||
+          (row.thread_id !== undefined && sourceId(row.thread_id) !== form.threadId) ||
+          (row.form_id !== undefined && sourceId(row.form_id) !== form.formId) ||
           !submissionId ||
           !submittedAt ||
           !Number.isFinite(Date.parse(submittedAt)) ||
