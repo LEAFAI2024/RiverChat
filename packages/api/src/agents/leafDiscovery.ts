@@ -1,7 +1,7 @@
 import { createToolSearch, toJsonSchema } from '@librechat/agents';
 import type { GenericTool, LCToolRegistry, LCTool } from '@librechat/agents';
 
-/** Defer request-authorized LEAF tools without changing their execution callbacks. */
+/** Keep the catalog available and defer LEAF execution tools without changing their callbacks. */
 export function discoverLeafTools(
   tools: GenericTool[],
   existingRegistry?: LCToolRegistry,
@@ -19,7 +19,11 @@ export function discoverLeafTools(
   const directTools: GenericTool[] = [];
   let deferred = false;
   for (const candidate of tools) {
-    if (!candidate.name.startsWith('leaf_') || !('schema' in candidate)) {
+    if (
+      candidate.name === 'leaf_capability_hub' ||
+      !candidate.name.startsWith('leaf_') ||
+      !('schema' in candidate)
+    ) {
       directTools.push(candidate);
       continue;
     }

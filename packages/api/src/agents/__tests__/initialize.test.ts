@@ -661,26 +661,27 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
         db,
       );
 
-      const names = [
-        'leaf_query_local_work_sql',
-        'leaf_capability_hub',
-        'leaf_save_note',
-        'leaf_search_notes',
-      ];
+      const deferredNames = ['leaf_query_local_work_sql', 'leaf_save_note', 'leaf_search_notes'];
+      const catalogName = 'leaf_capability_hub';
+      const names = [...deferredNames, catalogName];
       const installed: readonly GenericTool[] = result.tools;
       expect(result.toolRegistry).toBe(existingRegistry);
       expect(result.toolRegistry?.get(existingDefinition.name)).toEqual(existingDefinition);
       expect(result.hasDeferredTools).toBe(deferred);
-      expect(installed.filter((entry) => names.includes(entry.name))).toHaveLength(
-        registered && !deferred ? names.length : 0,
+      expect(installed.filter((entry) => deferredNames.includes(entry.name))).toHaveLength(
+        registered && !deferred ? deferredNames.length : 0,
+      );
+      expect(installed.filter((entry) => entry.name === catalogName)).toHaveLength(
+        registered ? 1 : 0,
       );
       expect(installed.filter((entry) => entry.name === 'tool_search')).toHaveLength(
         deferred ? 1 : 0,
       );
       expect(result.toolDefinitions?.filter((entry) => names.includes(entry.name))).toHaveLength(
-        deferred ? names.length : 0,
+        deferred ? deferredNames.length : 0,
       );
-      for (const name of names) {
+      expect(result.toolRegistry?.has(catalogName)).toBe(false);
+      for (const name of deferredNames) {
         if (deferred) {
           expect(result.toolRegistry?.get(name)).toMatchObject({ name, defer_loading: true });
           expect(result.toolDefinitions?.filter((entry) => entry.name === name)).toHaveLength(1);
@@ -704,7 +705,7 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
         expect(workPort).toHaveBeenCalledWith(input);
       }
       if (registered) {
-        const catalog = executors.find((entry) => entry.name === 'leaf_capability_hub')!;
+        const catalog = installed.find((entry) => entry.name === catalogName)!;
         expect(await catalog.invoke({ groupId: '764' })).toContain('rc.work.work-order.query');
         expect(catalogPort).toHaveBeenCalledWith('764');
       }

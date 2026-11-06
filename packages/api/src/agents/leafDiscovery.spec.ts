@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { tool } from '@librechat/agents/langchain/tools';
 import { MultiAgentGraph, Providers, toJsonSchema } from '@librechat/agents';
 import type { GenericTool } from '@librechat/agents';
+import { createLeafWorkAssistantTools, createWorkCatalogTool } from '../leaf/work/assistant-tools';
 import { bindLeafExecutionTools, resolveLeafExecutionTools } from '../leaf/work/execution-tools';
-import { createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
+import { describeWorkOrderCapability } from '../leaf/work/catalog';
 import { discoverLeafTools } from './leafDiscovery';
 
 function contextFor(result: ReturnType<typeof discoverLeafTools>, discoveredTools: string[] = []) {
@@ -44,6 +45,22 @@ it('discovers authorized tools without executing them or changing their schemas'
   expect(invoke).not.toHaveBeenCalled();
   expect(result.registry.has('leaf_unregistered_tool')).toBe(false);
   expect(tools[0]).toBe(work);
+});
+
+it('binds the catalog immediately while keeping Work SQL deferred', async () => {
+  const describe = jest.fn(async (groupId: string) => describeWorkOrderCapability(groupId, false));
+  const query = jest.fn();
+  const catalog = createWorkCatalogTool(describe, 4_000);
+  const result = discoverLeafTools([catalog, ...createLeafWorkAssistantTools(query, 4_000)]);
+  const context = contextFor(result);
+  const names = () =>
+    context.getToolsForBinding()?.flatMap((entry) => ('name' in entry ? [entry.name] : []));
+  expect(names()).toEqual(['leaf_capability_hub', 'tool_search']);
+  expect(describe).not.toHaveBeenCalled();
+  expect(await catalog.invoke({ groupId: '764' })).toContain('entry_date');
+  expect(describe).toHaveBeenCalledWith('764');
+  expect(result.registry.get('leaf_query_local_work_sql')?.defer_loading).toBe(true);
+  expect(query).not.toHaveBeenCalled();
 });
 
 it('keeps existing discovery attached to the same request registry and leaves other tools alone', () => {

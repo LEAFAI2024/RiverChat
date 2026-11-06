@@ -2660,7 +2660,7 @@ export async function initializeAgent(
     if (discovery.deferred) {
       appendAdditionalInstructions(
         agent,
-        'For LEAF tasks, work orders, facilities, SOPs, Notebook or WhatsApp operations, use tool_search with English search terms to find the authorized tool, then call it. Ordinary conversation needs no tools. Search results only discover tools; they do not execute an action or grant permission.',
+        'Use available tools directly. When a LEAF tool you need is not available, use tool_search with English search terms to discover it. Ordinary conversation needs no tools. Discovery does not execute an action or grant permission.',
       );
     }
   }
