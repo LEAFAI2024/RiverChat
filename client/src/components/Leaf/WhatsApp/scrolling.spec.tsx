@@ -769,8 +769,13 @@ test('failed message refresh keeps the reader position and exposes the real fail
   get.mockRejectedValueOnce(new Error('SYNTHETIC_MESSAGE_HTTP_FAILURE'));
   await refresh(view);
   expect(view.viewport().scrollTop).toBe(200);
-  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
-  expect(screen.getByRole('alert')).not.toHaveTextContent('SYNTHETIC_MESSAGE_HTTP_FAILURE');
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_sync_error);
+  expect(alert).not.toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(alert).not.toHaveTextContent('SYNTHETIC_MESSAGE_HTTP_FAILURE');
+  expect(view.viewport().querySelectorAll('li[data-message-id]')).toHaveLength(12);
+  fireEvent.click(screen.getByRole('button', { name: translation.com_ui_whatsapp_retry }));
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 });
 
 test.each(['chat', 'account'])(

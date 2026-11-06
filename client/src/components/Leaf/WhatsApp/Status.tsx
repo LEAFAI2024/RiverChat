@@ -20,7 +20,7 @@ export default function Status({
   loading?: boolean;
   error?: Error | null;
   retry?: () => void;
-  purpose?: 'request' | 'sync';
+  purpose?: 'request' | 'sync' | 'history-refresh';
 }) {
   const localize = useLocalize();
   if (error) {
@@ -31,18 +31,17 @@ export default function Status({
     const sessionInvalid = errorCode === 'SESSION_INVALID';
     const canRetry = retry && !nonRetryableErrorCodes.has(errorCode ?? '');
     const syncStatus = purpose === 'sync';
+    let messageKey: Parameters<typeof localize>[0];
+    if (sessionInvalid) messageKey = 'com_ui_whatsapp_session_required';
+    else if (migrationReadOnly) messageKey = 'com_ui_whatsapp_migration_read_only';
+    else if (syncStatus || purpose === 'history-refresh') messageKey = 'com_ui_whatsapp_sync_error';
+    else messageKey = 'com_ui_whatsapp_error';
     return (
       <div
         role={syncStatus ? 'status' : 'alert'}
         className={syncStatus ? 'space-y-1' : 'space-y-2 p-4'}
       >
-        <p>
-          {sessionInvalid
-            ? localize('com_ui_whatsapp_session_required')
-            : migrationReadOnly
-              ? localize('com_ui_whatsapp_migration_read_only')
-              : localize(syncStatus ? 'com_ui_whatsapp_sync_error' : 'com_ui_whatsapp_error')}
-        </p>
+        <p>{localize(messageKey)}</p>
         {errorCode === 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED' && (
           <p>{localize('com_ui_whatsapp_schema_error')}</p>
         )}

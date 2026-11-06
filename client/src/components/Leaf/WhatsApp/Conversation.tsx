@@ -1109,6 +1109,7 @@ export default function Conversation({
         <Status
           loading={messages.isLoading && messages.isFetching}
           error={messages.error}
+          purpose={messages.data && !paging.attempted ? 'history-refresh' : 'request'}
           retry={() => {
             if (paging.attempted) void loadEarlier();
             else void messages.refetch();
