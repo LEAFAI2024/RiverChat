@@ -360,7 +360,10 @@ test('reports incomplete captured work orders when there are no matches', async 
   expect(await screen.findByText('com_ui_leaf_work_order_search_incomplete')).toBeInTheDocument();
 });
 
-test('searches community contacts in the active conversation group and attaches the exact source reference', async () => {
+test.each([
+  ['Aaron Tan', 'aaron'],
+  ['林小明', '林'],
+])('finds contact %s by %s and attaches its exact group reference', async (legalName, query) => {
   mockContacts.mockReturnValue({
     data: {
       sourceLimit: 100,
@@ -368,7 +371,7 @@ test('searches community contacts in the active conversation group and attaches 
         {
           groupId: '764',
           leafUserId: '162088',
-          legalName: 'Aaron Tan',
+          legalName,
           email: 'aaron@example.test',
           phone: '+60123456789',
           roles: [{ name: 'Leaf Staff' }],
@@ -379,8 +382,8 @@ test('searches community contacts in the active conversation group and attaches 
   });
   setup();
 
-  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'aaron' } });
-  const contact = await screen.findByText('Aaron Tan');
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: query } });
+  const contact = await screen.findByText(legalName);
   expect(mockContacts).toHaveBeenCalledWith('user-1', '764');
   fireEvent.click(contact);
 
@@ -400,6 +403,7 @@ test('shows loading, empty, and error states for contact search', () => {
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_tasks' }));
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_contacts' }));
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_search_no_results');
+  expect(screen.getByText('com_ui_contacts_community_bounded 100')).toBeVisible();
 
   mockContacts.mockReturnValue({ error: new Error('contact read failed'), isLoading: false });
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_tasks' }));

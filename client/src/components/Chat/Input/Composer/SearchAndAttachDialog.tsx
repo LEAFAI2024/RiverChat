@@ -733,17 +733,23 @@ function ContactResults({
         {localize('com_ui_leaf_search_failed')}
       </p>
     );
+  const snapshotScope = contacts.data && (
+    <p className="text-text-secondary px-3 py-2 text-xs">
+      {localize('com_ui_contacts_community_bounded')} {contacts.data.sourceLimit}
+    </p>
+  );
   if (!matches.length)
     return showEmpty ? (
-      <p role="status" className="text-text-secondary p-4 text-sm">
-        {localize('com_ui_leaf_search_no_results')}
-      </p>
+      <>
+        {snapshotScope}
+        <p role="status" className="text-text-secondary p-4 text-sm">
+          {localize('com_ui_leaf_search_no_results')}
+        </p>
+      </>
     ) : null;
   return (
     <>
-      <p className="text-text-secondary px-3 py-2 text-xs">
-        {localize('com_ui_contacts_community_bounded')} {contacts.data?.sourceLimit}
-      </p>
+      {snapshotScope}
       <ul className="divide-y">
         {matches.map((contact) => {
           const name =
