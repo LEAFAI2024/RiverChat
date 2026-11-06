@@ -6,6 +6,8 @@ import {
   defaultAppearance,
   darkAppearanceDefaults,
   themeAppearanceProperties,
+  libreChatTheme,
+  resolveTheme,
 } from './registry';
 import { defaultTheme } from './themes/default';
 import { darkTheme } from './themes/dark';
@@ -71,11 +73,14 @@ describe.each([
     expect(tokens).toHaveLength(171);
   });
 
-  it('resolves every registry color to the runtime theme value', () => {
+  it('resolves every registry color to the built-in runtime theme value', () => {
+    const { colors } = resolveTheme(libreChatTheme, isDark ? 'dark' : 'light');
     const drift = tokens.flatMap((token) => {
       const property = `--${token.slice(4)}`;
       const actual = resolve(property, isDark);
-      return actual === theme[token] ? [] : [`${property}: css ${actual}, runtime ${theme[token]}`];
+      return actual === colors[token]
+        ? []
+        : [`${property}: css ${actual}, runtime ${colors[token]}`];
     });
 
     expect(drift).toEqual([]);
@@ -114,6 +119,7 @@ const colorAliases: Array<[string, string]> = [
   ['--field-fill', '--surface-primary'],
   ['--field-text', '--text-primary'],
   ['--checkbox-fill', '--surface-primary'],
+  ['--surface-sidebar', '--surface-primary'],
 ];
 
 describe('the stock color aliases', () => {

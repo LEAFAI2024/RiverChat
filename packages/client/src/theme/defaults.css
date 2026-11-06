@@ -193,7 +193,7 @@ html {
   --border-menu: var(--border-light);
   --surface-composer: var(--surface-chat);
   --surface-search: var(--surface-secondary);
-  --surface-sidebar: var(--surface-primary-alt);
+  --surface-sidebar: var(--surface-primary);
   --focus-control: var(--gray-800);
   --border-disabled: var(--gray-200);
   --status-success: var(--green-700);
@@ -503,7 +503,7 @@ html {
   --border-menu: var(--border-light);
   --surface-composer: var(--surface-chat);
   --surface-search: var(--surface-secondary);
-  --surface-sidebar: var(--surface-primary-alt);
+  --surface-sidebar: var(--surface-primary);
   --focus-control: var(--gray-100);
   --border-disabled: var(--gray-650);
   --status-success: var(--green-300);
