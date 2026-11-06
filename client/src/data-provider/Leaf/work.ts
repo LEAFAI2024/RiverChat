@@ -14,6 +14,7 @@ import type {
   LeafWorkPage,
   LeafWorkAttemptsResponse,
   LeafWorkCaptureAttempt,
+  LeafSystemWorkOrderTasksResponse,
 } from 'librechat-data-provider';
 import { captureLeafSession, isLeafSessionCurrent, subscribeLeafSession } from './session';
 
@@ -425,6 +426,98 @@ export function useLeafWorkOrderReferences(
         Number.isSafeInteger(workOrderId) &&
         workOrderId > 0 &&
         isValidWorkPageRequest(offset, limit) &&
+        isLeafSessionCurrent(captureLeafSession(accountId)),
+      retry: false,
+      keepPreviousData: false,
+      cacheTime: 0,
+      refetchOnWindowFocus: false,
+    },
+  );
+}
+
+export function useLeafSystemWorkOrderTasks(
+  accountId: string,
+  groupId: string | undefined,
+  workOrderId: number,
+  enabled = true,
+  offset = 0,
+  limit = 25,
+) {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const clear = () => queryClient.removeQueries([QueryKeys.leafSystemWorkOrderTasks, accountId]);
+    const unsubscribe = subscribeLeafSession(clear);
+    return () => {
+      unsubscribe();
+      queryClient.removeQueries([
+        QueryKeys.leafSystemWorkOrderTasks,
+        accountId,
+        groupId,
+        workOrderId,
+      ]);
+    };
+  }, [accountId, groupId, queryClient, workOrderId]);
+  return useQuery<LeafSystemWorkOrderTasksResponse, Error>(
+    [QueryKeys.leafSystemWorkOrderTasks, accountId, groupId, workOrderId, offset, limit],
+    async () => {
+      if (!groupId || !Number.isSafeInteger(workOrderId) || workOrderId < 1)
+        throw new Error('LEAF_WORK_ORDER_ID_REQUIRED');
+      if (!isValidWorkPageRequest(offset, limit) || limit > 25)
+        throw new Error('LEAF_WORK_PAGE_INVALID');
+      const session = captureLeafSession(accountId);
+      if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+      const result = await dataService.getLeafSystemWorkOrderTasks(
+        groupId,
+        workOrderId,
+        limit,
+        offset,
+      );
+      if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+      if (
+        !result ||
+        typeof result !== 'object' ||
+        result.scope !== 'authorized_group_system_captures' ||
+        (result.sourceCompleteness !== 'complete' &&
+          result.sourceCompleteness !== 'not_established') ||
+        result.groupId !== groupId ||
+        result.workOrderId !== workOrderId ||
+        !Array.isArray(result.tasks) ||
+        !isValidWorkPage(result.page, offset, limit, 'tasks', result.tasks.length) ||
+        result.tasks.some((task) => {
+          if (
+            !task ||
+            task.scope !== 'authorized_group_system_captures' ||
+            task.groupId !== groupId ||
+            !Number.isSafeInteger(task.taskId) ||
+            task.taskId < 1 ||
+            !isRecord(task.sourcePayload) ||
+            !Array.isArray(task.sourcePayload.ai_subtasks)
+          )
+            return true;
+          const sourceTask = task.sourcePayload.ai_tasks;
+          if (!isRecord(sourceTask) || sourceTask.ai_tasks_id !== task.taskId) return true;
+          return !task.sourcePayload.ai_subtasks.some(
+            (subtask) =>
+              isRecord(subtask) &&
+              Number.isSafeInteger(subtask.ai_subtasks_id) &&
+              Number(subtask.ai_subtasks_id) > 0 &&
+              subtask.ai_tasks_id === task.taskId &&
+              subtask.id_work_order === workOrderId,
+          );
+        })
+      )
+        throw new Error('LEAF_WORK_ORDER_REFERENCE_SCOPE_MISMATCH');
+      return result;
+    },
+    {
+      enabled:
+        enabled &&
+        !!accountId &&
+        !!groupId &&
+        Number.isSafeInteger(workOrderId) &&
+        workOrderId > 0 &&
+        isValidWorkPageRequest(offset, limit) &&
+        limit <= 25 &&
         isLeafSessionCurrent(captureLeafSession(accountId)),
       retry: false,
       keepPreviousData: false,

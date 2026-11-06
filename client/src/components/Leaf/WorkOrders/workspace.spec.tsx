@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { dataService, PermissionTypes, Permissions, QueryKeys } from 'librechat-data-provider';
-import type { WorkOrderRecord, LeafWorkTask, TMessage } from 'librechat-data-provider';
+import type { WorkOrderRecord, TMessage } from 'librechat-data-provider';
 import WorkOrders, {
   OrdersList,
   WorkOrderForm,
@@ -94,6 +94,7 @@ jest.mock('librechat-data-provider', () => ({
     leafWorkOrder: 'leafWorkOrder',
     leafWorkTasks: 'leafWorkTasks',
     leafWorkOrderReferences: 'leafWorkOrderReferences',
+    leafSystemWorkOrderTasks: 'leafSystemWorkOrderTasks',
   },
   dataService: {
     createWorkOrder: jest.fn(),
@@ -105,6 +106,7 @@ jest.mock('librechat-data-provider', () => ({
     assignWorkOrderAssignees: jest.fn(),
     getWorkOrderDetail: jest.fn(),
     getLeafWorkOrderReferences: jest.fn(),
+    getLeafSystemWorkOrderTasks: jest.fn(),
   },
 }));
 
@@ -125,6 +127,7 @@ const assignees = jest.mocked(dataService.getWorkOrderAssignees);
 const assign = jest.mocked(dataService.assignWorkOrderAssignees);
 const detail = jest.mocked(dataService.getWorkOrderDetail);
 const references = jest.mocked(dataService.getLeafWorkOrderReferences);
+const systemOrderTasks = jest.mocked(dataService.getLeafSystemWorkOrderTasks);
 const source = { groupId: '764', sourceReadAt: '2026-10-07T09:00:00Z' };
 const categoryOptions = [
   {
@@ -224,6 +227,14 @@ beforeEach(() => {
       page: { unit: 'tasks', offset, limit, total: 0, hasMore: false },
       tasks: [],
     }));
+  systemOrderTasks.mockImplementation(async (groupId, workOrderId, limit, offset) => ({
+    scope: 'authorized_group_system_captures',
+    sourceCompleteness: 'complete',
+    groupId,
+    workOrderId,
+    page: { unit: 'tasks', offset, limit, total: 0, hasMore: false },
+    tasks: [],
+  }));
   Element.prototype.scrollIntoView = jest.fn();
   Element.prototype.hasPointerCapture = jest.fn();
   Element.prototype.releasePointerCapture = jest.fn();
@@ -924,45 +935,6 @@ it('shows source start and due date/time without using read time for missing dat
   expect(table).not.toHaveTextContent(source.sourceReadAt);
 });
 
-const linkedTask: LeafWorkTask = {
-  capture_id: 'relationship-test-capture',
-  group_id: '764',
-  task_id: 2061,
-  name: 'Repair',
-  status: 'pending',
-  task_payload: {},
-  source_payload: null,
-  source_tool: 'get_ai_task_details',
-  source_read_at: '2026-10-08T00:00:00Z',
-  captured_at: '2026-10-08T00:00:01Z',
-  completeness: 'bounded_exact_id',
-  subtask_count: 3,
-  subtasks_may_be_truncated: true,
-  subtasks: [
-    {
-      subtask_id: 12,
-      work_order_id: 1164,
-      source_order: 0,
-      payload: {},
-      payload_integrity: 'verified',
-    },
-    {
-      subtask_id: 13,
-      work_order_id: 1164,
-      source_order: 1,
-      payload: {},
-      payload_integrity: 'verified',
-    },
-    {
-      subtask_id: 14,
-      work_order_id: 999,
-      source_order: 2,
-      payload: {},
-      payload_integrity: 'verified',
-    },
-  ],
-};
-
 it.each([false, true])(
   'links exact Task and matching Subtasks in list/detail (%s)',
   async (showDetail) => {
@@ -973,13 +945,29 @@ it.each([false, true])(
       orders: [order],
     });
     detail.mockResolvedValue({ ...source, order });
-    references.mockResolvedValue({
-      completeness: 'bounded_captured_references',
-      linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+    systemOrderTasks.mockResolvedValue({
+      scope: 'authorized_group_system_captures',
+      sourceCompleteness: 'not_established',
       groupId: '764',
       workOrderId: 1164,
       page: { unit: 'tasks', offset: 0, limit: 25, total: 1, hasMore: false },
-      tasks: [linkedTask],
+      tasks: [
+        {
+          scope: 'authorized_group_system_captures',
+          sourceCompleteness: 'not_established',
+          groupId: '764',
+          taskId: 2061,
+          sourceReadAt: '2026-10-08T00:00:00Z',
+          sourcePayload: {
+            ai_tasks: { ai_tasks_id: 2061, name: 'Repair' },
+            ai_subtasks: [
+              { ai_tasks_id: 2061, ai_subtasks_id: 12, id_work_order: 1164 },
+              { ai_tasks_id: 2061, ai_subtasks_id: 13, id_work_order: 1164 },
+              { ai_tasks_id: 2061, ai_subtasks_id: 14, id_work_order: 999 },
+            ],
+          },
+        },
+      ],
     });
     setup(undefined, !showDetail, showDetail);
     expect(
@@ -990,7 +978,7 @@ it.each([false, true])(
       '/tasks/764/2061?subtask=12',
       '/tasks/764/2061?subtask=13',
     ]);
-    expect(screen.getByText('com_ui_leaf_work_order_links_partial')).toBeVisible();
+    expect(screen.getByText('com_ui_wo_task_links_incomplete')).toBeVisible();
     if (!showDetail)
       expect(
         within(screen.getAllByRole('row')[1]).getAllByRole('link', {
@@ -1002,22 +990,49 @@ it.each([false, true])(
 
 it('keeps orders usable when relation reads fail without claiming no links', async () => {
   list.mockResolvedValue({ ...source, completeness: 'source_limited', limit: 50, orders: [order] });
-  references.mockRejectedValue(new Error('RELATION_READ_FAILED'));
+  systemOrderTasks.mockRejectedValue(new Error('RELATION_READ_FAILED'));
   setup(undefined, true);
   expect(await screen.findByText('com_ui_wo_task_links_error')).toBeVisible();
   expect(screen.getByRole('link', { name: 'Site inspection' })).toBeVisible();
-  expect(screen.queryByText('com_ui_wo_task_links_empty')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_wo_task_links_empty_complete')).not.toBeInTheDocument();
+});
+
+it('does not present an incomplete Group snapshot as a confirmed empty relationship result', async () => {
+  list.mockResolvedValue({ ...source, completeness: 'source_limited', limit: 50, orders: [order] });
+  systemOrderTasks.mockResolvedValue({
+    scope: 'authorized_group_system_captures',
+    sourceCompleteness: 'not_established',
+    groupId: '764',
+    workOrderId: 1164,
+    page: { unit: 'tasks', offset: 0, limit: 25, total: 0, hasMore: false },
+    tasks: [],
+  });
+  setup(undefined, true);
+  expect(await screen.findByText('com_ui_wo_task_links_incomplete')).toBeVisible();
+  expect(screen.queryByText('com_ui_wo_task_links_empty_complete')).not.toBeInTheDocument();
 });
 
 it('rejects a relation response for another Group instead of linking it', async () => {
   list.mockResolvedValue({ ...source, completeness: 'source_limited', limit: 50, orders: [order] });
-  references.mockResolvedValue({
-    completeness: 'bounded_captured_references',
-    linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+  systemOrderTasks.mockResolvedValue({
+    scope: 'authorized_group_system_captures',
+    sourceCompleteness: 'complete',
     groupId: '9',
     workOrderId: 1164,
     page: { unit: 'tasks', offset: 0, limit: 25, total: 1, hasMore: false },
-    tasks: [linkedTask],
+    tasks: [
+      {
+        scope: 'authorized_group_system_captures',
+        sourceCompleteness: 'complete',
+        groupId: '9',
+        taskId: 2061,
+        sourceReadAt: '2026-10-08T00:00:00Z',
+        sourcePayload: {
+          ai_tasks: { ai_tasks_id: 2061, name: 'Repair' },
+          ai_subtasks: [{ ai_tasks_id: 2061, ai_subtasks_id: 12, id_work_order: 1164 }],
+        },
+      },
+    ],
   });
   setup(undefined, true);
   expect(await screen.findByText('com_ui_wo_task_links_error')).toBeVisible();

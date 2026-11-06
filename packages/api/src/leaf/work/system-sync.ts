@@ -874,7 +874,7 @@ export class LeafSystemWorkSync {
       groupId,
       workOrderId,
       tasks,
-      page: { limit, offset, total, hasMore: offset + tasks.length < total },
+      page: { unit: 'tasks', limit, offset, total, hasMore: offset + tasks.length < total },
     };
   }
 

@@ -291,6 +291,13 @@ export const leafSystemWorkTasks = (
   if (status) params.set('status', status);
   return `${BASE_URL}/api/auth/leaf/work/system/tasks/${encodeURIComponent(groupId)}?${params}`;
 };
+export const leafSystemWorkOrderTasks = (
+  groupId: string,
+  workOrderId: number,
+  limit: number,
+  offset: number,
+) =>
+  `${BASE_URL}/api/auth/leaf/work/system/orders/${encodeURIComponent(groupId)}/${encodeURIComponent(String(workOrderId))}/tasks?limit=${limit}&offset=${offset}`;
 export const leafWorkSubtask = (groupId: string, taskId: number, subtaskId: number) =>
   `${leafWorkTask(groupId, taskId)}/subtasks/${encodeURIComponent(String(subtaskId))}`;
 export const leafTaskConversations = (groupId: string, taskId: number, limit = 25, offset = 0) =>

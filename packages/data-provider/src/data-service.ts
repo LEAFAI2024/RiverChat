@@ -12,6 +12,7 @@ import type {
   LeafWorkTask,
   LeafSystemWorkTask,
   LeafSystemWorkTasksResponse,
+  LeafSystemWorkOrderTasksResponse,
   LeafTaskMutationRequest,
   LeafTaskMutationResponse,
   LeafTaskConversationsResponse,
@@ -557,6 +558,13 @@ export const getLeafSystemWorkTasks = (
   offset: number,
 ): Promise<LeafSystemWorkTasksResponse> =>
   request.get(endpoints.leafSystemWorkTasks(groupId, query, status, limit, offset));
+export const getLeafSystemWorkOrderTasks = (
+  groupId: string,
+  workOrderId: number,
+  limit: number,
+  offset: number,
+): Promise<LeafSystemWorkOrderTasksResponse> =>
+  request.get(endpoints.leafSystemWorkOrderTasks(groupId, workOrderId, limit, offset));
 export const updateLeafWorkTask = (
   groupId: string,
   taskId: number,

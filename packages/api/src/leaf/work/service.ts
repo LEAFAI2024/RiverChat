@@ -189,6 +189,26 @@ export class LeafWorkService {
     );
   }
 
+  async systemTasksForWorkOrder(
+    context: AuthContext,
+    groupId: string,
+    workOrderId: number,
+    input: { limit: number; offset: number },
+  ): Promise<object> {
+    if (
+      !/^[1-9]\d*$/.test(groupId) ||
+      !Number.isSafeInteger(Number(groupId)) ||
+      !Number.isSafeInteger(workOrderId) ||
+      workOrderId < 1
+    )
+      throw new FoundationError('INVALID_WORK_ID');
+    const systemWork = this.systemWork;
+    if (!systemWork) throw new FoundationError('WORK_STORE_UNAVAILABLE');
+    return this.store.withAuthorizedGroupRead(context, groupId, (db) =>
+      systemWork.tasksForWorkOrder(groupId, workOrderId, input.limit, input.offset, db),
+    );
+  }
+
   /** Backfill verified summaries for already captured Task references when Task discovery is offline. */
   async syncCapturedWorkOrders(
     context: AuthContext,

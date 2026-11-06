@@ -1,8 +1,13 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@librechat/client';
-import { useLeafWorkOrderReferences } from '~/data-provider/Leaf/work';
+import type { LeafWorkObject } from 'librechat-data-provider';
+import { useLeafSystemWorkOrderTasks } from '~/data-provider/Leaf/work';
 import useLocalize from '~/hooks/useLocalize';
+
+function isRecord(value: unknown): value is LeafWorkObject {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 
 export default function TaskLinks({
   accountId,
@@ -15,7 +20,7 @@ export default function TaskLinks({
 }) {
   const localize = useLocalize();
   const [offset, setOffset] = useState(0);
-  const result = useLeafWorkOrderReferences(accountId, groupId, workOrderId, true, offset);
+  const result = useLeafSystemWorkOrderTasks(accountId, groupId, workOrderId, true, offset);
   if (result.isError)
     return (
       <div role="alert">
@@ -26,38 +31,50 @@ export default function TaskLinks({
       </div>
     );
   if (!result.data) return <p role="status">{localize('com_ui_loading')}</p>;
-  const { tasks, page } = result.data;
+  const { tasks, page, sourceCompleteness } = result.data;
+  const linkedTasks = tasks.flatMap((task) => {
+    const sourceSubtasks = task.sourcePayload.ai_subtasks;
+    const children = Array.isArray(sourceSubtasks)
+      ? sourceSubtasks.filter(
+          (subtask): subtask is LeafWorkObject =>
+            isRecord(subtask) &&
+            subtask.ai_tasks_id === task.taskId &&
+            subtask.id_work_order === workOrderId,
+        )
+      : [];
+    const sourceTask = task.sourcePayload.ai_tasks;
+    const taskName = isRecord(sourceTask) ? sourceTask.name : undefined;
+    return children.length ? [{ task, children, taskName }] : [];
+  });
   return (
     <div className="space-y-2 text-sm">
-      {page.total === 0 && <p>{localize('com_ui_wo_task_links_empty')}</p>}
-      {tasks.map((task) => (
-        <div key={task.capture_id} className="space-y-1">
+      {sourceCompleteness === 'not_established' && (
+        <p className="text-text-secondary">{localize('com_ui_wo_task_links_incomplete')}</p>
+      )}
+      {page.total === 0 && sourceCompleteness === 'complete' && (
+        <p>{localize('com_ui_wo_task_links_empty_complete')}</p>
+      )}
+      {linkedTasks.map(({ task, children, taskName }) => (
+        <div key={task.taskId} className="space-y-1">
           <Link
             className="font-medium underline underline-offset-4"
-            to={`/tasks/${encodeURIComponent(groupId)}/${task.task_id}`}
+            to={`/tasks/${encodeURIComponent(groupId)}/${task.taskId}`}
           >
-            {localize('com_ui_leaf_work_task_id', { id: String(task.task_id) })}
-            {task.name ? `: ${task.name}` : ''}
+            {localize('com_ui_leaf_work_task_id', { id: String(task.taskId) })}
+            {typeof taskName === 'string' ? `: ${taskName}` : ''}
           </Link>
           <ul className="space-y-1">
-            {task.subtasks
-              .filter((subtask) => subtask.work_order_id === workOrderId)
-              .map((subtask) => (
-                <li key={subtask.subtask_id}>
-                  <Link
-                    className="underline underline-offset-4"
-                    to={`/tasks/${encodeURIComponent(groupId)}/${task.task_id}?subtask=${subtask.subtask_id}`}
-                  >
-                    {localize('com_ui_leaf_work_subtask_id', { id: String(subtask.subtask_id) })}
-                  </Link>
-                </li>
-              ))}
+            {children.map((subtask) => (
+              <li key={String(subtask.ai_subtasks_id)}>
+                <Link
+                  className="underline underline-offset-4"
+                  to={`/tasks/${encodeURIComponent(groupId)}/${task.taskId}?subtask=${subtask.ai_subtasks_id}`}
+                >
+                  {localize('com_ui_leaf_work_subtask_id', { id: String(subtask.ai_subtasks_id) })}
+                </Link>
+              </li>
+            ))}
           </ul>
-          {task.subtasks_may_be_truncated && (
-            <p className="text-text-secondary">
-              {localize('com_ui_leaf_work_order_links_partial')}
-            </p>
-          )}
         </div>
       ))}
       {(offset > 0 || page.hasMore) && (

@@ -42,6 +42,14 @@ function fixture(authenticated = true) {
     tasks: [],
     page: { unit: 'tasks', limit: 25, offset: 0, total: 0, hasMore: false },
   });
+  const systemTasksForWorkOrder = jest.fn().mockResolvedValue({
+    scope: 'authorized_group_system_captures',
+    sourceCompleteness: 'complete',
+    groupId: '764',
+    workOrderId: 1142,
+    tasks: [],
+    page: { unit: 'tasks', limit: 25, offset: 0, total: 0, hasMore: false },
+  });
   const conversationsForTask = jest.fn().mockResolvedValue({
     page: { unit: 'conversations', limit: 25, offset: 0, total: 1, hasMore: false },
     conversations: [
@@ -160,7 +168,14 @@ function fixture(authenticated = true) {
       linkConversationTask,
       unlinkConversationTask,
     },
-    work: { captureExactIds, startGroupSync, syncCapturedWorkOrders, systemTask, systemTasks },
+    work: {
+      captureExactIds,
+      startGroupSync,
+      syncCapturedWorkOrders,
+      systemTask,
+      systemTasks,
+      systemTasksForWorkOrder,
+    },
   } as unknown as LeafHttpOptions;
   const app = express();
   app.use(express.json());
@@ -171,6 +186,7 @@ function fixture(authenticated = true) {
     getTask,
     systemTask,
     systemTasks,
+    systemTasksForWorkOrder,
     conversationsForTask,
     getWorkOrder,
     capturedWorkOrder,
@@ -193,6 +209,31 @@ function fixture(authenticated = true) {
 }
 
 describe('authenticated bounded work HTTP routes', () => {
+  test('reads exact shared Task relationships for one authorized Group Work Order', async () => {
+    const { app, systemTasksForWorkOrder } = fixture();
+    const response = await request(app).get(
+      '/api/auth/leaf/work/system/orders/764/1142/tasks?limit=10&offset=20',
+    );
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      scope: 'authorized_group_system_captures',
+      groupId: '764',
+      workOrderId: 1142,
+      sourceCompleteness: 'complete',
+      page: { unit: 'tasks', limit: 25, offset: 0 },
+    });
+    expect(systemTasksForWorkOrder).toHaveBeenCalledWith(owner, '764', 1142, {
+      limit: 10,
+      offset: 20,
+    });
+    expect(
+      (await request(app).get('/api/auth/leaf/work/system/orders/0764/1142/tasks')).status,
+    ).toBe(400);
+    expect(
+      (await request(app).get('/api/auth/leaf/work/system/orders/764/1142/tasks?limit=26')).status,
+    ).toBe(400);
+  });
+
   test('reads paged Group Tasks using the shared snapshot route and query filters', async () => {
     const { app, systemTasks } = fixture();
     systemTasks.mockResolvedValueOnce({
@@ -211,6 +252,7 @@ describe('authenticated bounded work HTTP routes', () => {
       page: { unit: 'tasks', limit: 20, offset: 50 },
     });
     expect(systemTasks).toHaveBeenCalledWith(owner, '764', {
+      assignment: 'mine',
       limit: 20,
       offset: 50,
       query: 'leak',

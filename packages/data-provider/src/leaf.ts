@@ -252,6 +252,15 @@ export interface LeafSystemWorkTasksResponse {
   page: LeafWorkPage;
 }
 
+export interface LeafSystemWorkOrderTasksResponse {
+  scope: 'authorized_group_system_captures';
+  sourceCompleteness: 'complete' | 'not_established';
+  groupId: string;
+  workOrderId: number;
+  tasks: LeafSystemWorkTask[];
+  page: LeafWorkPage;
+}
+
 export type LeafTaskEditorValue = Pick<
   LeafWorkTask,
   'group_id' | 'task_id' | 'name' | 'task_payload'

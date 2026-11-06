@@ -37,6 +37,7 @@ export enum QueryKeys {
   leafWorkTask = 'leafWorkTask',
   leafSystemWorkTask = 'leafSystemWorkTask',
   leafSystemWorkTasks = 'leafSystemWorkTasks',
+  leafSystemWorkOrderTasks = 'leafSystemWorkOrderTasks',
   leafTaskConversations = 'leafTaskConversations',
   leafWorkOrder = 'leafWorkOrder',
   leafWorkOrderReferences = 'leafWorkOrderReferences',

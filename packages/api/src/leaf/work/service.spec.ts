@@ -43,7 +43,11 @@ describe('LeafWorkService bounded batch', () => {
       scope: 'authorized_group_system_captures',
       page: { unit: 'tasks', total: 0 },
     });
-    expect(tasks).toHaveBeenCalledWith('764', input, db);
+    expect(tasks).toHaveBeenCalledWith(
+      '764',
+      { ...input, leafUserId: context.leafUserId },
+      db,
+    );
     await expect(service.systemTasks(context, '0764', input)).rejects.toThrow('INVALID_WORK_ID');
     expect(tasks).toHaveBeenCalledTimes(1);
   });
@@ -79,6 +83,35 @@ describe('LeafWorkService bounded batch', () => {
     await expect(service.systemTask(context, '764', 2124)).rejects.toThrow('database unavailable');
     expect(getTask).not.toHaveBeenCalled();
     await expect(service.systemTask(context, '0764', 2124)).rejects.toThrow('INVALID_WORK_ID');
+  });
+  test('reads shared Work Order relationships only inside the authorized Group scope', async () => {
+    const db = { query: jest.fn() };
+    const withAuthorizedGroupRead = jest
+      .fn()
+      .mockRejectedValueOnce(new FoundationError('PERMISSION_DENIED'))
+      .mockImplementation((_context, _groupId, read) => read(db));
+    const tasksForWorkOrder = jest.fn().mockResolvedValue({
+      groupId: '764',
+      workOrderId: 1142,
+      tasks: [],
+    });
+    const service = new LeafWorkService(
+      { withAuthorizedGroupRead } as unknown as LeafWorkStore,
+      null,
+      null,
+      { tasksForWorkOrder } as unknown as LeafSystemWorkSync,
+    );
+    await expect(
+      service.systemTasksForWorkOrder(context, '764', 1142, { limit: 25, offset: 0 }),
+    ).rejects.toThrow('PERMISSION_DENIED');
+    expect(tasksForWorkOrder).not.toHaveBeenCalled();
+    await expect(
+      service.systemTasksForWorkOrder(context, '764', 1142, { limit: 25, offset: 0 }),
+    ).resolves.toMatchObject({ groupId: '764', workOrderId: 1142 });
+    expect(tasksForWorkOrder).toHaveBeenCalledWith('764', 1142, 25, 0, db);
+    await expect(
+      service.systemTasksForWorkOrder(context, '0764', 1142, { limit: 25, offset: 0 }),
+    ).rejects.toThrow('INVALID_WORK_ID');
   });
   test('counts only verified source entry dates from local captures without a live client', async () => {
     const task = (id: number, entryDate: string | null, integrity = 'verified') =>

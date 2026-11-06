@@ -662,6 +662,27 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
     }),
   );
   router.get(
+    '/work/system/orders/:groupId/:workOrderId/tasks',
+    options.requireAuth,
+    handle(async (req, res) => {
+      if (!options.work) throw new FoundationError('WORK_STORE_UNAVAILABLE');
+      const groupId = workPathId.safeParse(req.params.groupId);
+      const workOrderId = workPathId.safeParse(req.params.workOrderId);
+      if (!groupId.success || !workOrderId.success) throw new FoundationError('INVALID_WORK_ID');
+      const page = parseWorkPage(req.query);
+      if (page.limit > 25) throw new FoundationError('INVALID_WORK_SEARCH');
+      sendBoundedWorkJson(
+        res,
+        await options.work.systemTasksForWorkOrder(
+          await context(req),
+          groupId.data,
+          Number(workOrderId.data),
+          page,
+        ),
+      );
+    }),
+  );
+  router.get(
     '/work/tasks/:groupId/:taskId',
     options.requireAuth,
     handle(async (req, res) => {

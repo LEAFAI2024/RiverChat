@@ -582,7 +582,11 @@ describe('system-owned work sync', () => {
     };
     const query = jest.fn(async (sql: string) => {
       if (sql.includes('COUNT(*)::text AS total')) return { rows: [{ total: '1' }] };
-      if (sql.includes('SELECT task_id::text AS task_id')) return { rows: [row] };
+      if (
+        sql.includes('SELECT task_id::text AS task_id') &&
+        sql.includes('source_json,source_hash')
+      )
+        return { rows: [row] };
       if (sql.includes('FROM leaf_foundation.work_system_sync_runs'))
         return {
           rows: [
@@ -707,5 +711,69 @@ describe('system-owned work sync', () => {
       expect(sql).toContain("subtask->>'ai_tasks_id'=task_id::text");
       expect(sql).toContain("jsonb_typeof(subtask->'id_work_order')='number'");
     }
+  });
+
+  it('returns only a hash-verified Task whose source payload has the exact Group and Work Order IDs', async () => {
+    const sourcePayload = {
+      ai_tasks: { ai_tasks_id: 2061, id_group: 764, name: 'Verify repair' },
+      ai_subtasks: [
+        { ai_subtasks_id: 9646, ai_tasks_id: 2061, id_work_order: 1110, status: 'pending' },
+      ],
+    };
+    const sourceJson = JSON.stringify(sourcePayload);
+    const sourceHash = createHash('sha256').update(sourceJson).digest('hex');
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('COUNT(*)::text AS total')) return { rows: [{ total: '1' }] };
+      if (sql.includes('SELECT task_id FROM leaf_foundation.work_system_tasks'))
+        return { rows: [{ task_id: '2061' }] };
+      if (sql.includes('SELECT source_json,source_hash,source_read_at'))
+        return {
+          rows: [{ source_json: sourceJson, source_hash: sourceHash, source_read_at: new Date() }],
+        };
+      if (sql.includes('FROM leaf_foundation.work_system_sync_runs'))
+        return {
+          rows: [
+            {
+              status: 'completed',
+              task_total: 1,
+              order_total: 1,
+              task_captured: 1,
+              order_captured: 1,
+              stored_tasks: '1',
+              stored_tasks_with_normalized_subtasks: '1',
+              stored_orders: '1',
+              stored_orders_with_assignees: '1',
+            },
+          ],
+        };
+      return { rows: [] };
+    });
+    const sync = new LeafSystemWorkSync(
+      { query } as unknown as Pool,
+      'tenant',
+      {} as LeafWorkClient,
+      {} as LeafWorkOrderMcpReader,
+    );
+
+    const result = await sync.tasksForWorkOrder('764', 1110, 25, 0);
+
+    expect(result).toMatchObject({
+      scope: 'authorized_group_system_captures',
+      sourceCompleteness: 'complete',
+      groupId: '764',
+      workOrderId: 1110,
+      page: { unit: 'tasks', total: 1, hasMore: false },
+      tasks: [
+        {
+          groupId: '764',
+          taskId: 2061,
+          sourcePayload: {
+            ai_tasks: { ai_tasks_id: 2061 },
+            ai_subtasks: [{ ai_subtasks_id: 9646, id_work_order: 1110 }],
+          },
+        },
+      ],
+    });
+    expect(query.mock.calls.some(([sql]) => sql.includes('active=true'))).toBe(true);
   });
 });
