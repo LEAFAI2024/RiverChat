@@ -222,9 +222,16 @@ function AccountContacts({ userId }: { userId: string }) {
   const accounts = useWhatsAppAccounts(userId);
   const [chosenId, setChosenId] = useState<string>();
   const available = accounts.data?.accounts ?? [];
+  const assignedPrivateAccounts = available.filter(
+    (account) =>
+      account.kind === 'personal' &&
+      'assignedToCurrentUser' in account &&
+      account.assignedToCurrentUser === true,
+  );
   const candidate =
     available.find((account) => account.id === chosenId)?.id ??
     available.find((account) => account.id === accounts.data?.preferredAccountId)?.id ??
+    (assignedPrivateAccounts.length === 1 ? assignedPrivateAccounts[0].id : undefined) ??
     (available.length === 1 ? available[0].id : undefined);
   const selected =
     accounts.active && !accounts.isError

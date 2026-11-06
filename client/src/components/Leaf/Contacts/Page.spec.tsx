@@ -636,6 +636,24 @@ test('logout hides list/detail immediately and cannot reuse contacts on a fresh 
   expect(get.mock.calls.filter(([url]) => String(url).includes('/contacts?'))).toHaveLength(2);
 });
 
+test('loads the assigned private number when several accounts have no preferred account', async () => {
+  const assignedPrivate = { ...personal, assignedToCurrentUser: true };
+  const get = serve(page, {
+    ...accounts,
+    accounts: [second, assignedPrivate],
+    preferredAccountId: undefined,
+  });
+  mount();
+
+  expect(await screen.findByRole('button', { name: /Work supplier/ })).toBeInTheDocument();
+  expect(screen.getByRole('combobox', { name: 'WhatsApp account' })).toHaveTextContent(
+    personal.label,
+  );
+  expect(
+    get.mock.calls.filter(([url]) => String(url).includes('/contacts?')).map(([url]) => url),
+  ).toEqual([expect.stringContaining('/accounts/personal%2Fa/contacts?')]);
+});
+
 test('company contacts keep the exact chat when one contact belongs to two chats', async () => {
   const company: WhatsAppAccount = {
     ...personal,
