@@ -17,7 +17,7 @@
 | 模块 | 现在可以确认的功能/变化 | 实现、接通与验收状态 |
 |---|---|---|
 | M05 Work Orders / Hub 探索 | K 在 33090 对 Hillcrest 指定日期查询工单并取得结果 | 一次查询首次返回 INVALID_WORK_SQL，重试后取得结果。统筹查明原因为单一 SELECT 尾部分号被包进子查询，SQLite 拒绝该结构；D3 正在修复，修正版尚未上线。不能把一次重试成功写成 Hub 完整验收 |
-| M08 WhatsApp / Agent 边界 | 发行基线说明内置 LEAF Agent 不注册 WhatsApp 账号、聊天、联系人或消息查询工具；用户仍可经已认证页面操作，摘要与点选音讯转录各自独立 | 以发行版 [WhatsApp 专篇](modules/whatsapp.md) 和源码核对为准；不恢复较早目录中已被后续基线撤回的 WhatsApp Agent 查询能力 |
+| M08 WhatsApp / Agent | 33090 source revision `fe0a9f9` 定义公司 WhatsApp 只读工具 `leaf_company_whatsapp_lines/chats/messages`。读取限于当前对话 LEAF Group 中分配给用户、身份已验证且允许接收的公司号码及已捕获内容；只读工具不能发送消息。旧结论“Agent 无 WhatsApp 查询工具”已更正 | 工具实现、READ 权限/Group scope 检查与注册分支已在该 source 核对；实际 image/source 绑定、运行中 Agent 工具清单、真实账号读权限与端到端验收仍待确认。摘要和点选音讯转录仍为独立流程 |
 | M01–M18 其他功能 | 模块详情与工作流继续以发行版现存 [Module Catalog](module-catalog.md)、[Capability Matrix](capability-matrix.md) 和各模块专篇为准 | 本次没有重扫全部模块代码，不改变既有实现/接通状态；若无新同版证据，验收标签保持原状 |
 
 ## 尚未完成

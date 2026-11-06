@@ -163,10 +163,33 @@ manifest宣告`assets/index.CBO2malA.js`的SHA256為`f6418089e904c52fb49258390be
 | 项目 | 最新回报 | 可证明范围 |
 |---|---|---|
 | API image | sha256:9aa40afebcde2003dd330dabfa395b53b11fae56007bc998722523dfebc62366 | 统筹指定的本机 33090 快照 |
-| Source revision | fe0a9f928549492e8d93299d01fabf5fa8f2767a，parent 0596be3b74d3d4aa7c29d5ed44e00d87001254b3 | 统筹称仅加入 K 的 Hub 工单探索；本窗口未独立核验 image provenance 或 diff |
+| Source revision | fe0a9f928549492e8d93299d01fabf5fa8f2767a，parent 0596be3b74d3d4aa7c29d5ed44e00d87001254b3 | 含 Hub 工单探索及公司 WhatsApp Agent 只读工具；本窗口核对了 WhatsApp source，但未独立核验 image provenance |
 | Runtime/API/路由 | 启动器 RUNTIME_READY，API healthy；/login、/email、/work-orders HTTP 200 | 证明服务健康与路由可响应，不证明各页面/功能通过 |
 | Hub 日期工单查询 | K 在 Hillcrest 指定日期查询取得结果；首次 SQL 返回 INVALID_WORK_SQL，重试成功 | 一次查询路径取得结果；不代表其它日期/筛选条件或 Hub 试点完整验收 |
 | 已知故障 | 单一 SELECT 末尾分号被包入子查询，SQLite 因该 SQL 结构拒绝 | K 回报 D3 正在修复；修正版尚未上线，故障根因/修复不作为已验收功能 |
 | 仍待验收 | P0 正式页面、Email 私人 Memory/MCP、Hub 试点 | 均未完成对应功能与使用者验收 |
 
 此前 0596be3 的 API image sha256:b1ded761f8086f0a4357b8860371dd0048fa5d9645e093468d8c97adf5652340 是前一时间点，不再标为最新。以上均为 BB NEW 2 转报，本窗口未操作 33090、浏览器、数据库、模型或服务。
+
+
+## E09 2026-11-07 更正：公司 WhatsApp Agent 只读工具
+
+统筹补充 33090 对应 source revision `fe0a9f928549492e8d93299d01fabf5fa8f2767a` 的 WhatsApp 工具定义与注册位置。此前旧盘点把“Agent 无 WhatsApp 查询工具”写成当前结论，现由本节更正；E08 其余部署、Hub 与待验收边界保持不变。
+
+### 源码确认
+
+- `packages/api/src/leaf/whatsapp/assistant-tools.ts` 定义 `leaf_company_whatsapp_lines`、`leaf_company_whatsapp_chats`、`leaf_company_whatsapp_messages`。直接只读工具只访问分配给当前用户的已验证公司号码及已捕获数据；messages 支持搜索、时间窗口和 cursor 分页，不提供发送/回复操作。
+- `packages/api/src/leaf/login/runtime.ts` 仅在 `LEAF_WHATSAPP_COMPANY_LINES_ENABLED=true` 且当前认证 scope 有有效 Group 时装配 read port；执行时再检查 `LEAF_WHATSAPP READ`、runtime ready 及请求 Group 属于当前对话 scope。`packages/api/src/leaf/whatsapp/runtime.ts` 进一步限制为当前用户在该 Group 已获指派、公司号码身份已验证且接收政策启用的号码。
+- `packages/api/src/agents/initialize.ts` 按 action/read port 选择注册路径。普通 read port 注册只读工具；action port 存在时走治理工具路径，并要求 `endpoints.agents.toolApproval.enabled=true`。
+- 同提交还包含初始化与运行范围测试用例，但本窗口未运行测试。source 中存在代码/测试不证明 33090 image 实际包含该提交，也不证明真实帐号可成功读取。
+
+### 状态与待补证据
+
+| 维度 | 状态 | 证据边界 |
+|---|---|---|
+| 实现 | 已确认（source） | `fe0a9f9` 有三个 company-line 工具定义与 read/action 注册分支；仅限公司 line，不是个人 WhatsApp 通用查询 |
+| 接通 | 源码链路已确认；运行部署待核 | READ 权限、当前对话 Group、用户指派、验证身份与接收政策都参与限制；未独立核对 image/source manifest |
+| 测试 | 测试用例存在，未执行 | 初始化用例覆盖注册条件；runtime 用例覆盖越权 Group 拒绝；不能登记为本窗口通过 |
+| 验收 | 待验收 | 需同一部署版本中检查 Agent 实际工具清单；用获授权公司账号验证列号→聊天→消息分页读取，并验证无权 Group/未指派号码失败及撤权生效 |
+
+仅修正 Agent 查询能力的描述；WhatsApp 页面、摘要、音讯转录、发送审批、provider 连接及其它模块的原验收状态不随本节升级。

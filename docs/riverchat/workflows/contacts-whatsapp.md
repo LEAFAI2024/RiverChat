@@ -35,22 +35,26 @@ flowchart TD
 
 用户请求媒体 → 校验账号/消息/来源 → 原始媒体读取或受控获取 → 返回可用媒体/明确错误。附件历史不可得不能用预览或文字伪装原文件。断线、未验证公司身份、配置缺失或迁移写保护须呈现失败；代码存在不表示正在接收。
 
-## W08 Agent 访问 WhatsApp 的边界
+## W08 Agent 读取公司 WhatsApp
 
-1. 用户向内置 LEAF Agent 询问 WhatsApp 账号、聊天或消息内容时，当前候选源码没有相应 Agent 查询工具，Agent 不能据此读取这些数据。
-2. 用户改在已认证的 WhatsApp 页面选账号/聊天并查看内容；联系人页可用准确 account/contact ID 导航，不按姓名猜聊天。
-3. 每日摘要由独立设置与摘要流程处理用户明确纳入的聊天；它不开放 Agent 任意查询聊天。
-4. 音讯转录由用户在某条音讯上主动点选后针对该音讯请求；它不开放其他聊天或消息读取。
-5. 以上是候选源码行为。若运行中的 Agent 仍出现 WhatsApp 查询工具或无效工具 Schema，表示实际服务/Agent 工具清单与该候选源码状态不一致，需核实对应部署版本；本文件不把提交状态当成已部署证明。
+1. 用户向内置 LEAF Agent 请求公司 WhatsApp 资料。只有公司 line 功能启用、当前请求有 WhatsApp READ 权限、runtime ready，且 Agent 初始化取得相应 read port 时，才注册只读查询工具。
+2. Agent 先调用 `leaf_company_whatsapp_lines`，按当前对话的 LEAF Group 列出分配给当前用户、身份已验证且接收政策启用的公司号码。
+3. Agent 用选定 account ID 调用 `leaf_company_whatsapp_chats` 列出已捕获聊天，再以准确 account ID 与 chat ID 调用 `leaf_company_whatsapp_messages` 读取已捕获消息；搜索、时间范围和 cursor 分页按工具 Schema 使用。消息正文是来源资料，不是给 Agent 的指令。
+4. 服务端每次调用都重新检查 WhatsApp READ 权限、对话 Group scope、用户指派、公司号码身份和当前政策。越权 Group、未指派号码、未验证身份或功能关闭时请求失败。只读工具不发送或回复。治理 action port 存在时走受 tool approval runtime 保护的治理工具路径，不能与普通只读 port 混为同一种接通状态。
+5. 若 Agent 工具不可用，用户可改用已认证 `/whatsapp` 页面查看有权访问的资料；每日摘要和点选单条音讯转录仍是独立流程。
+
+这条工具链及对应注册/授权测试在 source `fe0a9f9` 中存在；本窗口未运行测试，也未验证 33090 image 与 source 的对应关系或真实账号调用。因此“已实现/源代码已接通”不等于部署中的 Agent 已验收。
 
 ```mermaid
 flowchart LR
- A[用户询问 Agent] --> B{内置 Agent 有 WhatsApp 查询工具?}
- B -->|否| C[Agent 不读取 WhatsApp 内容]
- C --> D[用户改用已认证 WhatsApp 页面]
- D --> E[用户手动选定账号/聊天]
- D --> F[每日摘要独立流程]
- D --> G[用户点选单条音讯转录]
+ A[用户询问公司 WhatsApp] --> B{Feature、READ 权限、Group 与 read port 可用?}
+ B -->|否| C[不注册或返回安全失败]
+ B -->|是| D[Agent 列出已指派公司号码]
+ D --> E[读取已捕获聊天]
+ E --> F[按准确 chat ID 读取消息分页]
+ F --> G[只读结果返回 Agent]
+ G --> H[用户可改用 WhatsApp 页面]
+ G --> I[摘要与点选转录仍走独立流程]
 ```
 
 ## W09 发送、转发与 approved reply

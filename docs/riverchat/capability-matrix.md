@@ -98,13 +98,13 @@ SmartIO 的 task 是表单编辑任务，不能自动当作 PMS Task/Subtask。
 
 Task 与工单的详细能力见 [Tasks](modules/tasks.md)、[Subtasks](modules/subtasks.md)、[Work Orders](modules/work-orders.md) 和 [Workflow](workflows/task-work-order.md)。当前系统同步不再按旧版接口阻挡描述；准确工单详情不再按旧版 summary_only 描述；AI主查询改为系统库存SQL。只更新这些领域，其余集成状态尚未重验。未读取生产同步ledger、未调用远端、未执行真实写入或浏览器验收。
 
-## Contacts / WhatsApp 源码状态更正（2026-10-22）
+## Contacts / WhatsApp 源码状态更正（历史快照：2026-10-22；Agent 状态已于 2026-11-07 更新）
 
-详细见 [Contacts](modules/contacts.md)、[WhatsApp](modules/whatsapp.md) 与 [Workflow](workflows/contacts-whatsapp.md)。以下记录候选提交 `ec4bf5fd839899aaba85f51c24774b0861476a70` 的源码状态，不是线上启用证明。
+详细见 [Contacts](modules/contacts.md)、[WhatsApp](modules/whatsapp.md) 与 [Workflow](workflows/contacts-whatsapp.md)。本段来源记录是候选提交 `ec4bf5fd839899aaba85f51c24774b0861476a70` 的历史盘点，不是线上启用证明；Agent 查询项以本表更新状态及 E09 当前 source 核对为准。
 
 | 能力 | 当前代码状态 | 接通/验收边界 |
 |---|---|---|
-| Agent 查询 | 内置 LEAF Agent 不注册 WhatsApp 账号、聊天或消息读取工具；初始化会排除残留的旧 WhatsApp 工具 | 源码可确认；运行中的 API 是否已更新仍需部署版本与实测确认 |
+| Agent 查询 | 可条件注册 `leaf_company_whatsapp_lines/chats/messages`，只读当前对话 Group 中已指派且验证过的公司号码及已捕获聊天/消息；治理 action port 走需启用 approval runtime 的治理工具分支 | fe0a9f9 source 中实现 READ 权限、当前 Group scope、号码指派/身份与接收政策检查；正式 image/source 关联、实际 Agent 工具清单、真实账号及越权拒绝仍待部署验收 |
 | 用户手动收发 | 已认证 WhatsApp 页面经受权限保护的 API 读取及发送；发送有内容绑定、幂等键和结果回查 | 需 WhatsApp 连接可用；发送结果不确定时先查状态，不能盲目重发 |
 | 每日摘要 | 摘要设置、按日生成/保存与 worker 为独立流程；只处理用户明确纳入摘要的聊天 | 独立于 Agent 查询；须按账号设置、同意、来源与模型配置验收 |
 | 音讯转录 | 用户在具体音讯上点选后，页面读取该音讯并请求转录 | 用户触发且针对选定音讯；不开放任意聊天/消息查询 |
