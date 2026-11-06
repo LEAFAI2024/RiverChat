@@ -9,6 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@librechat/client';
+import type { ReactNode } from 'react';
 import type {
   WhatsAppChatFilter,
   WhatsAppChatSort,
@@ -117,12 +118,16 @@ export default function Chats({
   live,
   selectedId,
   select,
+  title,
+  connectionIndicator,
 }: {
   userId: string;
   accountId: string;
   live?: boolean;
   selectedId?: string;
   select: (chat: WhatsAppChat) => void;
+  title?: string;
+  connectionIndicator?: ReactNode;
 }) {
   const localize = useLocalize();
   const [search, setSearch] = useState('');
@@ -163,32 +168,44 @@ export default function Chats({
       aria-label={localize('com_ui_whatsapp_chats')}
     >
       <div className="shrink-0">
-        <div className="mx-3 mt-2 mb-1 flex items-center gap-2">
-          <Search aria-hidden="true" className="text-text-secondary size-4 shrink-0" />
-          <Input
-            ref={input}
-            type="text"
-            role="searchbox"
-            value={search}
-            aria-label={localize('com_ui_whatsapp_search_chats')}
-            placeholder={localize('com_ui_whatsapp_search_placeholder')}
-            className="h-8 min-w-0 flex-1"
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          {search.length > 0 && (
-            <Button
-              variant="section-action"
-              size="icon-xs"
-              className="shrink-0"
-              aria-label={localize('com_ui_clear_search')}
-              onClick={() => {
-                setSearch('');
-                input.current?.focus();
-              }}
-            >
-              <X aria-hidden="true" className="size-4" />
-            </Button>
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 px-3">
+          {title && (
+            <h1 className="col-start-1 row-start-1 hidden py-2 text-sm font-semibold md:block">
+              {title}
+            </h1>
           )}
+          {connectionIndicator && (
+            <div role="status" className="col-start-2 row-start-1 justify-self-end">
+              {connectionIndicator}
+            </div>
+          )}
+          <div className="col-start-1 row-start-1 mt-2 mb-1 flex items-center gap-2 md:col-span-2 md:row-start-2">
+            <Search aria-hidden="true" className="text-text-secondary size-4 shrink-0" />
+            <Input
+              ref={input}
+              type="text"
+              role="searchbox"
+              value={search}
+              aria-label={localize('com_ui_whatsapp_search_chats')}
+              placeholder={localize('com_ui_whatsapp_search_placeholder')}
+              className="h-8 min-w-0 flex-1"
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            {search.length > 0 && (
+              <Button
+                variant="section-action"
+                size="icon-xs"
+                className="shrink-0"
+                aria-label={localize('com_ui_clear_search')}
+                onClick={() => {
+                  setSearch('');
+                  input.current?.focus();
+                }}
+              >
+                <X aria-hidden="true" className="size-4" />
+              </Button>
+            )}
+          </div>
         </div>
         <div
           className="flex flex-wrap items-center gap-1 px-3 pb-1"

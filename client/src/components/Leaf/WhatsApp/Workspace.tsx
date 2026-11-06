@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Menu } from 'lucide-react';
 import { isAxiosError } from 'axios';
-import { Button } from '@librechat/client';
+import { Button, TooltipAnchor } from '@librechat/client';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import type { WhatsAppAccount, WhatsAppChat } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
@@ -79,14 +79,7 @@ function Inbox({
     isWhatsAppSessionInvalid(connection.error) || isWhatsAppSessionInvalid(features.error)
       ? 'com_ui_whatsapp_session_required'
       : connectionDisplayCopy[connectionDisplay];
-  const connectionTone = {
-    connecting: 'bg-surface-secondary text-text-secondary',
-    connected: 'bg-status-success-subtle text-status-success',
-    reconnecting: 'bg-surface-secondary text-text-secondary',
-    disconnecting: 'bg-surface-secondary text-text-secondary',
-    disconnected: 'bg-surface-destructive/10 text-text-destructive',
-    unavailable: 'bg-surface-secondary text-text-secondary',
-  }[connectionDisplay];
+  const connectionLabel = localize(connectionCopy);
   const connectionDotTone = {
     connecting: 'bg-text-secondary',
     connected: 'bg-status-success',
@@ -101,22 +94,23 @@ function Inbox({
         <div
           className={`${chat || requestedChatId ? 'hidden md:flex' : 'flex'} md:border-border-light relative min-h-0 min-w-0 flex-col overflow-hidden md:col-start-1 md:row-span-2 md:row-start-1 md:border-r`}
         >
-          <h1 className="hidden shrink-0 px-3 py-2 text-sm font-semibold md:block">
-            {localize('com_ui_whatsapp_title')}
-          </h1>
-          {(features.data?.connections === true || features.isError) && (
-            <p
-              role="status"
-              aria-live="polite"
-              className={`mx-3 mb-2 flex shrink-0 items-center gap-2 rounded-full px-2.5 py-1 text-xs font-medium ${connectionTone}`}
-            >
-              <span aria-hidden="true" className={`size-1.5 rounded-full ${connectionDotTone}`} />
-              {localize(connectionCopy)}
-            </p>
-          )}
           <Chats
             userId={userId}
             accountId={account.id}
+            title={localize('com_ui_whatsapp_title')}
+            connectionIndicator={
+              (features.data?.connections === true || features.isError) && (
+                <TooltipAnchor
+                  description={connectionLabel}
+                  side="bottom"
+                  tabIndex={0}
+                  className="flex size-7 items-center justify-center"
+                >
+                  <span aria-hidden="true" className={`size-2 rounded-full ${connectionDotTone}`} />
+                  <span className="sr-only">{connectionLabel}</span>
+                </TooltipAnchor>
+              )
+            }
             selectedId={chat?.id}
             select={(selectedChat) => {
               clearContactLink();

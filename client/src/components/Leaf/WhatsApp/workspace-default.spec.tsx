@@ -598,12 +598,17 @@ test.each([
     const status = text.closest('[role="status"]');
     expect(status).toBeInTheDocument();
     expect(status).toHaveTextContent(translation[copyKey]);
+    expect(text).toHaveClass('sr-only');
+    expect(status?.parentElement).toContainElement(
+      screen.getByRole('heading', { name: translation.com_ui_whatsapp_title }),
+    );
     const disconnected = phase === 'stopped' && !desiredRunning;
     if (!disconnected)
       expect(status).not.toHaveTextContent(translation.com_ui_whatsapp_connection_disconnected);
-    if (connected) expect(status).toHaveClass('bg-status-success-subtle');
-    else if (disconnected) expect(status).toHaveClass('bg-surface-destructive/10');
-    else expect(status).toHaveClass('bg-surface-secondary');
+    const dot = status?.querySelector('[aria-hidden="true"]');
+    if (connected) expect(dot).toHaveClass('bg-status-success');
+    else if (disconnected) expect(dot).toHaveClass('bg-text-destructive');
+    else expect(dot).toHaveClass('bg-text-secondary');
   },
 );
 
