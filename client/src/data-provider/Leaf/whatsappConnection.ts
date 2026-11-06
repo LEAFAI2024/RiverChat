@@ -213,7 +213,7 @@ export function useWhatsAppConnection(
           return 2000;
         }
         if (query.state.status === 'error') {
-          if (retryWhatsAppRead(0, query.state.error) && !recovery.attempted) {
+          if (retryWhatsAppRead(0, query.state.error)) {
             recovery.scheduled = true;
             return statusRecoveryInterval;
           }

@@ -202,11 +202,13 @@ test('QR data is fetched only by the explicit includeQr query', async () => {
   expect(get).toHaveBeenCalledWith(`${base}/connection?includeQr=true`, expect.anything());
 });
 
-test('connection status gets one delayed recovery read after a transient error', async () => {
+test('connection status keeps recovering after repeated transient errors', async () => {
   const failure = transientError('WHATSAPP_STATUS_SERVER_FAILED');
   const get = jest
     .spyOn(axios, 'get')
     .mockResolvedValueOnce({ data: { connection: stopped } })
+    .mockRejectedValueOnce(failure)
+    .mockRejectedValueOnce(failure)
     .mockRejectedValueOnce(failure)
     .mockRejectedValueOnce(failure)
     .mockResolvedValue({ data: { connection: connected } });
@@ -216,10 +218,13 @@ test('connection status gets one delayed recovery read after a transient error',
   await tick();
   await waitFor(() => expect(result.current.error).toBe(failure));
   await tick(6000);
-  await waitFor(() => expect(result.current.data).toEqual(connected));
-  expect(get).toHaveBeenCalledTimes(4);
-  await tick();
+  await waitFor(() => expect(result.current.error).toBe(failure));
   expect(get).toHaveBeenCalledTimes(5);
+  await tick(5000);
+  await waitFor(() => expect(result.current.data).toEqual(connected));
+  expect(get).toHaveBeenCalledTimes(6);
+  await tick();
+  expect(get).toHaveBeenCalledTimes(7);
 });
 
 test('a later connection error also gets one recovery read after the previous read recovered', async () => {
