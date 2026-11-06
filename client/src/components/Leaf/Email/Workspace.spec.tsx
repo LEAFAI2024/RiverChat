@@ -185,7 +185,7 @@ it('shows Roundcube only after its exact-origin handshake confirms the owner mai
   });
 
   await waitFor(() => expect(frame).toHaveClass('visible'));
-  expect(screen.getByText('owner@example.test')).toBeInTheDocument();
+  expect(screen.queryByText('owner@example.test')).not.toBeInTheDocument();
 });
 
 it('posts the one-time ticket from a frame with its own origin policy, leaving the app document unchanged', async () => {
