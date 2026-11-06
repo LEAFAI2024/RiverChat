@@ -155,3 +155,18 @@ manifest宣告`assets/index.CBO2malA.js`的SHA256為`f6418089e904c52fb49258390be
 4. E06其餘缺項不因backup候選合入自動解除：AccessRight/MCP live、Task同步時效、Tencent gate、Voice與其他模組驗收仍維持原有未確認／阻塞標籤。
 
 本批在精確`c702e0a55`基準的任務專用臨時worktree只追加E07；純文檔typecheck/功能測試不適用。本窗口交付提交不代表候選已發布。
+
+## E08 2026-11-07 33090 最新 API 与 Hub 工单探索（BB NEW 2）
+
+本节补充比 2026-11-07 0596be3 快照更新的本机 API 回报；E01–E07 均保留各自时间点，不以本节覆盖历史。
+
+| 项目 | 最新回报 | 可证明范围 |
+|---|---|---|
+| API image | sha256:9aa40afebcde2003dd330dabfa395b53b11fae56007bc998722523dfebc62366 | 统筹指定的本机 33090 快照 |
+| Source revision | fe0a9f928549492e8d93299d01fabf5fa8f2767a，parent 0596be3b74d3d4aa7c29d5ed44e00d87001254b3 | 统筹称仅加入 K 的 Hub 工单探索；本窗口未独立核验 image provenance 或 diff |
+| Runtime/API/路由 | 启动器 RUNTIME_READY，API healthy；/login、/email、/work-orders HTTP 200 | 证明服务健康与路由可响应，不证明各页面/功能通过 |
+| Hub 日期工单查询 | K 在 Hillcrest 指定日期查询取得结果；首次 SQL 返回 INVALID_WORK_SQL，重试成功 | 一次查询路径取得结果；不代表其它日期/筛选条件或 Hub 试点完整验收 |
+| 已知故障 | 单一 SELECT 末尾分号被包入子查询，SQLite 因该 SQL 结构拒绝 | K 回报 D3 正在修复；修正版尚未上线，故障根因/修复不作为已验收功能 |
+| 仍待验收 | P0 正式页面、Email 私人 Memory/MCP、Hub 试点 | 均未完成对应功能与使用者验收 |
+
+此前 0596be3 的 API image sha256:b1ded761f8086f0a4357b8860371dd0048fa5d9645e093468d8c97adf5652340 是前一时间点，不再标为最新。以上均为 BB NEW 2 转报，本窗口未操作 33090、浏览器、数据库、模型或服务。

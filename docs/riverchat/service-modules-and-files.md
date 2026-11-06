@@ -89,3 +89,7 @@ M01–M17已各有模組詳情，Subtask另有專篇，W01–W24流程文件已�
 ## 2026-10-20 部署／驗收追蹤
 
 [驗收證據帳本](governance/verification-status.md)已記錄統籌提供的正式API/web/admin digest、Task前端hash、局部Tasks/WhatsApp實測、歷史同步425/120與UI100的口徑，以及測試阻塞和AccessRight/MCP等待補證據。沒有以原始碼存在或容器healthy代替整體驗收。
+
+## 2026-11-07 本机功能更新
+
+本页原有M01–M18服务、文件与权限索引继续保留。当前33090版本及Hub日期工单探索的有限变化见[功能更新快照](current-function-update-2026-11-07.md)；该回报不能替代各模块同版验收。

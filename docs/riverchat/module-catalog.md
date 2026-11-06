@@ -1,6 +1,6 @@
 # Module Catalog
 
-基础盘点：2026-10-12；M04/M05/M06/M07/M08/M09/M11/M12/M13/M14/M15 复查：2026-10-17。范围与状态定义见 [总目录](README.md)。下列相对路径均指当前工作区。表格保留源碼盤點狀態；目前僅取得部分Tasks/WhatsApp讀取實測回報，範圍與部署識別見[2026-10-20驗收帳本](governance/verification-status.md)，不得擴大為整模組已驗收。
+基础盘点：2026-10-12；M04/M05/M06/M07/M08/M09/M11/M12/M13/M14/M15 复查：2026-10-17。范围与状态定义见 [总目录](README.md)。下列相对路径均指当前工作区。表格保留源碼盤點狀態；目前僅取得部分Tasks/WhatsApp讀取實測回報，範圍與部署識別見[2026-10-20驗收帳本](governance/verification-status.md)，不得擴大為整模組已驗收；2026-11-07本機有限更新見[更新快照](current-function-update-2026-11-07.md)。
 
 ## 模块与核心 Sub Module
 
@@ -12,7 +12,7 @@
 | M02 | 对话组织：S01 Projects；S02 Prompts；S03 Bookmarks；S04 分享 | Project、提示词、书签、分享组件 | 为聊天组织资料与指令；不自动关联 PMS 工作 | 已实现；各功能权限与部署待验收 |
 | M03 | LEAF Access：S01 登录；S02 Group；S03 对话范围；S04 缓存/草稿；S05 权限刷新 | 登录、GroupSwitch、Drafts；`/api/auth/leaf` | 服务器绑定身份与当前对话 Group，约束所有 LEAF 工具 | 已实现；授权源与当前部署待验收；缓存不授权业务写入 |
 | M04 | Tasks：S01 捕获/搜索；S02 TaskDetail；S03 Subtasks；S04 工单引用；S05 聊天关联 | `/tasks`、`/tasks/:groupId/:taskId`、Related work | `LEAF_TASKS READ` 下由 `leaf_query_local_work_sql` 读取系统 Group 库存；Task/Subtask 中的 Work Order ID 仅为关联编号 | 页面/API/只读 SQL 与两种同步已实现；账号 UI 快照和系统库存分开，完整性须逐次核实；关联编号不授予工单明细权限 |
-| M05 | Work Orders：S01 列表/筛选；S02 詳情；S03 创建/更新；S04 分类；S05 指派；S06 TaskLinks | `/work-orders` 与准确 ID 详情 | `LEAF_WORK_ORDERS READ` 下读系统工单来源或 PMS 准确 full detail；跨表关系还需 Task 来源 | 专用读写 API 已实现；列表保留分页元数据，准确详情返回 full；指派另需 `ASSIGN_USER`；UI全量遍历及写入待验收 |
+| M05 | Work Orders：S01 列表/筛选；S02 詳情；S03 创建/更新；S04 分类；S05 指派；S06 TaskLinks | `/work-orders` 与准确 ID 详情 | `LEAF_WORK_ORDERS READ` 下读系统工单来源或 PMS 准确 full detail；跨表关系还需 Task 来源 | 专用读写 API 已实现；列表保留分页元数据，准确详情返回 full；指派另需 `ASSIGN_USER`；UI全量遍历及写入待验收。Hub日期探索方面，K回報首次查询 INVALID_WORK_SQL、重试取得结果；分号包装问题待D3修复且未上线；完整Hub流程仍待验收 |
 | M06 | To-Do：S01 个人待办；S02 完成/取消；S03 Recurring；S04 执行记录 | `/todos`；一次性/重复视图，复用 SchedulePanel | Recurring Schedule 可指定 Agent 与指令并记录执行；一次性待办唤醒未接通 | 一次性儲存/編輯已實現，通知wake缺正式接線；Recurring獨立走Schedule，實際執行待驗收 |
 | M07 | Notebook：S01 笔记；S02 层级分类；S03 归档/恢复/删除；S04 Daily Log | `/notebook`、My Notes/Daily Log；`/api/notebook` | `leaf_save_note`、`leaf_search_notes`；Daily Log 保存有限来源资料 | 已实现；daily.ts 已有生成逻辑；自动每日启用状态待核对 |
 | M08 | WhatsApp：S01 连接/接收；S02 聊天/消息；S03 搜索；S04 群组；S05 媒体/上传；S06 手动发送/转发；S07 摘要/转文字 | `/whatsapp`；`/api/auth/leaf/whatsapp` | 内置 LEAF Agent 不注册 WhatsApp 账号/聊天/消息查询工具；摘要与用户点选音讯转录为独立流程；人工发送经已认证页面/API | 页面/API/worker 与公司line-data接线存在；真实连接、provider、消息收发仍须对应部署验收 |
