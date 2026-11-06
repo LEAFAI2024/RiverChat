@@ -2,8 +2,6 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import EmailSettings from './EmailSettings';
 
 let mockIsAdmin = false;
-let mockCanUseEmail = true;
-let mockCanReadEmail = true;
 let mockAuthContext: Record<string, unknown>;
 let mockStatus: Record<string, unknown>;
 let mockStatusArgs: unknown[] | undefined;
@@ -16,8 +14,6 @@ jest.mock('~/components/Nav/Settings/context', () => ({
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useAuthContext: () => mockAuthContext,
-  useHasAccess: ({ permission }: { permission: string }) =>
-    permission === 'USE' ? mockCanUseEmail : mockCanReadEmail,
 }));
 jest.mock('~/data-provider/Leaf/privateEmail', () => ({
   usePrivateEmailStatus: (...args: unknown[]) => mockUsePrivateEmailStatus(...args),
@@ -37,8 +33,6 @@ function setRole(role = 'STAFF') {
 
 beforeEach(() => {
   mockIsAdmin = false;
-  mockCanUseEmail = true;
-  mockCanReadEmail = true;
   setRole();
   mockStatus = { data: { configured: true }, isLoading: false, isError: false };
   mockStatusArgs = undefined;
@@ -49,16 +43,18 @@ beforeEach(() => {
   });
 });
 
-it('keeps the Email entry visible while withholding private data and connect controls without USE + READ', () => {
-  mockCanReadEmail = false;
-  // React Query v4 reports isLoading for a disabled query without cached data.
-  mockStatus = { data: undefined, isLoading: true, isError: false };
+it('withholds connect controls when the server denies Email access', () => {
+  mockStatus = {
+    isLoading: false,
+    isError: true,
+    error: { isAxiosError: true, response: { status: 403 } },
+  };
   render(<EmailSettings />);
 
-  expect(screen.getByText('com_ui_email_access_required')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_leaf_feature_denied')).toBeInTheDocument();
   expect(screen.queryByText('com_ui_loading')).not.toBeInTheDocument();
   expect(screen.queryByTestId('private-mailbox-connection')).not.toBeInTheDocument();
-  expect(mockStatusArgs).toEqual(['user-1', false]);
+  expect(mockStatusArgs).toEqual(['user-1', true]);
 });
 
 it('does not show credential forms until the deployment reports the Email service configured', () => {
@@ -79,13 +75,12 @@ it('shows a retry action when service readiness cannot be confirmed', () => {
   expect(screen.queryByTestId('private-mailbox-connection')).not.toBeInTheDocument();
 });
 
-it('waits for the role snapshot instead of showing a false permission denial', () => {
+it('renders private settings from the server decision without a local role snapshot', () => {
   mockAuthContext = { ...mockAuthContext, roles: undefined };
   render(<EmailSettings />);
 
-  expect(screen.getByText('com_ui_loading')).toBeInTheDocument();
-  expect(screen.queryByText('com_ui_email_access_required')).not.toBeInTheDocument();
-  expect(screen.queryByTestId('private-mailbox-connection')).not.toBeInTheDocument();
+  expect(screen.getByTestId('private-mailbox-connection')).toBeInTheDocument();
+  expect(mockStatusArgs).toEqual(['user-1', true]);
 });
 
 it('shows private settings to staff and both ownership scopes to an administrator with access', () => {
@@ -103,14 +98,17 @@ it('shows private settings to staff and both ownership scopes to an administrato
 
 it('keeps company mailbox administration available without granting private email access', () => {
   mockIsAdmin = true;
-  mockCanUseEmail = false;
-  mockCanReadEmail = false;
   setRole('ADMIN');
+  mockStatus = {
+    isLoading: false,
+    isError: true,
+    error: { isAxiosError: true, response: { status: 403 } },
+  };
 
   render(<EmailSettings />);
 
-  expect(screen.getByText('com_ui_email_access_required')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_leaf_feature_denied')).toBeInTheDocument();
   expect(screen.queryByTestId('private-mailbox-connection')).not.toBeInTheDocument();
   expect(screen.getByTestId('company-mailbox-management')).toBeInTheDocument();
-  expect(mockStatusArgs).toEqual(['user-1', false]);
+  expect(mockStatusArgs).toEqual(['user-1', true]);
 });

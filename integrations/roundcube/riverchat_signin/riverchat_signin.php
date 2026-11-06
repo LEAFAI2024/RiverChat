@@ -24,6 +24,9 @@ class riverchat_signin extends rcube_plugin
 
         $action = rcube_utils::get_input_string('_action', rcube_utils::INPUT_GET);
         if (!in_array($action, ['plugin.riverchat_signin_status', 'plugin.riverchat_signin'], true)) {
+            if (isset($_SESSION['riverchat_read_only_scope'])) {
+                $this->enforceReadOnly($options, $_SESSION['riverchat_read_only_scope']);
+            }
             return $options;
         }
 
@@ -90,7 +93,7 @@ class riverchat_signin extends rcube_plugin
 
         $ticket = rcube_utils::get_input_string('ticket', rcube_utils::INPUT_POST);
         if (!is_string($ticket)
-            || !preg_match('/^[a-f0-9]{24}\.[A-Za-z0-9_-]{43}$/D', $ticket)
+            || !preg_match('/^[a-f0-9]{24}\.[A-Za-z0-9_-]{43}(?:\.[A-Za-z0-9_-]{1,768}\.[A-Za-z0-9_-]{43})?$/D', $ticket)
         ) {
             $this->fail($rcmail, 400, 'ticket_invalid');
         }
@@ -104,12 +107,19 @@ class riverchat_signin extends rcube_plugin
             $rcmail->kill_session();
         }
 
+        if (isset($credential['readOnlyScope'])) {
+            $this->applyReadOnlyConfig($rcmail);
+        }
+
         $security = $credential['storageSecurity'];
         $host = $security . '://' . $credential['storageHost'] . ':' . $credential['storagePort'];
         if (!$rcmail->login($credential['username'], $credential['password'], $host, false)) {
             $this->fail($rcmail, 503, 'mailbox_login_failed');
         }
 
+        if (isset($credential['readOnlyScope'])) {
+            $_SESSION['riverchat_read_only_scope'] = $credential['readOnlyScope'];
+        }
         $rcmail->session->remove('temp');
         $rcmail->session->regenerate_id(false);
         $rcmail->session->set_auth_cookie();
@@ -210,7 +220,75 @@ class riverchat_signin extends rcube_plugin
         ) {
             return null;
         }
+        $ticketParts = explode('.', $ticket);
+        if (count($ticketParts) === 4
+            && ($value['readOnlyScope'] ?? null) !== $ticketParts[2] . '.' . $ticketParts[3]
+        ) {
+            return null;
+        }
         return $value;
+    }
+
+    private function enforceReadOnly($options, $scope)
+    {
+        $task = $options['task'] ?? null;
+        $action = $options['action'] ?? '';
+        $rcmail = rcmail::get_instance();
+        $this->applyReadOnlyConfig($rcmail);
+        if ($task === 'logout') {
+            return;
+        }
+        $this->noStore();
+        // Match resolved Roundcube dispatch values; every other task and action is denied.
+        $readActions = [
+            '', 'index', 'list', 'show', 'preview', 'get', 'headers', 'viewsource',
+            'search', 'refresh', 'check-recent', 'getunread', 'pagenav', 'group-expand',
+            'keep-alive', 'print',
+        ];
+        if ($task !== 'mail' || !in_array($action, $readActions, true)) {
+            $this->fail($rcmail, 403, 'readonly_action_denied');
+        }
+        if (!is_string($scope) || !$this->checkReadOnlyScope($scope)) {
+            $rcmail->kill_session();
+            $this->fail($rcmail, 403, 'readonly_session_denied');
+        }
+
+    }
+
+    private function applyReadOnlyConfig($rcmail)
+    {
+        // Reading, signing in and signing out can otherwise write to the upstream mailbox.
+        $rcmail->config->set('mail_read_time', -1, true);
+        $rcmail->config->set('mdn_requests', 2, true);
+        $rcmail->config->set('create_default_folders', false, true);
+        $rcmail->config->set('logout_purge', false, true);
+        $rcmail->config->set('logout_expunge', false, true);
+    }
+
+    protected function checkReadOnlyScope($scope)
+    {
+        if (!function_exists('curl_init')
+            || !preg_match('/^[A-Za-z0-9_-]{1,768}\.[A-Za-z0-9_-]{43}$/D', $scope)
+        ) {
+            return false;
+        }
+        $curl = curl_init(self::REDEEM_URL . '/read-only-session');
+        if ($curl === false) {
+            return false;
+        }
+        curl_setopt_array($curl, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => json_encode(['scope' => $scope]),
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_TIMEOUT => 6,
+        ]);
+        $body = curl_exec($curl);
+        $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+        curl_close($curl);
+        return $body === '' && $status === 204;
     }
 
     private function apiBridgeReady($bridgeKey, $challenge)

@@ -268,6 +268,8 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
         next();
       },
       requireCsrf: (_req, _res, next) => next(),
+      mailboxAddressForOwner: (actor) =>
+        actor.userId === owner.userId ? 'new@example.test' : undefined,
       reportConnectFailure: jest.fn(),
       maxBodyBytes: 4096,
       maxResponseBytes: 4096,
@@ -288,7 +290,7 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
       readCredential: (actor, mailbox, revision) =>
         tenantStorage.run(actor, () => methods.readCredential(actor, mailbox, revision)),
       readProvider: provider,
-      selectMailbox: async () => id,
+      selectMailbox: async (req) => req.get('X-Fixture-Mailbox') ?? id,
       signInBridgeKey: Buffer.alloc(32, 8),
       issueSignInTicket: async () => ({ ticket: `${id}.${'a'.repeat(43)}` }),
       redeemSignInTicket: async () => null,
@@ -297,6 +299,15 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     app.use('/mailboxes', runtime.mailboxesRouter);
     app.use('/connect', runtime.connectRouter);
     app.use('/email', runtime.readRouter);
+    for (const scope of [
+      { emailAddress: 'other@example.test' },
+      { emailAddress: 'new@example.test', authUsername: 'other@example.test' },
+    ]) {
+      await request(app)
+        .post('/connect')
+        .send({ ...scope, password: 'synthetic-password' })
+        .expect(403, { code: 'EMAIL_ACCESS_DENIED' });
+    }
     await request(app)
       .post('/connect')
       .send({ emailAddress: 'new@example.test', password: 'synthetic-password' })
@@ -304,13 +315,16 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     const repositoryMailboxes = await tenantStorage.run(owner, () => methods.list(owner));
     expect(repositoryMailboxes.some((mailbox) => mailbox.id === id)).toBe(true);
     const listed = await request(app).get('/mailboxes').expect(200);
-    expect(listed.body.mailboxes).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id, emailAddress: 'new@example.test', active: true }),
-      ]),
-    );
+    expect(listed.body.mailboxes).toEqual([
+      expect.objectContaining({ id, emailAddress: 'new@example.test', active: true }),
+    ]);
     expect(listed.text).not.toContain('synthetic-password');
     await request(app).post('/email/read').send({ operation: 'folders' }).expect(200);
+    await request(app)
+      .post('/email/read')
+      .set('X-Fixture-Mailbox', mailboxId)
+      .send({ operation: 'folders' })
+      .expect(403, { code: 'EMAIL_ACCESS_DENIED' });
     revoked = true;
     await request(app)
       .post('/email/read')

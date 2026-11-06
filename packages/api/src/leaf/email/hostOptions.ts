@@ -134,7 +134,11 @@ export type PrivateEmailHostOptions = {
   ) => Promise<StoredCredential | null>;
   readProvider: ReturnType<typeof createRoundcubePrivateReadProvider>;
   selectMailbox: (request: Request) => Promise<string>;
-  issueSignInTicket: (actor: PrivateEmailActor, mailboxId: string) => Promise<{ ticket: string }>;
+  issueSignInTicket: (
+    actor: PrivateEmailActor,
+    mailboxId: string,
+    readOnlyScope?: string,
+  ) => Promise<{ ticket: string }>;
   redeemSignInTicket: (ticket: string) => Promise<{
     emailAddress: string;
     username: string;
@@ -250,6 +254,7 @@ export function createPrivateEmailHostOptions(
               id: mailbox.id,
               tenantId: mailbox.tenantId,
               ownerUserId: mailbox.ownerUserId,
+              emailAddress: mailbox.emailAddress,
               active: mailbox.active,
               revision: mailbox.revision,
             }
@@ -258,7 +263,11 @@ export function createPrivateEmailHostOptions(
     listMailboxes: (owner: Owner) => withOwner(owner, () => deps.privateMailboxes.list(owner)),
     readCredential: (owner: Owner, mailboxId: string, revision: number) =>
       withOwner(owner, () => deps.privateMailboxes.readCredential(owner, mailboxId, revision)),
-    issueSignInTicket: async (actor: PrivateEmailActor, mailboxId: string) => {
+    issueSignInTicket: async (
+      actor: PrivateEmailActor,
+      mailboxId: string,
+      readOnlyScope?: string,
+    ) => {
       if (!actor || actor.surface !== 'human' || actor.projectId !== null) {
         throw new Error('EMAIL_ACCESS_DENIED');
       }
@@ -276,7 +285,9 @@ export function createPrivateEmailHostOptions(
       ) {
         throw new Error('EMAIL_ACCESS_DENIED');
       }
-      const secret = randomBytes(32).toString('base64url');
+      const nonce = randomBytes(32).toString('base64url');
+      // Bind the scope in storage so stripping it never creates an unrestricted ticket.
+      const secret = readOnlyScope ? `${nonce}.${readOnlyScope}` : nonce;
       const expiresAt = new Date(Date.now() + 60_000);
       const ticketHash = createHash('sha256').update(secret, 'utf8').digest('hex');
       const stored = await withOwner(owner, () =>
@@ -293,7 +304,10 @@ export function createPrivateEmailHostOptions(
     },
     isSignInBridgeReady,
     redeemSignInTicket: async (ticket: string) => {
-      const parsed = /^(?<mailboxId>[a-f0-9]{24})\.(?<secret>[A-Za-z0-9_-]{43})$/.exec(ticket);
+      const parsed =
+        /^(?<mailboxId>[a-f0-9]{24})\.(?<secret>[A-Za-z0-9_-]{43}(?:\.[A-Za-z0-9_-]{1,768}\.[A-Za-z0-9_-]{43})?)$/.exec(
+          ticket,
+        );
       if (!parsed?.groups) return null;
       const ticketHash = createHash('sha256').update(parsed.groups.secret, 'utf8').digest('hex');
       const consumed = await deps.privateMailboxes.consumeSignInTicket(

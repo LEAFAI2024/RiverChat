@@ -107,9 +107,12 @@ import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/
 import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
 import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp';
 import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
+import { createPrivateEmailReadOnlySession } from '../email/readOnlySession';
+import { createLeafPrivateEmailContextResolver } from '../email/leafActor';
 import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { whatsappActionPhotoFilename } from '../whatsapp/photoEvidence';
+import { createPrivateEmailProjectGrant } from '../email/projectAccess';
 import { WHATSAPP_UPLOAD_MAX_BYTES } from '../whatsapp/uploadSecurity';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import { FoundationError, validateContext } from '../foundation/types';
@@ -627,8 +630,28 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       findNativeUser: findNativeUserInSystem,
     }),
   });
+  const privateEmailGrant = createPrivateEmailProjectGrant({
+    pilotConfig: options.env.LEAF_EMAIL_PROJECT_PILOT,
+    tenantId,
+    requireAuth,
+    resolveContext: createLeafPrivateEmailContextResolver(bridge),
+    foundation,
+  });
   const privateEmail = options.privateEmail
-    ? createLeafPrivateEmailRuntime({ ...options.privateEmail, bridge, requireAuth })
+    ? createLeafPrivateEmailRuntime({
+        ...options.privateEmail,
+        bridge,
+        requireAuth,
+        mailboxAddressForOwner: privateEmailGrant?.mailboxAddressForOwner,
+        readOnlySession: privateEmailGrant
+          ? createPrivateEmailReadOnlySession({
+              ...privateEmailGrant,
+              bridge,
+              bridgeKey: options.privateEmail.signInBridgeKey,
+              findMailbox: options.privateEmail.findMailbox,
+            })
+          : undefined,
+      })
     : undefined;
   const roleScope = createVerifiedLeafRoleScopeResolver({
     tenantId,
@@ -1873,7 +1896,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     // A public exchange is safe only because its bearer ticket is short-lived and single-use.
     router.use('/email/private/session-tickets/redeem', privateEmail.signInRedeemRouter);
   }
-  router.use(createLeafFeatureRouteGate(requireAuth, featureDependencies));
+  const standardFeatureGate = createLeafFeatureRouteGate(requireAuth, featureDependencies);
+  router.use(privateEmailGrant?.gate(standardFeatureGate) ?? standardFeatureGate);
   router.use(
     '/email/private/status',
     createPrivateEmailStatusRouter({ requireAuth, configured: privateEmail !== undefined }),

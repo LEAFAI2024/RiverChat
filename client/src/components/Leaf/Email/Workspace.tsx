@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@librechat/client';
-import { PermissionTypes } from 'librechat-data-provider';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { TranslationKeys } from '~/hooks';
 import {
@@ -9,9 +8,9 @@ import {
   usePrivateEmailSignInTicket,
 } from '~/data-provider/Leaf/privateEmail';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
-import FeatureAccess from '~/components/Leaf/FeatureAccess';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
+import { getResponseStatus } from '~/utils';
 
 type RoundcubeFrameState =
   | { status: 'loading' }
@@ -116,7 +115,7 @@ function EmailWorkspaceContent() {
   const { isAuthenticated, user } = useAuthContext();
   const userId = user?.id;
   const startupConfig = useGetStartupConfig();
-  const mailboxes = usePrivateEmailMailboxes(userId, !!userId);
+  const mailboxes = usePrivateEmailMailboxes(userId, isAuthenticated && user?.provider === 'leaf');
   const signInTicket = usePrivateEmailSignInTicket();
   const signInWithTicket = signInTicket.mutateAsync;
   const mailbox = mailboxes.data?.mailboxes[0];
@@ -248,7 +247,7 @@ function EmailWorkspaceContent() {
     );
   };
 
-  if (!isAuthenticated || !userId || !user?.role) {
+  if (!isAuthenticated || !userId || user?.provider !== 'leaf') {
     return (
       <p className="p-4" role="alert">
         {localize('com_ui_email_user_unavailable')}
@@ -266,7 +265,13 @@ function EmailWorkspaceContent() {
   } else if (mailboxes.isError) {
     content = (
       <div className="space-y-3 p-4" role="alert">
-        <p className="text-text-destructive text-sm">{localize('com_ui_email_config_failed')}</p>
+        <p className="text-text-destructive text-sm">
+          {localize(
+            getResponseStatus(mailboxes.error) === 403
+              ? 'com_ui_leaf_feature_denied'
+              : 'com_ui_email_config_failed',
+          )}
+        </p>
         <Button type="button" variant="outline" onClick={() => void mailboxes.refetch()}>
           {localize('com_ui_retry')}
         </Button>
@@ -382,9 +387,5 @@ function EmailWorkspaceContent() {
 }
 
 export default function EmailWorkspace() {
-  return (
-    <FeatureAccess permissionType={PermissionTypes.LEAF_EMAIL}>
-      <EmailWorkspaceContent />
-    </FeatureAccess>
-  );
+  return <EmailWorkspaceContent />;
 }

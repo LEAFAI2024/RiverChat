@@ -1,9 +1,8 @@
 import { Button } from '@librechat/client';
-import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { usePrivateEmailStatus } from '~/data-provider/Leaf/privateEmail';
 import { useSettingsContext } from '~/components/Nav/Settings/context';
-import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
+import { useAuthContext, useLocalize } from '~/hooks';
 import CompanyMailboxes from './CompanyMailboxes';
 import PrivateAccount from './PrivateAccount';
 import { getResponseStatus } from '~/utils';
@@ -33,43 +32,24 @@ function GateNotice({
   );
 }
 
-/** The navigation entry is role-visible; data and connection actions require Email USE + READ. */
 export default function EmailSettings() {
   const localize = useLocalize();
   const { isAdmin } = useSettingsContext();
-  const { isAuthenticated, user, roles, roleLoadFailed, retryRoles } = useAuthContext();
-  const canUse = useHasAccess({
-    permissionType: PermissionTypes.LEAF_EMAIL,
-    permission: Permissions.USE,
-  });
-  const canRead = useHasAccess({
-    permissionType: PermissionTypes.LEAF_EMAIL,
-    permission: Permissions.READ,
-  });
-  const roleResolved = !!user?.role && !!roles?.[user.role];
-  const waitingForRole =
-    isAuthenticated && user?.provider === 'leaf' && !!user.role && !roleLoadFailed && !roleResolved;
-  const hasEmailAccess =
-    isAuthenticated && user?.provider === 'leaf' && canUse === true && canRead === true;
-  const status = usePrivateEmailStatus(user?.id, hasEmailAccess && roleResolved);
+  const { isAuthenticated, user } = useAuthContext();
+  const canCheckEmail = isAuthenticated && user?.provider === 'leaf' && !!user.id;
+  const status = usePrivateEmailStatus(user?.id, canCheckEmail);
 
   let gateMessage: TranslationKeys | undefined;
   let retry: (() => void) | undefined;
   let gateRole: 'status' | 'alert' = 'status';
-  if (roleLoadFailed && isAuthenticated && user?.provider === 'leaf') {
-    gateMessage = 'com_ui_leaf_roles_load_failed';
-    retry = retryRoles;
-    gateRole = 'alert';
-  } else if (waitingForRole) {
-    gateMessage = 'com_ui_loading';
-  } else if (!hasEmailAccess) {
-    gateMessage = 'com_ui_email_access_required';
+  if (!canCheckEmail) {
+    gateMessage = 'com_ui_leaf_feature_denied';
   } else if (status.isLoading) {
     gateMessage = 'com_ui_loading';
   } else if (status.isError) {
     gateMessage =
       getResponseStatus(status.error) === 403
-        ? 'com_ui_email_access_required'
+        ? 'com_ui_leaf_feature_denied'
         : 'com_ui_email_service_status_failed';
     if (getResponseStatus(status.error) !== 403) retry = () => void status.refetch();
     gateRole = 'alert';

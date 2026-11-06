@@ -1,0 +1,117 @@
+import { z } from 'zod';
+import type { Request, RequestHandler } from 'express';
+import type { LeafFoundation } from '../foundation/service';
+import type { AuthContext } from '../foundation/types';
+import type { LeafEmailPrincipal } from './leafActor';
+import { LeafFeatureError, sendLeafFeatureError } from '../features/permissions';
+import { FoundationError } from '../foundation/types';
+
+const privateEmailRoutes = new Set([
+  'GET /email/private/status',
+  'GET /email/private/mailboxes',
+  'POST /email/private/connect',
+  'POST /email/private/read',
+  'POST /email/private/session-tickets',
+]);
+
+const pilotSchema = z.strictObject({
+  riverUserId: z.string().regex(/^[a-f0-9]{24}$/),
+  leafUserId: z.string().regex(/^[1-9][0-9]*$/),
+  groupId: z.string().regex(/^[1-9][0-9]*$/),
+  emailAddress: z
+    .string()
+    .email()
+    .max(320)
+    .transform((value) => value.toLowerCase()),
+});
+
+type Dependencies = {
+  /** Explicit USE + READ grant for one LEAF account, project, and private mailbox. */
+  pilotConfig: string | undefined;
+  tenantId: string;
+  requireAuth: RequestHandler;
+  resolveContext: (request: Request) => Promise<AuthContext>;
+  foundation: Pick<LeafFoundation, 'getSavedRoom' | 'verifyUserGroupAccess'>;
+};
+
+function parsePilot(config: string) {
+  try {
+    return pilotSchema.parse(JSON.parse(config));
+  } catch {
+    throw new Error('EMAIL_PROJECT_PILOT_CONFIG_INVALID');
+  }
+}
+
+export function createPrivateEmailProjectGrant(deps: Dependencies) {
+  const { pilotConfig, tenantId } = deps;
+  if (!pilotConfig) return undefined;
+  const pilot = parsePilot(pilotConfig);
+
+  async function authorizeProject(context: AuthContext) {
+    if (
+      context.tenantId !== tenantId ||
+      context.riverUserId !== pilot.riverUserId ||
+      context.leafUserId !== pilot.leafUserId
+    ) {
+      throw new FoundationError('SESSION_INVALID');
+    }
+    const room = await deps.foundation.getSavedRoom(context);
+    if (
+      room?.type !== 'single' ||
+      room.state !== 'READY' ||
+      room.groupIds.length !== 1 ||
+      room.groupIds[0] !== pilot.groupId
+    )
+      throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
+    const allowed = await deps.foundation.verifyUserGroupAccess(
+      {
+        tenantId: context.tenantId,
+        userId: context.riverUserId,
+        leafUserId: context.leafUserId,
+      },
+      pilot.groupId,
+    );
+    if (!allowed) throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
+  }
+
+  const gate =
+    (standardGate: RequestHandler): RequestHandler =>
+    (req, res, next) => {
+      const route = req.path.toLowerCase().replace(/\/$/, '');
+      if (!privateEmailRoutes.has(`${req.method} ${route}`)) return standardGate(req, res, next);
+
+      return deps.requireAuth(req, res, (error) => {
+        if (error) return next(error);
+        const principal: LeafEmailPrincipal | undefined = req.user;
+        if (
+          principal?.provider !== 'leaf' ||
+          principal._id?.toString() !== pilot.riverUserId ||
+          principal.idOnTheSource !== pilot.leafUserId
+        )
+          return standardGate(req, res, next);
+
+        res.setHeader('Cache-Control', 'no-store');
+        void (async () => {
+          await authorizeProject(await deps.resolveContext(req));
+        })().then(
+          () => next(),
+          (failure: unknown) => {
+            if (failure instanceof FoundationError && failure.code === 'SESSION_INVALID') {
+              res.status(401).json({ code: 'EMAIL_SESSION_REQUIRED' });
+              return;
+            }
+            sendLeafFeatureError(res, failure);
+          },
+        );
+      });
+    };
+
+  return {
+    gate,
+    authorizeProject,
+    mailboxAddressForOwner: (owner: { tenantId: string; userId: string }) =>
+      owner.tenantId === tenantId && owner.userId === pilot.riverUserId
+        ? pilot.emailAddress
+        : undefined,
+  };
+}

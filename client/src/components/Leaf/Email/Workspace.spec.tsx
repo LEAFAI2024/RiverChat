@@ -1,6 +1,4 @@
-import { PermissionTypes } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
 import EmailWorkspace from './Workspace';
 
 let mockIsAuthenticated = true;
@@ -11,6 +9,7 @@ let mockMailboxesQuery: {
   data?: { mailboxes: Array<{ id: string; emailAddress: string }> };
   isLoading: boolean;
   isError: boolean;
+  error?: unknown;
   refetch: jest.Mock;
 };
 let mockStartupQuery: {
@@ -20,7 +19,6 @@ let mockStartupQuery: {
   refetch: jest.Mock;
 };
 const mockNavigate = jest.fn();
-let mockEmailAccessAllowed = true;
 const mockSignInTicket = jest.fn();
 const mockSubmittedForms: Array<{
   document: Document;
@@ -31,14 +29,6 @@ const mockSubmittedForms: Array<{
   ticket: FormDataEntryValue | null;
 }> = [];
 const mockLocalize = (key: string) => key;
-const mockFeatureAccess = jest.fn(({ children }: { children: ReactNode }) =>
-  mockEmailAccessAllowed ? (
-    children
-  ) : (
-    <p role="alert">{mockLocalize('com_ui_leaf_feature_denied')}</p>
-  ),
-);
-
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
   useLocation: () => ({ state: mockLocationState }),
@@ -46,11 +36,6 @@ jest.mock('react-router-dom', () => ({
 }));
 
 jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => mockStartupQuery }));
-
-jest.mock('~/components/Leaf/FeatureAccess', () => ({
-  __esModule: true,
-  default: (props: { children: ReactNode }) => mockFeatureAccess(props),
-}));
 
 jest.mock('~/components/Nav/Settings/Dialog', () => ({
   __esModule: true,
@@ -66,7 +51,7 @@ jest.mock('~/data-provider/Leaf/privateEmail', () => ({
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({
     isAuthenticated: mockIsAuthenticated,
-    user: { id: mockUserId, role: mockUserRole },
+    user: { id: mockUserId, role: mockUserRole, provider: 'leaf' },
   }),
   useLocalize: () => mockLocalize,
 }));
@@ -132,8 +117,6 @@ beforeEach(() => {
   mockUserRole = 'USER';
   mockLocationState = null;
   mockNavigate.mockReset();
-  mockFeatureAccess.mockClear();
-  mockEmailAccessAllowed = true;
   mockMailboxesQuery = {
     data: { mailboxes: [] },
     isLoading: false,
@@ -151,9 +134,6 @@ beforeEach(() => {
 it('guides a user without a mailbox to Email settings and does not show Roundcube login', () => {
   render(<EmailWorkspace />);
 
-  expect(mockFeatureAccess).toHaveBeenCalledWith(
-    expect.objectContaining({ permissionType: PermissionTypes.LEAF_EMAIL }),
-  );
   expect(screen.getByText('com_ui_email_private_not_connected')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_connection_configure' }));
 
@@ -162,8 +142,9 @@ it('guides a user without a mailbox to Email settings and does not show Roundcub
 });
 
 it('does not render any mailbox when Email access is denied', () => {
-  mockEmailAccessAllowed = false;
   mockMailboxesQuery.data = { mailboxes };
+  mockMailboxesQuery.isError = true;
+  mockMailboxesQuery.error = { isAxiosError: true, response: { status: 403 } };
   render(<EmailWorkspace />);
 
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');

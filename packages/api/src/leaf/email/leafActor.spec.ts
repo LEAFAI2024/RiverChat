@@ -20,8 +20,8 @@ const verified = {
   leafUserId: 'leaf-user',
   sessionId,
 };
-const request = () =>
-  ({ user: { ...principal }, cookies: { [LEAF_SESSION_COOKIE]: sessionId } }) as unknown as Request;
+const request = (user: Omit<typeof principal, 'tenantId'> & { tenantId?: string } = principal) =>
+  ({ user: { ...user }, cookies: { [LEAF_SESSION_COOKIE]: sessionId } }) as unknown as Request;
 
 it('binds human email identity to the native principal and verified LEAF session', async () => {
   const context = jest.fn().mockResolvedValue(verified);
@@ -49,6 +49,17 @@ it('denies mismatched or changed principal and never trusts request body identit
   await expect(
     createLeafPrivateEmailActorResolver({ context: wrong })(request()),
   ).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+});
+
+it('uses the verified tenant for a legacy LEAF account without a native tenant field', async () => {
+  const req = request({
+    _id: principal._id,
+    provider: principal.provider,
+    idOnTheSource: principal.idOnTheSource,
+  });
+  await expect(
+    createLeafPrivateEmailActorResolver({ context: async () => verified })(req),
+  ).resolves.toMatchObject({ userId: 'native-user', tenantId: 'tenant-a' });
 });
 
 it('denies missing sessions and non-LEAF principals', async () => {

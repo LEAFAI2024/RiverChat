@@ -6,9 +6,9 @@ import type { PrivateEmailActor } from './private';
 import { FoundationError } from '../foundation/types';
 
 const mailboxRequest = z.object({ mailboxId: z.string().regex(/^[a-f0-9]{24}$/) }).strict();
-const redeemRequest = z
-  .object({ ticket: z.string().regex(/^[a-f0-9]{24}\.[A-Za-z0-9_-]{43}$/) })
-  .strict();
+const ticketPattern =
+  /^[a-f0-9]{24}\.[A-Za-z0-9_-]{43}(?:\.[A-Za-z0-9_-]{1,768}\.[A-Za-z0-9_-]{43})?$/;
+const redeemRequest = z.object({ ticket: z.string().regex(ticketPattern) }).strict();
 const redeemPath = '/api/auth/leaf/email/private/session-tickets/redeem';
 const bridgeStatusPath = `${redeemPath}/bridge-status`;
 
@@ -87,7 +87,7 @@ export function createPrivateEmailSignInRouter(deps: Dependencies): Router {
           return;
         }
         const issued = await deps.issueTicket(actor, body.data.mailboxId);
-        if (!issued || !/^[a-f0-9]{24}\.[A-Za-z0-9_-]{43}$/.test(issued.ticket)) {
+        if (!issued || !ticketPattern.test(issued.ticket)) {
           res.status(503).json({ code: 'EMAIL_SIGN_IN_UNAVAILABLE' });
           return;
         }
@@ -95,6 +95,10 @@ export function createPrivateEmailSignInRouter(deps: Dependencies): Router {
       } catch (error) {
         if (error instanceof FoundationError && error.code === 'SESSION_INVALID') {
           res.status(401).json({ code: 'EMAIL_SESSION_REQUIRED' });
+          return;
+        }
+        if (error instanceof Error && error.message === 'EMAIL_ACCESS_DENIED') {
+          res.status(403).json({ code: 'EMAIL_ACCESS_DENIED' });
           return;
         }
         res.status(503).json({ code: 'EMAIL_SIGN_IN_UNAVAILABLE' });
@@ -106,7 +110,10 @@ export function createPrivateEmailSignInRouter(deps: Dependencies): Router {
 
 /** Ticket-only Roundcube server-to-server exchange; the password never returns to the browser. */
 export function createPrivateEmailSignInRedeemRouter(
-  deps: Pick<Dependencies, 'redeemTicket' | 'maxBodyBytes'> & { bridgeKey: Buffer },
+  deps: Pick<Dependencies, 'redeemTicket' | 'maxBodyBytes'> & {
+    bridgeKey: Buffer;
+    checkReadOnlyScope?: (scope: string, mailboxId?: string) => Promise<boolean>;
+  },
 ): Router {
   if (!Number.isSafeInteger(deps.maxBodyBytes) || deps.maxBodyBytes < 1) {
     throw new Error('EMAIL_SIGN_IN_CONFIGURATION_INVALID');
@@ -144,6 +151,19 @@ export function createPrivateEmailSignInRedeemRouter(
       ),
     });
   });
+  router.post(
+    '/read-only-session',
+    express.json({ limit: deps.maxBodyBytes }),
+    async (req, res) => {
+      try {
+        const scope: unknown = req.body?.scope;
+        const allowed = typeof scope === 'string' && (await deps.checkReadOnlyScope?.(scope));
+        res.status(allowed ? 204 : 403).end();
+      } catch {
+        res.status(503).json({ code: 'EMAIL_SIGN_IN_UNAVAILABLE' });
+      }
+    },
+  );
   router.post('/', express.json({ limit: deps.maxBodyBytes }), async (req, res) => {
     const body = redeemRequest.safeParse(req.body);
     if (!body.success) {
@@ -171,6 +191,13 @@ export function createPrivateEmailSignInRedeemRouter(
       return;
     }
     try {
+      const [mailboxId, , scopePayload, scopeSignature] = body.data.ticket.split('.');
+      const scope =
+        scopePayload && scopeSignature ? scopePayload + '.' + scopeSignature : undefined;
+      if (scope && !(await deps.checkReadOnlyScope?.(scope, mailboxId))) {
+        res.status(403).json({ code: 'EMAIL_ACCESS_DENIED' });
+        return;
+      }
       const credential = await deps.redeemTicket(body.data.ticket);
       if (!credential) {
         res.status(401).json({ code: 'EMAIL_SIGN_IN_TICKET_INVALID' });
@@ -183,7 +210,7 @@ export function createPrivateEmailSignInRedeemRouter(
         iv,
       );
       const ciphertext = Buffer.concat([
-        cipher.update(JSON.stringify(credential), 'utf8'),
+        cipher.update(JSON.stringify({ ...credential, readOnlyScope: scope }), 'utf8'),
         cipher.final(),
       ]);
       res.status(200).json({

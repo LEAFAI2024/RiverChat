@@ -159,9 +159,17 @@ it('issues a bounded opaque sign-in ticket and redeems only its atomic mailbox c
       storageSecurity: 'ssl',
     },
   );
-  const issueSignInTicket = jest.fn().mockResolvedValue(true);
+  const issueSignInTicket = jest
+    .fn<
+      ReturnType<PrivateEmailHostDependencies['privateMailboxes']['issueSignInTicket']>,
+      Parameters<PrivateEmailHostDependencies['privateMailboxes']['issueSignInTicket']>
+    >()
+    .mockResolvedValue(true);
   const consumeSignInTicket = jest
-    .fn()
+    .fn<
+      ReturnType<PrivateEmailHostDependencies['privateMailboxes']['consumeSignInTicket']>,
+      Parameters<PrivateEmailHostDependencies['privateMailboxes']['consumeSignInTicket']>
+    >()
     .mockResolvedValueOnce({
       id: mailboxId,
       tenantId: owner.tenantId,
@@ -234,6 +242,14 @@ it('issues a bounded opaque sign-in ticket and redeems only its atomic mailbox c
     expect.any(Date),
   );
   await expect(runtime.redeemSignInTicket(issued.ticket)).resolves.toBeNull();
+  const scope = 'payload.' + 'a'.repeat(43);
+  const scoped = await runtime.issueSignInTicket(actor, mailboxId, scope);
+  const bareTicket = scoped.ticket.split('.').slice(0, 2).join('.');
+  await runtime.redeemSignInTicket(bareTicket);
+  const strippedHash = consumeSignInTicket.mock.lastCall?.[1];
+  await runtime.redeemSignInTicket(scoped.ticket);
+  expect(consumeSignInTicket.mock.lastCall?.[1]).toBe(issueSignInTicket.mock.lastCall?.[3]);
+  expect(consumeSignInTicket.mock.lastCall?.[1]).not.toBe(strippedHash);
 });
 
 it('does not issue a ticket until the Roundcube sign-in plugin is ready', async () => {

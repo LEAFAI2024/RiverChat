@@ -4,7 +4,7 @@ import type { PrivateEmailActor } from './private';
 import { getLeafRequestSessionId } from '../login/session';
 import { FoundationError } from '../foundation/types';
 
-type Principal = {
+export type LeafEmailPrincipal = {
   _id?: { toString(): string };
   provider?: string;
   tenantId?: string;
@@ -12,23 +12,23 @@ type Principal = {
 };
 
 /** Resolves human identity from the authenticated native user and the live LEAF session. */
-export function createLeafPrivateEmailActorResolver(bridge: Pick<LeafLoginBridge, 'context'>) {
+export function createLeafPrivateEmailContextResolver(bridge: Pick<LeafLoginBridge, 'context'>) {
   const validId = (value: unknown): value is string =>
     typeof value === 'string' && value.length > 0 && value.trim() === value;
   const readPrincipal = (request: Request) => {
-    const user: Principal | undefined = request.user;
+    const user: LeafEmailPrincipal | undefined = request.user;
     const id = user?._id?.toString();
     if (
       !validId(id) ||
       user?.provider !== 'leaf' ||
-      !validId(user.tenantId) ||
+      (user.tenantId !== undefined && !validId(user.tenantId)) ||
       !validId(user.idOnTheSource)
     ) {
       throw new FoundationError('SESSION_INVALID');
     }
     return { userId: id, tenantId: user.tenantId, leafUserId: user.idOnTheSource };
   };
-  return async (request: Request): Promise<PrivateEmailActor> => {
+  return async (request: Request) => {
     const principal = readPrincipal(request);
     const sessionId = getLeafRequestSessionId(request);
     if (!sessionId || !/^[a-f0-9]{64}$/.test(sessionId))
@@ -41,16 +41,25 @@ export function createLeafPrivateEmailActorResolver(bridge: Pick<LeafLoginBridge
       current.tenantId !== principal.tenantId ||
       current.leafUserId !== principal.leafUserId ||
       verified.riverUserId !== principal.userId ||
-      verified.tenantId !== principal.tenantId ||
+      !validId(verified.tenantId) ||
+      (principal.tenantId !== undefined && verified.tenantId !== principal.tenantId) ||
       verified.leafUserId !== principal.leafUserId ||
       verified.sessionId !== sessionId
     ) {
       throw new FoundationError('SESSION_INVALID');
     }
+    return verified;
+  };
+}
+
+export function createLeafPrivateEmailActorResolver(bridge: Pick<LeafLoginBridge, 'context'>) {
+  const resolveContext = createLeafPrivateEmailContextResolver(bridge);
+  return async (request: Request): Promise<PrivateEmailActor> => {
+    const context = await resolveContext(request);
     return {
-      userId: principal.userId,
-      tenantId: principal.tenantId,
-      sessionId,
+      userId: context.riverUserId,
+      tenantId: context.tenantId,
+      sessionId: context.sessionId,
       surface: 'human',
       projectId: null,
     };

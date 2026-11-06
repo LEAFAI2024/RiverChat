@@ -10,6 +10,7 @@ type Dependencies = {
   maxPasswordBytes: number;
   isSessionValid: (actor: PrivateEmailActor) => Promise<boolean>;
   canConnect: (actor: PrivateEmailActor) => Promise<boolean>;
+  mailboxAddressForOwner?: (owner: Owner) => string | undefined;
   /** Confirm credentials against a trusted, TLS-verified provider and matching mailbox identity. */
   verifyCredentials: (
     emailAddress: string,
@@ -71,6 +72,18 @@ export function createPrivateMailboxConnector(deps: Dependencies) {
     };
     if (!(await authorized())) throw new Error('EMAIL_ACCESS_DENIED');
     const emailAddress = parsed.data.emailAddress.toLowerCase();
+    const expectedAddress = deps.mailboxAddressForOwner?.({
+      tenantId: identity.tenantId,
+      userId: identity.userId,
+    });
+    if (
+      expectedAddress &&
+      (emailAddress !== expectedAddress ||
+        (parsed.data.authUsername !== undefined &&
+          parsed.data.authUsername.toLowerCase() !== expectedAddress))
+    ) {
+      throw new Error('EMAIL_ACCESS_DENIED');
+    }
     const verified = await deps.verifyCredentials(
       emailAddress,
       parsed.data.password,

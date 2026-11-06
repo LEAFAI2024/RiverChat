@@ -43,7 +43,7 @@ function signedStatusHeaders(challenge: string) {
   };
 }
 
-function setup() {
+function setup(checkReadOnlyScope?: (scope: string, mailboxId?: string) => Promise<boolean>) {
   let authenticated = true;
   let csrfAllowed = true;
   let sessionValid = true;
@@ -68,6 +68,7 @@ function setup() {
     createPrivateEmailSignInRedeemRouter({
       bridgeKey,
       redeemTicket,
+      checkReadOnlyScope,
       maxBodyBytes: 256,
     }),
   );
@@ -221,4 +222,47 @@ it('rejects malformed requests before issuing or redeeming', async () => {
     .expect(400);
   expect(test.issueTicket).not.toHaveBeenCalled();
   expect(test.redeemTicket).not.toHaveBeenCalled();
+});
+
+it('revalidates the read-only grant before exchanging a ticket and on each session check', async () => {
+  const checkReadOnlyScope = jest.fn().mockResolvedValue(false);
+  const test = setup(checkReadOnlyScope);
+  const scope = 'scope.' + 'b'.repeat(43);
+  const scopedTicket = ticket + '.' + scope;
+  const redeem = '/email/private/session-tickets/redeem';
+  await request(test.app)
+    .post(redeem)
+    .set(signedHeaders(scopedTicket))
+    .send({ ticket: scopedTicket })
+    .expect(403);
+  expect(test.redeemTicket).not.toHaveBeenCalled();
+  expect(checkReadOnlyScope).toHaveBeenLastCalledWith(scope, mailboxId);
+
+  checkReadOnlyScope.mockResolvedValueOnce(true);
+  const result = await request(test.app)
+    .post(redeem)
+    .set(signedHeaders(scopedTicket))
+    .send({ ticket: scopedTicket })
+    .expect(200);
+  const cipher = createDecipheriv(
+    'aes-256-gcm',
+    deriveKey('encryption'),
+    Buffer.from(result.body.iv, 'base64url'),
+  );
+  cipher.setAuthTag(Buffer.from(result.body.tag, 'base64url'));
+  const payload = Buffer.concat([
+    cipher.update(Buffer.from(result.body.ciphertext, 'base64url')),
+    cipher.final(),
+  ]);
+  expect(JSON.parse(payload.toString('utf8')).readOnlyScope).toBe(scope);
+
+  checkReadOnlyScope.mockResolvedValueOnce(true);
+  await request(test.app)
+    .post(redeem + '/read-only-session')
+    .send({ scope })
+    .expect(204);
+  await request(test.app)
+    .post(redeem + '/read-only-session')
+    .send({ scope })
+    .expect(403);
 });

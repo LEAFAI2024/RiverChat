@@ -30,6 +30,8 @@ class route_contract_signin extends riverchat_signin
 {
     public $routed = [];
     public $failures = [];
+    public $scopeAllowed = true;
+    protected function checkReadOnlyScope($scope) { return $this->scopeAllowed; }
 
     public function status() { $this->routed[] = 'status'; }
     public function signIn() { $this->routed[] = 'signin'; }
@@ -42,6 +44,8 @@ class route_contract_signin extends riverchat_signin
 
 class route_contract_config
 {
+    public $values = [];
+    public function set($name, $value) { $this->values[$name] = $value; }
     public function get($name, $default = null)
     {
         return $name === 'riverchat_session_parent_origins' ? ['http://127.0.0.1:33090'] : $default;
@@ -52,6 +56,8 @@ class rcmail
 {
     public static $instance;
     public $config;
+    public $killed = false;
+    public function kill_session() { $this->killed = true; }
 
     public static function get_instance() { return self::$instance; }
 }
@@ -248,3 +254,33 @@ routeAssert(
 );
 
 fwrite(STDOUT, "Roundcube early sign-in route contract passed.\n");
+
+
+$_SESSION['riverchat_read_only_scope'] = 'test-scope';
+$_GET = [];
+$_POST = [];
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$route(['task' => 'mail', 'action' => 'show']);
+routeAssert($rcmail->config->values['mail_read_time'] === -1, 'read-only does not mark mail seen');
+routeAssert($rcmail->config->values['mdn_requests'] === 2, 'read-only does not send a receipt');
+$route(['task' => 'logout', 'action' => '']);
+routeAssert($rcmail->config->values['logout_purge'] === false, 'logout does not purge trash');
+routeAssert($rcmail->config->values['logout_expunge'] === false, 'logout does not expunge');
+routeAssert($rcmail->config->values['create_default_folders'] === false, 'no mailbox auto creation');
+foreach ([['mail', 'send'], ['mail', 'delete'], ['mail', 'mark'], ['mail', 'move'], ['mail', 'sendmdn'], ['settings', 'save-prefs']] as [$task, $action]) {
+    try {
+        $route(['task' => $task, 'action' => $action]);
+        routeAssert(false, 'write route must be rejected');
+    } catch (RuntimeException $failure) {
+        routeAssert(end($plugin->failures) === [403, 'readonly_action_denied'], 'write rejected before dispatch');
+    }
+}
+$plugin->scopeAllowed = false;
+try {
+    $route(['task' => 'mail', 'action' => 'list']);
+    routeAssert(false, 'revoked read-only scope must fail');
+} catch (RuntimeException $failure) {
+    routeAssert(end($plugin->failures) === [403, 'readonly_session_denied'], 'revoked scope rejected');
+    routeAssert($rcmail->killed, 'revocation destroys the local Roundcube session');
+}
+unset($_SESSION['riverchat_read_only_scope']);

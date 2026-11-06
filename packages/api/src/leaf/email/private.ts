@@ -10,6 +10,7 @@ export type PrivateMailbox = {
   id: string;
   tenantId: string;
   ownerUserId: string;
+  emailAddress?: string;
   active: boolean;
   /** Repository must increment this for owner, status, address, or credential changes. */
   revision: number;

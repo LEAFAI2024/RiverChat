@@ -1,0 +1,152 @@
+import express from 'express';
+import request from 'supertest';
+import { createPrivateEmailProjectGrant } from './projectAccess';
+
+const context = {
+  tenantId: 'tenant-a',
+  riverUserId: 'a'.repeat(24),
+  leafUserId: '42',
+  sessionId: 'a'.repeat(64),
+};
+
+const pilotConfig = JSON.stringify({
+  riverUserId: context.riverUserId,
+  leafUserId: context.leafUserId,
+  groupId: '764',
+  emailAddress: 'staff@example.test',
+});
+
+function fixture(config: string | null = pilotConfig) {
+  const resolveContext = jest.fn().mockResolvedValue(context);
+  const getSavedRoom = jest.fn().mockResolvedValue({
+    type: 'single',
+    groupIds: ['764'],
+    state: 'READY',
+  });
+  const verifyUserGroupAccess = jest.fn().mockResolvedValue(true);
+  const app = express();
+  const grant = createPrivateEmailProjectGrant({
+    pilotConfig: config ?? undefined,
+    tenantId: context.tenantId,
+    requireAuth: (req, res, next) => {
+      const id = req.get('x-fixture-user');
+      if (!id) {
+        res.sendStatus(401);
+        return;
+      }
+      Object.assign(req, {
+        user: {
+          _id: req.get('x-fixture-native-user') ?? context.riverUserId,
+          provider: 'leaf',
+          idOnTheSource: id,
+          role: 'USER',
+        },
+      });
+      next();
+    },
+    resolveContext,
+    foundation: { getSavedRoom, verifyUserGroupAccess },
+  });
+  const standardGate: import('express').RequestHandler = (req, res, next) => {
+    if (!req.get('x-fixture-user')) {
+      res.sendStatus(401);
+      return;
+    }
+    if (req.get('x-fixture-email-access') !== 'granted') {
+      res.sendStatus(403);
+      return;
+    }
+    next();
+  };
+  app.use(grant?.gate(standardGate) ?? standardGate);
+  app.use((_req, res) => {
+    res.sendStatus(204);
+  });
+  return { app, grant, resolveContext, getSavedRoom, verifyUserGroupAccess };
+}
+
+it('uses the verified PMS identity and saved Project for the private mailbox route', async () => {
+  const { app, getSavedRoom, verifyUserGroupAccess } = fixture();
+  await request(app)
+    .get('/email/private/mailboxes?groupId=999')
+    .set('x-fixture-user', '42')
+    .expect(204);
+  expect(getSavedRoom).toHaveBeenCalledWith(context);
+  expect(verifyUserGroupAccess).toHaveBeenCalledWith(
+    { tenantId: 'tenant-a', userId: context.riverUserId, leafUserId: '42' },
+    '764',
+  );
+});
+
+it('denies a revoked Project and missing selection before any mailbox handler', async () => {
+  const { app, getSavedRoom, verifyUserGroupAccess } = fixture();
+  verifyUserGroupAccess.mockResolvedValueOnce(false);
+  await request(app)
+    .post('/email/private/read')
+    .set('x-fixture-user', '42')
+    .set('x-fixture-email-access', 'granted')
+    .expect(403);
+  getSavedRoom.mockResolvedValueOnce(null);
+  await request(app)
+    .get('/email/private/status')
+    .set('x-fixture-user', '42')
+    .set('x-fixture-email-access', 'granted')
+    .expect(403);
+  expect(verifyUserGroupAccess).toHaveBeenCalledTimes(1);
+});
+
+it('retains the normal gate for other accounts, company Email and writes', async () => {
+  const { app, resolveContext } = fixture();
+  await request(app).get('/email/private/mailboxes').expect(401);
+  await request(app).get('/email/private/mailboxes').set('x-fixture-user', '43').expect(403);
+  await request(app).get('/email/company/mailboxes').set('x-fixture-user', '42').expect(403);
+  await request(app).delete('/email/private/mailboxes').set('x-fixture-user', '42').expect(403);
+  expect(resolveContext).not.toHaveBeenCalled();
+});
+
+it('does not allow a different native user or tenant with the same PMS identity', async () => {
+  const { app, resolveContext, getSavedRoom, verifyUserGroupAccess } = fixture();
+  await request(app)
+    .get('/email/private/mailboxes')
+    .set('x-fixture-user', '42')
+    .set('x-fixture-native-user', 'b'.repeat(24))
+    .set('x-fixture-email-access', 'granted')
+    .expect(204);
+  expect(resolveContext).not.toHaveBeenCalled();
+  resolveContext.mockResolvedValueOnce({ ...context, tenantId: 'tenant-b' });
+  await request(app)
+    .get('/email/private/mailboxes')
+    .set('x-fixture-user', '42')
+    .set('x-fixture-email-access', 'granted')
+    .expect(401);
+  expect(getSavedRoom).not.toHaveBeenCalled();
+  expect(verifyUserGroupAccess).not.toHaveBeenCalled();
+});
+
+it('checks the selected Project before allowing the scoped Roundcube ticket route', async () => {
+  const { app, getSavedRoom, verifyUserGroupAccess } = fixture();
+  getSavedRoom.mockResolvedValueOnce({ type: 'single', state: 'READY', groupIds: ['999'] });
+  await request(app).get('/email/private/status').set('x-fixture-user', '42').expect(403);
+  await request(app).post('/email/private/session-tickets').set('x-fixture-user', '42').expect(204);
+  expect(verifyUserGroupAccess).toHaveBeenCalledTimes(1);
+  expect(getSavedRoom).toHaveBeenCalledTimes(2);
+});
+
+it('limits the mailbox address to the configured tenant and native user', () => {
+  const { grant } = fixture();
+  expect(
+    grant?.mailboxAddressForOwner({ tenantId: context.tenantId, userId: context.riverUserId }),
+  ).toBe('staff@example.test');
+  expect(
+    grant?.mailboxAddressForOwner({ tenantId: 'tenant-b', userId: context.riverUserId }),
+  ).toBeUndefined();
+});
+
+it('uses normal authorization without pilot configuration', async () => {
+  const { app, resolveContext } = fixture(null);
+  await request(app).get('/email/private/mailboxes').set('x-fixture-user', '42').expect(403);
+  expect(resolveContext).not.toHaveBeenCalled();
+  expect(() => fixture(JSON.stringify({ leafUserId: '42' }))).toThrow(
+    'EMAIL_PROJECT_PILOT_CONFIG_INVALID',
+  );
+});

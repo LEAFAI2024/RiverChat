@@ -1,5 +1,6 @@
 import type { PrivateMailboxIdentity } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Router } from 'express';
+import type { createPrivateEmailReadOnlySession } from './readOnlySession';
 import type { PrivateEmailHostOptions } from './hostOptions';
 import type { LeafLoginBridge } from '../login/bridge';
 import type { PrivateEmailActor } from './private';
@@ -41,6 +42,8 @@ type Dependencies = Pick<
     }) => Promise<PrivateMailboxIdentity[]>;
     bridge: Pick<LeafLoginBridge, 'context'>;
     requireAuth: RequestHandler;
+    mailboxAddressForOwner?: ConnectDeps['mailboxAddressForOwner'];
+    readOnlySession?: ReturnType<typeof createPrivateEmailReadOnlySession>;
     requireCsrf: RequestHandler;
     /** Host validates the selected mailbox; the service independently checks its owner. */
     selectMailbox: (request: Request, actor: PrivateEmailActor) => Promise<string>;
@@ -54,7 +57,10 @@ type Dependencies = Pick<
     | 'signInBridgeKey'
   >;
 
-export type LeafPrivateEmailHostOptions = Omit<Dependencies, 'bridge' | 'requireAuth'>;
+export type LeafPrivateEmailHostOptions = Omit<
+  Dependencies,
+  'bridge' | 'requireAuth' | 'mailboxAddressForOwner' | 'readOnlySession'
+>;
 
 /** Server-side wiring only: the host must provide scoped repositories and trusted provider configuration. */
 export function createLeafPrivateEmailRuntime(deps: Dependencies): {
@@ -66,10 +72,22 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
 } {
   const resolveActor = createLeafPrivateEmailActorResolver(deps.bridge);
   const isSessionValid = createLeafPrivateEmailSessionCheck(deps.bridge);
+  const listMailboxes: Dependencies['listMailboxes'] = async (owner) => {
+    const mailboxes = await deps.listMailboxes(owner);
+    const emailAddress = deps.mailboxAddressForOwner?.(owner);
+    if (!emailAddress) return mailboxes;
+    return mailboxes.filter(
+      (mailbox) =>
+        mailbox.ownerUserId === owner.userId &&
+        mailbox.tenantId === owner.tenantId &&
+        mailbox.emailAddress === emailAddress,
+    );
+  };
   const connect = createPrivateMailboxConnector({
     vault: deps.vault,
     maxPasswordBytes: deps.maxPasswordBytes,
     canConnect: deps.canConnect,
+    mailboxAddressForOwner: deps.mailboxAddressForOwner,
     verifyCredentials: deps.verifyCredentials,
     newMailboxId: deps.newMailboxId,
     createMailbox: deps.createMailbox,
@@ -77,8 +95,16 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   });
   const read = createPrivateEmailService({
     vault: deps.vault,
-    findMailbox: deps.findMailbox,
-    readCredential: deps.readCredential,
+    findMailbox: async (owner, mailboxId) => {
+      const mailbox = await deps.findMailbox(owner, mailboxId);
+      const emailAddress = deps.mailboxAddressForOwner?.(owner);
+      return emailAddress && mailbox?.emailAddress !== emailAddress ? null : mailbox;
+    },
+    readCredential: async (owner, mailboxId, revision) => {
+      const credential = await deps.readCredential(owner, mailboxId, revision);
+      const emailAddress = deps.mailboxAddressForOwner?.(owner);
+      return emailAddress && credential?.emailAddress !== emailAddress ? null : credential;
+    },
     canReadEmail: deps.canReadEmail,
     isProjectAllowed: deps.isProjectAllowed,
     isPrivateContext: deps.isPrivateContext,
@@ -89,7 +115,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
     mailboxesRouter: createPrivateEmailMailboxesRouter({
       requireAuth: deps.requireAuth,
       resolveActor,
-      listMailboxes: deps.listMailboxes,
+      listMailboxes,
     }),
     connectRouter: createPrivateEmailConnectRouter({
       requireAuth: deps.requireAuth,
@@ -115,7 +141,10 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
       resolveActor,
       isSessionValid,
       canReadEmail: deps.canReadEmail,
-      issueTicket: deps.issueSignInTicket,
+      issueTicket: async (actor, mailboxId) => {
+        const scope = await deps.readOnlySession?.issue(actor, mailboxId);
+        return deps.issueSignInTicket(actor, mailboxId, scope);
+      },
       redeemTicket: deps.redeemSignInTicket,
       maxBodyBytes: deps.maxBodyBytes,
     }),
@@ -123,6 +152,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
       redeemTicket: deps.redeemSignInTicket,
       maxBodyBytes: deps.maxBodyBytes,
       bridgeKey: deps.signInBridgeKey,
+      checkReadOnlyScope: deps.readOnlySession?.check,
     }),
   };
 }
