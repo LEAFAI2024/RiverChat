@@ -20,6 +20,8 @@ interface WhatsAppAccountBase {
 
 export interface WhatsAppPersonalAccount extends WhatsAppAccountBase {
   kind: 'personal';
+  /** Set only for a verified private number assigned through the registry. */
+  assignedToCurrentUser?: true;
   revision: number;
 }
 

@@ -62,6 +62,7 @@ function validAccount(account: WhatsAppAccount): boolean {
         typeof account.assignedToCurrentUser === 'boolean' &&
         typeof account.receivingEnabled === 'boolean'
       : account.kind === 'personal' &&
+        (account.assignedToCurrentUser === undefined || account.assignedToCurrentUser === true) &&
         Number.isSafeInteger(account.revision) &&
         account.revision > 0) &&
     validSettings(account.settings)

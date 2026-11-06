@@ -229,17 +229,15 @@ function AccountWorkspace({ userId }: { userId: string }) {
     }
   };
   const { setSidebarOpen } = useSidebarToggle();
-  const assignedCompanyAccounts = useMemo(
-    () =>
-      accounts.data?.accounts.filter(
-        (item) => item.kind === 'company' && item.assignedToCurrentUser,
-      ) ?? [],
-    [accounts.data?.accounts],
-  );
+  const assignedAccounts = useMemo(() => {
+    const assigned = accounts.data?.accounts.filter((item) => item.assignedToCurrentUser) ?? [];
+    const company = assigned.filter((item) => item.kind === 'company');
+    return company.length > 0 ? company : assigned;
+  }, [accounts.data?.accounts]);
   useEffect(() => {
     if (!accounts.active || accounts.isError) return;
-    setAccountId(assignedCompanyAccounts.length === 1 ? assignedCompanyAccounts[0].id : '');
-  }, [accounts.active, accounts.isError, assignedCompanyAccounts]);
+    setAccountId(assignedAccounts.length === 1 ? assignedAccounts[0].id : '');
+  }, [accounts.active, accounts.isError, assignedAccounts]);
   const effectiveAccountId = contactLink === undefined ? accountId : contactLink?.accountId;
   const selected =
     accounts.active && !accounts.isError
@@ -323,10 +321,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
       )}
       {accounts.data && !accounts.isError && accounts.data.accounts.length > 0 && !selected && (
         <p className="text-text-secondary p-6">
-          {accounts.data.accounts.some((account) => account.kind === 'company') &&
-          !accounts.data.accounts.some(
-            (account) => account.kind === 'company' && account.assignedToCurrentUser,
-          )
+          {assignedAccounts.length === 0
             ? localize('com_ui_whatsapp_no_company_number')
             : localize('com_ui_whatsapp_company_setup_ambiguous')}
         </p>

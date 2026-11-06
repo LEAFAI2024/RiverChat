@@ -629,6 +629,38 @@ test('a single assigned company number opens automatically without an account pi
   expect(axios.post).not.toHaveBeenCalled();
 });
 
+test.each([false, true])(
+  'selects the right verified account when company assignment is %s',
+  async (companyAssigned) => {
+    const privateNumber: WhatsAppAccount = {
+      ...second,
+      id: 'private/assigned',
+      label: 'My private number',
+      assignedToCurrentUser: true,
+    };
+    serveAccounts({
+      accounts: [
+        second,
+        { ...assignedCompany, assignedToCurrentUser: companyAssigned },
+        privateNumber,
+      ],
+      capabilities: accounts.capabilities,
+    });
+    mount();
+    const selectedName = companyAssigned ? assignedCompany.label : privateNumber.label;
+    expect(
+      await screen.findByRole('button', { name: new RegExp(`${selectedName} chat`) }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByText(translation.com_ui_whatsapp_no_company_number),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Historical personal archive chat/ }),
+    ).not.toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+  },
+);
+
 test('disabled connection feature does not read status or start a WhatsApp connection', async () => {
   const get = serveAccounts();
   mount();

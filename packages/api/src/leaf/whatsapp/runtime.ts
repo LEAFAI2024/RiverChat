@@ -889,8 +889,10 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
           }),
         ),
       );
-      const personalAccounts = (await store.accounts(owner)).filter((account) =>
-        privateAccountIds.has(account.id),
+      const personalAccounts = (await store.accounts(owner)).flatMap((account) =>
+        account.kind === 'personal' && privateAccountIds.has(account.id)
+          ? [{ ...account, assignedToCurrentUser: true as const }]
+          : [],
       );
       return [...personalAccounts, ...companyAccounts];
     },

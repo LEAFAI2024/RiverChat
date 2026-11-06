@@ -228,6 +228,77 @@ describe('company account assignment visibility', () => {
 
   afterEach(() => jest.restoreAllMocks());
 
+  test('marks only the verified private number assigned to the authenticated holder', async () => {
+    const assigned = line(assignedLineId, assignedAccountId, '+12025550121');
+    const binding = {
+      tenantId,
+      riverUserId,
+      accountId: assignedAccountId,
+      label: 'Private WhatsApp',
+      storePath: join(tmpdir(), assignedAccountId),
+      timeZone: 'UTC',
+    };
+    jest.spyOn(WhatsAppAccessStore.prototype, 'projectMemberLineIds').mockResolvedValue([]);
+    jest.spyOn(CompanyLineStore.prototype, 'listAssignedLines').mockResolvedValue([]);
+    jest
+      .spyOn(CompanyLineStore.prototype, 'listAssignedRegistrationLines')
+      .mockResolvedValue([assigned]);
+    jest
+      .spyOn(CompanyLineStore.prototype, 'listRegisteredProviderAccountReferences')
+      .mockResolvedValue([assignedAccountId]);
+    const access = jest
+      .spyOn(WhatsAppRegistryStore.prototype, 'listConnectionAccess')
+      .mockResolvedValue([
+        { lineId: assignedLineId, numberType: 'private', holderUserId: riverUserId },
+      ]);
+    jest.spyOn(WhatsAppEnrollmentStore.prototype, 'byAccount').mockResolvedValue(null);
+    jest.spyOn(WhatsAppStore.prototype, 'ensureAccount').mockResolvedValue(undefined);
+    jest.spyOn(WhatsAppStore.prototype, 'accounts').mockResolvedValue([
+      {
+        id: assignedAccountId,
+        label: binding.label,
+        kind: 'personal',
+        revision: 1,
+        settings: {
+          mode: 'off',
+          dailySummaryEnabled: false,
+          voiceTranscriptionEnabled: false,
+          summaryTime: '22:00',
+          timeZone: 'UTC',
+        },
+      },
+    ]);
+    const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
+    const runtime = createWhatsAppRuntime({
+      pool,
+      env: { LEAF_WHATSAPP_BINDINGS: JSON.stringify([binding]) },
+      publicOrigin: 'http://localhost:33090',
+      findNativeUser: async () => null,
+      requireAuth: (_req, _res, next) => next(),
+      context: async () => ({ tenantId, riverUserId }),
+      authorizeWrite: async () => undefined,
+      reportFailure: () => undefined,
+    });
+    const app = express().use(runtime.router);
+    try {
+      const assignedResult = await request(app).get('/accounts').expect(200);
+      expect(assignedResult.body.accounts).toEqual([
+        expect.objectContaining({
+          id: assignedAccountId,
+          kind: 'personal',
+          assignedToCurrentUser: true,
+        }),
+      ]);
+      access.mockResolvedValue([
+        { lineId: assignedLineId, numberType: 'private', holderUserId: randomUUID() },
+      ]);
+      const unassignedResult = await request(app).get('/accounts').expect(200);
+      expect(unassignedResult.body.accounts).toEqual([]);
+    } finally {
+      await pool.end();
+    }
+  });
+
   test('admin sees unassigned lines without claiming them as staff assignments', async () => {
     const assigned = line(assignedLineId, assignedAccountId, '+12025550121');
     const unassigned = line(unassignedLineId, unassignedAccountId, '+12025550122');
