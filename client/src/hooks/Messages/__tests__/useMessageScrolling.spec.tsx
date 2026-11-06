@@ -238,6 +238,45 @@ describe('useMessageScrolling resize reconciliation', () => {
     expect(scrollable.scrollTop).toBe(800);
   });
 
+  it('keeps the latest message in view when completed-message media finishes loading', () => {
+    renderScrolling({ contextOverrides: { isSubmitting: false } });
+
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 800;
+
+    /** A delayed image changes message height after the model turn has finished. */
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1100, configurable: true });
+    act(() => {
+      MockResizeObserver.last()?.trigger();
+    });
+
+    expect(scrollable.scrollTop).toBe(900);
+  });
+
+  it('does not pull a reader back after they scroll up from a completed turn', () => {
+    renderScrolling({ contextOverrides: { isSubmitting: false } });
+
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 800;
+
+    /** The turn is already complete; an upward gesture releases the bottom latch. */
+    scrollable.scrollTop = 500;
+    fireEvent.wheel(scrollable, { deltaY: -120 });
+    fireEvent.scroll(scrollable);
+
+    /** A delayed image then changes message height after the reader has left. */
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1100, configurable: true });
+    act(() => {
+      MockResizeObserver.last()?.trigger();
+    });
+
+    expect(scrollable.scrollTop).toBe(500);
+  });
+
   it('reconciles message layout after an explicit scroll to bottom', () => {
     renderScrolling();
 

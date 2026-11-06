@@ -373,11 +373,11 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
        *  could never resume the ride while the button, which touches no wheel,
        *  always could. Whether the reader is riding the stream is answered here by
        *  where they actually are and which way they were going. */
-      if (autoScroll && shouldFollowResize && isSubmitting && isStuckRef.current) {
+      if (autoScroll && shouldFollowResize && isStuckRef.current) {
         followBottom();
       }
     },
-    [autoScroll, clampScrollToContent, followBottom, getIsNearBottom, isSubmitting],
+    [autoScroll, clampScrollToContent, followBottom, getIsNearBottom],
   );
 
   useEffect(() => {
