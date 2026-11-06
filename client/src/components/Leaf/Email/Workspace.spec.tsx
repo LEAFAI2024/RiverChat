@@ -22,7 +22,14 @@ let mockStartupQuery: {
 const mockNavigate = jest.fn();
 let mockEmailAccessAllowed = true;
 const mockSignInTicket = jest.fn();
-const mockSubmittedForms: Array<{ action: string; ticket: string }> = [];
+const mockSubmittedForms: Array<{
+  document: Document;
+  referrerPolicy: string | null | undefined;
+  action: string;
+  method: string;
+  target: string;
+  ticket: FormDataEntryValue | null;
+}> = [];
 const mockLocalize = (key: string) => key;
 const mockFeatureAccess = jest.fn(({ children }: { children: ReactNode }) =>
   mockEmailAccessAllowed ? (
@@ -67,9 +74,40 @@ jest.mock('~/hooks', () => ({
 const roundcubeOrigin = 'https://mail.example.test';
 const mailboxes = [{ id: 'mailbox-a', emailAddress: 'owner@example.test' }];
 
-function announceRoundcube(message: Record<string, unknown>, origin = roundcubeOrigin) {
+function getFrame() {
   const frame = document.querySelector('iframe');
-  if (!frame) throw new Error('Expected Roundcube iframe');
+  if (!frame?.contentWindow) throw new Error('Expected Roundcube iframe');
+  return frame;
+}
+
+function stubFrameForm() {
+  const frameWindow = getFrame().contentWindow as Window & typeof globalThis;
+  return jest.spyOn(frameWindow.HTMLFormElement.prototype, 'submit').mockImplementation(function (
+    this: HTMLFormElement,
+  ) {
+    mockSubmittedForms.push({
+      document: this.ownerDocument,
+      referrerPolicy: this.ownerDocument
+        .querySelector('meta[name="referrer"]')
+        ?.getAttribute('content'),
+      action: this.action,
+      method: this.method,
+      target: this.target,
+      ticket: new FormData(this).get('ticket'),
+    });
+  });
+}
+
+function renderConnectedMailbox() {
+  mockMailboxesQuery.data = { mailboxes };
+  const view = render(<EmailWorkspace />);
+  const submit = stubFrameForm();
+  return { view, submit };
+}
+
+async function announceRoundcube(message: Record<string, unknown>, origin = roundcubeOrigin) {
+  await waitFor(() => expect(mockSubmittedForms).not.toHaveLength(0));
+  const frame = getFrame();
   act(() => {
     fireEvent.load(frame);
     window.dispatchEvent(
@@ -85,14 +123,6 @@ function announceRoundcube(message: Record<string, unknown>, origin = roundcubeO
 beforeEach(() => {
   jest.restoreAllMocks();
   mockSubmittedForms.length = 0;
-  jest.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function (
-    this: HTMLFormElement,
-  ) {
-    mockSubmittedForms.push({
-      action: this.action,
-      ticket: (this.elements.namedItem('ticket') as HTMLInputElement | null)?.value ?? '',
-    });
-  });
   mockSignInTicket.mockResolvedValue({
     ticket: '0123456789abcdef01234567.' + 'a'.repeat(43),
     expiresInSeconds: 60,
@@ -141,15 +171,14 @@ it('does not render any mailbox when Email access is denied', () => {
 });
 
 it('shows Roundcube only after its exact-origin handshake confirms the owner mailbox', async () => {
-  mockMailboxesQuery.data = { mailboxes };
-  render(<EmailWorkspace />);
+  renderConnectedMailbox();
 
   const frame = screen.getByTitle('com_ui_email_title');
   expect(frame).toHaveAttribute('src', 'about:blank');
   expect(frame).toHaveClass('invisible');
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_email_roundcube_loading');
 
-  announceRoundcube({
+  await announceRoundcube({
     type: 'riverchat:roundcube:ready',
     task: 'mail',
     username: 'OWNER@example.test',
@@ -159,38 +188,55 @@ it('shows Roundcube only after its exact-origin handshake confirms the owner mai
   expect(screen.getByText('owner@example.test')).toBeInTheDocument();
 });
 
-it('never loads the Roundcube login page directly or places credentials in the browser DOM', async () => {
-  mockMailboxesQuery.data = { mailboxes };
-  render(<EmailWorkspace />);
-
-  await waitFor(() => expect(HTMLFormElement.prototype.submit).toHaveBeenCalled());
-  const frame = screen.getByTitle('com_ui_email_title');
+it('posts the one-time ticket from a frame with its own origin policy, leaving the app document unchanged', async () => {
+  const { submit } = renderConnectedMailbox();
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  const frame = getFrame();
   expect(frame).toHaveAttribute('src', 'about:blank');
+  expect(document.querySelector('meta[name="referrer"]')).toBeNull();
   expect(document.querySelector('input[type="password"]')).toBeNull();
-  expect(document.body.innerHTML).not.toContain('synthetic-password');
+  expect(frame.contentDocument?.querySelector('form')).toBeNull();
+  expect(mockSignInTicket).toHaveBeenCalledWith({ mailboxId: 'mailbox-a' });
   expect(mockSubmittedForms).toEqual([
     {
+      document: frame.contentDocument,
+      referrerPolicy: 'strict-origin',
       action: `${roundcubeOrigin}/?_task=login&_action=plugin.riverchat_signin`,
+      method: 'post',
+      target: '_self',
       ticket: '0123456789abcdef01234567.' + 'a'.repeat(43),
     },
   ]);
 });
 
-it('hides Roundcube and gives a safe error instead of exposing its login form', () => {
-  mockMailboxesQuery.data = { mailboxes };
-  render(<EmailWorkspace />);
+it('starts a fresh frame and requests a new ticket on retry', async () => {
+  mockSignInTicket.mockRejectedValueOnce(new Error('Ticket request failed'));
+  const { submit } = renderConnectedMailbox();
+  const oldFrame = getFrame();
+  const error = await screen.findByRole('alert');
+  expect(error).toHaveTextContent('com_ui_email_roundcube_signin_failed');
+  expect(submit).not.toHaveBeenCalled();
 
-  announceRoundcube({ type: 'riverchat:roundcube:ready', task: 'login', username: null });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_roundcube_retry' }));
+  expect(getFrame()).not.toBe(oldFrame);
+  const retrySubmit = stubFrameForm();
+  await waitFor(() => expect(retrySubmit).toHaveBeenCalledTimes(1));
+  expect(mockSignInTicket).toHaveBeenCalledTimes(2);
+});
+
+it('hides Roundcube and gives a safe error instead of exposing its login form', async () => {
+  renderConnectedMailbox();
+
+  await announceRoundcube({ type: 'riverchat:roundcube:ready', task: 'login', username: null });
 
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_roundcube_session_missing');
   expect(screen.getByTitle('com_ui_email_title')).toHaveClass('invisible');
 });
 
-it('maps a trusted Roundcube origin-policy failure to safe Email copy', () => {
-  mockMailboxesQuery.data = { mailboxes };
-  render(<EmailWorkspace />);
+it('maps a trusted Roundcube origin-policy failure to safe Email copy', async () => {
+  renderConnectedMailbox();
 
-  announceRoundcube({
+  await announceRoundcube({
     type: 'riverchat:roundcube:signin-failed',
     code: 'origin_rejected',
   });
@@ -198,11 +244,10 @@ it('maps a trusted Roundcube origin-policy failure to safe Email copy', () => {
   expect(screen.getByRole('alert')).toHaveTextContent(/^com_ui_email_roundcube_origin_rejected$/);
 });
 
-it('shows a safe mail-service failure when Roundcube rejects the mailbox login', () => {
-  mockMailboxesQuery.data = { mailboxes };
-  render(<EmailWorkspace />);
+it('shows a safe mail-service failure when Roundcube rejects the mailbox login', async () => {
+  renderConnectedMailbox();
 
-  announceRoundcube({
+  await announceRoundcube({
     type: 'riverchat:roundcube:signin-failed',
     code: 'mailbox_login_failed',
   });
@@ -213,10 +258,9 @@ it('shows a safe mail-service failure when Roundcube rejects the mailbox login',
 });
 
 it('covers an established Roundcube frame again when it navigates for a new session check', async () => {
-  mockMailboxesQuery.data = { mailboxes };
-  render(<EmailWorkspace />);
+  renderConnectedMailbox();
 
-  announceRoundcube({
+  await announceRoundcube({
     type: 'riverchat:roundcube:ready',
     task: 'mail',
     username: 'owner@example.test',
@@ -227,16 +271,15 @@ it('covers an established Roundcube frame again when it navigates for a new sess
   fireEvent.load(frame);
   expect(frame).toHaveClass('invisible');
 
-  announceRoundcube({ type: 'riverchat:roundcube:ready', task: 'login', username: null });
+  await announceRoundcube({ type: 'riverchat:roundcube:ready', task: 'login', username: null });
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_roundcube_session_missing');
   expect(frame).toHaveClass('invisible');
 });
 
-it('keeps Roundcube hidden when its active identity does not belong to this user', () => {
-  mockMailboxesQuery.data = { mailboxes };
-  render(<EmailWorkspace />);
+it('keeps Roundcube hidden when its active identity does not match the selected mailbox', async () => {
+  renderConnectedMailbox();
 
-  announceRoundcube({
+  await announceRoundcube({
     type: 'riverchat:roundcube:ready',
     task: 'mail',
     username: 'another-user@example.test',
@@ -246,11 +289,10 @@ it('keeps Roundcube hidden when its active identity does not belong to this user
   expect(screen.getByTitle('com_ui_email_title')).toHaveClass('invisible');
 });
 
-it('ignores an otherwise valid Roundcube handshake from another origin', () => {
-  mockMailboxesQuery.data = { mailboxes };
-  render(<EmailWorkspace />);
+it('ignores an otherwise valid Roundcube handshake from another origin', async () => {
+  renderConnectedMailbox();
 
-  announceRoundcube(
+  await announceRoundcube(
     {
       type: 'riverchat:roundcube:ready',
       task: 'mail',

@@ -219,6 +219,17 @@ routeAssert(
     'sign-in requires an exact configured parent Origin',
 );
 
+$_SERVER['HTTP_ORIGIN'] = 'null';
+try {
+    $handler->signIn();
+} catch (RuntimeException $error) {
+    routeAssert($error->getMessage() === 'SIGNIN_REJECTED', 'opaque origin rejection is caught');
+}
+routeAssert(
+    $handler->rejections[2] === [403, 'origin_rejected'],
+    'Origin: null cannot reach ticket redemption',
+);
+
 $_SERVER['HTTP_ORIGIN'] = 'http://127.0.0.1:33090';
 $_POST = ['ticket' => 'invalid'];
 try {
@@ -229,6 +240,7 @@ try {
 routeAssert(
     $handler->rejections === [
         [403, 'method_rejected'],
+        [403, 'origin_rejected'],
         [403, 'origin_rejected'],
         [400, 'ticket_invalid'],
     ],

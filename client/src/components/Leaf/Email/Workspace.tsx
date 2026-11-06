@@ -15,7 +15,7 @@ import { useAuthContext, useLocalize } from '~/hooks';
 
 type RoundcubeFrameState =
   | { status: 'loading' }
-  | { status: 'ready'; emailAddress: string }
+  | { status: 'ready' }
   | { status: 'error'; messageKey: TranslationKeys };
 
 function getSignInFailureMessage(code: unknown): TranslationKeys {
@@ -74,6 +74,40 @@ function getReturnToChat(state: unknown): string {
   return '/c/new';
 }
 
+function submitRoundcubeTicket(frame: HTMLIFrameElement, roundcubeUrl: URL, ticket: string) {
+  const frameDocument = frame.contentDocument;
+  if (frameDocument?.URL !== 'about:blank' || !frameDocument.head || !frameDocument.body) {
+    throw new Error('EMAIL_SIGN_IN_FRAME_UNAVAILABLE');
+  }
+
+  // A form POST inherits its document's policy. no-referrer would serialize Origin as null.
+  const policy = frameDocument.createElement('meta');
+  policy.name = 'referrer';
+  policy.content = 'strict-origin';
+  frameDocument.head.append(policy);
+
+  const action = new URL(roundcubeUrl.href);
+  action.searchParams.set('_task', 'login');
+  action.searchParams.set('_action', 'plugin.riverchat_signin');
+  action.searchParams.delete('_mbox');
+  const form = frameDocument.createElement('form');
+  form.method = 'POST';
+  form.action = action.href;
+  form.target = '_self';
+  form.hidden = true;
+  const input = frameDocument.createElement('input');
+  input.type = 'hidden';
+  input.name = 'ticket';
+  input.value = ticket;
+  form.append(input);
+  frameDocument.body.append(form);
+  try {
+    form.submit();
+  } finally {
+    form.remove();
+  }
+}
+
 function EmailWorkspaceContent() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -85,40 +119,60 @@ function EmailWorkspaceContent() {
   const mailboxes = usePrivateEmailMailboxes(userId, !!userId);
   const signInTicket = usePrivateEmailSignInTicket();
   const signInWithTicket = signInTicket.mutateAsync;
-  const privateMailboxes = useMemo(
-    () => mailboxes.data?.mailboxes ?? [],
-    [mailboxes.data?.mailboxes],
-  );
+  const mailbox = mailboxes.data?.mailboxes[0];
+  const mailboxId = mailbox?.id;
+  const mailboxAddress = mailbox?.emailAddress;
   const roundcubeUrl = useMemo(
     () => getRoundcubeMailUrl(startupConfig.data?.interface?.roundcubeUrl),
     [startupConfig.data?.interface?.roundcubeUrl],
   );
   const roundcubeFrame = useRef<HTMLIFrameElement>(null);
   const signInSubmitted = useRef(false);
-  const [roundcubeFrameKey, setRoundcubeFrameKey] = useState(0);
+  const canRenderFrame =
+    isAuthenticated &&
+    !!user?.role &&
+    !mailboxes.isLoading &&
+    !mailboxes.isError &&
+    !startupConfig.isLoading &&
+    !startupConfig.isError;
+  const [roundcubeAttempt, setRoundcubeAttempt] = useState(0);
+  const roundcubeFrameKey = JSON.stringify([
+    userId,
+    mailboxId,
+    mailboxAddress,
+    mailbox?.revision,
+    roundcubeUrl?.href,
+    roundcubeAttempt,
+  ]);
   const [frameState, setFrameState] = useState<RoundcubeFrameState>({ status: 'loading' });
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     setFrameState({ status: 'loading' });
-    if (!roundcubeUrl || !userId || privateMailboxes.length === 0) return;
-    const mailbox = privateMailboxes[0];
-    if (!mailbox) return;
+    const frame = roundcubeFrame.current;
+    if (!canRenderFrame || !roundcubeUrl || !userId || !mailboxId || !mailboxAddress || !frame) {
+      return;
+    }
 
-    const expectedAddresses = new Map(
-      privateMailboxes.map((mailbox) => [
-        mailbox.emailAddress.trim().toLowerCase(),
-        mailbox.emailAddress,
-      ]),
-    );
+    const expectedAddress = mailboxAddress.trim().toLowerCase();
     const frameOrigin = roundcubeUrl.origin;
+    let active = true;
+    signInSubmitted.current = false;
     const timeout = window.setTimeout(() => {
-      setFrameState({ status: 'error', messageKey: 'com_ui_email_roundcube_unavailable' });
+      fail('com_ui_email_roundcube_unavailable');
     }, 15_000);
+    function fail(messageKey: TranslationKeys) {
+      active = false;
+      signInSubmitted.current = false;
+      window.clearTimeout(timeout);
+      setFrameState({ status: 'error', messageKey });
+    }
     const handleMessage = (event: MessageEvent<unknown>) => {
       if (
+        !active ||
+        !signInSubmitted.current ||
         event.origin !== frameOrigin ||
-        event.source !== roundcubeFrame.current?.contentWindow ||
+        event.source !== frame.contentWindow ||
         !event.data ||
         typeof event.data !== 'object'
       ) {
@@ -132,65 +186,40 @@ function EmailWorkspaceContent() {
         code?: unknown;
       };
       if (message.type === 'riverchat:roundcube:session-changed') {
-        window.clearTimeout(timeout);
-        setFrameState({ status: 'error', messageKey: 'com_ui_email_roundcube_session_changed' });
+        fail('com_ui_email_roundcube_session_changed');
         return;
       }
       if (message.type === 'riverchat:roundcube:signin-failed') {
-        window.clearTimeout(timeout);
-        setFrameState({ status: 'error', messageKey: getSignInFailureMessage(message.code) });
+        fail(getSignInFailureMessage(message.code));
         return;
       }
       if (message.type !== 'riverchat:roundcube:ready') return;
 
       window.clearTimeout(timeout);
       if (message.task !== 'mail') {
-        setFrameState({ status: 'error', messageKey: 'com_ui_email_roundcube_session_missing' });
+        fail('com_ui_email_roundcube_session_missing');
         return;
       }
-      if (typeof message.username !== 'string') {
-        setFrameState({ status: 'error', messageKey: 'com_ui_email_roundcube_identity_mismatch' });
+      if (
+        typeof message.username !== 'string' ||
+        message.username.trim().toLowerCase() !== expectedAddress
+      ) {
+        fail('com_ui_email_roundcube_identity_mismatch');
         return;
       }
-      const emailAddress = expectedAddresses.get(message.username.trim().toLowerCase());
-      if (!emailAddress) {
-        setFrameState({ status: 'error', messageKey: 'com_ui_email_roundcube_identity_mismatch' });
-        return;
-      }
-      setFrameState({ status: 'ready', emailAddress });
+      setFrameState({ status: 'ready' });
     };
 
     window.addEventListener('message', handleMessage);
-    let active = true;
-    signInSubmitted.current = false;
-    void signInWithTicket({ mailboxId: mailbox.id })
+    void signInWithTicket({ mailboxId })
       .then(({ ticket }) => {
-        if (!active) return;
-        const frame = roundcubeFrame.current;
-        if (!frame) throw new Error('EMAIL_SIGN_IN_FRAME_UNAVAILABLE');
-        const action = new URL(roundcubeUrl.href);
-        action.searchParams.set('_task', 'login');
-        action.searchParams.set('_action', 'plugin.riverchat_signin');
-        action.searchParams.delete('_mbox');
-        const form = document.createElement('form');
-        form.method = 'POST';
-        form.action = action.href;
-        form.target = 'riverchat-email-frame';
-        form.hidden = true;
-        const input = document.createElement('input');
-        input.type = 'hidden';
-        input.name = 'ticket';
-        input.value = ticket;
-        form.append(input);
-        document.body.append(form);
+        if (!active || roundcubeFrame.current !== frame) return;
         signInSubmitted.current = true;
-        form.submit();
-        form.remove();
+        submitRoundcubeTicket(frame, roundcubeUrl, ticket);
       })
       .catch(() => {
         if (active) {
-          window.clearTimeout(timeout);
-          setFrameState({ status: 'error', messageKey: 'com_ui_email_roundcube_signin_failed' });
+          fail('com_ui_email_roundcube_signin_failed');
         }
       });
     return () => {
@@ -199,7 +228,15 @@ function EmailWorkspaceContent() {
       window.clearTimeout(timeout);
       window.removeEventListener('message', handleMessage);
     };
-  }, [privateMailboxes, roundcubeUrl, roundcubeFrameKey, userId, signInWithTicket]);
+  }, [
+    canRenderFrame,
+    mailboxAddress,
+    mailboxId,
+    roundcubeUrl,
+    roundcubeFrameKey,
+    userId,
+    signInWithTicket,
+  ]);
 
   const probeRoundcube = () => {
     if (!signInSubmitted.current) return;
@@ -246,7 +283,7 @@ function EmailWorkspaceContent() {
         </Button>
       </div>
     );
-  } else if (privateMailboxes.length === 0) {
+  } else if (!mailbox) {
     content = (
       <section className="m-auto max-w-lg space-y-3 p-6 text-center">
         <h2 className="text-text-primary text-lg font-semibold">
@@ -272,11 +309,8 @@ function EmailWorkspaceContent() {
     const errorMessage: TranslationKeys | undefined =
       frameState.status === 'error' ? frameState.messageKey : undefined;
     let emailLabel = localize('com_ui_email_title');
-    if (privateMailboxes.length === 1) {
-      emailLabel = privateMailboxes[0].emailAddress;
-    }
-    if (frameState.status === 'ready') {
-      emailLabel = frameState.emailAddress;
+    if (mailboxes.data?.mailboxes.length === 1 || frameState.status === 'ready') {
+      emailLabel = mailbox.emailAddress;
     }
     let frameOverlay;
     if (errorMessage) {
@@ -290,7 +324,7 @@ function EmailWorkspaceContent() {
             variant="outline"
             onClick={() => {
               setFrameState({ status: 'loading' });
-              setRoundcubeFrameKey((key) => key + 1);
+              setRoundcubeAttempt((attempt) => attempt + 1);
             }}
           >
             {localize('com_ui_email_roundcube_retry')}
@@ -320,7 +354,6 @@ function EmailWorkspaceContent() {
             key={roundcubeFrameKey}
             ref={roundcubeFrame}
             title={localize('com_ui_email_title')}
-            name="riverchat-email-frame"
             src="about:blank"
             referrerPolicy="no-referrer"
             onLoad={probeRoundcube}
