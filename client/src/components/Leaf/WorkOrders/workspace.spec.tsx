@@ -302,8 +302,18 @@ it('groups work order fields into a details column and a classification sidebar'
 
 it('identifies assignment candidates by name and email instead of numeric user ID', async () => {
   setup(order);
-
   const checkbox = await screen.findByRole('checkbox', { name: 'Alice' });
+
+  const assigneePanel = screen.getByRole('region', { name: 'com_ui_wo_assignees' });
+  expect(assigneePanel).toHaveClass('min-w-0');
+  const assigneeTable = assigneePanel.querySelector('table');
+  expect(assigneeTable).toHaveClass('table-fixed');
+  expect(assigneeTable?.closest('.max-h-64')).toHaveClass(
+    'min-w-0',
+    'max-w-full',
+    'overflow-auto',
+  );
+
   expect(checkbox).toBeVisible();
   expect(screen.getByText('alice@example.invalid')).toBeVisible();
   expect(screen.queryByRole('columnheader', { name: 'com_ui_wo_id' })).not.toBeInTheDocument();

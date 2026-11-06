@@ -136,7 +136,7 @@ function AssigneePanel({
   const unavailable = !canUpdate || assign.isLoading || unknown;
   return (
     <section
-      className={`border-border-medium space-y-3 rounded-lg border p-4 sm:p-5 ${className}`}
+      className={`border-border-medium min-w-0 space-y-3 rounded-lg border p-4 sm:p-5 ${className}`}
       aria-label={localize('com_ui_wo_assignees')}
     >
       <h2 className="border-b pb-3 text-base font-semibold">{localize('com_ui_wo_assignees')}</h2>
@@ -193,13 +193,19 @@ function AssigneePanel({
         {options.data && !options.isError && (
           <>
             <p className="text-text-secondary text-sm">{localize('com_ui_wo_assignee_scope')}</p>
-            <div className="max-h-64 overflow-y-auto">
-              <Table>
+            <div className="max-h-64 min-w-0 max-w-full overflow-auto">
+              <Table className="w-full table-fixed">
                 <TableHeader>
                   <TableRow>
-                    <TableHead scope="col">{localize('com_ui_wo_assignees')}</TableHead>
-                    <TableHead scope="col">{localize('com_ui_name')}</TableHead>
-                    <TableHead scope="col">{localize('com_auth_email')}</TableHead>
+                    <TableHead scope="col" className="w-16 break-words">
+                      {localize('com_ui_wo_assignees')}
+                    </TableHead>
+                    <TableHead scope="col" className="w-1/3 break-words">
+                      {localize('com_ui_name')}
+                    </TableHead>
+                    <TableHead scope="col" className="break-words">
+                      {localize('com_auth_email')}
+                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -220,8 +226,12 @@ function AssigneePanel({
                           }}
                         />
                       </TableCell>
-                      <TableCell size="compact">{user.name}</TableCell>
-                      <TableCell size="compact">{user.email ?? '—'}</TableCell>
+                      <TableCell size="compact" className="break-words">
+                        {user.name}
+                      </TableCell>
+                      <TableCell size="compact" className="break-all">
+                        {user.email ?? '—'}
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
