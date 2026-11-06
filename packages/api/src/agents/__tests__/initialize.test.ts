@@ -625,8 +625,10 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
         },
       } as ServerRequest['config'];
       const workPort = jest.fn().mockResolvedValue({ rows: [] });
+      const catalogPort = jest.fn().mockResolvedValue({ id: 'rc.work.work-order.query' });
       res.locals = {
         leafWorkToolPort: workPort,
+        leafCapabilityHubPort: catalogPort,
       };
       const existingDefinition = {
         name: 'ordinary_tool',
@@ -659,7 +661,12 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
         db,
       );
 
-      const names = ['leaf_query_local_work_sql', 'leaf_save_note', 'leaf_search_notes'];
+      const names = [
+        'leaf_query_local_work_sql',
+        'leaf_capability_hub',
+        'leaf_save_note',
+        'leaf_search_notes',
+      ];
       const installed: readonly GenericTool[] = result.tools;
       expect(result.toolRegistry).toBe(existingRegistry);
       expect(result.toolRegistry?.get(existingDefinition.name)).toEqual(existingDefinition);
@@ -684,6 +691,7 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
       const executors = resolveLeafExecutionTools(res, provider, agent.id, names);
       expect(executors).toHaveLength(registered ? names.length : 0);
       expect(workPort).not.toHaveBeenCalled();
+      expect(catalogPort).not.toHaveBeenCalled();
       if (deferred) {
         const search = installed.find((entry) => entry.name === 'tool_search')!;
         expect(
@@ -694,6 +702,11 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
         const input = { groupId: '764', sources: ['tasks'], sql: 'SELECT id FROM tasks' };
         await sql.invoke(input);
         expect(workPort).toHaveBeenCalledWith(input);
+      }
+      if (registered) {
+        const catalog = executors.find((entry) => entry.name === 'leaf_capability_hub')!;
+        expect(await catalog.invoke({ groupId: '764' })).toContain('rc.work.work-order.query');
+        expect(catalogPort).toHaveBeenCalledWith('764');
       }
     },
   );

@@ -2,11 +2,14 @@ import { z } from 'zod';
 import { tool } from '@librechat/agents/langchain/tools';
 import { leafWorkDraftSchema } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { LeafCapabilityHubPort } from './catalog';
 import { FoundationError } from '../foundation/types';
+
+const groupIdSchema = z.string().regex(/^[1-9][0-9]*$/);
 
 const querySchema = z
   .object({
-    groupId: z.string().regex(/^[1-9][0-9]*$/),
+    groupId: groupIdSchema,
     sources: z
       .array(z.enum(['tasks', 'work_orders', 'company_data']))
       .min(1)
@@ -39,6 +42,37 @@ const minimumToolResult = JSON.stringify({
 function boundedResult(value: unknown, maxResultChars: number): string {
   const output = JSON.stringify(value) ?? minimumToolResult;
   return output.length <= maxResultChars ? output : minimumToolResult;
+}
+
+export function createWorkCatalogTool(describe: LeafCapabilityHubPort, maxResultChars: number) {
+  return tool(
+    async ({ groupId }) => {
+      try {
+        const data = await describe(groupId);
+        const output = JSON.stringify({ success: true, data });
+        return output.length <= maxResultChars
+          ? output
+          : boundedResult(
+              { success: false, code: 'CAPABILITY_HUB_RESULT_TOO_LARGE' },
+              maxResultChars,
+            );
+      } catch (error) {
+        return boundedResult(
+          {
+            success: false,
+            code: error instanceof FoundationError ? error.code : 'CAPABILITY_HUB_UNAVAILABLE',
+          },
+          maxResultChars,
+        );
+      }
+    },
+    {
+      name: 'leaf_capability_hub',
+      description:
+        'Discover the authorized Work Order query for the selected Group. Returns its tool name, source and queryable SQLite columns. Use it before writing Work Order SQL when you need the schema or column meanings. It does not run a query or refresh the snapshot.',
+      schema: z.object({ groupId: groupIdSchema }).strict(),
+    },
+  );
 }
 
 export function createLeafWorkAssistantTools(invoke: LeafWorkToolPort, maxResultChars: number) {

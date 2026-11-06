@@ -67,6 +67,7 @@ import type { CommunityToolPort } from '../leaf/work/community-tools';
 import type { ResolvedChatProjectContext } from '../projects/context';
 import type { TencentMemoryRuntime } from '../memory/tencent/runtime';
 import type { LeafWorkToolPort } from '../leaf/work/assistant-tools';
+import type { LeafCapabilityHubPort } from '../leaf/work/catalog';
 import type { TextContentFragment } from '../protection/types';
 import type { CheckAccessParams } from '../middleware/access';
 import type { GetProjectFiles } from '../projects/resources';
@@ -126,13 +127,13 @@ import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
+import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
 import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { createWorkspaceTools, masterWorkspaceInstructions } from '../workspace/tools';
-import { createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -2435,6 +2436,14 @@ export async function initializeAgent(
             maxToolResultCharsResolved,
           )
         : [];
+    if (typeof res.locals.leafCapabilityHubPort === 'function') {
+      workTools.push(
+        createWorkCatalogTool(
+          res.locals.leafCapabilityHubPort as LeafCapabilityHubPort,
+          maxToolResultCharsResolved,
+        ),
+      );
+    }
     if (typeof res.locals?.leafWhatsAppActionPort === 'function') {
       if (appConfig?.endpoints?.agents?.toolApproval?.enabled !== true)
         throw new Error('WHATSAPP_ACTION_APPROVAL_RUNTIME_REQUIRED');

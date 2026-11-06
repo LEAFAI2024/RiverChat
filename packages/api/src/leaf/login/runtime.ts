@@ -43,6 +43,7 @@ import type { VoiceConversationIdentity } from '../../voice/http';
 import type { CommunityToolPort } from '../work/community-tools';
 import type { LeafWorkAssistantSummary } from '../work/service';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
+import type { LeafCapabilityHubPort } from '../work/catalog';
 import type { LeafTenantContextStorage } from './session';
 import type { ServerRequest } from '../../types/http';
 import type { ComposerFileLookup } from './composer';
@@ -130,6 +131,7 @@ import { LeafCompanyFormClient } from '../company-data/client';
 import { createLeafNativeUserProvisioner } from './provision';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
 import { WorkOrderSearchService } from '../workorders/search';
+import { describeWorkOrderCapability } from '../work/catalog';
 import { createRcAdminWriteRouter } from '../rc/writeRouter';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import { withFreshCapability } from '../rc/freshCapability';
@@ -1315,6 +1317,46 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         };
         res.locals.leafCommunityToolPort = communityPort;
       }
+      function getWorkSessionId(groupId: string): string {
+        const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
+        if (!Array.isArray(scope?.groupIds) || !scope.groupIds.includes(groupId))
+          throw new FoundationError('GROUP_NOT_AUTHORIZED');
+        const sessionId = getLeafRequestSessionId(req);
+        if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+        return sessionId;
+      }
+      async function authorizeWorkOrderSources(
+        owner: Awaited<ReturnType<typeof bridge.context>>,
+        groupId: string,
+      ): Promise<boolean> {
+        await foundation.createScope(owner, {
+          type: 'single',
+          groupIds: [groupId],
+          permission: workOrderReadPermission,
+        });
+        try {
+          await foundation.createScope(owner, {
+            type: 'single',
+            groupIds: [groupId],
+            permission: workOrderAssigneeReadPermission,
+          });
+          return true;
+        } catch (error) {
+          if (!(error instanceof FoundationError) || error.code !== 'PERMISSION_DENIED')
+            throw error;
+          return false;
+        }
+      }
+      const describeCapability: LeafCapabilityHubPort = async (groupId) => {
+        await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
+        await ready;
+        const sessionId = getWorkSessionId(groupId);
+        if (!systemWork) throw new FoundationError('WORK_SYSTEM_STORE_UNAVAILABLE');
+        const owner = await bridge.context(options.getNativeUserId(req), sessionId);
+        const assigneeReadAllowed = await authorizeWorkOrderSources(owner, groupId);
+        await workStore.authorize(owner, groupId);
+        return describeWorkOrderCapability(groupId, assigneeReadAllowed);
+      };
       const invoke: LeafWorkToolPort = async (input) => {
         const sourcePermissions = {
           tasks: PermissionTypes.LEAF_TASKS,
@@ -1325,36 +1367,16 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           await authorizeFeature(sourcePermissions[source], Permissions.READ);
         }
         await ready;
-        const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
-        if (!Array.isArray(scope?.groupIds) || !scope.groupIds.includes(input.groupId))
-          throw new FoundationError('GROUP_NOT_AUTHORIZED');
-        const sessionId = getLeafRequestSessionId(req);
-        if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+        const sessionId = getWorkSessionId(input.groupId);
         const workSources = input.sources.filter(
           (source): source is 'tasks' | 'work_orders' => source !== 'company_data',
         );
         if (workSources.length > 0 && !systemWork)
           throw new FoundationError('WORK_SYSTEM_STORE_UNAVAILABLE');
         const owner = await bridge.context(options.getNativeUserId(req), sessionId);
-        let assigneeReadAllowed = false;
-        if (input.sources.includes('work_orders')) {
-          await foundation.createScope(owner, {
-            type: 'single',
-            groupIds: [input.groupId],
-            permission: workOrderReadPermission,
-          });
-          try {
-            await foundation.createScope(owner, {
-              type: 'single',
-              groupIds: [input.groupId],
-              permission: workOrderAssigneeReadPermission,
-            });
-            assigneeReadAllowed = true;
-          } catch (error) {
-            if (!(error instanceof FoundationError) || error.code !== 'PERMISSION_DENIED')
-              throw error;
-          }
-        }
+        const assigneeReadAllowed =
+          input.sources.includes('work_orders') &&
+          (await authorizeWorkOrderSources(owner, input.groupId));
         let refreshStatus: 'not_requested' | 'completed' | 'partial' | 'failed' | 'skipped' =
           'not_requested';
         const sourceRefreshStatuses: Record<
@@ -1550,6 +1572,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         };
       };
       res.locals.leafWorkToolPort = invoke;
+      res.locals.leafCapabilityHubPort = describeCapability;
     }
     const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
     const groupIds =
@@ -1805,6 +1828,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             (groupId) =>
               `Group ${groupId}: query only this conversation-authorized Group. Use leaf_query_local_work_sql with sources ["work_orders"] for captured records; if an exact live Work Order tool is available, verify its returned Work Order ID and Group.`,
           ),
+          ...(typeof res.locals.leafCapabilityHubPort === 'function'
+            ? ['Use leaf_capability_hub when you need the authorized Work Order query schema.']
+            : []),
           'The local Work Order snapshot may be partial. Check sourceCompleteness and truncated before claiming a Group-wide total; never convert a partial zero into a claim that no Work Orders exist. Task/Subtask data requires its separate Task READ permission.',
         ].join('\n');
         return true;

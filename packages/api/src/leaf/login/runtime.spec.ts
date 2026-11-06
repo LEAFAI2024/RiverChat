@@ -19,6 +19,7 @@ import type { Request, Response } from 'express';
 import type { ActionGovernanceDependencies } from '../../actionGovernance/runtime';
 import type { WhatsAppActionPort } from '../whatsapp/action-tools';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
+import type { LeafCapabilityHubPort } from '../work/catalog';
 import type { ContactsHttpOptions } from '../contacts/http';
 import type { WhatsAppHttpOptions } from '../whatsapp/http';
 import type { LeafRuntimeOptions } from './runtime';
@@ -38,6 +39,7 @@ import { mergeActionApprovalHooks } from '../../actionGovernance/approval';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
+import { createWorkCatalogTool } from '../work/assistant-tools';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
 import { WhatsAppSummaryStore } from '../whatsapp/summary';
@@ -222,6 +224,7 @@ async function createWorkRuntimeFixture(
     companyRefreshResult?: 'completed' | 'partial' | 'failed' | 'skipped';
     companyRefreshError?: Error;
     workSourceEnabled?: boolean;
+    hubDiscovery?: { workOrderReadAllowed: boolean };
   } = {},
 ): Promise<WorkRuntimeFixture> {
   const restore: Array<() => void> = [];
@@ -456,6 +459,15 @@ async function createWorkRuntimeFixture(
   };
   const reportFailure = options.reportFailure ?? jest.fn();
   const userRole = structuredClone(roleDefaults[SystemRoles.USER]);
+  if (options.hubDiscovery?.workOrderReadAllowed === false) {
+    userRole.permissions[PermissionTypes.LEAF_WORK_ORDERS] = {
+      USE: true,
+      READ: false,
+      CREATE: false,
+      UPDATE: false,
+      DELETE: false,
+    };
+  }
   if (options.wikiReadAllowed === true) {
     userRole.permissions[PermissionTypes.LEAF_WIKI] = {
       USE: true,
@@ -486,12 +498,13 @@ async function createWorkRuntimeFixture(
     loginLimiter: (_request, _response, next) => next(),
     checkBan: (_request, _response, next) => next(),
     getNativeUserId: (request) => {
-      const authenticatedId = (
-        request.user as (NonNullable<Request['user']> & { idOnTheSource?: unknown }) | undefined
-      )?.idOnTheSource;
-      if (typeof authenticatedId !== 'string' || authenticatedId.length === 0)
+      const authenticatedId = request.user as
+        | (NonNullable<Request['user']> & { id?: unknown; idOnTheSource?: unknown })
+        | undefined;
+      const id = options.hubDiscovery ? authenticatedId?.id : authenticatedId?.idOnTheSource;
+      if (typeof id !== 'string' || id.length === 0)
         throw new Error('AUTHENTICATED_NATIVE_ID_REQUIRED');
-      return authenticatedId;
+      return id;
     },
     ...testTenantContext,
     findNativeUser: options.findNativeUser ?? (async () => null),
@@ -510,13 +523,15 @@ async function createWorkRuntimeFixture(
     user: NonNullable<Request['user']> & { idOnTheSource: string; provider: string };
   };
   request.user = {
-    id: 'native-account-42',
-    idOnTheSource: riverUserId,
+    id: options.hubDiscovery ? riverUserId : 'native-account-42',
+    idOnTheSource: options.hubDiscovery ? context.leafUserId : riverUserId,
     provider: 'leaf',
     role: 'USER',
   } as typeof request.user;
   request.cookies = { [LEAF_SESSION_COOKIE]: sessionId };
-  request.body = { text: 'How many work orders are assigned to me?' };
+  request.body = {
+    text: options.hubDiscovery ? 'Hello' : 'How many work orders are assigned to me?',
+  };
   const response: Response = Object.create(express.response);
   response.locals = { leafScope: { type: 'single', groupIds: ['901'] } };
 
@@ -1207,6 +1222,58 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     return port(args);
   };
 
+  it.each([false, true])(
+    'discovers Work Order columns with assignment access %s',
+    async (allowed) => {
+      const fixture = await createWorkRuntimeFixture(() => allowed, {
+        hubDiscovery: { workOrderReadAllowed: true },
+      });
+      try {
+        const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+        const result = await port('901');
+        expect(result).toMatchObject({
+          id: 'rc.work.work-order.query',
+          revision: 1,
+          query: { tool: 'leaf_query_local_work_sql', groupId: '901', sources: ['work_orders'] },
+          tables: [
+            expect.objectContaining({
+              name: 'work_orders',
+              columns: expect.arrayContaining([expect.objectContaining({ name: 'entry_date' })]),
+            }),
+            ...(allowed ? [expect.objectContaining({ name: 'work_order_assignees' })] : []),
+          ],
+        });
+        expect(result.tables.map(({ name }) => name)).toEqual(
+          allowed ? ['work_orders', 'work_order_assignees'] : ['work_orders'],
+        );
+        await expect(port('902')).rejects.toMatchObject({ code: 'GROUP_NOT_AUTHORIZED' });
+        expect(fixture.executeSql).not.toHaveBeenCalled();
+        expect(fixture.syncGroup).not.toHaveBeenCalled();
+      } finally {
+        await fixture.dispose();
+      }
+    },
+  );
+
+  it('denies capability discovery without Work Order READ permission', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      hubDiscovery: { workOrderReadAllowed: false },
+    });
+    try {
+      const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+      const tool = createWorkCatalogTool(port, 1000);
+      expect(JSON.parse(await tool.invoke({ groupId: '901' }))).toEqual({
+        success: false,
+        code: 'LEAF_FEATURE_DENIED',
+      });
+      expect(fixture.createScope).not.toHaveBeenCalled();
+      expect(fixture.executeSql).not.toHaveBeenCalled();
+      expect(fixture.syncGroup).not.toHaveBeenCalled();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('passes the authenticated bridge owner LEAF ID unchanged to the SQL executor', async () => {
     const fixture = await createWorkRuntimeFixture(() => false);
     try {
@@ -1387,29 +1454,27 @@ describe('RC reassigned work-chat message mutation authorization', () => {
       creation_token: null,
     };
     const connection = {
-      query: jest.fn(
-        async (sql: string, parameters?: readonly (string | number | null)[]) => {
-          if (sql.includes('rc_conversation_bindings')) {
-            expect(parameters).toEqual(['runtime-test-tenant', conversationId]);
-            return { rows: [binding] };
-          }
-          if (sql.includes('rc_accounts')) {
-            expect(parameters).toEqual(['runtime-test-tenant', 'rc-1']);
-            return {
-              rows: [
-                {
-                  id: 'rc-1',
-                  tenant_id: 'runtime-test-tenant',
-                  project_id: '901',
-                  holder_id: holderId,
-                  version: 1,
-                },
-              ],
-            };
-          }
-          throw new Error(`UNEXPECTED_RC_AUTH_QUERY: ${sql}`);
-        },
-      ),
+      query: jest.fn(async (sql: string, parameters?: readonly (string | number | null)[]) => {
+        if (sql.includes('rc_conversation_bindings')) {
+          expect(parameters).toEqual(['runtime-test-tenant', conversationId]);
+          return { rows: [binding] };
+        }
+        if (sql.includes('rc_accounts')) {
+          expect(parameters).toEqual(['runtime-test-tenant', 'rc-1']);
+          return {
+            rows: [
+              {
+                id: 'rc-1',
+                tenant_id: 'runtime-test-tenant',
+                project_id: '901',
+                holder_id: holderId,
+                version: 1,
+              },
+            ],
+          };
+        }
+        throw new Error(`UNEXPECTED_RC_AUTH_QUERY: ${sql}`);
+      }),
       release: jest.fn(),
     };
     const connect = jest
@@ -1429,14 +1494,8 @@ describe('RC reassigned work-chat message mutation authorization', () => {
   }
 
   const authorize = (test: Awaited<ReturnType<typeof createFixture>>, response: Response) =>
-    tenantStorage.run(
-      { tenantId: 'runtime-test-tenant', userId: 'native-account-42' },
-      async () =>
-        test.fixture.runtime.authorizeMessageMutation(
-          test.fixture.request,
-          response,
-          conversationId,
-        ),
+    tenantStorage.run({ tenantId: 'runtime-test-tenant', userId: 'native-account-42' }, async () =>
+      test.fixture.runtime.authorizeMessageMutation(test.fixture.request, response, conversationId),
     );
 
   it('rejects mutation of a prior native owner chat after RC reassignment', async () => {
@@ -1464,9 +1523,7 @@ describe('RC reassigned work-chat message mutation authorization', () => {
     const test = await createFixture('different-river-user');
     const response = createRuntimeErrorResponse();
     try {
-      await expect(
-        authorize(test, response),
-      ).resolves.toBe(false);
+      await expect(authorize(test, response)).resolves.toBe(false);
       expect(response.status).toHaveBeenCalledWith(403);
       expect(response.locals.leafMessageStorageOwnerId).toBeUndefined();
       expect(test.connection.query).toHaveBeenCalledWith(

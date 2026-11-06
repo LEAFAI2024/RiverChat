@@ -6,6 +6,7 @@ import type {
   CompanyFormSqlRow,
 } from '../company-data/types';
 import type { WorkSqlRow } from './system-sync';
+import { createWorkSnapshotTableSql } from './catalog';
 
 interface WorkSqlRequest {
   sql: string;
@@ -72,13 +73,7 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
     for (const source of request.sources) {
       if (source === 'company_data') continue;
       if (source !== 'tasks' && source !== 'work_orders') throw new Error('invalid source');
-      db.exec(`CREATE TABLE ${source} (
-        id INTEGER NOT NULL, group_id TEXT NOT NULL, house_id INTEGER,
-        subtask_id INTEGER, entry_date TEXT,
-        title TEXT NOT NULL, status TEXT NOT NULL,
-        source_read_at TEXT NOT NULL, source_json TEXT NOT NULL,
-        assignment_complete INTEGER
-      )`);
+      db.exec(createWorkSnapshotTableSql(source));
     }
     if (request.sources.includes('tasks'))
       db.exec(`CREATE TABLE subtasks (
@@ -86,10 +81,7 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         group_id TEXT NOT NULL, status TEXT, source_json TEXT NOT NULL
       )`);
     if (request.sources.includes('work_orders') && request.assigneeReadAllowed)
-      db.exec(`CREATE TABLE work_order_assignees (
-        work_order_id INTEGER NOT NULL, group_id TEXT NOT NULL,
-        name TEXT NOT NULL, is_current_user INTEGER NOT NULL
-      )`);
+      db.exec(createWorkSnapshotTableSql('work_order_assignees'));
     if (request.sources.includes('company_data')) {
       if (
         !request.groupId ||

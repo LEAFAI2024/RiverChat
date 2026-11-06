@@ -4,6 +4,7 @@ import type {
   CompanyFormSqlRow,
 } from '../company-data/types';
 import type { WorkSqlRow } from './system-sync';
+import { describeWorkOrderCapability } from './catalog';
 import { executeLocalWorkSql } from './sql-worker';
 
 const task: WorkSqlRow = {
@@ -136,6 +137,22 @@ describe('isolated LEAF work SQL sandbox', () => {
     currentUserId: '27',
     assigneeReadAllowed: true,
   };
+
+  test('advertises the actual Work Order columns before running SQL', () => {
+    const capability = describeWorkOrderCapability('764', false);
+    const result = executeLocalWorkSql({
+      ...base,
+      sources: ['work_orders'],
+      rows: [order],
+      assigneeReadAllowed: false,
+      sql: 'SELECT * FROM work_orders',
+    });
+    expect(capability.tables.map(({ name }) => name)).toEqual(['work_orders']);
+    expect(Object.keys(result.rows[0])).toEqual(
+      capability.tables[0].columns.map(({ name }) => name),
+    );
+    expect(result.rows[0]).toMatchObject({ entry_date: '2026-10-11' });
+  });
 
   test('supports content, date, aggregation and Task/Subtask/Work Order joins', () => {
     const result = executeLocalWorkSql({
