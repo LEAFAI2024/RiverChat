@@ -82,7 +82,6 @@ export {
   leafPrivateEmailConnect,
   leafPrivateEmailMailboxes,
   leafPrivateEmailStatus,
-  leafPrivateEmailRead,
   sharedFileDownload,
   buildLoginRedirectUrl,
 } from './api-endpoints';

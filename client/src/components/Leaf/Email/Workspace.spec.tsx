@@ -1,5 +1,5 @@
 import { PermissionTypes } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import EmailWorkspace from './Workspace';
 
@@ -9,6 +9,12 @@ let mockUserRole: string | undefined = 'USER';
 let mockLocationState: unknown = null;
 let mockMailboxesQuery: {
   data?: { mailboxes: Array<{ id: string; emailAddress: string }> };
+  isLoading: boolean;
+  isError: boolean;
+  refetch: jest.Mock;
+};
+let mockStartupQuery: {
+  data?: { interface?: { roundcubeUrl?: string } };
   isLoading: boolean;
   isError: boolean;
   refetch: jest.Mock;
@@ -30,6 +36,8 @@ jest.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
 }));
 
+jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => mockStartupQuery }));
+
 jest.mock('~/components/Leaf/FeatureAccess', () => ({
   __esModule: true,
   default: (props: { children: ReactNode }) => mockFeatureAccess(props),
@@ -39,13 +47,6 @@ jest.mock('~/components/Nav/Settings/Dialog', () => ({
   __esModule: true,
   default: ({ open, initialTab }: { open: boolean; initialTab: string }) =>
     open ? <div data-testid="settings-dialog" data-initial-tab={initialTab} /> : null,
-}));
-
-jest.mock('~/components/Leaf/Email/PrivateInbox', () => ({
-  __esModule: true,
-  default: ({ mailboxes }: { mailboxes: Array<{ emailAddress: string }> }) => (
-    <div data-testid="private-inbox">{mailboxes[0]?.emailAddress}</div>
-  ),
 }));
 
 jest.mock('~/data-provider/Leaf/privateEmail', () => ({
@@ -59,6 +60,24 @@ jest.mock('~/hooks', () => ({
   }),
   useLocalize: () => mockLocalize,
 }));
+
+const roundcubeOrigin = 'https://mail.example.test';
+const mailboxes = [{ id: 'mailbox-a', emailAddress: 'owner@example.test' }];
+
+function announceRoundcube(message: Record<string, unknown>, origin = roundcubeOrigin) {
+  const frame = document.querySelector('iframe');
+  if (!frame) throw new Error('Expected Roundcube iframe');
+  fireEvent.load(frame);
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin,
+        source: frame.contentWindow,
+        data: message,
+      }),
+    );
+  });
+}
 
 beforeEach(() => {
   mockIsAuthenticated = true;
@@ -74,9 +93,15 @@ beforeEach(() => {
     isError: false,
     refetch: jest.fn(),
   };
+  mockStartupQuery = {
+    data: { interface: { roundcubeUrl: `${roundcubeOrigin}/` } },
+    isLoading: false,
+    isError: false,
+    refetch: jest.fn(),
+  };
 });
 
-it('guides a new user to RiverChat Email settings without showing the Roundcube login page', () => {
+it('guides a user without a mailbox to Email settings and does not show Roundcube login', () => {
   render(<EmailWorkspace />);
 
   expect(mockFeatureAccess).toHaveBeenCalledWith(
@@ -89,31 +114,105 @@ it('guides a new user to RiverChat Email settings without showing the Roundcube 
   expect(document.querySelector('iframe')).toBeNull();
 });
 
-it('does not render the private mailbox when its Email access wrapper denies access', () => {
+it('does not render any mailbox when Email access is denied', () => {
   mockEmailAccessAllowed = false;
-  mockMailboxesQuery.data = {
-    mailboxes: [{ id: 'mailbox-a', emailAddress: 'owner@example.test' }],
-  };
+  mockMailboxesQuery.data = { mailboxes };
   render(<EmailWorkspace />);
 
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
-  expect(screen.queryByTestId('private-inbox')).not.toBeInTheDocument();
+  expect(document.querySelector('iframe')).toBeNull();
 });
 
-it('renders only the signed-in owner mailbox through the private inbox', () => {
-  mockMailboxesQuery.data = {
-    mailboxes: [{ id: 'mailbox-a', emailAddress: 'owner@example.test' }],
-  };
+it('shows Roundcube only after its exact-origin handshake confirms the owner mailbox', async () => {
+  mockMailboxesQuery.data = { mailboxes };
   render(<EmailWorkspace />);
 
-  expect(screen.getByTestId('private-inbox')).toHaveTextContent('owner@example.test');
-  expect(document.querySelector('iframe')).toBeNull();
-  expect(
-    screen.queryByRole('button', { name: 'com_ui_email_connection_configure' }),
-  ).not.toBeInTheDocument();
+  const frame = screen.getByTitle('com_ui_email_title');
+  expect(frame).toHaveAttribute('src', `${roundcubeOrigin}/?_task=mail&_mbox=INBOX`);
+  expect(frame).toHaveClass('invisible');
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_email_roundcube_loading');
+
+  announceRoundcube({
+    type: 'riverchat:roundcube:ready',
+    task: 'mail',
+    username: 'OWNER@example.test',
+  });
+
+  await waitFor(() => expect(frame).toHaveClass('visible'));
+  expect(screen.getByText('owner@example.test')).toBeInTheDocument();
 });
 
-it('shows mailbox loading and a retry action when the mailbox list fails', () => {
+it('hides Roundcube and gives a safe error instead of exposing its login form', () => {
+  mockMailboxesQuery.data = { mailboxes };
+  render(<EmailWorkspace />);
+
+  announceRoundcube({ type: 'riverchat:roundcube:ready', task: 'login', username: null });
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_roundcube_session_missing');
+  expect(screen.getByTitle('com_ui_email_title')).toHaveClass('invisible');
+});
+
+it('covers an established Roundcube frame again when it navigates for a new session check', async () => {
+  mockMailboxesQuery.data = { mailboxes };
+  render(<EmailWorkspace />);
+
+  announceRoundcube({
+    type: 'riverchat:roundcube:ready',
+    task: 'mail',
+    username: 'owner@example.test',
+  });
+  const frame = screen.getByTitle('com_ui_email_title');
+  await waitFor(() => expect(frame).toHaveClass('visible'));
+
+  fireEvent.load(frame);
+  expect(frame).toHaveClass('invisible');
+
+  announceRoundcube({ type: 'riverchat:roundcube:ready', task: 'login', username: null });
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_roundcube_session_missing');
+  expect(frame).toHaveClass('invisible');
+});
+
+it('keeps Roundcube hidden when its active identity does not belong to this user', () => {
+  mockMailboxesQuery.data = { mailboxes };
+  render(<EmailWorkspace />);
+
+  announceRoundcube({
+    type: 'riverchat:roundcube:ready',
+    task: 'mail',
+    username: 'another-user@example.test',
+  });
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_roundcube_identity_mismatch');
+  expect(screen.getByTitle('com_ui_email_title')).toHaveClass('invisible');
+});
+
+it('ignores an otherwise valid Roundcube handshake from another origin', () => {
+  mockMailboxesQuery.data = { mailboxes };
+  render(<EmailWorkspace />);
+
+  announceRoundcube(
+    {
+      type: 'riverchat:roundcube:ready',
+      task: 'mail',
+      username: 'owner@example.test',
+    },
+    'https://attacker.example',
+  );
+
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_email_roundcube_loading');
+  expect(screen.getByTitle('com_ui_email_title')).toHaveClass('invisible');
+});
+
+it('shows a setup error without embedding a URL that was not configured', () => {
+  mockMailboxesQuery.data = { mailboxes };
+  mockStartupQuery.data = { interface: {} };
+  render(<EmailWorkspace />);
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_roundcube_not_configured');
+  expect(document.querySelector('iframe')).toBeNull();
+});
+
+it('shows mailbox loading and retries a failed mailbox request', () => {
   mockMailboxesQuery.isLoading = true;
   const view = render(<EmailWorkspace />);
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
