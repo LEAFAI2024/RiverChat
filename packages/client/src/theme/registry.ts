@@ -477,8 +477,16 @@ export const libreChatTheme: ThemeDefinition = Object.freeze({
   version: THEME_VERSION,
   name: 'librechat',
   modes: {
-    light: { colors: defaultTheme },
-    dark: { colors: darkTheme },
+    light: {
+      colors: {
+        ...defaultTheme,
+        'rgb-surface-sidebar': defaultTheme['rgb-surface-primary'],
+        'rgb-drawer-edge': defaultTheme['rgb-surface-primary'],
+      },
+    },
+    dark: {
+      colors: { ...darkTheme, 'rgb-surface-sidebar': darkTheme['rgb-surface-primary'] },
+    },
   },
   brands: defaultBrands,
 });

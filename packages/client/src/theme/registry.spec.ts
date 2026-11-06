@@ -1223,6 +1223,17 @@ describe('theme registry', () => {
       }
     });
 
+    it('separates the built-in sidebar, chat canvas and search field in both modes', () => {
+      for (const mode of ['light', 'dark'] as const) {
+        const { colors } = resolveTheme(libreChatTheme, mode);
+        expect(colors['rgb-surface-sidebar']).toBe(colors['rgb-surface-primary']);
+        expect(colors['rgb-surface-sidebar']).not.toBe(colors['rgb-surface-canvas']);
+        expect(colors['rgb-surface-sidebar']).not.toBe(colors['rgb-surface-search']);
+      }
+      const { colors } = resolveTheme(libreChatTheme, 'light');
+      expect(colors['rgb-drawer-edge']).toBe(colors['rgb-surface-sidebar']);
+    });
+
     it('names the legacy surface of each layer outright', () => {
       const legacy: Record<string, [string, string]> = {
         'rgb-surface-canvas': ['rgb-surface-primary-alt', 'rgb-surface-primary-alt'],
