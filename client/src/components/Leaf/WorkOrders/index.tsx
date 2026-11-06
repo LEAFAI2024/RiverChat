@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, ArrowLeft } from 'lucide-react';
+import { Camera, ImagePlus, Plus, ArrowLeft } from 'lucide-react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -876,6 +876,7 @@ function WorkOrderEditorForm({
   const [editDates, setEditDates] = useState(
     !order || order.date !== undefined || order.dueDate !== undefined,
   );
+  const [editRemark, setEditRemark] = useState('');
   const categories = useWorkOrderCategories(accountId, groupId);
   const users = useWorkOrderUsers(accountId, groupId);
   const submit = useWorkOrderSubmit(accountId, groupId, order?.id);
@@ -890,7 +891,7 @@ function WorkOrderEditorForm({
   const detailPosition = order ? 'lg:row-start-2' : 'lg:row-start-1';
   const descriptionPosition = order ? 'lg:row-start-3' : 'lg:row-start-2';
   const schedulePosition = order ? 'lg:row-start-4' : 'lg:row-start-3';
-  const notesPosition = 'lg:row-start-5';
+  const notesPosition = order ? 'lg:row-start-7' : 'lg:row-start-5';
   const submitPosition = order ? 'lg:col-start-2 lg:row-start-4' : 'lg:col-start-1 lg:row-start-6';
   const assigneePosition = order ? 'lg:row-start-3' : 'lg:row-start-2';
   let submitLabel: TranslationKeys = order ? 'com_ui_wo_update' : 'com_ui_wo_submit';
@@ -1194,17 +1195,43 @@ function WorkOrderEditorForm({
               </div>
             )}
           </section>
-          {!order && (
-            <section
-              aria-label={localize('com_ui_wo_findings_summary')}
-              className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5 lg:col-start-1 lg:row-start-4"
-            >
-              <h2 className="border-b pb-3 text-base font-semibold">
-                {localize('com_ui_wo_findings_summary')}
-              </h2>
-              <p className="text-text-secondary text-sm">
-                {localize('com_ui_wo_photo_upload_contract_note')}
+          <section
+            aria-label={localize(order ? 'com_ui_wo_update_notes' : 'com_ui_wo_findings_summary')}
+            className={`border-border-medium space-y-4 rounded-lg border p-4 sm:p-5 lg:col-start-1 ${order ? 'lg:row-start-5' : 'lg:row-start-4'}`}
+          >
+            <h2 className="border-b pb-3 text-base font-semibold">
+              {localize('com_ui_wo_findings_summary')}
+            </h2>
+            <p className="text-text-secondary text-sm">
+              {localize('com_ui_wo_photo_upload_contract_note')}
+            </p>
+            <div className="space-y-2">
+              <Label htmlFor="wo-photo-files">{localize('com_ui_wo_add_photos')}</Label>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="outline" disabled aria-describedby="wo-photo-note">
+                  <ImagePlus size={16} className="mr-2" />
+                  {localize('com_ui_wo_choose_photos')}
+                </Button>
+                <Button type="button" variant="outline" disabled aria-describedby="wo-photo-note">
+                  <Camera size={16} className="mr-2" />
+                  {localize('com_ui_wo_take_photo')}
+                </Button>
+              </div>
+              <input
+                id="wo-photo-files"
+                className="sr-only"
+                type="file"
+                accept="image/*"
+                multiple
+                capture="environment"
+                disabled
+                aria-label={localize('com_ui_wo_add_photos')}
+              />
+              <p id="wo-photo-note" className="text-text-secondary text-sm">
+                {localize('com_ui_wo_photo_controls_unavailable')}
               </p>
+            </div>
+            {!order && (
               <div className="space-y-1">
                 <Label htmlFor="wo-photo-url">{localize('com_ui_wo_photo_url')}</Label>
                 <Input
@@ -1216,17 +1243,26 @@ function WorkOrderEditorForm({
                   onChange={(event) => change('photo_url', event.target.value)}
                 />
               </div>
-              <div className="space-y-1">
-                <Label htmlFor="wo-photo-remark">{localize('com_ui_wo_comment')}</Label>
-                <Textarea
-                  id="wo-photo-remark"
-                  rows={3}
-                  value={values.photo_remark}
-                  onChange={(event) => change('photo_remark', event.target.value)}
-                />
-              </div>
-            </section>
-          )}
+            )}
+            <div className="space-y-1">
+              <Label htmlFor="wo-photo-remark">{localize('com_ui_wo_comment')}</Label>
+              <Textarea
+                id="wo-photo-remark"
+                rows={3}
+                value={order ? editRemark : values.photo_remark}
+                onChange={(event) =>
+                  order
+                    ? setEditRemark(event.target.value)
+                    : change('photo_remark', event.target.value)
+                }
+              />
+              {order && (
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_wo_remark_not_submitted')}
+                </p>
+              )}
+            </div>
+          </section>
           <details className={`text-text-secondary text-sm lg:col-start-1 ${notesPosition}`}>
             <summary>{localize('com_ui_wo_supported')}</summary>
             <p>{localize('com_ui_wo_unsupported')}</p>
