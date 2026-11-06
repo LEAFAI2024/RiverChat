@@ -17,6 +17,7 @@ import {
   DialogTitle,
 } from '@librechat/client';
 import type { LeafGroup } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import { useLeafLifecycle, useSelectLeafRoom, useLeafConversationRoom } from '~/data-provider/Leaf';
 import { currentContext } from '~/data-provider/Leaf/context';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
@@ -26,7 +27,13 @@ import useLocalize from '~/hooks/useLocalize';
 import { sortLeafGroups } from './groupSort';
 import Drafts from './Drafts';
 
-function AccountGroupSwitch({ accountId }: { accountId: string }) {
+function AccountGroupSwitch({
+  accountId,
+  headerAction,
+}: {
+  accountId: string;
+  headerAction?: ReactNode;
+}) {
   const localize = useLocalize();
   const navigate = useNavigate();
   const { conversationId } = useParams();
@@ -161,7 +168,10 @@ function AccountGroupSwitch({ accountId }: { accountId: string }) {
         <div className="md:hidden">
           <OpenSidebar testId="leaf-open-sidebar-button" />
         </div>
-        <Label htmlFor="leaf-group-switch" className="w-auto shrink-0">
+        <Label
+          htmlFor="leaf-group-switch"
+          className={headerAction ? 'w-auto shrink-0 max-sm:sr-only' : 'w-auto shrink-0'}
+        >
           {localize('com_ui_leaf_group')}
         </Label>
         <Select
@@ -180,7 +190,11 @@ function AccountGroupSwitch({ accountId }: { accountId: string }) {
         >
           <SelectTrigger
             id="leaf-group-switch"
-            className="w-48 max-w-full min-w-0"
+            className={
+              headerAction
+                ? 'w-48 max-w-full min-w-0 max-md:flex-1 max-md:basis-0'
+                : 'w-48 max-w-full min-w-0'
+            }
             aria-label={localize('com_ui_leaf_group')}
           >
             <SelectValue placeholder={localize('com_ui_leaf_choose_group')} />
@@ -226,13 +240,16 @@ function AccountGroupSwitch({ accountId }: { accountId: string }) {
             </Ariakit.MenuButton>
           }
         />
+        {headerAction && <div className="ms-auto shrink-0 md:hidden">{headerAction}</div>}
         {(!online || context.data.source === 'cache') && (
-          <span role="status" className="text-text-secondary">
+          <span role="status" className="text-text-secondary max-md:basis-full">
             {localize('com_ui_leaf_offline_cache')}
           </span>
         )}
         {room && room.state !== 'READY' && (
-          <span className="text-text-secondary text-xs">{stateLabels[room.state]}</span>
+          <span className="text-text-secondary text-xs max-md:basis-full">
+            {stateLabels[room.state]}
+          </span>
         )}
         {room && (
           <Dialog open={panel === 'scope'} onOpenChange={(open) => !open && setPanel(null)}>
@@ -355,8 +372,8 @@ function AccountGroupSwitch({ accountId }: { accountId: string }) {
   );
 }
 
-export default function GroupSwitch() {
+export default function GroupSwitch({ headerAction }: { headerAction?: ReactNode }) {
   const { user } = useAuthContext();
   if (user?.provider !== 'leaf') return null;
-  return <AccountGroupSwitch key={user.id} accountId={user.id} />;
+  return <AccountGroupSwitch key={user.id} accountId={user.id} headerAction={headerAction} />;
 }

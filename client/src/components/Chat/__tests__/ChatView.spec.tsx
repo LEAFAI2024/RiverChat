@@ -12,7 +12,7 @@ const mockConversation = jest.fn();
 const mockChatFormProps = jest.fn();
 const mockAskHostSaveDrafts = jest.fn();
 const mockLatestMessage = jest.fn();
-const mockFloatingProps = jest.fn();
+const mockMobileProps = jest.fn();
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
@@ -88,17 +88,25 @@ jest.mock('../Input/ChatForm', () => ({
     );
   },
 }));
-jest.mock('../Assistant/Floating', () => ({
+jest.mock('~/components/Leaf', () => ({
+  GroupSwitch: ({ headerAction }: { headerAction?: React.ReactNode }) => (
+    <header>{headerAction}</header>
+  ),
+}));
+jest.mock('../Assistant/Mobile', () => ({
   __esModule: true,
   default: (props: { isComposerFocused: boolean }) => {
-    mockFloatingProps(props);
-    return <div data-testid="floating-assistant" data-focused={String(props.isComposerFocused)} />;
+    mockMobileProps(props);
+    return <div data-testid="mobile-assistant" data-focused={String(props.isComposerFocused)} />;
   },
 }));
 jest.mock('../Input/ConversationStarters', () => ({ __esModule: true, default: () => <div /> }));
 jest.mock('../Selection/ApprovalHistory', () => ({
   __esModule: true,
-  default: () => <button>Approved WhatsApp replies</button>,
+  default: () => {
+    const label = 'Approved WhatsApp replies';
+    return <button>{label}</button>;
+  },
 }));
 
 const emptyMessagesQuery = { data: undefined, isLoading: false, isFetching: false };
@@ -111,7 +119,7 @@ describe('ChatView page heading', () => {
     mockParams.mockReturnValue({});
     mockConversation.mockReturnValue(null);
     mockLatestMessage.mockReturnValue(null);
-    mockFloatingProps.mockClear();
+    mockMobileProps.mockClear();
   });
 
   test('exposes a single h1 to assistive technology', () => {
@@ -174,7 +182,7 @@ describe('ChatView page heading', () => {
     ).not.toBeInTheDocument();
   });
 
-  test('passes the branch-selected tail to the floating assistant', () => {
+  test('passes the branch-selected tail to the assistant in the header', () => {
     const selectedTail = { messageId: 'selected-tail' } as TMessage;
     mockParams.mockReturnValue({ conversationId: 'convo-1' });
     mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'Chat' });
@@ -191,7 +199,8 @@ describe('ChatView page heading', () => {
     );
 
     expect(mockLatestMessage).toHaveBeenCalledWith(0, 'convo-1');
-    expect(mockFloatingProps).toHaveBeenCalledWith(
+    expect(screen.getByTestId('mobile-assistant').closest('header')).not.toBeNull();
+    expect(mockMobileProps).toHaveBeenCalledWith(
       expect.objectContaining({ latestMessage: selectedTail }),
     );
   });
@@ -211,7 +220,7 @@ describe('ChatView page heading', () => {
 
     fireEvent.click(screen.getByTestId('focus-composer'));
     await waitFor(() =>
-      expect(screen.getByTestId('floating-assistant')).toHaveAttribute('data-focused', 'true'),
+      expect(screen.getByTestId('mobile-assistant')).toHaveAttribute('data-focused', 'true'),
     );
 
     mockParams.mockReturnValue({ conversationId: 'convo-2' });
@@ -227,7 +236,7 @@ describe('ChatView page heading', () => {
     );
 
     await waitFor(() =>
-      expect(screen.getByTestId('floating-assistant')).toHaveAttribute('data-focused', 'false'),
+      expect(screen.getByTestId('mobile-assistant')).toHaveAttribute('data-focused', 'false'),
     );
   });
 });

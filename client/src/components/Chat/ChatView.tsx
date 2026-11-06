@@ -38,12 +38,12 @@ import { pendingApprovalActionFamily } from './approval/state';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { composerLiftFamily } from './Input/Composer/state';
 import { OwnerTextProvider } from './Messages/PrivateText';
-import { GroupSwitch } from '~/components/Leaf';
 import { useAuthContext } from '~/hooks/AuthContext';
-import FloatingAssistant from './Assistant/Floating';
 import { useLatestMessage } from '~/hooks/Messages';
 import { AskAnswerHostProvider } from './ask/state';
 import MessagesView from './Messages/MessagesView';
+import MobileAssistant from './Assistant/Mobile';
+import { GroupSwitch } from '~/components/Leaf';
 import ReplySheet from './Selection/ReplySheet';
 import Presentation from './Presentation';
 import ChatForm from './Input/ChatForm';
@@ -289,19 +289,20 @@ function ChatView({
                               />
                             </div>
                             {index === 0 && (
-                              <GroupSwitch />
+                              <GroupSwitch
+                                headerAction={
+                                  <MobileAssistant
+                                    index={index}
+                                    latestMessage={latestMessage}
+                                    isComposerFocused={isComposerFocused}
+                                  />
+                                }
+                              />
                             )}
                             {!isLandingPage && chatProjectId && (
                               <ProjectBadge projectId={chatProjectId} />
                             )}
                             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
-                              {!isLandingPage && (
-                                <FloatingAssistant
-                                  index={index}
-                                  latestMessage={latestMessage}
-                                  isComposerFocused={isComposerFocused}
-                                />
-                              )}
                               <div
                                 data-chat-pane={index}
                                 style={

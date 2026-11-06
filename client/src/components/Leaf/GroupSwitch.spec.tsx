@@ -215,6 +215,15 @@ describe('GroupSwitch shell', () => {
     render(<GroupSwitch />);
     expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
   });
+  test('places the mobile assistant alongside the group and workspace menu', () => {
+    render(<GroupSwitchComponent headerAction={<button type="button" aria-label="Assistant" />} />);
+    const assistant = screen.getByRole('button', { name: 'Assistant' });
+    expect(assistant.parentElement).toHaveClass('ms-auto', 'md:hidden');
+    expect(assistant.parentElement?.parentElement).toContainElement(screen.getByRole('combobox'));
+    expect(assistant.parentElement?.parentElement).toContainElement(
+      screen.getByRole('button', { name: 'com_ui_leaf_workspace_actions' }),
+    );
+  });
   test('does not offer Related work without Task read access', () => {
     mockParams.mockReturnValue({ conversationId: 'existing' });
     mockCanReadTasks.mockReturnValue(false);

@@ -15,10 +15,17 @@ import { useLocalize } from '~/hooks';
 type PrimaryAssistantProps = {
   onNavigate: () => void;
   mood?: AssistantFaceMood;
+  compact?: boolean;
+  statusLabel?: string;
 };
 
 /** A fixed entry point for the primary LEAF assistant, separate from chat search and history. */
-export default function PrimaryAssistant({ onNavigate, mood = 'neutral' }: PrimaryAssistantProps) {
+export default function PrimaryAssistant({
+  onNavigate,
+  mood = 'neutral',
+  compact = false,
+  statusLabel,
+}: PrimaryAssistantProps) {
   const localize = useLocalize();
   const master = useOpenMaster(onNavigate);
   const settings = useWorkspaceSettings();
@@ -55,6 +62,44 @@ export default function PrimaryAssistant({ onNavigate, mood = 'neutral' }: Prima
     setSavedName(nextName === defaultName ? '' : nextName);
     setIsEditing(false);
   };
+
+  const opensLegacyChat = settings.isSuccess && settings.data.enabled === false;
+  const masterDisabled = master.pending || !settings.isSuccess || !settings.data.enabled;
+  const busy = master.pending || settings.isLoading;
+  if (compact) {
+    return (
+      <div className="relative">
+        {opensLegacyChat ? (
+          <Legacy label={label} mood={mood} onNavigate={onNavigate} iconOnly />
+        ) : (
+          <Button
+            type="button"
+            variant="header-action"
+            size="icon"
+            aria-label={label}
+            aria-busy={busy}
+            disabled={settings.isError ? settings.isFetching : masterDisabled}
+            onClick={settings.isError ? () => void settings.refetch() : master.open}
+          >
+            <AssistantFaceIcon mood={mood} className="size-7" />
+          </Button>
+        )}
+        {settings.data?.enabled && master.failed && (
+          <div className="bg-surface-primary border-border-light absolute end-0 top-full z-30 mt-1 w-56 rounded-md border shadow-lg">
+            <MasterError
+              retry={master.open}
+              pending={master.pending}
+              error={master.error}
+              onNavigate={onNavigate}
+            />
+          </div>
+        )}
+        <span role="status" className="sr-only">
+          {settings.isError ? localize('com_ui_workspace_settings_error') : statusLabel}
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div className="shrink-0 px-3 pb-1">
@@ -95,13 +140,13 @@ export default function PrimaryAssistant({ onNavigate, mood = 'neutral' }: Prima
         </form>
       ) : (
         <div className="group flex h-12 items-center gap-1 md:h-11">
-          {settings.isSuccess && settings.data.enabled === false ? (
+          {opensLegacyChat ? (
             <Legacy label={label} mood={mood} onNavigate={onNavigate} />
           ) : (
             <button
               type="button"
-              disabled={master.pending || !settings.isSuccess || !settings.data.enabled}
-              aria-busy={master.pending || settings.isLoading}
+              disabled={masterDisabled}
+              aria-busy={busy}
               data-testid="primary-assistant-entry"
               aria-label={label}
               onClick={master.open}

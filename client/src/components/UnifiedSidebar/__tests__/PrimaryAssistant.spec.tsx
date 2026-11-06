@@ -36,6 +36,7 @@ function renderAssistant(
   onNavigate = jest.fn(),
   mood?: 'neutral' | 'happy' | 'sad',
   enabled = false,
+  compact = false,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -52,7 +53,7 @@ function renderAssistant(
     <Provider store={createStore()}>
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
-          <PrimaryAssistant onNavigate={onNavigate} mood={mood} />
+          <PrimaryAssistant onNavigate={onNavigate} mood={mood} compact={compact} />
         </MemoryRouter>
       </QueryClientProvider>
     </Provider>,
@@ -143,32 +144,36 @@ describe('PrimaryAssistant', () => {
       screen.getByRole('button', { name: 'com_ui_rename_leaf_assistant' }),
     );
   });
-  it('shows the saved-agent setting error when enabled without falling back to new chat', async () => {
-    jest.spyOn(dataService, 'getWorkspaceSettings').mockResolvedValue({
-      enabled: true,
-      todoWakeEnabled: false,
-      masterAgentConfigured: true,
-      maxDescriptionLength: 2000,
-      maxDispatchLength: 8000,
-    });
-    const ensure = jest.spyOn(dataService, 'ensureWorkspaceMaster').mockRejectedValueOnce({
-      isAxiosError: true,
-      response: { data: { code: 'MASTER_AGENT_REQUIRED' } },
-    });
-    const onNavigate = jest.fn();
-    renderAssistant(onNavigate, 'neutral', true);
-    const entry = screen.getByRole('button', { name: 'com_ui_leaf_assistant' });
-    await waitFor(() => expect(entry).toBeEnabled());
-    fireEvent.click(entry);
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_workspace_agent_required');
-    expect(ensure).toHaveBeenCalledTimes(1);
-    expect(mockUseNewChat).not.toHaveBeenCalled();
-    expect(mockHandleNewChatClick).not.toHaveBeenCalled();
-    expect(onNavigate).not.toHaveBeenCalled();
-    expect(screen.queryByRole('link', { name: 'com_ui_leaf_assistant' })).not.toBeInTheDocument();
-    const setupLink = screen.getByRole('link', { name: 'com_ui_workspace_setup' });
-    expect(setupLink).toHaveAttribute('href', '/workspace#master-setup');
-    fireEvent.click(setupLink);
-    expect(onNavigate).toHaveBeenCalledTimes(1);
-  });
+  it.each([false, true])(
+    'shows the saved-agent error without falling back (compact=%s)',
+    async (compact) => {
+      jest.spyOn(dataService, 'getWorkspaceSettings').mockResolvedValue({
+        enabled: true,
+        todoWakeEnabled: false,
+        masterAgentConfigured: true,
+        maxDescriptionLength: 2000,
+        maxDispatchLength: 8000,
+      });
+      const ensure = jest.spyOn(dataService, 'ensureWorkspaceMaster').mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { data: { code: 'MASTER_AGENT_REQUIRED' } },
+      });
+      const onNavigate = jest.fn();
+      renderAssistant(onNavigate, 'neutral', true, compact);
+      const entry = screen.getByRole('button', { name: 'com_ui_leaf_assistant' });
+      await waitFor(() => expect(entry).toBeEnabled());
+      if (compact) expect(entry.textContent).toBe('');
+      fireEvent.click(entry);
+      expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_workspace_agent_required');
+      expect(ensure).toHaveBeenCalledTimes(1);
+      expect(mockUseNewChat).not.toHaveBeenCalled();
+      expect(mockHandleNewChatClick).not.toHaveBeenCalled();
+      expect(onNavigate).not.toHaveBeenCalled();
+      expect(screen.queryByRole('link', { name: 'com_ui_leaf_assistant' })).not.toBeInTheDocument();
+      const setupLink = screen.getByRole('link', { name: 'com_ui_workspace_setup' });
+      expect(setupLink).toHaveAttribute('href', '/workspace#master-setup');
+      fireEvent.click(setupLink);
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+    },
+  );
 });
