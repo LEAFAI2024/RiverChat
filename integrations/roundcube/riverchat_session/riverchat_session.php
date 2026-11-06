@@ -13,6 +13,9 @@ class riverchat_session extends rcube_plugin
         $this->load_config();
 
         $rcmail = rcmail::get_instance();
+        if (!$rcmail->config->get('skin_logo')) {
+            $rcmail->config->set('skin_logo', '/images/leaf-logo.png');
+        }
         $origins = $rcmail->config->get('riverchat_session_parent_origins', []);
         $origins = array_values(array_filter((array) $origins, static function ($origin) {
             if (!is_string($origin)) {

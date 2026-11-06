@@ -5,14 +5,16 @@
     return;
   }
 
+  var rcmail = window.rcmail;
   var storageKey = 'riverchat.roundcube.logout.pending';
   var allowedOrigins = new Set(rcmail.env.riverchat_session_parent_origins || []);
   var parentOrigin = null;
   var requestedLogout = null;
   var activeUsername = rcmail.env.riverchat_session_username || null;
-  var sessionChannel = typeof BroadcastChannel === 'function'
-    ? new BroadcastChannel('riverchat.roundcube.session')
-    : null;
+  var sessionChannel =
+    typeof BroadcastChannel === 'function'
+      ? new BroadcastChannel('riverchat.roundcube.session')
+      : null;
 
   function postToParent(message, origin) {
     if (origin && allowedOrigins.has(origin)) {
@@ -88,6 +90,10 @@
 
     if (event.data && event.data.type === 'riverchat:roundcube:probe') {
       parentOrigin = event.origin;
+      var logoutButton = document.querySelector('#taskmenu .logout');
+      if (logoutButton) {
+        logoutButton.style.setProperty('display', 'none', 'important');
+      }
       postToParent(
         {
           type: 'riverchat:roundcube:ready',

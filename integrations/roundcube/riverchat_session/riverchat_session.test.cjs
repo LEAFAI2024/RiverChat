@@ -16,6 +16,13 @@ async function createPage(task, storedPending = null, { username = null, unsaved
   const values = new Map();
   const channelMessages = [];
   const channelHandlers = [];
+  const hiddenStyles = [];
+  const document = {
+    querySelector: (selector) =>
+      selector === '#taskmenu .logout'
+        ? { style: { setProperty: (...args) => hiddenStyles.push(args) } }
+        : null,
+  };
   if (storedPending) {
     values.set(storageKey, JSON.stringify(storedPending));
   }
@@ -58,6 +65,7 @@ async function createPage(task, storedPending = null, { username = null, unsaved
 
   vm.runInNewContext(await script, {
     window,
+    document,
     rcmail,
     Set,
     JSON,
@@ -66,6 +74,7 @@ async function createPage(task, storedPending = null, { username = null, unsaved
   });
   return {
     messages,
+    hiddenStyles,
     channelMessages,
     channelHandlers,
     parent,
@@ -76,6 +85,29 @@ async function createPage(task, storedPending = null, { username = null, unsaved
     },
   };
 }
+
+test('hides the logout button only after an allowlisted parent probes', async () => {
+  const page = await createPage('mail');
+  page.send({ type: 'riverchat:roundcube:probe' }, 'https://attacker.example');
+  assert.deepEqual(page.hiddenStyles, []);
+  page.send({ type: 'riverchat:roundcube:probe' });
+  assert.deepEqual(page.hiddenStyles, [['display', 'none', 'important']]);
+});
+
+test('does not hide logout in a standalone Roundcube page', async () => {
+  const window = { rcmail: {} };
+  window.parent = window;
+  let queried = false;
+  vm.runInNewContext(await script, {
+    window,
+    document: {
+      querySelector: () => {
+        queried = true;
+      },
+    },
+  });
+  assert.equal(queried, false);
+});
 
 test('responds to probes only from the allowlisted parent window and origin', async () => {
   const page = await createPage('login');

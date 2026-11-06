@@ -10,6 +10,7 @@ COPY riverchat_identity/riverchat_identity.php /var/www/html/plugins/riverchat_i
 COPY riverchat_identity/boot-check.php /usr/local/lib/riverchat-email/boot-check.php
 COPY --chmod=755 riverchat_identity/boot-check.sh /entrypoint-tasks/post-setup/zz-riverchat-email
 COPY branding/leaf-logo.png /var/www/html/skins/elastic/images/leaf-logo.png
+COPY branding/leaf-logo.png /usr/src/roundcubemail/skins/elastic/images/leaf-logo.png
 COPY branding/watermark.html /var/www/html/skins/elastic/watermark.html
 COPY branding/watermark.html /usr/src/roundcubemail/skins/elastic/watermark.html
 RUN cp /var/www/html/plugins/riverchat_session/config.inc.php.dist \
