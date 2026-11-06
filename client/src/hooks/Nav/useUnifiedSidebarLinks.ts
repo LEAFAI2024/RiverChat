@@ -26,6 +26,7 @@ import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
+import { getActiveRouteLinkId } from '~/components/UnifiedSidebar/route';
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
@@ -84,7 +85,8 @@ export default function useUnifiedSidebarLinks() {
     roundcubeUrlSchema.safeParse(interfaceConfig.roundcubeUrl).success &&
     new URL(interfaceConfig.roundcubeUrl).origin !== window.location.origin;
   const insightsFeatureEnabled = startupConfig?.insightsEnabled === true;
-  const isInsightsRoute = location.pathname.startsWith('/insights');
+  const routeActiveId = getActiveRouteLinkId(location.pathname);
+  const isInsightsRoute = routeActiveId === 'insights';
   const { data: insightsAccess, isLoading: isInsightsAccessLoading } = useInsightsAccessQuery(
     user?.id,
     {
@@ -169,7 +171,9 @@ export default function useUnifiedSidebarLinks() {
               label: '',
               icon: ListTodo,
               id: 'leaf-tasks',
-              onClick: () => navigate('/tasks'),
+              onClick: () => {
+                if (routeActiveId !== 'leaf-tasks') navigate('/tasks');
+              },
             } satisfies NavLink,
           ]
         : []),
@@ -180,7 +184,9 @@ export default function useUnifiedSidebarLinks() {
               label: '',
               icon: ClipboardList,
               id: 'leaf-work-orders',
-              onClick: () => navigate('/work-orders'),
+              onClick: () => {
+                if (routeActiveId !== 'leaf-work-orders') navigate('/work-orders');
+              },
             } satisfies NavLink,
           ]
         : []),
@@ -224,7 +230,9 @@ export default function useUnifiedSidebarLinks() {
               label: '',
               icon: ContactRound,
               id: 'leaf-contacts',
-              onClick: () => navigate('/contacts'),
+              onClick: () => {
+                if (routeActiveId !== 'leaf-contacts') navigate('/contacts');
+              },
             } satisfies NavLink,
           ]
         : []),
@@ -245,7 +253,7 @@ export default function useUnifiedSidebarLinks() {
       id: 'insights',
       disabled: !isInsightsRoute && isInsightsAccessLoading,
       onClick: () => {
-        if (!location.pathname.startsWith('/insights')) {
+        if (!isInsightsRoute) {
           navigate('/insights');
         }
       },
@@ -274,7 +282,7 @@ export default function useUnifiedSidebarLinks() {
     insightsFeatureEnabled,
     isInsightsAccessLoading,
     isInsightsRoute,
-    location.pathname,
+    routeActiveId,
     navigate,
     sideNavLinks,
     user?.provider,

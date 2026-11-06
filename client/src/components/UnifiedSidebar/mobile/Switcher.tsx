@@ -9,27 +9,31 @@ import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
 /**
- * Doubles as the drawer's title: it names the panel you are in and is also how
- * you leave it. Replaces the icon rail's ten unlabelled glyphs with labelled
- * rows, and costs no standing width.
+ * A labeled destination menu for the desktop rail and the mobile drawer.
  */
 function Switcher({
   links,
   onLeaveInsights,
   onNavigate,
   routeActiveId,
+  compact = false,
+  onSelectPanel,
 }: {
   links: NavLink[];
   onLeaveInsights?: () => void;
   onNavigate?: () => void;
   routeActiveId?: string;
+  compact?: boolean;
+  onSelectPanel?: () => void;
 }) {
   const localize = useLocalize();
   const menuId = useId();
   const [isOpen, setIsOpen] = useState(false);
   const { active, setActive } = useActivePanel();
 
-  const activeId = routeActiveId ?? resolveActivePanel(active, links);
+  const activeId = links.some((link) => link.id === routeActiveId)
+    ? routeActiveId
+    : resolveActivePanel(active, links);
   const activeLink = links.find((link) => link.id === activeId);
 
   const items = useMemo<t.MenuItemProps[]>(
@@ -38,21 +42,34 @@ function Switcher({
         id: `nav-panel-${link.id}`,
         label: localize(link.title),
         ariaChecked: link.id === activeId,
+        disabled: link.disabled,
         className: link.id === activeId ? 'bg-surface-nav-selected' : undefined,
         icon: <link.icon className="text-text-primary size-5" aria-hidden="true" />,
-        onClick: () => {
+        onClick: (event) => {
           if (link.onClick) {
-            link.onClick();
+            if (link.id === routeActiveId) return;
+            link.onClick(event);
             onNavigate?.();
             return;
           }
           setActive(link.id);
-          if (routeActiveId) {
+          if (onSelectPanel) {
+            onSelectPanel();
+          } else if (routeActiveId) {
             onLeaveInsights?.();
           }
         },
       })),
-    [links, activeId, localize, onLeaveInsights, onNavigate, routeActiveId, setActive],
+    [
+      links,
+      activeId,
+      localize,
+      onLeaveInsights,
+      onNavigate,
+      onSelectPanel,
+      routeActiveId,
+      setActive,
+    ],
   );
 
   if (!activeLink) {
@@ -81,6 +98,7 @@ function Switcher({
         <Ariakit.MenuButton
           data-testid="panel-switcher-button"
           aria-label={localize('com_nav_control_panel')}
+          aria-description={compact ? localize(activeLink.title) : undefined}
           aria-expanded={isOpen}
           /**
            * The drawer's primary navigation control, so it takes the shared
@@ -89,16 +107,23 @@ function Switcher({
            * — filling the row and left-aligning the label — stays local.
            */
           className={cn(
-            buttonVariants({ variant: 'ghost' }),
-            'text-text-primary h-10 min-w-0 flex-1 justify-start px-2',
+            buttonVariants({ variant: compact ? 'nav' : 'ghost' }),
+            compact
+              ? 'text-text-primary h-9 w-9 gap-0 px-0'
+              : 'text-text-primary h-10 min-w-0 flex-1 justify-start px-2',
           )}
         >
           <activeLink.icon className="size-5 shrink-0" aria-hidden="true" />
           {/* Grows so the chevron settles on the trailing edge rather than trailing the label. */}
-          <span className="flex-1 truncate text-left text-sm font-medium">
-            {localize(activeLink.title)}
-          </span>
-          <ChevronDown className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+          {!compact && (
+            <span className="flex-1 truncate text-left text-sm font-medium">
+              {localize(activeLink.title)}
+            </span>
+          )}
+          <ChevronDown
+            className={cn('text-text-secondary shrink-0', compact ? 'size-3' : 'size-4')}
+            aria-hidden="true"
+          />
         </Ariakit.MenuButton>
       }
     />

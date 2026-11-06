@@ -9,7 +9,8 @@ import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
-import { getNextcloudActiveLinkId } from './route';
+import { getActiveRouteLinkId } from './route';
+import Switcher from './mobile/Switcher';
 import { useLocalize } from '~/hooks';
 
 const AccountSettings = lazyWithRecovery(() => import('~/components/Nav/AccountSettings'));
@@ -140,16 +141,7 @@ function ExpandedPanel({
   const location = useLocation();
   const { active, setActive } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
-  const isInsightsRoute = location.pathname.startsWith('/insights');
-  const isTasksRoute = location.pathname.startsWith('/tasks');
-  let routeActiveId = getNextcloudActiveLinkId(location.pathname);
-  if (isTasksRoute) routeActiveId = 'leaf-tasks';
-  else if (location.pathname === '/work-orders' || location.pathname.startsWith('/work-orders/'))
-    routeActiveId = 'leaf-work-orders';
-  else if (location.pathname === '/todos') routeActiveId = 'leaf-todos';
-  else if (location.pathname === '/notebook') routeActiveId = 'leaf-notebook';
-  else if (location.pathname === '/contacts') routeActiveId = 'leaf-contacts';
-  else if (isInsightsRoute) routeActiveId = 'insights';
+  const routeActiveId = getActiveRouteLinkId(location.pathname);
 
   const toggleLabel = expanded ? 'com_nav_close_sidebar' : 'com_nav_open_sidebar';
   const toggleClick = expanded ? onCollapse : onExpand;
@@ -180,6 +172,15 @@ function ExpandedPanel({
       <NewChatButton setActive={setActive} switchToHistory={switchToHistory} />
       <AgentMarketplaceButton />
       <div className="border-border-inset mx-2 border-b" />
+      <Switcher
+        compact
+        links={links}
+        routeActiveId={routeActiveId}
+        onSelectPanel={expanded ? undefined : onExpand}
+        onNavigate={onNavigate}
+        onLeaveInsights={onLeaveInsights}
+      />
+
       <div className="flex flex-col gap-1 overflow-y-auto">
         {links.map((link) => (
           <NavIconButton

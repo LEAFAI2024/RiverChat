@@ -105,6 +105,8 @@ function renderPanel({
   onExpand = jest.fn(),
   onNavigate,
   initialPanel = DEFAULT_PANEL,
+  initialRoute = '/',
+  onLeaveInsights,
   switchToHistory = true,
 }: {
   expanded?: boolean;
@@ -113,12 +115,14 @@ function renderPanel({
   onExpand?: jest.Mock;
   onNavigate?: jest.Mock;
   initialPanel?: string;
+  initialRoute?: string;
+  onLeaveInsights?: jest.Mock;
   switchToHistory?: boolean;
 } = {}) {
   getDefaultStore().set(activePanelAtom, initialPanel);
 
   const result = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[initialRoute]}>
       <QueryClientProvider client={createQueryClient()}>
         <RecoilRoot>
           <ActivePanelProvider>
@@ -128,6 +132,7 @@ function renderPanel({
               onCollapse={onCollapse}
               onExpand={onExpand}
               onNavigate={onNavigate}
+              onLeaveInsights={onLeaveInsights}
               switchToHistory={switchToHistory}
             />
           </ActivePanelProvider>
@@ -214,6 +219,85 @@ describe('ExpandedPanel', () => {
       fireEvent.click(idle);
       expect(idle).toHaveAttribute('aria-pressed', 'true');
       expect(active).toHaveAttribute('aria-pressed', 'false');
+    });
+  });
+
+  describe('navigation menu', () => {
+    function openMenu() {
+      const trigger = screen.getByRole('button', { name: 'com_nav_control_panel' });
+      fireEvent.click(trigger);
+      return trigger;
+    }
+
+    it('lists named destinations and marks the active panel', async () => {
+      const { onCollapse } = renderPanel({ expanded: true });
+      const trigger = openMenu();
+      const history = await screen.findByRole('menuitemcheckbox', { name: 'com_ui_chat_history' });
+      const prompts = screen.getByRole('menuitemcheckbox', { name: 'com_ui_prompts' });
+      expect(trigger).toHaveAttribute('aria-expanded', 'true');
+      expect(trigger).toHaveAttribute('aria-description', 'com_ui_chat_history');
+      expect(history).toHaveAttribute('aria-checked', 'true');
+      expect(prompts).toHaveAttribute('aria-checked', 'false');
+      fireEvent.click(prompts);
+      expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
+      expect(onCollapse).not.toHaveBeenCalled();
+    });
+
+    it('expands the sidebar when selecting a panel from the collapsed rail', async () => {
+      const { onExpand } = renderPanel({ expanded: false });
+      openMenu();
+      fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: 'com_ui_prompts' }));
+      expect(onExpand).toHaveBeenCalledTimes(1);
+      expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
+    });
+
+    it('uses only the expansion callback when returning from a routed page', async () => {
+      const onLeaveInsights = jest.fn();
+      const { onExpand } = renderPanel({
+        expanded: false,
+        initialRoute: '/whatsapp',
+        onLeaveInsights,
+        links: [
+          ...createLinks(),
+          { title: 'com_ui_whatsapp_title', icon: MessagesSquare, id: 'leaf-whatsapp' },
+        ],
+      });
+      expect(openMenu()).toHaveAttribute('aria-description', 'com_ui_whatsapp_title');
+      fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: 'com_ui_chat_history' }));
+      expect(onExpand).toHaveBeenCalledTimes(1);
+      expect(onLeaveInsights).not.toHaveBeenCalled();
+    });
+
+    it('navigates to a route and leaves disabled destinations unavailable', async () => {
+      const onClick = jest.fn();
+      const disabledClick = jest.fn();
+      const onNavigate = jest.fn();
+      const links = [
+        ...createLinks(),
+        {
+          title: 'com_insights_navigation' as const,
+          icon: NotebookPen,
+          id: 'insights',
+          onClick,
+        },
+        {
+          title: 'com_ui_bookmarks' as const,
+          icon: NotebookPen,
+          id: 'bookmarks',
+          disabled: true,
+          onClick: disabledClick,
+        },
+      ];
+
+      renderPanel({ links, onNavigate });
+      openMenu();
+      const disabled = await screen.findByRole('menuitemcheckbox', { name: 'com_ui_bookmarks' });
+      expect(disabled).toHaveAttribute('aria-disabled', 'true');
+      fireEvent.click(disabled);
+      expect(disabledClick).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'com_insights_navigation' }));
+      expect(onClick).toHaveBeenCalledTimes(1);
+      expect(onNavigate).toHaveBeenCalledTimes(1);
     });
 
     it('hovers the sidebar toggle and new chat link in the navigation role', () => {

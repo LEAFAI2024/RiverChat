@@ -29,7 +29,7 @@ import useSidebarState from '~/hooks/Nav/useSidebarState';
 import { useChatHelpers, useLocalize } from '~/hooks';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import { useAuthContext } from '~/hooks/AuthContext';
-import { getNextcloudActiveLinkId } from './route';
+import { getActiveRouteLinkId } from './route';
 import Sidebar from './Sidebar';
 import { cn } from '~/utils';
 
@@ -76,19 +76,7 @@ function UnifiedSidebar({
   const resizeHandlers = useRef<{ move: (e: MouseEvent) => void; up: () => void } | null>(null);
 
   const links = useUnifiedSidebarLinks();
-  const isInsightsRoute = location.pathname.startsWith('/insights');
-  const isTasksRoute = location.pathname.startsWith('/tasks');
-  const isWhatsAppRoute =
-    location.pathname === '/whatsapp' || location.pathname.startsWith('/whatsapp/');
-  let routeActiveId = getNextcloudActiveLinkId(location.pathname);
-  if (isTasksRoute) routeActiveId = 'leaf-tasks';
-  else if (location.pathname === '/work-orders' || location.pathname.startsWith('/work-orders/'))
-    routeActiveId = 'leaf-work-orders';
-  else if (location.pathname === '/todos') routeActiveId = 'leaf-todos';
-  else if (location.pathname === '/notebook') routeActiveId = 'leaf-notebook';
-  else if (location.pathname === '/contacts') routeActiveId = 'leaf-contacts';
-  else if (isWhatsAppRoute) routeActiveId = 'leaf-whatsapp';
-  else if (isInsightsRoute) routeActiveId = 'insights';
+  const routeActiveId = getActiveRouteLinkId(location.pathname);
   const panelExpanded = expanded && !routeActiveId;
 
   useEffect(() => {
