@@ -43,42 +43,84 @@ function routeAssert($condition, $message)
 
 $plugin = new route_contract_signin();
 $plugin->init();
-routeAssert(isset($plugin->hooks['unauthenticated']), 'anonymous Roundcube hook is registered');
-routeAssert(isset($plugin->actions['plugin.riverchat_signin']), 'authenticated sign-in action is registered');
-routeAssert(isset($plugin->actions['plugin.riverchat_signin_status']), 'authenticated readiness action is registered');
+routeAssert(isset($plugin->hooks['startup']), 'early Roundcube startup hook is registered');
+routeAssert(!isset($plugin->hooks['unauthenticated']), 'bridge actions do not rely on anonymous-only routing');
+routeAssert(!isset($plugin->actions['plugin.riverchat_signin']), 'sign-in does not fall through to action_handler');
+routeAssert(!isset($plugin->actions['plugin.riverchat_signin_status']), 'readiness does not fall through to action_handler');
 
-$route = $plugin->hooks['unauthenticated'];
-$options = ['task' => 'login', 'http_code' => 200];
+$route = $plugin->hooks['startup'];
+$options = ['task' => 'login', 'action' => 'plugin.riverchat_signin_status'];
 $_SERVER['REQUEST_METHOD'] = 'GET';
 $_GET = ['_action' => 'plugin.riverchat_signin_status'];
 $_POST = [];
 $_COOKIE = [];
 $returned = $route($options);
-routeAssert($plugin->routed === ['status'], 'anonymous readiness request is handled before login output');
-routeAssert($returned === $options, 'hook leaves Roundcube options unchanged after a returning test handler');
+routeAssert($plugin->routed === ['status'], 'anonymous readiness request is handled at startup');
+routeAssert($returned === $options, 'startup hook leaves Roundcube options unchanged after a returning test handler');
 
 $_SERVER['REQUEST_METHOD'] = 'POST';
 $_POST = ['ticket' => 'test-ticket'];
 $_GET = ['_action' => 'plugin.riverchat_signin'];
+$options = ['task' => 'login', 'action' => 'plugin.riverchat_signin'];
 $route($options);
-routeAssert($plugin->routed === ['status', 'signin'], 'query-routed sign-in POST is handled before login output');
+routeAssert($plugin->routed === ['status', 'signin'], 'anonymous query-routed sign-in POST is handled at startup');
+
+$authenticatedOptions = ['task' => 'mail', 'action' => 'plugin.riverchat_signin'];
+$route($authenticatedOptions);
+routeAssert(
+    $plugin->routed === ['status', 'signin', 'signin'],
+    'authenticated sign-in POST is handled before Roundcube request security check',
+);
 
 $_POST = ['_action' => 'plugin.riverchat_signin'];
 $_GET = [];
-$route($options);
-routeAssert($plugin->routed === ['status', 'signin'], 'POST body cannot spoof the query-routed action');
+$authenticatedOptions['action'] = 'plugin.riverchat_signin';
+$route($authenticatedOptions);
+routeAssert(
+    $plugin->routed === ['status', 'signin', 'signin'],
+    'POST body cannot spoof the query-routed action',
+);
+
+$_GET = ['_action' => 'plugin.riverchat_signin'];
+$_POST = ['_action' => 'plugin.unrelated', 'ticket' => 'test-ticket'];
+$authenticatedOptions['action'] = 'plugin.unrelated';
+$route($authenticatedOptions);
+routeAssert(
+    $plugin->routed === ['status', 'signin', 'signin'],
+    'conflicting Roundcube action is not intercepted',
+);
 
 $_SERVER['REQUEST_METHOD'] = 'GET';
 $_GET = ['_action' => 'plugin.riverchat_signin'];
 $_POST = [];
-$route($options);
-routeAssert($plugin->routed === ['status', 'signin'], 'sign-in action is not accepted over GET');
+$authenticatedOptions['action'] = 'plugin.riverchat_signin';
+$route($authenticatedOptions);
+routeAssert(
+    $plugin->routed === ['status', 'signin', 'signin', 'signin'],
+    'GET sign-in action is routed to the sign-in handler',
+);
+
+$_SERVER['REQUEST_METHOD'] = 'POST';
+$_GET = ['_action' => 'plugin.riverchat_signin_status'];
+$authenticatedOptions['action'] = 'plugin.riverchat_signin_status';
+$route($authenticatedOptions);
+routeAssert(
+    $plugin->routed === ['status', 'signin', 'signin', 'signin', 'status'],
+    'non-GET readiness action is routed to the readiness handler',
+);
 
 $_GET = ['_action' => 'plugin.unrelated'];
-$route($options);
-routeAssert($plugin->routed === ['status', 'signin'], 'unrelated anonymous actions are not intercepted');
+$authenticatedOptions['action'] = 'plugin.unrelated';
+$route($authenticatedOptions);
+routeAssert(
+    $plugin->routed === ['status', 'signin', 'signin', 'signin', 'status'],
+    'unrelated actions are not intercepted',
+);
 
-$route(['task' => 'mail', 'http_code' => 200]);
-routeAssert($plugin->routed === ['status', 'signin'], 'non-login tasks are not intercepted');
+$route(['task' => 'settings', 'action' => 'plugin.riverchat_signin']);
+routeAssert(
+    $plugin->routed === ['status', 'signin', 'signin', 'signin', 'status'],
+    'tasks outside login and mail are not intercepted',
+);
 
-fwrite(STDOUT, "Roundcube anonymous sign-in route contract passed.\n");
+fwrite(STDOUT, "Roundcube early sign-in route contract passed.\n");

@@ -9,23 +9,27 @@ class riverchat_signin extends rcube_plugin
     public function init()
     {
         $this->load_config();
-        $this->add_hook('unauthenticated', [$this, 'routeUnauthenticated']);
-        $this->register_action('plugin.riverchat_signin', [$this, 'signIn']);
-        $this->register_action('plugin.riverchat_signin_status', [$this, 'status']);
+        $this->add_hook('startup', [$this, 'routeBridgeAction']);
     }
 
-    /** Route only the two bridge actions before Roundcube sends its anonymous login page. */
-    public function routeUnauthenticated($options)
+    /**
+     * Route exact bridge actions before Roundcube's authenticated CSRF check.
+     * The sign-in action still requires the configured parent Origin and a one-time signed ticket.
+     */
+    public function routeBridgeAction($options)
     {
-        if (!is_array($options) || ($options['task'] ?? null) !== 'login') {
+        if (!is_array($options) || !in_array($options['task'] ?? null, ['login', 'mail'], true)) {
             return $options;
         }
 
-        $method = $_SERVER['REQUEST_METHOD'] ?? '';
         $action = rcube_utils::get_input_string('_action', rcube_utils::INPUT_GET);
-        if ($method === 'GET' && $action === 'plugin.riverchat_signin_status') {
+        if (!is_string($action) || ($options['action'] ?? null) !== $action) {
+            return $options;
+        }
+
+        if ($action === 'plugin.riverchat_signin_status') {
             $this->status();
-        } elseif ($method === 'POST' && $action === 'plugin.riverchat_signin') {
+        } elseif ($action === 'plugin.riverchat_signin') {
             $this->signIn();
         }
 
