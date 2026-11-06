@@ -48,6 +48,7 @@ jest.mock('@librechat/client', () => ({
       Textarea: React.forwardRef(({ variant: _variant, className, ...props }, ref) => (
         <textarea ref={ref} className={className} {...props} />
       )),
+      useToastContext: () => ({ showToast: jest.fn() }),
     };
   })(),
   ...jest.requireActual('../../../../../packages/client/src/components/Label'),
@@ -562,6 +563,49 @@ test('invalid WhatsApp session gives concise sign-in guidance without a connecti
   ).toBeInTheDocument();
   expect(post.mock.calls.some(([url]) => url.endsWith('/send'))).toBe(false);
 });
+
+test.each([
+  ['idle', true, false, 'com_ui_whatsapp_connection_connecting', false],
+  ['pairing', false, false, 'com_ui_whatsapp_connection_connecting', false],
+  ['connected', true, true, 'com_ui_whatsapp_connection_connected_short', true],
+  ['reconnecting', true, false, 'com_ui_whatsapp_connection_reconnecting_short', false],
+  ['stopped', true, false, 'com_ui_whatsapp_connection_reconnecting_short', false],
+  ['stopped', false, false, 'com_ui_whatsapp_connection_disconnected', false],
+] as const)(
+  'shows %s connection phase accurately without labeling pending states as disconnected',
+  async (phase, desiredRunning, verifiedConnected, copyKey, connected) => {
+    const get = serveAccounts(accounts, true);
+    const serve = get.getMockImplementation()!;
+    get.mockImplementation(async (url, config) => {
+      if (url === `${base}/features`)
+        return { data: { connections: true, dailySummary: false, manualSend: true } };
+      if (url === `${accountUrl(personal.id)}/connection`)
+        return {
+          data: {
+            connection: {
+              accountId: personal.id,
+              phase,
+              desiredRunning,
+              verifiedConnected,
+            },
+          },
+        };
+      return serve(url, config);
+    });
+    mount();
+
+    const text = await screen.findByText(translation[copyKey]);
+    const status = text.closest('[role="status"]');
+    expect(status).toBeInTheDocument();
+    expect(status).toHaveTextContent(translation[copyKey]);
+    const disconnected = phase === 'stopped' && !desiredRunning;
+    if (!disconnected)
+      expect(status).not.toHaveTextContent(translation.com_ui_whatsapp_connection_disconnected);
+    if (connected) expect(status).toHaveClass('bg-status-success-subtle');
+    else if (disconnected) expect(status).toHaveClass('bg-surface-destructive/10');
+    else expect(status).toHaveClass('bg-surface-secondary');
+  },
+);
 
 test('an account refresh failure hides stale account choices until retry succeeds', async () => {
   const get = serveAccounts();

@@ -46,6 +46,7 @@ import { useWhatsAppGroupInfo, useWhatsAppQuotedMessage } from '~/data-provider/
 import { FilePicker, FileStrip, MemberSelector, ReplyStrip } from './ComposerControls';
 import { useWhatsAppUpload } from '~/data-provider/Leaf/whatsappUpload';
 import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
+import { getWhatsAppConnectionDisplay } from './connectionStatus';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
 import { isWhatsAppSessionInvalid } from './errors';
 import { groupPhotoMessages } from './photoGroups';
@@ -115,7 +116,11 @@ export function Composer({
         }
       : {}),
   };
-  const unlinked = connection.data?.verifiedConnected === false;
+  const disconnected =
+    getWhatsAppConnectionDisplay(connection.data, {
+      loading: connection.isLoading,
+      error: connection.isError,
+    }) === 'disconnected';
   const connectionReady =
     features.data?.connections !== true ||
     (connection.data?.verifiedConnected === true && connection.data.desiredRunning === true);
@@ -162,10 +167,6 @@ export function Composer({
     input.current.style.height = 'auto';
     input.current.style.height = `${input.current.scrollHeight}px`;
   }, [text]);
-  const inactive =
-    unlinked ||
-    send.errorCode === 'WHATSAPP_SEND_NOT_CONNECTED' ||
-    send.errorCode === 'WHATSAPP_CONNECTION_NOT_READY';
   const queryError = features.error || connection.error;
   const invalidReply = !!reply && !replyTo;
   const unsupportedMentions = !!file && mentions.length > 0;
@@ -183,7 +184,6 @@ export function Composer({
     connectionReady &&
     !pending &&
     !queryError &&
-    !inactive &&
     !unavailable &&
     !invalidReply &&
     !invalidVoice &&
@@ -262,7 +262,7 @@ export function Composer({
         : 'com_ui_whatsapp_session_required',
     );
     alert = true;
-  } else if (inactive) {
+  } else if (disconnected) {
     feedback = localize('com_ui_whatsapp_send_connection_required');
   } else if (!send.active) {
     feedback = localize('com_ui_leaf_session_locked');
@@ -313,7 +313,7 @@ export function Composer({
     actionLabel = localize('com_ui_whatsapp_send_check');
   }
   const shouldNotify =
-    !!feedback && !pending && (!!alert || inactive || knownUnavailable || send.unresolved);
+    !!feedback && !pending && (!!alert || disconnected || knownUnavailable || send.unresolved);
   const notificationKey = shouldNotify
     ? `${operationIdentity}:${send.data?.clientRequestId ?? send.errorCode ?? feedback}`
     : '';
@@ -433,7 +433,7 @@ export function Composer({
               !send.active ||
               pending ||
               !!queryError ||
-              unlinked ||
+              !connectionReady ||
               unavailable ||
               send.unresolved ||
               invalidReply ||

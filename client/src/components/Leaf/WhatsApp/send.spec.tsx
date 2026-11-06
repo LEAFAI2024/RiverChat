@@ -615,6 +615,28 @@ test('transient features read failure retries silently once without sending', as
   expect(post).not.toHaveBeenCalled();
 });
 
+test('a send readiness conflict does not report a reconnecting account as disconnected', async () => {
+  const { client } = mount();
+  const post = jest.spyOn(axios, 'post').mockImplementationOnce(async () => {
+    const connectionKey = client
+      .getQueriesData(['leaf-whatsapp', userId])
+      .find(([key]) => key.includes('connection'))![0];
+    client.setQueryData(connectionKey, {
+      ...connected,
+      phase: 'reconnecting',
+      verifiedConnected: false,
+    });
+    throw denied({ error_code: 'WHATSAPP_CONNECTION_NOT_READY' }, 409);
+  });
+
+  await typeAndSend('Wait for the receiver');
+  await expectToast(translation.com_ui_whatsapp_send_uncertain_compact);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(mockShowToast).not.toHaveBeenCalledWith(
+    expect.objectContaining({ message: translation.com_ui_whatsapp_send_connection_required }),
+  );
+});
+
 test('inactive connection disables sending without asking the user to open Connections settings', async () => {
   jest.spyOn(axios, 'get').mockImplementation(async (url) => ({
     data: url.endsWith('/features')

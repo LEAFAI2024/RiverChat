@@ -11,6 +11,7 @@ import {
 } from '~/data-provider/Leaf/whatsappConnection';
 import { useWhatsAppAccounts, useWhatsAppSession } from '~/data-provider/Leaf/whatsapp';
 import { parseContactChatLink, useContactChat } from '~/data-provider/Leaf/contactChat';
+import { getWhatsAppConnectionDisplay } from './connectionStatus';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { isWhatsAppSessionInvalid } from './errors';
@@ -19,6 +20,15 @@ import Conversation from './Conversation';
 import DailySummary from './DailySummary';
 import Status from './Status';
 import Chats from './Chats';
+
+const connectionDisplayCopy = {
+  connecting: 'com_ui_whatsapp_connection_connecting',
+  connected: 'com_ui_whatsapp_connection_connected_short',
+  reconnecting: 'com_ui_whatsapp_connection_reconnecting_short',
+  disconnecting: 'com_ui_whatsapp_connection_disconnecting',
+  disconnected: 'com_ui_whatsapp_connection_disconnected',
+  unavailable: 'com_ui_whatsapp_connection_status_unavailable',
+} as const;
 
 function Inbox({
   userId,
@@ -61,25 +71,30 @@ function Inbox({
     !connection.isError &&
     connection.data?.verifiedConnected === true &&
     connection.data.desiredRunning === true;
-  const [connectionNotice, setConnectionNotice] = useState(false);
-  useEffect(() => {
-    if (!connection.isError && !features.isError) {
-      setConnectionNotice(false);
-      return;
-    }
-    setConnectionNotice(true);
-    const timer = window.setTimeout(() => setConnectionNotice(false), 6000);
-    return () => window.clearTimeout(timer);
-  }, [connection.isError, features.isError]);
-  const connectionFailure = connectionNotice && (
-    <p role="status" className="text-text-secondary shrink-0 px-3 py-2 text-xs">
-      {localize(
-        isWhatsAppSessionInvalid(connection.error) || isWhatsAppSessionInvalid(features.error)
-          ? 'com_ui_whatsapp_session_required'
-          : 'com_ui_whatsapp_connection_status_unavailable',
-      )}
-    </p>
-  );
+  const connectionDisplay = getWhatsAppConnectionDisplay(connection.data, {
+    loading: connection.isLoading && !features.isError,
+    error: connection.isError || features.isError,
+  });
+  const connectionCopy =
+    isWhatsAppSessionInvalid(connection.error) || isWhatsAppSessionInvalid(features.error)
+      ? 'com_ui_whatsapp_session_required'
+      : connectionDisplayCopy[connectionDisplay];
+  const connectionTone = {
+    connecting: 'bg-surface-secondary text-text-secondary',
+    connected: 'bg-status-success-subtle text-status-success',
+    reconnecting: 'bg-surface-secondary text-text-secondary',
+    disconnecting: 'bg-surface-secondary text-text-secondary',
+    disconnected: 'bg-surface-destructive/10 text-text-destructive',
+    unavailable: 'bg-surface-secondary text-text-secondary',
+  }[connectionDisplay];
+  const connectionDotTone = {
+    connecting: 'bg-text-secondary',
+    connected: 'bg-status-success',
+    reconnecting: 'bg-text-secondary',
+    disconnecting: 'bg-text-secondary',
+    disconnected: 'bg-text-destructive',
+    unavailable: 'bg-text-secondary',
+  }[connectionDisplay];
   return (
     <>
       <div className="contents">
@@ -89,7 +104,16 @@ function Inbox({
           <h1 className="hidden shrink-0 px-3 py-2 text-sm font-semibold md:block">
             {localize('com_ui_whatsapp_title')}
           </h1>
-          {!chat && !requestedChatId && connectionFailure}
+          {(features.data?.connections === true || features.isError) && (
+            <p
+              role="status"
+              aria-live="polite"
+              className={`mx-3 mb-2 flex shrink-0 items-center gap-2 rounded-full px-2.5 py-1 text-xs font-medium ${connectionTone}`}
+            >
+              <span aria-hidden="true" className={`size-1.5 rounded-full ${connectionDotTone}`} />
+              {localize(connectionCopy)}
+            </p>
+          )}
           <Chats
             userId={userId}
             accountId={account.id}
@@ -139,7 +163,6 @@ function Inbox({
         <div
           className={`${chat || requestedChatId ? 'flex' : 'hidden md:flex'} min-h-0 min-w-0 flex-col overflow-hidden md:col-start-2 md:row-start-2`}
         >
-          {(chat || requestedChatId) && connectionFailure}
           {chat && (
             <div className="min-h-0 flex-1">
               <Conversation
