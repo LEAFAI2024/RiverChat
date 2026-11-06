@@ -105,7 +105,7 @@ export default function PrimaryAssistant({
     <div className="shrink-0 px-3 pb-1">
       {isEditing ? (
         <form className="flex h-12 items-center gap-1.5" onSubmit={saveName}>
-          <AssistantFaceIcon mood={mood} className="size-9 shrink-0 md:size-7" />
+          <AssistantFaceIcon mood={mood} className="size-7 shrink-0 md:size-9" />
           <input
             ref={nameInputRef}
             className="text-text-primary bg-surface-primary border-border-medium focus:border-border-heavy min-w-0 flex-1 rounded-md border px-2 py-1 text-sm outline-none"
@@ -152,7 +152,7 @@ export default function PrimaryAssistant({
               onClick={master.open}
               className="text-text-primary hover:bg-surface-nav-hover focus-visible:ring-border-heavy flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none motion-reduce:transition-none"
             >
-              <AssistantFaceIcon mood={mood} className="size-9 shrink-0 md:size-7" />
+              <AssistantFaceIcon mood={mood} className="size-7 shrink-0 md:size-9" />
               <span className="truncate">{label}</span>
             </button>
           )}
