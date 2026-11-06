@@ -489,6 +489,30 @@ test.each([
   expect(mockOpenForEditing).toHaveBeenCalledWith(reference);
 });
 
+test('renders source-backed Work Order IDs in labeled ID prose as view buttons', () => {
+  const order: WorkReference = {
+    ...task,
+    kind: 'work_order',
+    id: 1201,
+    sourceId: 'system:work-order:1201',
+    label: 'Security access restriction briefing - Unit B-14-6',
+  };
+  renderMarkdown(
+    '- **ID：1201**\n\n- **ID：1201** — Security access restriction briefing - Unit B-14-6',
+    [order],
+  );
+
+  const buttons = screen.getAllByRole('button', {
+    name: 'com_ui_view com_ui_leaf_work_type_work_order #1201',
+  });
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) fireEvent.click(button);
+  expect(mockOpenForEditing.mock.calls.slice(-2).map(([reference]) => reference)).toEqual([
+    order,
+    order,
+  ]);
+});
+
 test('resolves generated work links without a Group only when the source-backed ID is unique', () => {
   const otherGroupTask = { ...task, groupId: '765' };
   renderMarkdown('Task #17', [task, otherGroupTask]);
