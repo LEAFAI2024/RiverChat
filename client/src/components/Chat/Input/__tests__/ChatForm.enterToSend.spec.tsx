@@ -7,8 +7,8 @@ import { DndProvider } from 'react-dnd';
 import { useForm } from 'react-hook-form';
 import userEvent from '@testing-library/user-event';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { render, screen } from '@testing-library/react';
 import { BrowserRouter as Router } from 'react-router-dom';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryKeys, EModelEndpoint } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TFile, TConversation } from 'librechat-data-provider';
@@ -134,5 +134,24 @@ describe('ChatForm enterToSend prop', () => {
 
     const hint = document.getElementById('composer-hint-0') as HTMLElement;
     expect(hint).toHaveTextContent('Enter to send');
+  }, 20000);
+
+  test('starts compact and expands a multiline draft without replacing the input', async () => {
+    renderComposer({ enterToSend: false });
+
+    const textarea = await screen.findByTestId('text-input');
+    const slot = screen.getByTestId('composer-text-slot');
+    expect(slot).toHaveClass('col-start-2', 'row-start-1');
+    expect(textarea).toHaveAttribute('rows', '1');
+
+    await userEvent.type(textarea, 'First line');
+    fireEvent.change(textarea, { target: { value: 'First line\nSecond line' } });
+
+    expect(slot).not.toHaveClass('col-start-2');
+    expect(screen.getByTestId('text-input')).toBe(textarea);
+    expect(textarea).toHaveValue('First line\nSecond line');
+    expect(textarea).toHaveFocus();
+    await userEvent.clear(textarea);
+    expect(slot).toHaveClass('col-start-2', 'row-start-1');
   }, 20000);
 });

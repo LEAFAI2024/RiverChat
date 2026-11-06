@@ -205,6 +205,8 @@ interface BarProps {
   hasAddedConversation: boolean;
   /** Code approval and review controls supplied by the composer shell. */
   approvalSlot?: React.ReactNode;
+  compactText: boolean;
+  textSlot: React.ReactNode;
   /** Send, stop or the during-run split button, decided by the caller. */
   actionSlot: React.ReactNode;
   /** Owned by `ChatForm`, which also paints the trace over the textarea. */
@@ -237,6 +239,8 @@ function Bar({
   speechDisabled,
   hasAddedConversation,
   approvalSlot,
+  compactText,
+  textSlot,
   actionSlot,
   dictation,
 }: BarProps) {
@@ -355,7 +359,10 @@ function Bar({
     'flex flex-wrap items-center gap-1.5',
     isRTL ? 'flex-row-reverse' : 'flex-row',
   );
-  const barClass = 'flex flex-col gap-1.5 px-2 pb-2';
+  const compact = compactText && !dictating && barEntries.length === 0;
+  const barClass = compact
+    ? 'grid grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-1.5 p-2'
+    : 'flex flex-col gap-1.5 px-2 pb-2';
 
   const renderChip = (entry: PaletteEntry) => {
     const pinnedInactive = entry.pinned && !entry.active;
@@ -401,6 +408,14 @@ function Bar({
 
   return (
     <div ref={rootRef} className={barClass}>
+      <div
+        data-testid="composer-text-slot"
+        className={
+          compact ? 'col-start-2 row-start-1 min-w-0 [&_textarea]:block [&_textarea]:px-1' : '-mx-2'
+        }
+      >
+        {textSlot}
+      </div>
       {/* Full-width rows, so the chips run right across the composer including
           the corner the `+` sits in. Labelled the same as the row below: one
           set of tools that happens to need two rows to fit.
@@ -413,6 +428,7 @@ function Bar({
         {...(above.length === 0 || dictating ? { inert: '' } : {})}
         className={cn(
           'grid transition-all duration-200 ease-out motion-reduce:transition-none',
+          compact && 'hidden',
           above.length > 0 && !dictating
             ? 'grid-rows-[1fr] opacity-100'
             : 'grid-rows-[0fr] opacity-0',
@@ -434,10 +450,17 @@ function Bar({
           </div>
         </div>
       </div>
-      <div ref={rowRef} className={rowClass}>
+      <div ref={rowRef} className={compact ? 'contents' : rowClass}>
         {/* Never unmounted, so its glyph can turn into the close mark rather
             than one icon being swapped for another. */}
-        <span ref={plusRef} className="inline-flex shrink-0 items-center gap-1.5">
+        <span
+          ref={plusRef}
+          className={cn(
+            'inline-flex shrink-0 items-center gap-1.5',
+            compact && 'row-start-1 self-end',
+            compact && (isRTL ? 'col-start-3' : 'col-start-1'),
+          )}
+        >
           <Attach
             index={index}
             disabled={disabled}
@@ -478,6 +501,7 @@ function Bar({
           className={cn(
             'flex min-w-0 flex-wrap items-center gap-1.5',
             'transition duration-200 ease-out motion-reduce:transition-none',
+            compact && 'hidden',
             dictating ? 'pointer-events-none translate-y-3 opacity-0' : 'translate-y-0 opacity-100',
           )}
         >
@@ -492,7 +516,12 @@ function Bar({
             what has no job during a recording actually moves. */}
         <div
           ref={controlsRef}
-          className={cn('flex shrink-0 items-center gap-1.5', isRTL ? 'mr-auto' : 'ml-auto')}
+          className={cn(
+            'flex shrink-0 items-center gap-1.5',
+            compact && 'row-start-1',
+            isRTL ? 'mr-auto' : 'ml-auto',
+            compact && (isRTL ? 'col-start-1' : 'col-start-3'),
+          )}
         >
           {/* One cell holding both: the settled controls drop out of it as the
               elapsed time rises into their place, and the row keeps one width

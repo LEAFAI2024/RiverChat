@@ -1031,101 +1031,6 @@ const ChatForm = memo(function ChatForm({
                 onClose={pastedTextEdit.closeEditor}
                 onSave={pastedTextEdit.saveEdit}
               />
-              {endpoint && (
-                <div className={cn('flex', isRTL ? 'flex-row-reverse' : 'flex-row')}>
-                  <div
-                    className={cn(
-                      'relative flex-1',
-                      /* Locked behind a question: the placeholder is a notice, not text. */
-                      answerMode.composerLocked && '[&_textarea]:select-none',
-                    )}
-                    style={
-                      isCollapsed
-                        ? {
-                            WebkitMaskImage:
-                              'linear-gradient(to bottom, black 60%, transparent 90%)',
-                            maskImage: 'linear-gradient(to bottom, black 60%, transparent 90%)',
-                          }
-                        : undefined
-                    }
-                  >
-                    <TextareaAutosize
-                      {...registerProps}
-                      ref={(e) => {
-                        ref(e);
-                        (
-                          textAreaRef as React.MutableRefObject<HTMLTextAreaElement | null>
-                        ).current = e;
-                      }}
-                      disabled={
-                        disableInputs ||
-                        recoveryPending ||
-                        isNotAppendable ||
-                        answerMode.composerLocked ||
-                        isPreparingFromUrl
-                      }
-                      onPaste={handlePaste}
-                      onKeyDown={(e) => {
-                        // Answer mode consumes option-navigation keys from the
-                        // empty composer; everything else follows the normal path.
-                        if (answerMode.handleComposerKeyDown(e)) {
-                          return;
-                        }
-                        handleKeyDown(e);
-                      }}
-                      onKeyUp={handleKeyUp}
-                      onCompositionStart={handleCompositionStart}
-                      onCompositionEnd={handleCompositionEnd}
-                      id={mainTextareaId}
-                      tabIndex={0}
-                      data-testid="text-input"
-                      data-leaf-composer-disabled-reasons={composerDisabledReasons || 'ready'}
-                      data-leaf-composer-endpoint-category={composerEndpointCategory}
-                      rows={1}
-                      onFocus={handleTextareaFocus}
-                      onBlur={handleTextareaBlur}
-                      aria-label={localize('com_ui_message_input')}
-                      aria-describedby={cn(
-                        composerHintId(index),
-                        (codeWorkspace.state === 'choose' || codeWorkspace.state === 'missing') &&
-                          `code-workspace-hint-${index}`,
-                      )}
-                      onClick={handleFocusOrClick}
-                      style={{ height: INITIAL_TEXTAREA_HEIGHT * remScale, overflowY: 'auto' }}
-                      className={cn(
-                        baseClasses,
-                        removeFocusRings,
-                        'scrollbar-hover transition-[max-height] duration-200 disabled:cursor-not-allowed',
-                      )}
-                    />
-                    {/* Sits over the fade scrim in the corner of the input
-                        rather than in its own column beside it, so a long draft
-                        does not push an orphaned control off to the side. */}
-                    <div className="absolute right-2 bottom-1 z-10">
-                      <CollapseChat
-                        isCollapsed={isCollapsed}
-                        isScrollable={isMoreThanThreeRows}
-                        setIsCollapsed={setIsCollapsed}
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-              {(isPreparingFromUrl || urlSettingsError) && (
-                <p role="status" className="text-text-secondary px-5 pb-2 text-sm">
-                  {localize(urlSettingsError ? 'com_ui_url_settings_failed' : 'com_ui_sending')}
-                </p>
-              )}
-              {(codeWorkspace.state === 'choose' || codeWorkspace.state === 'missing') && (
-                <p
-                  id={`code-workspace-hint-${index}`}
-                  role="status"
-                  className="text-text-secondary px-5 pb-2 text-sm"
-                >
-                  {localize('com_error_code_workspace_required')}
-                </p>
-              )}
-              <Capture dictation={dictation} />
               {/* The composer is what keeps MCP connection and authorization state
                   current wherever its ephemeral tools apply; the Agent Builder's
                   tool library reads the same cache, so without this a server it
@@ -1175,6 +1080,123 @@ const ChatForm = memo(function ChatForm({
                         <PendingToolApprovalButton conversationId={conversationId} />
                       )}
                     </div>
+                  }
+                  compactText={
+                    !!endpoint &&
+                    !composerReserved &&
+                    !textValue?.includes('\n') &&
+                    !isPreparingFromUrl &&
+                    !urlSettingsError &&
+                    codeWorkspace.state !== 'choose' &&
+                    codeWorkspace.state !== 'missing'
+                  }
+                  textSlot={
+                    <>
+                      {endpoint && (
+                        <div className={cn('flex', isRTL ? 'flex-row-reverse' : 'flex-row')}>
+                          <div
+                            className={cn(
+                              'relative flex-1',
+                              /* Locked behind a question: the placeholder is a notice, not text. */
+                              answerMode.composerLocked && '[&_textarea]:select-none',
+                            )}
+                            style={
+                              isCollapsed
+                                ? {
+                                    WebkitMaskImage:
+                                      'linear-gradient(to bottom, black 60%, transparent 90%)',
+                                    maskImage:
+                                      'linear-gradient(to bottom, black 60%, transparent 90%)',
+                                  }
+                                : undefined
+                            }
+                          >
+                            <TextareaAutosize
+                              {...registerProps}
+                              ref={(e) => {
+                                ref(e);
+                                (
+                                  textAreaRef as React.MutableRefObject<HTMLTextAreaElement | null>
+                                ).current = e;
+                              }}
+                              disabled={
+                                disableInputs ||
+                                recoveryPending ||
+                                isNotAppendable ||
+                                answerMode.composerLocked ||
+                                isPreparingFromUrl
+                              }
+                              onPaste={handlePaste}
+                              onKeyDown={(e) => {
+                                // Answer mode consumes option-navigation keys from the
+                                // empty composer; everything else follows the normal path.
+                                if (answerMode.handleComposerKeyDown(e)) {
+                                  return;
+                                }
+                                handleKeyDown(e);
+                              }}
+                              onKeyUp={handleKeyUp}
+                              onCompositionStart={handleCompositionStart}
+                              onCompositionEnd={handleCompositionEnd}
+                              id={mainTextareaId}
+                              tabIndex={0}
+                              data-testid="text-input"
+                              data-leaf-composer-disabled-reasons={
+                                composerDisabledReasons || 'ready'
+                              }
+                              data-leaf-composer-endpoint-category={composerEndpointCategory}
+                              rows={1}
+                              onFocus={handleTextareaFocus}
+                              onBlur={handleTextareaBlur}
+                              aria-label={localize('com_ui_message_input')}
+                              aria-describedby={cn(
+                                composerHintId(index),
+                                (codeWorkspace.state === 'choose' ||
+                                  codeWorkspace.state === 'missing') &&
+                                  `code-workspace-hint-${index}`,
+                              )}
+                              onClick={handleFocusOrClick}
+                              style={{
+                                height: INITIAL_TEXTAREA_HEIGHT * remScale,
+                                overflowY: 'auto',
+                              }}
+                              className={cn(
+                                baseClasses,
+                                removeFocusRings,
+                                'scrollbar-hover transition-[max-height] duration-200 disabled:cursor-not-allowed',
+                              )}
+                            />
+                            {/* Sits over the fade scrim in the corner of the input
+                        rather than in its own column beside it, so a long draft
+                        does not push an orphaned control off to the side. */}
+                            <div className="absolute right-2 bottom-1 z-10">
+                              <CollapseChat
+                                isCollapsed={isCollapsed}
+                                isScrollable={isMoreThanThreeRows}
+                                setIsCollapsed={setIsCollapsed}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      {(isPreparingFromUrl || urlSettingsError) && (
+                        <p role="status" className="text-text-secondary px-5 pb-2 text-sm">
+                          {localize(
+                            urlSettingsError ? 'com_ui_url_settings_failed' : 'com_ui_sending',
+                          )}
+                        </p>
+                      )}
+                      {(codeWorkspace.state === 'choose' || codeWorkspace.state === 'missing') && (
+                        <p
+                          id={`code-workspace-hint-${index}`}
+                          role="status"
+                          className="text-text-secondary px-5 pb-2 text-sm"
+                        >
+                          {localize('com_error_code_workspace_required')}
+                        </p>
+                      )}
+                      <Capture dictation={dictation} />
+                    </>
                   }
                   actionSlot={actionSlot}
                   hasAddedConversation={addedConvo != null}
