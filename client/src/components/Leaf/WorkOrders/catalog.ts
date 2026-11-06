@@ -34,6 +34,8 @@ export interface WorkOrderFormValues {
   due_date: string;
   id_category: string;
   sub_id_category: string;
+  photo_url: string;
+  photo_remark: string;
 }
 
 export function initialWorkOrderValues(order?: WorkOrderRecord): WorkOrderFormValues {
@@ -47,6 +49,8 @@ export function initialWorkOrderValues(order?: WorkOrderRecord): WorkOrderFormVa
       due_date: '',
       id_category: '',
       sub_id_category: '',
+      photo_url: '',
+      photo_remark: '',
     };
   }
   return {
@@ -58,6 +62,8 @@ export function initialWorkOrderValues(order?: WorkOrderRecord): WorkOrderFormVa
     due_date: calendarInput(order.dueDate),
     id_category: order.categoryId === undefined ? '' : String(order.categoryId),
     sub_id_category: order.subcategoryId === undefined ? '' : String(order.subcategoryId),
+    photo_url: '',
+    photo_remark: '',
   };
 }
 
@@ -96,7 +102,10 @@ export function buildWorkOrderInput(
     throw new Error('WORK_ORDER_CATEGORY_READ_ONLY');
   }
   const payload: WorkOrderUpdateRequest = {};
-  const createFields: Pick<WorkOrderCreateRequest, 'id_category' | 'sub_id_category'> = {};
+  const createFields: Pick<
+    WorkOrderCreateRequest,
+    'id_category' | 'sub_id_category' | 'photo_url' | 'photo_remark'
+  > = {};
   if (creating || changed.has('title')) payload.title = values.title.trim();
   if (changed.has('status') && values.status) payload.status = values.status;
   if (changed.has('priority') && values.priority) payload.priority = values.priority;
@@ -112,6 +121,22 @@ export function buildWorkOrderInput(
     }
     if (createFields.sub_id_category !== undefined && createFields.id_category === undefined) {
       throw new Error('WORK_ORDER_CATEGORY_PARENT_REQUIRED');
+    }
+    if (values.photo_remark.trim() && !values.photo_url.trim()) {
+      throw new Error('WORK_ORDER_PHOTO_URL_REQUIRED');
+    }
+    if (values.photo_url.trim()) {
+      let photoUrl: URL;
+      try {
+        photoUrl = new URL(values.photo_url.trim());
+      } catch {
+        throw new Error('WORK_ORDER_PHOTO_URL_INVALID');
+      }
+      if (!['http:', 'https:'].includes(photoUrl.protocol)) {
+        throw new Error('WORK_ORDER_PHOTO_URL_INVALID');
+      }
+      createFields.photo_url = photoUrl.toString();
+      if (values.photo_remark.trim()) createFields.photo_remark = values.photo_remark.trim();
     }
   }
   for (const key of ['date', 'due_date'] as const) {

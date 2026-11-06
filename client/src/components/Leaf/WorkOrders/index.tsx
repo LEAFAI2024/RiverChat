@@ -193,7 +193,7 @@ function AssigneePanel({
         {options.data && !options.isError && (
           <>
             <p className="text-text-secondary text-sm">{localize('com_ui_wo_assignee_scope')}</p>
-            <div className="max-h-64 min-w-0 max-w-full overflow-auto">
+            <div className="max-h-64 max-w-full min-w-0 overflow-auto">
               <Table className="w-full table-fixed">
                 <TableHeader>
                   <TableRow>
@@ -890,8 +890,8 @@ function WorkOrderEditorForm({
   const detailPosition = order ? 'lg:row-start-2' : 'lg:row-start-1';
   const descriptionPosition = order ? 'lg:row-start-3' : 'lg:row-start-2';
   const schedulePosition = order ? 'lg:row-start-4' : 'lg:row-start-3';
-  const notesPosition = order ? 'lg:row-start-5' : 'lg:row-start-4';
-  const submitPosition = order ? 'lg:col-start-2 lg:row-start-4' : 'lg:col-start-1 lg:row-start-5';
+  const notesPosition = 'lg:row-start-5';
+  const submitPosition = order ? 'lg:col-start-2 lg:row-start-4' : 'lg:col-start-1 lg:row-start-6';
   const assigneePosition = order ? 'lg:row-start-3' : 'lg:row-start-2';
   let submitLabel: TranslationKeys = order ? 'com_ui_wo_update' : 'com_ui_wo_submit';
   if (submit.isLoading) submitLabel = 'com_ui_wo_submitting';
@@ -1194,6 +1194,39 @@ function WorkOrderEditorForm({
               </div>
             )}
           </section>
+          {!order && (
+            <section
+              aria-label={localize('com_ui_wo_findings_summary')}
+              className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5 lg:col-start-1 lg:row-start-4"
+            >
+              <h2 className="border-b pb-3 text-base font-semibold">
+                {localize('com_ui_wo_findings_summary')}
+              </h2>
+              <p className="text-text-secondary text-sm">
+                {localize('com_ui_wo_photo_upload_contract_note')}
+              </p>
+              <div className="space-y-1">
+                <Label htmlFor="wo-photo-url">{localize('com_ui_wo_photo_url')}</Label>
+                <Input
+                  id="wo-photo-url"
+                  type="url"
+                  inputMode="url"
+                  maxLength={2000}
+                  value={values.photo_url}
+                  onChange={(event) => change('photo_url', event.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="wo-photo-remark">{localize('com_ui_wo_comment')}</Label>
+                <Textarea
+                  id="wo-photo-remark"
+                  rows={3}
+                  value={values.photo_remark}
+                  onChange={(event) => change('photo_remark', event.target.value)}
+                />
+              </div>
+            </section>
+          )}
           <details className={`text-text-secondary text-sm lg:col-start-1 ${notesPosition}`}>
             <summary>{localize('com_ui_wo_supported')}</summary>
             <p>{localize('com_ui_wo_unsupported')}</p>

@@ -308,11 +308,7 @@ it('identifies assignment candidates by name and email instead of numeric user I
   expect(assigneePanel).toHaveClass('min-w-0');
   const assigneeTable = assigneePanel.querySelector('table');
   expect(assigneeTable).toHaveClass('table-fixed');
-  expect(assigneeTable?.closest('.max-h-64')).toHaveClass(
-    'min-w-0',
-    'max-w-full',
-    'overflow-auto',
-  );
+  expect(assigneeTable?.closest('.max-h-64')).toHaveClass('min-w-0', 'max-w-full', 'overflow-auto');
 
   expect(checkbox).toBeVisible();
   expect(screen.getByText('alice@example.invalid')).toBeVisible();
@@ -762,6 +758,33 @@ it('submits a new work order without an extra approval screen', async () => {
   expect(await screen.findByText('com_ui_wo_submitted')).toBeVisible();
   expect(screen.queryByText('{"success":true,"id_work_order":1200}')).not.toBeInTheDocument();
   expect(screen.queryByText('Approve')).not.toBeInTheDocument();
+});
+
+it('submits the PMS-supported pre-uploaded photo URL and photo remark when creating a work order', async () => {
+  create.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Created',
+    workOrderId: 1200,
+    snapshotRefreshed: true,
+  });
+  setup();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), {
+    target: { value: 'Photo evidence' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_photo_url'), {
+    target: { value: 'https://pms.example.test/evidence/photo.jpg' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_comment'), {
+    target: { value: 'Before repair' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
+  await waitFor(() =>
+    expect(create).toHaveBeenCalledWith('764', {
+      title: 'Photo evidence',
+      photo_url: 'https://pms.example.test/evidence/photo.jpg',
+      photo_remark: 'Before repair',
+    }),
+  );
 });
 
 it('does not claim local sync when a legacy API omits the snapshot result', async () => {

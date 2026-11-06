@@ -117,6 +117,30 @@ it('does not invent status or priority on creation', () => {
   });
 });
 
+it('sends only an already-uploaded HTTP photo URL and its optional remark on creation', () => {
+  const values = {
+    ...initialWorkOrderValues(),
+    title: 'Photo evidence',
+    photo_url: 'https://pms.example.test/evidence/photo.jpg',
+    photo_remark: 'Before repair',
+  };
+  expect(buildWorkOrderInput(values, new Set(['title']), true)).toEqual({
+    title: 'Photo evidence',
+    photo_url: 'https://pms.example.test/evidence/photo.jpg',
+    photo_remark: 'Before repair',
+  });
+  expect(() =>
+    buildWorkOrderInput(
+      { ...values, photo_url: '', photo_remark: 'Before repair' },
+      new Set(['title']),
+      true,
+    ),
+  ).toThrow('WORK_ORDER_PHOTO_URL_REQUIRED');
+  expect(() =>
+    buildWorkOrderInput({ ...values, photo_url: 'javascript:alert(1)' }, new Set(['title']), true),
+  ).toThrow('WORK_ORDER_PHOTO_URL_INVALID');
+});
+
 it('omits unselected categories and preserves only explicit create IDs', () => {
   const values = {
     ...initialWorkOrderValues(),
