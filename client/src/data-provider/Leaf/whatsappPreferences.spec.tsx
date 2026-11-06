@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { webcrypto } from 'node:crypto';
-import axios from 'axios';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -400,6 +400,56 @@ test('list refetch failure hides prior rows and can explicitly retry', async () 
     await result.current.refetch();
   });
   await waitFor(() => expect(result.current.data?.pages[0]).toEqual(page));
+});
+
+test('a transient list refresh preserves validated rows, but an access failure hides them', async () => {
+  const config = { headers: new AxiosHeaders() };
+  const unavailable = new AxiosError(
+    'QC_LIST_UNAVAILABLE',
+    AxiosError.ERR_BAD_RESPONSE,
+    config,
+    undefined,
+    {
+      status: 503,
+      statusText: 'Service unavailable',
+      data: null,
+      headers: {},
+      config,
+    },
+  );
+  const forbidden = new AxiosError(
+    'QC_LIST_FORBIDDEN',
+    AxiosError.ERR_BAD_REQUEST,
+    config,
+    undefined,
+    {
+      status: 403,
+      statusText: 'Forbidden',
+      data: null,
+      headers: {},
+      config,
+    },
+  );
+  jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({ data: page })
+    .mockRejectedValueOnce(unavailable)
+    .mockRejectedValueOnce(forbidden);
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useWhatsAppPreferredChats('user-A', 'account'), { wrapper });
+  await waitFor(() => expect(result.current.data?.pages[0]).toEqual(page));
+
+  await act(async () => {
+    await result.current.refetch();
+  });
+  await waitFor(() => expect(result.current.error).toBe(unavailable));
+  expect(result.current.data?.pages[0]).toEqual(page);
+
+  await act(async () => {
+    await result.current.refetch();
+  });
+  await waitFor(() => expect(result.current.error).toBe(forbidden));
+  expect(result.current.data).toBeUndefined();
 });
 
 test('accepts full valid opaque cursor length rather than capping it at message ID length', async () => {

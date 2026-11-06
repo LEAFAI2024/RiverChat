@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Button } from '@librechat/client';
+import { useEffect, useRef } from 'react';
+import { isAxiosError } from 'axios';
 import type { RefObject } from 'react';
 import type {
   WhatsAppMessage,
@@ -9,7 +9,6 @@ import {
   compareReadPositions,
   useWhatsAppPreferences,
 } from '~/data-provider/Leaf/whatsappPreferences';
-import useLocalize from '~/hooks/useLocalize';
 
 export default function ReadPosition({
   userId,
@@ -17,28 +16,31 @@ export default function ReadPosition({
   chatId,
   viewport,
   messages,
+  archivedMessageIds,
 }: {
   userId: string;
   accountId: string;
   chatId: string;
   viewport: RefObject<HTMLDivElement>;
   messages: ReadonlyMap<string, WhatsAppMessage>;
+  archivedMessageIds: ReadonlySet<string>;
 }) {
-  const localize = useLocalize();
   const { markReadAsync } = useWhatsAppPreferences(userId, accountId, chatId);
-  const [failure, setFailure] = useState<Error>();
   const acknowledged = useRef<WhatsAppReadPosition>();
   const inFlight = useRef(false);
   const pending = useRef<WhatsAppReadPosition>();
   const latest = useRef(messages);
   latest.current = messages;
+  const latestArchivedMessageIds = useRef(archivedMessageIds);
+  latestArchivedMessageIds.current = archivedMessageIds;
   const scanRef = useRef<() => void>();
-  const retryRef = useRef<() => void>();
   useEffect(() => {
     const element = viewport.current;
     if (!element) return;
     let active = true;
     let failed = false;
+    let retried = false;
+    let retryTimer: number | undefined;
     let frame: number | undefined;
     const visiblePosition = () => {
       if (!active || document.visibilityState !== 'visible' || element.clientHeight <= 0) return;
@@ -49,7 +51,8 @@ export default function ReadPosition({
         if (box.height <= 0 || box.bottom > bounds.bottom || box.bottom <= bounds.top) continue;
         // An album's final source is read only when the rendered row's bottom is visible.
         const source = latest.current.get(row.dataset.messageLastId ?? row.dataset.messageId ?? '');
-        if (!source || source.chatId !== chatId) continue;
+        if (!source || source.chatId !== chatId || !latestArchivedMessageIds.current.has(source.id))
+          continue;
         const position = { messageId: source.id, timestamp: source.timestamp };
         if (!viewed || compareReadPositions(position, viewed) > 0) viewed = position;
       }
@@ -69,11 +72,17 @@ export default function ReadPosition({
         if (!result.readPosition || compareReadPositions(result.readPosition, position) < 0)
           throw new Error('WHATSAPP_READ_POSITION_INVALID');
         acknowledged.current = result.readPosition;
-        setFailure(undefined);
+        retried = false;
       } catch (cause) {
         if (!active) return;
         failed = true;
-        setFailure(cause instanceof Error ? cause : new Error('WHATSAPP_READ_POSITION_FAILED'));
+        if (!retried && isAxiosError(cause) && (!cause.response || cause.response.status >= 500)) {
+          retried = true;
+          retryTimer = window.setTimeout(() => {
+            failed = false;
+            schedule();
+          }, 1000);
+        }
       } finally {
         inFlight.current = false;
         if (active && !failed && pending.current) void persist();
@@ -95,11 +104,6 @@ export default function ReadPosition({
       frame = requestAnimationFrame(scan);
     };
     scanRef.current = schedule;
-    retryRef.current = () => {
-      failed = false;
-      setFailure(undefined);
-      schedule();
-    };
     element.addEventListener('scroll', schedule);
     document.addEventListener('visibilitychange', schedule);
     window.addEventListener('focus', schedule);
@@ -107,23 +111,15 @@ export default function ReadPosition({
     return () => {
       active = false;
       if (frame !== undefined) cancelAnimationFrame(frame);
+      window.clearTimeout(retryTimer);
       element.removeEventListener('scroll', schedule);
       document.removeEventListener('visibilitychange', schedule);
       window.removeEventListener('focus', schedule);
       scanRef.current = undefined;
-      retryRef.current = undefined;
     };
   }, [viewport, chatId, markReadAsync]);
   useEffect(() => {
     scanRef.current?.();
-  }, [messages]);
-  if (!failure) return null;
-  return (
-    <div className="text-text-secondary flex items-center gap-2 text-xs">
-      <p role="alert">{localize('com_ui_whatsapp_read_position_failed')}</p>
-      <Button variant="text-action" size="bare" onClick={() => retryRef.current?.()}>
-        {localize('com_ui_retry')}
-      </Button>
-    </div>
-  );
+  }, [messages, archivedMessageIds]);
+  return null;
 }

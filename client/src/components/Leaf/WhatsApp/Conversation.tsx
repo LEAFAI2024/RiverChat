@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   Forward,
   Ellipsis,
-  RefreshCw,
   Reply,
   Search,
   Send,
@@ -325,7 +324,7 @@ export function Composer({
   }, [feedback, notificationKey, showToast]);
   return (
     <form
-      className="space-y-1"
+      className="relative space-y-1"
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes('Files')) event.preventDefault();
       }}
@@ -465,45 +464,36 @@ export function Composer({
             }}
           />
         )}
-        {action && (
-          <Button
-            variant="text-action"
-            size="bare"
-            disabled={!send.active || send.archiveRetrying}
-            onClick={action}
-          >
-            {actionLabel}
-          </Button>
-        )}
-        {send.archiveError && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={localize('com_ui_whatsapp_retry_history')}
-            title={localize('com_ui_whatsapp_retry_history')}
-            aria-busy={send.archiveRetrying}
-            disabled={!send.active || send.archiveRetrying}
-            onClick={send.retryArchive}
-          >
-            <RefreshCw aria-hidden="true" className="size-4" />
-          </Button>
-        )}
-        {canSendNew && (
-          <Button variant="text-action" size="bare" onClick={() => void submit('new')}>
-            {localize('com_ui_whatsapp_send_new')}
-          </Button>
-        )}
-        {send.unresolved && file && staged?.file !== file && (
-          <Button
-            variant="text-action"
-            size="bare"
-            disabled={!ready}
-            onClick={() => void submit('upload')}
-          >
-            {localize('com_ui_whatsapp_upload_confirm')}
-          </Button>
-        )}
       </div>
+      {!pending && (action || canSendNew || (send.unresolved && file && staged?.file !== file)) && (
+        <div className="border-border-medium bg-surface-primary absolute right-2 bottom-full z-10 mb-2 flex max-w-full flex-wrap items-center gap-2 rounded-lg border p-2 shadow-md">
+          {action && (
+            <Button
+              variant="text-action"
+              size="bare"
+              disabled={!send.active || send.archiveRetrying}
+              onClick={action}
+            >
+              {actionLabel}
+            </Button>
+          )}
+          {canSendNew && (
+            <Button variant="text-action" size="bare" onClick={() => void submit('new')}>
+              {localize('com_ui_whatsapp_send_new')}
+            </Button>
+          )}
+          {send.unresolved && file && staged?.file !== file && (
+            <Button
+              variant="text-action"
+              size="bare"
+              disabled={!ready}
+              onClick={() => void submit('upload')}
+            >
+              {localize('com_ui_whatsapp_upload_confirm')}
+            </Button>
+          )}
+        </div>
+      )}
     </form>
   );
 }

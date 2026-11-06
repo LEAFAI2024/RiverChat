@@ -1,7 +1,7 @@
 import { useRef } from 'react';
-import { webcrypto } from 'node:crypto';
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import i18next from 'i18next';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
 import { setTokenHeader } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -13,8 +13,8 @@ import type {
   WhatsAppChatPreferences,
   WhatsAppPreferenceInput,
 } from '../../../../../packages/data-provider/src/whatsapp';
-import { useWhatsAppOwnerScope } from '~/data-provider/Leaf/whatsappConnection';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
+import { useWhatsAppOwnerScope } from '~/data-provider/Leaf/whatsappConnection';
 import translation from '~/locales/en/translation.json';
 import ReadPosition from './ReadPosition';
 
@@ -66,10 +66,12 @@ function Harness({
   messages,
   rows,
   lastIds,
+  archivedMessageIds,
 }: {
   messages: WhatsAppMessage[];
   rows: string[];
   lastIds: Record<string, string>;
+  archivedMessageIds: ReadonlySet<string>;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const scope = useWhatsAppOwnerScope(userId, accountId);
@@ -88,6 +90,7 @@ function Harness({
           chatId={chatId}
           viewport={viewport}
           messages={new Map(messages.map((message) => [message.id, message]))}
+          archivedMessageIds={archivedMessageIds}
         />
       )}
     </>
@@ -98,24 +101,33 @@ function mount(
   messages = [source('visible-A')],
   rows = ['visible-A'],
   lastIds: Record<string, string> = {},
+  initialArchivedIds = messages.map((message) => message.id),
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: console.log, warn: console.warn, error: () => undefined },
   });
   clients.add(client);
-  const tree = (nextMessages: WhatsAppMessage[], nextRows: string[]) => (
+  const tree = (nextMessages: WhatsAppMessage[], nextRows: string[], nextArchivedIds: string[]) => (
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
-        <Harness messages={nextMessages} rows={nextRows} lastIds={lastIds} />
+        <Harness
+          messages={nextMessages}
+          rows={nextRows}
+          lastIds={lastIds}
+          archivedMessageIds={new Set(nextArchivedIds)}
+        />
       </QueryClientProvider>
     </I18nextProvider>
   );
-  const view = render(tree(messages, rows));
+  const view = render(tree(messages, rows, initialArchivedIds));
   return {
     ...view,
-    change: (nextMessages: WhatsAppMessage[], nextRows = rows) =>
-      view.rerender(tree(nextMessages, nextRows)),
+    change: (
+      nextMessages: WhatsAppMessage[],
+      nextRows = rows,
+      nextArchivedIds = nextMessages.map((message) => message.id),
+    ) => view.rerender(tree(nextMessages, nextRows, nextArchivedIds)),
   };
 }
 
@@ -230,6 +242,24 @@ test('marks only exact rendered source whose bottom is visible, never the newest
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
+test('does not persist a visible optimistic acknowledgement until its source is archived', async () => {
+  const acknowledged = source('provider-acknowledged');
+  boxes.set(acknowledged.id, { top: 110, bottom: 150 });
+  const view = mount([acknowledged], [acknowledged.id], {}, []);
+  flushFrames();
+  await act(async () => undefined);
+  expect(calls).toHaveLength(0);
+
+  view.change([acknowledged], [acknowledged.id], [acknowledged.id]);
+  flushFrames();
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0].position).toEqual({
+    messageId: acknowledged.id,
+    timestamp: acknowledged.timestamp,
+  });
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
 test.each(['hidden', 'zero-height', 'query-only'])(
   '%s content does not mark read merely because messages were loaded',
   async (kind) => {
@@ -292,29 +322,30 @@ test('new messages Map identity and repeated observer events cannot duplicate an
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
-test('failed acknowledgement remains failed across Map rerenders and observer events until explicit Retry', async () => {
+test('transient read failure retries in the background without adding a composer control', async () => {
   let failed = false;
   onPatch = async (position) => {
     if (!failed) {
       failed = true;
-      throw new Error('QC_READ_ACK_FAILED');
+      throw new AxiosError('QC_READ_NETWORK_FAILED', AxiosError.ERR_NETWORK);
     }
     return response(position);
   };
   const message = source('visible-A');
   const view = mount([message]);
   flushFrames();
-  await screen.findByRole('alert');
+  await waitFor(() => expect(calls).toHaveLength(1));
   view.change([{ ...message }]);
   fireEvent.scroll(screen.getByTestId('viewport'));
   flushFrames();
   await act(async () => undefined);
   expect(calls).toHaveLength(1);
-  expect(screen.getByRole('alert')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  await waitFor(() => expect(frames.size).toBe(1), { timeout: 2500 });
   flushFrames();
   await waitFor(() => expect(calls).toHaveLength(2));
-  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(calls[1].position).toEqual(calls[0].position);
 });
 

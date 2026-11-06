@@ -459,17 +459,18 @@ test('compact one-row input sends exact multiline content and captures only afte
   expect(post).toHaveBeenCalledTimes(1);
   const sendButton = screen.getByRole('button', { name: 'Send' });
   expect(sendButton).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'Check send status' })).not.toBeInTheDocument();
   await userEvent.click(sendButton);
   expect(post).toHaveBeenCalledTimes(1);
   expect(invalidate).not.toHaveBeenCalled();
   expect(screen.queryByText('Sent. Delivery has not been confirmed.')).not.toBeInTheDocument();
   await act(async () => pending.resolve({ data: sent(request) }));
-  await screen.findByRole('button', { name: translation.com_ui_whatsapp_retry_history });
+  await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
+  expect(screen.queryByRole('button', { name: 'Refresh chat' })).not.toBeInTheDocument();
   expect(mockShowToast).not.toHaveBeenCalled();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(post.mock.calls[1]).toEqual([`${base}/sync`, '{}', expect.any(Object)]);
   expect(invalidate).toHaveBeenCalled();
-  await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
 });
 
 test('Enter sends the draft and Shift+Enter inserts a newline', async () => {
@@ -578,15 +579,9 @@ test.each(['history', 'capture'])(
       failure === 'history'
         ? translation.com_ui_whatsapp_send_history_failed
         : translation.com_ui_whatsapp_send_capture_failed;
-    if (failure === 'history') {
-      await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
-    } else {
-      await screen.findByRole('button', { name: translation.com_ui_whatsapp_retry_history });
-      expect(
-        screen.getByRole('button', { name: translation.com_ui_whatsapp_retry_history }),
-      ).toBeEnabled();
-      expect(screen.queryByText(translation.com_ui_whatsapp_send_ack)).not.toBeInTheDocument();
-    }
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
+    expect(screen.queryByRole('button', { name: 'Refresh chat' })).not.toBeInTheDocument();
+    expect(screen.queryByText(translation.com_ui_whatsapp_send_ack)).not.toBeInTheDocument();
     expect(mockShowToast).not.toHaveBeenCalled();
     expect(screen.queryByText(status)).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();

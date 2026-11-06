@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
+import { isAxiosError } from 'axios';
 import { request } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import type {
@@ -296,9 +297,10 @@ export function useWhatsAppPreferredChats(
       void queryClient.cancelQueries(queryKey, { exact: true });
     };
   }, [queryClient, queryKey, readable]);
-  const { refetch, isError } = query;
+  const { refetch, error } = query;
+  const transientError = isAxiosError(error) && (!error.response || error.response.status >= 500);
   useEffect(() => {
-    if (!live || !readable || isError) return;
+    if (!live || !readable || (error && !transientError)) return;
     const timer = window.setInterval(() => {
       if (
         document.visibilityState !== 'visible' ||
@@ -310,6 +312,10 @@ export function useWhatsAppPreferredChats(
       void refetch({ cancelRefetch: false });
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [live, readable, isError, identity, queryClient, queryKey, refetch]);
-  return { ...query, isSearchPending, data: readable && !query.isError ? query.data : undefined };
+  }, [live, readable, error, transientError, identity, queryClient, queryKey, refetch]);
+  return {
+    ...query,
+    isSearchPending,
+    data: readable && (!error || transientError) ? query.data : undefined,
+  };
 }

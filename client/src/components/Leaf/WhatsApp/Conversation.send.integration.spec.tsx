@@ -63,8 +63,8 @@ afterAll(() => {
   else Reflect.deleteProperty(globalThis, 'crypto');
 });
 
-test('Conversation allows the next send while acknowledged message history retries', async () => {
-  const messageTexts = ['Already sent on WhatsApp', 'Next message during history retry'];
+test('Conversation allows the next send after acknowledged message history refresh fails', async () => {
+  const messageTexts = ['Already sent on WhatsApp', 'Next message after history refresh fails'];
   const syncConfig = { headers: new AxiosHeaders() };
   const syncFailure = new AxiosError('SYNC_FAILED', 'ERR_BAD_REQUEST', syncConfig, undefined, {
     data: { error_code: 'WHATSAPP_SYNC_FAILED' },
@@ -83,8 +83,6 @@ test('Conversation allows the next send while acknowledged message history retri
   let holdNextArchiveQuery = false;
   let archiveQueryPending = false;
   let finishArchiveQuery: (() => void) | undefined;
-  let retrySyncPending = false;
-  let finishRetrySync: (() => void) | undefined;
 
   jest.spyOn(axios, 'get').mockImplementation(async (url) => {
     const path = String(url);
@@ -167,13 +165,7 @@ test('Conversation allows the next send while acknowledged message history retri
         holdNextArchiveQuery = true;
         throw syncFailure;
       }
-      if (syncAttempts === 2) {
-        retrySyncPending = true;
-        await new Promise<void>((resolve) => {
-          finishRetrySync = resolve;
-        });
-        archivedIds.add('provider-ack-warning-1');
-      } else archivedIds.add('provider-ack-warning-2');
+      archivedIds.add('provider-ack-warning-2');
       return {
         data: { captured: 1, reconciled: 0, sourceCursor: 3, source: 'local_wacli_store' },
       };
@@ -212,7 +204,7 @@ test('Conversation allows the next send while acknowledged message history retri
   await userEvent.click(screen.getByRole('button', { name: 'Send' }));
 
   await waitFor(() => expect(archiveQueryPending).toBe(true));
-  await screen.findByRole('button', { name: 'Refresh chat' });
+  expect(screen.queryByRole('button', { name: 'Refresh chat' })).not.toBeInTheDocument();
   expect(mockShowToast).not.toHaveBeenCalled();
   expect(
     screen.queryByText(translation.com_ui_whatsapp_send_capture_failed),
@@ -220,24 +212,19 @@ test('Conversation allows the next send while acknowledged message history retri
   expect(sendCalls).toHaveLength(1);
   finishArchiveQuery?.();
 
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
-  await userEvent.click(screen.getByRole('button', { name: 'Refresh chat' }));
-  await waitFor(() => expect(syncAttempts).toBe(2));
-  await waitFor(() => expect(retrySyncPending).toBe(true));
+  await waitFor(() => expect(input).toHaveValue(''));
 
   await userEvent.type(input, messageTexts[1]);
   const sendButton = screen.getByRole('button', { name: 'Send' });
   await waitFor(() => expect(sendButton).toBeEnabled());
   await userEvent.click(sendButton);
-  await waitFor(() => expect(syncAttempts).toBe(3));
+  await waitFor(() => expect(syncAttempts).toBe(2));
   expect(mockShowToast).not.toHaveBeenCalled();
   expect(sendCalls.map(({ text }) => text)).toEqual(messageTexts);
   expect(await screen.findByText(messageTexts[1])).toBeInTheDocument();
 
-  finishRetrySync?.();
-  await waitFor(() =>
-    expect(screen.queryByRole('button', { name: 'Refresh chat' })).not.toBeInTheDocument(),
-  );
+  expect(await screen.findByText(messageTexts[0])).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Refresh chat' })).not.toBeInTheDocument();
   expect(sendCalls).toHaveLength(2);
 });
 
@@ -353,7 +340,8 @@ test('Conversation never labels an acknowledged send failed when local ledger st
     'aria-label',
     i18n.t('com_ui_whatsapp_outgoing'),
   );
-  await screen.findByRole('button', { name: 'Refresh chat' });
+  await waitFor(() => expect(input).toHaveValue(''));
+  expect(screen.queryByRole('button', { name: 'Refresh chat' })).not.toBeInTheDocument();
   expect(mockShowToast).not.toHaveBeenCalled();
   expect(
     screen.queryByText(translation.com_ui_whatsapp_send_capture_failed),

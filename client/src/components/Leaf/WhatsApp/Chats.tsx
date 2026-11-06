@@ -250,7 +250,7 @@ export default function Chats({
       <div ref={list} className="min-h-0 flex-1 overflow-y-auto">
         <Status
           loading={loading}
-          error={chats.isSearchPending ? null : chats.error}
+          error={chats.isSearchPending || items?.length ? null : chats.error}
           retry={() => void chats.refetch()}
         />
         {items?.length === 0 && !loading && !chats.isError && (
@@ -274,7 +274,7 @@ export default function Chats({
             />
           ))}
         </ul>
-        {!loading && chats.hasNextPage && (
+        {!loading && items && chats.hasNextPage && (
           <div className="p-4">
             <Button
               variant="outline"
