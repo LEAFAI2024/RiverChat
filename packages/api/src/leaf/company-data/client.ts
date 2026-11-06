@@ -37,6 +37,14 @@ function sourceGroupId(value: unknown): string | undefined {
   return typeof value === 'string' && groupIdSchema.safeParse(value).success ? value : undefined;
 }
 
+function visibleToGroup(form: Record<string, unknown>, groupId: string): boolean {
+  if (sourceGroupId(form.group_id) === groupId) return true;
+  return (
+    Array.isArray(form.shared_with_groups) &&
+    form.shared_with_groups.some((sharedGroupId) => sourceGroupId(sharedGroupId) === groupId)
+  );
+}
+
 function sourceId(value: unknown): string | undefined {
   if (typeof value === 'number')
     return Number.isSafeInteger(value) && value > 0 ? String(value) : undefined;
@@ -50,7 +58,7 @@ function requiredText(value: unknown): string | undefined {
 }
 
 function formTitle(form: Record<string, unknown>): string | undefined {
-  for (const key of ['title', 'form_title', 'form_name', 'name']) {
+  for (const key of ['title', 'form_title', 'form_name', 'name', 'label']) {
     const value = requiredText(form[key]);
     if (value) return value;
   }
@@ -216,7 +224,7 @@ export class LeafCompanyFormClient {
       listedForms.length >= formLimit ||
       !listedForms.every(
         (form) =>
-          sourceGroupId(form.group_id) === groupId &&
+          visibleToGroup(form, groupId) &&
           sourceId(form.thread_id) !== undefined &&
           sourceId(form.form_id) !== undefined,
       )
@@ -287,12 +295,11 @@ export class LeafCompanyFormClient {
       if (rows.length !== form.submissionCount || rows.length >= submissionLimit) complete = false;
       const seenIds = new Set<string>();
       for (const row of rows) {
-        const submissionId = sourceId(row.submission_id);
+        const submissionId = sourceId(row.submission_id ?? row.id);
         const submittedAt = requiredText(row.submitted_at);
         const data = objectSchema.safeParse(row.data);
         if (
           sourceGroupId(row.group_id) !== groupId ||
-          (row.form_group_id !== undefined && sourceGroupId(row.form_group_id) !== groupId) ||
           sourceId(row.thread_id) !== form.threadId ||
           sourceId(row.form_id) !== form.formId ||
           !submissionId ||

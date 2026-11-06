@@ -39,7 +39,7 @@ describe('LeafCompanyFormClient', () => {
           group_id: '764',
           thread_id: 'vendor-thread',
           form_id: 'vendor-form',
-          title: 'Vendor Staff Registration Form',
+          label: 'Vendor Staff Registration Form',
           submission_count: 1,
         },
         {
@@ -147,6 +147,48 @@ describe('LeafCompanyFormClient', () => {
     await expect(client.readGroup('764')).resolves.toMatchObject({
       sourceCompleteness: 'not_established',
       submissions: [],
+    });
+  });
+
+  test('accepts a form shared with the Group and submission rows scoped by submitter Group', async () => {
+    const { fetchImpl } = createFetch([
+      [
+        {
+          group_id: null,
+          shared_with_groups: ['764', '1'],
+          thread_id: 'vendor-thread',
+          form_id: 'vendor-form',
+          label: 'Vendor Staff Registration Form',
+          submission_count: 1,
+        },
+      ],
+      [{ thread_id: 'vendor-thread', form_id: 'vendor-form', fields: [] }],
+      [
+        {
+          group_id: '764',
+          form_group_id: null,
+          thread_id: 'vendor-thread',
+          form_id: 'vendor-form',
+          id: 'vendor-submission',
+          submitted_at: '2026-10-20T10:00:00Z',
+          source: 'staff-entry',
+          platform: 'web',
+          data: { company_name: 'Example Services' },
+        },
+      ],
+    ]);
+    const client = new LeafCompanyFormClient(
+      'https://doc.leaf.com.my/api/ai/sop/mcp',
+      () => 'test-token',
+      fetchImpl,
+    );
+
+    await expect(client.readGroup('764')).resolves.toMatchObject({
+      sourceCompleteness: 'complete',
+      forms: [{ kind: 'vendor_registration', groupId: '764' }],
+      submissions: [
+        { groupId: '764', recordStatus: 'submitted', submissionId: 'vendor-submission' },
+      ],
     });
   });
 
