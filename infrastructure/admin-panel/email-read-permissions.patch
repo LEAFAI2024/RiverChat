@@ -1,0 +1,95 @@
+diff --git a/src/constants/role.ts b/src/constants/role.ts
+--- a/src/constants/role.ts
++++ b/src/constants/role.ts
+@@ -16,7 +16,7 @@
+ export const LEAF_PERMISSION_BITS = ['USE', 'READ', 'CREATE', 'UPDATE', 'DELETE'] as const;
+ 
+ export const PLANNED_PERMISSION_TYPES: ReadonlySet<t.RolePermissionType> =
+-  new Set<t.RolePermissionType>(['LEAF_CALENDAR', 'LEAF_EMAIL']);
++  new Set<t.RolePermissionType>(['LEAF_CALENDAR']);
+ 
+ /** Maps each PermissionType to the subset of Permissions it supports. */
+ export const PERMISSION_TYPE_SCHEMA: Record<
+@@ -83,7 +83,7 @@
+   LEAF_WHATSAPP: LEAF_PERMISSION_BITS,
+   LEAF_CONTACTS: LEAF_PERMISSION_BITS,
+   LEAF_CALENDAR: LEAF_PERMISSION_BITS,
+-  LEAF_EMAIL: LEAF_PERMISSION_BITS,
++  LEAF_EMAIL: ['USE', 'READ'],
+   LEAF_VOICE: ['USE', 'READ', 'CREATE'],
+ };
+ 
+diff --git a/src/constants/role.test.ts b/src/constants/role.test.ts
+--- a/src/constants/role.test.ts
++++ b/src/constants/role.test.ts
+@@ -23,11 +23,14 @@
+       'LEAF_VOICE',
+     ]);
+     expect(LEAF_PERMISSION_BITS).toEqual(['USE', 'READ', 'CREATE', 'UPDATE', 'DELETE']);
+-    for (const type of LEAF_PERMISSION_TYPES.filter((type) => type !== 'LEAF_VOICE')) {
++    for (const type of LEAF_PERMISSION_TYPES.filter(
++      (type) => type !== 'LEAF_VOICE' && type !== 'LEAF_EMAIL',
++    )) {
+       expect(PERMISSION_TYPE_SCHEMA[type]).toEqual(LEAF_PERMISSION_BITS);
+     }
+     expect(PERMISSION_TYPE_SCHEMA.LEAF_VOICE).toEqual(['USE', 'READ', 'CREATE']);
+-    expect([...PLANNED_PERMISSION_TYPES]).toEqual(['LEAF_CALENDAR', 'LEAF_EMAIL']);
++    expect(PERMISSION_TYPE_SCHEMA.LEAF_EMAIL).toEqual(['USE', 'READ']);
++    expect([...PLANNED_PERMISSION_TYPES]).toEqual(['LEAF_CALENDAR']);
+   });
+ 
+   it('initializes all original and new blocks to false without sharing mutable state', () => {
+diff --git a/src/components/access/RolePermissionsPanel.test.tsx b/src/components/access/RolePermissionsPanel.test.tsx
+--- a/src/components/access/RolePermissionsPanel.test.tsx
++++ b/src/components/access/RolePermissionsPanel.test.tsx
+@@ -126,12 +126,11 @@
+     expect(permissions).not.toHaveProperty('LEAF_TASKS');
+   });
+ 
+-  it.each(['Calendar', 'Email'])(
++  it.each(['Calendar'])(
+     'disables %s row and action switches with an explanation',
+     (label) => {
+       const permissions = defaultPermissions();
+       permissions.LEAF_CALENDAR.READ = true;
+-      permissions.LEAF_EMAIL.READ = true;
+       const { onChange } = renderPanel(permissions);
+       const rowSwitch = screen.getByRole('switch', { name: `${label}: Select all` });
+       expect(rowSwitch).toBeDisabled();
+@@ -152,6 +151,36 @@
+     },
+   );
+ 
++  it('enables only Email Use and Read and preserves stored permissions', () => {
++    const permissions = defaultPermissions();
++    permissions.PROMPTS.USE = true;
++    permissions.LEAF_EMAIL.CREATE = true;
++    const { onChange, rerender } = renderPanel(permissions);
++    fireEvent.click(screen.getByText('Email'));
++    for (const action of ['Create', 'Update', 'Delete']) {
++      expect(screen.queryByRole('switch', { name: 'Email: ' + action })).not.toBeInTheDocument();
++    }
++    fireEvent.click(screen.getByRole('switch', { name: 'Email: Use' }));
++    expect(onChange).toHaveBeenLastCalledWith({
++      ...permissions,
++      LEAF_EMAIL: { ...permissions.LEAF_EMAIL, USE: true },
++    });
++    fireEvent.click(screen.getByRole('switch', { name: 'Email: Read' }));
++    expect(onChange).toHaveBeenLastCalledWith({
++      ...permissions,
++      LEAF_EMAIL: { ...permissions.LEAF_EMAIL, READ: true },
++    });
++    fireEvent.click(screen.getByRole('switch', { name: 'Email: Select all' }));
++    const enabled = {
++      ...permissions,
++      LEAF_EMAIL: { ...permissions.LEAF_EMAIL, USE: true, READ: true },
++    };
++    expect(onChange).toHaveBeenLastCalledWith(enabled);
++    rerender(<RolePermissionsPanel permissions={enabled} onChange={onChange} />);
++    fireEvent.click(screen.getByRole('switch', { name: 'Email: Select all' }));
++    expect(onChange).toHaveBeenLastCalledWith(permissions);
++  });
++
+   it('preserves existing row and single toggles and respects global read-only mode', () => {
+     const permissions = defaultPermissions();
+     const { onChange, rerender } = renderPanel(permissions);
