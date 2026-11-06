@@ -33,8 +33,8 @@ jest.mock('../../../../data-provider/Leaf/hooks', () => ({
 jest.mock('../../../../data-provider/Leaf/communityContacts', () => ({
   useCommunityContacts: (...args: unknown[]) => mockContacts(...args),
 }));
-jest.mock('../../../../data-provider/Leaf/work', () => ({
-  useLeafWorkTasks: (...args: unknown[]) => mockTasks(...args),
+jest.mock('../../../../data-provider/Leaf/system', () => ({
+  useLeafSystemWorkTasks: (...args: unknown[]) => mockTasks(...args),
 }));
 jest.mock('../../../../data-provider/Leaf/workorders', () => ({
   useWorkOrderSearch: (...args: unknown[]) => mockOrders(...args),
@@ -249,7 +249,6 @@ test('keeps the task page when returning from preview', async () => {
     data: {
       tasks: [
         {
-          capture_id: `capture-${offset}`,
           group_id: '764',
           task_id: offset + 1,
           name: offset ? 'Second task' : 'First task',
@@ -273,9 +272,7 @@ test('can return from an empty task page after results shrink', async () => {
   mockTasks.mockImplementation((_user, _group, _query, offset) => ({
     isLoading: false,
     data: {
-      tasks: offset
-        ? []
-        : [{ capture_id: 'capture-1', group_id: '764', task_id: 1, name: 'First task' }],
+      tasks: offset ? [] : [{ group_id: '764', task_id: 1, name: 'First task' }],
       page: { hasMore: offset === 0 },
     },
   }));
@@ -373,11 +370,11 @@ test('requires an explicit action before syncing a missing contact snapshot', ()
   expect(startSync).toHaveBeenCalledTimes(1);
 });
 
-test('searches captured Tasks with group provenance and preserves their capture reference', async () => {
+test('searches shared Group Tasks and attaches their system reference', async () => {
   mockTasks.mockReturnValue({
     isLoading: false,
     data: {
-      tasks: [{ capture_id: 'capture-2032', group_id: '764', task_id: 2032, name: 'Inspect lift' }],
+      tasks: [{ group_id: '764', task_id: 2032, name: 'Inspect lift' }],
       page: { hasMore: false, total: 1 },
     },
   });
@@ -389,7 +386,7 @@ test('searches captured Tasks with group provenance and preserves their capture 
 
   expect(mockTasks).toHaveBeenCalledWith('leaf-account-1', '764', 'lift', 0);
   expect(screen.getByTestId('selected-references')).toHaveTextContent(
-    '"kind":"task","groupId":"764","id":2032,"sourceId":"capture-2032"',
+    '"kind":"task","groupId":"764","id":2032,"sourceId":"system:task:2032"',
   );
 });
 

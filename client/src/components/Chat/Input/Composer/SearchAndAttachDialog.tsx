@@ -24,9 +24,9 @@ import { useOptionalLeafLifecycle } from '../../../../data-provider/Leaf/provide
 import { MAX_WHATSAPP_REPLY_RECIPIENTS, referenceKey } from '../../Selection/work';
 import { useLeafConversationRoom } from '../../../../data-provider/Leaf/hooks';
 import { useWorkOrderSearch } from '../../../../data-provider/Leaf/workorders';
+import { useLeafSystemWorkTasks } from '../../../../data-provider/Leaf/system';
 import { useWhatsAppContacts } from '../../../../data-provider/Leaf/contacts';
 import { currentContext } from '../../../../data-provider/Leaf/context';
-import { useLeafWorkTasks } from '../../../../data-provider/Leaf/work';
 import { MAX_SELECTED_REFERENCES } from '../../Selection/context';
 import { useAuthContext } from '../../../../hooks/AuthContext';
 import { displayReferenceName } from '../../Selection/work';
@@ -753,7 +753,7 @@ function TaskResults({
   ]);
   const offset = page.scope === scope ? page.offset : 0;
   const setOffset = (value: number) => onPageChange({ scope, offset: value });
-  const tasks = useLeafWorkTasks(userId, groupId, query.trim(), offset);
+  const tasks = useLeafSystemWorkTasks(userId, groupId, query.trim(), offset);
   if (!groupId)
     return (
       <p className="text-text-secondary p-4 text-sm">
@@ -800,13 +800,13 @@ function TaskResults({
             kind: 'task',
             groupId: task.group_id,
             id: task.task_id,
-            sourceId: task.capture_id,
+            sourceId: `system:task:${task.task_id}`,
             label:
               task.name?.trim() ||
               localize('com_ui_leaf_work_task_id', { id: String(task.task_id) }),
           };
           return (
-            <li key={task.capture_id}>
+            <li key={task.task_id}>
               <SearchResultRow
                 reference={reference}
                 pendingReferences={pendingReferences}
