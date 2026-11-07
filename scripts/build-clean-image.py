@@ -118,7 +118,7 @@ def monitored_docker(args, receipt, deadline):
         if receipt.get('reason'):
             raise RuntimeError('build stopped: ' + receipt['reason'])
         if process.returncode != 0:
-            raise RuntimeError('docker command failed')
+            raise RuntimeError('docker command failed with exit ' + str(process.returncode))
         return stdout.decode().strip()
     finally:
         stop.set()
@@ -186,15 +186,20 @@ def main():
     preexisting_anonymous = set(docker_output("volume", "ls", "-q", "--filter",
                                                "label=com.docker.volume.anonymous").splitlines())
     builder = "riverchat-release-" + uuid.uuid4().hex
+    owned_container = "buildx_buildkit_" + builder + "0"
+    owned_volume = owned_container + "_state"
+    owner_label = "riverchat.release.owner=" + builder
     receipt = {"schemaVersion": 1, "builderName": builder, "candidateTag": args.tag,
                "commit": args.commit, "status": "failed", "cacheCleanup": "pending",
-               "maxSeconds": args.max_seconds, "vhdxLimitBytes": int(59.9 * 1024**3)}
+               "maxSeconds": args.max_seconds, "vhdxLimitBytes": int(59.9 * 1024**3),
+               "ownedContainer": owned_container, "ownedVolume": owned_volume}
     create_attempted = False
     create_confirmed = False
     build_started = False
     build_succeeded = False
     deadline = time.monotonic() + args.max_seconds
     try:
+        receipt['stage'] = 'register-builder'
         create_attempted = True
         monitored_docker(["buildx", "create", "--name", builder, "--driver", "docker-container",
                       "--driver-opt", "image=" + args.buildkit_image,
@@ -202,13 +207,25 @@ def main():
                       "--driver-opt", "cpu-period=100000", "--driver-opt", "cpu-quota=200000",
                       "--driver-opt", "restart-policy=no"], receipt, deadline)
         create_confirmed = True
+        # buildx 0.37.1 probes GPU support during creation. Supplying its
+        # expected named container avoids that probe; it has no GPU request.
+        receipt['stage'] = 'create-owned-volume'
+        monitored_docker(["volume", "create", "--label", owner_label, owned_volume], receipt, deadline)
+        receipt['stage'] = 'create-no-gpu-builder-container'
+        monitored_docker(["create", "--name", owned_container, "--label", owner_label,
+                          "--privileged", "--init", "--restart", "no",
+                          "--memory", "6g", "--memory-swap", "6g", "--cpus", "2",
+                          "--mount", "type=volume,source=" + owned_volume + ",target=/var/lib/buildkit",
+                          args.buildkit_image], receipt, deadline)
         build_started = True
+        receipt['stage'] = 'build-candidate'
         build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline)
         receipt["imageId"] = docker_output("image", "inspect", "--format", "{{.Id}}", args.tag)
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", receipt["imageId"]):
             raise RuntimeError("candidate image identity invalid")
         build_succeeded = True
         receipt["status"] = "built"
+        receipt['stage'] = 'build-complete'
     finally:
         if create_attempted:
             try:
@@ -220,15 +237,28 @@ def main():
                     builders = [x.strip().rstrip("*") for x in docker_output("buildx", "ls", "--format", "{{.Name}}").splitlines()]
                 if builder in builders:
                     raise RuntimeError("dedicated builder still present")
+                owned_names = docker_output("ps", "-a", "--filter", "name=^/" + owned_container + "$",
+                                            "--format", "{{.Names}}").splitlines()
+                owned_volumes = docker_output("volume", "ls", "-q", "--filter",
+                                              "name=^" + owned_volume + "$").splitlines()
+                if owned_volume in owned_volumes and owned_container not in owned_names:
+                    labelled = docker_output("volume", "ls", "-q", "--filter", "label=" + owner_label).splitlines()
+                    references = docker_output("ps", "-aq", "--filter", "volume=" + owned_volume).splitlines()
+                    if owned_volume in labelled and not references:
+                        docker_output("volume", "rm", owned_volume)
+                        owned_volumes = docker_output("volume", "ls", "-q", "--filter",
+                                                      "name=^" + owned_volume + "$").splitlines()
                 remaining = set(docker_output("ps", "-aq", "--no-trunc", "--filter",
                                                "ancestor=" + args.buildkit_image).splitlines())
                 new_containers = sorted(remaining - preexisting_buildkit)
                 volumes = set(docker_output("volume", "ls", "-q", "--filter",
                                             "label=com.docker.volume.anonymous").splitlines())
                 new_volumes = sorted(volumes - preexisting_anonymous)
-                if new_containers or new_volumes:
+                if new_containers or new_volumes or owned_container in owned_names or owned_volume in owned_volumes:
                     receipt["unverifiedBuildkitContainers"] = new_containers
                     receipt["unverifiedAnonymousVolumes"] = new_volumes
+                    receipt["ownedContainerPresent"] = owned_container in owned_names
+                    receipt["ownedVolumePresent"] = owned_volume in owned_volumes
                     receipt["cacheCleanup"] = "pending-unverified-resources"
                 else:
                     receipt["cacheCleanup"] = "removed"

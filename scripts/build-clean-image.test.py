@@ -20,10 +20,11 @@ TAG = 'riverchat-release-' + 'd' * 32 + ':candidate'
 
 
 class BuildLifecycleTests(unittest.TestCase):
-    def run_case(self, failure=None, create_failure=None, orphan=False):
+    def run_case(self, failure=None, create_failure=None, orphan=False, container_failure=None):
         calls = []
         builders = set()
         created = [False]
+        volumes = set()
         def fake_output(*args):
             if 'rev-parse' in args:
                 return SHA.encode()
@@ -48,9 +49,19 @@ class BuildLifecycleTests(unittest.TestCase):
             if args[:2] == ('buildx', 'rm'):
                 builders.remove(args[2])
                 return args[2]
+            if args[:2] == ('volume', 'create'):
+                volumes.add(args[-1])
+                return args[-1]
+            if args[:2] == ('volume', 'ls'):
+                return '\n'.join(volumes)
+            if args[:2] == ('volume', 'rm'):
+                volumes.remove(args[-1])
+                return args[-1]
+            if args[0] == 'create' and container_failure:
+                raise container_failure
             if args[:2] == ('image', 'inspect'):
                 return IMAGE
-            if args[:2] == ('ps', '-aq') and orphan and created[0]:
+            if args[:2] == ('ps', '-aq') and orphan and created[0] and any(str(x).startswith('ancestor=') for x in args):
                 return 'container-id'
             return ''
 
@@ -65,8 +76,8 @@ class BuildLifecycleTests(unittest.TestCase):
                     patch.object(module, 'monitored_docker', side_effect=lambda args, receipt, deadline: fake_docker(*args)), \
                     patch.object(module, 'build_candidate', side_effect=failure), \
                     contextlib.redirect_stdout(io.StringIO()):
-                if failure or create_failure or orphan:
-                    with self.assertRaises(type(failure or create_failure or RuntimeError())):
+                if failure or create_failure or orphan or container_failure:
+                    with self.assertRaises(type(failure or create_failure or container_failure or RuntimeError())):
                         module.main()
                 else:
                     module.main()
@@ -75,13 +86,21 @@ class BuildLifecycleTests(unittest.TestCase):
             receipt = json.loads(receipts[0].read_text())
             self.assertEqual(receipt['cacheCleanup'], 'pending-unverified-resources' if orphan else 'removed')
             self.assertTrue(any(c[:2] == ('buildx', 'rm') for c in calls))
+            self.assertEqual(volumes, set())
             create = next(c for c in calls if c[:2] == ('buildx', 'create'))
             self.assertIn('memory=6g', create)
             self.assertIn('memory-swap=6g', create)
             self.assertIn('cpu-quota=200000', create)
+            if not create_failure:
+                provision = next(c for c in calls if c[0] == 'create')
+                self.assertIn('--privileged', provision)
+                self.assertIn('--init', provision)
+                self.assertIn('--memory-swap', provision)
+                self.assertNotIn('--gpus', provision)
+                self.assertTrue(any(str(value).startswith('riverchat.release.owner=') for value in provision))
             if orphan:
                 self.assertEqual(receipt['unverifiedBuildkitContainers'], ['container-id'])
-            elif create_failure:
+            elif create_failure or container_failure:
                 self.assertEqual(receipt['status'], 'failed')
                 self.assertEqual(receipt['candidateCleanup'], 'not-started')
             elif failure:
@@ -108,6 +127,9 @@ class BuildLifecycleTests(unittest.TestCase):
 
     def test_orphan_prevents_cleanup_success(self):
         self.run_case(orphan=True)
+
+    def test_owned_volume_removed_when_container_create_fails(self):
+        self.run_case(container_failure=RuntimeError('synthetic create failure'))
 
     def test_monitor_stops_owned_processes_at_disk_limit(self):
         class Process:
