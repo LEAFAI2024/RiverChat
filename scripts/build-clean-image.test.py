@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -57,6 +58,7 @@ class BuildLifecycleTests(unittest.TestCase):
                     '--receipt-dir', directory, '--build']
             with patch.object(sys, 'argv', argv), patch.object(module, 'output', side_effect=fake_output), \
                     patch.object(module, 'docker_output', side_effect=fake_docker), \
+                    patch.object(module, 'monitored_docker', side_effect=lambda args, receipt, deadline: fake_docker(*args)), \
                     patch.object(module, 'build_candidate', side_effect=failure), \
                     contextlib.redirect_stdout(io.StringIO()):
                 if failure or create_failure:
@@ -126,6 +128,23 @@ class BuildLifecycleTests(unittest.TestCase):
         moments = iter([0, 2])
         module.watch_build(threading.Event(), state, [], Vhdx(), 100, 1, clock=lambda: next(moments))
         self.assertEqual(state['reason'], 'build-timeout')
+
+    def test_monitored_builder_create_uses_owned_process(self):
+        class Process:
+            returncode = 0
+            def communicate(self): return (b'created', None)
+            def poll(self): return 0
+            def wait(self, timeout): return 0
+        with tempfile.TemporaryDirectory() as directory:
+            vhdx = Path(directory) / 'Docker' / 'wsl' / 'disk' / 'docker_data.vhdx'
+            vhdx.parent.mkdir(parents=True)
+            vhdx.touch()
+            receipt = {'vhdxLimitBytes': 100}
+            with patch.dict(os.environ, {'LOCALAPPDATA': directory}), \
+                    patch.object(module.subprocess, 'Popen', return_value=Process()) as start:
+                result = module.monitored_docker(['buildx', 'create'], receipt, module.time.monotonic() + 10)
+            self.assertEqual(result, 'created')
+            self.assertEqual(start.call_args.args[0], ['docker', 'buildx', 'create'])
 
 
 if __name__ == '__main__':

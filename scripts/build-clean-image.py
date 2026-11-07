@@ -99,6 +99,33 @@ def watch_build(stop, state, processes, vhdx, max_bytes, seconds, clock=time.mon
         stop.wait(0.5)
 
 
+def monitored_docker(args, receipt, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        receipt['reason'] = 'build-timeout'
+        raise RuntimeError('build stopped: build-timeout')
+    vhdx = Path(os.environ['LOCALAPPDATA']) / 'Docker' / 'wsl' / 'disk' / 'docker_data.vhdx'
+    if vhdx.stat().st_size >= receipt['vhdxLimitBytes']:
+        receipt['reason'] = 'vhdx-limit'
+        raise RuntimeError('build stopped: vhdx-limit')
+    process = subprocess.Popen(['docker', *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    stop = threading.Event()
+    monitor = threading.Thread(target=watch_build, args=(stop, receipt, (process,), vhdx,
+                                      receipt['vhdxLimitBytes'], remaining), daemon=True)
+    monitor.start()
+    try:
+        stdout, _ = process.communicate()
+        if receipt.get('reason'):
+            raise RuntimeError('build stopped: ' + receipt['reason'])
+        if process.returncode != 0:
+            raise RuntimeError('docker command failed')
+        return stdout.decode().strip()
+    finally:
+        stop.set()
+        monitor.join(timeout=2)
+        stop_and_wait(process)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
@@ -162,16 +189,17 @@ def main():
     create_confirmed = False
     build_started = False
     build_succeeded = False
+    deadline = time.monotonic() + args.max_seconds
     try:
         create_attempted = True
-        docker_output("buildx", "create", "--name", builder, "--driver", "docker-container",
+        monitored_docker(["buildx", "create", "--name", builder, "--driver", "docker-container",
                       "--driver-opt", "image=" + args.buildkit_image,
                       "--driver-opt", "memory=6g", "--driver-opt", "memory-swap=6g",
                       "--driver-opt", "cpu-period=100000", "--driver-opt", "cpu-quota=200000",
-                      "--driver-opt", "restart-policy=no")
+                      "--driver-opt", "restart-policy=no"], receipt, deadline)
         create_confirmed = True
         build_started = True
-        build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt)
+        build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline)
         receipt["imageId"] = docker_output("image", "inspect", "--format", "{{.Id}}", args.tag)
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", receipt["imageId"]):
             raise RuntimeError("candidate image identity invalid")
@@ -206,7 +234,7 @@ def main():
     print("BUILD_COMPLETE: verify image contents and runtime before deployment")
 
 
-def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt):
+def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline):
     # The release recipe is taken from the commit; only external image references
     # are replaced in the build stream with the already-checked immutable digests.
     pinned_dockerfile = dockerfile.replace("FROM " + NODE, "FROM " + pinned_node, 1)
@@ -217,6 +245,13 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
     stop_monitor = threading.Event()
     monitor = None
     try:
+        vhdx = Path(os.environ['LOCALAPPDATA']) / 'Docker' / 'wsl' / 'disk' / 'docker_data.vhdx'
+        if vhdx.stat().st_size >= receipt['vhdxLimitBytes']:
+            receipt['reason'] = 'vhdx-limit'
+            raise RuntimeError('build stopped: vhdx-limit')
+        if deadline <= time.monotonic():
+            receipt['reason'] = 'build-timeout'
+            raise RuntimeError('build stopped: build-timeout')
         archive = subprocess.Popen([*git, "archive", "--format=tar", args.commit], stdout=subprocess.PIPE)
         build = subprocess.Popen([
         "docker", "buildx", "build", "--builder", builder, "--load", "--pull=false", "--file", "Dockerfile", "--tag", args.tag,
@@ -226,9 +261,12 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
         "--label", "org.leaf.release.whatsapp-camera=" + CAMERA_COMMIT,
         "-",
         ], stdin=subprocess.PIPE)
-        vhdx = Path(os.environ['LOCALAPPDATA']) / 'Docker' / 'wsl' / 'disk' / 'docker_data.vhdx'
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            receipt['reason'] = 'build-timeout'
+            raise RuntimeError('build stopped: build-timeout')
         monitor = threading.Thread(target=watch_build, args=(stop_monitor, receipt, (build, archive), vhdx,
-                                           receipt['vhdxLimitBytes'], args.max_seconds), daemon=True)
+                                           receipt['vhdxLimitBytes'], remaining), daemon=True)
         monitor.start()
         found = False
         with tarfile.open(fileobj=archive.stdout, mode="r|*") as source, tarfile.open(fileobj=build.stdin, mode="w|") as target:
