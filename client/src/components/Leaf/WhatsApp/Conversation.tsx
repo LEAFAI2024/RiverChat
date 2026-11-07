@@ -822,9 +822,9 @@ export function Message({
           disabled={!onQuote}
           onClick={() => onQuote?.(message.replyTo!.messageId)}
         >
-          <div className="border-accent-primary bg-surface-secondary rounded-theme-control flex w-full items-center gap-2 border-l-2 px-2 py-1">
+          <div className="border-border-medium bg-surface-secondary rounded-theme-control flex w-full items-center gap-2 border-l-2 px-2 py-1">
             <div className="min-w-0 flex-1">
-              <span className="text-accent-primary block text-xs font-semibold break-words">
+              <span className="text-text-primary block text-xs font-semibold break-words">
                 {quotedMessage?.senderName ||
                   (quotedMessage?.senderId !== message.chatId
                     ? quotedMessage?.senderId
