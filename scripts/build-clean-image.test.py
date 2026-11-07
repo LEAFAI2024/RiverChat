@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -24,6 +25,28 @@ TAG = 'riverchat-release-' + 'd' * 32 + ':candidate'
 CAMERA_SOURCE = (b"import CameraCaptureDialog from '~/components/Chat/Input/Composer/CameraCaptureDialog';\n"
                  b'export function FilePicker(\nreturn <CameraCaptureDialog />;\n}\n'
                  b'export function MemberSelector(\n')
+
+
+class ArchiveStreamTests(unittest.TestCase):
+    def test_archive_padding_is_drained_before_writer_exits(self):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode='w') as archive:
+            info = tarfile.TarInfo('Dockerfile')
+            info.size = 1
+            archive.addfile(info, io.BytesIO(b'x'))
+        code = ('import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1])); '
+                'sys.stdout.buffer.write(b"\\0" * (2 * 1024 * 1024))')
+        proc = subprocess.Popen([sys.executable, '-c', code, data.getvalue().hex()], stdout=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=proc.stdout, mode='r|*') as archive:
+                self.assertEqual([item.name for item in archive], ['Dockerfile'])
+            module.drain_archive_tail(proc.stdout)
+            proc.stdout.close()
+            self.assertEqual(proc.wait(timeout=10), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
 
 
 class CameraPreflightTests(unittest.TestCase):

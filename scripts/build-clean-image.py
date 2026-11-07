@@ -31,6 +31,13 @@ MIN_HOST_FREE_BYTES = 20 * 1024**3
 EXPORT_LIMIT_BYTES = 4 * 1024**3
 
 
+def drain_archive_tail(stream):
+    # tar readers stop at the end-of-archive marker; git may still be writing
+    # trailing padding. Consume it before closing the pipe so git can exit.
+    while stream.read(1024 * 1024):
+        pass
+
+
 def camera_picker_source(source):
     start = b'export function FilePicker('
     end = b'export function MemberSelector('
@@ -457,6 +464,7 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
         if not found:
             raise RuntimeError("archive did not contain Dockerfile")
         build.stdin.close()
+        drain_archive_tail(archive.stdout)
         archive.stdout.close()
         build_status = build.wait()
         archive_status = archive.wait()
