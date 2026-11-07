@@ -19,24 +19,10 @@ export function createWorkOrderRouter(options: {
     '/:groupId/search',
     options.handle(async (req, res) => {
       if (!options.search) throw new FoundationError('WORK_ORDER_SOURCE_UNAVAILABLE');
-      const {
-        query,
-        assignment,
-        status,
-        priority,
-        direction,
-        limit,
-        offset,
-        snapshotToken,
-        ...extra
-      } = req.query;
+      const { query, limit, offset, snapshotToken, ...extra } = req.query;
       if (
         Object.keys(extra).length > 0 ||
-        (query !== undefined && typeof query !== 'string') ||
-        (assignment !== undefined && assignment !== 'mine' && assignment !== 'all') ||
-        (status !== undefined && typeof status !== 'string') ||
-        (priority !== undefined && typeof priority !== 'string') ||
-        (direction !== undefined && direction !== 'ascending' && direction !== 'descending') ||
+        typeof query !== 'string' ||
         (snapshotToken !== undefined && typeof snapshotToken !== 'string') ||
         (limit !== undefined && (typeof limit !== 'string' || !/^\d+$/.test(limit))) ||
         (offset !== undefined && (typeof offset !== 'string' || !/^\d+$/.test(offset)))
@@ -45,11 +31,7 @@ export function createWorkOrderRouter(options: {
       sendBoundedWorkJson(
         res,
         await options.search.search(await options.context(req), String(req.params.groupId), {
-          query: typeof query === 'string' ? query : '',
-          assignment: assignment === 'all' ? 'all' : 'mine',
-          status: typeof status === 'string' ? status : '',
-          priority: typeof priority === 'string' ? priority : '',
-          direction: direction === 'ascending' ? 'ascending' : 'descending',
+          query,
           ...(limit !== undefined ? { limit: Number(limit) } : {}),
           ...(offset !== undefined ? { offset: Number(offset) } : {}),
           ...(snapshotToken !== undefined ? { snapshotToken } : {}),

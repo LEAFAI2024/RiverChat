@@ -24,7 +24,6 @@ export class WorkOrderSearchService {
       groupId: string,
       authorizedVersion: string,
       exactWorkOrderId?: number,
-      includeAssignees?: boolean,
     ) => Promise<WorkOrderSearchSnapshot>,
   ) {}
 
@@ -44,8 +43,6 @@ export class WorkOrderSearchService {
     });
     if (scope.snapshotVersions.length !== 1 || scope.snapshotVersions[0].groupId !== groupId)
       throw new FoundationError('WORK_SCOPE_CHANGED');
-    if (parsed.data.assignment === 'mine' && !/^[1-9]\d*$/.test(owner.leafUserId))
-      throw new FoundationError('INVALID_WORK_REQUEST');
     const numberQuery = /^[1-9]\d*$/.test(parsed.data.query)
       ? Number(parsed.data.query)
       : undefined;
@@ -56,11 +53,8 @@ export class WorkOrderSearchService {
       groupId,
       scope.snapshotVersions[0].version,
       numberQuery,
-      parsed.data.assignment === 'mine',
     );
     const query = parsed.data.query.toLowerCase();
-    const status = parsed.data.status.toLowerCase();
-    const priority = parsed.data.priority.toLowerCase();
     const ids = new Set<number>();
     const matched: WorkOrderSearchResponse['orders'] = [];
     for (const row of snapshot.rows) {
@@ -91,23 +85,6 @@ export class WorkOrderSearchService {
             !(typeof order.content === 'string' && order.content.toLowerCase().includes(query))
       )
         continue;
-      if (
-        (status && order.status.toLowerCase() !== status) ||
-        (priority && order.priority.toLowerCase() !== priority)
-      )
-        continue;
-      if (parsed.data.assignment === 'mine') {
-        const assigned = row.assignees?.some(
-          (assignee) => String(assignee.userId) === owner.leafUserId,
-        );
-        if (
-          !assigned ||
-          ['completed', 'closed', 'cancelled', 'canceled', 'resolved', 'wontfix'].includes(
-            order.status.toLowerCase(),
-          )
-        )
-          continue;
-      }
       matched.push({
         kind: 'work_order',
         id: order.id,
@@ -121,33 +98,16 @@ export class WorkOrderSearchService {
       });
     }
     // A stable ID order keeps offset pages deterministic for an unchanged snapshot.
-    matched.sort((left, right) =>
-      parsed.data.direction === 'ascending' ? left.id - right.id : right.id - left.id,
-    );
+    matched.sort((left, right) => left.id - right.id);
     const { limit, offset } = parsed.data;
     const snapshotToken = createHash('sha256')
       .update(
         JSON.stringify([
           groupId,
           query,
-          parsed.data.assignment,
-          status,
-          priority,
-          parsed.data.direction,
-          owner.leafUserId,
           snapshot.sourceCompleteness,
           snapshot.syncStatus,
-          snapshot.rows.map((row) => [
-            row.id,
-            row.sourceReadAt,
-            row.sourceJson,
-            parsed.data.assignment === 'mine'
-              ? ((row.assignees ?? null)?.map((assignee) => [
-                  assignee.assignmentId,
-                  assignee.userId,
-                ]) ?? null)
-              : undefined,
-          ]),
+          snapshot.rows.map((row) => [row.id, row.sourceReadAt, row.sourceJson]),
         ]),
       )
       .digest('hex');
@@ -156,16 +116,6 @@ export class WorkOrderSearchService {
     const response = workOrderSearchResponseSchema.safeParse({
       groupId,
       query: parsed.data.query,
-      assignment: parsed.data.assignment,
-      status: parsed.data.status,
-      priority: parsed.data.priority,
-      direction: parsed.data.direction,
-      assignmentCompleteness:
-        parsed.data.assignment === 'mine' &&
-        snapshot.sourceCompleteness === 'complete' &&
-        snapshot.rows.every((row) => row.assignees != null)
-          ? 'complete'
-          : 'not_established',
       scope: 'authorized_group_system_captures',
       completeness: 'captured_work_orders',
       sourceCompleteness: snapshot.sourceCompleteness,

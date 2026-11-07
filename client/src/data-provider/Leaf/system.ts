@@ -80,7 +80,6 @@ export function useLeafSystemWorkTasks(
   query: string,
   offset: number,
   status?: string,
-  assignment: 'mine' | 'all' = 'mine',
 ) {
   const client = useQueryClient();
   useEffect(() => {
@@ -97,20 +96,13 @@ export function useLeafSystemWorkTasks(
     },
     Error
   >(
-    [QueryKeys.leafSystemWorkTasks, accountId, groupId, query, offset, status, assignment],
+    [QueryKeys.leafSystemWorkTasks, accountId, groupId, query, offset, status],
     async () => {
       if (!groupId || !Number.isSafeInteger(offset) || offset < 0)
         throw new Error('LEAF_WORK_GROUP_REQUIRED');
       const session = captureLeafSession(accountId);
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
-      const result = await dataService.getLeafSystemWorkTasks(
-        groupId,
-        query,
-        status,
-        25,
-        offset,
-        assignment,
-      );
+      const result = await dataService.getLeafSystemWorkTasks(groupId, query, status, 25, offset);
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
       if (
         !result ||

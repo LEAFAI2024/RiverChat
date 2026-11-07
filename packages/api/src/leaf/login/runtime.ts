@@ -2129,20 +2129,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   );
   const workOrderSearch = new WorkOrderSearchService(
     foundation,
-    async (owner, groupId, authorizedVersion, exactWorkOrderId, includeAssignees = false) => {
+    async (owner, groupId, authorizedVersion, exactWorkOrderId) => {
       if (!systemWork) throw new FoundationError('WORK_ORDER_SOURCE_UNAVAILABLE');
       return workStore.withAuthorizedGroupRead(
         owner,
         groupId,
         async (db) => {
           const [snapshot, syncStatus] = await Promise.all([
-            systemWork.exportForSql(
-              groupId,
-              ['work_orders'],
-              db,
-              includeAssignees,
-              exactWorkOrderId,
-            ),
+            systemWork.exportForSql(groupId, ['work_orders'], db, false, exactWorkOrderId),
             systemWork.syncStatus(groupId, db),
           ]);
           return { ...snapshot, syncStatus };

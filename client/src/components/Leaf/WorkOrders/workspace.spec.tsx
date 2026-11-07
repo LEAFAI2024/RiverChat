@@ -100,7 +100,6 @@ jest.mock('librechat-data-provider', () => ({
     createWorkOrder: jest.fn(),
     updateWorkOrder: jest.fn(),
     getWorkOrders: jest.fn(),
-    searchWorkOrders: jest.fn(),
     getWorkOrderCategories: jest.fn(),
     getWorkOrderUsers: jest.fn(),
     getWorkOrderAssignees: jest.fn(),
@@ -141,7 +140,6 @@ it('states when PMS has not returned asset, location, or area values', () => {
 const create = jest.mocked(dataService.createWorkOrder);
 const update = jest.mocked(dataService.updateWorkOrder);
 const list = jest.mocked(dataService.getWorkOrders);
-const searchOrders = jest.mocked(dataService.searchWorkOrders);
 const categories = jest.mocked(dataService.getWorkOrderCategories);
 const users = jest.mocked(dataService.getWorkOrderUsers);
 const assignees = jest.mocked(dataService.getWorkOrderAssignees);
@@ -226,21 +224,6 @@ beforeEach(() => {
   create.mockReset();
   update.mockReset();
   list.mockReset();
-  searchOrders.mockReset().mockResolvedValue({
-    groupId: '764',
-    query: '',
-    assignment: 'mine',
-    status: '',
-    priority: '',
-    direction: 'descending',
-    assignmentCompleteness: 'complete',
-    scope: 'authorized_group_system_captures',
-    completeness: 'captured_work_orders',
-    sourceCompleteness: 'complete',
-    syncStatus: { lastAttemptStatus: 'completed', lastAttemptAt: null, lastCompletedAt: null },
-    orders: [{ ...order, kind: 'work_order', sourceReadAt: source.sourceReadAt }],
-    page: { limit: 25, offset: 0, total: 1, hasMore: false, snapshotToken: 'a'.repeat(64) },
-  });
   categories.mockReset().mockResolvedValue({ ...source, categories: categoryOptions });
   users.mockReset().mockResolvedValue({
     ...source,
@@ -767,21 +750,6 @@ it.each([
       completeness: 'source_limited',
       limit: 50,
       orders: [order],
-    });
-    searchOrders.mockResolvedValue({
-      groupId: '764',
-      query: '',
-      assignment: 'mine',
-      status: '',
-      priority: '',
-      direction: 'descending',
-      assignmentCompleteness: 'complete',
-      scope: 'authorized_group_system_captures',
-      completeness: 'captured_work_orders',
-      sourceCompleteness: 'complete',
-      syncStatus: { lastAttemptStatus: 'completed', lastAttemptAt: null, lastCompletedAt: null },
-      orders: [{ ...order, kind: 'work_order', sourceReadAt: source.sourceReadAt }],
-      page: { limit: 25, offset: 0, total: 1, hasMore: false, snapshotToken: 'a'.repeat(64) },
     });
     detail.mockResolvedValue({ ...source, order });
     setup(order, showList, !showList);

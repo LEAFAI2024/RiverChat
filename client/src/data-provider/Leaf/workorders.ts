@@ -133,27 +133,10 @@ export function useWorkOrderSearch(
   query: string,
   offset: number,
   snapshotToken?: string,
-  assignment: 'mine' | 'all' = 'mine',
-  status = '',
-  priority = '',
-  direction: 'ascending' | 'descending' = 'descending',
 ) {
   const generation = useOrderCacheLifetime(accountId);
   return useQuery(
-    [
-      QueryKeys.workOrders,
-      accountId,
-      groupId,
-      'search',
-      query,
-      offset,
-      snapshotToken,
-      assignment,
-      status,
-      priority,
-      direction,
-      generation,
-    ],
+    [QueryKeys.workOrders, accountId, groupId, 'search', query, offset, snapshotToken, generation],
     async ({ signal }) => {
       if (!groupId) throw new Error('WORK_ORDER_GROUP_INVALID');
       const session = requireSession(accountId, groupId);
@@ -161,17 +144,14 @@ export function useWorkOrderSearch(
         query,
         offset,
         limit: 25,
-        assignment,
-        status,
-        priority,
-        direction,
         ...(snapshotToken ? { snapshotToken } : {}),
       });
       if (signal?.aborted || !isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
       return result;
     },
     {
-      enabled: !!accountId && !!groupId && isLeafSessionCurrent(captureLeafSession(accountId)),
+      enabled:
+        !!accountId && !!groupId && !!query && isLeafSessionCurrent(captureLeafSession(accountId)),
       retry: false,
       cacheTime: 0,
       keepPreviousData: false,

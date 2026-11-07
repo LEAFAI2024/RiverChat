@@ -18,7 +18,11 @@ import {
   TableCell,
   TableRowHeader,
 } from '@librechat/client';
-import type { LeafGroup, LeafWorkPage, LeafTaskEditorValue } from 'librechat-data-provider';
+import type {
+  LeafGroup,
+  LeafWorkPage,
+  LeafTaskEditorValue,
+} from 'librechat-data-provider';
 import {
   useLeafLifecycle,
   useLeafConversationRoom,
@@ -81,9 +85,8 @@ function TaskIndex({
   const [query, setQuery] = useState('');
   const [statusInput, setStatusInput] = useState('');
   const [status, setStatus] = useState<string | undefined>();
-  const [assignment, setAssignment] = useState<'mine' | 'all'>('mine');
   const [offset, setOffset] = useState(0);
-  const result = useLeafSystemWorkTasks(accountId, groupId, query, offset, status, assignment);
+  const result = useLeafSystemWorkTasks(accountId, groupId, query, offset, status);
   const attempts = useLeafWorkAttempts(accountId, groupId);
   const tasks = result.isError ? undefined : result.data?.tasks;
   const page = result.isError ? undefined : result.data?.page;
@@ -99,7 +102,7 @@ function TaskIndex({
   return (
     <section className="flex min-w-0 flex-col gap-4">
       <form
-        className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-5"
+        className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4"
         onSubmit={(event) => {
           event.preventDefault();
           setOffset(0);
@@ -126,27 +129,6 @@ function TaskIndex({
             onChange={(event) => setStatusInput(event.target.value)}
             className="min-w-0"
           />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="leaf-task-assignment">{localize('com_ui_work_assignment')}</Label>
-          <Select
-            value={assignment}
-            onValueChange={(value: 'mine' | 'all') => {
-              setAssignment(value);
-              setOffset(0);
-            }}
-          >
-            <SelectTrigger
-              id="leaf-task-assignment"
-              aria-label={localize('com_ui_work_assignment')}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="mine">{localize('com_ui_work_assigned_to_me')}</SelectItem>
-              <SelectItem value="all">{localize('com_ui_work_all_assignments')}</SelectItem>
-            </SelectContent>
-          </Select>
         </div>
         <Button type="submit" variant="outline">
           {localize('com_ui_leaf_work_search')}

@@ -24,7 +24,7 @@ import type { WorkOrderRecord } from 'librechat-data-provider';
 import type { WorkOrderFormValues, WorkOrderFilters } from './catalog';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import {
-  useWorkOrderSearch,
+  useWorkOrderList,
   useWorkOrderDetail,
   useWorkOrderSubmit,
   useWorkOrderCategories,
@@ -33,6 +33,7 @@ import {
   useWorkOrderAssign,
 } from '~/data-provider/Leaf/workorders';
 import {
+  filterWorkOrders,
   initialWorkOrderValues,
   buildWorkOrderInput,
   workOrderWriteOutcomeUnknown,
@@ -385,8 +386,7 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
     permissionType: PermissionTypes.LEAF_WORK_ORDERS,
     permission: Permissions.UPDATE,
   });
-  const [assignment, setAssignment] = useState<'mine' | 'all'>('mine');
-  const [snapshotToken, setSnapshotToken] = useState<string>();
+  const result = useWorkOrderList(accountId, groupId);
   const [filters, setFilters] = useState<WorkOrderFilters>({
     query: '',
     status: '',
@@ -394,21 +394,10 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
     direction: 'descending',
   });
   const [page, setPage] = useState(0);
-  const result = useWorkOrderSearch(
-    accountId,
-    groupId,
-    filters.query,
-    page * 25,
-    page > 0 ? snapshotToken : undefined,
-    assignment,
-    filters.status,
-    filters.priority,
-    filters.direction,
+  const rows = useMemo(
+    () => filterWorkOrders(result.data?.orders ?? [], filters),
+    [result.data, filters],
   );
-  useEffect(() => {
-    if (result.data?.page.snapshotToken) setSnapshotToken(result.data.page.snapshotToken);
-  }, [result.data?.page.snapshotToken]);
-  const rows = result.data?.orders ?? [];
   const choices = useMemo(() => {
     const statuses = new Set<string>();
     const priorities = new Set<string>();
@@ -421,13 +410,12 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
   const update = (field: 'query' | 'status' | 'priority', value: string) => {
     setFilters((current) => ({ ...current, [field]: value }));
     setPage(0);
-    setSnapshotToken(undefined);
   };
-  const currentPage = page;
-  const visible = rows;
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(rows.length / 25) - 1));
+  const visible = rows.slice(currentPage * 25, (currentPage + 1) * 25);
   return (
     <section className="space-y-4" aria-label={localize('com_ui_wo_title')}>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="space-y-1">
           <Label htmlFor="wo-search">{localize('com_ui_wo_search')}</Label>
           <Input
@@ -435,25 +423,6 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
             value={filters.query}
             onChange={(event) => update('query', event.target.value)}
           />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="wo-assignment">{localize('com_ui_work_assignment')}</Label>
-          <Select
-            value={assignment}
-            onValueChange={(value: 'mine' | 'all') => {
-              setAssignment(value);
-              setPage(0);
-              setSnapshotToken(undefined);
-            }}
-          >
-            <SelectTrigger id="wo-assignment" aria-label={localize('com_ui_work_assignment')}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="mine">{localize('com_ui_work_assigned_to_me')}</SelectItem>
-              <SelectItem value="all">{localize('com_ui_work_all_assignments')}</SelectItem>
-            </SelectContent>
-          </Select>
         </div>
         <Choice
           label="com_ui_wo_status"
@@ -474,7 +443,6 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
             onValueChange={(direction: 'ascending' | 'descending') => {
               setFilters((current) => ({ ...current, direction }));
               setPage(0);
-              setSnapshotToken(undefined);
             }}
           >
             <SelectTrigger aria-label={localize('com_ui_wo_order')}>
@@ -491,7 +459,7 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
         <p role="status" className="text-text-secondary text-sm">
           {result.data &&
             !result.isError &&
-            localize('com_ui_wo_count', { count: result.data.page.total, shown: rows.length })}
+            localize('com_ui_wo_count', { count: result.data.orders.length, shown: rows.length })}
         </p>
         <div className="flex gap-2">
           <Button
@@ -575,16 +543,11 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
               </TableBody>
             </Table>
           </div>
-          {assignment === 'mine' && result.data.assignmentCompleteness !== 'complete' && (
-            <p role="status" className="text-text-secondary text-sm">
-              {localize('com_ui_work_assignment_coverage_incomplete')}
-            </p>
-          )}
           {rows.length === 0 && <p role="status">{localize('com_ui_wo_empty')}</p>}
           <div className="flex items-center justify-end gap-3">
             <Button
               variant="outline"
-              disabled={currentPage === 0 || result.isFetching}
+              disabled={currentPage === 0}
               onClick={() => setPage(currentPage - 1)}
             >
               {localize('com_ui_prev')}
@@ -592,7 +555,7 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
             <span className="text-sm">{localize('com_ui_wo_page', { page: currentPage + 1 })}</span>
             <Button
               variant="outline"
-              disabled={!result.data?.page.hasMore || result.isFetching}
+              disabled={(currentPage + 1) * 25 >= rows.length}
               onClick={() => setPage(currentPage + 1)}
             >
               {localize('com_ui_next')}

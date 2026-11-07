@@ -178,20 +178,14 @@ export class LeafWorkService {
   async systemTasks(
     context: AuthContext,
     groupId: string,
-    input: {
-      query?: string;
-      status?: string;
-      assignment?: 'mine' | 'all';
-      limit: number;
-      offset: number;
-    },
+    input: { query?: string; status?: string; limit: number; offset: number },
   ): Promise<object> {
     if (!/^[1-9]\d*$/.test(groupId) || !Number.isSafeInteger(Number(groupId)))
       throw new FoundationError('INVALID_WORK_ID');
     const systemWork = this.systemWork;
     if (!systemWork) throw new FoundationError('WORK_STORE_UNAVAILABLE');
     return this.store.withAuthorizedGroupRead(context, groupId, (db) =>
-      systemWork.searchTasks(groupId, { ...input, leafUserId: context.leafUserId }, db),
+      systemWork.searchTasks(groupId, input, db),
     );
   }
 

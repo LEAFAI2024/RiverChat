@@ -290,7 +290,6 @@ export const leafSystemWorkTasks = (
   status: string | undefined,
   limit: number,
   offset: number,
-  assignment: 'mine' | 'all' = 'mine',
 ) => {
   const params = new URLSearchParams({
     query,
@@ -298,7 +297,6 @@ export const leafSystemWorkTasks = (
     offset: String(offset),
   });
   if (status) params.set('status', status);
-  params.set('assignment', assignment);
   return `${BASE_URL}/api/auth/leaf/work/system/tasks/${encodeURIComponent(groupId)}?${params}`;
 };
 export const leafSystemWorkOrderTasks = (
@@ -359,12 +357,8 @@ export const searchWorkOrders = (
   limit: number,
   offset: number,
   snapshotToken?: string,
-  assignment: 'mine' | 'all' = 'mine',
-  status = '',
-  priority = '',
-  direction: 'ascending' | 'descending' = 'descending',
 ) =>
-  `${workOrders(groupId)}/search?query=${encodeURIComponent(query)}&assignment=${assignment}&status=${encodeURIComponent(status)}&priority=${encodeURIComponent(priority)}&direction=${direction}&limit=${limit}&offset=${offset}${snapshotToken ? `&snapshotToken=${encodeURIComponent(snapshotToken)}` : ''}`;
+  `${workOrders(groupId)}/search?query=${encodeURIComponent(query)}&limit=${limit}&offset=${offset}${snapshotToken ? `&snapshotToken=${encodeURIComponent(snapshotToken)}` : ''}`;
 export const workOrderDetail = (groupId: string, id: number) =>
   `${workOrders(groupId)}/${encodeURIComponent(String(id))}`;
 export const workOrderCategories = (groupId: string) => `${workOrders(groupId)}/categories`;

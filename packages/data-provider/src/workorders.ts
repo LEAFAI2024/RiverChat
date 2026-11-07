@@ -56,11 +56,7 @@ export interface WorkOrderDetailResponse {
 /** Same bounded pagination as the existing captured Task search. */
 export const workOrderSearchInputSchema = z
   .object({
-    query: z.string().trim().max(200).default(''),
-    assignment: z.enum(['mine', 'all']).default('mine'),
-    status: z.string().trim().max(100).default(''),
-    priority: z.string().trim().max(100).default(''),
-    direction: z.enum(['ascending', 'descending']).default('descending'),
+    query: z.string().trim().min(1).max(200),
     limit: z.number().int().min(1).max(50).default(25),
     offset: z.number().int().min(0).max(1_000_000).default(0),
     snapshotToken: z
@@ -75,11 +71,6 @@ export type WorkOrderSearchInput = z.input<typeof workOrderSearchInputSchema>;
 export interface WorkOrderSearchResponse {
   groupId: string;
   query: string;
-  assignment: 'mine' | 'all';
-  status: string;
-  priority: string;
-  direction: 'ascending' | 'descending';
-  assignmentCompleteness: 'complete' | 'not_established';
   scope: 'authorized_group_system_captures';
   completeness: 'captured_work_orders';
   sourceCompleteness: 'complete' | 'not_established';
@@ -251,12 +242,7 @@ export const workOrderDetailResponseSchema: z.ZodType<WorkOrderDetailResponse> =
 
 export const workOrderSearchResponseSchema: z.ZodType<WorkOrderSearchResponse> = z.object({
   groupId: z.string().regex(/^[1-9]\d*$/),
-  query: z.string().max(200),
-  assignment: z.enum(['mine', 'all']),
-  status: z.string().max(100),
-  priority: z.string().max(100),
-  direction: z.enum(['ascending', 'descending']),
-  assignmentCompleteness: z.enum(['complete', 'not_established']),
+  query: z.string().min(1).max(200),
   scope: z.literal('authorized_group_system_captures'),
   completeness: z.literal('captured_work_orders'),
   sourceCompleteness: z.enum(['complete', 'not_established']),

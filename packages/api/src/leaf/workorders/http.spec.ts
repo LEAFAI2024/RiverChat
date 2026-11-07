@@ -126,7 +126,6 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
                 status: orderFixture.status,
                 entryDate: '2026-10-07',
                 sourceReadAt: '2026-10-26T12:00:00.000Z',
-                assignees: [{ assignmentId: 9, userId: 41, name: 'Fixture user' }],
                 sourceJson: JSON.stringify({ item: orderFixture }),
               },
             ],
@@ -273,7 +272,6 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
       groupId: '764',
       sourceCompleteness: 'not_established',
       orders: [{ kind: 'work_order', id: 1016 }],
-      assignment: 'mine',
       page: { total: 1, hasMore: false },
     });
     expect(sent).toEqual([]);
@@ -328,12 +326,12 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
     expect((await call('/search?query=fixture')).status).toBe(403);
     deniesGroup = false;
     for (const suffix of [
+      '?query=',
       '?query=x&limit=-1',
       '?query=x&limit=51',
       '?query=x&offset=1.5',
       '?query=x&query=y',
       '?query=x&groupId=765',
-      '?query=x&assignment=team',
     ]) {
       expect((await call(`/search${suffix}`)).status).toBe(400);
     }
