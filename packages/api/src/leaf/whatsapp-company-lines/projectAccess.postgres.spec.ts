@@ -1784,6 +1784,39 @@ integration(
       expect(hold.rows).toEqual([{ attempts: 3 }]);
     });
 
+    test('changed source under a legacy hold can repair the old summary', async () => {
+      const { summarize, makeWorker } = await setupMigratedLegacyHold();
+      await pool.query(
+        `UPDATE leaf_whatsapp_company.messages SET payload=jsonb_set(payload,'{text}',to_jsonb($3::text)),
+         updated_at=clock_timestamp()+interval '1 second' WHERE tenant_id=$1 AND line_id=$2 AND message_id='date-a'`,
+        [tenantId, lineId, 'Synthetic source updated after failure'],
+      );
+      const worker = makeWorker();
+      await worker.tick(new Date('2026-10-24T15:05:00Z'), () => false);
+      expect(summarize.mock.calls.filter(([items]) => items[0].id === 'date-a')).toHaveLength(1);
+      const client = await pool.connect();
+      try {
+        const scope = {
+          tenantId,
+          lineId,
+          identityGeneration: 1,
+          providerAccountReference: accountId,
+        };
+        const visible = await worker.list(scope, userA, false, client);
+        expect(visible.items.find((item) => item.date === '2026-10-23')).toMatchObject({
+          state: 'current',
+          text: 'Synthetic summary date-a',
+        });
+      } finally {
+        client.release();
+      }
+      const hold = await pool.query(
+        `SELECT attempts FROM leaf_whatsapp_company.summary_legacy_holds WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      expect(hold.rows).toEqual([{ attempts: 3 }]);
+    });
+
     test('an initial failed summary date is retained without blocking a later date', async () => {
       const scope = await setupSummaryDayFixtures();
       const summarize = jest.fn<
