@@ -135,7 +135,6 @@ describe('LEAF WhatsApp receiver config', () => {
   it('sets a bounded provider stale-socket threshold', () => {
     expect(configSchema.parse({ version: '1.0' }).leafWhatsApp).toEqual({
       receiverStaleThresholdMs: 90_000,
-      captureReplyText: false,
     });
     expect(
       configSchema.parse({
@@ -143,10 +142,6 @@ describe('LEAF WhatsApp receiver config', () => {
         leafWhatsApp: { receiverStaleThresholdMs: 120_000 },
       }).leafWhatsApp.receiverStaleThresholdMs,
     ).toBe(120_000);
-    expect(
-      configSchema.parse({ version: '1.0', leafWhatsApp: { captureReplyText: true } }).leafWhatsApp
-        .captureReplyText,
-    ).toBe(true);
     expect(
       configSchema.safeParse({
         version: '1.0',

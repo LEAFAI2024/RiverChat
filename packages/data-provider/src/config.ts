@@ -4313,11 +4313,9 @@ export const configSchema = z.object({
     .object({
       /** Keep below wacli's 140s ceiling so its keepalive deadline precedes auto-reconnect. */
       receiverStaleThresholdMs: z.number().int().min(1_000).max(139_000).default(90_000),
-      /** Enable only after all message readers accept replyText and rollback is prepared. */
-      captureReplyText: z.boolean().default(false),
     })
     .strict()
-    .default(() => ({ receiverStaleThresholdMs: 90_000, captureReplyText: false })),
+    .default(() => ({ receiverStaleThresholdMs: 90_000 })),
   skillDeletion: z
     .object({
       /** Enable only after every server that can write Skill files uses upload intents. */
