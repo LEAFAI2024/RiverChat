@@ -52,6 +52,37 @@ describe('read-only wacli companion source', () => {
     afterRead: async () => {},
   });
 
+  it('optionally preserves the provider reply body and rescans when the capture format changes', async () => {
+    insert(1, 'Actual reply');
+    insert(2, 'Plain message');
+    database.exec('ALTER TABLE messages ADD COLUMN quoted_msg_id TEXT');
+    database
+      .prepare('UPDATE messages SET display_text=?, quoted_msg_id=? WHERE rowid=1')
+      .run('> Short excerpt\nActual reply', 'prior');
+    const batches: WhatsAppSourceBatch[] = [];
+    const consume = async (batch: WhatsAppSourceBatch) => {
+      batches.push(batch);
+    };
+    const readGate = gate();
+    await readWhatsAppSource(directory, consume, readGate);
+    expect(batches[0].messages[0]).not.toHaveProperty('replyText');
+    batches.length = 0;
+    await readWhatsAppSource(directory, consume, readGate, { includeReplyText: true });
+    expect(batches[0].messages[0]).toMatchObject({
+      text: '> Short excerpt\nActual reply',
+      replyTo: { messageId: 'prior' },
+      replyText: 'Actual reply',
+    });
+    expect(batches[0].messages[1]).not.toHaveProperty('replyText');
+    batches.length = 0;
+    expect(
+      (await readWhatsAppSource(directory, consume, readGate, { includeReplyText: true })).captured,
+    ).toBe(0);
+    expect(batches).toHaveLength(0);
+    await readWhatsAppSource(directory, consume, readGate);
+    expect(batches[0].messages[0]).not.toHaveProperty('replyText');
+  });
+
   it('skips unchanged SQLite snapshots without consuming rows or preparing full-scan queries', async () => {
     insert(1, 'Source');
     const consume = jest.fn(async () => {});
