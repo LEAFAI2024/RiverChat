@@ -262,9 +262,25 @@ const sourceFullOrder = sourceOrder.extend({
   lastupdate: z.string().nullable().optional(),
   status_last_update: z.string().nullable().optional(),
   in_progress_date: z.string().nullable().optional(),
+  in_progress_by_id_user: z
+    .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
+    .nullable()
+    .optional(),
   acknowledged_date: z.string().nullable().optional(),
+  acknowledged_by_id_user: z
+    .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
+    .nullable()
+    .optional(),
   completed_date: z.string().nullable().optional(),
+  completed_by_id_user: z
+    .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
+    .nullable()
+    .optional(),
   resolved_date: z.string().nullable().optional(),
+  resolved_by_id_user: z
+    .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
+    .nullable()
+    .optional(),
 });
 
 function toRecord(source: z.infer<typeof sourceOrder>, groupId: string): WorkOrderRecord {
@@ -337,11 +353,18 @@ export function parseWorkOrderDetail(
   const subcategoryId = item.sub_id_category == null ? undefined : Number(item.sub_id_category);
   const assetId = item.id_asset == null ? item.id_asset : Number(item.id_asset);
   const locationId = item.id_location == null ? item.id_location : Number(item.id_location);
+  const actorIds = [
+    item.in_progress_by_id_user,
+    item.acknowledged_by_id_user,
+    item.completed_by_id_user,
+    item.resolved_by_id_user,
+  ].map((id) => (id == null ? id : Number(id)));
   if (
     (categoryId !== undefined && !Number.isSafeInteger(categoryId)) ||
     (subcategoryId !== undefined && !Number.isSafeInteger(subcategoryId)) ||
     (assetId != null && !Number.isSafeInteger(assetId)) ||
-    (locationId != null && !Number.isSafeInteger(locationId))
+    (locationId != null && !Number.isSafeInteger(locationId)) ||
+    actorIds.some((id) => id != null && !Number.isSafeInteger(id))
   )
     throw new FoundationError('WORK_ORDER_SOURCE_INVALID');
   return {
@@ -372,9 +395,13 @@ export function parseWorkOrderDetail(
       ? { statusLastUpdatedAt: item.status_last_update }
       : {}),
     ...(item.in_progress_date !== undefined ? { inProgressAt: item.in_progress_date } : {}),
+    ...(item.in_progress_by_id_user !== undefined ? { inProgressByUserId: actorIds[0] } : {}),
     ...(item.acknowledged_date !== undefined ? { acknowledgedAt: item.acknowledged_date } : {}),
+    ...(item.acknowledged_by_id_user !== undefined ? { acknowledgedByUserId: actorIds[1] } : {}),
     ...(item.completed_date !== undefined ? { completedAt: item.completed_date } : {}),
+    ...(item.completed_by_id_user !== undefined ? { completedByUserId: actorIds[2] } : {}),
     ...(item.resolved_date !== undefined ? { resolvedAt: item.resolved_date } : {}),
+    ...(item.resolved_by_id_user !== undefined ? { resolvedByUserId: actorIds[3] } : {}),
   };
 }
 

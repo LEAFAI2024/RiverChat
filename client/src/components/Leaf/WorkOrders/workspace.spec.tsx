@@ -71,7 +71,11 @@ jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ isAuthenticated: true, user: { id: 'owner', provider: 'leaf' } }),
 }));
-jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
+jest.mock('~/hooks/useLocalize', () => ({
+  __esModule: true,
+  default: () => (key: string, options?: { name?: string }) =>
+    key === 'com_ui_wo_status_actor' && options?.name ? `${key}:${options.name}` : key,
+}));
 jest.mock('~/data-provider/Leaf', () => ({
   useLeafLifecycle: (accountId: string) => {
     if (accountId !== 'owner') throw new Error('LEAF_LIFECYCLE_OWNER_MISSING');
@@ -570,6 +574,7 @@ it('renders source category names read-only without exposing numeric IDs', async
     statusLastUpdatedAt: '2026-10-07 09:15:00',
     inProgressAt: '2026-10-06 11:30:00',
     acknowledgedAt: '2026-10-06 10:30:00',
+    inProgressByUserId: 7,
     completedAt: '2026-10-08 14:00:00',
     resolvedAt: '2026-10-09 08:00:00',
   };
@@ -581,22 +586,25 @@ it('renders source category names read-only without exposing numeric IDs', async
   expect(screen.getByText('Recorded inspection evidence')).toBeInTheDocument();
   expect(screen.getByText('2026-10-07')).toBeInTheDocument();
   expect(screen.getByText('2026-10-08')).toBeInTheDocument();
-  expect(screen.getByText('2026-10-06')).toBeInTheDocument();
+  expect(screen.getAllByText('2026-10-06')).toHaveLength(2);
   expect(screen.getByText('Technician checked the ceiling; moisture remains.')).toBeVisible();
   expect(screen.getByText('Awaiting contractor follow-up.')).toBeVisible();
   expect(screen.getByText('awaiting_contractor')).toBeVisible();
-  expect(screen.getByText('2026-10-07 09:15:00')).toBeVisible();
+  expect(screen.getAllByText('2026-10-07 09:15:00')).toHaveLength(2);
   const timeline = screen.getByRole('region', { name: 'com_ui_wo_status_history' });
   expect(timeline).toBeVisible();
   const milestones = within(timeline).getAllByRole('listitem');
-  expect(milestones).toHaveLength(4);
+  expect(milestones).toHaveLength(6);
   expect(milestones.map((item) => item.textContent)).toEqual([
+    expect.stringContaining('2026-10-06'),
     expect.stringContaining('2026-10-06 10:30:00'),
     expect.stringContaining('2026-10-06 11:30:00'),
+    expect.stringContaining('2026-10-07 09:15:00'),
     expect.stringContaining('2026-10-08 14:00:00'),
     expect.stringContaining('2026-10-09 08:00:00'),
   ]);
   expect(within(timeline).getByText('com_ui_wo_status_timeline_note')).toBeVisible();
+  expect(await within(timeline).findByText('com_ui_wo_status_actor:Alice')).toBeVisible();
   expect(await screen.findByText('Maintenance')).toBeInTheDocument();
   expect(screen.getByText('Lighting')).toBeInTheDocument();
   expect(screen.queryByText('12')).not.toBeInTheDocument();
@@ -604,7 +612,7 @@ it('renders source category names read-only without exposing numeric IDs', async
   expect(screen.queryByRole('button', { name: 'com_ui_wo_update' })).not.toBeInTheDocument();
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   expect(categories).toHaveBeenCalledWith('764');
-  expect(users).not.toHaveBeenCalled();
+  expect(users).toHaveBeenCalledWith('764');
   expect(update).not.toHaveBeenCalled();
   expect(assign).not.toHaveBeenCalled();
 });
@@ -673,6 +681,15 @@ it('sorts valid status timestamps chronologically and marks invalid values', () 
     expect.stringContaining('com_ui_work_date_invalid'),
   ]);
   expect(within(timeline).queryByText('not-a-date')).not.toBeInTheDocument();
+});
+
+it('keeps Status History visible and explains when PMS returns no events', () => {
+  setup(order, false, false, true);
+
+  const timeline = screen.getByRole('region', { name: 'com_ui_wo_status_history' });
+  expect(timeline).toBeVisible();
+  expect(within(timeline).getByText('com_ui_wo_status_history_empty')).toBeVisible();
+  expect(within(timeline).queryByRole('listitem')).not.toBeInTheDocument();
 });
 
 it('groups editable Work Order fields into readable detail, description, and schedule sections', () => {

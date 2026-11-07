@@ -27,9 +27,13 @@ export interface WorkOrderRecord {
   lastUpdatedAt?: string | null;
   statusLastUpdatedAt?: string | null;
   inProgressAt?: string | null;
+  inProgressByUserId?: number | null;
   acknowledgedAt?: string | null;
+  acknowledgedByUserId?: number | null;
   completedAt?: string | null;
+  completedByUserId?: number | null;
   resolvedAt?: string | null;
+  resolvedByUserId?: number | null;
 }
 
 export interface WorkOrderListResponse {
@@ -224,9 +228,13 @@ export const workOrderRecordSchema: z.ZodType<WorkOrderRecord> = z.object({
   lastUpdatedAt: z.string().nullable().optional(),
   statusLastUpdatedAt: z.string().nullable().optional(),
   inProgressAt: z.string().nullable().optional(),
+  inProgressByUserId: z.number().int().nonnegative().safe().nullable().optional(),
   acknowledgedAt: z.string().nullable().optional(),
+  acknowledgedByUserId: z.number().int().nonnegative().safe().nullable().optional(),
   completedAt: z.string().nullable().optional(),
+  completedByUserId: z.number().int().nonnegative().safe().nullable().optional(),
   resolvedAt: z.string().nullable().optional(),
+  resolvedByUserId: z.number().int().nonnegative().safe().nullable().optional(),
 });
 
 export const workOrderListResponseSchema: z.ZodType<WorkOrderListResponse> = z.object({

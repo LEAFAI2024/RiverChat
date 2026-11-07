@@ -20,7 +20,7 @@ import {
   TableCell,
   Checkbox,
 } from '@librechat/client';
-import type { WorkOrderRecord } from 'librechat-data-provider';
+import type { WorkOrderRecord, WorkOrderUserOption } from 'librechat-data-provider';
 import type { WorkOrderFormValues, WorkOrderFilters } from './catalog';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import {
@@ -665,6 +665,7 @@ function WorkOrderReadOnlyView({
 }) {
   const localize = useLocalize();
   const categories = useWorkOrderCategories(accountId, groupId);
+  const users = useWorkOrderUsers(accountId, groupId);
   const categoryResponseCurrent = !categories.isFetching && !categories.isError;
   const mainCategory = categoryResponseCurrent
     ? categories.data?.categories.find((item) => String(item.id) === String(order.categoryId))
@@ -757,16 +758,18 @@ function WorkOrderReadOnlyView({
           <p className="mt-1 text-sm break-words whitespace-pre-wrap">{order.content}</p>
         </section>
       )}
-      <WorkOrderSourceDetails order={order} />
+      <WorkOrderSourceDetails order={order} users={users.data?.users ?? []} />
     </article>
   );
 }
 
 function WorkOrderSourceDetails({
   order,
+  users,
   includeLocationFields = true,
 }: {
   order: WorkOrderRecord;
+  users: WorkOrderUserOption[];
   includeLocationFields?: boolean;
 }) {
   const localize = useLocalize();
@@ -805,13 +808,45 @@ function WorkOrderSourceDetails({
       ? []
       : [['com_ui_wo_last_updated', order.lastUpdatedAt] as [string, string]]),
   ] as const;
-  const timeline = [
-    ['com_ui_wo_acknowledged_at', order.acknowledgedAt],
-    ['com_ui_wo_in_progress_at', order.inProgressAt],
-    ['com_ui_wo_completed_at', order.completedAt],
-    ['com_ui_wo_resolved_at', order.resolvedAt],
-  ]
-    .map(([label, value], index) => ({ label, value, index, time: Date.parse(value ?? '') }))
+  const timelineSource: Array<{
+    label: string;
+    value?: string | null;
+    actorId?: number | null;
+    actorName?: string;
+  }> = [
+    ...(order.entryDate == null || order.entryDate === ''
+      ? []
+      : [
+          {
+            label: 'com_ui_work_created_datetime',
+            value: order.entryDate,
+            actorName: order.createdBy,
+          },
+        ]),
+    {
+      label: 'com_ui_wo_acknowledged_at',
+      value: order.acknowledgedAt,
+      actorId: order.acknowledgedByUserId,
+    },
+    {
+      label: 'com_ui_wo_in_progress_at',
+      value: order.inProgressAt,
+      actorId: order.inProgressByUserId,
+    },
+    { label: 'com_ui_wo_completed_at', value: order.completedAt, actorId: order.completedByUserId },
+    { label: 'com_ui_wo_resolved_at', value: order.resolvedAt, actorId: order.resolvedByUserId },
+    ...(order.statusLastUpdatedAt == null || order.statusLastUpdatedAt === ''
+      ? []
+      : [{ label: 'com_ui_wo_status_updated', value: order.statusLastUpdatedAt }]),
+  ];
+  const timeline = timelineSource
+    .map(({ label, value, actorId, actorName }, index) => ({
+      label,
+      value,
+      actorName: actorName ?? users.find((user) => user.id === actorId)?.name,
+      index,
+      time: Date.parse(value ?? ''),
+    }))
     .filter((event) => event.value != null && event.value !== '')
     .sort((left, right) => {
       const leftInvalid = Number.isNaN(left.time);
@@ -823,8 +858,6 @@ function WorkOrderSourceDetails({
   const hasNotes =
     (order.comment != null && order.comment !== '') ||
     (order.summary != null && order.summary !== '');
-
-  if (fields.length === 0 && timeline.length === 0 && !hasNotes) return null;
 
   return (
     <section className="space-y-4" aria-label={localize('com_ui_wo_source_details')}>
@@ -879,22 +912,22 @@ function WorkOrderSourceDetails({
           )}
         </section>
       )}
-      {timeline.length > 0 && (
-        <section
-          aria-label={localize('com_ui_wo_status_history')}
-          className="border-border-medium space-y-3 rounded-lg border p-4 sm:p-5"
-        >
-          <div>
-            <h2 className="text-text-primary border-b pb-3 text-base font-semibold">
-              {localize('com_ui_wo_status_history')}
-            </h2>
-            <p className="text-text-secondary mt-1 text-xs">
-              {localize('com_ui_wo_status_timeline_note')}
-            </p>
-          </div>
+      <section
+        aria-label={localize('com_ui_wo_status_history')}
+        className="border-border-medium space-y-3 rounded-lg border p-4 sm:p-5"
+      >
+        <div>
+          <h2 className="text-text-primary border-b pb-3 text-base font-semibold">
+            {localize('com_ui_wo_status_history')}
+          </h2>
+          <p className="text-text-secondary mt-1 text-xs">
+            {localize('com_ui_wo_status_timeline_note')}
+          </p>
+        </div>
+        {timeline.length > 0 ? (
           <ol className="border-border-light space-y-3 border-s ps-4">
-            {timeline.map(({ label, value, time }) => (
-              <li key={label} className="relative">
+            {timeline.map(({ label, value, time, actorName }) => (
+              <li key={`${label}-${value}`} className="relative">
                 <span
                   aria-hidden="true"
                   className="bg-surface-primary border-border-medium absolute -start-[1.3rem] top-1 size-3 rounded-full border"
@@ -905,11 +938,20 @@ function WorkOrderSourceDetails({
                 <p className="text-text-primary mt-1 text-sm">
                   {Number.isNaN(time) ? localize('com_ui_work_date_invalid') : value}
                 </p>
+                {actorName && (
+                  <p className="text-text-secondary mt-1 text-xs">
+                    {localize('com_ui_wo_status_actor', { name: actorName })}
+                  </p>
+                )}
               </li>
             ))}
           </ol>
-        </section>
-      )}
+        ) : (
+          <p className="text-text-secondary text-sm">
+            {localize('com_ui_wo_status_history_empty')}
+          </p>
+        )}
+      </section>
     </section>
   );
 }
@@ -1703,7 +1745,11 @@ function WorkOrderEditorForm({
             />
           </div>
           <div className="lg:col-start-1 lg:row-start-8">
-            <WorkOrderSourceDetails order={order} includeLocationFields={false} />
+            <WorkOrderSourceDetails
+              order={order}
+              users={users.data?.users ?? []}
+              includeLocationFields={false}
+            />
           </div>
         </>
       )}
