@@ -1,8 +1,9 @@
 import { Pool } from 'pg';
-import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import type {
   WhatsAppSettings,
   WhatsAppMessage,
@@ -11,6 +12,7 @@ import type {
 } from 'librechat-data-provider';
 import type { WhatsAppSourceBatch, WhatsAppBinding, WhatsAppOwner } from './types';
 import { FoundationError } from '../foundation/types';
+import { readWhatsAppSource } from './source';
 import { WhatsAppStore } from './store';
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
@@ -258,6 +260,8 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       fromMe: true,
       chatTitle: 'Exact source title',
       text: '',
+      replyTo: { messageId: 'previous-message' },
+      replyText: 'Source caption',
       media: {
         type: 'image',
         mimeType: 'image/png',
@@ -299,6 +303,47 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       { id: '60111111111@s.whatsapp.net', lastMessageAt: replacement.timestamp, mode: null },
     ]);
     expect((await rowsFor(account)).rows).toHaveLength(1);
+  });
+
+  test('recaptures the provider reply body without changing its original display text', async () => {
+    const account = await createAccount();
+    const directory = mkdtempSync(join(tmpdir(), 'whatsapp-reply-body-'));
+    const database = new DatabaseSync(join(directory, 'wacli.db'));
+    try {
+      database.exec(`CREATE TABLE messages (
+        rowid INTEGER PRIMARY KEY, chat_jid TEXT, msg_id TEXT, chat_name TEXT,
+        sender_jid TEXT, ts INTEGER, from_me INTEGER, text TEXT, media_type TEXT,
+        media_caption TEXT, filename TEXT, mime_type TEXT, deleted_at INTEGER,
+        display_text TEXT, quoted_msg_id TEXT);
+        CREATE TABLE message_payload_purges (chat_jid TEXT, msg_id TEXT);`);
+      database
+        .prepare(
+          `INSERT INTO messages
+        (rowid,chat_jid,msg_id,ts,from_me,text,display_text,quoted_msg_id)
+        VALUES (1,?,?,1791252000,0,?,?,?)`,
+        )
+        .run(
+          '60111111111@s.whatsapp.net',
+          'reply',
+          'Actual reply',
+          '> Quoted excerpt\nActual reply',
+          'prior',
+        );
+      const consume = (batch: WhatsAppSourceBatch) =>
+        store.capture(account, account.accountId, batch);
+      await readWhatsAppSource(directory, consume);
+      expect(
+        (await replica.messages(account, account.accountId, '60111111111@s.whatsapp.net')).items[0],
+      ).not.toHaveProperty('replyText');
+      await readWhatsAppSource(directory, consume, undefined, { includeReplyText: true });
+      expect(
+        (await replica.messages(account, account.accountId, '60111111111@s.whatsapp.net')).items[0],
+      ).toMatchObject({ text: '> Quoted excerpt\nActual reply', replyText: 'Actual reply' });
+    } finally {
+      database.close();
+      rmSync(join(directory, 'wacli.db'));
+      rmdirSync(directory);
+    }
   });
 
   test('rejects an invalid mixed batch without persisting valid entries or applying removals', async () => {
