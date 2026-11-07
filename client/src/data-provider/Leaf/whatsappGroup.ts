@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { z } from 'zod';
-import { request } from 'librechat-data-provider';
 import { useQuery } from '@tanstack/react-query';
-import type { WhatsAppMessage } from '../../../../packages/data-provider/src/whatsapp';
+import { request } from 'librechat-data-provider';
 import type { WhatsAppGroupInfo } from '../../../../packages/data-provider/src/whatsappGroup';
+import type { WhatsAppMessage } from '../../../../packages/data-provider/src/whatsapp';
 import { useWhatsAppOwnerScope, whatsappAccountUrl } from './whatsappConnection';
 
 const id = z
@@ -44,6 +44,7 @@ export const whatsappMessageSchema: z.ZodType<WhatsAppMessage> = z
     timestamp: date,
     fromMe: z.boolean(),
     text: z.string().optional(),
+    replyText: z.string().optional(),
     replyTo: z.object({ messageId: id, senderId: id.optional() }).strict().optional(),
     forwarded: z.boolean().optional(),
     media: z

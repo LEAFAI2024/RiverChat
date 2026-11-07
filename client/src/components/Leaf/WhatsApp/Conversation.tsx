@@ -712,10 +712,11 @@ export function Message({
     quotedMessage.text.trim().length > 0
       ? `> ${quotedMessage.text}\n`
       : undefined;
-  const bodyText =
+  const sourceBodyText =
     quotePrefix !== undefined && message.text?.startsWith(quotePrefix)
       ? message.text.slice(quotePrefix.length)
       : message.text;
+  const bodyText = message.replyTo ? (message.replyText ?? sourceBodyText) : sourceBodyText;
   const compactAudio = message.media?.type === 'audio';
   const bodyHasURL = useMemo(() => hasSourceURL(bodyText), [bodyText]);
   const showSender = !message.fromMe && message.chatId.endsWith('@g.us');

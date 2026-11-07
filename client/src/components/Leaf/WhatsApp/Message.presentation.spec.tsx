@@ -205,6 +205,18 @@ test('distinguishes a quoted reply without exposing the internal message ID', ()
   expect(body()).toContain('Reply body');
 });
 
+test('uses a separately captured reply body without changing its original display text', () => {
+  const message = {
+    ...reply,
+    text: '> Multi-line excerpt\nActual reply',
+    replyText: 'Actual reply',
+  };
+  const before = JSON.stringify(message);
+  mount({ message });
+  expect(body()).toBe('Actual reply');
+  expect(JSON.stringify(message)).toBe(before);
+});
+
 test('identifies a quoted image when its original message has no text', () => {
   mount({
     message: reply,
