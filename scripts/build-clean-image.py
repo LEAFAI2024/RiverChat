@@ -31,6 +31,17 @@ MIN_HOST_FREE_BYTES = 20 * 1024**3
 EXPORT_LIMIT_BYTES = 4 * 1024**3
 
 
+def camera_picker_source(source):
+    start = b'export function FilePicker('
+    end = b'export function MemberSelector('
+    if source.count(start) != 1 or source.count(end) != 1:
+        raise ValueError('camera picker boundaries missing or ambiguous')
+    first, last = source.index(start), source.index(end)
+    if first >= last or b"import CameraCaptureDialog from '~/components/Chat/Input/Composer/CameraCaptureDialog';" not in source:
+        raise ValueError('camera picker or capture dialog import missing')
+    return source[first:last]
+
+
 class ExportLimitExceeded(OSError):
     pass
 
@@ -231,7 +242,7 @@ def main():
         raise ValueError("Dockerfile build inputs differ from the approved clean-base recipe")
     camera = output(*git, "show", args.commit + ":" + CAMERA_PATH)
     required_camera = output(*git, "show", CAMERA_COMMIT + ":" + CAMERA_PATH)
-    if camera != required_camera:
+    if camera_picker_source(camera) != camera_picker_source(required_camera):
         raise ValueError("candidate does not contain the currently deployed camera source")
     shutdown_sha256 = hashlib.sha256(output(*git, "show", args.commit + ":" + SHUTDOWN_PATH)).hexdigest()
     for digest in (args.node_digest, args.uv_digest):

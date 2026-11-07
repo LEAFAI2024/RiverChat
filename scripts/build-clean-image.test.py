@@ -21,6 +21,21 @@ SHA = 'a' * 40
 IMAGE = 'sha256:' + 'b' * 64
 DIGEST = 'sha256:' + 'c' * 64
 TAG = 'riverchat-release-' + 'd' * 32 + ':candidate'
+CAMERA_SOURCE = (b"import CameraCaptureDialog from '~/components/Chat/Input/Composer/CameraCaptureDialog';\n"
+                 b'export function FilePicker(\nreturn <CameraCaptureDialog />;\n}\n'
+                 b'export function MemberSelector(\n')
+
+
+class CameraPreflightTests(unittest.TestCase):
+    def test_other_controls_can_change_without_changing_camera(self):
+        self.assertEqual(module.camera_picker_source(CAMERA_SOURCE),
+                         module.camera_picker_source(b'// other controls changed\n' + CAMERA_SOURCE))
+
+    def test_camera_change_or_missing_dialog_is_detected(self):
+        self.assertNotEqual(module.camera_picker_source(CAMERA_SOURCE),
+                            module.camera_picker_source(CAMERA_SOURCE.replace(b'return <Camera', b'return <OtherCamera')))
+        with self.assertRaises(ValueError):
+            module.camera_picker_source(CAMERA_SOURCE.replace(b'import CameraCaptureDialog', b'import OtherDialog'))
 
 
 class BuildLifecycleTests(unittest.TestCase):
@@ -36,6 +51,8 @@ class BuildLifecycleTests(unittest.TestCase):
                 return (f'FROM {module.NODE} AS runtime-base\nCOPY --from={module.UV} /a /b\n'
                         'FROM runtime-base AS build\nFROM runtime-base AS runtime\n'
                         'COPY --from=build /app /app\n').encode()
+            if 'show' in args and args[-1].endswith(':' + module.CAMERA_PATH):
+                return CAMERA_SOURCE
             if 'show' in args:
                 return b'camera'
             return IMAGE.encode()
