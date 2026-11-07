@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppSyncResponse } from 'librechat-data-provider';
+import type { Pool, PoolClient } from 'pg';
+import type { WhatsAppSourceBatch } from './types';
 import type { WhatsAppBinding } from './types';
 import type { WhatsAppStore } from './store';
-import type { WhatsAppSourceBatch } from './types';
+import { FoundationError } from '../foundation/types';
 import { canonicalWhatsAppSource } from './bindings';
 import { readWhatsAppSource } from './source';
-import { FoundationError } from '../foundation/types';
 
 /** Manual and live captures share the same account lock and authorization fences. */
 export async function captureWhatsAppSource({
@@ -19,6 +19,7 @@ export async function captureWhatsAppSource({
   binding,
   authorize,
   skipUnchanged = false,
+  includeReplyText = false,
 }: {
   pool: Pool;
   store?: WhatsAppStore;
@@ -33,6 +34,7 @@ export async function captureWhatsAppSource({
   binding: WhatsAppBinding;
   authorize: (client: PoolClient) => Promise<void>;
   skipUnchanged?: boolean;
+  includeReplyText?: boolean;
 }): Promise<WhatsAppSyncResponse> {
   if (!store && !captureBatch) throw new FoundationError('WHATSAPP_CAPTURE_STORE_REQUIRED');
   if (store && captureBatch) throw new FoundationError('WHATSAPP_CAPTURE_STORE_REQUIRED');
@@ -71,6 +73,7 @@ export async function captureWhatsAppSource({
           ? store.capture(binding, binding.accountId, batch, authorize, connection)
           : captureBatch!(batch, connection, sourceScanId),
       skipUnchanged ? { scopeKey: key, afterRead: () => authorize(connection) } : undefined,
+      { includeReplyText },
     );
     if (!skipUnchanged) await authorize(connection);
     await finishCaptureScan?.(sourceScanId, connection);
