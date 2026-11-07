@@ -929,6 +929,8 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       companyDataStore.readChat(scope, access, chatId),
     readMessages: (scope: WhatsAppCompanyLineDataScope, access, chatId, cursor, query) =>
       companyDataStore.readMessages(scope, access, chatId, cursor, query),
+    readMessage: (scope, access, chatId, messageId) =>
+      companyDataStore.readMessage(scope, access, chatId, messageId),
     listContacts: (scope, access, options) => companyDataStore.listContacts(scope, access, options),
   };
   const resolveMediaBinding = async (
