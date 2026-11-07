@@ -251,6 +251,16 @@ export type {
   LeafProjectDirectoryEntry,
   LeafProjectDirectoryMember,
 } from './methods/leafProjectDirectory';
+export { LeafWorkCategoryCatalogStore } from './methods/leafWorkCategoryCatalog';
+export type {
+  LeafWorkCategoryCatalogState,
+  LeafWorkCategoryClient,
+  LeafWorkCategoryJsonValue,
+  LeafWorkCategoryPool,
+  LeafWorkCategoryRecord,
+  LeafWorkCategorySearchRows,
+  LeafWorkCategorySnapshot,
+} from './methods/leafWorkCategoryCatalog';
 export type {
   WhatsAppProjectLine,
   WhatsAppProjectLineWrite,

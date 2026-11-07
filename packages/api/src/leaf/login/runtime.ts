@@ -14,6 +14,7 @@ import {
   WhatsAppCompanyPolicyStore,
   WhatsAppRegistryStore,
   LeafProjectDirectoryStore,
+  LeafWorkCategoryCatalogStore,
   bindLeafGroupIds,
   createRcAccountStore,
   createRcConversationStore,
@@ -78,6 +79,10 @@ import {
   workOrderQueryCapabilityId,
 } from '../capabilities/catalog';
 import {
+  createWorkCategoryAssistantTools,
+  workCategorySearchCapabilityId,
+} from '../work-categories/assistant-tools';
+import {
   nativePrincipalGuard,
   resolveNativeRequestTenantId,
   resolveRequestTenantId,
@@ -124,6 +129,7 @@ import { WHATSAPP_UPLOAD_MAX_BYTES } from '../whatsapp/uploadSecurity';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import { FoundationError, validateContext } from '../foundation/types';
 import { createWorkHandoffServiceResolver } from '../handoff/runtime';
+import { LeafWorkCategoryCatalog } from '../work-categories/catalog';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
@@ -485,6 +491,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     idleTimeoutMillis: 30000,
   });
   const nextcloudProjectDirectory = new LeafProjectDirectoryStore(pool);
+  const workCategoryCatalog = new LeafWorkCategoryCatalog(
+    new LeafWorkCategoryCatalogStore(pool),
+    tenantId,
+  );
   const rcPool = {
     connect: async () => {
       const client = await pool.connect();
@@ -1298,6 +1308,61 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           return remoteClient.call(name, input, owner);
         };
         const assistantTools: StructuredToolInterface[] = createLeafRemoteTools(remotePort);
+        const categoryReadPermission = {
+          ...workOrderReadPermission,
+          featureCode: 'FEATURE__PMS__MANAGE_WORK_ORDER__WORK_ORDER_CATEGORY',
+        };
+        const authorizeWorkCategory = async (groupId: string) => {
+          await ready;
+          const sessionId = getWorkSessionId(groupId);
+          await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
+          const nativeUserId = options.getNativeUserId(req);
+          const owner = await bridge.context(nativeUserId, sessionId);
+          await foundation.createScope(owner, {
+            type: 'single',
+            groupIds: [groupId],
+            permission: categoryReadPermission,
+          });
+          return { nativeUserId, sessionId, owner };
+        };
+        const categoryTools = createWorkCategoryAssistantTools(async (input) => {
+          const authorized = await authorizeWorkCategory(input.groupId);
+          return workCategoryCatalog.search(input, async () => {
+            const source = await remotePort('leaf_pms_get_main_category', {
+              groupId: input.groupId,
+              arguments: {
+                include_global: true,
+                include_obsolete: false,
+              },
+            });
+            const current = await authorizeWorkCategory(input.groupId);
+            if (
+              current.nativeUserId !== authorized.nativeUserId ||
+              current.sessionId !== authorized.sessionId ||
+              current.owner.tenantId !== authorized.owner.tenantId ||
+              current.owner.riverUserId !== authorized.owner.riverUserId ||
+              current.owner.leafUserId !== authorized.owner.leafUserId
+            )
+              throw new FoundationError('SESSION_INVALID');
+            return source;
+          });
+        }, 64_000);
+        assistantTools.push(...categoryTools);
+        const categoryTool = categoryTools[0];
+        if (categoryTool) {
+          capabilityResolvers.set(workCategorySearchCapabilityId, async (groupId) => {
+            await authorizeWorkCategory(groupId);
+            return {
+              id: workCategorySearchCapabilityId,
+              revision: 1,
+              source: 'pms:get_main_category',
+              groupId,
+              tool: categoryTool.name,
+              description: categoryTool.description,
+              parameters: toJsonSchema(categoryTool.schema),
+            };
+          });
+        }
         const reportConfig = {
           serviceUrl: options.env.LEAF_REPORT_GENERATION_URL,
           serviceToken: options.env.LEAF_REPORT_GENERATION_TOKEN,

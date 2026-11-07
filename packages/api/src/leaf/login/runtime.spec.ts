@@ -40,6 +40,7 @@ import { workOrderAssigneeReadPermission } from '../workorders/permissions';
 import { mergeActionApprovalHooks } from '../../actionGovernance/approval';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
+import { LeafWorkCategoryCatalog } from '../work-categories/catalog';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { createWorkCatalogTool } from '../work/assistant-tools';
 import { VoiceCredentialsStore } from '../../voice/credentials';
@@ -56,6 +57,7 @@ import { FoundationError } from '../foundation/types';
 import { WhatsAppStore } from '../whatsapp/store';
 import * as whatsappHttp from '../whatsapp/http';
 import * as contactsHttp from '../contacts/http';
+import { LeafRemoteClient } from '../mcp/tools';
 import * as shutdown from '../../app/shutdown';
 import { LeafComposerStore } from './composer';
 import { LeafWorkStore } from '../work/store';
@@ -227,7 +229,13 @@ async function createWorkRuntimeFixture(
     companyRefreshResult?: 'completed' | 'partial' | 'failed' | 'skipped';
     companyRefreshError?: Error;
     workSourceEnabled?: boolean;
-    hubDiscovery?: { workOrderReadAllowed: boolean; reportConfigured?: boolean };
+    hubDiscovery?: {
+      workOrderReadAllowed: boolean;
+      reportConfigured?: boolean;
+      categoryConfigured?: boolean;
+      categoryReadAllowed?: boolean;
+      revokeCategoryAfterSource?: boolean;
+    };
   } = {},
 ): Promise<WorkRuntimeFixture> {
   const restore: Array<() => void> = [];
@@ -377,10 +385,21 @@ async function createWorkRuntimeFixture(
   );
 
   const assignmentChecks: boolean[] = [];
+  let categoryReadChecks = 0;
   const createScope = track(
     jest
       .spyOn(LeafFoundation.prototype, 'createScope')
       .mockImplementation(async (_owner, request) => {
+        if (
+          request.permission.featureCode === 'FEATURE__PMS__MANAGE_WORK_ORDER__WORK_ORDER_CATEGORY'
+        ) {
+          categoryReadChecks += 1;
+          if (
+            options.hubDiscovery?.categoryReadAllowed === false ||
+            (options.hubDiscovery?.revokeCategoryAfterSource === true && categoryReadChecks > 1)
+          )
+            throw new FoundationError('PERMISSION_DENIED');
+        }
         if (request.permission.featureCode === workOrderAssigneeReadPermission.featureCode) {
           const allowed = assignmentAllowed(assignmentChecks.length + 1);
           assignmentChecks.push(allowed);
@@ -457,11 +476,15 @@ async function createWorkRuntimeFixture(
     ...(options.workSourceEnabled === false
       ? {}
       : { LEAF_WORK_MCP_URL: 'https://example.invalid/pms/mcp/ai-tools' }),
-    ...(options.hubDiscovery?.reportConfigured
+    ...(options.hubDiscovery?.reportConfigured || options.hubDiscovery?.categoryConfigured
       ? {
           LEAF_ALL_MCP_TOOLS: 'true',
-          LEAF_REPORT_GENERATION_URL: 'https://example.invalid',
-          LEAF_REPORT_GENERATION_TOKEN: 'unit-test-report-token-longer-than-32',
+          ...(options.hubDiscovery?.reportConfigured
+            ? {
+                LEAF_REPORT_GENERATION_URL: 'https://example.invalid',
+                LEAF_REPORT_GENERATION_TOKEN: 'unit-test-report-token-longer-than-32',
+              }
+            : {}),
         }
       : {}),
     ...(options.wikiSyncEnabled ? { AI_SOP_MCP_TOKEN: 'unit-test-wiki-token' } : {}),
@@ -1308,6 +1331,7 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
         success: true,
         data: {
           capabilities: [
+            { id: 'rc.pms.category.search', revision: 1 },
             { id: 'rc.work.report.generate', revision: 1 },
             { id: 'rc.work.work-order.query', revision: 1 },
           ],
@@ -1333,6 +1357,171 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
       expect(fixture.executeSql).not.toHaveBeenCalled();
     } finally {
       fetch.mockRestore();
+      await fixture.dispose();
+    }
+  });
+
+  it('discovers the Group-scoped category tool through the Hub without reading the source', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      hubDiscovery: { workOrderReadAllowed: true, categoryConfigured: true },
+    });
+    const sourceCall = jest.spyOn(LeafRemoteClient.prototype, 'call');
+    try {
+      const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+      const catalog = createWorkCatalogTool(port, 4_000);
+      const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
+      const categoryTool = tools.find(({ name }) => name === 'leaf_search_work_categories');
+      if (!categoryTool) throw new Error('WORK_CATEGORY_TOOL_NOT_REGISTERED');
+
+      expect(
+        JSON.parse(await catalog.invoke({ groupId: '901', capabilityId: 'list' })),
+      ).toMatchObject({
+        success: true,
+        data: {
+          capabilities: [
+            { id: 'rc.pms.category.search', revision: 1 },
+            { id: 'rc.work.work-order.query', revision: 1 },
+          ],
+        },
+      });
+      expect(
+        JSON.parse(
+          await catalog.invoke({ groupId: '901', capabilityId: 'rc.pms.category.search' }),
+        ),
+      ).toMatchObject({
+        success: true,
+        data: {
+          id: 'rc.pms.category.search',
+          revision: 1,
+          source: 'pms:get_main_category',
+          groupId: '901',
+          tool: categoryTool.name,
+          description: categoryTool.description,
+          parameters: toJsonSchema(categoryTool.schema),
+        },
+      });
+      await expect(port('902', 'rc.pms.category.search')).rejects.toMatchObject({
+        code: 'GROUP_NOT_AUTHORIZED',
+      });
+      expect(sourceCall).not.toHaveBeenCalled();
+      expect(fixture.createScope).toHaveBeenCalledWith(
+        expect.objectContaining({ leafUserId: '00061' }),
+        expect.objectContaining({
+          groupIds: ['901'],
+          permission: {
+            moduleCode: 'MODULE__PMS',
+            featureCode: 'FEATURE__PMS__MANAGE_WORK_ORDER__WORK_ORDER_CATEGORY',
+            capability: 'read',
+          },
+        }),
+      );
+    } finally {
+      sourceCall.mockRestore();
+      await fixture.dispose();
+    }
+  });
+
+  it('omits explicitly denied category access from list and rejects direct discovery', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      hubDiscovery: {
+        workOrderReadAllowed: true,
+        categoryConfigured: true,
+        categoryReadAllowed: false,
+      },
+    });
+    try {
+      const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+      const catalog = createWorkCatalogTool(port, 4_000);
+      expect(JSON.parse(await catalog.invoke({ groupId: '901', capabilityId: 'list' }))).toEqual({
+        success: true,
+        data: { capabilities: [{ id: 'rc.work.work-order.query', revision: 1 }] },
+      });
+      expect(
+        JSON.parse(
+          await catalog.invoke({ groupId: '901', capabilityId: 'rc.pms.category.search' }),
+        ),
+      ).toEqual({ success: false, code: 'PERMISSION_DENIED' });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('rejects category discovery when the LEAF session has expired', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      hubDiscovery: { workOrderReadAllowed: true, categoryConfigured: true },
+    });
+    try {
+      fixture.request.cookies = { [LEAF_SESSION_COOKIE]: null };
+      const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+      await expect(port('901', 'rc.pms.category.search')).rejects.toMatchObject({
+        code: 'SESSION_INVALID',
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('rechecks category permission after the MCP source read before accepting data', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      hubDiscovery: {
+        workOrderReadAllowed: true,
+        categoryConfigured: true,
+        revokeCategoryAfterSource: true,
+      },
+    });
+    const remoteCall = jest
+      .spyOn(LeafRemoteClient.prototype, 'call')
+      .mockResolvedValue({ categories: [] });
+    let refreshError: unknown;
+    const search = jest
+      .spyOn(LeafWorkCategoryCatalog.prototype, 'search')
+      .mockImplementation(async (_input, refresh) => {
+        try {
+          await refresh();
+        } catch (error) {
+          refreshError = error;
+          throw error;
+        }
+        return {} as never;
+      });
+    try {
+      const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
+      const categoryTool = tools.find(({ name }) => name === 'leaf_search_work_categories');
+      if (!categoryTool) throw new Error('WORK_CATEGORY_TOOL_NOT_REGISTERED');
+      const response = JSON.parse(await categoryTool.invoke({ groupId: '901', query: 'fee' }));
+      expect(remoteCall).toHaveBeenCalled();
+      expect(refreshError).toMatchObject({ code: 'PERMISSION_DENIED' });
+      expect(response).toEqual({
+        success: false,
+        code: 'PERMISSION_DENIED',
+      });
+      expect(remoteCall).toHaveBeenCalledWith(
+        'leaf_pms_get_main_category',
+        expect.objectContaining({
+          groupId: '901',
+          arguments: expect.objectContaining({ include_global: true, include_obsolete: false }),
+        }),
+        expect.objectContaining({ leafUserId: '00061' }),
+      );
+      expect(fixture.createScope).toHaveBeenCalledTimes(3);
+    } finally {
+      search.mockRestore();
+      remoteCall.mockRestore();
+      await fixture.dispose();
+    }
+  });
+
+  it('does not expose category discovery when the PMS MCP source is not configured', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      workSourceEnabled: false,
+      hubDiscovery: { workOrderReadAllowed: true, categoryConfigured: true },
+    });
+    try {
+      const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+      await expect(port('901', 'rc.pms.category.search')).rejects.toMatchObject({
+        code: 'CAPABILITY_HUB_NOT_AVAILABLE',
+      });
+    } finally {
       await fixture.dispose();
     }
   });
