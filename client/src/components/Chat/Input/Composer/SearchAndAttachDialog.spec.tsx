@@ -204,9 +204,9 @@ test('passes the snapshot token to the next page and restarts after a changed sn
   fireEvent.click(await screen.findByRole('button', { name: 'com_ui_next' }));
   expect(await screen.findByText('com_ui_leaf_work_order_search_changed')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /com_ui_add/ })).toBeNull();
-  expect(mockOrders).toHaveBeenCalledWith('leaf-account-1', '764', 'Door', 25, token);
+  expect(mockOrders).toHaveBeenCalledWith('leaf-account-1', '764', 'Door', 25, token, 'all');
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_order_search_restart' }));
-  expect(mockOrders).toHaveBeenLastCalledWith('leaf-account-1', '764', 'Door', 0, undefined);
+  expect(mockOrders).toHaveBeenLastCalledWith('leaf-account-1', '764', 'Door', 0, undefined, 'all');
 });
 
 test('opens a work order preview and returns to the same search', async () => {
@@ -255,7 +255,7 @@ test('keeps the work order page and snapshot when returning from preview', async
   );
   fireEvent.click(screen.getByTestId('source-preview'));
   expect(await screen.findByText('Door replacement')).toBeInTheDocument();
-  expect(mockOrders).toHaveBeenLastCalledWith('leaf-account-1', '764', 'Door', 25, token);
+  expect(mockOrders).toHaveBeenLastCalledWith('leaf-account-1', '764', 'Door', 25, token, 'all');
 });
 
 test('clears pending references when the LEAF session is locked', async () => {
@@ -353,7 +353,7 @@ test('searches a single-digit work order ID', async () => {
   setup();
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: '1' } });
   expect(await screen.findByText('Door repair')).toBeInTheDocument();
-  expect(mockOrders).toHaveBeenLastCalledWith('leaf-account-1', '764', '1', 0, undefined);
+  expect(mockOrders).toHaveBeenLastCalledWith('leaf-account-1', '764', '1', 0, undefined, 'all');
 });
 
 test('reports incomplete captured work orders when there are no matches', async () => {
