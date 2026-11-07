@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -75,7 +76,7 @@ class BuildLifecycleTests(unittest.TestCase):
             with patch.object(sys, 'argv', argv), patch.object(module, 'output', side_effect=fake_output), \
                     patch.object(module, 'docker_output', side_effect=fake_docker), \
                     patch.object(module, 'monitored_docker', side_effect=lambda args, receipt, deadline: fake_docker(*args)), \
-                    patch.object(module, 'build_candidate', side_effect=failure), \
+                    patch.object(module, 'build_candidate', side_effect=failure) as build_mock, \
                     contextlib.redirect_stdout(io.StringIO()):
                 if failure or create_failure or orphan or container_failure:
                     with self.assertRaises(type(failure or create_failure or container_failure or RuntimeError())):
@@ -85,6 +86,9 @@ class BuildLifecycleTests(unittest.TestCase):
             receipts = list(Path(directory).glob('*.json'))
             self.assertEqual(len(receipts), 1)
             receipt = json.loads(receipts[0].read_text())
+            self.assertEqual(receipt['shutdownSourceSha256'], hashlib.sha256(b'camera').hexdigest())
+            if build_mock.called:
+                self.assertEqual(build_mock.call_args.args[-1], receipt['shutdownSourceSha256'])
             self.assertEqual(receipt['cacheCleanup'], 'pending-unverified-resources' if orphan else 'removed')
             self.assertTrue(any(c[:2] == ('buildx', 'rm') for c in calls))
             self.assertEqual(volumes, set())

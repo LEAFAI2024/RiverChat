@@ -4,6 +4,7 @@ Default is preflight only. --build explicitly starts a potentially large build.
 The caller supplies the expected local image IDs for both external build inputs.
 """
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -20,6 +21,7 @@ NODE = "node:24.16.0-alpine"
 UV = "ghcr.io/astral-sh/uv:0.9.5-python3.12-alpine"
 CAMERA_COMMIT = "abff23db9808726a920945cb1b1f651ff99daa7f"
 CAMERA_PATH = "client/src/components/Leaf/WhatsApp/ComposerControls.tsx"
+SHUTDOWN_PATH = "packages/api/src/app/shutdown.ts"
 VHDX_LIMIT_BYTES = 60 * 1024**3
 
 
@@ -164,6 +166,7 @@ def main():
     required_camera = output(*git, "show", CAMERA_COMMIT + ":" + CAMERA_PATH)
     if camera != required_camera:
         raise ValueError("candidate does not contain the currently deployed camera source")
+    shutdown_sha256 = hashlib.sha256(output(*git, "show", args.commit + ":" + SHUTDOWN_PATH)).hexdigest()
     for digest in (args.node_digest, args.uv_digest):
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             raise ValueError("base digest must be a full sha256 digest")
@@ -191,7 +194,8 @@ def main():
     owned_volume = owned_container + "_state"
     owner_label = "riverchat.release.owner=" + builder
     receipt = {"schemaVersion": 1, "builderName": builder, "candidateTag": args.tag,
-               "commit": args.commit, "status": "failed", "cacheCleanup": "pending",
+               "commit": args.commit, "shutdownSourceSha256": shutdown_sha256,
+               "status": "failed", "cacheCleanup": "pending",
                "maxSeconds": args.max_seconds, "vhdxLimitBytes": VHDX_LIMIT_BYTES,
                "ownedContainer": owned_container, "ownedVolume": owned_volume}
     create_attempted = False
@@ -221,7 +225,7 @@ def main():
                           args.buildkit_image], receipt, min(deadline, time.monotonic() + 45))
         build_started = True
         receipt['stage'] = 'build-candidate'
-        build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline)
+        build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline, shutdown_sha256)
         receipt["imageId"] = docker_output("image", "inspect", "--format", "{{.Id}}", args.tag)
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", receipt["imageId"]):
             raise RuntimeError("candidate image identity invalid")
@@ -281,7 +285,7 @@ def main():
     print("BUILD_COMPLETE: verify image contents and runtime before deployment")
 
 
-def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline):
+def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline, shutdown_sha256):
     # The release recipe is taken from the commit; only external image references
     # are replaced in the build stream with the already-checked immutable digests.
     pinned_dockerfile = dockerfile.replace("FROM " + NODE, "FROM " + pinned_node, 1)
@@ -304,6 +308,7 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
         "docker", "buildx", "build", "--builder", builder, "--load", "--pull=false", "--file", "Dockerfile", "--tag", args.tag,
         "--resource", "memory=6g", "--resource", "cpu-period=100000", "--resource", "cpu-quota=200000",
         "--build-arg", "BUILD_COMMIT=" + args.commit,
+        "--build-arg", "BUILD_SHUTDOWN_SOURCE_SHA256=" + shutdown_sha256,
         "--label", "org.opencontainers.image.revision=" + args.commit,
         "--label", "org.leaf.release.whatsapp-camera=" + CAMERA_COMMIT,
         "-",
