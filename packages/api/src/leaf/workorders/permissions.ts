@@ -1,4 +1,5 @@
 import type { AccessNode, AccessPayload } from '../foundation/permissions';
+import type { PermissionRequest } from '../foundation/types';
 import { parseAccess } from '../foundation/permissions';
 import { FoundationError } from '../foundation/types';
 
@@ -6,6 +7,13 @@ export const workOrderReadPermission = {
   moduleCode: 'MODULE__PMS',
   featureCode: 'FEATURE__PMS__MANAGE_WORK_ORDER__MANAGE_WORK_ORDER_WO_LIST_AND_EXECUTION',
   capability: 'read' as const,
+};
+
+/** Controls disclosure of assignee fields to AI SQL queries; UI assignment is separately group-scoped. */
+export const workOrderAssigneeReadPermission: PermissionRequest & { featureCode: string } = {
+  moduleCode: workOrderReadPermission.moduleCode,
+  featureCode: 'FEATURE__PMS__MANAGE_WORK_ORDER__CREATE_NEW_WORK_ORDER__ASSIGN_USER',
+  capability: workOrderReadPermission.capability,
 };
 
 const submoduleCode = 'SUBMODULE__PMS__MANAGE_WORK_ORDER';
