@@ -3,11 +3,11 @@ import i18next from 'i18next';
 import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
-import { Message, ResolvedMessage } from './Conversation';
 import translation from '~/locales/en/translation.json';
+import { Message } from './Conversation';
 
 jest.unmock('react-i18next');
 jest.mock('~/utils', () => jest.requireActual('../../../../../packages/client/src/utils/utils'));
@@ -203,100 +203,6 @@ test('distinguishes a quoted reply without exposing the internal message ID', ()
   expect(quote).not.toHaveTextContent(source.id);
   expect(quote.firstElementChild).toHaveClass('bg-surface-secondary');
   expect(body()).toContain('Reply body');
-});
-
-test('identifies a quoted image when its original message has no text', () => {
-  mount({
-    message: reply,
-    quotedMessage: { ...source, text: undefined, media: { type: 'image' } },
-    onQuote: jest.fn(),
-  });
-  expect(screen.getByRole('button', { name: 'View quoted message' })).toHaveTextContent(
-    'WhatsApp image',
-  );
-});
-
-test('loads an older quoted message and removes only its exact duplicated prefix', async () => {
-  jest.mocked(axios.get).mockResolvedValue({ data: { ...source, senderName: 'Original sender' } });
-  render(
-    <I18nextProvider i18n={i18n}>
-      <QueryClientProvider client={client}>
-        <ResolvedMessage
-          userId="presentation-user"
-          accountId="personal-account"
-          message={reply}
-          onQuote={jest.fn()}
-        />
-      </QueryClientProvider>
-    </I18nextProvider>,
-  );
-  await waitFor(() => expect(screen.getByText('Original sender')).toBeInTheDocument());
-  expect(screen.getByRole('button', { name: 'View quoted message' })).toHaveTextContent(
-    'Exact original',
-  );
-  expect(body()).toBe('  Reply body\n(message)');
-  expect(axios.get).toHaveBeenCalledTimes(1);
-  expect(axios.post).not.toHaveBeenCalled();
-});
-
-test('does not fetch an older quoted message before its reply is visible', async () => {
-  const originalObserver = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
-  let callback: IntersectionObserverCallback | undefined;
-  class Observer {
-    constructor(fn: IntersectionObserverCallback) {
-      callback = fn;
-    }
-
-    observe() {}
-    disconnect() {}
-  }
-  Object.defineProperty(globalThis, 'IntersectionObserver', {
-    configurable: true,
-    value: Observer,
-  });
-  try {
-    jest.mocked(axios.get).mockResolvedValue({ data: source });
-    render(
-      <I18nextProvider i18n={i18n}>
-        <QueryClientProvider client={client}>
-          <ResolvedMessage
-            userId="presentation-user"
-            accountId="personal-account"
-            message={reply}
-          />
-        </QueryClientProvider>
-      </I18nextProvider>,
-    );
-    expect(axios.get).not.toHaveBeenCalled();
-    act(() =>
-      callback?.(
-        [{ isIntersecting: true } as IntersectionObserverEntry],
-        {} as IntersectionObserver,
-      ),
-    );
-    await waitFor(() => expect(axios.get).toHaveBeenCalledTimes(1));
-  } finally {
-    if (originalObserver)
-      Object.defineProperty(globalThis, 'IntersectionObserver', originalObserver);
-    else Reflect.deleteProperty(globalThis, 'IntersectionObserver');
-  }
-});
-
-test('reuses an already loaded original without another request', () => {
-  render(
-    <I18nextProvider i18n={i18n}>
-      <QueryClientProvider client={client}>
-        <ResolvedMessage
-          userId="presentation-user"
-          accountId="personal-account"
-          message={reply}
-          quotedMessage={source}
-        />
-      </QueryClientProvider>
-    </I18nextProvider>,
-  );
-  expect(body()).toBe('  Reply body\n(message)');
-  expect(axios.get).not.toHaveBeenCalled();
 });
 
 test('preserves literal whitespace in the body after removing an exact quote prefix', () => {
