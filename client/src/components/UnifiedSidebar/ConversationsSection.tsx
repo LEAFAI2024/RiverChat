@@ -262,7 +262,7 @@ const ConversationsSection = memo(() => {
         <SidebarGroupSwitch onRoomSelected={() => masterEntryRef.current?.open()} />
         <div className="flex items-center pr-3">
           <div className="min-w-0 flex-1">
-            <PrimaryAssistant ref={masterEntryRef} onNavigate={toggleNav} />
+            <PrimaryAssistant ref={masterEntryRef} onNavigate={toggleNav} masterId={masterId} />
           </div>
           <AgentMarketplaceButton onNavigate={toggleNav} />
         </div>

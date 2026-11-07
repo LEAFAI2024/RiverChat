@@ -1,12 +1,18 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
 import * as Ariakit from '@ariakit/react';
-import { DropdownPopup } from '@librechat/client';
-import { useQueryClient } from '@tanstack/react-query';
-import { Check, Ellipsis, Pencil, X } from 'lucide-react';
-import { dataService, resolveModelSpecEndpoint } from 'librechat-data-provider';
+import { useNavigate, useParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { DropdownPopup, useToastContext } from '@librechat/client';
+import { Archive, ArchiveRestore, Check, Ellipsis, Mail, Pencil, X } from 'lucide-react';
+import { dataService, QueryKeys, resolveModelSpecEndpoint } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
 import type { AssistantFaceMood } from '~/components/UnifiedSidebar/AssistantFaceIcon';
+import {
+  useArchiveConvoMutation,
+  useGetStartupConfig,
+  useMarkConversationUnreadMutation,
+} from '~/data-provider';
 import {
   bootstrapMasterConversation,
   masterConversationKey,
@@ -18,8 +24,9 @@ import useNavigateToConvo from '~/hooks/Conversations/useNavigateToConvo';
 import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { getNewConversationDraftToken } from '~/utils';
-import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { NotificationSeverity } from '~/common';
+import { isConversationUnseen } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 type PrimaryAssistantProps = {
@@ -27,12 +34,13 @@ type PrimaryAssistantProps = {
   mood?: AssistantFaceMood;
   compact?: boolean;
   statusLabel?: string;
+  masterId?: string | null;
 };
 
 /** A fixed entry point for the primary LEAF assistant, separate from chat search and history. */
 const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>(
   function PrimaryAssistant(
-    { onNavigate, mood = 'neutral', compact = false, statusLabel }: PrimaryAssistantProps,
+    { onNavigate, mood = 'neutral', compact = false, statusLabel, masterId }: PrimaryAssistantProps,
     ref,
   ) {
     const localize = useLocalize();
@@ -41,12 +49,22 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     const { navigateToConvo } = useNavigateToConvo();
     const { user } = useAuthContext();
     const queryClient = useQueryClient();
+    const navigate = useNavigate();
+    const { conversationId: activeId } = useParams();
+    const { showToast } = useToastContext();
+    const archiveMutation = useArchiveConvoMutation();
+    const unreadMutation = useMarkConversationUnreadMutation();
     const [openError, setOpenError] = useState(false);
     const [opening, setOpening] = useState(false);
     const openGeneration = useRef(0);
     const [savedName, setSavedName] = useAtom(assistantNameAtom);
     const [isEditing, setIsEditing] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
+    const masterQuery = useQuery(
+      [QueryKeys.conversation, masterId],
+      () => dataService.getConversationById(masterId!),
+      { enabled: !!masterId, retry: false, staleTime: 30000 },
+    );
     const menuId = useId();
     const [draftName, setDraftName] = useState('');
     const nameInputRef = useRef<HTMLInputElement>(null);
@@ -202,6 +220,12 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
           className={compact ? 'size-7' : 'size-7 shrink-0 md:size-9'}
         />
         {!compact && <span className="truncate">{label}</span>}
+        {isConversationUnseen(masterQuery.data) && (
+          <span
+            className="bg-surface-active size-2 shrink-0 rounded-full"
+            aria-label={localize('com_ui_unread')}
+          />
+        )}
       </a>
     );
     if (compact) {
@@ -283,9 +307,66 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
               }
               items={[
                 {
+                  label: localize('com_ui_mark_unread'),
+                  show:
+                    !!masterId && activeId !== masterId && !isConversationUnseen(masterQuery.data),
+                  disabled: !masterQuery.data || unreadMutation.isLoading,
+                  onClick: () => {
+                    if (!masterId) return;
+                    unreadMutation.mutate(
+                      { conversationId: masterId },
+                      {
+                        onError: () =>
+                          showToast({
+                            message: localize('com_ui_mark_unread_error'),
+                            severity: NotificationSeverity.ERROR,
+                            showIcon: true,
+                          }),
+                      },
+                    );
+                  },
+                  icon: <Mail className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
+                },
+                {
                   label: localize('com_ui_rename'),
                   onClick: startEditing,
                   icon: <Pencil className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
+                },
+                {
+                  label: localize(
+                    masterQuery.data?.isArchived ? 'com_ui_unarchive' : 'com_ui_archive',
+                  ),
+                  show: !!masterId,
+                  disabled: !masterQuery.data || archiveMutation.isLoading,
+                  onClick: () => {
+                    if (!masterId || !masterQuery.data) return;
+                    const isArchived = !masterQuery.data.isArchived;
+                    archiveMutation.mutate(
+                      { conversationId: masterId, isArchived },
+                      {
+                        onSuccess: (conversation) => {
+                          queryClient.setQueryData(
+                            [QueryKeys.conversation, masterId],
+                            conversation,
+                          );
+                          if (isArchived && activeId === masterId) navigate('/c/new');
+                        },
+                        onError: () =>
+                          showToast({
+                            message: localize(
+                              isArchived ? 'com_ui_archive_error' : 'com_ui_unarchive_error',
+                            ),
+                            severity: NotificationSeverity.ERROR,
+                            showIcon: true,
+                          }),
+                      },
+                    );
+                  },
+                  icon: masterQuery.data?.isArchived ? (
+                    <ArchiveRestore className="icon-sm mr-2" aria-hidden="true" />
+                  ) : (
+                    <Archive className="icon-sm mr-2" aria-hidden="true" />
+                  ),
                 },
               ]}
             />

@@ -10,6 +10,8 @@ const mockStartNewChat = jest.fn();
 const mockAuthUser = { id: 'account-1', provider: 'local' };
 const mockRoom = { type: 'single', groupIds: ['1'] };
 const mockBootstrap = jest.fn();
+const mockArchive = jest.fn();
+const mockUnread = jest.fn();
 jest.mock('~/data-provider/Leaf/masterBootstrap', () => ({
   bootstrapMasterConversation: (...args: unknown[]) => mockBootstrap(...args),
   masterConversationKey: (accountId: string, room: { type: string; groupIds: string[] }) => [
@@ -20,6 +22,8 @@ jest.mock('~/data-provider/Leaf/masterBootstrap', () => ({
   ],
 }));
 jest.mock('~/data-provider', () => ({
+  useArchiveConvoMutation: () => ({ mutate: mockArchive, isLoading: false }),
+  useMarkConversationUnreadMutation: () => ({ mutate: mockUnread, isLoading: false }),
   useGetStartupConfig: () => ({
     data: {
       modelSpecs: {
@@ -73,6 +77,7 @@ function renderAssistant(
   mood?: 'neutral' | 'happy' | 'sad',
   compact = false,
   ref?: React.Ref<{ open: () => void }>,
+  masterId?: string,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -82,7 +87,13 @@ function renderAssistant(
     <Provider store={createStore()}>
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
-          <PrimaryAssistant ref={ref} onNavigate={onNavigate} mood={mood} compact={compact} />
+          <PrimaryAssistant
+            ref={ref}
+            onNavigate={onNavigate}
+            mood={mood}
+            compact={compact}
+            masterId={masterId}
+          />
         </MemoryRouter>
       </QueryClientProvider>
     </Provider>,
@@ -101,6 +112,44 @@ describe('PrimaryAssistant', () => {
     mockHandleNewChatClick.mockImplementation((event: { preventDefault: () => void }) => {
       event.preventDefault();
     });
+  });
+
+  it('offers unread and archive for the resolved Master without offering delete', async () => {
+    jest
+      .spyOn(dataService, 'getConversationById')
+      .mockResolvedValueOnce({ conversationId: 'master-id', isArchived: false } as never);
+    renderAssistant(jest.fn(), undefined, false, undefined, 'master-id');
+    await waitFor(() => expect(dataService.getConversationById).toHaveBeenCalledWith('master-id'));
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
+    const unread = await screen.findByText('com_ui_mark_unread');
+    await waitFor(() =>
+      expect(unread.closest('[role="menuitem"]')).not.toHaveAttribute('aria-disabled', 'true'),
+    );
+    fireEvent.click(unread);
+    expect(mockUnread).toHaveBeenCalledWith({ conversationId: 'master-id' }, expect.any(Object));
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
+    fireEvent.click(await screen.findByText('com_ui_archive'));
+    expect(mockArchive).toHaveBeenCalledWith(
+      { conversationId: 'master-id', isArchived: true },
+      expect.any(Object),
+    );
+    expect(screen.queryByText('com_ui_delete')).not.toBeInTheDocument();
+  });
+
+  it('offers to restore an archived Master without changing the fixed identifier', async () => {
+    mockArchive.mockClear();
+    jest.spyOn(dataService, 'getConversationById').mockResolvedValueOnce({
+      conversationId: 'master-id',
+      isArchived: true,
+    } as never);
+    renderAssistant(jest.fn(), undefined, false, undefined, 'master-id');
+    await waitFor(() => expect(dataService.getConversationById).toHaveBeenCalledWith('master-id'));
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
+    fireEvent.click(await screen.findByText('com_ui_unarchive'));
+    expect(mockArchive).toHaveBeenCalledWith(
+      { conversationId: 'master-id', isArchived: false },
+      expect.any(Object),
+    );
   });
 
   it('shows the existing branded new-chat entry through regular chat', () => {
