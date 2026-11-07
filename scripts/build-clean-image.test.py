@@ -1,4 +1,5 @@
 import contextlib
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -9,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -22,7 +24,7 @@ TAG = 'riverchat-release-' + 'd' * 32 + ':candidate'
 
 
 class BuildLifecycleTests(unittest.TestCase):
-    def run_case(self, failure=None, create_failure=None, orphan=False, container_failure=None, load_failure=None, bad_label=False):
+    def run_case(self, failure=None, create_failure=None, orphan=False, container_failure=None, load_failure=None, bad_label=False, staged=True):
         calls = []
         builders = set()
         created = [False]
@@ -74,7 +76,8 @@ class BuildLifecycleTests(unittest.TestCase):
         def fake_build(*args):
             if failure:
                 raise failure
-            args[-1].write_bytes(b'synthetic-export')
+            if args[-1] is not None:
+                args[-1].write_bytes(b'synthetic-export')
 
         with tempfile.TemporaryDirectory() as directory:
             argv = ['build', '--repo', '.', '--commit', SHA, '--tag', TAG,
@@ -82,8 +85,11 @@ class BuildLifecycleTests(unittest.TestCase):
                     '--node-image-id', IMAGE, '--uv-image-id', IMAGE,
                     '--buildkit-image', 'moby/buildkit@' + DIGEST,
                     '--receipt-dir', directory, '--build']
+            if staged:
+                argv.append('--staged-export')
             with patch.object(sys, 'argv', argv), patch.object(module, 'output', side_effect=fake_output), \
                     patch.object(module, 'docker_output', side_effect=fake_docker), \
+                    patch.object(module, 'measure_build_budget', return_value=(100, 40 * 1024**3, 200)), \
                     patch.object(module, 'monitored_docker', side_effect=lambda args, receipt, deadline: fake_docker(*args)), \
                     patch.object(module, 'build_candidate', side_effect=fake_build) as build_mock, \
                     contextlib.redirect_stdout(io.StringIO()):
@@ -98,7 +104,7 @@ class BuildLifecycleTests(unittest.TestCase):
             self.assertEqual(receipt['shutdownSourceSha256'], hashlib.sha256(b'camera').hexdigest())
             if build_mock.called:
                 self.assertEqual(build_mock.call_args.args[-2], receipt['shutdownSourceSha256'])
-            self.assertEqual(receipt['tempExportCleanup'], 'removed')
+            self.assertEqual(receipt['tempExportCleanup'], 'removed' if staged else 'not-applicable')
             self.assertEqual(receipt['cacheCleanup'], 'pending-unverified-resources' if orphan else 'removed')
             self.assertTrue(any(c[:2] == ('buildx', 'rm') for c in calls))
             if any(c[:2] == ('image', 'load') for c in calls):
@@ -131,6 +137,9 @@ class BuildLifecycleTests(unittest.TestCase):
     def test_success(self):
         self.run_case()
 
+    def test_direct_build_does_not_create_export_archive(self):
+        self.run_case(staged=False)
+
     def test_failure(self):
         self.run_case(RuntimeError('synthetic failure'))
 
@@ -155,19 +164,21 @@ class BuildLifecycleTests(unittest.TestCase):
     def test_loaded_image_with_wrong_revision_is_not_accepted(self):
         self.run_case(bad_label=True)
 
-    def test_monitor_stops_owned_processes_at_disk_limit(self):
+    @patch.object(module.shutil, 'disk_usage', return_value=SimpleNamespace(free=40 * 1024**3))
+    def test_monitor_stops_owned_processes_at_disk_limit(self, _disk):
         class Process:
             stopped = False
             def poll(self): return 0 if self.stopped else None
             def terminate(self): self.stopped = True
             def wait(self, timeout): return 0
         class Vhdx:
+            anchor = 'C:\\'
             def stat(self): return type('Stat', (), {'st_size': 100})()
         processes = [Process(), Process()]
         state = {}
         with patch.object(module, 'stop_and_wait', side_effect=lambda process: process.terminate()):
             module.watch_build(threading.Event(), state, processes, Vhdx(), 100, 10)
-        self.assertEqual(state['reason'], 'vhdx-limit')
+        self.assertEqual(state['reason'], 'build-growth-limit')
         self.assertTrue(all(p.stopped for p in processes))
 
     def test_monitor_stops_when_vhdx_unavailable(self):
@@ -177,16 +188,20 @@ class BuildLifecycleTests(unittest.TestCase):
         module.watch_build(threading.Event(), state, [], Vhdx(), 100, 10)
         self.assertEqual(state['reason'], 'vhdx-monitor-unavailable')
 
-    def test_monitor_stops_at_time_limit(self):
+    @patch.object(module.shutil, 'disk_usage', return_value=SimpleNamespace(free=40 * 1024**3))
+    def test_monitor_stops_at_time_limit(self, _disk):
         class Vhdx:
+            anchor = 'C:\\'
             def stat(self): return type('Stat', (), {'st_size': 1})()
         state = {}
         moments = iter([0, 2])
         module.watch_build(threading.Event(), state, [], Vhdx(), 100, 1, clock=lambda: next(moments))
         self.assertEqual(state['reason'], 'build-timeout')
 
-    def test_sixty_gib_limit_allows_current_size_and_stops_at_limit(self):
+    @patch.object(module.shutil, 'disk_usage', return_value=SimpleNamespace(free=40 * 1024**3))
+    def test_sixty_gib_is_target_and_growth_budget_is_limit(self, _disk):
         class Vhdx:
+            anchor = 'C:\\'
             def __init__(self, size): self.size = size
             def stat(self): return type('Stat', (), {'st_size': self.size})()
         class OnePass:
@@ -194,13 +209,16 @@ class BuildLifecycleTests(unittest.TestCase):
             def is_set(self): return self.done
             def wait(self, seconds): self.done = True
         state = {}
-        module.watch_build(OnePass(), state, [], Vhdx(64331186176), module.VHDX_LIMIT_BYTES, 10)
+        limit = module.VHDX_TARGET_BYTES + 8 * 1024**3
+        module.watch_build(OnePass(), state, [], Vhdx(module.VHDX_TARGET_BYTES), limit, 10)
         self.assertNotIn('reason', state)
+        self.assertTrue(state['targetExceeded'])
         state = {}
-        module.watch_build(threading.Event(), state, [], Vhdx(module.VHDX_LIMIT_BYTES), module.VHDX_LIMIT_BYTES, 10)
-        self.assertEqual(state['reason'], 'vhdx-limit')
+        module.watch_build(threading.Event(), state, [], Vhdx(limit), limit, 10)
+        self.assertEqual(state['reason'], 'build-growth-limit')
 
-    def test_monitored_builder_create_uses_owned_process(self):
+    @patch.object(module.shutil, 'disk_usage', return_value=SimpleNamespace(free=40 * 1024**3))
+    def test_monitored_builder_create_uses_owned_process(self, _disk):
         class Process:
             returncode = 0
             def communicate(self): return (b'created', None)
@@ -228,6 +246,26 @@ class BuildLifecycleTests(unittest.TestCase):
         self.assertFalse(header.startswith(b'././@PaxHeader'))
         with tarfile.open(fileobj=io.BytesIO(header), mode='r:') as source:
             self.assertEqual(source.next().name, '.gitattributes')
+
+    def test_export_is_gzip_and_roundtrips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'candidate.tar.gz'
+            state = {}
+            module.write_export(io.BytesIO(b'example-image'), path, state, None)
+            self.assertEqual(gzip.decompress(path.read_bytes()), b'example-image')
+            self.assertLessEqual(path.stat().st_size, module.EXPORT_LIMIT_BYTES)
+            self.assertEqual(state['exportBytes'], path.stat().st_size)
+
+    def test_export_cap_stops_owned_process_without_exceeding_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'candidate.tar.gz'
+            state = {}
+            with patch.object(module, 'EXPORT_LIMIT_BYTES', 32), \
+                    patch.object(module, 'stop_and_wait') as stop:
+                module.write_export(io.BytesIO(bytes(range(256)) * 4), path, state, 'owned-process')
+            self.assertEqual(state['reason'], 'export-limit')
+            self.assertLessEqual(path.stat().st_size, 32)
+            stop.assert_called_once_with('owned-process')
 
 
 if __name__ == '__main__':

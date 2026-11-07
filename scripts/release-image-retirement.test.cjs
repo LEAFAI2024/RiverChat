@@ -180,10 +180,14 @@ test('build receipt must match image and its dedicated builder must no longer ex
   const file = path.join(os.tmpdir(), `riverchat-build-receipt-test-${crypto.randomUUID()}.json`);
   const builderName = 'riverchat-release-' + 'f'.repeat(32);
   try {
-    fs.writeFileSync(file, JSON.stringify({ schemaVersion: 1, imageId: newImage, cacheCleanup: 'removed', builderName }), { flag: 'wx' });
+    fs.writeFileSync(file, JSON.stringify({ schemaVersion: 1, status: 'built', imageId: newImage,
+      cacheCleanup: 'removed', tempExportCleanup: 'removed', builderName }), { flag: 'wx' });
     assert.equal(verifyBuilderCleanup(file, newImage, () => 'default\ndesktop-linux*'), true);
     assert.throws(() => verifyBuilderCleanup(file, oldImage, () => ''), /BUILD_RECEIPT_INVALID/);
     assert.throws(() => verifyBuilderCleanup(file, newImage, () => builderName), /BUILDER_STILL_PRESENT/);
+    fs.writeFileSync(file, JSON.stringify({ schemaVersion: 1, status: 'built', imageId: newImage,
+      cacheCleanup: 'removed', tempExportCleanup: 'failed', builderName }));
+    assert.throws(() => verifyBuilderCleanup(file, newImage, () => ''), /BUILD_RECEIPT_INVALID/);
   } finally {
     fs.unlinkSync(file);
   }
@@ -200,7 +204,7 @@ test('failed candidate cleans only its own tag when unreferenced', () => {
   const candidateTag = 'riverchat-release-' + 'a'.repeat(32) + ':candidate';
   try {
     fs.writeFileSync(file, JSON.stringify({ schemaVersion: 1, status: 'built', imageId: newImage,
-      cacheCleanup: 'removed', builderName, candidateTag }));
+      cacheCleanup: 'removed', tempExportCleanup: 'removed', builderName, candidateTag }));
     for (const referenced of [true, false]) {
       let present = true;
       const removed = [];

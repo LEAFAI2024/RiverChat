@@ -4,12 +4,14 @@ Default is preflight only. --build explicitly starts a potentially large build.
 The caller supplies the expected local image IDs for both external build inputs.
 """
 import argparse
+import gzip
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -23,7 +25,53 @@ UV = "ghcr.io/astral-sh/uv:0.9.5-python3.12-alpine"
 CAMERA_COMMIT = "abff23db9808726a920945cb1b1f651ff99daa7f"
 CAMERA_PATH = "client/src/components/Leaf/WhatsApp/ComposerControls.tsx"
 SHUTDOWN_PATH = "packages/api/src/app/shutdown.ts"
-VHDX_LIMIT_BYTES = 60 * 1024**3
+VHDX_TARGET_BYTES = 60 * 1024**3
+BUILD_GROWTH_LIMIT_BYTES = 8 * 1024**3
+MIN_HOST_FREE_BYTES = 20 * 1024**3
+EXPORT_LIMIT_BYTES = 4 * 1024**3
+
+
+class ExportLimitExceeded(OSError):
+    pass
+
+
+class BoundedWriter:
+    def __init__(self, raw, limit):
+        self.raw = raw
+        self.limit = limit
+        self.count = 0
+
+    def write(self, data):
+        if self.count + len(data) > self.limit:
+            raise ExportLimitExceeded('temporary export limit exceeded')
+        written = self.raw.write(data)
+        self.count += written
+        return written
+
+    def flush(self):
+        self.raw.flush()
+
+    def tell(self):
+        return self.count
+
+
+def write_export(stream, path, state, process):
+    try:
+        with path.open('xb') as raw:
+            bounded = BoundedWriter(raw, EXPORT_LIMIT_BYTES)
+            with gzip.GzipFile(fileobj=bounded, mode='wb', mtime=0) as target:
+                while True:
+                    chunk = stream.read(65536)
+                    if not chunk:
+                        break
+                    target.write(chunk)
+            state['exportBytes'] = bounded.count
+    except BaseException as exc:
+        state.setdefault('reason', 'export-limit' if isinstance(exc, ExportLimitExceeded) else 'export-write-failed')
+        try:
+            stop_and_wait(process)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            state['terminationError'] = True
 
 
 def output(*args):
@@ -51,6 +99,16 @@ def stop_and_wait(process):
 
 def docker_output(*args):
     return subprocess.check_output(["docker", *args], timeout=60).decode().strip()
+
+
+def measure_build_budget():
+    vhdx = Path(os.environ['LOCALAPPDATA']) / 'Docker' / 'wsl' / 'disk' / 'docker_data.vhdx'
+    current = vhdx.stat().st_size
+    free = shutil.disk_usage(vhdx.anchor).free
+    growth = min(BUILD_GROWTH_LIMIT_BYTES, free - MIN_HOST_FREE_BYTES)
+    if growth <= 0:
+        raise RuntimeError('insufficient host free space for build')
+    return current, free, current + growth
 
 
 def cleanup_candidate(tag):
@@ -87,8 +145,12 @@ def watch_build(stop, state, processes, vhdx, max_bytes, seconds, clock=time.mon
         try:
             size = vhdx.stat().st_size
             state['maxVhdxBytes'] = max(state.get('maxVhdxBytes', 0), size)
+            if size >= VHDX_TARGET_BYTES:
+                state['targetExceeded'] = True
             if size >= max_bytes:
-                state['reason'] = 'vhdx-limit'
+                state['reason'] = 'build-growth-limit'
+            elif shutil.disk_usage(vhdx.anchor).free < MIN_HOST_FREE_BYTES:
+                state['reason'] = 'host-free-space-limit'
             elif clock() >= deadline:
                 state['reason'] = 'build-timeout'
         except OSError:
@@ -110,8 +172,11 @@ def monitored_docker(args, receipt, deadline):
         raise RuntimeError('build stopped: build-timeout')
     vhdx = Path(os.environ['LOCALAPPDATA']) / 'Docker' / 'wsl' / 'disk' / 'docker_data.vhdx'
     if vhdx.stat().st_size >= receipt['vhdxLimitBytes']:
-        receipt['reason'] = 'vhdx-limit'
-        raise RuntimeError('build stopped: vhdx-limit')
+        receipt['reason'] = 'build-growth-limit'
+        raise RuntimeError('build stopped: build-growth-limit')
+    if shutil.disk_usage(vhdx.anchor).free < MIN_HOST_FREE_BYTES:
+        receipt['reason'] = 'host-free-space-limit'
+        raise RuntimeError('build stopped: host-free-space-limit')
     process = subprocess.Popen(['docker', *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     stop = threading.Event()
     monitor = threading.Thread(target=watch_build, args=(stop, receipt, (process,), vhdx,
@@ -142,6 +207,7 @@ def main():
     parser.add_argument("--buildkit-image", help="Locally available BuildKit image pinned by digest")
     parser.add_argument("--receipt-dir", help="Directory for this run's build receipt")
     parser.add_argument("--max-seconds", type=int, default=1800)
+    parser.add_argument("--staged-export", action="store_true", help="Use D: temporary archive only when specifically approved")
     parser.add_argument("--build", action="store_true", help="Actually build; otherwise preflight only")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
@@ -194,10 +260,14 @@ def main():
     owned_container = "buildx_buildkit_" + builder + "0"
     owned_volume = owned_container + "_state"
     owner_label = "riverchat.release.owner=" + builder
+    initial_vhdx, host_free, build_limit = measure_build_budget()
     receipt = {"schemaVersion": 1, "builderName": builder, "candidateTag": args.tag,
                "commit": args.commit, "shutdownSourceSha256": shutdown_sha256,
                "status": "failed", "cacheCleanup": "pending",
-               "maxSeconds": args.max_seconds, "vhdxLimitBytes": VHDX_LIMIT_BYTES,
+               "maxSeconds": args.max_seconds, "vhdxTargetBytes": VHDX_TARGET_BYTES,
+               "initialVhdxBytes": initial_vhdx, "hostFreeBytesBefore": host_free,
+               "vhdxLimitBytes": build_limit, "minHostFreeBytes": MIN_HOST_FREE_BYTES,
+               "exportLimitBytes": EXPORT_LIMIT_BYTES,
                "ownedContainer": owned_container, "ownedVolume": owned_volume}
     create_attempted = False
     create_confirmed = False
@@ -205,8 +275,8 @@ def main():
     build_succeeded = False
     export_succeeded = False
     load_error = None
-    export_directory = Path(tempfile.mkdtemp(prefix='riverchat-export-', dir=r'D:\LIN_RD\_tmp\LibreChat'))
-    export_path = export_directory / 'candidate.tar'
+    export_directory = Path(tempfile.mkdtemp(prefix='riverchat-export-', dir=r'D:\LIN_RD\_tmp\LibreChat')) if args.staged_export else None
+    export_path = export_directory / 'candidate.tar.gz' if export_directory else None
     deadline = time.monotonic() + args.max_seconds
     try:
         receipt['stage'] = 'register-builder'
@@ -231,9 +301,10 @@ def main():
         build_started = True
         receipt['stage'] = 'build-candidate'
         build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline, shutdown_sha256, export_path)
-        if not export_path.is_file() or export_path.stat().st_size == 0:
-            raise RuntimeError('candidate export missing')
-        receipt['exportBytes'] = export_path.stat().st_size
+        if export_path is not None:
+            if not export_path.is_file() or export_path.stat().st_size == 0:
+                raise RuntimeError('candidate export missing')
+            receipt['exportBytes'] = export_path.stat().st_size
         export_succeeded = True
         receipt['stage'] = 'export-complete'
     finally:
@@ -276,8 +347,9 @@ def main():
                 receipt["cacheCleanup"] = "failed"
         if export_succeeded and receipt['cacheCleanup'] == 'removed':
             try:
-                receipt['stage'] = 'load-candidate'
-                monitored_docker(['image', 'load', '--input', str(export_path)], receipt, deadline)
+                if export_path is not None:
+                    receipt['stage'] = 'load-candidate'
+                    monitored_docker(['image', 'load', '--input', str(export_path)], receipt, deadline)
                 receipt['imageId'] = docker_output('image', 'inspect', '--format', '{{.Id}}', args.tag)
                 if not re.fullmatch(r'sha256:[a-f0-9]{64}', receipt['imageId']):
                     raise RuntimeError('candidate image identity invalid')
@@ -303,14 +375,17 @@ def main():
         elif not build_succeeded:
             receipt["candidateCleanup"] = "not-started"
         try:
-            if export_path.exists():
-                export_path.unlink()
-            export_directory.rmdir()
-            receipt['tempExportCleanup'] = 'removed'
+            if export_path is not None:
+                if export_path.exists():
+                    export_path.unlink()
+                export_directory.rmdir()
+                receipt['tempExportCleanup'] = 'removed'
+            else:
+                receipt['tempExportCleanup'] = 'not-applicable'
         except OSError:
             receipt['tempExportCleanup'] = 'failed'
         print("BUILD_RECEIPT=" + str(write_build_receipt(args.receipt_dir, receipt)), flush=True)
-        if receipt["cacheCleanup"] != "removed" or receipt.get("candidateCleanup") == "failed" or receipt['tempExportCleanup'] != 'removed':
+        if receipt["cacheCleanup"] != "removed" or receipt.get("candidateCleanup") == "failed" or receipt['tempExportCleanup'] not in ('removed', 'not-applicable'):
             raise RuntimeError("build cleanup incomplete; see receipt")
         if load_error is not None:
             raise load_error
@@ -327,24 +402,29 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
     completed = False
     stop_monitor = threading.Event()
     monitor = None
+    exporter = None
     try:
         vhdx = Path(os.environ['LOCALAPPDATA']) / 'Docker' / 'wsl' / 'disk' / 'docker_data.vhdx'
         if vhdx.stat().st_size >= receipt['vhdxLimitBytes']:
-            receipt['reason'] = 'vhdx-limit'
-            raise RuntimeError('build stopped: vhdx-limit')
+            receipt['reason'] = 'build-growth-limit'
+            raise RuntimeError('build stopped: build-growth-limit')
         if deadline <= time.monotonic():
             receipt['reason'] = 'build-timeout'
             raise RuntimeError('build stopped: build-timeout')
         archive = subprocess.Popen([*git, "archive", "--format=tar", args.commit], stdout=subprocess.PIPE)
+        output_args = ['--load'] if export_path is None else ['--output', 'type=docker']
         build = subprocess.Popen([
-        "docker", "buildx", "build", "--builder", builder, "--output", "type=docker,dest=" + str(export_path), "--pull=false", "--file", "Dockerfile", "--tag", args.tag,
+        "docker", "buildx", "build", "--builder", builder, *output_args, "--pull=false", "--file", "Dockerfile", "--tag", args.tag,
         "--resource", "memory=6g", "--resource", "cpu-period=100000", "--resource", "cpu-quota=200000",
         "--build-arg", "BUILD_COMMIT=" + args.commit,
         "--build-arg", "BUILD_SHUTDOWN_SOURCE_SHA256=" + shutdown_sha256,
         "--label", "org.opencontainers.image.revision=" + args.commit,
         "--label", "org.leaf.release.whatsapp-camera=" + CAMERA_COMMIT,
         "-",
-        ], stdin=subprocess.PIPE)
+        ], stdin=subprocess.PIPE, stdout=subprocess.PIPE if export_path is not None else None)
+        if export_path is not None:
+            exporter = threading.Thread(target=write_export, args=(build.stdout, export_path, receipt, build), daemon=True)
+            exporter.start()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             receipt['reason'] = 'build-timeout'
@@ -369,6 +449,10 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
         archive.stdout.close()
         build_status = build.wait()
         archive_status = archive.wait()
+        if exporter is not None:
+            exporter.join(timeout=10)
+            if exporter.is_alive():
+                raise RuntimeError('candidate export stream did not finish')
         if receipt.get('reason'):
             raise RuntimeError('build stopped: ' + receipt['reason'])
         if build_status or archive_status:
@@ -389,6 +473,10 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
                     stop_and_wait(build)
                 finally:
                     stop_and_wait(archive)
+            if exporter is not None:
+                exporter.join(timeout=10)
+                if exporter.is_alive():
+                    raise RuntimeError('candidate export cleanup did not finish')
     for tag, expected in ((pinned_node, args.node_image_id), (pinned_uv, args.uv_image_id)):
         actual_id = output("docker", "image", "inspect", tag, "--format", "{{.Id}}").decode().strip()
         if actual_id != expected:

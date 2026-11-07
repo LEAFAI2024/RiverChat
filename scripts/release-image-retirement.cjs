@@ -93,7 +93,8 @@ function verifyBuilderCleanup(file, newImage, run = docker) {
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.size > 65536) throw new Error('RELEASE_RETIREMENT_BUILD_RECEIPT_INVALID');
   const receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (receipt.schemaVersion !== 1 || receipt.imageId !== newImage || receipt.cacheCleanup !== 'removed' ||
+  if (receipt.schemaVersion !== 1 || receipt.status !== 'built' || receipt.imageId !== newImage ||
+      receipt.cacheCleanup !== 'removed' || !['removed', 'not-applicable'].includes(receipt.tempExportCleanup) ||
       !/^riverchat-release-[a-f0-9]{32}$/.test(receipt.builderName)) {
     throw new Error('RELEASE_RETIREMENT_BUILD_RECEIPT_INVALID');
   }
