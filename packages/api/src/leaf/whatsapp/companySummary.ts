@@ -39,6 +39,19 @@ export class WhatsAppCompanySummaries {
       const date =
         job.repairDate && job.repairDate < scheduledDate ? job.repairDate : scheduledDate;
       if (date > eligibleSummaryDate(now, job.timeZone)) continue;
+      const failureCode = (error: unknown): string =>
+        error instanceof WhatsAppCompanySummaryError || error instanceof FoundationError
+          ? error.code
+          : 'WHATSAPP_COMPANY_SUMMARY_FAILED';
+      const shouldRecordFailure = (code: string): boolean =>
+        ![
+          'WHATSAPP_SUMMARY_WORKER_STOPPED',
+          'WHATSAPP_SUMMARY_CONSENT_CHANGED',
+          'WHATSAPP_SUMMARY_RUNNING',
+          'WHATSAPP_SUMMARY_RETRY_DEFERRED',
+          'WHATSAPP_SUMMARY_SOURCES_CHANGED',
+        ].includes(code);
+      let failureCallbackInvoked = false;
       try {
         await this.store.generate(
           job,
@@ -56,21 +69,20 @@ export class WhatsAppCompanySummaries {
             await check();
             return createDailySummary({ ...snapshot, messages }, generated, date, job.timeZone);
           },
+          async (error, client) => {
+            failureCallbackInvoked = true;
+            const code = failureCode(error);
+            if (!shouldRecordFailure(code)) return false;
+            await this.store.recordFailure(job, date, code, now, client);
+            return true;
+          },
+          now,
         );
       } catch (error) {
-        const code =
-          error instanceof WhatsAppCompanySummaryError || error instanceof FoundationError
-            ? error.code
-            : 'WHATSAPP_COMPANY_SUMMARY_FAILED';
+        const code = failureCode(error);
         this.options.reportFailure(code);
         if (code === 'WHATSAPP_SUMMARY_WORKER_STOPPED') return;
-        if (
-          ![
-            'WHATSAPP_SUMMARY_CONSENT_CHANGED',
-            'WHATSAPP_SUMMARY_RUNNING',
-            'WHATSAPP_SUMMARY_SOURCES_CHANGED',
-          ].includes(code)
-        )
+        if (!failureCallbackInvoked && shouldRecordFailure(code))
           await this.store.recordFailure(job, date, code, now);
       }
     }
