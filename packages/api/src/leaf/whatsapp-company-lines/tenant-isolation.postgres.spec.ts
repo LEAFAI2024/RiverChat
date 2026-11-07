@@ -429,6 +429,17 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
     await expect(
       data.readMessage(scopeB, { platformUserId: userB }, chatId, sourceMessageId),
     ).resolves.toMatchObject({ replyText: 'Reply body B' });
+    await pool.query(
+      `UPDATE leaf_whatsapp_company.messages SET payload=jsonb_set(payload,'{replyText}','null'::jsonb)
+       WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1 AND NOT removed`,
+      [tenantB, lineId],
+    );
+    await expect(
+      data.readMessage(scopeB, { platformUserId: userB }, chatId, sourceMessageId),
+    ).resolves.toMatchObject({ replyText: null });
+    expect(
+      await data.readMessage(scopeA, { platformUserId: userA }, chatId, sourceMessageId),
+    ).not.toHaveProperty('replyText');
     await expect(
       data.readMessage(scopeA, { platformUserId: userB }, chatId, sourceMessageId),
     ).rejects.toMatchObject({ code: 'MESSAGE_NOT_FOUND' });
