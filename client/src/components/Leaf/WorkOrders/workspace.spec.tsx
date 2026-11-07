@@ -124,19 +124,20 @@ it('shows source-backed asset, location, and area values in the shared edit form
   setup({ ...order, assetId: 24, locationId: 51, scope: 'Block A' });
 
   const section = screen.getByRole('region', { name: 'com_ui_wo_location_section' });
-  expect(within(section).getByText('com_ui_wo_asset_id')).toBeInTheDocument();
-  expect(within(section).getByText('24')).toBeInTheDocument();
-  expect(within(section).getByText('com_ui_wo_location_id')).toBeInTheDocument();
-  expect(within(section).getByText('51')).toBeInTheDocument();
-  expect(within(section).getByText('com_ui_wo_scope')).toBeInTheDocument();
-  expect(within(section).getByText('Block A')).toBeInTheDocument();
+  expect(within(section).getByLabelText('com_ui_wo_asset_id')).toHaveValue('24');
+  expect(within(section).getByLabelText('com_ui_wo_location_id')).toHaveValue('51');
+  expect(within(section).getByLabelText('com_ui_wo_area_scope')).toHaveValue('Block A');
+  expect(within(section).getByText('com_ui_wo_location_draft_only')).toBeVisible();
 });
 
-it('states when PMS has not returned asset, location, or area values', () => {
+it('keeps missing asset, location, and area values blank instead of inventing source data', () => {
   setup(order);
 
   const section = screen.getByRole('region', { name: 'com_ui_wo_location_section' });
-  expect(within(section).getAllByText('com_ui_wo_source_value_not_returned')).toHaveLength(3);
+  expect(within(section).getByLabelText('com_ui_wo_asset_id')).toHaveValue('');
+  expect(within(section).getByLabelText('com_ui_wo_location_id')).toHaveValue('');
+  expect(within(section).getByLabelText('com_ui_wo_area_scope')).toHaveValue('');
+  expect(within(section).getByText('com_ui_wo_location_draft_only')).toBeVisible();
 });
 const create = jest.mocked(dataService.createWorkOrder);
 const update = jest.mocked(dataService.updateWorkOrder);
@@ -367,7 +368,7 @@ it('identifies assignment candidates by name and email instead of numeric user I
   expect(screen.queryByRole('checkbox', { name: 'Alice' })).not.toBeInTheDocument();
 });
 
-it('renders source-provided asset, location, area, arrival, and deployment details read-only', () => {
+it('renders source-provided operational details read-only', () => {
   setup(
     {
       ...order,
@@ -393,7 +394,6 @@ it('renders source-provided asset, location, area, arrival, and deployment detai
   expect(screen.getByText('com_ui_wo_deployment_date').parentElement).toHaveTextContent(
     '2026-11-05',
   );
-  expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 });
 
 it('shows PMS remarks, operational metadata, and returned milestones in the edit page', () => {
@@ -408,11 +408,9 @@ it('shows PMS remarks, operational metadata, and returned milestones in the edit
   });
 
   expect(screen.getByRole('region', { name: 'com_ui_wo_source_details' })).toBeVisible();
-  expect(screen.getByText('com_ui_wo_asset_id').parentElement).toHaveTextContent('42');
-  expect(screen.getByText('com_ui_wo_location_id').parentElement).toHaveTextContent('73');
-  expect(screen.getByText('com_ui_wo_scope').parentElement).toHaveTextContent(
-    'North wing, level 2',
-  );
+  expect(screen.getByLabelText('com_ui_wo_asset_id')).toHaveValue('42');
+  expect(screen.getByLabelText('com_ui_wo_location_id')).toHaveValue('73');
+  expect(screen.getByLabelText('com_ui_wo_area_scope')).toHaveValue('North wing, level 2');
   expect(screen.getByRole('region', { name: 'com_ui_wo_findings_summary' })).toHaveTextContent(
     'Technician inspected the ceiling.',
   );
@@ -958,23 +956,58 @@ it('edits the title without sending missing original description or dates', asyn
 });
 
 it.each([undefined, 0, 12, 999])(
-  'shows the category name only when the source ID matches the group catalog (%s)',
+  'shows a readable category label without rendering an ID or pretending an unknown value is saved (%s)',
   async (categoryId) => {
     setup({ ...order, ...(categoryId === undefined ? {} : { categoryId }) });
     await screen.findByRole('checkbox', { name: 'Alice' });
     expect(categories).toHaveBeenCalledWith('764');
-    const category = screen.getByLabelText('com_ui_wo_category');
-    expect(category).toHaveAttribute('readonly');
-    expect(category).toHaveValue(
-      categoryId === 12 ? 'Maintenance' : 'com_ui_wo_category_unreturned',
+    const category = screen.getByRole('combobox', { name: 'com_ui_wo_category' });
+    const subcategory = screen.getByRole('combobox', { name: 'com_ui_wo_subcategory' });
+    await waitFor(() =>
+      expect(category).toHaveTextContent(
+        categoryId === 12 ? 'Maintenance' : 'com_ui_wo_category_unreturned',
+      ),
     );
-    expect(screen.queryByText('Administration')).not.toBeInTheDocument();
-    expect(screen.queryByRole('combobox', { name: 'com_ui_wo_category' })).not.toBeInTheDocument();
-    expect(screen.getByText('com_ui_wo_category_readonly')).toBeVisible();
+    expect(subcategory).toHaveTextContent('com_ui_wo_select_optional');
+    expect(category).not.toHaveTextContent('Administration');
+    expect(screen.getByText('com_ui_wo_category_draft_only')).toBeVisible();
     expect(screen.getByRole('button', { name: 'com_ui_wo_update' })).toBeDisabled();
     expect(update).not.toHaveBeenCalled();
   },
 );
+
+it('shows the existing Work Order subcategory by name when the source ID matches the Group catalog', async () => {
+  setup({ ...order, categoryId: 12, subcategoryId: 31 });
+  await screen.findByRole('checkbox', { name: 'Alice' });
+  const subcategory = screen.getByRole('combobox', { name: 'com_ui_wo_subcategory' });
+  await waitFor(() => expect(subcategory).toHaveTextContent('Lighting'));
+  expect(subcategory).not.toHaveTextContent('31');
+});
+
+it('keeps edit-only metadata local and submits only a supported Work Order field', async () => {
+  update.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Updated',
+    workOrderId: 1164,
+    snapshotRefreshed: true,
+  });
+  setup({ ...order, categoryId: 12, subcategoryId: 31, assetId: 24, locationId: 51 });
+  await screen.findByRole('checkbox', { name: 'Alice' });
+
+  await choose('com_ui_wo_category', 'Administration');
+  fireEvent.change(screen.getByLabelText('com_ui_wo_asset_id'), { target: { value: '25' } });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_location_id'), { target: { value: '52' } });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_area_scope'), {
+    target: { value: 'Block B' },
+  });
+  expect(screen.getByRole('button', { name: 'com_ui_wo_update' })).toBeDisabled();
+
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Updated title' } });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith('764', 1164, { title: 'Updated title' }));
+  expect(screen.getByText('com_ui_wo_category_draft_only')).toBeVisible();
+  expect(screen.getByText('com_ui_wo_location_draft_only')).toBeVisible();
+});
 
 it('retains the form and surfaces failed submission without retrying', async () => {
   update.mockRejectedValue(new Error('MCP_WRITE_OUTCOME_UNKNOWN'));

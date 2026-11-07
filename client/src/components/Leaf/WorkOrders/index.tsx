@@ -68,28 +68,46 @@ function NamedChoice({
   value,
   options,
   disabled,
+  placeholder,
+  emptyLabel,
   onChange,
 }: {
   label: TranslationKeys;
   value: string;
   options: Array<{ id: number; name: string }>;
   disabled?: boolean;
+  placeholder?: string;
+  emptyLabel?: TranslationKeys;
   onChange: (value: string) => void;
 }) {
   const localize = useLocalize();
+  const emptyValue = emptyLabel ? '__unreturned' : '__none';
+  const isOpen = useRef(false);
   return (
     <div className="space-y-1">
       <Label>{localize(label)}</Label>
       <Select
-        value={value || '__none'}
+        value={value || emptyValue}
         disabled={disabled}
-        onValueChange={(next) => onChange(next === '__none' ? '' : next)}
+        onOpenChange={(open) => {
+          isOpen.current = open;
+        }}
+        onValueChange={(next) => {
+          if (!isOpen.current) return;
+          if (next === '__unreturned') return;
+          onChange(next === '__none' ? '' : next);
+        }}
       >
         <SelectTrigger aria-label={localize(label)}>
-          <SelectValue />
+          <SelectValue placeholder={placeholder ?? localize('com_ui_wo_select_optional')} />
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="__none">{localize('com_ui_wo_select_optional')}</SelectItem>
+          {emptyLabel && (
+            <SelectItem value="__unreturned" disabled>
+              {localize(emptyLabel)}
+            </SelectItem>
+          )}
           {options.map((option) => (
             <SelectItem key={option.id} value={String(option.id)}>
               {option.name}
@@ -895,12 +913,20 @@ function WorkOrderSourceDetails({
   );
 }
 
-function WorkOrderLocationFields({ order }: { order: WorkOrderRecord }) {
+function WorkOrderLocationFields({
+  values,
+  disabled,
+  onChange,
+}: {
+  values: { assetId: string; locationId: string; areaScope: string };
+  disabled: boolean;
+  onChange: (field: 'assetId' | 'locationId' | 'areaScope', value: string) => void;
+}) {
   const localize = useLocalize();
   const fields = [
-    ['com_ui_wo_asset_id', order.assetId],
-    ['com_ui_wo_location_id', order.locationId],
-    ['com_ui_wo_scope', order.scope],
+    ['assetId', 'com_ui_wo_asset_id', values.assetId],
+    ['locationId', 'com_ui_wo_location_id', values.locationId],
+    ['areaScope', 'com_ui_wo_area_scope', values.areaScope],
   ] as const;
 
   return (
@@ -911,15 +937,20 @@ function WorkOrderLocationFields({ order }: { order: WorkOrderRecord }) {
       <h2 className="border-b pb-3 text-base font-semibold">
         {localize('com_ui_wo_location_section')}
       </h2>
-      <p className="text-text-secondary text-sm">{localize('com_ui_wo_source_readonly_note')}</p>
+      <p className="text-text-secondary text-sm">{localize('com_ui_wo_location_draft_only')}</p>
       <dl className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
-        {fields.map(([label, value]) => (
+        {fields.map(([field, label, value]) => (
           <div key={label} className="min-w-0 space-y-1">
-            <dt className="text-sm font-medium">{localize(label)}</dt>
-            <dd className="border-border-light bg-surface-secondary min-h-10 rounded-md border px-3 py-2 text-sm break-words">
-              {value == null || value === ''
-                ? localize('com_ui_wo_source_value_not_returned')
-                : String(value)}
+            <dt className="text-sm font-medium">
+              <Label htmlFor={`wo-${field}`}>{localize(label)}</Label>
+            </dt>
+            <dd>
+              <Input
+                id={`wo-${field}`}
+                value={value}
+                disabled={disabled}
+                onChange={(event) => onChange(field, event.target.value)}
+              />
             </dd>
           </div>
         ))}
@@ -999,6 +1030,17 @@ function WorkOrderEditorForm({
   const [findingDrafts, setFindingDrafts] = useState(() => [
     { id: 0, summary: '', comment: order ? '' : values.photo_remark },
   ]);
+  const [classificationDraft, setClassificationDraft] = useState(() => ({
+    categoryId: values.id_category === '0' ? '' : values.id_category,
+    subcategoryId: values.sub_id_category === '0' ? '' : values.sub_id_category,
+  }));
+  const [classificationDraftChanged, setClassificationDraftChanged] = useState(false);
+  const [locationDraft, setLocationDraft] = useState(() => ({
+    assetId: order?.assetId == null ? '' : String(order.assetId),
+    locationId: order?.locationId == null ? '' : String(order.locationId),
+    areaScope: order?.scope == null ? '' : String(order.scope),
+  }));
+  const [locationDraftChanged, setLocationDraftChanged] = useState(false);
   const [evidenceFiles, setEvidenceFiles] = useState<File[]>([]);
   const [unsupportedDraft, setUnsupportedDraft] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
@@ -1015,6 +1057,29 @@ function WorkOrderEditorForm({
   const category = categories.isError
     ? undefined
     : categories.data?.categories.find((item) => String(item.id) === values.id_category);
+  const visibleClassificationDraft = classificationDraftChanged
+    ? classificationDraft
+    : {
+        categoryId: values.id_category === '0' ? '' : values.id_category,
+        subcategoryId: values.sub_id_category === '0' ? '' : values.sub_id_category,
+      };
+  const visibleLocationDraft = locationDraftChanged
+    ? locationDraft
+    : {
+        assetId: order?.assetId == null ? '' : String(order.assetId),
+        locationId: order?.locationId == null ? '' : String(order.locationId),
+        areaScope: order?.scope == null ? '' : String(order.scope),
+      };
+  const draftCategory = categories.isError
+    ? undefined
+    : categories.data?.categories.find(
+        (item) => String(item.id) === visibleClassificationDraft.categoryId,
+      );
+  const draftSubcategoryOptions = [...(draftCategory?.subcategories ?? [])];
+  const draftSubcategory = draftCategory?.subcategories.find(
+    (item) => String(item.id) === visibleClassificationDraft.subcategoryId,
+  );
+  const hasLocalMetadataDraft = classificationDraftChanged || locationDraftChanged;
   const detailPosition = order ? 'lg:row-start-2' : 'lg:row-start-1';
   const descriptionPosition = order ? 'lg:row-start-3' : 'lg:row-start-2';
   const schedulePosition = order ? 'lg:row-start-4' : 'lg:row-start-3';
@@ -1048,7 +1113,8 @@ function WorkOrderEditorForm({
     (order
       ? findingDrafts.some((finding) => finding.comment.trim() !== '')
       : findingDrafts.filter((finding) => finding.comment.trim() !== '').length > 1);
-  const hasUnsupportedDraft = evidenceFiles.length > 0 || hasUnsupportedFindingDraft;
+  const hasUnsupportedDraft =
+    evidenceFiles.length > 0 || hasUnsupportedFindingDraft || hasLocalMetadataDraft;
   const hasSupportedUpdate = [...changed].some((field) =>
     supportedWorkOrderUpdateFields.has(field),
   );
@@ -1240,32 +1306,44 @@ function WorkOrderEditorForm({
             )}
             {order && (
               <div className="space-y-3">
-                <div className="space-y-2">
-                  <Label htmlFor="wo-category-source">{localize('com_ui_wo_category')}</Label>
-                  <Input
-                    id="wo-category-source"
-                    readOnly
-                    value={category?.name ?? localize('com_ui_wo_category_unreturned')}
-                  />
-                </div>
-                {values.sub_id_category !== '' && (
-                  <div className="space-y-2">
-                    <Label htmlFor="wo-subcategory-source">
-                      {localize('com_ui_wo_subcategory')}
-                    </Label>
-                    <Input
-                      id="wo-subcategory-source"
-                      readOnly
-                      value={
-                        category?.subcategories.find(
-                          (item) => String(item.id) === values.sub_id_category,
-                        )?.name ?? localize('com_ui_wo_subcategory_unreturned')
-                      }
-                    />
-                  </div>
-                )}
+                <NamedChoice
+                  label="com_ui_wo_category"
+                  value={draftCategory ? visibleClassificationDraft.categoryId : ''}
+                  options={categories.isError ? [] : (categories.data?.categories ?? [])}
+                  disabled={!canWrite || !categories.data || categories.isError}
+                  emptyLabel="com_ui_wo_category_unreturned"
+                  placeholder={localize('com_ui_wo_category_unreturned')}
+                  onChange={(categoryId) => {
+                    setClassificationDraft({ categoryId, subcategoryId: '' });
+                    setClassificationDraftChanged(true);
+                    setUnsupportedDraft(false);
+                    onDirtyChange?.(true);
+                  }}
+                />
+                <NamedChoice
+                  label="com_ui_wo_subcategory"
+                  value={draftSubcategory ? visibleClassificationDraft.subcategoryId : ''}
+                  options={draftSubcategoryOptions}
+                  disabled={!canWrite || !draftCategory}
+                  emptyLabel={
+                    visibleClassificationDraft.subcategoryId
+                      ? 'com_ui_wo_subcategory_unreturned'
+                      : undefined
+                  }
+                  placeholder={localize(
+                    classificationDraft.subcategoryId
+                      ? 'com_ui_wo_subcategory_unreturned'
+                      : 'com_ui_wo_select_optional',
+                  )}
+                  onChange={(subcategoryId) => {
+                    setClassificationDraft((current) => ({ ...current, subcategoryId }));
+                    setClassificationDraftChanged(true);
+                    setUnsupportedDraft(false);
+                    onDirtyChange?.(true);
+                  }}
+                />
                 <p className="text-text-secondary text-sm">
-                  {localize('com_ui_wo_category_readonly')}
+                  {localize('com_ui_wo_category_draft_only')}
                 </p>
               </div>
             )}
@@ -1583,7 +1661,16 @@ function WorkOrderEditorForm({
       {order && (
         <>
           <div className="lg:col-start-1 lg:row-start-5">
-            <WorkOrderLocationFields order={order} />
+            <WorkOrderLocationFields
+              values={visibleLocationDraft}
+              disabled={!canWrite || submit.isLoading || unknown || created}
+              onChange={(field, value) => {
+                setLocationDraft((current) => ({ ...current, [field]: value }));
+                setLocationDraftChanged(true);
+                setUnsupportedDraft(false);
+                onDirtyChange?.(true);
+              }}
+            />
           </div>
           <div className="lg:col-start-1 lg:row-start-8">
             <WorkOrderSourceDetails order={order} includeLocationFields={false} />
