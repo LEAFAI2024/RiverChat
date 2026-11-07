@@ -86,6 +86,8 @@ export interface WhatsAppMessage {
   timestamp: string;
   fromMe: boolean;
   text?: string;
+  /** Original reply body, when separately available from the provider. */
+  replyText?: string;
   media?: WhatsAppMedia;
 }
 
