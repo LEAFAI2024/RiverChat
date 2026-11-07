@@ -20,6 +20,7 @@ NODE = "node:24.16.0-alpine"
 UV = "ghcr.io/astral-sh/uv:0.9.5-python3.12-alpine"
 CAMERA_COMMIT = "abff23db9808726a920945cb1b1f651ff99daa7f"
 CAMERA_PATH = "client/src/components/Leaf/WhatsApp/ComposerControls.tsx"
+VHDX_LIMIT_BYTES = 60 * 1024**3
 
 
 def output(*args):
@@ -191,7 +192,7 @@ def main():
     owner_label = "riverchat.release.owner=" + builder
     receipt = {"schemaVersion": 1, "builderName": builder, "candidateTag": args.tag,
                "commit": args.commit, "status": "failed", "cacheCleanup": "pending",
-               "maxSeconds": args.max_seconds, "vhdxLimitBytes": int(59.9 * 1024**3),
+               "maxSeconds": args.max_seconds, "vhdxLimitBytes": VHDX_LIMIT_BYTES,
                "ownedContainer": owned_container, "ownedVolume": owned_volume}
     create_attempted = False
     create_confirmed = False

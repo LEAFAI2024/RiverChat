@@ -162,6 +162,21 @@ class BuildLifecycleTests(unittest.TestCase):
         module.watch_build(threading.Event(), state, [], Vhdx(), 100, 1, clock=lambda: next(moments))
         self.assertEqual(state['reason'], 'build-timeout')
 
+    def test_sixty_gib_limit_allows_current_size_and_stops_at_limit(self):
+        class Vhdx:
+            def __init__(self, size): self.size = size
+            def stat(self): return type('Stat', (), {'st_size': self.size})()
+        class OnePass:
+            done = False
+            def is_set(self): return self.done
+            def wait(self, seconds): self.done = True
+        state = {}
+        module.watch_build(OnePass(), state, [], Vhdx(64331186176), module.VHDX_LIMIT_BYTES, 10)
+        self.assertNotIn('reason', state)
+        state = {}
+        module.watch_build(threading.Event(), state, [], Vhdx(module.VHDX_LIMIT_BYTES), module.VHDX_LIMIT_BYTES, 10)
+        self.assertEqual(state['reason'], 'vhdx-limit')
+
     def test_monitored_builder_create_uses_owned_process(self):
         class Process:
             returncode = 0
