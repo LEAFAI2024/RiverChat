@@ -55,6 +55,7 @@ import useLocalize from '~/hooks/useLocalize';
 import Text, { hasSourceURL } from './Text';
 import MessageSearch from './MessageSearch';
 import ReadPosition from './ReadPosition';
+import QuoteImage from './QuoteImage';
 import ForwardDialog from './Forward';
 import PhotoAlbum from './PhotoAlbum';
 import GroupInfo from './GroupInfo';
@@ -821,21 +822,37 @@ export function Message({
           disabled={!onQuote}
           onClick={() => onQuote?.(message.replyTo!.messageId)}
         >
-          <div className="border-border-medium bg-surface-secondary rounded-theme-control w-full border-l-2 px-2 py-1">
-            <span className="text-text-primary block text-xs font-semibold break-words">
-              {quotedMessage?.senderName ||
-                (quotedMessage?.senderId !== message.chatId
-                  ? quotedMessage?.senderId
-                  : undefined) ||
-                localize('com_ui_whatsapp_quote_preview')}
-            </span>
-            <span className="text-text-secondary line-clamp-2 text-xs break-words">
-              {quotedMessage?.text ||
-                quotedMessage?.media?.caption ||
-                (quotedMessage?.media?.type === 'image'
-                  ? localize('com_ui_whatsapp_media_image')
-                  : localize('com_ui_whatsapp_quote_open'))}
-            </span>
+          <div className="border-border-medium bg-surface-secondary rounded-theme-control flex w-full items-center gap-2 border-l-2 px-2 py-1">
+            <div className="min-w-0 flex-1">
+              <span className="text-text-primary block text-xs font-semibold break-words">
+                {quotedMessage?.senderName ||
+                  (quotedMessage?.senderId !== message.chatId
+                    ? quotedMessage?.senderId
+                    : undefined) ||
+                  localize('com_ui_whatsapp_quote_preview')}
+              </span>
+              <span className="text-text-secondary line-clamp-2 text-xs break-words">
+                {quotedMessage?.text ||
+                  quotedMessage?.media?.caption ||
+                  (quotedMessage?.media?.type === 'image'
+                    ? localize('com_ui_whatsapp_media_image')
+                    : localize('com_ui_whatsapp_quote_open'))}
+              </span>
+            </div>
+            {quotedMessage?.media?.type === 'image' && mediaOwner && (
+              <QuoteImage
+                key={JSON.stringify([
+                  mediaOwner.userId,
+                  mediaOwner.accountId,
+                  quotedMessage.chatId,
+                  quotedMessage.id,
+                ])}
+                {...mediaOwner}
+                chatId={quotedMessage.chatId}
+                messageId={quotedMessage.id}
+                filename={quotedMessage.media.filename}
+              />
+            )}
           </div>
         </Button>
       )}
