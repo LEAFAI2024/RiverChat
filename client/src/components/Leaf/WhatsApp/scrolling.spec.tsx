@@ -10,7 +10,12 @@ import type {
   WhatsAppPreferenceInput,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
+import {
+  beginLeafSession,
+  captureLeafSession,
+  lockActiveLeafSession,
+} from '~/data-provider/Leaf/session';
+import { whatsappAcknowledgedMessagesQueryKey } from '~/data-provider/Leaf/whatsapp';
 import translation from '~/locales/en/translation.json';
 import Conversation from './Conversation';
 
@@ -19,15 +24,10 @@ jest.mock('~/utils', () => jest.requireActual('../../../../../packages/client/sr
 jest.mock('~/hooks', () => ({
   useMediaQuery: jest.requireActual('../../../../../packages/client/src/hooks/useMediaQuery')
     .default,
+  useLocalize: jest.requireActual('~/hooks/useLocalize').default,
 }));
 jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('../../../../../packages/client/src/components/Button'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Input'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Label'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Textarea'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Dialog'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Table'),
-  ...jest.requireActual('../../../../../packages/client/src/svgs'),
+  ...jest.requireActual('@librechat/client'),
   useToastContext: () => ({ showToast: () => undefined }),
 }));
 
@@ -663,6 +663,35 @@ test('typing does not append an optimistic message or move the history', async (
   expect(view.viewport().querySelectorAll('li[data-message-id]')).toHaveLength(12);
   expect(post).not.toHaveBeenCalled();
 });
+
+test.each([800, 200])(
+  'a newly acknowledged outgoing message scrolls fully into view from scrollTop %i',
+  async (scrollTop) => {
+    const view = mount();
+    await ready(view);
+    if (scrollTop !== 800) scroll(view, scrollTop);
+    const sent = {
+      ...message(22),
+      id: 'provider-acknowledged-send',
+      fromMe: true,
+      text: 'Synthetic acknowledged send',
+    };
+    const { generation } = captureLeafSession(userId);
+    act(() => {
+      view.client.setQueryData(
+        whatsappAcknowledgedMessagesQueryKey(userId, generation, accountId, chatId),
+        [sent],
+      );
+    });
+
+    const row = (await screen.findByText(sent.text!)).closest<HTMLLIElement>('li[data-message-id]');
+    expect(row).toHaveAttribute('data-message-id', sent.id);
+    expect(view.viewport().scrollTop).toBe(900);
+    expect(row!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      view.viewport().getBoundingClientRect().bottom,
+    );
+  },
+);
 
 test('reading older messages preserves position and offers an explicit new-message jump', async () => {
   const view = mount();
