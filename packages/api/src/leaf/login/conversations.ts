@@ -146,6 +146,16 @@ export class LeafConversationStore {
     return { ...room, state, updatedAt: row.created_at.toISOString() };
   }
 
+  /** Fixed conversations remain accessible directly but are not ordinary combined-list chats. */
+  async masterConversationIds(context: AuthContext): Promise<string[]> {
+    const result = await this.pool.query<{ conversation_id: string }>(
+      `SELECT conversation_id FROM leaf_foundation.personal_master_chats
+       WHERE tenant_id=$1 AND river_user_id=$2`,
+      [context.tenantId, context.riverUserId],
+    );
+    return result.rows.map((row) => row.conversation_id);
+  }
+
   /** Native history must constrain its database query before cursor pagination. */
   async readableIds(context: AuthContext, groupIds?: readonly string[]): Promise<string[]> {
     const groups = await this.foundation.listGroupsForHistory(context);

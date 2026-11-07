@@ -19,6 +19,12 @@ const mockMasterChats = new Map<string, string>();
 const mockRelease = jest.fn();
 const mockQuery = jest.fn(async (sql: string, _values?: SqlValue[]) => {
   if (sql.includes('leaf_foundation.personal_master_chats')) {
+    if (sql.includes('SELECT conversation_id') && !sql.includes('scope_key=$3')) {
+      return {
+        rows: [...mockMasterChats.values()].map((conversation_id) => ({ conversation_id })),
+        rowCount: null,
+      };
+    }
     const key = JSON.stringify(_values?.slice(0, 3));
     if (sql.includes('INSERT INTO') && !mockMasterChats.has(key)) {
       mockMasterChats.set(key, String(_values?.[3]));
@@ -176,6 +182,16 @@ describe('conversation GET authenticating committed Group read', () => {
     await expect(store.readableIds(owner, ['1'])).resolves.toEqual([id]);
     await expect(store.readableIds(owner, ['2'])).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
     await expect(store.readableIds(owner, [])).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
+  });
+
+  it('lists fixed Master bindings only within the requesting user and tenant', async () => {
+    const scope = { type: 'single', groupIds: ['1'] };
+    await store.claimMasterConversation(owner, id, scope);
+    await expect(store.masterConversationIds(owner)).resolves.toEqual([id]);
+    expect(mockQuery).toHaveBeenLastCalledWith(
+      expect.stringContaining('WHERE tenant_id=$1 AND river_user_id=$2'),
+      [owner.tenantId, owner.riverUserId],
+    );
   });
 
   it('retains the first Master conversation for each user and Group', async () => {

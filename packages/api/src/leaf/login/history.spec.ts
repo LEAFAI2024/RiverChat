@@ -30,6 +30,7 @@ describe('native history authorization and late publication', () => {
   let nativeRead: jest.Mock;
   let context: jest.Mock;
   let readableIds: jest.Mock;
+  let masterConversationIds: jest.Mock;
   let restrictIds: jest.Mock;
   let reportFailure: jest.Mock;
   let nativeUserId: string;
@@ -50,6 +51,7 @@ describe('native history authorization and late publication', () => {
       if (failure) throw new Error('Synthetic database failure');
       return [...ids];
     });
+    masterConversationIds = jest.fn(async () => []);
     restrictIds = jest.fn(async () => ({
       ids: [...ids],
       scopeKey: 'test-rc',
@@ -58,7 +60,7 @@ describe('native history authorization and late publication', () => {
     const history = implementation.createLeafHistory({
       ready: Promise.resolve(),
       bridge: { context },
-      conversations: { readableIds },
+      conversations: { readableIds, masterConversationIds },
       restrictIds,
       getNativeUserId: () => nativeUserId,
       isLeafUser: (req) => req.get('principal') !== 'local',
@@ -85,6 +87,12 @@ describe('native history authorization and late publication', () => {
     });
     app.get('/scoped', async (req, res) => {
       const allowed = await history.listIds(req, res, [String(req.query.group)]);
+      if (allowed === null) return;
+      await nativeRead(allowed);
+      if (await history.verify(req, res)) res.json({ allowed });
+    });
+    app.get('/all-groups', async (req, res) => {
+      const allowed = await history.listIds(req, res, ['1', '2']);
       if (allowed === null) return;
       await nativeRead(allowed);
       if (await history.verify(req, res)) res.json({ allowed });
@@ -126,6 +134,22 @@ describe('native history authorization and late publication', () => {
     expect(response.body.allowed).toEqual(['b']);
     expect(nativeRead).toHaveBeenCalledWith(['b']);
     await request(app).get('/a').expect(200);
+  });
+
+  it('hides each fixed Master from the combined list without blocking direct access', async () => {
+    ids = ['master-a', 'master-b', 'ordinary'];
+    masterConversationIds.mockResolvedValue(['master-a', 'master-b']);
+    const response = await request(app).get('/all-groups');
+    expect(response.status).toBe(200);
+    expect(response.body.allowed).toEqual(['ordinary']);
+    expect(nativeRead).toHaveBeenCalledWith(['ordinary']);
+    await request(app).get('/master-a').expect(200);
+  });
+
+  it('fails closed if fixed Master bindings cannot be read', async () => {
+    masterConversationIds.mockRejectedValue(new Error('database failure'));
+    await request(app).get('/all-groups').expect(503);
+    expect(nativeRead).not.toHaveBeenCalled();
   });
 
   it('rejects an unavailable Group before accessing native history', async () => {
