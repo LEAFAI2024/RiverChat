@@ -169,3 +169,9 @@
 # 2026-10-24 — P2 automatic pagination / bounded cache candidate
 
 - See [p2-auto-pagination-bounded-cache-20261024.md](p2-auto-pagination-bounded-cache-20261024.md) for worktree/base, changed paths, exact checks, and blockers. Six focused Jest suites passed (195 tests); the synthetic 10,000-message retention test is included. Scoped ESLint, formatting, import sorting, diff check, and the data-provider TypeScript check passed. The client-wide typecheck still has diagnostics in untouched Agent, Markdown, Settings, and WhatsApp-test files; browser/Lighthouse acceptance is not verified under the browser-safety rule. This is a separate P2 branch and remains unintegrated, undeployed, and not formally accepted; do not mark P2 or V1 complete.
+
+### 2026-11-07 22:54 +08:00｜P0-3 現有 RiverChat runtime 邊界核對
+- 檢查當時，本機 Docker 有 Compose project `riverchat`，工作目錄為共享 `infrastructure/runtime`，API image digest `1bd9a3d3a18b0dd1b0d3b73b4a1ecfd145d71544996fb35b5b3e694bd5b28b32`。該堆疊未標示為 P0 隔離環境，因此本次不採用作 P0-3 驗收來源；這不代表已證明其資料不隔離。
+- 只讀 API 環境變數名稱：`AZURE_STORAGE_PUBLIC_ACCESS`、`LEAF_DATABASE_URL`、`LEAF_WHATSAPP_STORE_ROOT`；未讀任何值。名稱中未見 MemoryCore/Tencent/SQLite/retention 設定。未呼叫 API、查資料庫、讀取資料檔或操作服務。
+- BB2 確認檢查當時 `33090` 是實際登入與 Demo 的共用入口，尚無證據證明它隔離；因此暫不採用於 P0-3 資料或還原驗收。BB2 尚無已核實的 MemoryCore 服務、資料路徑或還原入口。
+- 不搜尋 Key、Token、私人 Drive 或私有設定值。P0-3 仍缺核准隔離環境及完整備份／還原證據，不因此結案。
