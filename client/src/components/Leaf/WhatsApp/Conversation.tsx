@@ -716,6 +716,10 @@ export function Message({
     quotePrefix !== undefined && message.text?.startsWith(quotePrefix)
       ? message.text.slice(quotePrefix.length)
       : message.text;
+  const quotedBodyText =
+    quotedMessage?.replyTo && quotedMessage.replyText !== undefined
+      ? quotedMessage.replyText
+      : quotedMessage?.text;
   const bodyText =
     message.replyTo && message.replyText !== undefined
       ? (message.replyText ?? undefined)
@@ -836,7 +840,7 @@ export function Message({
                   localize('com_ui_whatsapp_quote_preview')}
               </span>
               <span className="text-text-secondary line-clamp-2 text-xs break-words">
-                {quotedMessage?.text ||
+                {quotedBodyText ||
                   quotedMessage?.media?.caption ||
                   (quotedMessage?.media?.type === 'image'
                     ? localize('com_ui_whatsapp_media_image')

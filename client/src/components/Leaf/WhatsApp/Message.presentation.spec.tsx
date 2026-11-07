@@ -240,6 +240,39 @@ test('identifies a quoted image when its original message has no text', () => {
   );
 });
 
+test('previews the actual body when the quoted message is itself a reply', () => {
+  mount({
+    message: reply,
+    quotedMessage: {
+      ...source,
+      replyTo: { messageId: 'earlier' },
+      text: '> Earlier message\nActual quoted reply',
+      replyText: 'Actual quoted reply',
+    },
+    onQuote: jest.fn(),
+  });
+  const quote = screen.getByRole('button', { name: 'View quoted message' });
+  expect(quote).toHaveTextContent('Actual quoted reply');
+  expect(quote).not.toHaveTextContent('Earlier message');
+});
+
+test('previews the attachment when the quoted reply has no text body', () => {
+  mount({
+    message: reply,
+    quotedMessage: {
+      ...source,
+      replyTo: { messageId: 'earlier' },
+      text: '> Earlier message\nSent image',
+      replyText: null,
+      media: { type: 'image' },
+    },
+    onQuote: jest.fn(),
+  });
+  const quote = screen.getByRole('button', { name: 'View quoted message' });
+  expect(quote).toHaveTextContent('WhatsApp image');
+  expect(quote).not.toHaveTextContent('Earlier message');
+});
+
 test('loads an older quoted message and removes only its exact duplicated prefix', async () => {
   jest.mocked(axios.get).mockResolvedValue({ data: { ...source, senderName: 'Original sender' } });
   render(
