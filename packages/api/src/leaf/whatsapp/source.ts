@@ -1,11 +1,11 @@
-import { z } from 'zod';
+import { join, isAbsolute } from 'node:path';
 import { statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { join, isAbsolute } from 'node:path';
+import { z } from 'zod';
 import type { WhatsAppMessage } from 'librechat-data-provider';
 import type { WhatsAppSourceBatch } from './types';
-import { registerShutdownTask } from '../../app/shutdown';
 import { FoundationError } from '../foundation/types';
+import { registerShutdownTask } from '../../app/shutdown';
 
 interface SourceReader {
   database: DatabaseSync;
@@ -13,7 +13,7 @@ interface SourceReader {
   busy: boolean;
   dispose: boolean;
   lastUsed: number;
-  completed?: { version: number; sourceCursor: number; includeReplyText: boolean };
+  completed?: { version: number; sourceCursor: number };
 }
 
 interface SourceReadGate {
@@ -146,7 +146,7 @@ const requiredColumns = [
   'deleted_at',
 ];
 
-function toMessage(row: z.infer<typeof sourceRow>, includeReplyText: boolean): WhatsAppMessage {
+function toMessage(row: z.infer<typeof sourceRow>): WhatsAppMessage {
   const timestamp = new Date(row.ts * 1000);
   if (!Number.isFinite(timestamp.getTime()))
     throw new FoundationError('WHATSAPP_SOURCE_TIMESTAMP_INVALID');
@@ -181,7 +181,6 @@ function toMessage(row: z.infer<typeof sourceRow>, includeReplyText: boolean): W
     message.forwarded = row.is_forwarded === 1;
   const visibleText = row.display_text !== null ? row.display_text : row.text;
   if (visibleText !== null && visibleText !== '') message.text = visibleText;
-  if (includeReplyText && message.replyTo && row.text !== null) message.replyText = row.text;
   if (row.media_type) {
     message.media = { type: row.media_type };
     if (row.media_caption) message.media.caption = row.media_caption;
@@ -197,12 +196,10 @@ export async function readWhatsAppSource(
   storePath: string,
   consume: (batch: WhatsAppSourceBatch) => Promise<void>,
   gate?: SourceReadGate,
-  options?: { includeReplyText?: boolean },
 ): Promise<{ captured: number; reconciled: number; sourceCursor: number }> {
   if (!isAbsolute(storePath)) throw new FoundationError('WHATSAPP_SOURCE_PATH_INVALID');
   if (gate && !gate.scopeKey) throw new FoundationError('WHATSAPP_SOURCE_SCOPE_INVALID');
   const filename = join(storePath, 'wacli.db');
-  const includeReplyText = options?.includeReplyText === true;
   const key = gate ? JSON.stringify([gate.scopeKey, filename]) : undefined;
   let reader: SourceReader | undefined;
   let database: DatabaseSync;
@@ -219,10 +216,7 @@ export async function readWhatsAppSource(
     const version = z
       .object({ data_version: z.number().int().nonnegative().safe() })
       .parse(database.prepare('PRAGMA data_version').get()).data_version;
-    if (
-      reader?.completed?.version === version &&
-      reader.completed.includeReplyText === includeReplyText
-    ) {
+    if (reader?.completed?.version === version) {
       await gate?.afterRead();
       if (sourceIdentity(filename) !== reader.identity)
         throw new FoundationError('WHATSAPP_SOURCE_REPLACED');
@@ -282,7 +276,7 @@ export async function readWhatsAppSource(
       for (const raw of rows) {
         const row = sourceRow.safeParse(raw);
         if (!row.success) throw new FoundationError('WHATSAPP_SOURCE_ROW_INVALID');
-        messages.push(toMessage(row.data, includeReplyText));
+        messages.push(toMessage(row.data));
         sourceCursor = row.data.rowid;
       }
       await consume({ messages, removals: [], sourceCursor });
@@ -292,7 +286,7 @@ export async function readWhatsAppSource(
     await gate?.afterRead();
     if (reader && sourceIdentity(filename) !== reader.identity)
       throw new FoundationError('WHATSAPP_SOURCE_REPLACED');
-    if (reader) reader.completed = { version, sourceCursor, includeReplyText };
+    if (reader) reader.completed = { version, sourceCursor };
     return { captured, reconciled, sourceCursor };
   } catch (error) {
     if (reader) reader.dispose = true;
