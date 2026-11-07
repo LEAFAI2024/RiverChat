@@ -2,9 +2,10 @@ import i18next from 'i18next';
 import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
 import userEvent from '@testing-library/user-event';
+import { QueryKeys } from 'librechat-data-provider';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
@@ -61,6 +62,525 @@ afterEach(() => {
 afterAll(() => {
   if (cryptoDescriptor) Object.defineProperty(globalThis, 'crypto', cryptoDescriptor);
   else Reflect.deleteProperty(globalThis, 'crypto');
+});
+
+test('empty conversation waits for message and failed-send history before showing empty state', async () => {
+  let resolveFailures!: (value: { data: { items: []; nextCursor: null } }) => void;
+  const pendingFailures = new Promise<{ data: { items: []; nextCursor: null } }>((resolve) => {
+    resolveFailures = resolve;
+  });
+  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    const path = String(url);
+    if (path.endsWith('/features'))
+      return { data: { connections: true, dailySummary: false, manualSend: true } };
+    if (path.endsWith('/connection'))
+      return {
+        data: {
+          connection: {
+            accountId,
+            phase: 'connected',
+            desiredRunning: true,
+            verifiedConnected: true,
+          },
+        },
+      };
+    if (path.includes('/failed-sends?')) return pendingFailures;
+    if (path.endsWith(messagesPath)) return { data: { items: [], nextCursor: null } };
+    throw new Error(`UNEXPECTED_GET:${path}`);
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  clients.add(client);
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <Conversation
+          userId={userId}
+          accountId={accountId}
+          chat={{
+            id: chatId,
+            title: 'Empty chat',
+            lastMessageAt: messages[0].timestamp,
+            mode: null,
+          }}
+          back={() => undefined}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  await waitFor(() =>
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringContaining('/failed-sends?'),
+      expect.anything(),
+    ),
+  );
+  expect(screen.queryByText(translation.com_ui_whatsapp_no_messages)).not.toBeInTheDocument();
+  resolveFailures({ data: { items: [], nextCursor: null } });
+  expect(await screen.findByText(translation.com_ui_whatsapp_no_messages)).toBeInTheDocument();
+});
+
+test('saved failed messages are retried and deleted individually after reload', async () => {
+  const firstId = '32b02225-3420-49e5-bc71-191846926db4';
+  const secondId = '42b02225-3420-49e5-bc71-191846926db4';
+  let saved = [
+    {
+      clientRequestId: firstId,
+      chatId,
+      text: 'First failed',
+      hasAttachment: false,
+      retryPending: false,
+      rejectedAt: new Date(stamp).toISOString(),
+    },
+    {
+      clientRequestId: secondId,
+      chatId,
+      text: 'Second failed',
+      hasAttachment: false,
+      retryPending: false,
+      rejectedAt: new Date(stamp + 1000).toISOString(),
+    },
+  ];
+  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    const path = String(url);
+    if (path.endsWith('/features'))
+      return { data: { connections: true, dailySummary: false, manualSend: true } };
+    if (path.endsWith('/connection'))
+      return {
+        data: {
+          connection: {
+            accountId,
+            phase: 'connected',
+            desiredRunning: true,
+            verifiedConnected: true,
+          },
+        },
+      };
+    if (path.includes('/failed-sends?')) return { data: { items: saved, nextCursor: null } };
+    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    throw new Error(`UNEXPECTED_GET:${path}`);
+  });
+  const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    if (!String(url).includes('/send?')) throw new Error('UNEXPECTED_POST');
+    const input = JSON.parse(String(body)) as {
+      clientRequestId: string;
+      retryOfRequestId: string;
+      text: string;
+    };
+    expect(input.retryOfRequestId).toBe(firstId);
+    expect(input.text).toBe('First failed');
+    saved = saved.filter((item) => item.clientRequestId !== firstId);
+    return {
+      data: {
+        accountId,
+        chatId,
+        clientRequestId: input.clientRequestId,
+        status: 'sent',
+        providerMessageId: 'retry-accepted',
+        acknowledgedAt: new Date(stamp + 2000).toISOString(),
+        providerHistory: 'failed',
+      },
+    };
+  });
+  jest.spyOn(axios, 'delete').mockImplementation(async (url) => {
+    expect(String(url)).toContain(secondId);
+    saved = saved.filter((item) => item.clientRequestId !== secondId);
+    return { data: { success: true } };
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  clients.add(client);
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <Conversation
+          userId={userId}
+          accountId={accountId}
+          chat={{
+            id: chatId,
+            title: 'Failed messages',
+            lastMessageAt: messages[0].timestamp,
+            mode: null,
+          }}
+          back={() => undefined}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  expect(await screen.findByText('First failed')).toBeInTheDocument();
+  expect(screen.getByText('Second failed')).toBeInTheDocument();
+  const cards = screen.getAllByRole('group', { name: 'Message not sent' });
+  await userEvent.click(within(cards[0]).getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(screen.getAllByRole('group', { name: 'Message not sent' })).toHaveLength(1),
+  );
+  expect(screen.getByText('Second failed')).toBeInTheDocument();
+  await userEvent.click(
+    within(screen.getByRole('group', { name: 'Message not sent' })).getByRole('button', {
+      name: 'Delete',
+    }),
+  );
+  await waitFor(() => expect(screen.queryByText('Second failed')).not.toBeInTheDocument());
+});
+
+test('a changed forward source is not shown or retried as the original', async () => {
+  const sourceChatId = '60111222333@s.whatsapp.net';
+  const sourceMessageId = 'source-message';
+  const saved = [
+    {
+      clientRequestId: '52b02225-3420-49e5-bc71-191846926db4',
+      chatId,
+      text: '',
+      hasAttachment: false,
+      retryPending: false,
+      rejectedAt: new Date(stamp).toISOString(),
+      forward: {
+        chatId: sourceChatId,
+        messageId: sourceMessageId,
+        confirmed: true,
+        previewFingerprint: 'a'.repeat(64),
+      },
+    },
+  ];
+  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    const path = String(url);
+    if (path.endsWith('/features'))
+      return { data: { connections: true, dailySummary: false, manualSend: true } };
+    if (path.endsWith('/connection'))
+      return {
+        data: {
+          connection: {
+            accountId,
+            phase: 'connected',
+            desiredRunning: true,
+            verifiedConnected: true,
+          },
+        },
+      };
+    if (path.includes('/failed-sends?')) return { data: { items: saved, nextCursor: null } };
+    if (path.includes('/forward-preview?'))
+      return {
+        data: {
+          accountId,
+          message: {
+            id: sourceMessageId,
+            chatId: sourceChatId,
+            fromMe: false,
+            timestamp: new Date(stamp).toISOString(),
+            text: 'Changed source text',
+          },
+          previewFingerprint: 'b'.repeat(64),
+        },
+      };
+    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    throw new Error(`UNEXPECTED_GET:${path}`);
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  clients.add(client);
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <Conversation
+          userId={userId}
+          accountId={accountId}
+          chat={{
+            id: chatId,
+            title: 'Failed messages',
+            lastMessageAt: messages[0].timestamp,
+            mode: null,
+          }}
+          back={() => undefined}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  expect(
+    await screen.findByText(translation.com_ui_whatsapp_forward_original_changed),
+  ).toBeInTheDocument();
+  expect(screen.queryByText('Changed source text')).not.toBeInTheDocument();
+  expect(
+    within(screen.getByRole('group', { name: 'Message not sent' })).getByRole('button', {
+      name: 'Retry',
+    }),
+  ).toBeDisabled();
+});
+
+test('an old attachment without a fingerprint offers deletion and a new message', async () => {
+  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    const path = String(url);
+    if (path.endsWith('/features'))
+      return { data: { connections: true, dailySummary: false, manualSend: true } };
+    if (path.endsWith('/connection'))
+      return {
+        data: {
+          connection: {
+            accountId,
+            phase: 'connected',
+            desiredRunning: true,
+            verifiedConnected: true,
+          },
+        },
+      };
+    if (path.includes('/failed-sends?'))
+      return {
+        data: {
+          items: [
+            {
+              clientRequestId: '72b02225-3420-49e5-bc71-191846926db4',
+              chatId,
+              text: '',
+              hasAttachment: true,
+              attachmentRetryUnavailable: true,
+              retryPending: false,
+              rejectedAt: new Date(stamp).toISOString(),
+            },
+          ],
+          nextCursor: null,
+        },
+      };
+    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    throw new Error(`UNEXPECTED_GET:${path}`);
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  clients.add(client);
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <Conversation
+          userId={userId}
+          accountId={accountId}
+          chat={{
+            id: chatId,
+            title: 'Failed messages',
+            lastMessageAt: messages[0].timestamp,
+            mode: null,
+          }}
+          back={() => undefined}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  expect(
+    await screen.findByText(translation.com_ui_whatsapp_attachment_retry_unavailable),
+  ).toBeInTheDocument();
+  const card = screen.getByRole('group', { name: 'Message not sent' });
+  expect(within(card).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  expect(within(card).getByRole('button', { name: 'Delete' })).toBeEnabled();
+  expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled();
+});
+
+test('a saved failed attachment requires a new file before retrying', async () => {
+  const rootId = '52b02225-3420-49e5-bc71-191846926db4';
+  let saved = [
+    {
+      clientRequestId: rootId,
+      chatId,
+      text: 'Picture caption',
+      hasAttachment: true,
+      retryPending: false,
+      rejectedAt: new Date(stamp).toISOString(),
+    },
+  ];
+  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    const path = String(url);
+    if (path.endsWith('/features'))
+      return { data: { connections: true, dailySummary: false, manualSend: true } };
+    if (path.endsWith('/connection'))
+      return {
+        data: {
+          connection: {
+            accountId,
+            phase: 'connected',
+            desiredRunning: true,
+            verifiedConnected: true,
+          },
+        },
+      };
+    if (path.includes('/failed-sends?')) return { data: { items: saved, nextCursor: null } };
+    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    throw new Error(`UNEXPECTED_GET:${path}`);
+  });
+  const uploadId = '62b02225-3420-49e5-bc71-191846926db4';
+  const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const path = String(url);
+    if (path.endsWith('/uploads'))
+      return {
+        data: {
+          uploadId,
+          chatId,
+          filename: 'photo.png',
+          mimeType: 'image/png',
+          byteLength: 5,
+          sha256: 'a'.repeat(64),
+          expiresAt: '2099-01-01T00:00:00.000Z',
+        },
+      };
+    if (!path.includes('/send?')) throw new Error(`UNEXPECTED_POST:${path}`);
+    const input = JSON.parse(String(body)) as {
+      clientRequestId: string;
+      retryOfRequestId: string;
+      attachment: { uploadId: string };
+    };
+    expect(input.retryOfRequestId).toBe(rootId);
+    expect(input.attachment.uploadId).toBe(uploadId);
+    saved = [];
+    return {
+      data: {
+        accountId,
+        chatId,
+        clientRequestId: input.clientRequestId,
+        status: 'sent',
+        providerMessageId: 'retry-photo',
+        acknowledgedAt: new Date(stamp + 2000).toISOString(),
+        providerHistory: 'failed',
+      },
+    };
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  clients.add(client);
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <Conversation
+          userId={userId}
+          accountId={accountId}
+          chat={{
+            id: chatId,
+            title: 'Failed photo',
+            lastMessageAt: messages[0].timestamp,
+            mode: null,
+          }}
+          back={() => undefined}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  const card = await screen.findByRole('group', { name: 'Message not sent' });
+  const retry = within(card).getByRole('button', { name: 'Retry' });
+  expect(retry).toBeDisabled();
+  await userEvent.upload(
+    within(card).getByLabelText('Select the original attachment to retry'),
+    new File(['image'], 'photo.png', { type: 'image/png' }),
+  );
+  expect(retry).toBeEnabled();
+  await userEvent.click(retry);
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(screen.queryByRole('group', { name: 'Message not sent' })).not.toBeInTheDocument(),
+  );
+});
+
+test('a failure resolved on another device does not return as a local retry', async () => {
+  let saved: Array<{
+    clientRequestId: string;
+    chatId: string;
+    text: string;
+    hasAttachment: boolean;
+    retryPending: boolean;
+    rejectedAt: string;
+  }> = [];
+  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    const path = String(url);
+    if (path.endsWith('/features'))
+      return { data: { connections: true, dailySummary: false, manualSend: true } };
+    if (path.endsWith('/connection'))
+      return {
+        data: {
+          connection: {
+            accountId,
+            phase: 'connected',
+            desiredRunning: true,
+            verifiedConnected: true,
+          },
+        },
+      };
+    if (path.includes('/failed-sends?')) return { data: { items: saved, nextCursor: null } };
+    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    throw new Error(`UNEXPECTED_GET:${path}`);
+  });
+  jest.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    if (!String(url).includes('/send?')) throw new Error('UNEXPECTED_POST');
+    const input = JSON.parse(String(body)) as { clientRequestId: string; text: string };
+    saved = [
+      {
+        ...input,
+        chatId,
+        hasAttachment: false,
+        retryPending: false,
+        rejectedAt: new Date(stamp).toISOString(),
+      },
+    ];
+    const config = { headers: new AxiosHeaders() };
+    throw new AxiosError('NOT_SENT', 'ERR_BAD_REQUEST', config, undefined, {
+      data: {
+        success: false,
+        write_allowed: false,
+        retry_allowed: true,
+        error_code: 'WHATSAPP_CONNECTION_NOT_READY',
+        manual_review_required: false,
+      },
+      status: 409,
+      statusText: 'Conflict',
+      headers: new AxiosHeaders(),
+      config,
+    });
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  clients.add(client);
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <Conversation
+          userId={userId}
+          accountId={accountId}
+          chat={{
+            id: chatId,
+            title: 'Multi-device',
+            lastMessageAt: messages[0].timestamp,
+            mode: null,
+          }}
+          back={() => undefined}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  const input = await screen.findByRole('textbox', { name: 'Message' });
+  await userEvent.type(input, 'Resolved elsewhere');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+  await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await screen.findByRole('group', { name: 'Message not sent' });
+  await waitFor(() => expect(saved).toHaveLength(1));
+  await waitFor(() => {
+    const query = client
+      .getQueryCache()
+      .getAll()
+      .find((entry) => entry.queryKey.at(-1) === QueryKeys.whatsappFailedSends);
+    expect(JSON.stringify(query?.state.data)).toContain('Resolved elsewhere');
+  });
+  await waitFor(() =>
+    expect(screen.getAllByRole('group', { name: 'Message not sent' })).toHaveLength(1),
+  );
+  saved = [];
+  await client.invalidateQueries();
+  await waitFor(() =>
+    expect(screen.queryByRole('group', { name: 'Message not sent' })).not.toBeInTheDocument(),
+  );
 });
 
 test('Conversation allows the next send after acknowledged message history refresh fails', async () => {

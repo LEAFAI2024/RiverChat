@@ -30,6 +30,36 @@ export type { WhatsAppResolvedUpload } from './contracts';
 
 export const WHATSAPP_VOICE_MIME = 'audio/ogg; codecs=opus';
 
+export async function bootstrapLegacyUploadFence(client: PoolClient): Promise<void> {
+  await client.query(
+    "SELECT pg_advisory_xact_lock(hashtext('leaf_whatsapp.manual_sends.bootstrap'))",
+  );
+  const ledger = await client.query<{ available: boolean }>(
+    "SELECT to_regclass('leaf_whatsapp.manual_sends') IS NOT NULL AS available",
+  );
+  if (!ledger.rows[0]?.available) return;
+  await client.query(
+    'ALTER TABLE leaf_whatsapp.manual_sends ADD COLUMN IF NOT EXISTS content_hash text',
+  );
+  await client.query(
+    'ALTER TABLE leaf_whatsapp.manual_sends ADD COLUMN IF NOT EXISTS legacy_upload_id uuid',
+  );
+  await client.query(
+    'ALTER TABLE leaf_whatsapp.manual_sends ADD COLUMN IF NOT EXISTS legacy_upload_sha256 text',
+  );
+}
+
+async function ensureLegacyUploadFence(client: PoolClient): Promise<void> {
+  const columns = await client.query<{ available: boolean; count: number }>(
+    `SELECT to_regclass('leaf_whatsapp.manual_sends') IS NOT NULL AS available,
+       count(*)::int AS count FROM pg_attribute
+       WHERE attrelid=to_regclass('leaf_whatsapp.manual_sends') AND NOT attisdropped
+         AND attname IN ('content_hash','legacy_upload_id','legacy_upload_sha256')`,
+  );
+  if (!columns.rows[0]?.available || columns.rows[0].count !== 3)
+    await bootstrapLegacyUploadFence(client);
+}
+
 /** Preserve the byte detector's codec MIME while the shared inspector validates its Ogg base type. */
 export async function inspectWhatsAppSendUpload(
   root: string,
@@ -344,6 +374,7 @@ export class WhatsAppUploads {
           AND mime_type IS NOT NULL AND byte_length IS NOT NULL AND sha256 IS NOT NULL)),
         CHECK ((state='bound')=(client_request_id IS NOT NULL))
       )`);
+      await bootstrapLegacyUploadFence(client);
     });
   }
 
@@ -366,6 +397,26 @@ export class WhatsAppUploads {
     } finally {
       client.release(discard);
     }
+  }
+
+  private async preserveLegacyFences(
+    client: PoolClient,
+    binding: WhatsAppBinding,
+    uploadIds: string[],
+  ): Promise<void> {
+    if (uploadIds.length === 0) return;
+    await client.query(
+      `UPDATE leaf_whatsapp.manual_sends s
+       SET legacy_upload_id=u.upload_id, legacy_upload_sha256=u.sha256
+       FROM leaf_whatsapp.uploads u
+       WHERE u.tenant_id=$1 AND u.river_user_id=$2 AND u.account_id=$3
+         AND u.upload_id=ANY($4::uuid[]) AND u.state='bound'
+         AND s.tenant_id=u.tenant_id AND s.river_user_id=u.river_user_id
+         AND s.account_id=u.account_id AND s.source_account_ref=u.source_account_ref
+         AND s.client_request_id=u.client_request_id AND s.chat_id=u.chat_id
+         AND s.state='uncertain' AND s.content_hash IS NULL`,
+      [...values(binding), uploadIds],
+    );
   }
 
   async authorize(binding: WhatsAppBinding, authorize: WhatsAppSendAuthorize): Promise<void> {
@@ -637,6 +688,7 @@ export class WhatsAppUploads {
     const root = await whatsappUploadRoot(this.stagingRoot);
     const pendingIds = await this.transaction(async (client) => {
       await authorize(client);
+      await ensureLegacyUploadFence(client);
       const sendLedger = await client.query<{ available: boolean }>(
         "SELECT to_regclass('leaf_whatsapp.manual_sends') IS NOT NULL AS available",
       );
@@ -667,6 +719,8 @@ export class WhatsAppUploads {
       );
       const uploadIds = rows.rows.map(({ upload_id }) => upload_id);
       if (uploadIds.length > 0) {
+        if (sendLedger.rows[0]?.available === true)
+          await this.preserveLegacyFences(client, binding, uploadIds);
         const marked = await client.query(
           `UPDATE leaf_whatsapp.uploads SET state='deleting',client_request_id=NULL
            WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
@@ -717,6 +771,7 @@ export class WhatsAppUploads {
     for (let attempt = 0; attempt < 100; attempt++) {
       const pending = await this.transaction(async (client) => {
         await reauthorize(client);
+        await ensureLegacyUploadFence(client);
         const ledger = await client.query<{ available: boolean }>(
           "SELECT to_regclass('leaf_whatsapp.manual_sends') IS NOT NULL AS available",
         );
@@ -760,6 +815,8 @@ export class WhatsAppUploads {
         });
         const selected = valid[0];
         if (selected) {
+          if (ledger.rows[0]?.available === true)
+            await this.preserveLegacyFences(client, binding, [selected.upload_id]);
           const marked = await client.query(
             `UPDATE leaf_whatsapp.uploads SET state='deleting',client_request_id=NULL
            WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3

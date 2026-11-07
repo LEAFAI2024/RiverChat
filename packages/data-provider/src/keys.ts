@@ -10,6 +10,7 @@ export enum QueryKeys {
   actionLog = 'actionLog',
   whatsappActionPhotoPreview = 'whatsappActionPhotoPreview',
   whatsappCompanySetup = 'whatsappCompanySetup',
+  whatsappFailedSends = 'whatsappFailedSends',
   leafPrivateEmailMailboxes = 'leafPrivateEmailMailboxes',
   leafPrivateEmailStatus = 'leafPrivateEmailStatus',
   leafEmailSignInTicket = 'leafEmailSignInTicket',
@@ -183,6 +184,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  whatsappDismissFailedSend = 'whatsappDismissFailedSend',
   leafEmailSignInTicket = 'leafEmailSignInTicket',
   submitWorkOrder = 'submitWorkOrder',
   createTodo = 'createTodo',

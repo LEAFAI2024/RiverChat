@@ -207,6 +207,69 @@ test('allows a distinct send after an acknowledged send when archive-pending led
   expect(setItem).toHaveBeenCalledWith(expect.stringContaining(':request:'), 'archive_pending');
 });
 
+test('allows a distinct new send while an earlier archive retry and an uncertain send coexist', async () => {
+  const retrySync = deferred<{ data: object }>();
+  const inputs: WhatsAppSendRequest[] = [];
+  let syncCount = 0;
+  jest.spyOn(axios, 'post').mockImplementation(async (url, body?: unknown) => {
+    if (String(url).includes('/send?')) {
+      const input = JSON.parse(String(body)) as WhatsAppSendRequest;
+      inputs.push(input);
+      if (inputs.length > 1) throw new Error('UNKNOWN_NETWORK_RESULT');
+      return {
+        data: {
+          accountId: owner.accountId,
+          chatId: owner.chatId,
+          clientRequestId: input.clientRequestId,
+          status: 'sent',
+          providerMessageId: 'provider-archive-retry',
+          acknowledgedAt: '2026-11-03T02:54:00.000Z',
+          providerHistory: 'stored',
+        },
+      };
+    }
+    if (String(url).endsWith('/sync')) {
+      syncCount += 1;
+      if (syncCount === 1) throw new Error('SYNC_FAILED');
+      return retrySync.promise;
+    }
+    throw new Error('UNEXPECTED_WHATSAPP_POST');
+  });
+  const hook = mount();
+  act(() => hook.result.current.send('First acknowledged message'));
+  await waitFor(() => expect(hook.result.current.archiveError).toBeDefined());
+  act(() => hook.result.current.retryArchive());
+  await waitFor(() => expect(hook.result.current.archiveRetrying).toBe(true));
+  act(() => hook.result.current.send('Second uncertain message'));
+  await waitFor(() => expect(hook.result.current.isError).toBe(true));
+
+  expect(hook.result.current.canSendNew('Second uncertain message')).toBe(false);
+  let duplicate: WhatsAppSendDecision | undefined;
+  act(() => {
+    duplicate = hook.result.current.sendNew('Second uncertain message');
+  });
+  expect(duplicate?.accepted).toBe(false);
+  expect(inputs).toHaveLength(2);
+  expect(hook.result.current.canSendNew('Third distinct message')).toBe(true);
+  let decision: WhatsAppSendDecision | undefined;
+  act(() => {
+    decision = hook.result.current.sendNew('Third distinct message');
+  });
+  expect(decision?.accepted).toBe(true);
+  await waitFor(() =>
+    expect(inputs.map(({ text }) => text)).toEqual([
+      'First acknowledged message',
+      'Second uncertain message',
+      'Third distinct message',
+    ]),
+  );
+  expect(storedSendLedgerRequestIds()).toContain(inputs[1].clientRequestId);
+  retrySync.resolve({
+    data: { captured: 1, reconciled: 0, sourceCursor: 3, source: 'local_wacli_store' },
+  });
+  await waitFor(() => expect(hook.result.current.archiveRetrying).toBe(false));
+});
+
 test('retries a busy archive refresh without dispatching the acknowledged message again', async () => {
   const config = { headers: new AxiosHeaders() };
   const syncRunning = new AxiosError('SYNC_RUNNING', 'ERR_BAD_REQUEST', config, undefined, {
@@ -496,7 +559,7 @@ test('reload restores only request IDs and blocks a new send until the prior sta
   );
 });
 
-test('a reloaded uncertain request permits one explicit new send after exact GET proof', async () => {
+test('a reloaded uncertain request does not block a different message or lose its status', async () => {
   const first = mount();
   const original = await first.start();
   first.unmount();
@@ -505,17 +568,7 @@ test('a reloaded uncertain request permits one explicit new send after exact GET
 
   const restored = mount();
   const nextText = 'RiverChat connection test';
-  expect(restored.result.current.canSendNew(nextText)).toBe(false);
-  jest.spyOn(axios, 'get').mockResolvedValue({
-    data: {
-      accountId: owner.accountId,
-      chatId: owner.chatId,
-      clientRequestId: original.clientRequestId,
-      status: 'uncertain',
-    },
-  });
-  act(() => restored.result.current.recover());
-  await waitFor(() => expect(restored.result.current.canSendNew(nextText)).toBe(true));
+  expect(restored.result.current.canSendNew(nextText)).toBe(true);
   expect(restored.result.current.canSendNew('')).toBe(false);
   expect(storedSendLedgerRequestIds()).toEqual([original.clientRequestId]);
 
@@ -539,16 +592,13 @@ test('a reloaded uncertain request permits one explicit new send after exact GET
   const next = JSON.parse(String(jest.mocked(axios.post).mock.calls[1][1])) as WhatsAppSendRequest;
   expect(next.clientRequestId).not.toBe(original.clientRequestId);
   expect(next.text).toBe(nextText);
-  expect(storedSendLedgerRequestIds()).toEqual([]);
-  expect(restored.result.current.reviewedRequestIds).toEqual([original.clientRequestId]);
+  expect(storedSendLedgerRequestIds()).toEqual([original.clientRequestId]);
+  expect(restored.result.current.reviewedRequestIds).toEqual([]);
   expect(storedSendLedgerEntries()).toContainEqual({
     key: `${legacySendLedgerKey()}:request:${original.clientRequestId}`,
-    raw: 'resolved',
+    raw: 'pending',
   });
-  expect(storedSendLedgerEntries()).toContainEqual({
-    key: `${legacySendLedgerKey()}:reviewed:${original.clientRequestId}`,
-    raw: '1',
-  });
+  expect(axios.get).not.toHaveBeenCalled();
   const legacyParser = storedSendLedgerEntries()
     .filter(({ key }) => key.startsWith(`${legacySendLedgerKey()}:request:`))
     .every(
@@ -559,7 +609,7 @@ test('a reloaded uncertain request permits one explicit new send after exact GET
   expect(legacyParser).toBe(true);
 });
 
-test('a new send recovered as sent also reviews its reloaded uncertain predecessor', async () => {
+test('recovering a new send leaves its uncertain predecessor unresolved', async () => {
   const first = mount();
   const original = await first.start();
   first.unmount();
@@ -594,15 +644,11 @@ test('a new send recovered as sent also reviews its reloaded uncertain predecess
   });
   act(() => restored.result.current.recover());
   await waitFor(() => expect(restored.result.current.data?.status).toBe('sent'));
-  expect(storedSendLedgerRequestIds()).toEqual([]);
-  expect(restored.result.current.reviewedRequestIds).toEqual([original.clientRequestId]);
+  expect(storedSendLedgerRequestIds()).toEqual([original.clientRequestId]);
+  expect(restored.result.current.reviewedRequestIds).toEqual([]);
   expect(storedSendLedgerEntries()).toContainEqual({
     key: `${legacySendLedgerKey()}:request:${original.clientRequestId}`,
-    raw: 'resolved',
-  });
-  expect(storedSendLedgerEntries()).toContainEqual({
-    key: `${legacySendLedgerKey()}:reviewed:${original.clientRequestId}`,
-    raw: '1',
+    raw: 'pending',
   });
 });
 
@@ -931,7 +977,6 @@ test('exact GET uncertain proof permits one explicit different-text POST with a 
   const hook = mount();
   const original = await hook.start();
   await hook.prove();
-  const proof = hook.result.current.data;
   expect(axios.get).toHaveBeenCalledWith(
     `/api/auth/leaf/whatsapp/accounts/personal%2Fa/sends/${original.clientRequestId}`,
     expect.any(Object),
@@ -964,13 +1009,13 @@ test('exact GET uncertain proof permits one explicit different-text POST with a 
   );
   expect(hook.result.current.data).toBeUndefined();
   expect(hook.result.current.unresolved).toBe(true);
-  expect(hook.result.current.canSendNew('Another message')).toBe(false);
-  expect(hook.client.getQueryData(hook.historyKey)).toEqual([{ input: original, result: proof }]);
+  expect(hook.result.current.canSendNew('Another message')).toBe(true);
+  expect(hook.client.getQueryData(hook.historyKey)).toEqual([{ input: original }]);
   hook.unmount();
   const remount = mount(owner, hook.client);
-  expect(remount.result.current.uncertainHistory).toEqual([{ input: original, result: proof }]);
+  expect(remount.result.current.uncertainHistory).toEqual([{ input: original }]);
   expect(remount.pending()).toEqual(next);
-  expect(remount.result.current.canSendNew('Another message')).toBe(false);
+  expect(remount.result.current.canSendNew('Another message')).toBe(true);
   expect(axios.post).toHaveBeenCalledTimes(2);
 });
 
@@ -992,7 +1037,6 @@ test('second uncertain attempt cannot replay any earlier uncertain body with a n
   const hook = mount();
   const original = await hook.start();
   await hook.prove();
-  const firstProof = hook.result.current.data;
   act(() => hook.result.current.sendNew('Second uncertain message'));
   await waitFor(() => expect(hook.result.current.isError).toBe(true));
   const second = hook.pending();
@@ -1002,14 +1046,12 @@ test('second uncertain attempt cannot replay any earlier uncertain body with a n
     act(() => hook.result.current.sendNew(text));
   }
   expect(hook.pending()).toEqual(second);
-  expect(hook.client.getQueryData(hook.historyKey)).toEqual([
-    { input: original, result: firstProof },
-  ]);
+  expect(hook.client.getQueryData(hook.historyKey)).toEqual([{ input: original }]);
   expect(axios.post).toHaveBeenCalledTimes(2);
   expect(hook.result.current.canSendNew('Third different message')).toBe(true);
 });
 
-test('POST uncertain is not GET proof and does not auto-check or auto-retry', async () => {
+test('POST uncertain is not proof, does not auto-retry, and permits a distinct message', async () => {
   jest.spyOn(axios, 'post').mockImplementation(async (_url, body?: unknown) => {
     if (typeof body !== 'string') throw new Error('EXPECTED_SERIALIZED_REQUEST');
     const input = JSON.parse(body) as WhatsAppSendRequest;
@@ -1024,15 +1066,15 @@ test('POST uncertain is not GET proof and does not auto-check or auto-retry', as
   });
   const hook = mount();
   const original = await hook.start();
-  expect(hook.result.current.canSendNew('Different message')).toBe(false);
-  act(() => hook.result.current.sendNew('Different message'));
+  expect(hook.result.current.canSendNew('Different message')).toBe(true);
+  expect(hook.result.current.canSendNew('OK')).toBe(false);
   expect(hook.pending()).toEqual(original);
   expect(axios.get).not.toHaveBeenCalled();
   expect(axios.post).toHaveBeenCalledTimes(1);
 });
 
 test.each(['dispatching', 'network', 'not-found', 'account', 'chat', 'request', 'shape'])(
-  'GET %s cannot unlock and revokes earlier uncertain proof',
+  'GET %s cannot authorize replay of the uncertain message',
   async (failure) => {
     const hook = mount();
     const original = await hook.start();
@@ -1079,10 +1121,11 @@ test.each(['dispatching', 'network', 'not-found', 'account', 'chat', 'request', 
       );
       await waitFor(() => expect(hook.result.current.isLoading).toBe(false));
     }
-    expect(hook.result.current.canSendNew('Different message')).toBe(false);
-    expect(saved.canSendNew('Different message')).toBe(false);
-    act(() => saved.sendNew('Different message'));
-    act(() => hook.result.current.sendNew('Different message'));
+    expect(hook.result.current.canSendNew('Different message')).toBe(true);
+    expect(hook.result.current.canSendNew('OK')).toBe(false);
+    expect(saved.canSendNew('OK')).toBe(false);
+    act(() => saved.sendNew('OK'));
+    act(() => hook.result.current.sendNew('OK'));
     expect(hook.pending()).toEqual(original);
     expect(hook.client.getQueryData(hook.historyKey)).toBeUndefined();
     expect(axios.post).toHaveBeenCalledTimes(1);
@@ -1120,7 +1163,7 @@ test.each(['accountId', 'chatId', 'userId'] as const)(
     const saved = hook.result.current;
     hook.rerender({ ...owner, [field]: 'other' });
     expect(hook.result.current.data).toBeUndefined();
-    expect(hook.result.current.canSendNew('Different message')).toBe(false);
+    expect(hook.result.current.canSendNew('Different message')).toBe(field === 'chatId');
     expect(hook.result.current.uncertainHistory).toEqual([]);
     expect(saved.canSendNew('Different message')).toBe(false);
     expect(() => saved.sendNew('Different message')).toThrow('WHATSAPP_SEND_RETIRED');
@@ -1149,7 +1192,7 @@ test.each(['chat', 'logout'])('late GET after %s cannot authorize a new send', a
   );
   await waitFor(() => expect(hook.result.current.isLoading).toBe(false));
   expect(hook.result.current.data).toBeUndefined();
-  expect(hook.result.current.canSendNew('Different message')).toBe(false);
+  expect(hook.result.current.canSendNew('Different message')).toBe(change === 'chat');
   expect(hook.result.current.uncertainHistory).toEqual([]);
   expect(axios.post).toHaveBeenCalledTimes(1);
 });

@@ -11,7 +11,6 @@ import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
-import { WHATSAPP_COMPANY_REGISTRY_SCHEMA } from '@librechat/data-schemas';
 import {
   mkdtemp,
   mkdir,
@@ -24,6 +23,12 @@ import {
   link,
   realpath,
 } from 'node:fs/promises';
+import {
+  WHATSAPP_COMPANY_REGISTRY_SCHEMA,
+  lockWhatsAppFailedRetry,
+  linkWhatsAppFailedRetry,
+  resolveWhatsAppFailedRetry,
+} from '@librechat/data-schemas';
 import type { WhatsAppSendRequest } from 'librechat-data-provider';
 import type { AddressInfo } from 'node:net';
 import type { PoolClient } from 'pg';
@@ -505,6 +510,10 @@ integration(
         .send(uncertainCommand)
         .expect(409);
       expect(uncertainResponse.body.error_code).toBe('WHATSAPP_SEND_UNCERTAIN');
+      await pool.query(
+        'UPDATE leaf_whatsapp.manual_sends SET content_hash=NULL WHERE tenant_id=$1 AND client_request_id=$2',
+        [tenantId, uncertainCommand.clientRequestId],
+      );
       const interruptedDeletion = await upload(holder).expect(200);
       await pool.query(
         "UPDATE leaf_whatsapp.uploads SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND upload_id=ANY($2::uuid[])",
@@ -514,7 +523,7 @@ integration(
         "UPDATE leaf_whatsapp.uploads SET state='deleting' WHERE tenant_id=$1 AND upload_id=$2",
         [tenantId, interruptedDeletion.body.uploadId],
       );
-      await upload(holder).expect(200);
+      const duplicate = await upload(holder).expect(200);
       for (const uploadId of [uncertainUpload.body.uploadId, interruptedDeletion.body.uploadId]) {
         await expect(readFile(join(root, uploadId, 'payload'))).rejects.toMatchObject({
           code: 'ENOENT',
@@ -525,6 +534,45 @@ integration(
         [tenantId, [uncertainUpload.body.uploadId, interruptedDeletion.body.uploadId]],
       );
       expect(remaining.rowCount).toBe(0);
+      const duplicateResponse = await request(instance)
+        .post(sendPath)
+        .set({ ...headers(), 'x-test-user': holder })
+        .send(input({ attachment: { uploadId: duplicate.body.uploadId } }))
+        .expect(409);
+      expect(duplicateResponse.body.error_code).toBe('WHATSAPP_SEND_DUPLICATE_UNCERTAIN');
+      const failed = input({
+        text: 'Synthetic company failure',
+        attachment: { uploadId: randomUUID() },
+      });
+      await request(instance)
+        .post(sendPath)
+        .set({ ...headers(), 'x-test-user': holder })
+        .send(failed)
+        .expect(404);
+      const failurePath = `/accounts/${binding.accountId}/failed-sends`;
+      const owned = await request(instance)
+        .get(failurePath)
+        .set({ ...headers(), 'x-test-user': holder })
+        .query({ chatId })
+        .expect(200);
+      expect(owned.body.items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ clientRequestId: failed.clientRequestId }),
+        ]),
+      );
+      holder = 'holder-c';
+      const other = await request(instance)
+        .get(failurePath)
+        .set({ ...headers(), 'x-test-user': holder })
+        .query({ chatId })
+        .expect(200);
+      expect(other.body.items).toEqual([]);
+      await request(instance)
+        .delete(`${failurePath}/${failed.clientRequestId}`)
+        .set({ ...headers(), 'x-test-user': holder })
+        .query({ chatId })
+        .expect(404);
+      holder = 'holder-b';
       await pool.query(
         'DELETE FROM leaf_whatsapp.accounts WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3',
         [tenantId, context.riverUserId, binding.accountId],
@@ -878,6 +926,697 @@ integration(
       );
       expect(send).toHaveBeenCalledTimes(1);
     });
+    test('confirmed failed message survives a reload and dismissal keeps its send fence', async () => {
+      const command = input({ text: 'Synthetic failed message' });
+      await expect(
+        service.send(binding, command, authorize, async () => {
+          throw new FoundationError('WHATSAPP_CONNECTION_UNAVAILABLE');
+        }),
+      ).rejects.toThrow('WHATSAPP_CONNECTION_UNAVAILABLE');
+      const instance = app();
+      const path = `/accounts/${binding.accountId}/failed-sends`;
+      const listed = await request(instance).get(path).set(headers()).query({ chatId }).expect(200);
+      expect(listed.body.items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            clientRequestId: command.clientRequestId,
+            chatId,
+            text: command.text,
+          }),
+        ]),
+      );
+      await request(instance)
+        .delete(`${path}/${command.clientRequestId}`)
+        .set(headers())
+        .query({ chatId })
+        .expect(200);
+      const after = await request(instance).get(path).set(headers()).query({ chatId }).expect(200);
+      expect(after.body.items).toEqual([]);
+      expect(await service.status(binding, command.clientRequestId, authorize)).toMatchObject({
+        status: 'rejected',
+      });
+      await expect(service.send(binding, command, authorize, async () => {})).rejects.toThrow(
+        'WHATSAPP_SEND_REJECTED',
+      );
+      expect(send).not.toHaveBeenCalled();
+    });
+    test('confirmed validation failure is persisted without dispatch', async () => {
+      const command = input({
+        text: 'Synthetic missing attachment',
+        attachment: { uploadId: randomUUID() },
+      });
+      await expect(service.send(binding, command, authorize, async () => {})).rejects.toThrow(
+        'WHATSAPP_UPLOAD_NOT_FOUND',
+      );
+      const listed = await request(app())
+        .get(`/accounts/${binding.accountId}/failed-sends`)
+        .set(headers())
+        .query({ chatId })
+        .expect(200);
+      expect(listed.body.items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            clientRequestId: command.clientRequestId,
+            text: command.text,
+            hasAttachment: true,
+          }),
+        ]),
+      );
+      expect(send).not.toHaveBeenCalled();
+      await expect(service.send(binding, command, authorize, async () => {})).rejects.toThrow(
+        'WHATSAPP_SEND_REJECTED',
+      );
+      await expect(
+        service.send(
+          binding,
+          input({ text: 'A different new message' }),
+          authorize,
+          async () => {},
+        ),
+      ).resolves.toMatchObject({ status: 'sent' });
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+    test('a failed reply retains its reply reference for a faithful retry', async () => {
+      const command = input({
+        text: 'Synthetic reply',
+        replyTo: { messageId: 'missing-reply' },
+      });
+      await expect(service.send(binding, command, authorize, async () => {})).rejects.toThrow(
+        'WHATSAPP_REPLY_NOT_FOUND',
+      );
+      const listed = await request(app())
+        .get(`/accounts/${binding.accountId}/failed-sends`)
+        .set(headers())
+        .query({ chatId })
+        .expect(200);
+      expect(listed.body.items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            clientRequestId: command.clientRequestId,
+            text: command.text,
+            replyTo: command.replyTo,
+          }),
+        ]),
+      );
+      expect(send).not.toHaveBeenCalled();
+    });
+    test('an uncertain send is not listed or dismissible as a confirmed failure', async () => {
+      const command = input({ text: 'Synthetic uncertain message' });
+      send.mockImplementationOnce(async (_binding, _input, beforeSpawn) => {
+        await beforeSpawn();
+        throw new Error('SYNTHETIC_PROVIDER_UNKNOWN');
+      });
+      await expect(service.send(binding, command, authorize, async () => {})).rejects.toThrow(
+        'WHATSAPP_SEND_UNCERTAIN',
+      );
+      const instance = app();
+      const path = `/accounts/${binding.accountId}/failed-sends`;
+      const listed = await request(instance).get(path).set(headers()).query({ chatId }).expect(200);
+      expect(listed.body.items).toEqual([]);
+      await request(instance)
+        .delete(`${path}/${command.clientRequestId}`)
+        .set(headers())
+        .query({ chatId })
+        .expect(404);
+      expect(await service.status(binding, command.clientRequestId, authorize)).toMatchObject({
+        status: 'uncertain',
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+    test('failed-send history is paged without losing or repeating entries', async () => {
+      await pool.query(
+        `INSERT INTO leaf_whatsapp.manual_sends
+         (tenant_id,river_user_id,account_id,client_request_id,chat_id,input_hash,
+          source_account_ref,state,error_code,rejected_at,rejected_snapshot)
+         SELECT $1,$2,$3,gen_random_uuid(),$4,'synthetic',$5,'rejected','SYNTHETIC',
+                clock_timestamp(),'{"text":"synthetic","hasAttachment":false}'::jsonb
+         FROM generate_series(1,101)`,
+        [tenantId, binding.riverUserId, binding.accountId, chatId, binding.storePath],
+      );
+      const instance = app();
+      const path = `/accounts/${binding.accountId}/failed-sends`;
+      const first = await request(instance).get(path).set(headers()).query({ chatId }).expect(200);
+      expect(first.body.items).toHaveLength(100);
+      expect(first.body.nextCursor).toEqual(expect.any(String));
+      const second = await request(instance)
+        .get(path)
+        .set(headers())
+        .query({ chatId, cursor: first.body.nextCursor })
+        .expect(200);
+      expect(second.body.items).toHaveLength(1);
+      expect(second.body.nextCursor).toBeNull();
+      expect(
+        new Set(
+          [...first.body.items, ...second.body.items].map(
+            (item: { clientRequestId: string }) => item.clientRequestId,
+          ),
+        ).size,
+      ).toBe(101);
+    });
+    test('post-fence failure before dispatch reports confirmed failure without blocking a new message', async () => {
+      send.mockImplementationOnce(async () => {
+        throw new FoundationError('WHATSAPP_CONNECTION_NOT_READY');
+      });
+      const original = input({ text: 'Not dispatched' });
+      const response = await request(app())
+        .post(`/accounts/${binding.accountId}/send`)
+        .set(headers())
+        .send(original)
+        .expect(409);
+      expect(response.body).toMatchObject({
+        error_code: 'WHATSAPP_CONNECTION_NOT_READY',
+        retry_allowed: true,
+        write_allowed: false,
+      });
+      expect((await service.failedSends(binding, chatId, authorize)).items).toMatchObject([
+        { clientRequestId: original.clientRequestId, text: original.text },
+      ]);
+      await expect(
+        service.send(binding, input({ text: 'A new message' }), authorize, async () => {}),
+      ).resolves.toMatchObject({ status: 'sent' });
+    });
+    test('explicit retry dispatches once and resolves only the original failed message', async () => {
+      const original = input({ text: 'Retry this message' });
+      await expect(
+        service.send(binding, original, authorize, async () => {
+          throw new FoundationError('WHATSAPP_CONNECTION_UNAVAILABLE');
+        }),
+      ).rejects.toThrow('WHATSAPP_CONNECTION_UNAVAILABLE');
+      const retry = input({ text: original.text, retryOfRequestId: original.clientRequestId });
+      await expect(
+        service.send(binding, { ...retry, text: 'Changed message' }, authorize, async () => {}),
+      ).rejects.toThrow('WHATSAPP_FAILED_RETRY_UNAVAILABLE');
+      await expect(service.send(binding, retry, authorize, async () => {})).resolves.toMatchObject({
+        status: 'sent',
+      });
+      expect((await service.failedSends(binding, chatId, authorize)).items).toEqual([]);
+      await expect(
+        service.send(
+          binding,
+          input({ text: original.text, retryOfRequestId: original.clientRequestId }),
+          authorize,
+          async () => {},
+        ),
+      ).rejects.toThrow('WHATSAPP_FAILED_RETRY_UNAVAILABLE');
+      const staleRetry = await request(app())
+        .post(`/accounts/${binding.accountId}/send`)
+        .set(headers())
+        .send(input({ text: original.text, retryOfRequestId: original.clientRequestId }))
+        .expect(409);
+      expect(staleRetry.body).toMatchObject({
+        error_code: 'WHATSAPP_FAILED_RETRY_UNAVAILABLE',
+        not_dispatched: true,
+      });
+      expect(staleRetry.body).not.toHaveProperty('retry_allowed');
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+    test('an uncertain explicit retry does not block a different new message', async () => {
+      const original = input({ text: 'Retry once' });
+      await expect(
+        service.send(binding, original, authorize, async () => {
+          throw new FoundationError('WHATSAPP_CONNECTION_UNAVAILABLE');
+        }),
+      ).rejects.toThrow('WHATSAPP_CONNECTION_UNAVAILABLE');
+      send.mockImplementationOnce(async (_binding, _input, beforeSpawn) => {
+        await beforeSpawn();
+        throw new Error('External provider response lost');
+      });
+      await expect(
+        service.send(
+          binding,
+          input({ text: original.text, retryOfRequestId: original.clientRequestId }),
+          authorize,
+          async () => {},
+        ),
+      ).rejects.toThrow('WHATSAPP_SEND_UNCERTAIN');
+      expect((await service.failedSends(binding, chatId, authorize)).items).toMatchObject([
+        { clientRequestId: original.clientRequestId, retryPending: true },
+      ]);
+      await expect(
+        service.send(
+          binding,
+          input({ text: original.text, retryOfRequestId: original.clientRequestId }),
+          authorize,
+          async () => {},
+        ),
+      ).rejects.toThrow('WHATSAPP_FAILED_RETRY_UNAVAILABLE');
+      await expect(
+        service.send(binding, input({ text: 'A different message' }), authorize, async () => {}),
+      ).resolves.toMatchObject({ status: 'sent' });
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+    test('attachment retry accepts the original bytes and rejects another file', async () => {
+      const originalUpload = await stage();
+      const original = input({ attachment: { uploadId: originalUpload.uploadId } });
+      await expect(
+        service.send(binding, original, authorize, async () => {
+          throw new FoundationError('WHATSAPP_CONNECTION_UNAVAILABLE');
+        }),
+      ).rejects.toThrow('WHATSAPP_CONNECTION_UNAVAILABLE');
+      expect((await service.failedSends(binding, chatId, authorize)).items).toMatchObject([
+        { clientRequestId: original.clientRequestId, attachmentFilename: 'document.pdf' },
+      ]);
+      const wrong = await stage(chatId, Buffer.concat([bytes, Buffer.from('\n% different')]));
+      await expect(
+        service.send(
+          binding,
+          input({
+            retryOfRequestId: original.clientRequestId,
+            attachment: { uploadId: wrong.uploadId },
+          }),
+          authorize,
+          async () => {},
+        ),
+      ).rejects.toThrow('WHATSAPP_FAILED_RETRY_UNAVAILABLE');
+      const same = await stage();
+      await expect(
+        service.send(
+          binding,
+          input({
+            retryOfRequestId: original.clientRequestId,
+            attachment: { uploadId: same.uploadId },
+          }),
+          authorize,
+          async () => {},
+        ),
+      ).resolves.toMatchObject({ status: 'sent' });
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+    test('a legacy failed attachment without a digest cannot be retried as the original', async () => {
+      const originalUpload = await stage();
+      const original = input({ attachment: { uploadId: originalUpload.uploadId } });
+      await expect(
+        service.send(binding, original, authorize, async () => {
+          throw new FoundationError('WHATSAPP_CONNECTION_UNAVAILABLE');
+        }),
+      ).rejects.toThrow('WHATSAPP_CONNECTION_UNAVAILABLE');
+      await pool.query(
+        `UPDATE leaf_whatsapp.manual_sends
+         SET rejected_snapshot = rejected_snapshot - 'attachmentSha256'
+         WHERE tenant_id=$1 AND client_request_id=$2`,
+        [tenantId, original.clientRequestId],
+      );
+      const selected = await stage();
+      await expect(
+        service.send(
+          binding,
+          input({
+            retryOfRequestId: original.clientRequestId,
+            attachment: { uploadId: selected.uploadId },
+          }),
+          authorize,
+          async () => {},
+        ),
+      ).rejects.toThrow('WHATSAPP_FAILED_RETRY_UNAVAILABLE');
+      expect(send).not.toHaveBeenCalled();
+      await expect(
+        service.send(binding, input({ text: 'A separate message' }), authorize, async () => {}),
+      ).resolves.toMatchObject({ status: 'sent' });
+    });
+    test('retry cannot bypass an older uncertain attachment fence', async () => {
+      const rootUpload = await stage();
+      const original = input({ attachment: { uploadId: rootUpload.uploadId } });
+      await expect(
+        service.send(binding, original, authorize, async () => {
+          throw new FoundationError('WHATSAPP_CONNECTION_UNAVAILABLE');
+        }),
+      ).rejects.toThrow('WHATSAPP_CONNECTION_UNAVAILABLE');
+      const oldUpload = await stage();
+      const oldAttempt = input({ attachment: { uploadId: oldUpload.uploadId } });
+      send.mockImplementationOnce(async (_binding, _input, beforeSpawn) => {
+        await beforeSpawn();
+        throw new Error('External provider response lost');
+      });
+      await expect(service.send(binding, oldAttempt, authorize, async () => {})).rejects.toThrow(
+        'WHATSAPP_SEND_UNCERTAIN',
+      );
+      await pool.query(
+        'UPDATE leaf_whatsapp.manual_sends SET content_hash=NULL WHERE tenant_id=$1 AND client_request_id=$2',
+        [tenantId, oldAttempt.clientRequestId],
+      );
+      const duplicate = await stage();
+      await expect(
+        service.send(
+          binding,
+          input({
+            retryOfRequestId: original.clientRequestId,
+            attachment: { uploadId: duplicate.uploadId },
+          }),
+          authorize,
+          async () => {},
+        ),
+      ).rejects.toThrow('WHATSAPP_SEND_DUPLICATE_UNCERTAIN');
+      const distinct = await stage(chatId, Buffer.concat([bytes, Buffer.from('\n% distinct')]));
+      await expect(
+        service.send(
+          binding,
+          input({
+            retryOfRequestId: original.clientRequestId,
+            attachment: { uploadId: distinct.uploadId },
+          }),
+          authorize,
+          async () => {},
+        ),
+      ).rejects.toThrow('WHATSAPP_FAILED_RETRY_UNAVAILABLE');
+      const newUpload = await stage(chatId, Buffer.concat([bytes, Buffer.from('\n% distinct')]));
+      await expect(
+        service.send(
+          binding,
+          input({ attachment: { uploadId: newUpload.uploadId } }),
+          authorize,
+          async () => {},
+        ),
+      ).resolves.toMatchObject({ status: 'sent' });
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+    test('a failed message permits only one unresolved retry and stays resolved after acknowledgement', async () => {
+      const command = input({ text: 'Synthetic failed message' });
+      await expect(
+        service.send(binding, command, authorize, async () => {
+          throw new FoundationError('WHATSAPP_CONNECTION_UNAVAILABLE');
+        }),
+      ).rejects.toThrow('WHATSAPP_CONNECTION_UNAVAILABLE');
+      const retryScope = {
+        tenantId,
+        storageOwnerId: binding.riverUserId,
+        accountId: binding.accountId,
+        sourceAccountRef: binding.storePath,
+        chatId,
+        actorUserId: null,
+      };
+      const retryId = randomUUID();
+      const first = await pool.connect();
+      const second = await pool.connect();
+      try {
+        await first.query('BEGIN');
+        await second.query('BEGIN');
+        expect(await lockWhatsAppFailedRetry(first, retryScope, command.clientRequestId)).toBe(
+          'available',
+        );
+        await first.query(
+          `INSERT INTO leaf_whatsapp.manual_sends
+           (tenant_id,river_user_id,account_id,client_request_id,chat_id,input_hash,source_account_ref,state)
+           VALUES ($1,$2,$3,$4,$5,'synthetic',$6,'dispatching')`,
+          [tenantId, binding.riverUserId, binding.accountId, retryId, chatId, binding.storePath],
+        );
+        expect(
+          await linkWhatsAppFailedRetry(first, retryScope, command.clientRequestId, retryId),
+        ).toBe(true);
+        const competing = lockWhatsAppFailedRetry(second, retryScope, command.clientRequestId);
+        await first.query('COMMIT');
+        expect(await competing).toBe('pending');
+        await second.query('COMMIT');
+        expect(
+          await lockWhatsAppFailedRetry(
+            first,
+            { ...retryScope, actorUserId: 'different-user' },
+            command.clientRequestId,
+          ),
+        ).toBe('not_found');
+        await pool.query(
+          `UPDATE leaf_whatsapp.manual_sends SET state='uncertain'
+           WHERE tenant_id=$1 AND client_request_id=$2`,
+          [tenantId, retryId],
+        );
+        expect(await lockWhatsAppFailedRetry(first, retryScope, command.clientRequestId)).toBe(
+          'pending',
+        );
+        await pool.query(
+          `UPDATE leaf_whatsapp.manual_sends SET state='sent',provider_message_id='synthetic',
+           acknowledged_at=clock_timestamp(),provider_history='stored'
+           WHERE tenant_id=$1 AND client_request_id=$2`,
+          [tenantId, retryId],
+        );
+        await first.query('BEGIN');
+        expect(
+          await resolveWhatsAppFailedRetry(first, retryScope, command.clientRequestId, retryId),
+        ).toBe(true);
+        await first.query('COMMIT');
+        expect((await service.failedSends(binding, chatId, authorize)).items).toEqual([]);
+        expect(await service.status(binding, command.clientRequestId, authorize)).toMatchObject({
+          status: 'rejected',
+        });
+      } finally {
+        await first.query('ROLLBACK');
+        await second.query('ROLLBACK');
+        first.release();
+        second.release();
+      }
+    });
+    test.each([false, true])(
+      'a second upload of an uncertain attachment is blocked (legacy=%s)',
+      async (legacy) => {
+        const original = await stage();
+        const command = input({ attachment: { uploadId: original.uploadId } });
+        send.mockImplementationOnce(async (_binding, _input, beforeSpawn) => {
+          await beforeSpawn();
+          throw new Error('External provider response lost');
+        });
+        await expect(service.send(binding, command, authorize, async () => {})).rejects.toThrow(
+          'WHATSAPP_SEND_UNCERTAIN',
+        );
+        if (legacy)
+          await pool.query(
+            'UPDATE leaf_whatsapp.manual_sends SET content_hash=NULL WHERE tenant_id=$1 AND client_request_id=$2',
+            [tenantId, command.clientRequestId],
+          );
+        const duplicate = await stage();
+        expect(duplicate.uploadId).not.toBe(original.uploadId);
+        expect(duplicate.sha256).toBe(original.sha256);
+        await expect(
+          new WhatsAppManualSend(pool, provider, uploads).send(
+            binding,
+            input({ attachment: { uploadId: duplicate.uploadId } }),
+            authorize,
+            async () => {},
+          ),
+        ).rejects.toThrow('WHATSAPP_SEND_DUPLICATE_UNCERTAIN');
+        expect(send).toHaveBeenCalledTimes(1);
+        const distinct = await stage(chatId, Buffer.concat([bytes, Buffer.from('\n% distinct')]));
+        expect(distinct.sha256).not.toBe(original.sha256);
+        await expect(
+          service.send(
+            binding,
+            input({ attachment: { uploadId: distinct.uploadId } }),
+            authorize,
+            async () => {},
+          ),
+        ).resolves.toMatchObject({ status: 'sent' });
+        expect(send).toHaveBeenCalledTimes(2);
+      },
+    );
+    test.each([false, true])(
+      'expired uncertain attachment retains duplicate protection (legacy=%s)',
+      async (legacy) => {
+        const original = await stage();
+        const command = input({ attachment: { uploadId: original.uploadId } });
+        send.mockImplementationOnce(async (_binding, _input, beforeSpawn) => {
+          await beforeSpawn();
+          throw new Error('External provider response lost');
+        });
+        await expect(service.send(binding, command, authorize, async () => {})).rejects.toThrow(
+          'WHATSAPP_SEND_UNCERTAIN',
+        );
+        if (legacy)
+          await pool.query(
+            'UPDATE leaf_whatsapp.manual_sends SET content_hash=NULL WHERE tenant_id=$1 AND client_request_id=$2',
+            [tenantId, command.clientRequestId],
+          );
+        await pool.query(
+          "UPDATE leaf_whatsapp.uploads SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND upload_id=$2",
+          [tenantId, original.uploadId],
+        );
+        await uploads.cleanupExpired(binding, authorize);
+        await expect(readFile(join(root, original.uploadId, 'payload'))).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+        const duplicate = await stage();
+        await expect(
+          service.send(
+            binding,
+            input({ attachment: { uploadId: duplicate.uploadId } }),
+            authorize,
+            async () => {},
+          ),
+        ).rejects.toThrow('WHATSAPP_SEND_DUPLICATE_UNCERTAIN');
+        expect(send).toHaveBeenCalledTimes(1);
+        const distinct = await stage(chatId, Buffer.concat([bytes, Buffer.from('\n% distinct')]));
+        await expect(
+          service.send(
+            binding,
+            input({ attachment: { uploadId: distinct.uploadId } }),
+            authorize,
+            async () => {},
+          ),
+        ).resolves.toMatchObject({ status: 'sent' });
+        expect(send).toHaveBeenCalledTimes(2);
+      },
+    );
+    test('upload bootstrap upgrades an existing send ledger before cleanup', async () => {
+      await pool.query(
+        'ALTER TABLE leaf_whatsapp.manual_sends DROP COLUMN content_hash, DROP COLUMN legacy_upload_id, DROP COLUMN legacy_upload_sha256',
+      );
+      try {
+        await uploads.bootstrap();
+        const columns = await pool.query<{ column_name: string }>(
+          `SELECT column_name FROM information_schema.columns
+           WHERE table_schema='leaf_whatsapp' AND table_name='manual_sends'
+             AND column_name IN ('content_hash','legacy_upload_id','legacy_upload_sha256')`,
+        );
+        expect(columns.rows.map(({ column_name }) => column_name).sort()).toEqual([
+          'content_hash',
+          'legacy_upload_id',
+          'legacy_upload_sha256',
+        ]);
+      } finally {
+        await uploads.bootstrap();
+      }
+    });
+    test('cleanup upgrades a ledger created after upload bootstrap', async () => {
+      const receipt = await stage();
+      await pool.query(
+        "UPDATE leaf_whatsapp.uploads SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND upload_id=$2",
+        [tenantId, receipt.uploadId],
+      );
+      await pool.query(
+        'ALTER TABLE leaf_whatsapp.manual_sends DROP COLUMN content_hash, DROP COLUMN legacy_upload_id, DROP COLUMN legacy_upload_sha256',
+      );
+      try {
+        expect(await uploads.cleanupExpired(binding, authorize)).toBe(1);
+        await expect(readFile(join(root, receipt.uploadId, 'payload'))).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+      } finally {
+        await uploads.bootstrap();
+      }
+    });
+    test('concurrent cleanup upgrades missing ledger columns without deadlock', async () => {
+      const first = await stage();
+      const second = await stage();
+      await pool.query(
+        "UPDATE leaf_whatsapp.uploads SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND upload_id=ANY($2::uuid[])",
+        [tenantId, [first.uploadId, second.uploadId]],
+      );
+      await pool.query(
+        'ALTER TABLE leaf_whatsapp.manual_sends DROP COLUMN content_hash, DROP COLUMN legacy_upload_id, DROP COLUMN legacy_upload_sha256',
+      );
+      const barrier = createOverlapBarrier(2);
+      let firstCalls = 0;
+      const authorizeTogether = async (client: PoolClient) => {
+        await authorize(client);
+        if (firstCalls < 2) {
+          firstCalls++;
+          await client.query("SET LOCAL lock_timeout='3s'");
+          await barrier.wait();
+        }
+      };
+      try {
+        const results = await Promise.all([
+          uploads.cleanupExpired(binding, authorizeTogether),
+          uploads.cleanupExpired(binding, authorizeTogether),
+        ]);
+        expect(results[0] + results[1]).toBe(2);
+      } finally {
+        await uploads.bootstrap();
+      }
+    });
+    test.each([false, true])(
+      'manual and AI photo identities share the legacy fence (AI first=%s)',
+      async (aiFirst) => {
+        const png = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7V8AAAAASUVORK5CYII=',
+          'base64',
+        );
+        const stageImage = async () => {
+          const id = await uploads.begin(binding, authorize);
+          await uploads.receive(id, Readable.from([png]));
+          return uploads.finish(binding, id, chatId, 'photo.png', authorize);
+        };
+        const first = await stageImage();
+        const stableIdentity = createHash('sha256')
+          .update(JSON.stringify([first.mimeType, first.byteLength, first.sha256]))
+          .digest('hex');
+        send.mockImplementationOnce(async (_binding, _input, beforeSpawn) => {
+          await beforeSpawn();
+          throw new Error('External provider response lost');
+        });
+        const original = input({ attachment: { uploadId: first.uploadId } });
+        await expect(
+          service.send(
+            binding,
+            original,
+            authorize,
+            async () => {},
+            undefined,
+            undefined,
+            aiFirst ? stableIdentity : undefined,
+          ),
+        ).rejects.toThrow('WHATSAPP_SEND_UNCERTAIN');
+        await pool.query(
+          'UPDATE leaf_whatsapp.manual_sends SET content_hash=NULL WHERE tenant_id=$1 AND client_request_id=$2',
+          [tenantId, original.clientRequestId],
+        );
+        const second = await stageImage();
+        await expect(
+          service.send(
+            binding,
+            input({ attachment: { uploadId: second.uploadId } }),
+            authorize,
+            async () => {},
+            undefined,
+            undefined,
+            aiFirst ? undefined : stableIdentity,
+          ),
+        ).rejects.toThrow('WHATSAPP_SEND_DUPLICATE_UNCERTAIN');
+        expect(send).toHaveBeenCalledTimes(1);
+      },
+    );
+    test('concurrent uploads of identical bytes dispatch at most once across service instances', async () => {
+      const first = await stage();
+      const second = await stage();
+      let release!: () => void;
+      let started!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const dispatched = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      send.mockImplementationOnce(async (_binding, command, beforeSpawn) => {
+        await beforeSpawn();
+        started();
+        await pending;
+        return { id: 'external-provider-ack', to: command.chatId, providerHistory: 'stored' };
+      });
+      const sending = service.send(
+        binding,
+        input({ attachment: { uploadId: first.uploadId } }),
+        authorize,
+        async () => {},
+      );
+      const competing = new WhatsAppManualSend(pool, provider, uploads).send(
+        binding,
+        input({ attachment: { uploadId: second.uploadId } }),
+        authorize,
+        async () => {},
+      );
+      const outcomes = [sending, competing].map((promise) =>
+        promise.then(
+          () => 'sent',
+          (error: Error) => error.message,
+        ),
+      );
+      await dispatched;
+      try {
+        await expect(Promise.race(outcomes)).resolves.toContain(
+          'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
+        );
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        release();
+        await Promise.all(outcomes);
+      }
+    });
     test('owner/account/chat/UUID/expiry scope fails closed before provider launch', async () => {
       const receipt = await stage();
       const forged = { ...binding, riverUserId: randomUUID() };
@@ -910,7 +1649,7 @@ integration(
       expect(send).not.toHaveBeenCalled();
     });
     test.each(['absent', 'expired', 'changed', 'unsafe', 'unsupported'])(
-      'pre-ledger attachment validation %s supplies explicit retry proof and creates no send ledger',
+      'pre-dispatch attachment validation %s never sends and retains only eligible failures',
       async (kind) => {
         const receipt = await stage();
         const payload = join(root, receipt.uploadId, 'payload');
@@ -947,14 +1686,29 @@ integration(
           retry_allowed: true,
         });
         const ledger = await pool.query(
-          'SELECT client_request_id FROM leaf_whatsapp.manual_sends WHERE tenant_id=$1 AND client_request_id=$2',
+          'SELECT state,rejected_snapshot FROM leaf_whatsapp.manual_sends WHERE tenant_id=$1 AND client_request_id=$2',
           [tenantId, command.clientRequestId],
         );
-        expect(ledger.rowCount).toBe(0);
+        expect(ledger.rowCount).toBe(1);
+        expect(ledger.rows[0]).toMatchObject({
+          state: 'rejected',
+          rejected_snapshot: { text: command.text, hasAttachment: true },
+        });
         expect(send).not.toHaveBeenCalled();
       },
     );
-    test('the same upload validation after the committed fence never supplies retry proof', async () => {
+    test('a missing upload configuration retains the confirmed failed message', async () => {
+      const command = input({ attachment: { uploadId: randomUUID() } });
+      const unconfigured = new WhatsAppManualSend(pool, provider);
+      await expect(unconfigured.send(binding, command, authorize, async () => {})).rejects.toThrow(
+        'WHATSAPP_UPLOAD_CONFIG_INVALID',
+      );
+      expect((await unconfigured.failedSends(binding, chatId, authorize)).items).toMatchObject([
+        { clientRequestId: command.clientRequestId, text: command.text, hasAttachment: true },
+      ]);
+      expect(send).not.toHaveBeenCalled();
+    });
+    test('post-fence upload validation supplies retry proof only before provider dispatch', async () => {
       const receipt = await stage();
       const command = input({ attachment: { uploadId: receipt.uploadId } });
       send.mockImplementationOnce(async (_binding, _input, beforeSpawn) => {
@@ -968,7 +1722,7 @@ integration(
         .send(command)
         .expect(409);
       expect(response.body.error_code).toBe('WHATSAPP_UPLOAD_CHANGED');
-      expect(response.body).not.toHaveProperty('retry_allowed');
+      expect(response.body.retry_allowed).toBe(true);
       expect(await service.status(binding, command.clientRequestId, authorize)).toMatchObject({
         status: 'rejected',
       });

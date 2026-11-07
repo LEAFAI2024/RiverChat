@@ -1,19 +1,19 @@
 import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
-import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import type { WhatsAppMessage, WhatsAppSendRequest } from 'librechat-data-provider';
 import type { WhatsAppSendProvider } from './sendProvider';
 import type { WhatsAppBinding } from './types';
 import { readWhatsAppForwardSource } from './forward';
-import { canonicalWhatsAppSource } from './bindings';
 import { FoundationError } from '../foundation/types';
-import { WhatsAppManualSend } from './send';
 import { createWhatsAppSendRouter } from './sendHttp';
+import { canonicalWhatsAppSource } from './bindings';
+import { WhatsAppManualSend } from './send';
 import { WhatsAppStore } from './store';
 
 const sourceChat = '60111@s.whatsapp.net';
@@ -225,6 +225,60 @@ integration('forward durable ledger and HTTP using isolated PostgreSQL', () => {
         ready,
       ),
     ).rejects.toThrow('WHATSAPP_SEND_IDEMPOTENCY_CONFLICT');
+  });
+  test('a failed forward retains its source and retries only the unchanged approved preview', async () => {
+    const command = input();
+    await expect(
+      service.send(binding, command, authorize, async () => {
+        throw new FoundationError('WHATSAPP_CONNECTION_NOT_READY');
+      }),
+    ).rejects.toThrow('WHATSAPP_CONNECTION_NOT_READY');
+    expect((await service.failedSends(binding, targetChat, authorize)).items).toMatchObject([
+      { clientRequestId: command.clientRequestId, forward: command.forward },
+    ]);
+    updateSource("UPDATE messages SET text='Changed',display_text='Changed'");
+    await expect(
+      service.send(
+        binding,
+        { ...command, clientRequestId: randomUUID(), retryOfRequestId: command.clientRequestId },
+        authorize,
+        ready,
+      ),
+    ).rejects.toThrow('WHATSAPP_FORWARD_SOURCE_CHANGED');
+    expect(send).toHaveBeenCalledTimes(0);
+    updateSource(
+      "UPDATE messages SET text='Original source text',display_text='Original source text'",
+    );
+    await expect(
+      service.send(
+        binding,
+        { ...command, clientRequestId: randomUUID(), retryOfRequestId: command.clientRequestId },
+        authorize,
+        ready,
+      ),
+    ).resolves.toMatchObject({ status: 'sent' });
+    expect((await service.failedSends(binding, targetChat, authorize)).items).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  test('an uncertain forward blocks a changed preview of the same source', async () => {
+    const originalAttempt = input();
+    send.mockImplementationOnce(async (_binding, _input, beforeSpawn) => {
+      await beforeSpawn();
+      throw new Error('provider acknowledgement unavailable');
+    });
+    await expect(service.send(binding, originalAttempt, authorize, ready)).rejects.toThrow(
+      'WHATSAPP_SEND_UNCERTAIN',
+    );
+    updateSource("UPDATE messages SET text='Changed',display_text='Changed'");
+    await capture({ ...original(), text: 'Changed' });
+    const changedAttempt = input();
+    expect(changedAttempt.forward?.previewFingerprint).not.toBe(
+      originalAttempt.forward?.previewFingerprint,
+    );
+    await expect(service.send(binding, changedAttempt, authorize, ready)).rejects.toThrow(
+      'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
+    );
+    expect(send).toHaveBeenCalledTimes(1);
   });
   test.each(['image', 'document'])(
     'forwards the original %s source instead of reuploading or copying text',

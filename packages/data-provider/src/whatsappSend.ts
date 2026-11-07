@@ -5,12 +5,34 @@ export interface WhatsAppSendRequest {
   chatId: string;
   text: string;
   clientRequestId: string;
+  /** Explicit retry of a confirmed failed message; never an automatic resend. */
+  retryOfRequestId?: string;
   /** Server-issued approval proof; omit for ordinary manual sends. */
   approvedReply?: { approvalId: string; conversationId: string; assistantMessageId: string };
   replyTo?: { messageId: string; senderId?: string };
   mentions?: string[];
   attachment?: { uploadId: string; voice?: true };
   forward?: WhatsAppForwardSource;
+}
+
+export interface WhatsAppFailedSend {
+  clientRequestId: string;
+  chatId: string;
+  text: string;
+  hasAttachment: boolean;
+  retryPending: boolean;
+  voice?: true;
+  attachmentFilename?: string;
+  attachmentRetryUnavailable?: true;
+  forward?: WhatsAppForwardSource;
+  replyTo?: WhatsAppSendRequest['replyTo'];
+  mentions?: string[];
+  rejectedAt: string;
+}
+
+export interface WhatsAppFailedSendPage {
+  items: WhatsAppFailedSend[];
+  nextCursor: string | null;
 }
 
 /** Source belongs to the authenticated owner and the account in the request URL. */

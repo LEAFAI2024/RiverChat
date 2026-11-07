@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { AtSign, Camera, Paperclip, Plus, X } from 'lucide-react';
 import { Button, DropdownPopup, Input, Label } from '@librechat/client';
+import { AtSign, Camera, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 import CameraCaptureDialog from '~/components/Chat/Input/Composer/CameraCaptureDialog';
 import { useWhatsAppGroupInfo } from '~/data-provider/Leaf/whatsappGroup';
@@ -77,13 +77,15 @@ export function FileStrip({
         {file.name}
       </span>
       <Button
+        type="button"
         variant="ghost"
         size="icon-sm"
         disabled={disabled}
         onClick={remove}
         aria-label={localize('com_ui_whatsapp_file_remove')}
+        title={localize('com_ui_whatsapp_file_remove')}
       >
-        <X aria-hidden="true" className="size-4" />
+        <Trash2 aria-hidden="true" className="size-4" />
       </Button>
     </div>
   );

@@ -19,6 +19,19 @@ export {
   matchesWhatsAppSendActor,
 } from './methods/whatsappCapture';
 export type { WhatsAppManualActorScope } from './methods/whatsappCapture';
+export {
+  bootstrapWhatsAppFailedSends,
+  hasWhatsAppFailedSendChat,
+  listWhatsAppFailedSends,
+  dismissWhatsAppFailedSend,
+  saveWhatsAppFailedSnapshot,
+  insertWhatsAppPreDispatchFailure,
+  lockWhatsAppFailedRetry,
+  matchesWhatsAppFailedRetryAttachment,
+  linkWhatsAppFailedRetry,
+  resolveWhatsAppFailedRetry,
+} from './methods/whatsappFailedSend';
+export type { WhatsAppFailedSendScope, WhatsAppFailedSendRow } from './methods/whatsappFailedSend';
 export { createRcAccountStore } from './methods/rcAccounts';
 export type {
   RcAccount,

@@ -126,17 +126,17 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
           )}
           {message && (
             <div className="border-border-medium min-w-0 space-y-1 border-l-2 pl-2">
-              <p className="text-text-secondary break-all text-xs">
+              <p className="text-text-secondary text-xs break-all">
                 {message.senderName ?? message.senderId ?? message.chatId} ·{' '}
                 <time dateTime={message.timestamp}>
                   {new Date(message.timestamp).toLocaleString()}
                 </time>
               </p>
-              <p className="line-clamp-3 whitespace-pre-wrap break-words">
+              <p className="line-clamp-3 break-words whitespace-pre-wrap">
                 {message.text ?? message.media?.caption}
               </p>
               {message.media && (
-                <p className="break-all text-xs">
+                <p className="text-xs break-all">
                   {message.media.filename ??
                     localize('com_ui_whatsapp_attachment', { type: message.media.type })}
                 </p>
@@ -175,7 +175,7 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
                     <Button
                       variant="row-action"
                       size="row"
-                      className="w-full justify-start whitespace-normal text-left"
+                      className="w-full justify-start text-left whitespace-normal"
                       onClick={() => setTarget(chat)}
                     >
                       <span className="truncate">{chat.title ?? chat.id}</span>
@@ -203,7 +203,7 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
                 <Button
                   variant="ghost"
                   size="sm"
-                  disabled={frozen}
+                  disabled={send.isLoading || accepted}
                   onClick={() => setTarget(undefined)}
                 >
                   {localize('com_ui_whatsapp_forward_change')}
@@ -228,12 +228,7 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
               )}
               {accepted && <p role="status">{localize('com_ui_whatsapp_send_ack')}</p>}
               {send.unresolved && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <p role="alert">{localize('com_ui_whatsapp_send_uncertain_compact')}</p>
-                  <Button variant="link" size="sm" disabled={send.isLoading} onClick={send.recover}>
-                    {localize('com_ui_whatsapp_send_check')}
-                  </Button>
-                </div>
+                <p role="alert">{localize('com_ui_whatsapp_send_uncertain_compact')}</p>
               )}
               {send.data?.status === 'rejected' && (
                 <p role="alert">{localize('com_ui_whatsapp_send_rejected')}</p>

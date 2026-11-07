@@ -90,6 +90,7 @@ import type { ScheduleMCPConsentView, ConfirmScheduleMCPConsent } from './types/
 import type { NotebookDailyInput, NotebookDailyResult } from './notebook';
 import type { TodoInput, TodoEdit, TodoItem, TodoPage } from './todo';
 import type { WhatsAppCompanySetup } from './whatsappSetup';
+import type { WhatsAppFailedSendPage } from './whatsappSend';
 import type { TFileConfig } from './file-config';
 import type * as tl from './types/tools';
 import type * as t from './types';
@@ -170,6 +171,23 @@ export async function getWhatsAppCompanySetup(): Promise<WhatsAppCompanySetup> {
     throw new Error('WHATSAPP_COMPANY_SETUP_INVALID');
   }
   return parsed.data;
+}
+
+export function getWhatsAppFailedSends(
+  accountId: string,
+  chatId: string,
+  cursor?: string,
+  signal?: AbortSignal,
+): Promise<WhatsAppFailedSendPage> {
+  return request.get(endpoints.whatsappFailedSends(accountId, chatId, cursor), { signal });
+}
+
+export function dismissWhatsAppFailedSend(
+  accountId: string,
+  chatId: string,
+  requestId: string,
+): Promise<{ success: true }> {
+  return request.delete(endpoints.whatsappFailedSend(accountId, chatId, requestId));
 }
 import * as s from './schemas';
 import * as r from './roles';

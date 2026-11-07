@@ -190,7 +190,7 @@ function mount(
 async function ready() {
   const input = screen.getByRole('textbox', { name: 'Message' });
   await waitFor(() => expect(input).toBeEnabled());
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Attach file' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add or search' })).toBeEnabled());
   return input;
 }
 
@@ -248,10 +248,7 @@ test('forward selects an actual recipient and only explicit confirmation sends t
   expect(confirm).toBeDisabled();
   fireEvent.click(confirm);
   expect(sendInputs).toHaveLength(1);
-  fireEvent.click(screen.getByRole('button', { name: 'Check send status' }));
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Check send status' })).toBeEnabled(),
-  );
+  expect(screen.queryByRole('button', { name: 'Check send status' })).not.toBeInTheDocument();
   expect(sendInputs).toHaveLength(1);
 });
 
@@ -578,16 +575,9 @@ test('expired staged image receipt is replaced before a new send', async () => {
     fireEvent.drop(input.closest('form')!, { dataTransfer: { files: [file] } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await expectToast(translation.com_ui_whatsapp_send_uncertain_compact);
-    fireEvent.click(screen.getByRole('button', { name: 'Check send status' }));
-    await waitFor(() =>
-      expect(fixture.calls.some((call) => call.path.includes('/sends/'))).toBe(true),
-    );
     now += 120_000;
     fireEvent.change(input, { target: { value: 'Updated caption' } });
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Send new message' })).toBeEnabled(),
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Send new message' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sendInputs).toHaveLength(2));
     expect(receipts).toBe(2);
     expect(sendInputs[1]).toMatchObject({
@@ -628,11 +618,7 @@ test('explicit Send stages one file, permits empty caption, and preserves file/q
   });
   expect(screen.getByText('only.txt')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Cancel reply' })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Check send status' }));
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Check send status' })).toBeEnabled(),
-  );
-  expect(screen.queryByRole('button', { name: 'Send new message' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   fireEvent.submit(input.closest('form')!);
   expect(writes()).toHaveLength(2);
 });
@@ -705,7 +691,33 @@ test('retries a DWG upload after a transient failure and sends the exact receipt
   expect(writes().filter((call) => call.path.split('?')[0].endsWith('/send'))).toHaveLength(1);
 });
 
-test('uncertain attachment cannot be resent via a new receipt; different bytes require upload confirmation then Send new', async () => {
+test('an unconfirmed photo can be removed and a new text sent with the normal button', async () => {
+  const file = new File(['photo bytes'], 'photo.png', { type: 'image/png' });
+  onWrite = (call, response) => {
+    if (call.path.endsWith('/uploads')) {
+      response.end(JSON.stringify(uploadResult(file.name, file.size, file.type)));
+      return;
+    }
+    response.statusCode = 503;
+    response.end(JSON.stringify({ error_code: 'ACK_UNKNOWN' }));
+  };
+  mount();
+  const input = await ready();
+  fireEvent.drop(input.closest('form')!, { dataTransfer: { files: [file] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await expectToast(translation.com_ui_whatsapp_send_uncertain_compact);
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: /remove attachment/i }));
+  expect(screen.queryByText('photo.png')).not.toBeInTheDocument();
+  fireEvent.change(input, { target: { value: 'Text after photo' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(sendInputs).toHaveLength(2));
+  expect(sendInputs[1]).toMatchObject({ text: 'Text after photo' });
+  expect(sendInputs[1].attachment).toBeUndefined();
+  expect(screen.queryByRole('button', { name: 'Send new message' })).not.toBeInTheDocument();
+});
+
+test('an uncertain attachment cannot be resent by selecting identical bytes again', async () => {
   let receipts = 0;
   onWrite = (call, response) => {
     if (call.path.endsWith('/uploads')) {
@@ -732,11 +744,7 @@ test('uncertain attachment cannot be resent via a new receipt; different bytes r
     dataTransfer: { files: [new File(['same bytes'], 'first.txt', { type: 'text/plain' })] },
   });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  await expectToast(translation.com_ui_whatsapp_send_uncertain_compact);
-  fireEvent.click(screen.getByRole('button', { name: 'Check send status' }));
-  await waitFor(() =>
-    expect(fixture.calls.some((call) => call.path.includes('/sends/'))).toBe(true),
-  );
+  await waitFor(() => expect(sendInputs).toHaveLength(1));
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'Remove attachment' })).toBeEnabled(),
   );
@@ -744,27 +752,13 @@ test('uncertain attachment cannot be resent via a new receipt; different bytes r
   fireEvent.drop(form, {
     dataTransfer: { files: [new File(['same bytes'], 'renamed.txt', { type: 'text/plain' })] },
   });
-  expect(sendInputs).toHaveLength(1);
-  fireEvent.click(screen.getByRole('button', { name: 'Upload attachment' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(receipts).toBe(2));
   await waitFor(() =>
-    expect(screen.queryByRole('button', { name: 'Upload attachment' })).not.toBeInTheDocument(),
+    expect(screen.getByRole('button', { name: 'Remove attachment' })).toBeEnabled(),
   );
-  expect(screen.queryByRole('button', { name: 'Send new message' })).not.toBeInTheDocument();
+  expect(sendInputs).toHaveLength(1);
   expect(screen.getByText('renamed.txt')).toBeInTheDocument();
-  expect(sendInputs).toHaveLength(1);
-  fireEvent.click(screen.getByRole('button', { name: 'Remove attachment' }));
-  fireEvent.drop(form, {
-    dataTransfer: { files: [new File(['other bytes'], 'different.txt', { type: 'text/plain' })] },
-  });
-  fireEvent.click(screen.getByRole('button', { name: 'Upload attachment' }));
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Send new message' })).toBeEnabled(),
-  );
-  expect(sendInputs).toHaveLength(1);
-  fireEvent.click(screen.getByRole('button', { name: 'Send new message' }));
-  await waitFor(() => expect(sendInputs).toHaveLength(2));
-  expect(sendInputs[1].attachment).toEqual({ uploadId: 'staged/3' });
-  expect(sendInputs[1]).not.toHaveProperty('attachmentProof');
 });
 
 test.each(['remove', 'chat', 'logout'])(

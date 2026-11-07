@@ -94,6 +94,7 @@ export const whatsappSendInputSchema: z.ZodType<WhatsAppSendRequest> = z
       .max(65536)
       .refine((value) => !value.includes('\0')),
     clientRequestId: z.string().uuid(),
+    retryOfRequestId: z.string().uuid().optional(),
     approvedReply: z
       .object({
         approvalId: z.string().uuid(),
@@ -150,6 +151,7 @@ export const whatsappSendInputSchema: z.ZodType<WhatsAppSendRequest> = z
       .optional(),
   })
   .strict()
+  .refine((value) => !value.retryOfRequestId || !value.approvedReply)
   .refine(
     (value) =>
       value.forward !== undefined || value.attachment !== undefined || value.text.trim().length > 0,

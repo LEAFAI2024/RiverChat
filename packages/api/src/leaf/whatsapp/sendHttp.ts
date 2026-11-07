@@ -77,6 +77,7 @@ function statusFor(code: string): number {
     [
       'WHATSAPP_SEND_UNCERTAIN',
       'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
+      'WHATSAPP_FAILED_RETRY_UNAVAILABLE',
       'WHATSAPP_SEND_IN_PROGRESS',
       'WHATSAPP_SEND_REJECTED',
       'WHATSAPP_SEND_IDEMPOTENCY_CONFLICT',
@@ -159,6 +160,10 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
           success: false,
           error_code: code,
           write_allowed: false,
+          ...(code === 'WHATSAPP_FAILED_RETRY_UNAVAILABLE' &&
+          error instanceof WhatsAppSendNotDispatchedError
+            ? { not_dispatched: true }
+            : {}),
           ...(code === 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN' &&
           req.query.sendRecovery === 'prior-request-id-v1' &&
           error instanceof WhatsAppSendNotDispatchedError &&
@@ -166,7 +171,8 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
             ? { client_request_id: error.priorClientRequestId }
             : {}),
           ...(error instanceof WhatsAppSendNotDispatchedError &&
-          code !== 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN'
+          code !== 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN' &&
+          code !== 'WHATSAPP_FAILED_RETRY_UNAVAILABLE'
             ? { retry_allowed: true }
             : {}),
           manual_review_required:
@@ -318,6 +324,45 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
         authorize,
         (current) => options.assertReady(current, actor, access),
         undefined,
+        access,
+      );
+    }),
+  );
+  router.get(
+    '/accounts/:accountId/failed-sends',
+    handle(async (req) => {
+      const parsed = z
+        .object({
+          chatId: z.string().regex(/^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/),
+          cursor: z.string().uuid().optional(),
+        })
+        .strict()
+        .safeParse(req.query);
+      if (!parsed.success) throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
+      const { binding, authorize, access } = await account(req);
+      return service.failedSends(
+        binding,
+        parsed.data.chatId,
+        authorize,
+        access,
+        parsed.data.cursor,
+      );
+    }),
+  );
+  router.delete(
+    '/accounts/:accountId/failed-sends/:clientRequestId',
+    handle(async (req) => {
+      const parsed = z
+        .object({ chatId: z.string().regex(/^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/) })
+        .strict()
+        .safeParse(req.query);
+      if (!parsed.success) throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
+      const { binding, authorize, access } = await account(req);
+      return service.dismissFailedSend(
+        binding,
+        parsed.data.chatId,
+        req.params.clientRequestId,
+        authorize,
         access,
       );
     }),

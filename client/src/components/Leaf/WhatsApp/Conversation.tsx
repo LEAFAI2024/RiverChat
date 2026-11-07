@@ -23,7 +23,7 @@ import {
   Textarea,
   useToastContext,
 } from '@librechat/client';
-import type { WhatsAppChat } from 'librechat-data-provider';
+import type { WhatsAppChat, WhatsAppFailedSend } from 'librechat-data-provider';
 import type { WhatsAppUploadResult } from '../../../../../packages/data-provider/src/whatsappSend';
 import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 import {
@@ -43,9 +43,10 @@ import {
   selectMentionMembers,
 } from './composerMentions';
 import { useWhatsAppGroupInfo, useWhatsAppQuotedMessage } from '~/data-provider/Leaf/whatsappGroup';
+import { useWhatsAppForwardPreview, useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
 import { FilePicker, FileStrip, MemberSelector, ReplyStrip } from './ComposerControls';
+import { useWhatsAppFailedSends } from '~/data-provider/Leaf/whatsappFailures';
 import { useWhatsAppUpload } from '~/data-provider/Leaf/whatsappUpload';
-import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
 import { getWhatsAppConnectionDisplay } from './connectionStatus';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
 import { isWhatsAppSessionInvalid } from './errors';
@@ -61,20 +62,224 @@ import Status from './Status';
 import Record from './Record';
 import Media from './Media';
 
-export function Composer({
-  userId,
-  accountId,
-  chatId,
-  reply,
-  cancelReply,
-}: {
+type ComposerProps = {
   userId: string;
   accountId: string;
   chatId: string;
   openSettings?: () => void;
   reply?: WhatsAppMessage;
   cancelReply?: () => void;
+};
+
+function RejectedMessage({
+  attempt,
+  send,
+  ready,
+  onRefused,
+  allowDismiss = true,
+}: {
+  attempt: ReturnType<typeof useWhatsAppSend>['rejectedHistory'][number];
+  send: ReturnType<typeof useWhatsAppSend>;
+  ready: boolean;
+  onRefused: () => void;
+  allowDismiss?: boolean;
 }) {
+  const localize = useLocalize();
+  const rejected = attempt.input;
+  return (
+    <div
+      role="group"
+      aria-label={localize('com_ui_whatsapp_send_rejected')}
+      className="border-border-medium bg-surface-primary rounded-theme-surface max-w-full space-y-2 border p-3 text-sm"
+    >
+      <p className="text-text-secondary">{localize('com_ui_whatsapp_send_rejected')}</p>
+      {rejected.text && <p className="break-words whitespace-pre-wrap">{rejected.text}</p>}
+      {rejected.attachmentDisplay && (
+        <p className="text-text-secondary break-all">{rejected.attachmentDisplay.filename}</p>
+      )}
+      <div className="flex gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={!ready || send.isLoading || !send.canRetryRejected(rejected.clientRequestId)}
+          onClick={() => {
+            if (!send.retryRejected(rejected.clientRequestId).accepted) onRefused();
+          }}
+        >
+          {localize('com_ui_retry')}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={send.isLoading || !allowDismiss}
+          onClick={() => send.dismissRejected(rejected.clientRequestId)}
+        >
+          {localize('com_ui_delete')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function SavedRejectedMessage({
+  failure,
+  userId,
+  accountId,
+  send,
+  dismiss,
+}: {
+  failure: WhatsAppFailedSend;
+  userId: string;
+  accountId: string;
+  send: ReturnType<typeof useWhatsAppSend>;
+  dismiss: (id: string) => Promise<unknown>;
+}) {
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const upload = useWhatsAppUpload(userId, accountId, failure.chatId);
+  const [file, setFile] = useState<File>();
+  const [busy, setBusy] = useState(false);
+  const [forwardVerified, setForwardVerified] = useState(false);
+  const showError = () =>
+    showToast({ message: localize('com_ui_whatsapp_send_error'), status: 'error' });
+  const retry = async () => {
+    if (
+      busy ||
+      failure.retryPending ||
+      failure.attachmentRetryUnavailable ||
+      (failure.hasAttachment && !file) ||
+      (failure.forward && !forwardVerified)
+    )
+      return;
+    setBusy(true);
+    try {
+      const receipt = file ? await upload.upload(file) : undefined;
+      if (!send.retrySaved(failure, receipt).accepted) showError();
+    } catch {
+      showError();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div
+      role="group"
+      aria-label={localize(
+        failure.retryPending ? 'com_ui_whatsapp_send_pending' : 'com_ui_whatsapp_send_rejected',
+      )}
+      className="border-border-medium bg-surface-primary rounded-theme-surface max-w-full space-y-2 border p-3 text-sm"
+    >
+      <p className="text-text-secondary">
+        {localize(
+          failure.retryPending
+            ? 'com_ui_whatsapp_send_uncertain_compact'
+            : 'com_ui_whatsapp_send_rejected',
+        )}
+      </p>
+      {failure.text && <p className="break-words whitespace-pre-wrap">{failure.text}</p>}
+      {failure.forward && (
+        <FailedForwardSource
+          userId={userId}
+          accountId={accountId}
+          forward={failure.forward}
+          onVerified={setForwardVerified}
+        />
+      )}
+      {failure.attachmentFilename && (
+        <p className="text-text-secondary break-all">{failure.attachmentFilename}</p>
+      )}
+      {failure.attachmentRetryUnavailable && (
+        <p>{localize('com_ui_whatsapp_attachment_retry_unavailable')}</p>
+      )}
+      {failure.hasAttachment && !failure.retryPending && !failure.attachmentRetryUnavailable && (
+        <label className="block">
+          <span>{localize('com_ui_whatsapp_retry_original_file')}</span>
+          <input
+            type="file"
+            className="block max-w-full text-sm"
+            onChange={(event) => setFile(event.target.files?.[0])}
+          />
+        </label>
+      )}
+      <div className="flex gap-2">
+        {!failure.retryPending && !failure.attachmentRetryUnavailable && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={
+              !send.active ||
+              send.isLoading ||
+              busy ||
+              (failure.hasAttachment && !file) ||
+              (!!failure.forward && !forwardVerified)
+            }
+            onClick={() => void retry()}
+          >
+            {localize('com_ui_retry')}
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={busy || send.isLoading}
+          onClick={() => void dismiss(failure.clientRequestId).catch(showError)}
+        >
+          {localize('com_ui_delete')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function FailedForwardSource({
+  userId,
+  accountId,
+  forward,
+  onVerified,
+}: {
+  userId: string;
+  accountId: string;
+  forward: NonNullable<WhatsAppFailedSend['forward']>;
+  onVerified: (verified: boolean) => void;
+}) {
+  const localize = useLocalize();
+  const source = useWhatsAppForwardPreview(userId, accountId, forward.chatId, forward.messageId);
+  const verified = source.data?.previewFingerprint === forward.previewFingerprint;
+  useEffect(() => {
+    onVerified(verified);
+    return () => onVerified(false);
+  }, [onVerified, verified]);
+  return (
+    <div className="text-text-secondary">
+      <p>{localize('com_ui_whatsapp_forwarded')}</p>
+      {verified && source.data?.message.text && (
+        <p className="break-words whitespace-pre-wrap">{source.data.message.text}</p>
+      )}
+      {!source.isLoading && !verified && (
+        <p>{localize('com_ui_whatsapp_forward_original_changed')}</p>
+      )}
+    </div>
+  );
+}
+
+export function Composer(props: ComposerProps) {
+  const send = useWhatsAppSend(props.userId, props.accountId, props.chatId);
+  return <ComposerBody {...props} send={send} />;
+}
+
+function ComposerBody({
+  userId,
+  accountId,
+  chatId,
+  reply,
+  cancelReply,
+  send,
+  showRejected = true,
+}: ComposerProps & { send: ReturnType<typeof useWhatsAppSend>; showRejected?: boolean }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const id = useId();
@@ -84,11 +289,11 @@ export function Composer({
   const [voice, setVoice] = useState(false);
   const [staged, setStaged] = useState<{ file: File; result: WhatsAppUploadResult }>();
   const [uploadError, setUploadError] = useState<Error>();
+  const [sendRefused, setSendRefused] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const lastNotice = useRef('');
   const features = useWhatsAppFeatures(userId);
   const connection = useWhatsAppConnection(userId, accountId, features.data?.connections === true);
-  const send = useWhatsAppSend(userId, accountId, chatId);
   const upload = useWhatsAppUpload(userId, accountId, chatId);
   const scope = useWhatsAppOwnerScope(userId, accountId);
   const group = useWhatsAppGroupInfo(userId, accountId, chatId, mentions.length > 0);
@@ -121,9 +326,6 @@ export function Composer({
       loading: connection.isLoading,
       error: connection.isError,
     }) === 'disconnected';
-  const connectionReady =
-    features.data?.connections !== true ||
-    (connection.data?.verifiedConnected === true && connection.data.desiredRunning === true);
   const unavailable = features.data?.manualSend !== true;
   const knownUnavailable = features.data?.manualSend === false;
   const pending =
@@ -149,6 +351,24 @@ export function Composer({
     cancelReply?.();
   }, [send.acknowledgedInput, text, replyTo, mentions, file, staged, cancelReply]);
   useEffect(() => {
+    const rejected = send.confirmedRejectedAttempt?.input;
+    if (
+      !rejected ||
+      text !== rejected.text ||
+      JSON.stringify(replyTo) !== JSON.stringify(rejected.replyTo) ||
+      JSON.stringify([...mentions].sort()) !==
+        JSON.stringify([...(rejected.mentions ?? [])].sort()) ||
+      (file ? staged?.result.uploadId : undefined) !== rejected.attachment?.uploadId
+    )
+      return;
+    setDraft(emptyMentionDraft());
+    setFile(undefined);
+    setVoice(false);
+    setStaged(undefined);
+    setUploadError(undefined);
+    cancelReply?.();
+  }, [send.confirmedRejectedAttempt, text, replyTo, mentions, file, staged, cancelReply]);
+  useEffect(() => {
     setDraft(emptyMentionDraft());
     setFile(undefined);
     setVoice(false);
@@ -167,7 +387,8 @@ export function Composer({
     input.current.style.height = 'auto';
     input.current.style.height = `${input.current.scrollHeight}px`;
   }, [text]);
-  const queryError = features.error || connection.error;
+  const queryError =
+    features.error || (isWhatsAppSessionInvalid(connection.error) ? connection.error : undefined);
   const invalidReply = !!reply && !replyTo;
   const unsupportedMentions = !!file && mentions.length > 0;
   const invalidVoice = voice && (!!text.trim() || !!replyTo || mentions.length > 0);
@@ -181,21 +402,25 @@ export function Composer({
       ));
   const ready =
     send.active &&
-    connectionReady &&
+    send.errorCode !== 'SESSION_INVALID' &&
     !pending &&
+    connection.data?.verifiedConnected === true &&
+    connection.data.desiredRunning === true &&
     !queryError &&
     !unavailable &&
     !invalidReply &&
     !invalidVoice &&
     !unsupportedMentions &&
     !invalidMentions;
-  const canSendNew =
+  const canSendDraft =
     ready &&
-    (!file || staged?.file === file) &&
-    send.canSendNew(text, options, file && staged?.file === file ? staged.result : undefined);
+    (!send.unresolved ||
+      (file && staged?.file !== file) ||
+      send.canSendNew(text, options, file ? staged?.result : undefined));
   const hasComposerContent = !!text.trim() || !!file;
   const selectFile = (selected: File) => {
     if (!ready || file || operation.busy) return;
+    setSendRefused(false);
     setFile(selected);
     setVoice(false);
     setUploadError(undefined);
@@ -209,17 +434,10 @@ export function Composer({
     setVoice(false);
     setStaged(undefined);
     setUploadError(undefined);
+    setSendRefused(false);
   };
-  const submit = async (kind: 'send' | 'new' | 'upload') => {
-    if (
-      !ready ||
-      operation.retired ||
-      operation.busy ||
-      (kind === 'send' && send.unresolved) ||
-      (kind === 'new' && !canSendNew) ||
-      (!text.trim() && !file)
-    )
-      return;
+  const submit = async () => {
+    if (!canSendDraft || operation.retired || operation.busy || (!text.trim() && !file)) return;
     operation.busy = true;
     const version = ++operation.version;
     try {
@@ -240,10 +458,11 @@ export function Composer({
       if (operation.retired || operation.version !== version) return;
       scope.check();
       setUploadError(undefined);
-      if (kind === 'upload') return;
       const content = { ...options, ...(attachment ? { attachment } : {}) };
-      if (kind === 'new') send.sendNew(text, content, uploadReceipt);
-      else send.send(text, content, uploadReceipt);
+      const decision = send.unresolved
+        ? send.sendNew(text, content, uploadReceipt)
+        : send.send(text, content, uploadReceipt);
+      setSendRefused(!decision.accepted);
     } catch (error) {
       if (!operation.retired && operation.version === version)
         setUploadError(error instanceof Error ? error : new Error('WHATSAPP_UPLOAD_FAILED'));
@@ -253,14 +472,8 @@ export function Composer({
   };
   let feedback = '';
   let alert = false;
-  let action: (() => void) | undefined;
-  let actionLabel = '';
   if (send.errorCode === 'SESSION_INVALID') {
-    feedback = localize(
-      send.unresolved
-        ? 'com_ui_whatsapp_send_uncertain_session'
-        : 'com_ui_whatsapp_session_required',
-    );
+    feedback = localize('com_ui_whatsapp_session_required');
     alert = true;
   } else if (disconnected) {
     feedback = localize('com_ui_whatsapp_send_connection_required');
@@ -272,6 +485,9 @@ export function Composer({
   } else if (uploadError) {
     feedback = localize('com_ui_whatsapp_upload_failed');
     alert = true;
+  } else if (sendRefused) {
+    feedback = localize('com_ui_whatsapp_send_error');
+    alert = true;
   } else if (invalidMentions) {
     feedback = localize('com_ui_whatsapp_mentions_unavailable');
     alert = true;
@@ -281,14 +497,11 @@ export function Composer({
   } else if (send.isLoading) {
     feedback = localize('com_ui_whatsapp_send_pending');
   } else if (send.errorCode === 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN') {
-    feedback = localize('com_ui_whatsapp_send_duplicate_uncertain');
+    feedback = localize('com_ui_whatsapp_send_duplicate_blocked');
     alert = true;
-    if (send.unresolvedRequestId) {
-      action = send.recover;
-      actionLabel = localize('com_ui_whatsapp_send_check');
-    }
-  } else if (send.unresolved && send.data?.status !== 'sent') {
+  } else if (send.unresolved && send.isError) {
     feedback = localize('com_ui_whatsapp_send_uncertain_compact');
+    alert = true;
   } else if (send.data?.status === 'rejected') {
     feedback = localize('com_ui_whatsapp_send_rejected');
     alert = true;
@@ -302,18 +515,15 @@ export function Composer({
     alert = true;
   } else if (knownUnavailable) {
     feedback = localize('com_ui_whatsapp_send_unavailable');
+  } else if (send.confirmedRejectedAttempt) {
+    feedback = '';
   } else if (send.error) {
     feedback = localize('com_ui_whatsapp_send_error');
     alert = true;
   } else if (pending) {
     feedback = localize('com_ui_loading');
   }
-  if (send.unresolved) {
-    action = send.recover;
-    actionLabel = localize('com_ui_whatsapp_send_check');
-  }
-  const shouldNotify =
-    !!feedback && !pending && (!!alert || disconnected || knownUnavailable || send.unresolved);
+  const shouldNotify = !!feedback && !pending && (!!alert || disconnected || knownUnavailable);
   const notificationKey = shouldNotify
     ? `${operationIdentity}:${send.data?.clientRequestId ?? send.errorCode ?? feedback}`
     : '';
@@ -347,9 +557,19 @@ export function Composer({
       }}
       onSubmit={(event) => {
         event.preventDefault();
-        void submit('send');
+        void submit();
       }}
     >
+      {showRejected &&
+        send.rejectedHistory.map((attempt) => (
+          <RejectedMessage
+            key={attempt.input.clientRequestId}
+            attempt={attempt}
+            send={send}
+            ready={ready}
+            onRefused={() => setSendRefused(true)}
+          />
+        ))}
       {reply && reply.chatId === chatId && (
         <ReplyStrip
           message={reply}
@@ -419,6 +639,7 @@ export function Composer({
           value={text}
           onChange={(event) => {
             const value = event.target.value;
+            setSendRefused(false);
             setDraft((current) => editMentionText(current, value));
           }}
           disabled={!send.active || voice}
@@ -429,27 +650,14 @@ export function Composer({
             type="submit"
             size="icon"
             aria-label={localize('com_ui_whatsapp_send')}
-            disabled={
-              !send.active ||
-              pending ||
-              !!queryError ||
-              !connectionReady ||
-              unavailable ||
-              send.unresolved ||
-              invalidReply ||
-              invalidVoice ||
-              unsupportedMentions ||
-              invalidMentions
-            }
+            disabled={!canSendDraft}
           >
             <Send aria-hidden="true" className="size-4" />
           </Button>
         ) : (
           <Record
             ownerKey={operationIdentity}
-            disabled={
-              !ready || !!file || !!text.trim() || !!reply || mentions.length > 0 || send.unresolved
-            }
+            disabled={!ready || !!file || !!text.trim() || !!reply || mentions.length > 0}
             onConfirm={(recording) => {
               scope.check();
               if (
@@ -469,35 +677,6 @@ export function Composer({
           />
         )}
       </div>
-      {!pending && (action || canSendNew || (send.unresolved && file && staged?.file !== file)) && (
-        <div className="border-border-medium bg-surface-primary absolute right-2 bottom-full z-10 mb-2 flex max-w-full flex-wrap items-center gap-2 rounded-lg border p-2 shadow-md">
-          {action && (
-            <Button
-              variant="text-action"
-              size="bare"
-              disabled={!send.active || send.archiveRetrying}
-              onClick={action}
-            >
-              {actionLabel}
-            </Button>
-          )}
-          {canSendNew && (
-            <Button variant="text-action" size="bare" onClick={() => void submit('new')}>
-              {localize('com_ui_whatsapp_send_new')}
-            </Button>
-          )}
-          {send.unresolved && file && staged?.file !== file && (
-            <Button
-              variant="text-action"
-              size="bare"
-              disabled={!ready}
-              onClick={() => void submit('upload')}
-            >
-              {localize('com_ui_whatsapp_upload_confirm')}
-            </Button>
-          )}
-        </div>
-      )}
     </form>
   );
 }
@@ -793,9 +972,16 @@ export default function Conversation({
   transcriptionEnabled?: boolean;
 }) {
   const localize = useLocalize();
+  const { showToast } = useToastContext();
   const messages = useWhatsAppMessages(userId, accountId, chat.id, live);
   const acknowledgedMessages = useWhatsAppAcknowledgedMessages(userId, accountId, chat.id);
   const scope = useWhatsAppOwnerScope(userId, accountId);
+  const send = useWhatsAppSend(userId, accountId, chat.id);
+  const failures = useWhatsAppFailedSends(userId, accountId, chat.id);
+  const { hasNextPage, isFetchingNextPage, isError: failuresError, fetchNextPage } = failures.pages;
+  useEffect(() => {
+    if (hasNextPage && !isFetchingNextPage && !failuresError) void fetchNextPage();
+  }, [hasNextPage, isFetchingNextPage, failuresError, fetchNextPage]);
   const [showSettings, setShowSettings] = useState(false);
   const [showGroup, setShowGroup] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
@@ -815,7 +1001,10 @@ export default function Conversation({
   const messageList = useRef<HTMLOListElement>(null);
   const nearBottom = useRef(true);
   const anchor = useRef<{ id: string; offset: number } | undefined>();
-  const previous = useRef<{ first: string; timestamp: number; headIds: Set<string> } | undefined>();
+  const previous = useRef<
+    | { first: string; timestamp: number; headIds: Set<string>; acknowledgedIds: Set<string> }
+    | undefined
+  >();
   const [showLatest, setShowLatest] = useState(false);
   const [newMessages, setNewMessages] = useState(false);
   const pagingIdentity = JSON.stringify([userId, accountId, chat.id, scope.session.generation]);
@@ -881,6 +1070,65 @@ export default function Conversation({
     () => (mediaEnabled ? groupPhotoMessages(items ?? []) : (items?.map((item) => [item]) ?? [])),
     [items, mediaEnabled],
   );
+  const savedFailures = useMemo(
+    () => failures.pages.data?.pages.flatMap((page) => page.items) ?? [],
+    [failures.pages.data],
+  );
+  const { rejectedHistory: localRejectedHistory, dismissRejected } = send;
+  const seenFailures = useRef<{ identity: string; ids: Set<string> }>({
+    identity: pagingIdentity,
+    ids: new Set(),
+  });
+  if (seenFailures.current.identity !== pagingIdentity)
+    seenFailures.current = { identity: pagingIdentity, ids: new Set() };
+  useEffect(() => {
+    if (!failures.pages.isSuccess || failures.pages.isFetching || failures.pages.hasNextPage)
+      return;
+    const currentIds = new Set(savedFailures.map((failure) => failure.clientRequestId));
+    for (const attempt of localRejectedHistory) {
+      const id = attempt.input.clientRequestId;
+      if (seenFailures.current.ids.has(id) && !currentIds.has(id)) dismissRejected(id);
+    }
+    for (const id of currentIds) seenFailures.current.ids.add(id);
+  }, [
+    failures.pages.isSuccess,
+    failures.pages.isFetching,
+    failures.pages.hasNextPage,
+    savedFailures,
+    localRejectedHistory,
+    dismissRejected,
+  ]);
+  const rejectedHistory = useMemo(() => {
+    const savedIds = new Set(savedFailures.map((failure) => failure.clientRequestId));
+    return send.rejectedHistory.filter((attempt) => !savedIds.has(attempt.input.clientRequestId));
+  }, [savedFailures, send.rejectedHistory]);
+  const timeline = useMemo(() => {
+    type Entry =
+      | { kind: 'message'; timestamp: string; group: WhatsAppMessage[] }
+      | { kind: 'rejected'; timestamp: string; attempt: (typeof rejectedHistory)[number] }
+      | { kind: 'savedRejected'; timestamp: string; failure: WhatsAppFailedSend };
+    const rejected: Entry[] = [
+      ...rejectedHistory.map(
+        (attempt): Entry => ({ kind: 'rejected', timestamp: attempt.rejectedAt, attempt }),
+      ),
+      ...savedFailures.map(
+        (failure): Entry => ({ kind: 'savedRejected', timestamp: failure.rejectedAt, failure }),
+      ),
+    ].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    const entries: Entry[] = [];
+    let next = 0;
+    const appendRejected = () => {
+      entries.push(rejected[next++]);
+    };
+    for (const group of groups) {
+      const timestamp = group[0].timestamp;
+      while (next < rejected.length && Date.parse(rejected[next].timestamp) < Date.parse(timestamp))
+        appendRejected();
+      entries.push({ kind: 'message', timestamp, group });
+    }
+    while (next < rejected.length) appendRejected();
+    return entries;
+  }, [groups, rejectedHistory, savedFailures]);
   const messageById = useMemo(
     () => new Map(items?.filter((item) => item.chatId === chat.id).map((item) => [item.id, item])),
     [items, chat.id],
@@ -942,6 +1190,17 @@ export default function Conversation({
     element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
     rememberPosition();
   }, [rememberPosition]);
+  const failedPositions = useRef<{ identity: string; ids: Set<string> }>({
+    identity: pagingIdentity,
+    ids: new Set(),
+  });
+  useLayoutEffect(() => {
+    const previous = failedPositions.current;
+    const ids = new Set(send.rejectedHistory.map(({ input }) => input.clientRequestId));
+    if (previous.identity === pagingIdentity && [...ids].some((id) => !previous.ids.has(id)))
+      jumpToLatest();
+    failedPositions.current = { identity: pagingIdentity, ids };
+  }, [jumpToLatest, pagingIdentity, send.rejectedHistory]);
   const readExpandedText = useCallback(() => {
     // Expansion is an explicit reading action, not newly arriving media.
     // Stop following before the list grows so its observer preserves this position.
@@ -969,15 +1228,24 @@ export default function Conversation({
     for (const message of messages.data?.pages[0].items ?? []) {
       if (Date.parse(message.timestamp) === timestamp) headIds.add(message.id);
     }
+    const acknowledgedIds = new Set(acknowledgedMessages.data.map((message) => message.id));
     const savedHead = previous.current;
     const addedLatest =
       savedHead !== undefined &&
       timestamp >= savedHead.timestamp &&
       Array.from(headIds).some((id) => !savedHead.headIds.has(id));
-    if (!previous.current || (addedLatest && nearBottom.current)) {
+    const addedAcknowledgedSend =
+      savedHead !== undefined &&
+      acknowledgedMessages.data.some(
+        (message) =>
+          message.fromMe &&
+          !archivedIds.has(message.id) &&
+          !savedHead.acknowledgedIds.has(message.id),
+      );
+    if (!savedHead || (addedLatest && nearBottom.current) || addedAcknowledgedSend) {
       jumpToLatest();
     } else {
-      if (previous.current.first !== first && anchor.current) {
+      if (savedHead.first !== first && anchor.current) {
         const saved = anchor.current;
         const row = Array.from(element.querySelectorAll<HTMLLIElement>('li[data-message-id]')).find(
           (candidate) =>
@@ -991,8 +1259,15 @@ export default function Conversation({
       rememberPosition();
       if (addedLatest && !nearBottom.current) setNewMessages(true);
     }
-    previous.current = { first, timestamp, headIds };
-  }, [items, messages.data, jumpToLatest, rememberPosition]);
+    previous.current = { first, timestamp, headIds, acknowledgedIds };
+  }, [
+    items,
+    messages.data,
+    acknowledgedMessages.data,
+    archivedIds,
+    jumpToLatest,
+    rememberPosition,
+  ]);
   return (
     <section
       className="flex h-full min-w-0 flex-col"
@@ -1136,20 +1411,81 @@ export default function Conversation({
             )}
           </Button>
         )}
-        {items.length === 0 && messages.isSuccess && !messages.isFetching && (
-          <p role="status" className="text-text-secondary py-4 text-sm">
-            {localize('com_ui_whatsapp_no_messages')}
-          </p>
-        )}
+        {timeline.length === 0 &&
+          messages.isSuccess &&
+          !messages.isFetching &&
+          failures.pages.isSuccess &&
+          !failures.pages.isFetching &&
+          !failures.pages.hasNextPage && (
+            <p role="status" className="text-text-secondary py-4 text-sm">
+              {localize('com_ui_whatsapp_no_messages')}
+            </p>
+          )}
         <ol ref={messageList} className="space-y-1 py-3">
-          {groups.map((group, index) => {
-            const message = group[0];
-            const date = new Date(message.timestamp);
-            const previousGroup = groups[index - 1];
-            const previous = previousGroup
-              ? new Date(previousGroup[previousGroup.length - 1].timestamp)
-              : undefined;
+          {timeline.map((entry, index) => {
+            const date = new Date(entry.timestamp);
+            const previous = index > 0 ? new Date(timeline[index - 1].timestamp) : undefined;
             const startsDay = !previous || date.toDateString() !== previous.toDateString();
+            if (entry.kind === 'rejected' || entry.kind === 'savedRejected') {
+              return (
+                <li
+                  key={`rejected:${entry.kind === 'rejected' ? entry.attempt.input.clientRequestId : entry.failure.clientRequestId}`}
+                >
+                  {startsDay && (
+                    <div className="flex justify-center py-2">
+                      <time
+                        dateTime={entry.timestamp}
+                        className="bg-surface-primary text-text-secondary rounded-theme-control px-3 py-1 text-xs shadow-sm"
+                      >
+                        {date.toLocaleDateString('en-GB', {
+                          day: 'numeric',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </time>
+                    </div>
+                  )}
+                  <div className="flex justify-end">
+                    {entry.kind === 'rejected' ? (
+                      <RejectedMessage
+                        attempt={entry.attempt}
+                        send={send}
+                        ready={
+                          scope.active &&
+                          !failures.pages.isLoading &&
+                          !failures.pages.isError &&
+                          !failures.pages.isFetching
+                        }
+                        allowDismiss={
+                          !failures.pages.isLoading &&
+                          !failures.pages.isError &&
+                          !failures.pages.isFetching
+                        }
+                        onRefused={() =>
+                          showToast({
+                            message: localize('com_ui_whatsapp_send_error'),
+                            status: 'error',
+                          })
+                        }
+                      />
+                    ) : (
+                      <SavedRejectedMessage
+                        failure={entry.failure}
+                        userId={userId}
+                        accountId={accountId}
+                        send={send}
+                        dismiss={async (id) => {
+                          await failures.dismiss.mutateAsync(id);
+                          send.dismissRejected(id);
+                        }}
+                      />
+                    )}
+                  </div>
+                </li>
+              );
+            }
+            const group = entry.group;
+            const message = group[0];
             return (
               <li
                 key={message.id}
@@ -1225,13 +1561,15 @@ export default function Conversation({
             archivedMessageIds={archivedIds}
           />
         )}
-        <Composer
+        <ComposerBody
           key={`composer:${userId}:${scope.session.generation}:${accountId}:${chat.id}`}
           userId={userId}
           accountId={accountId}
           chatId={chat.id}
           reply={reply}
           cancelReply={() => setReply(undefined)}
+          send={send}
+          showRejected={false}
         />
         {showSettings && (
           <SettingsDialog

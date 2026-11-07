@@ -74,7 +74,9 @@ const unexpected: HttpCall[] = [];
 const json = (response: ServerResponse, body: object) => response.end(JSON.stringify(body));
 const writes = () => fixture.calls.filter((call) => call.method !== 'GET');
 const sends = () =>
-  fixture.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/send'));
+  fixture.calls.filter(
+    (call) => call.method === 'POST' && call.path.split('?')[0].endsWith('/send'),
+  );
 const statusCalls = () =>
   fixture.calls.filter((call) => call.method === 'GET' && call.path.includes('/sends/'));
 const accepted = (input: WhatsAppSendRequest, id = accountId): WhatsAppSendStatus => ({
@@ -95,6 +97,7 @@ beforeAll(async () => {
   });
 });
 beforeEach(async () => {
+  localStorage.clear();
   beginLeafSession(userId);
   setTokenHeader('qc.forward.synthetic.jwt');
   manualSend = true;
@@ -153,6 +156,10 @@ beforeEach(async () => {
       onPreview(call, response, id);
       return;
     }
+    if (id && call.method === 'GET' && url.pathname === `${accountPath(id)}/failed-sends`) {
+      json(response, { items: [] });
+      return;
+    }
     if (
       id &&
       call.method === 'GET' &&
@@ -193,6 +200,7 @@ afterEach(async () => {
   cleanup();
   lockActiveLeafSession();
   await fixture.close();
+  localStorage.clear();
   if (originalAuthorization === undefined) delete axios.defaults.headers.common.Authorization;
   else axios.defaults.headers.common.Authorization = originalAuthorization;
   if (unexpected.length > 0)
@@ -257,7 +265,6 @@ async function confirm(chat = group) {
 }
 const frozen = () => {
   expect(screen.getByRole('button', { name: 'Confirm forward' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Change recipient' })).toBeDisabled();
 };
 
 test('recipient picker distinguishes an empty account from an empty search result', async () => {
@@ -460,7 +467,7 @@ test('SOURCE_CHANGED freezes old version until explicit Retry and a new recipien
   expect(sendInputs[1].clientRequestId).not.toBe(original.clientRequestId);
 });
 
-test('legacy uncertain forward without fingerprint still offers Check send status and only GETs its exact UUID', async () => {
+test('legacy uncertain forward without fingerprint stays visible without a manual status control or resend', async () => {
   const forward = {
     chatId: source.chatId,
     messageId: source.id,
@@ -494,14 +501,8 @@ test('legacy uncertain forward without fingerprint still offers Check send statu
   await screen.findByText(source.text!);
   fireEvent.click(await screen.findByRole('button', { name: group.title }));
   frozen();
-  fireEvent.click(screen.getByRole('button', { name: 'Check send status' }));
-  await waitFor(() => expect(statusCalls()).toHaveLength(1));
-  await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Check send status' })).toBeEnabled(),
-  );
-  expect(statusCalls()[0].path).toBe(
-    `${accountPath(accountId)}/sends/${encodeURIComponent(input.clientRequestId)}`,
-  );
+  expect(screen.queryByRole('button', { name: 'Check send status' })).not.toBeInTheDocument();
+  expect(statusCalls()).toEqual([]);
   frozen();
   fireEvent.click(screen.getByRole('button', { name: 'Confirm forward' }));
   expect(writes()).toEqual([]);
@@ -624,7 +625,7 @@ test.each([group, direct])(
       clientRequestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       forward: { chatId: source.chatId, messageId: source.id, confirmed: true, previewFingerprint },
     });
-    expect(sends()[0].path).toBe(`${accountPath(accountId)}/send`);
+    expect(sends()[0].path).toBe(`${accountPath(accountId)}/send?sendRecovery=prior-request-id-v1`);
     await screen.findByText(translation.com_ui_whatsapp_send_ack);
     expect(screen.getByText(translation.com_ui_whatsapp_send_ack)).toHaveTextContent(
       'Sent to WhatsApp.',
@@ -637,7 +638,7 @@ test.each([group, direct])(
 );
 
 test.each(['uncertain', 'dispatching'] as const)(
-  'unknown POST freezes recipient and confirmation; explicit GET %s status never blindly resends',
+  'unknown POST keeps its confirmation blocked but permits changing recipient; %s',
   async (status) => {
     onSend = (_call, response) => {
       response.statusCode = 503;
@@ -651,39 +652,57 @@ test.each(['uncertain', 'dispatching'] as const)(
         status,
       } satisfies WhatsAppSendStatus);
     mount();
-    const input = await confirm();
+    await confirm();
     await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact);
     frozen();
     expect(statusCalls()).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm forward' }));
+    expect(screen.getByRole('button', { name: 'Change recipient' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: 'Change recipient' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Check send status' }));
-    await waitFor(() => expect(statusCalls()).toHaveLength(1));
-    expect(statusCalls()[0].path).toBe(
-      `${accountPath(accountId)}/sends/${encodeURIComponent(input.clientRequestId)}`,
-    );
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Check send status' })).toBeEnabled(),
-    );
+    expect(screen.queryByRole('button', { name: 'Check send status' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: direct.title }));
+    expect(screen.getByRole('button', { name: 'Confirm forward' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Change recipient' }));
+    fireEvent.click(screen.getByRole('button', { name: group.title }));
     frozen();
     expect(sends()).toHaveLength(1);
+    expect(statusCalls()).toEqual([]);
     expect(screen.queryByText(translation.com_ui_whatsapp_send_ack)).not.toBeInTheDocument();
   },
 );
 
-test('explicit GET resolves an unknown attempt to accepted without another POST', async () => {
+test('unknown forward remains unconfirmed without status action or a second POST', async () => {
   onSend = (_call, response) => {
     response.statusCode = 503;
     json(response, { error_code: 'QC_ACK_UNKNOWN' });
   };
-  onStatus = (_call, response, id) => json(response, accepted(sendInputs[0], id));
   mount();
   await confirm();
-  fireEvent.click(await screen.findByRole('button', { name: 'Check send status' }));
-  await screen.findByText(translation.com_ui_whatsapp_send_ack);
+  await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact);
+  expect(screen.queryByRole('button', { name: 'Check send status' })).not.toBeInTheDocument();
   frozen();
   expect(sends()).toHaveLength(1);
-  expect(statusCalls()).toHaveLength(1);
+  expect(statusCalls()).toEqual([]);
+});
+
+test('an uncertain forward does not block forwarding to a different recipient', async () => {
+  onSend = (_call, response, input, id) => {
+    if (input.chatId === group.id) {
+      response.statusCode = 503;
+      json(response, { error_code: 'QC_ACK_UNKNOWN' });
+      return;
+    }
+    json(response, accepted(input, id));
+  };
+  mount();
+  await confirm();
+  await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact);
+  fireEvent.click(screen.getByRole('button', { name: 'Change recipient' }));
+  fireEvent.click(screen.getByRole('button', { name: direct.title }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm forward' }));
+  await screen.findByText(translation.com_ui_whatsapp_send_ack);
+  expect(sendInputs.map((input) => input.chatId)).toEqual([group.id, direct.id]);
+  expect(statusCalls()).toEqual([]);
 });
 
 test.each(['account', 'chat', 'request'] as const)(

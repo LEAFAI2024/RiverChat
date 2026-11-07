@@ -1,17 +1,17 @@
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
 import i18next from 'i18next';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { setTokenHeader } from 'librechat-data-provider';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { openWhatsAppHttp } from '~/data-provider/Leaf/whatsappUpload.fixture';
 import {
   beginLeafSession,
   captureLeafSession,
   lockActiveLeafSession,
 } from '~/data-provider/Leaf/session';
+import { openWhatsAppHttp } from '~/data-provider/Leaf/whatsappUpload.fixture';
 import translation from '~/locales/en/translation.json';
 import Conversation, { Composer } from './Conversation';
 
@@ -89,9 +89,62 @@ function mount(children: ReactNode) {
 async function ready() {
   const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
   await waitFor(() => expect(input).toBeEnabled());
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Attach file' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add or search' })).toBeEnabled());
   return input;
 }
+
+test('WhatsApp Composer opens rear-camera capture and accepts the captured image', async () => {
+  const originalMediaDevices = navigator.mediaDevices;
+  const originalGetContext = HTMLCanvasElement.prototype.getContext;
+  const originalToBlob = HTMLCanvasElement.prototype.toBlob;
+  const stop = jest.fn();
+  const getUserMedia = jest.fn().mockResolvedValue({ getTracks: () => [{ stop }] });
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
+  HTMLCanvasElement.prototype.getContext = jest
+    .fn()
+    .mockReturnValue({ drawImage: jest.fn() }) as never;
+  HTMLCanvasElement.prototype.toBlob = function (callback) {
+    callback(new Blob(['captured photo'], { type: 'image/jpeg' }));
+  };
+  try {
+    mount(
+      <Composer
+        userId={userId}
+        accountId={accountId}
+        chatId={chatId}
+        openSettings={() => undefined}
+      />,
+    );
+    await ready();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add or search' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Take a photo' }));
+    const video = await screen.findByLabelText('Camera preview');
+    await waitFor(() =>
+      expect(getUserMedia).toHaveBeenCalledWith({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      }),
+    );
+    Object.defineProperties(video, {
+      videoWidth: { configurable: true, value: 640 },
+      videoHeight: { configurable: true, value: 480 },
+      readyState: { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA },
+    });
+    fireEvent.loadedData(video);
+    fireEvent.click(screen.getByRole('button', { name: 'Capture photo' }));
+    expect(await screen.findByText(/^photo-.*\.jpg$/)).toBeInTheDocument();
+    await waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+    expect(fixture.calls.every((call) => call.method === 'GET')).toBe(true);
+  } finally {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: originalMediaDevices,
+    });
+    HTMLCanvasElement.prototype.getContext = originalGetContext;
+    HTMLCanvasElement.prototype.toBlob = originalToBlob;
+  }
+});
 
 test.each(['direct Composer', 'Conversation footer'])(
   '%s clears PRIVATE_PREVIOUS_SESSION_DRAFT and the local file on a same-user new session without sending',

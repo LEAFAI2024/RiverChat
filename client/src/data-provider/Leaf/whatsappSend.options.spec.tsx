@@ -95,22 +95,33 @@ async function mount(cached?: WhatsAppSendRequest) {
       );
       return;
     }
+    if (call.method === 'GET' && call.path.endsWith('/messages/synthetic-stored-receipt')) {
+      response.end(
+        JSON.stringify({
+          id: 'synthetic-stored-receipt',
+          chatId: owner.chatId,
+          timestamp: '2026-10-08T00:00:00Z',
+          fromMe: true,
+          text: 'forwarded message',
+        }),
+      );
+      return;
+    }
     if (call.method === 'POST') {
       inputs.push(JSON.parse(call.body) as WhatsAppSendRequest);
       response.statusCode = rejectCode ? 400 : 503;
-      response.end(
-        JSON.stringify(
-          rejectCode
-            ? {
-                success: false,
-                write_allowed: false,
-                retry_allowed: true,
-                error_code: rejectCode,
-                manual_review_required: false,
-              }
-            : { error_code: 'ACK_UNKNOWN' },
-        ),
-      );
+      let result: object = { error_code: 'ACK_UNKNOWN' };
+      if (rejectCode)
+        result = {
+          success: false,
+          write_allowed: false,
+          ...(rejectCode === 'WHATSAPP_FAILED_RETRY_UNAVAILABLE'
+            ? { not_dispatched: true }
+            : { retry_allowed: true }),
+          error_code: rejectCode,
+          manual_review_required: false,
+        };
+      response.end(JSON.stringify(result));
       return;
     }
     if (recoverMissing) {
@@ -161,6 +172,91 @@ async function mount(cached?: WhatsAppSendRequest) {
     wrapper: fixture.wrapper,
   });
 }
+
+test('a stale failed-message retry clears its own ledger and permits a different new message', async () => {
+  rejectCode = 'WHATSAPP_FAILED_RETRY_UNAVAILABLE';
+  const hook = await mount();
+  const failure = {
+    clientRequestId: '32b02225-3420-49e5-bc71-191846926db4',
+    chatId: owner.chatId,
+    text: 'old failure',
+    hasAttachment: false,
+    retryPending: false,
+    rejectedAt: '2026-11-07T01:00:00.000Z',
+  };
+  act(() => expect(hook.result.current.retrySaved(failure).accepted).toBe(true));
+  await waitFor(() => expect(inputs).toHaveLength(1));
+  await waitFor(() => expect(storedSendLedgerRequestIds()).toEqual([]));
+  expect(inputs[0].retryOfRequestId).toBe(failure.clientRequestId);
+  act(() => expect(hook.result.current.send('different message').accepted).toBe(true));
+  await waitFor(() => expect(inputs).toHaveLength(2));
+  expect(inputs[1].text).toBe('different message');
+});
+
+test.each([
+  'WHATSAPP_CONNECTION_NOT_READY',
+  'WHATSAPP_CONNECTION_STOPPED',
+  'WHATSAPP_SEND_NOT_CONNECTED',
+  'WHATSAPP_SEND_REJECTED',
+])('confirmed pre-dispatch %s never blocks the next message', async (code) => {
+  rejectCode = code;
+  const hook = await mount();
+  act(() => expect(hook.result.current.send('first').accepted).toBe(true));
+  await waitFor(() => expect(inputs).toHaveLength(1));
+  await waitFor(() => expect(storedSendLedgerRequestIds()).toEqual([]));
+  expect(hook.result.current.rejectedHistory).toHaveLength(1);
+  act(() => expect(hook.result.current.send('different message').accepted).toBe(true));
+  await waitFor(() => expect(inputs).toHaveLength(2));
+});
+
+test('a failed forward can be retried while a different text send is unconfirmed', async () => {
+  const hook = await mount();
+  act(() => hook.result.current.send('different unresolved text'));
+  await waitFor(() => expect(hook.result.current.isError).toBe(true));
+  const failure = {
+    clientRequestId: '72b02225-3420-49e5-bc71-191846926db4',
+    chatId: owner.chatId,
+    text: '',
+    hasAttachment: false,
+    retryPending: false,
+    rejectedAt: '2026-11-07T01:00:00.000Z',
+    forward: {
+      chatId: 'source/chat@g.us',
+      messageId: 'forward-1',
+      confirmed: true as const,
+      previewFingerprint: 'a'.repeat(64),
+    },
+  };
+  act(() => expect(hook.result.current.retrySaved(failure).accepted).toBe(true));
+  await waitFor(() => expect(inputs).toHaveLength(2));
+  expect(inputs[1]).toMatchObject({
+    retryOfRequestId: failure.clientRequestId,
+    forward: failure.forward,
+  });
+});
+
+test('a failed forward cannot retry while the same source has an unconfirmed send', async () => {
+  const hook = await mount();
+  const forward = {
+    chatId: 'source/chat@g.us',
+    messageId: 'forward-1',
+    confirmed: true as const,
+    previewFingerprint: 'a'.repeat(64),
+  };
+  act(() => hook.result.current.send('', { forward }));
+  await waitFor(() => expect(hook.result.current.isError).toBe(true));
+  const failure = {
+    clientRequestId: '82b02225-3420-49e5-bc71-191846926db4',
+    chatId: owner.chatId,
+    text: '',
+    hasAttachment: false,
+    retryPending: false,
+    rejectedAt: '2026-11-07T01:00:00.000Z',
+    forward,
+  };
+  act(() => expect(hook.result.current.retrySaved(failure).accepted).toBe(false));
+  expect(inputs).toHaveLength(1);
+});
 
 async function stage(bytes: string, filename = 'source.txt') {
   const upload = renderHook(() => useWhatsAppUpload(owner.userId, owner.accountId, owner.chatId), {
@@ -312,7 +408,7 @@ test.each([
   },
 );
 
-test('unknown retry code or missing GET ledger is never non-dispatch proof', async () => {
+test('unknown outcome blocks the same message but allows a different new message', async () => {
   rejectCode = 'WHATSAPP_UNKNOWN_VALIDATION';
   const hook = await mount();
   act(() => hook.result.current.send('unknown', options));
@@ -321,12 +417,11 @@ test('unknown retry code or missing GET ledger is never non-dispatch proof', asy
   recoverMissing = true;
   act(() => hook.result.current.recover());
   await waitFor(() => expect(hook.result.current.errorCode).toBe('WHATSAPP_SEND_NOT_FOUND'));
-  expect(hook.result.current.canSendNew('corrected', options)).toBe(false);
-  act(() => {
-    hook.result.current.send('corrected', options);
-    hook.result.current.sendNew('corrected', options);
-  });
-  expect(inputs).toHaveLength(1);
+  expect(hook.result.current.canSendNew('unknown', options)).toBe(false);
+  expect(hook.result.current.canSendNew('corrected', options)).toBe(true);
+  act(() => hook.result.current.sendNew('corrected', options));
+  await waitFor(() => expect(inputs).toHaveLength(2));
+  expect(inputs[1].text).toBe('corrected');
 });
 
 test('verified identical bytes with a new receipt cannot bypass uncertainty; different bytes need explicit new send', async () => {
@@ -375,6 +470,7 @@ test('legacy attachment attempt without verified content proof cannot unlock a n
   act(() => hook.result.current.recover());
   await waitFor(() => expect(hook.result.current.data?.status).toBe('uncertain'));
   const verified = await stage('different bytes');
+  expect(hook.result.current.canSendNew('A separate text message')).toBe(true);
   expect(hook.result.current.canSendNew('', { attachment: { uploadId: verified.uploadId } })).toBe(
     false,
   );
@@ -424,6 +520,7 @@ test('cached attempt swapping upload receipts cannot satisfy the original exact 
   ];
   const current = fixture.client.getQueryData<WhatsAppSendRequest>(key)!;
   fixture.client.setQueryData(key, { ...current, attachment: { uploadId: duplicate.uploadId } });
+  expect(hook.result.current.canSendNew('A separate text message')).toBe(true);
   expect(hook.result.current.canSendNew('', { attachment: { uploadId: different.uploadId } })).toBe(
     false,
   );
@@ -575,7 +672,7 @@ test('same uncertain source cannot bypass history by changing only its fingerpri
   expect(fixture.calls).toEqual([]);
 });
 
-test('cached legacy forward without fingerprint permits exact status GET but no old or new-version POST', async () => {
+test('legacy forward blocks the same source while allowing different text', async () => {
   const forward = {
     chatId: forwardMessage.chatId,
     messageId: forwardMessage.id,
@@ -603,7 +700,7 @@ test('cached legacy forward without fingerprint permits exact status GET but no 
       path: `/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(owner.accountId)}/sends/${encodeURIComponent(cached.clientRequestId)}`,
     }),
   ]);
-  expect(hook.result.current.canSendNew('different text')).toBe(false);
+  expect(hook.result.current.canSendNew('different text')).toBe(true);
   expect(
     hook.result.current.canSendNew('', {
       forward: { ...forward, previewFingerprint: 'b'.repeat(64) },
@@ -611,7 +708,6 @@ test('cached legacy forward without fingerprint permits exact status GET but no 
   ).toBe(false);
   act(() => {
     hook.result.current.send('', { forward: { ...forward, previewFingerprint: 'b'.repeat(64) } });
-    hook.result.current.sendNew('different text');
   });
   expect(inputs).toEqual([]);
   const generation = captureLeafSession(owner.userId).generation;
@@ -625,6 +721,9 @@ test('cached legacy forward without fingerprint permits exact status GET but no 
       owner.chatId,
     ]),
   ).toEqual(cached);
+  act(() => hook.result.current.sendNew('different text'));
+  await waitFor(() => expect(inputs).toHaveLength(1));
+  expect(inputs[0].text).toBe('different text');
 });
 
 test.each([false, true])(
@@ -653,9 +752,11 @@ test.each([false, true])(
       providerMessageId: 'synthetic-stored-receipt',
       providerHistory: 'stored',
     });
-    expect(fixture.calls.map(({ method }) => method)).toEqual(
-      versionVerified ? ['GET', 'POST'] : ['GET'],
-    );
+    expect(
+      fixture.calls
+        .filter(({ path }) => path.includes('/sends/') || path.endsWith('/sync'))
+        .map(({ method }) => method),
+    ).toEqual(versionVerified ? ['GET', 'POST'] : ['GET']);
     expect(fixture.calls[0].path).toBe(
       `/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(owner.accountId)}/sends/${cached.clientRequestId}`,
     );
@@ -676,7 +777,7 @@ test.each([false, true])(
   },
 );
 
-test('invalid historical content identity cannot unlock a different operation after valid uncertain proof', async () => {
+test('a damaged historical identity does not automatically send a different operation', async () => {
   const hook = await mount();
   act(() => hook.result.current.send('first valid operation'));
   await waitFor(() => expect(hook.result.current.isError).toBe(true));
@@ -706,12 +807,14 @@ test('invalid historical content identity cannot unlock a different operation af
       },
     ],
   );
-  expect(hook.result.current.canSendNew('different valid operation')).toBe(false);
-  act(() => hook.result.current.sendNew('different valid operation'));
   expect(inputs).toHaveLength(1);
+  expect(hook.result.current.canSendNew('different valid operation')).toBe(true);
+  act(() => hook.result.current.sendNew('different valid operation'));
+  await waitFor(() => expect(inputs).toHaveLength(2));
+  expect(inputs[1].text).toBe('different valid operation');
 });
 
-test('undefined current and cached content identities are never accepted as validated recovery proof', async () => {
+test('an invalid cached identity does not cause an automatic resend', async () => {
   const cached: WhatsAppSendRequest = {
     chatId: owner.chatId,
     text: '',
@@ -720,8 +823,10 @@ test('undefined current and cached content identities are never accepted as vali
   const hook = await mount(cached);
   act(() => hook.result.current.recover());
   await waitFor(() => expect(hook.result.current.data?.status).toBe('uncertain'));
-  expect(hook.result.current.canSendNew('valid new text')).toBe(false);
-  act(() => hook.result.current.sendNew('valid new text'));
   expect(inputs).toEqual([]);
   expect(fixture.calls.map((call) => call.method)).toEqual(['GET']);
+  expect(hook.result.current.canSendNew('valid new text')).toBe(true);
+  act(() => hook.result.current.sendNew('valid new text'));
+  await waitFor(() => expect(inputs).toHaveLength(1));
+  expect(inputs[0].text).toBe('valid new text');
 });
