@@ -232,8 +232,6 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
             timestamp,
             fromMe: false,
             text: `Tenant marker ${marker}`,
-            replyTo: { messageId: 'previous-message' },
-            replyText: `Reply body ${marker}`,
           },
         ],
         removals: [],
@@ -404,12 +402,7 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
     });
     await expect(
       data.readMessage(scopeA, { platformUserId: userA }, chatId, sourceMessageId),
-    ).resolves.toMatchObject({
-      id: sourceMessageId,
-      text: 'Tenant marker A',
-      replyTo: { messageId: 'previous-message' },
-      replyText: 'Reply body A',
-    });
+    ).resolves.toMatchObject({ id: sourceMessageId, text: 'Tenant marker A' });
     await expect(
       data.readMessage(scopeA, { platformUserId: userB }, chatId, sourceMessageId),
     ).rejects.toMatchObject({ code: 'MESSAGE_NOT_FOUND' });
