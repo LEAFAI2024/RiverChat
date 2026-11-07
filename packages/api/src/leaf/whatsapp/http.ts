@@ -149,6 +149,7 @@ export interface WhatsAppHttpOptions {
     accountId: string,
     client: PoolClient,
   ) => Promise<void>;
+  includeReplyText?: () => Promise<boolean>;
   reportFailure: (code: string, diagnostic?: LeafFailureDiagnostic) => void;
 }
 
@@ -694,6 +695,7 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
         pool: options.pool,
         store,
         binding,
+        includeReplyText: (await options.includeReplyText?.()) === true,
         authorize: async (client) => {
           const current = await options.context(req, client);
           if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)

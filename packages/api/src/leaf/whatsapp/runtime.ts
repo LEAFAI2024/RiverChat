@@ -67,7 +67,7 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
 interface WhatsAppRuntimeOptions extends Omit<WhatsAppHttpOptions, 'bindings'> {
   env: NodeJS.ProcessEnv;
   getRuntimeConfig?: () => Promise<{
-    config?: { leafWhatsApp?: { receiverStaleThresholdMs?: number } };
+    config?: { leafWhatsApp?: { receiverStaleThresholdMs?: number; captureReplyText?: boolean } };
   }>;
   detectUploadType?: WhatsAppUploadTypeDetector;
   findNativeUser: (id: string) => Promise<{ provider: string; idOnTheSource?: string } | null>;
@@ -151,6 +151,7 @@ export async function captureWhatsAppRuntimeSource({
   binding,
   authorize,
   assertPersonalSourceWritable,
+  includeReplyText = false,
 }: {
   pool: Pool;
   store: WhatsAppStore;
@@ -165,6 +166,7 @@ export async function captureWhatsAppRuntimeSource({
   binding: WhatsAppBinding;
   authorize: (client: PoolClient) => Promise<void>;
   assertPersonalSourceWritable: (binding: WhatsAppBinding, client: PoolClient) => Promise<void>;
+  includeReplyText?: boolean;
 }): Promise<WhatsAppSyncResponse> {
   const client = await pool.connect();
   let companyAccount: boolean;
@@ -200,6 +202,7 @@ export async function captureWhatsAppRuntimeSource({
       authorize: authorizePersonal,
       sourceScopeKey: JSON.stringify([binding.tenantId, binding.riverUserId, binding.accountId]),
       skipUnchanged: true,
+      includeReplyText,
     });
   }
 
@@ -225,6 +228,7 @@ export async function captureWhatsAppRuntimeSource({
     finishCaptureScan: (sourceScanId, captureClient) =>
       companyDataStore.finishSourceScan(scope, sourceScanId, authorize, captureClient),
     skipUnchanged: true,
+    includeReplyText,
   });
 }
 
@@ -240,6 +244,8 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   const summaryStore = new WhatsAppSummaryStore(options.pool);
   const operatorBindings = () => parseWhatsAppBindings(options.env.LEAF_WHATSAPP_BINDINGS);
   const enabled = options.env.LEAF_WHATSAPP_CONNECTIONS_ENABLED === 'true';
+  const includeReplyText = async () =>
+    (await options.getRuntimeConfig?.())?.config?.leafWhatsApp?.captureReplyText === true;
   const required = (key: string): string => {
     const value = options.env[key];
     if (!value || value.trim() !== value) throw new FoundationError(`MISSING_${key}`);
@@ -650,6 +656,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
             companyDataStore,
             binding,
             authorize,
+            includeReplyText: await includeReplyText(),
             assertPersonalSourceWritable: async (personalBinding, client) => {
               if (options.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED === 'true') {
                 await assertLegacyWhatsAppSourceWritable(client, {
@@ -813,6 +820,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         companyDataStore,
         binding,
         authorize,
+        includeReplyText: await includeReplyText(),
         assertPersonalSourceWritable: async () => {
           throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
         },
@@ -1245,6 +1253,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       preferredAccount,
       companyLines,
       assertLegacySourceWritable,
+      includeReplyText,
       capabilities: {
         dailySummary: true,
         manualSend: enabled,
