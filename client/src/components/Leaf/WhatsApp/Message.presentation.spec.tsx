@@ -196,6 +196,15 @@ test('preserves a literal (message) without quote metadata', () => {
   expect(body()).toBe('(message)');
 });
 
+test('distinguishes a quoted reply without exposing the internal message ID', () => {
+  mount({ message: reply, onQuote: jest.fn() });
+  const quote = screen.getByRole('button', { name: 'View quoted message' });
+  expect(quote).toHaveTextContent('Quoted message');
+  expect(quote).not.toHaveTextContent(source.id);
+  expect(quote.firstElementChild).toHaveClass('bg-surface-secondary');
+  expect(body()).toContain('Reply body');
+});
+
 test('preserves literal whitespace in the body after removing an exact quote prefix', () => {
   mount({ message: { ...reply, text: `> ${source.text}\n \t \n ` }, quotedMessage: source });
   expect(body()).toBe(' \t \n ');

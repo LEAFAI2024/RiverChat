@@ -99,7 +99,7 @@ export default function Format({
       h5: ({ children }) => <h5 className="font-semibold">{children}</h5>,
       h6: ({ children }) => <h6 className="font-semibold">{children}</h6>,
       blockquote: ({ children }) => (
-        <blockquote className="border-border-medium text-text-secondary border-l-2 pl-3">
+        <blockquote className="border-border-medium bg-surface-secondary text-text-secondary rounded-theme-control border-l-2 px-3 py-1">
           {children}
         </blockquote>
       ),

@@ -821,15 +821,15 @@ export function Message({
           disabled={!onQuote}
           onClick={() => onQuote?.(message.replyTo!.messageId)}
         >
-          <div className="border-border-medium w-full border-l-2 px-2 py-1">
-            <span className="text-text-secondary text-xs break-all">
+          <div className="border-border-medium bg-surface-secondary rounded-theme-control w-full border-l-2 px-2 py-1">
+            <span className="text-text-primary block text-xs font-semibold break-words">
               {quotedMessage?.senderName ||
                 (quotedMessage?.senderId !== message.chatId
                   ? quotedMessage?.senderId
                   : undefined) ||
-                message.replyTo.messageId}
+                localize('com_ui_whatsapp_quote_preview')}
             </span>
-            <span className="line-clamp-2 text-xs break-words">
+            <span className="text-text-secondary line-clamp-2 text-xs break-words">
               {quotedMessage?.text ?? localize('com_ui_whatsapp_quote_open')}
             </span>
           </div>
