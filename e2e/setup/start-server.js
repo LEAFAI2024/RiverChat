@@ -1,6 +1,7 @@
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
+const { finishWithCleanup } = require('./finish-with-cleanup.cjs');
 require('dotenv').config();
 
 const DEFAULT_MONGO_URI = 'mongodb://127.0.0.1:27017/LibreChat-e2e';
@@ -8,6 +9,7 @@ const DEFAULT_RUNTIME_ENV_PATH = path.resolve(__dirname, '../specs/.test-results
 const REDIS_STREAM_STARTUP_TIMEOUT_MS = 15_000;
 const REDIS_PING_TIMEOUT_MS = 10_000;
 let mongoServer;
+let shutdownPromise;
 
 function decodeMongoValue(value) {
   try {
@@ -152,10 +154,11 @@ async function maybeStartMemoryMongo() {
   console.log(`[e2e] Started memory MongoDB at ${process.env.MONGO_URI}`);
 }
 
-async function shutdown() {
-  if (mongoServer) {
-    await mongoServer.stop();
+function shutdown() {
+  if (!shutdownPromise) {
+    shutdownPromise = Promise.resolve().then(() => mongoServer?.stop());
   }
+  return shutdownPromise;
 }
 
 async function requireRedisStreams() {
@@ -198,15 +201,9 @@ async function verifyRedisStreams() {
   throw new Error('[e2e] Redis stream mode was required but the server fell back to memory');
 }
 
-process.once('SIGINT', async () => {
-  await shutdown();
-  process.exit(130);
-});
+process.once('SIGINT', () => finishWithCleanup(shutdown, process.exit, 130, console.error));
 
-process.once('SIGTERM', async () => {
-  await shutdown();
-  process.exit(143);
-});
+process.once('SIGTERM', () => finishWithCleanup(shutdown, process.exit, 143, console.error));
 
 function startServer() {
   return maybeStartMemoryMongo()
@@ -215,9 +212,9 @@ function startServer() {
       require(path.resolve(__dirname, '../../api/server/index.js'));
       await verifyRedisStreams();
     })
-    .catch((error) => {
+    .catch(async (error) => {
       console.error('[e2e] Failed to start test server:', error);
-      process.exit(1);
+      await finishWithCleanup(shutdown, process.exit, 1, console.error);
     });
 }
 
