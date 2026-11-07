@@ -83,6 +83,30 @@ describe('read-only wacli companion source', () => {
     expect(batches[0].messages[0]).not.toHaveProperty('replyText');
   });
 
+  it('distinguishes a media reply without text from a legacy reply without the field', async () => {
+    insert(1, null, 'image');
+    database.exec('ALTER TABLE messages ADD COLUMN quoted_msg_id TEXT');
+    database
+      .prepare('UPDATE messages SET display_text=?, quoted_msg_id=? WHERE rowid=1')
+      .run('> Quoted text\nSent image', 'prior');
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(
+      directory,
+      async (batch) => {
+        batches.push(batch);
+      },
+      undefined,
+      {
+        includeReplyText: true,
+      },
+    );
+    expect(batches[0].messages[0]).toMatchObject({
+      replyTo: { messageId: 'prior' },
+      replyText: null,
+      media: { type: 'image' },
+    });
+  });
+
   it.each(['personal', 'company'] as const)(
     'captures the original reply body only when requested for %s',
     async (kind) => {

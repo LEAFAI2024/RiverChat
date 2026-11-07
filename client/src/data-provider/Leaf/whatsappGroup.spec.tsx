@@ -36,6 +36,10 @@ test('accepts both legacy messages and a separately provided reply body', () => 
   expect(whatsappMessageSchema.parse(message)).toEqual(message);
   const reply = { ...message, replyTo: { messageId: 'previous' }, replyText: 'Actual reply' };
   expect(whatsappMessageSchema.parse(reply)).toEqual(reply);
+  expect(whatsappMessageSchema.parse({ ...reply, replyText: null })).toEqual({
+    ...reply,
+    replyText: null,
+  });
 });
 function setup() {
   const client = new QueryClient({

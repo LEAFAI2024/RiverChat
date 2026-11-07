@@ -32,6 +32,8 @@ describe('WhatsApp source ownership and batch validation', () => {
       replyText: 'Actual reply',
     };
     expect(validateWhatsAppSourceBatch(sourceBatch(message)).messages[0]).toEqual(message);
+    const mediaReply = { ...message, replyText: null, media: { type: 'image' } };
+    expect(validateWhatsAppSourceBatch(sourceBatch(mediaReply)).messages[0]).toEqual(mediaReply);
     const { replyText: _replyText, ...legacy } = message;
     expect(validateWhatsAppSourceBatch(sourceBatch(legacy)).messages[0]).toEqual(legacy);
     expect(() =>

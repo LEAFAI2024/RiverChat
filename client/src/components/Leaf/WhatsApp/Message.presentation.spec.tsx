@@ -217,6 +217,18 @@ test('uses a separately captured reply body without changing its original displa
   expect(JSON.stringify(message)).toBe(before);
 });
 
+test('does not show quoted display text as the body of a media-only reply', () => {
+  mount({
+    message: {
+      ...reply,
+      text: '> Quoted text\nSent image',
+      replyText: null,
+      media: { type: 'image' },
+    },
+  });
+  expect(body()).toBeUndefined();
+});
+
 test('identifies a quoted image when its original message has no text', () => {
   mount({
     message: reply,

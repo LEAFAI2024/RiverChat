@@ -181,7 +181,7 @@ function toMessage(row: z.infer<typeof sourceRow>, includeReplyText: boolean): W
     message.forwarded = row.is_forwarded === 1;
   const visibleText = row.display_text !== null ? row.display_text : row.text;
   if (visibleText !== null && visibleText !== '') message.text = visibleText;
-  if (includeReplyText && message.replyTo && row.text !== null) message.replyText = row.text;
+  if (includeReplyText && message.replyTo) message.replyText = row.text;
   if (row.media_type) {
     message.media = { type: row.media_type };
     if (row.media_caption) message.media.caption = row.media_caption;
