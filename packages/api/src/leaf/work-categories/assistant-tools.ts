@@ -7,7 +7,9 @@ import { FoundationError } from '../foundation/types';
 const searchSchema = z
   .object({
     groupId: z.string().regex(/^[1-9]\d*$/),
-    query: z.string().trim().min(2).max(256),
+    query: z.string().trim().min(2).max(256).optional(),
+    cursor: z.string().min(1).max(4096).optional(),
+    pageSize: z.number().int().min(1).max(50).optional(),
   })
   .strict();
 
@@ -41,7 +43,17 @@ export function createWorkCategoryAssistantTools(
       async (input) => {
         try {
           const result = await invoke(searchSchema.parse(input));
-          return bounded({ success: true, data: result }, maxResultChars);
+          const output = JSON.stringify({ success: true, data: result });
+          if (output.length <= maxResultChars) return output;
+          const pageSize = typeof input.pageSize === 'number' ? input.pageSize : 25;
+          return bounded(
+            {
+              success: false,
+              code: 'WORK_CATEGORY_RESULT_TOO_LARGE',
+              retryWithPageSize: Math.max(1, Math.floor(pageSize / 2)),
+            },
+            maxResultChars,
+          );
         } catch (error) {
           return bounded({ success: false, code: errorCode(error) }, maxResultChars);
         }
@@ -49,7 +61,7 @@ export function createWorkCategoryAssistantTools(
       {
         name: 'leaf_search_work_categories',
         description:
-          'Search the verified local PostgreSQL mirror of PMS Work Order main categories and subcategories for the current authorized Group. Use this before proposing a Task or Work Order classification. Returns every matching non-obsolete entry, not a top-N subset, with exact source names, PMS category IDs, source read time, source hash, and API revision numbers. A stale result explicitly includes the failed refresh code; never present stale data as current. If the complete result exceeds the response budget, the tool returns an explicit error instead of a truncated list. This lookup does not create or modify PMS records. SOP/APP-A mapping is not included.',
+          'Read the verified local PostgreSQL mirror of PMS Work Order main categories and subcategories for the current authorized Group. Omit query to list all categories; optionally provide a name query of at least two characters. Results are paged (25 by default, up to 50); call again with nextCursor until it is absent to read the full result set. Cursors are bound to the Group, query, and source snapshot; refresh changes invalidate old cursors. Each page returns source read time, hash, and API revision. A stale result includes the refresh error code; never present stale data as current. If a page exceeds the response budget, retry with the returned smaller page size. This read-only lookup does not modify PMS records. SOP/APP-A mapping is not included.',
         schema: searchSchema,
       },
     ),

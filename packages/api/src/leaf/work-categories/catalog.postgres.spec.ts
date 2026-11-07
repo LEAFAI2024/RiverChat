@@ -66,11 +66,16 @@ integration('PMS Work Order category catalog with isolated PostgreSQL', () => {
     accessClient: { getUserAccess: async (_userId, groupId) => accessPayload(groupId) },
   });
 
-  function sourceSnapshot(groupId: string, name: string, revision: number) {
+  function sourceSnapshot(
+    groupId: string,
+    name: string,
+    revision: number,
+    observedAt = new Date().toISOString(),
+  ) {
     return {
       sourceTool: 'get_main_category',
       groupId,
-      observedAt: new Date().toISOString(),
+      observedAt,
       result: {
         content: [
           {
@@ -209,22 +214,73 @@ integration('PMS Work Order category catalog with isolated PostgreSQL', () => {
       'Private Tenant repair',
     ]);
     expect(
-      await store.search(tenantId, '765', 'Hillcrest').then(({ records }) => records),
+      await store
+        .search(tenantId, '765', 'Hillcrest', { limit: 100 })
+        .then(({ records }) => records),
     ).toHaveLength(0);
     expect(
-      await store.search(`${tenantId}-other`, '764', 'Hillcrest').then(({ records }) => records),
+      await store
+        .search(`${tenantId}-other`, '764', 'Hillcrest', { limit: 100 })
+        .then(({ records }) => records),
     ).toHaveLength(0);
   });
 
-  test('returns every matching category beyond 50 rows from PostgreSQL', async () => {
+  test('lists all categories over multiple snapshot-bound pages', async () => {
     const count = 75;
-    const result = await catalog.search({ groupId: '766', query: 'plumbing' }, async () =>
+    const first = await catalog.search({ groupId: '766', pageSize: 30 }, async () =>
       sourceSnapshotWithManyMatches('766', count),
     );
+    expect(first.categories).toHaveLength(30);
+    expect(first.nextCursor).toBeTruthy();
+    const second = await catalog.search(
+      { groupId: '766', pageSize: 30, cursor: first.nextCursor },
+      async () => sourceSnapshotWithManyMatches('766', count),
+    );
+    expect(second.categories).toHaveLength(30);
+    expect(second.nextCursor).toBeTruthy();
+    const third = await catalog.search(
+      { groupId: '766', pageSize: 30, cursor: second.nextCursor },
+      async () => sourceSnapshotWithManyMatches('766', count),
+    );
 
-    expect(result.categories).toHaveLength(count);
-    expect(result.categories.map(({ id }) => id)).toContain(766_075);
-    expect(result.categories[count - 1]?.name).toBe('Hillcrest plumbing 075');
+    expect(third.categories).toHaveLength(16);
+    expect(third.nextCursor).toBeUndefined();
+    const allCategories = [...first.categories, ...second.categories, ...third.categories];
+    expect(new Set(allCategories.map(({ id }) => id)).size).toBe(count + 1);
+    expect(allCategories.map(({ name }) => name)).toContain('Hillcrest plumbing 075');
+  });
+
+  test('rejects a continuation cursor when the source snapshot changes', async () => {
+    const first = await catalog.search({ groupId: '767', pageSize: 1 }, async () =>
+      sourceSnapshotWithManyMatches('767', 3),
+    );
+    await pool.query(
+      `UPDATE leaf_foundation.work_category_catalog_state SET last_sync_at=clock_timestamp()-interval '25 hours'
+       WHERE tenant_id=$1 AND group_id='767'`,
+      [tenantId],
+    );
+    await expect(
+      catalog.search({ groupId: '767', pageSize: 1, cursor: first.nextCursor }, async () => ({
+        ...sourceSnapshotWithManyMatches('767', 3),
+        result: {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify([
+                {
+                  id_main_category: 767,
+                  id_group: 767,
+                  category_name: 'Changed source',
+                  is_obsolete: 0,
+                  revision_number: 2,
+                  subcategories: [],
+                },
+              ]),
+            },
+          ],
+        },
+      })),
+    ).rejects.toMatchObject({ code: 'WORK_CATEGORY_CURSOR_STALE' });
   });
 
   test('refreshes changed source revisions, serves marked stale data on refresh failure, and denies blocked Group', async () => {
@@ -247,6 +303,29 @@ integration('PMS Work Order category catalog with isolated PostgreSQL', () => {
       [tenantId],
     );
     expect(versions.rows[0]?.count).toBe('2');
+
+    await pool.query(
+      `UPDATE leaf_foundation.work_category_catalog_state SET last_sync_at=clock_timestamp()-interval '25 hours'
+       WHERE tenant_id=$1 AND group_id='764'`,
+      [tenantId],
+    );
+    const sameSnapshot = await catalog.search({ groupId: '764', query: 'Hillcrest' }, async () =>
+      sourceSnapshot(
+        '764',
+        'Hillcrest',
+        2,
+        new Date(Date.parse(revised.source.readAt) + 1000).toISOString(),
+      ),
+    );
+    expect(new Date(sameSnapshot.source.readAt).getTime()).toBeGreaterThan(
+      new Date(revised.source.readAt).getTime(),
+    );
+    const snapshotReadAt = await pool.query<{ source_read_at: Date }>(
+      `SELECT source_read_at FROM leaf_foundation.work_category_snapshots
+       WHERE tenant_id=$1 AND group_id='764' AND source_sha256=$2`,
+      [tenantId, sameSnapshot.source.sha256],
+    );
+    expect(snapshotReadAt.rows[0]?.source_read_at.toISOString()).toBe(sameSnapshot.source.readAt);
 
     await pool.query(
       `UPDATE leaf_foundation.work_category_catalog_state SET last_sync_at=clock_timestamp()-interval '25 hours'

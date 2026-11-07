@@ -34,7 +34,23 @@ describe('PMS work category assistant tool', () => {
     expect(invoke).toHaveBeenCalledWith({ groupId: '764', query: 'plumbing' });
   });
 
-  test('returns every matching category when the source contains more than 50', async () => {
+  test('lists categories without a name filter and passes continuation arguments', async () => {
+    const invoke = jest.fn().mockResolvedValue({ categories: [], nextCursor: 'next' });
+    const [lookup] = createWorkCategoryAssistantTools(invoke, 64_000);
+
+    await expect(
+      lookup?.invoke({ groupId: '764', pageSize: 12, cursor: 'opaque-cursor' }),
+    ).resolves.toBe(
+      JSON.stringify({ success: true, data: { categories: [], nextCursor: 'next' } }),
+    );
+    expect(invoke).toHaveBeenCalledWith({
+      groupId: '764',
+      pageSize: 12,
+      cursor: 'opaque-cursor',
+    });
+  });
+
+  test('returns a smaller retry page size when one result page exceeds the output budget', async () => {
     const categories = Array.from({ length: 75 }, (_, index) => ({
       kind: 'subcategory' as const,
       id: index + 1000,
@@ -47,6 +63,7 @@ describe('PMS work category assistant tool', () => {
     const result = {
       groupId: '764',
       query: 'plumbing',
+      pageSize: 25,
       categories,
       source: {
         status: 'fresh' as const,
@@ -55,12 +72,15 @@ describe('PMS work category assistant tool', () => {
         apiRevisions: [4],
       },
     };
-    const [lookup] = createWorkCategoryAssistantTools(async () => result, 64_000);
+    const [lookup] = createWorkCategoryAssistantTools(async () => result, 512);
 
     const output = await lookup?.invoke({ groupId: '764', query: 'plumbing' });
     const parsed = JSON.parse(String(output));
-    expect(parsed.data.categories).toHaveLength(75);
-    expect(parsed.data.categories[74].name).toBe('Maintenance plumbing 075');
+    expect(parsed).toEqual({
+      success: false,
+      code: 'WORK_CATEGORY_RESULT_TOO_LARGE',
+      retryWithPageSize: 12,
+    });
   });
 
   test('returns stable failures without exposing upstream error details', async () => {
@@ -86,7 +106,11 @@ describe('PMS work category assistant tool', () => {
     await expect(lookup?.invoke({ groupId: '0', query: 'plumbing' })).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
     await expect(lookup?.invoke({ groupId: '764', query: 'plumbing' })).resolves.toBe(
-      JSON.stringify({ success: false, code: 'WORK_CATEGORY_RESULT_TOO_LARGE' }),
+      JSON.stringify({
+        success: false,
+        code: 'WORK_CATEGORY_RESULT_TOO_LARGE',
+        retryWithPageSize: 12,
+      }),
     );
   });
 

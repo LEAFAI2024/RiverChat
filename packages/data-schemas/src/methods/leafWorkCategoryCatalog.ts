@@ -62,6 +62,13 @@ export interface LeafWorkCategorySearchRows {
     sourcePayload: Record<string, unknown>;
   }>;
   source: LeafWorkCategorySource | null;
+  hasMore: boolean;
+}
+
+export interface LeafWorkCategoryPagePosition {
+  name: string;
+  kind: 'main' | 'subcategory';
+  id: string;
 }
 
 const workCategorySchema = `CREATE TABLE IF NOT EXISTS leaf_foundation.work_category_snapshots (
@@ -143,7 +150,9 @@ export class LeafWorkCategoryCatalogStore {
         `INSERT INTO leaf_foundation.work_category_snapshots
          (tenant_id,group_id,source_sha256,source_read_at,source_tool,api_revisions)
          VALUES ($1,$2,$3,$4,'get_main_category',$5::jsonb)
-         ON CONFLICT (tenant_id,group_id,source_sha256) DO NOTHING`,
+         ON CONFLICT (tenant_id,group_id,source_sha256) DO UPDATE SET
+          source_read_at=GREATEST(leaf_foundation.work_category_snapshots.source_read_at,EXCLUDED.source_read_at),
+          api_revisions=EXCLUDED.api_revisions`,
         [
           snapshot.tenantId,
           snapshot.groupId,
@@ -203,9 +212,21 @@ export class LeafWorkCategoryCatalogStore {
   async search(
     tenantId: string,
     groupId: string,
-    query: string,
+    query: string | undefined,
+    options: { limit: number; after?: LeafWorkCategoryPagePosition },
   ): Promise<LeafWorkCategorySearchRows> {
-    const values = [tenantId, groupId, `%${query.replace(/[\\%_]/g, '\\$&')}%`];
+    const { limit, after } = options;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new RangeError('Invalid work category page size');
+    const values = [
+      tenantId,
+      groupId,
+      query === undefined ? null : `%${query.replace(/[\\%_]/g, '\\$&')}%`,
+      after?.name ?? null,
+      after?.kind ?? null,
+      after?.id ?? null,
+      limit + 1,
+    ];
     const client = await this.pool.connect();
     try {
       const entries = await client.query<{
@@ -228,9 +249,13 @@ export class LeafWorkCategoryCatalogStore {
          JOIN leaf_foundation.work_category_entries m
            ON m.tenant_id=e.tenant_id AND m.group_id=e.group_id AND m.source_sha256=e.source_sha256
           AND m.record_kind='main' AND m.category_id=e.main_category_id
-         WHERE s.tenant_id=$1 AND s.group_id=$2 AND e.category_name ILIKE $3
+         WHERE s.tenant_id=$1 AND s.group_id=$2 AND ($3::text IS NULL OR e.category_name ILIKE $3)
+           AND ($4::text IS NULL OR
+             (e.category_name COLLATE "C",e.record_kind,e.category_id) >
+             ($4::text COLLATE "C",$5::text,$6::bigint))
            AND e.is_obsolete=false AND m.is_obsolete=false
-         ORDER BY e.is_obsolete ASC,e.category_name ASC,e.record_kind ASC,e.category_id ASC`,
+         ORDER BY e.category_name COLLATE "C" ASC,e.record_kind ASC,e.category_id ASC
+         LIMIT $7`,
         values,
       );
       const metadata = await client.query<{
@@ -246,8 +271,10 @@ export class LeafWorkCategoryCatalogStore {
         values.slice(0, 2),
       );
       const metadataRow = metadata.rows[0];
+      const hasMore = entries.rows.length > limit;
+      const pageRows = hasMore ? entries.rows.slice(0, limit) : entries.rows;
       return {
-        records: entries.rows.map((row) => ({
+        records: pageRows.map((row) => ({
           kind: row.record_kind,
           id: row.category_id,
           mainCategoryId: row.main_category_id,
@@ -265,6 +292,7 @@ export class LeafWorkCategoryCatalogStore {
               apiRevisions: metadataRow.api_revisions,
             }
           : null,
+        hasMore,
       };
     } finally {
       client.release();

@@ -93,12 +93,15 @@ export interface PmsCategorySnapshot {
 
 export interface WorkCategorySearchInput {
   groupId: string;
-  query: string;
+  query?: string;
+  cursor?: string;
+  pageSize?: number;
 }
 
 export interface WorkCategorySearchResult {
   groupId: string;
-  query: string;
+  query: string | null;
+  pageSize: number;
   categories: Array<{
     kind: 'main' | 'subcategory';
     id: number;
@@ -121,6 +124,40 @@ export interface WorkCategorySearchResult {
     apiRevisions: Array<string | number>;
     refreshErrorCode?: string;
   };
+  nextCursor?: string;
+}
+
+const DEFAULT_PAGE_SIZE = 25;
+const MAX_PAGE_SIZE = 50;
+const cursorSchema = z.object({
+  v: z.literal(1),
+  groupId: groupIdSchema,
+  query: z.string().max(256).nullable(),
+  sourceSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  after: z.object({
+    name: z.string().min(1).max(512),
+    kind: z.enum(['main', 'subcategory']),
+    id: z.string().regex(/^[1-9]\d*$/),
+  }),
+});
+
+type WorkCategoryCursor = z.infer<typeof cursorSchema>;
+
+function readCursor(value: string, groupId: string, query: string | undefined): WorkCategoryCursor {
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+  } catch {
+    throw new FoundationError('WORK_CATEGORY_CURSOR_INVALID');
+  }
+  const parsed = cursorSchema.safeParse(decoded);
+  if (!parsed.success || parsed.data.groupId !== groupId || parsed.data.query !== (query ?? null))
+    throw new FoundationError('WORK_CATEGORY_CURSOR_INVALID');
+  return parsed.data;
+}
+
+function writeCursor(value: WorkCategoryCursor): string {
+  return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
 }
 
 const snapshotEnvelope = z.object({
@@ -236,9 +273,19 @@ export class LeafWorkCategoryCatalog {
     refresh: () => Promise<unknown>,
   ): Promise<WorkCategorySearchResult> {
     const groupId = groupIdSchema.safeParse(input.groupId);
-    const query = typeof input.query === 'string' ? input.query.trim() : '';
-    if (!groupId.success || query.length < 2 || query.length > 256)
+    const query = typeof input.query === 'string' ? input.query.trim() : undefined;
+    const pageSize = input.pageSize ?? DEFAULT_PAGE_SIZE;
+    if (
+      !groupId.success ||
+      (query !== undefined && (query.length < 2 || query.length > 256)) ||
+      !Number.isSafeInteger(pageSize) ||
+      pageSize < 1 ||
+      pageSize > MAX_PAGE_SIZE ||
+      (input.cursor !== undefined && (input.cursor.length < 1 || input.cursor.length > 4096))
+    )
       throw new FoundationError('WORK_CATEGORY_INVALID_QUERY');
+
+    const cursor = input.cursor ? readCursor(input.cursor, groupId.data, query) : undefined;
 
     await this.bootstrap();
     let state = await this.store.getState(this.tenantId, groupId.data);
@@ -261,11 +308,30 @@ export class LeafWorkCategoryCatalog {
     }
     if (!state) throw new FoundationError('WORK_CATEGORY_CATALOG_EMPTY');
 
-    const { records, source } = await this.store.search(this.tenantId, groupId.data, query);
+    const { records, source, hasMore } = await this.store.search(
+      this.tenantId,
+      groupId.data,
+      query,
+      { limit: pageSize, ...(cursor ? { after: cursor.after } : {}) },
+    );
     if (!source) throw new FoundationError('WORK_CATEGORY_CATALOG_SNAPSHOT_MISSING');
+    if (cursor && source.sourceSha256.trim() !== cursor.sourceSha256)
+      throw new FoundationError('WORK_CATEGORY_CURSOR_STALE');
+    const last = records[records.length - 1];
+    const nextCursor =
+      hasMore && last
+        ? writeCursor({
+            v: 1,
+            groupId: groupId.data,
+            query: query ?? null,
+            sourceSha256: source.sourceSha256.trim(),
+            after: { name: last.name, kind: last.kind, id: last.id },
+          })
+        : undefined;
     return {
       groupId: groupId.data,
-      query,
+      query: query ?? null,
+      pageSize,
       categories: records.map((record) => {
         const payload = asJsonObject(record.sourcePayload);
         return {
@@ -301,6 +367,7 @@ export class LeafWorkCategoryCatalog {
         apiRevisions: source.apiRevisions,
         ...(refreshErrorCode ? { refreshErrorCode } : {}),
       },
+      ...(nextCursor ? { nextCursor } : {}),
     };
   }
 
