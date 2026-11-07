@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Camera, ImagePlus } from 'lucide-react';
 import {
   Button,
   Dialog,
@@ -15,6 +16,107 @@ import { SourceFields } from '~/components/Leaf/TaskDetail';
 import useLocalize from '~/hooks/useLocalize';
 import { writeOutcomeUnknown } from './write';
 import Draft from './Proposal';
+
+type EvidencePhoto = { id: string; name: string; url: string };
+
+function TaskEvidenceDraft() {
+  const localize = useLocalize();
+  const photoInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const photosRef = useRef<EvidencePhoto[]>([]);
+  const nextPhotoId = useRef(0);
+  const [photos, setPhotos] = useState<EvidencePhoto[]>([]);
+
+  useEffect(() => () => photosRef.current.forEach(({ url }) => URL.revokeObjectURL(url)), []);
+
+  const addPhotos = (files: FileList | null) => {
+    if (!files?.length) return;
+    const added = Array.from(files).map((file) => ({
+      id: String(nextPhotoId.current++),
+      name: file.name,
+      url: URL.createObjectURL(file),
+    }));
+    const next = [...photos, ...added];
+    photosRef.current = next;
+    setPhotos(next);
+  };
+
+  const removePhoto = (id: string) => {
+    const removed = photos.find((photo) => photo.id === id);
+    if (removed) URL.revokeObjectURL(removed.url);
+    const next = photos.filter((photo) => photo.id !== id);
+    photosRef.current = next;
+    setPhotos(next);
+  };
+
+  return (
+    <section aria-label={localize('com_ui_leaf_task_evidence')} className="space-y-3">
+      <div>
+        <h3 className="font-medium">{localize('com_ui_leaf_task_evidence')}</h3>
+        <p className="text-text-secondary text-sm">
+          {localize('com_ui_leaf_task_evidence_draft_only')}
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" onClick={() => photoInput.current?.click()}>
+          <ImagePlus size={16} className="mr-2" />
+          {localize('com_ui_leaf_task_choose_photos')}
+        </Button>
+        <Button type="button" variant="outline" onClick={() => cameraInput.current?.click()}>
+          <Camera size={16} className="mr-2" />
+          {localize('com_ui_leaf_task_take_photo')}
+        </Button>
+        <input
+          ref={photoInput}
+          className="sr-only"
+          type="file"
+          accept="image/*"
+          multiple
+          aria-label={localize('com_ui_leaf_task_choose_photos')}
+          onChange={(event) => {
+            addPhotos(event.currentTarget.files);
+            event.currentTarget.value = '';
+          }}
+        />
+        <input
+          ref={cameraInput}
+          className="sr-only"
+          type="file"
+          accept="image/*"
+          capture="environment"
+          aria-label={localize('com_ui_leaf_task_take_photo')}
+          onChange={(event) => {
+            addPhotos(event.currentTarget.files);
+            event.currentTarget.value = '';
+          }}
+        />
+      </div>
+      {photos.length > 0 && (
+        <ul
+          className="grid grid-cols-2 gap-3 sm:grid-cols-3"
+          aria-label={localize('com_ui_leaf_task_evidence')}
+        >
+          {photos.map((photo) => (
+            <li key={photo.id} className="border-border-medium min-w-0 rounded-md border p-2">
+              <img src={photo.url} alt={photo.name} className="h-28 w-full rounded object-cover" />
+              <p className="mt-1 truncate text-sm" title={photo.name}>
+                {photo.name}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => removePhoto(photo.id)}
+              >
+                {localize('com_ui_leaf_task_remove_photo', { name: photo.name })}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 type TaskEditorProps = {
   task: LeafTaskEditorValue;
@@ -358,6 +460,7 @@ function TaskEditorSurface({
           </div>
         </>
       )}
+      <TaskEvidenceDraft />
       {(update.isError || outcomeUnknown) && (
         <p role="alert">
           {localize(

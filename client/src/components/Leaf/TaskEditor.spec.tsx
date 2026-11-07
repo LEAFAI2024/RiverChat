@@ -61,8 +61,29 @@ function editor(
   });
 }
 
+const originalCreateObjectURL = URL.createObjectURL;
+const originalRevokeObjectURL = URL.revokeObjectURL;
+
 beforeEach(() => beginLeafSession('editor-owner'));
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.restoreAllMocks();
+  if (originalCreateObjectURL) {
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: originalCreateObjectURL,
+    });
+  } else {
+    delete (URL as unknown as Record<string, unknown>).createObjectURL;
+  }
+  if (originalRevokeObjectURL) {
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: originalRevokeObjectURL,
+    });
+  } else {
+    delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
+  }
+});
 
 test('opens a readable subtask view without inheriting its parent status and allows editing', () => {
   editor({ subtaskId: 9275, readOnly: true });
@@ -92,6 +113,39 @@ test('submits only the changed Task field without clearing missing source fields
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
   await waitFor(() => expect(update).toHaveBeenCalledWith('764', 2032, { status: 'completed' }));
   expect(await screen.findByRole('status')).toHaveTextContent('com_ui_leaf_task_update_success');
+});
+
+test('offers multi-photo and mobile camera evidence drafts without submitting them to PMS', async () => {
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: jest.fn((file: File) => `blob:${file.name}`),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
+  const update = jest.spyOn(dataService, 'updateLeafWorkTask').mockResolvedValue({
+    submitted: true,
+    sourceTool: 'update_ai_task',
+    snapshotRefreshed: true,
+  });
+  editor({ subtaskId: 9275 });
+
+  const picker = screen.getByLabelText('com_ui_leaf_task_choose_photos');
+  expect(picker).toHaveAttribute('multiple');
+  const camera = screen.getByLabelText('com_ui_leaf_task_take_photo');
+  expect(camera).toHaveAttribute('capture', 'environment');
+
+  fireEvent.change(picker, {
+    target: {
+      files: [
+        new File(['one'], 'before.jpg', { type: 'image/jpeg' }),
+        new File(['two'], 'after.jpg', { type: 'image/jpeg' }),
+      ],
+    },
+  });
+  expect(await screen.findByAltText('before.jpg')).toBeVisible();
+  expect(screen.getByAltText('after.jpg')).toBeVisible();
+  expect(screen.getByText('com_ui_leaf_task_evidence_draft_only')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+  expect(update).not.toHaveBeenCalled();
 });
 
 test('shows a subtask priority without inheriting its parent task priority', () => {
