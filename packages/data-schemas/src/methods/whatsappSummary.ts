@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { whatsappSummarySource } from 'librechat-data-provider';
 import type {
   WhatsAppDailySummary,
   WhatsAppMessage,
@@ -144,7 +145,7 @@ export class WhatsAppCompanySummaryStore {
     const messages: WhatsAppMessage[] = [];
     const sourceRefs: WhatsAppSummarySourceRef[] = [];
     for (const { payload } of result.rows) {
-      const serialized = JSON.stringify(payload);
+      const serialized = JSON.stringify(whatsappSummarySource(payload));
       digest.update(JSON.stringify(serialized));
       messages.push(payload);
       sourceRefs.push({

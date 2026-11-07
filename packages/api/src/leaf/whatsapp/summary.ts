@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { whatsappSummarySource } from 'librechat-data-provider';
 import type {
   WhatsAppDailySummary,
   WhatsAppSummarySettings,
@@ -268,7 +269,7 @@ export class WhatsAppSummaryStore {
       );
       for (const row of page.rows) {
         const message = validateWhatsAppMessage(row.payload);
-        const serialized = JSON.stringify(message);
+        const serialized = JSON.stringify(whatsappSummarySource(message));
         digest.update(JSON.stringify(serialized));
         messages.push(message);
         sourceRefs.push({

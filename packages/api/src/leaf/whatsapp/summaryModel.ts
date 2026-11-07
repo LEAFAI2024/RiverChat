@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import OpenAI from 'openai';
+import { whatsappSummarySource } from 'librechat-data-provider';
 import type { WhatsAppMessage } from 'librechat-data-provider';
 import { FoundationError } from '../foundation/types';
 
@@ -39,7 +40,7 @@ interface SourceUnit {
 export function projectSummarySource(
   message: WhatsAppMessage,
 ): Omit<WhatsAppMessage, 'id' | 'chatId'> {
-  const { id: _id, chatId: _chatId, ...projected } = message;
+  const { id: _id, chatId: _chatId, ...projected } = whatsappSummarySource(message);
   if (message.text !== undefined && message.media?.caption === message.text) {
     const { caption: _caption, ...media } = message.media;
     return { ...projected, media };

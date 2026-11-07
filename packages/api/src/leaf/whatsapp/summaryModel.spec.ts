@@ -1,3 +1,4 @@
+import { whatsappSummarySource } from 'librechat-data-provider';
 import type { WhatsAppMessage } from 'librechat-data-provider';
 import { createSummaryModel, projectSummarySource, createOpenAISummaryModel } from './summaryModel';
 import { eligibleSummaryDate, localSummaryDate, summaryDateSchema } from './summary';
@@ -15,6 +16,25 @@ const output = (messageId = 'one') =>
     text: 'Synthetic model output',
     sourceRefs: [{ chatId: 'synthetic-chat', messageId }],
   });
+
+test('keeps summary input and its fingerprint stable for duplicated reply display data', () => {
+  const original = message('one', 'Quoted text\nActual reply');
+  const withReply = { ...original, replyText: 'Actual reply' };
+  const withNoReply = { ...original, replyText: null };
+  expect(JSON.stringify(whatsappSummarySource(withReply))).toBe(JSON.stringify(original));
+  expect(JSON.stringify(whatsappSummarySource(withNoReply))).toBe(JSON.stringify(original));
+  expect(projectSummarySource(withReply)).toEqual(projectSummarySource(original));
+  expect(withReply.replyText).toBe('Actual reply');
+});
+
+test('preserves reply content not present in the existing message text', () => {
+  const source = { ...message('one', 'Quoted text'), replyText: 'New reply content' };
+  expect(whatsappSummarySource(source)).toEqual(source);
+  expect(projectSummarySource(source).replyText).toBe('New reply content');
+  expect(JSON.stringify(whatsappSummarySource(source))).not.toBe(
+    JSON.stringify(message('one', 'Quoted text')),
+  );
+});
 
 test('projects exact IDs into sourceRef and removes only an identical caption without mutating the source', () => {
   const media = Object.freeze({

@@ -91,6 +91,18 @@ export interface WhatsAppMessage {
   media?: WhatsAppMedia;
 }
 
+/** Keep summary fingerprints stable when the reply body duplicates existing source text. */
+export function whatsappSummarySource(message: WhatsAppMessage): WhatsAppMessage {
+  if (
+    message.replyText != null &&
+    (message.replyText === '' || !message.text?.includes(message.replyText))
+  ) {
+    return message;
+  }
+  const { replyText: _replyText, ...source } = message;
+  return source;
+}
+
 export interface WhatsAppPage<T> {
   items: T[];
   nextCursor: string | null;
