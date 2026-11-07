@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import uuid
@@ -202,6 +203,10 @@ def main():
     create_confirmed = False
     build_started = False
     build_succeeded = False
+    export_succeeded = False
+    load_error = None
+    export_directory = Path(tempfile.mkdtemp(prefix='riverchat-export-', dir=r'D:\LIN_RD\_tmp\LibreChat'))
+    export_path = export_directory / 'candidate.tar'
     deadline = time.monotonic() + args.max_seconds
     try:
         receipt['stage'] = 'register-builder'
@@ -225,13 +230,12 @@ def main():
                           args.buildkit_image], receipt, min(deadline, time.monotonic() + 45))
         build_started = True
         receipt['stage'] = 'build-candidate'
-        build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline, shutdown_sha256)
-        receipt["imageId"] = docker_output("image", "inspect", "--format", "{{.Id}}", args.tag)
-        if not re.fullmatch(r"sha256:[a-f0-9]{64}", receipt["imageId"]):
-            raise RuntimeError("candidate image identity invalid")
-        build_succeeded = True
-        receipt["status"] = "built"
-        receipt['stage'] = 'build-complete'
+        build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline, shutdown_sha256, export_path)
+        if not export_path.is_file() or export_path.stat().st_size == 0:
+            raise RuntimeError('candidate export missing')
+        receipt['exportBytes'] = export_path.stat().st_size
+        export_succeeded = True
+        receipt['stage'] = 'export-complete'
     finally:
         if create_attempted:
             try:
@@ -270,6 +274,25 @@ def main():
                     receipt["cacheCleanup"] = "removed"
             except (RuntimeError, subprocess.SubprocessError, OSError):
                 receipt["cacheCleanup"] = "failed"
+        if export_succeeded and receipt['cacheCleanup'] == 'removed':
+            try:
+                receipt['stage'] = 'load-candidate'
+                monitored_docker(['image', 'load', '--input', str(export_path)], receipt, deadline)
+                receipt['imageId'] = docker_output('image', 'inspect', '--format', '{{.Id}}', args.tag)
+                if not re.fullmatch(r'sha256:[a-f0-9]{64}', receipt['imageId']):
+                    raise RuntimeError('candidate image identity invalid')
+                revision = docker_output('image', 'inspect', '--format',
+                                         '{{index .Config.Labels "org.opencontainers.image.revision"}}', args.tag)
+                shutdown = docker_output('image', 'inspect', '--format',
+                                         '{{index .Config.Labels "org.leaf.runtime.shutdown-git-blob-sha256"}}', args.tag)
+                if revision != args.commit or shutdown != shutdown_sha256:
+                    raise RuntimeError('candidate image labels do not match source')
+                build_succeeded = True
+                receipt['status'] = 'built'
+                receipt['stage'] = 'build-complete'
+            except BaseException as exc:
+                load_error = exc
+                receipt['partialLoadLayers'] = 'unverified'
         if not build_succeeded and build_started and receipt["cacheCleanup"] == "removed":
             try:
                 receipt["candidateCleanup"] = cleanup_candidate(args.tag)
@@ -279,13 +302,22 @@ def main():
             receipt["candidateCleanup"] = "pending"
         elif not build_succeeded:
             receipt["candidateCleanup"] = "not-started"
+        try:
+            if export_path.exists():
+                export_path.unlink()
+            export_directory.rmdir()
+            receipt['tempExportCleanup'] = 'removed'
+        except OSError:
+            receipt['tempExportCleanup'] = 'failed'
         print("BUILD_RECEIPT=" + str(write_build_receipt(args.receipt_dir, receipt)), flush=True)
-        if receipt["cacheCleanup"] != "removed" or receipt.get("candidateCleanup") == "failed":
+        if receipt["cacheCleanup"] != "removed" or receipt.get("candidateCleanup") == "failed" or receipt['tempExportCleanup'] != 'removed':
             raise RuntimeError("build cleanup incomplete; see receipt")
+        if load_error is not None:
+            raise load_error
     print("BUILD_COMPLETE: verify image contents and runtime before deployment")
 
 
-def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline, shutdown_sha256):
+def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline, shutdown_sha256, export_path):
     # The release recipe is taken from the commit; only external image references
     # are replaced in the build stream with the already-checked immutable digests.
     pinned_dockerfile = dockerfile.replace("FROM " + NODE, "FROM " + pinned_node, 1)
@@ -305,7 +337,7 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
             raise RuntimeError('build stopped: build-timeout')
         archive = subprocess.Popen([*git, "archive", "--format=tar", args.commit], stdout=subprocess.PIPE)
         build = subprocess.Popen([
-        "docker", "buildx", "build", "--builder", builder, "--load", "--pull=false", "--file", "Dockerfile", "--tag", args.tag,
+        "docker", "buildx", "build", "--builder", builder, "--output", "type=docker,dest=" + str(export_path), "--pull=false", "--file", "Dockerfile", "--tag", args.tag,
         "--resource", "memory=6g", "--resource", "cpu-period=100000", "--resource", "cpu-quota=200000",
         "--build-arg", "BUILD_COMMIT=" + args.commit,
         "--build-arg", "BUILD_SHUTDOWN_SOURCE_SHA256=" + shutdown_sha256,

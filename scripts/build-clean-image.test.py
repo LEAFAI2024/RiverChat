@@ -22,7 +22,7 @@ TAG = 'riverchat-release-' + 'd' * 32 + ':candidate'
 
 
 class BuildLifecycleTests(unittest.TestCase):
-    def run_case(self, failure=None, create_failure=None, orphan=False, container_failure=None):
+    def run_case(self, failure=None, create_failure=None, orphan=False, container_failure=None, load_failure=None, bad_label=False):
         calls = []
         builders = set()
         created = [False]
@@ -62,10 +62,19 @@ class BuildLifecycleTests(unittest.TestCase):
             if args[0] == 'create' and container_failure:
                 raise container_failure
             if args[:2] == ('image', 'inspect'):
+                if 'org.opencontainers.image.revision' in args[3]: return 'wrong' if bad_label else SHA
+                if 'org.leaf.runtime.shutdown-git-blob-sha256' in args[3]: return hashlib.sha256(b'camera').hexdigest()
                 return IMAGE
+            if args[:2] == ('image', 'load') and load_failure:
+                raise load_failure
             if args[:2] == ('ps', '-aq') and orphan and created[0] and any(str(x).startswith('ancestor=') for x in args):
                 return 'container-id'
             return ''
+
+        def fake_build(*args):
+            if failure:
+                raise failure
+            args[-1].write_bytes(b'synthetic-export')
 
         with tempfile.TemporaryDirectory() as directory:
             argv = ['build', '--repo', '.', '--commit', SHA, '--tag', TAG,
@@ -76,10 +85,10 @@ class BuildLifecycleTests(unittest.TestCase):
             with patch.object(sys, 'argv', argv), patch.object(module, 'output', side_effect=fake_output), \
                     patch.object(module, 'docker_output', side_effect=fake_docker), \
                     patch.object(module, 'monitored_docker', side_effect=lambda args, receipt, deadline: fake_docker(*args)), \
-                    patch.object(module, 'build_candidate', side_effect=failure) as build_mock, \
+                    patch.object(module, 'build_candidate', side_effect=fake_build) as build_mock, \
                     contextlib.redirect_stdout(io.StringIO()):
-                if failure or create_failure or orphan or container_failure:
-                    with self.assertRaises(type(failure or create_failure or container_failure or RuntimeError())):
+                if failure or create_failure or orphan or container_failure or load_failure or bad_label:
+                    with self.assertRaises(type(failure or create_failure or container_failure or load_failure or RuntimeError())):
                         module.main()
                 else:
                     module.main()
@@ -88,9 +97,13 @@ class BuildLifecycleTests(unittest.TestCase):
             receipt = json.loads(receipts[0].read_text())
             self.assertEqual(receipt['shutdownSourceSha256'], hashlib.sha256(b'camera').hexdigest())
             if build_mock.called:
-                self.assertEqual(build_mock.call_args.args[-1], receipt['shutdownSourceSha256'])
+                self.assertEqual(build_mock.call_args.args[-2], receipt['shutdownSourceSha256'])
+            self.assertEqual(receipt['tempExportCleanup'], 'removed')
             self.assertEqual(receipt['cacheCleanup'], 'pending-unverified-resources' if orphan else 'removed')
             self.assertTrue(any(c[:2] == ('buildx', 'rm') for c in calls))
+            if any(c[:2] == ('image', 'load') for c in calls):
+                self.assertLess(next(i for i, c in enumerate(calls) if c[:2] == ('buildx', 'rm')),
+                                next(i for i, c in enumerate(calls) if c[:2] == ('image', 'load')))
             self.assertEqual(volumes, set())
             create = next(c for c in calls if c[:2] == ('buildx', 'create'))
             self.assertIn('memory=6g', create)
@@ -108,7 +121,7 @@ class BuildLifecycleTests(unittest.TestCase):
             elif create_failure or container_failure:
                 self.assertEqual(receipt['status'], 'failed')
                 self.assertEqual(receipt['candidateCleanup'], 'not-started')
-            elif failure:
+            elif failure or load_failure or bad_label:
                 self.assertEqual(receipt['status'], 'failed')
                 self.assertEqual(receipt['candidateCleanup'], 'absent')
             else:
@@ -135,6 +148,12 @@ class BuildLifecycleTests(unittest.TestCase):
 
     def test_owned_volume_removed_when_container_create_fails(self):
         self.run_case(container_failure=RuntimeError('synthetic create failure'))
+
+    def test_load_failure_removes_export_after_builder_cleanup(self):
+        self.run_case(load_failure=RuntimeError('synthetic load failure'))
+
+    def test_loaded_image_with_wrong_revision_is_not_accepted(self):
+        self.run_case(bad_label=True)
 
     def test_monitor_stops_owned_processes_at_disk_limit(self):
         class Process:
