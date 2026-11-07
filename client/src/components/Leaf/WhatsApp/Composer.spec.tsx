@@ -222,6 +222,72 @@ function writes() {
   return fixture.calls.filter((call) => call.method === 'POST');
 }
 
+test('camera photo stays local until Send, then uploads and sends once', async () => {
+  const devices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  const toBlob = HTMLCanvasElement.prototype.toBlob;
+  const stop = jest.fn();
+  const bytes = 'synthetic-camera-photo';
+  let capturedFilename = '';
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia: jest.fn().mockResolvedValue({ getTracks: () => [{ stop }] }) },
+  });
+  HTMLCanvasElement.prototype.getContext = jest
+    .fn()
+    .mockReturnValue({ drawImage: jest.fn() }) as never;
+  HTMLCanvasElement.prototype.toBlob = (callback) =>
+    callback(new Blob([bytes], { type: 'image/jpeg' }));
+  onWrite = (call, response) => {
+    if (call.path.endsWith('/uploads')) {
+      response.end(JSON.stringify(uploadResult(capturedFilename, bytes.length, 'image/jpeg')));
+      return;
+    }
+    response.end(
+      JSON.stringify({
+        accountId,
+        chatId,
+        clientRequestId: sendInputs[0].clientRequestId,
+        status: 'sent',
+        providerMessageId: 'synthetic-camera-send',
+        acknowledgedAt: source.timestamp,
+        providerHistory: 'failed',
+      }),
+    );
+  };
+  try {
+    mount();
+    await ready();
+    fireEvent.click(screen.getByRole('button', { name: 'Add or search' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Take a photo' }));
+    const video = await screen.findByLabelText('Camera preview');
+    Object.defineProperties(video, {
+      videoWidth: { configurable: true, value: 640 },
+      videoHeight: { configurable: true, value: 480 },
+      readyState: { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA },
+    });
+    fireEvent.loadedData(video);
+    fireEvent.click(screen.getByRole('button', { name: 'Capture photo' }));
+    capturedFilename = (await screen.findByText(/^photo-.*\.jpg$/)).textContent!;
+    expect(writes()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(sendInputs).toHaveLength(1));
+    expect(writes().map((call) => call.path.split('?')[0].split('/').pop())).toEqual([
+      'uploads',
+      'send',
+    ]);
+    expect(writes()[0].body).toContain(bytes);
+    expect(writes()[0].body).toContain(capturedFilename);
+    expect(sendInputs[0]).toMatchObject({ chatId, attachment: { uploadId: 'staged/a' } });
+    expect(stop).toHaveBeenCalledTimes(1);
+  } finally {
+    if (devices) Object.defineProperty(navigator, 'mediaDevices', devices);
+    else Reflect.deleteProperty(navigator, 'mediaDevices');
+    HTMLCanvasElement.prototype.getContext = getContext;
+    HTMLCanvasElement.prototype.toBlob = toBlob;
+  }
+});
+
 test('forward selects an actual recipient and only explicit confirmation sends the exact source; uncertainty cannot be resent', async () => {
   mount(
     <ForwardDialog userId={userId} accountId={accountId} source={source} close={() => undefined} />,
