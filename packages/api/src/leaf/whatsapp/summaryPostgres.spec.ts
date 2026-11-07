@@ -2,14 +2,14 @@ import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
-import type { PoolClient } from 'pg';
 import type { WhatsAppMessage } from 'librechat-data-provider';
+import type { PoolClient } from 'pg';
 import type { WhatsAppBinding } from './types';
+import { createSummaryModel, createOpenAISummaryModel } from './summaryModel';
 import { createWhatsAppSummaryRouter } from './summaryHttp';
 import { WhatsAppSummaryWorker } from './summaryWorker';
-import { WhatsAppSummaryStore } from './summary';
-import { createSummaryModel, createOpenAISummaryModel } from './summaryModel';
 import { FoundationError } from '../foundation/types';
+import { WhatsAppSummaryStore } from './summary';
 import { WhatsAppStore } from './store';
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
@@ -33,7 +33,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   };
   const source = (
     id = 'one',
-    chatId = 'synthetic-chat',
+    chatId = '60111111111@s.whatsapp.net',
     text = 'Synthetic discussion',
   ): WhatsAppMessage => ({ id, chatId, timestamp: '2026-01-03T10:00:00Z', fromMe: false, text });
   const modelCall = jest.fn(async (input: string, _signal: AbortSignal) => {
@@ -145,10 +145,10 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('default and explicit-off chats never enter the model', async () => {
     const account = await create();
     await capture(account, [
-      source('default-off', 'default-off-chat', 'DEFAULT OFF PRIVATE TEXT'),
-      source('explicit-off', 'explicit-off-chat', 'EXPLICIT OFF PRIVATE TEXT'),
+      source('default-off', '60111111112@s.whatsapp.net', 'DEFAULT OFF PRIVATE TEXT'),
+      source('explicit-off', '60111111113@s.whatsapp.net', 'EXPLICIT OFF PRIVATE TEXT'),
     ]);
-    await setChatSummaryEnabled(account, 'explicit-off-chat', false);
+    await setChatSummaryEnabled(account, '60111111113@s.whatsapp.net', false);
     const factory = jest.fn(model);
 
     expect(
@@ -162,10 +162,10 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('only opted-in chats enter the model and changing selection invalidates the source hash', async () => {
     const account = await create();
     await capture(account, [
-      source('selected-one', 'selected-chat', 'SELECTED CHAT SOURCE TEXT'),
-      source('excluded-one', 'excluded-chat', 'EXCLUDED CHAT PRIVATE TEXT'),
+      source('selected-one', '60111111114@s.whatsapp.net', 'SELECTED CHAT SOURCE TEXT'),
+      source('excluded-one', '60111111115@s.whatsapp.net', 'EXCLUDED CHAT PRIVATE TEXT'),
     ]);
-    await setChatSummaryEnabled(account, 'selected-chat', true);
+    await setChatSummaryEnabled(account, '60111111114@s.whatsapp.net', true);
 
     const first = await summaries.generate(
       account,
@@ -176,13 +176,15 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
     );
     expect(first.outcome).toBe('generated');
     if (first.outcome !== 'generated') throw new Error('EXPECTED_SELECTED_CHAT_SUMMARY');
-    expect(first.summary.sourceRefs.map(({ chatId }) => chatId)).toEqual(['selected-chat']);
+    expect(first.summary.sourceRefs.map(({ chatId }) => chatId)).toEqual([
+      '60111111114@s.whatsapp.net',
+    ]);
     const firstModelInput = modelCall.mock.calls.map(([input]) => input).join('\n');
     expect(firstModelInput).toContain('SELECTED CHAT SOURCE TEXT');
     expect(firstModelInput).not.toContain('EXCLUDED CHAT PRIVATE TEXT');
 
-    await setChatSummaryEnabled(account, 'selected-chat', false);
-    await setChatSummaryEnabled(account, 'excluded-chat', true);
+    await setChatSummaryEnabled(account, '60111111114@s.whatsapp.net', false);
+    await setChatSummaryEnabled(account, '60111111115@s.whatsapp.net', true);
     expect((await summaries.list(account, account.accountId, authorize)).items[0]).toMatchObject({
       state: 'stale',
       text: null,
@@ -199,16 +201,39 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
     expect(second.outcome).toBe('generated');
     if (second.outcome !== 'generated') throw new Error('EXPECTED_UPDATED_CHAT_SUMMARY');
     expect(second.summary.sourceHash).not.toBe(first.summary.sourceHash);
-    expect(second.summary.sourceRefs.map(({ chatId }) => chatId)).toEqual(['excluded-chat']);
+    expect(second.summary.sourceRefs.map(({ chatId }) => chatId)).toEqual([
+      '60111111115@s.whatsapp.net',
+    ]);
     const secondModelInput = modelCall.mock.calls.map(([input]) => input).join('\n');
     expect(secondModelInput).toContain('EXCLUDED CHAT PRIVATE TEXT');
     expect(secondModelInput).not.toContain('SELECTED CHAT SOURCE TEXT');
   });
 
+  test('keeps existing summaries current for duplicate reply text but detects new content', async () => {
+    const account = await create();
+    const initial = {
+      ...source('one', undefined, 'Quoted text\nActual reply'),
+      replyTo: { messageId: 'prior' },
+    };
+    await capture(account, [initial]);
+    await enableSummaryChats(account, [initial.chatId]);
+    await summaries.generate(account, account.accountId, '2026-01-03', model, authorize);
+
+    await capture(account, [{ ...initial, replyText: 'Actual reply' }]);
+    expect((await summaries.list(account, account.accountId, authorize)).items[0].state).toBe(
+      'current',
+    );
+
+    await capture(account, [{ ...initial, replyText: 'Additional reply content' }]);
+    expect((await summaries.list(account, account.accountId, authorize)).items[0].state).toBe(
+      'stale',
+    );
+  });
+
   test('covers all 601 rows across pages, strict local-day boundaries, media metadata and durable provenance', async () => {
     const account = await create();
     const items = Array.from({ length: 601 }, (_, i) =>
-      source(`m-${i}`, i % 2 ? 'second-chat' : 'first-chat'),
+      source(`m-${i}`, i % 2 ? '60111111117@s.whatsapp.net' : '60111111116@s.whatsapp.net'),
     );
     items[0].media = { type: 'audio', mimeType: 'audio/ogg' };
     await capture(account, [
@@ -216,7 +241,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
       { ...source('before'), timestamp: '2026-01-02T15:59:59Z' },
       { ...source('after'), timestamp: '2026-01-03T16:00:00Z' },
     ]);
-    await enableSummaryChats(account, ['first-chat', 'second-chat']);
+    await enableSummaryChats(account, ['60111111116@s.whatsapp.net', '60111111117@s.whatsapp.net']);
     const result = await summaries.generate(
       account,
       account.accountId,
@@ -258,7 +283,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('scopes summaries and preferences to exact tenant/user/account', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     await summaries.generate(account, account.accountId, '2026-01-03', model, authorize);
     for (const owner of [
       { ...account, riverUserId: 'other-owner' },
@@ -302,13 +327,13 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('revocation during generation blocks persistence and further model calls', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     let revoked = false;
     modelCall.mockImplementationOnce(async () => {
       revoked = true;
       return JSON.stringify({
         text: 'Synthetic revoked result',
-        sourceRefs: [{ chatId: 'synthetic-chat', messageId: 'one' }],
+        sourceRefs: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'one' }],
       });
     });
     await expect(
@@ -324,20 +349,20 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('edits during generation reject the entire result, edits/removals later make old content stale', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     await summaries.generate(account, account.accountId, '2026-01-03', model, authorize);
-    await capture(account, [source('one', 'synthetic-chat', 'Source edited')]);
+    await capture(account, [source('one', '60111111111@s.whatsapp.net', 'Source edited')]);
     expect((await summaries.list(account, account.accountId, authorize)).items[0]).toMatchObject({
       state: 'stale',
       text: null,
     });
     modelCall.mockImplementationOnce(async () => {
       await capture(account, [
-        source('one', 'synthetic-chat', 'Source edited again during model call'),
+        source('one', '60111111111@s.whatsapp.net', 'Source edited again during model call'),
       ]);
       return JSON.stringify({
         text: 'Synthetic now-invalid result',
-        sourceRefs: [{ chatId: 'synthetic-chat', messageId: 'one' }],
+        sourceRefs: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'one' }],
       });
     });
     await expect(
@@ -346,7 +371,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
     await summaries.generate(account, account.accountId, '2026-01-03', model, authorize);
     await messages.capture(account, account.accountId, {
       messages: [],
-      removals: [{ chatId: 'synthetic-chat', messageId: 'one' }],
+      removals: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'one' }],
       sourceCursor: 2,
     });
     expect((await summaries.list(account, account.accountId, authorize)).items[0]).toMatchObject({
@@ -358,7 +383,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('missing credentials and failed model calls cannot persist a partial summary', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     await expect(
       summaries.generate(
         account,
@@ -379,9 +404,11 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
     const account = await create();
     await capture(
       account,
-      Array.from({ length: 200 }, (_, i) => source(String(i), 'synthetic-chat', 'x'.repeat(500))),
+      Array.from({ length: 200 }, (_, i) =>
+        source(String(i), '60111111111@s.whatsapp.net', 'x'.repeat(500)),
+      ),
     );
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     modelCall
       .mockImplementationOnce(async (input) => {
         const units: Array<{ sourceRef: { chatId: string; messageId: string } }> =
@@ -399,7 +426,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('final authorization failure rolls back already inserted summary content', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     let checks = 0;
     await expect(
       summaries.generate(account, account.accountId, '2026-01-03', model, async (client) => {
@@ -419,7 +446,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
       account,
       dates.map((date) => ({ ...source(date), timestamp: `${date}T10:00:00Z` })),
     );
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     for (const date of dates)
       await summaries.generate(account, account.accountId, date, model, authorize);
     const first = await summaries.list(account, account.accountId, authorize);
@@ -440,7 +467,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('single-connection pool does not deadlock during model authorization or persistence', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     const single = new Pool({
       host: '127.0.0.1',
       port: 55439,
@@ -473,7 +500,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('advisory lock prevents parallel replicas from invoking the model twice', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     const lock = await pool.connect();
     const key = JSON.stringify([
       'whatsapp-summary',
@@ -512,7 +539,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('22:00 opt-in boundary survives restart, catches up local days and never runs before consent', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     expect(await worker(account).tick(new Date('2026-01-03T14:00:00Z'))).toEqual([]);
     await summaries.setSettings(
       account,
@@ -559,7 +586,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('disabling summary during model generation fences consent without an expired HTTP session', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     await summaries.setSettings(
       account,
       account.accountId,
@@ -572,7 +599,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
       await summaries.setSettings(account, account.accountId, false, 1, authorize);
       return JSON.stringify({
         text: 'Synthetic cancelled response',
-        sourceRefs: [{ chatId: 'synthetic-chat', messageId: 'one' }],
+        sourceRefs: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'one' }],
       });
     });
     const result = await worker(account).tick(new Date('2026-01-03T14:00:00Z'));
@@ -587,7 +614,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('scheduled failures stay visible and durable; retries are bounded and manual reset is explicit', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     await summaries.setSettings(
       account,
       account.accountId,
@@ -618,7 +645,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('stopping a worker during a model call blocks its result and subsequent ticks', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     await summaries.setSettings(
       account,
       account.accountId,
@@ -633,7 +660,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
       stopped = instance.stop();
       return JSON.stringify({
         text: 'Synthetic stopped output',
-        sourceRefs: [{ chatId: 'synthetic-chat', messageId: 'one' }],
+        sourceRefs: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'one' }],
       });
     });
     const result = await instance.tick(new Date('2026-01-03T14:00:00Z'));
@@ -649,7 +676,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
   test('HTTP enforces origin, strict bodies, owner scope, final session fencing and no-store', async () => {
     const account = await create();
     await capture(account);
-    await enableSummaryChats(account, ['synthetic-chat']);
+    await enableSummaryChats(account, ['60111111111@s.whatsapp.net']);
     let revoked = false;
     const app = express();
     app.use(express.json());
@@ -717,7 +744,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
       revoked = true;
       return JSON.stringify({
         text: 'Synthetic invalid response',
-        sourceRefs: [{ chatId: 'synthetic-chat', messageId: 'one' }],
+        sourceRefs: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'one' }],
       });
     });
     const denied = await request(app)
