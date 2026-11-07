@@ -1,7 +1,9 @@
+import type { GenericTool } from '@librechat/agents';
 import {
   createLeafReportGenerationTool,
   isLeafReportGenerationConfigured,
 } from './report-generation';
+import { discoverLeafTools } from '../../agents/leafDiscovery';
 
 const serviceUrl = 'https://reports.example.com';
 const serviceToken = 'test-report-api-token-is-at-least-thirty-two';
@@ -20,7 +22,7 @@ const pdfPath = signedArtifactPath('pdf', 'b'.repeat(64));
 test('requires a secure API URL and bearer token to install the runtime tool', () => {
   expect(
     isLeafReportGenerationConfigured({
-      serviceUrl: 'http://54.218.143.104:8081',
+      serviceUrl: 'http://reports.example.com',
     }),
   ).toBe(false);
   expect(isLeafReportGenerationConfigured({ serviceUrl, serviceToken })).toBe(true);
@@ -78,6 +80,8 @@ test('returns source Markdown and signed PDF and Markdown links', async () => {
     date_from: '2026-10-21',
     date_to: '2026-10-21',
     report_type: 'ai_manager_daily_operations_report',
+    callback_enabled: false,
+    options: { disable_s3: true },
   });
   expect(String(fetchMock.mock.calls[1][0])).toBe(
     `${serviceUrl}/report-jobs/${jobId}?id_group=764`,
@@ -97,6 +101,28 @@ test('returns source Markdown and signed PDF and Markdown links', async () => {
     markdownUrl: `${serviceUrl}${markdownPath}`,
     pdfUrl: `${serviceUrl}${pdfPath}`,
   });
+});
+
+test('exposes the report tool through LEAF tool discovery without executing it', async () => {
+  const tool = createLeafReportGenerationTool(
+    serviceUrl,
+    serviceToken,
+    async () => {},
+    mockFetch(),
+  );
+  const discovery = discoverLeafTools([tool as GenericTool]);
+
+  expect(discovery.deferred).toBe(true);
+  expect(discovery.registry.get('leaf_generate_report')).toMatchObject({
+    name: 'leaf_generate_report',
+    defer_loading: true,
+    allowed_callers: ['direct'],
+  });
+  const search = discovery.tools.find((candidate) => candidate.name === 'tool_search');
+  expect(search).toBeDefined();
+  expect(
+    JSON.stringify(await search!.invoke({ query: 'create daily weekly or monthly report' })),
+  ).toContain('leaf_generate_report');
 });
 
 test.each([
@@ -166,128 +192,6 @@ test('rejects a created report job bound to a different Group', async () => {
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
-test('uses the HTTP test-console contract only when explicitly enabled', async () => {
-  const testUrl = 'http://54.218.143.104:8081';
-  const authorize = jest.fn(async () => {});
-  const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
-    .mockResolvedValueOnce(
-      jsonResponse({
-        job_id: jobId,
-        status: 'succeeded',
-        report_type: 'ai_manager_daily_operations_report',
-        report_period: '2026-10-31',
-        markdown_file_url: `/report-generation/jobs/${jobId}/file?format=md`,
-        pdf_file_url: `/report-generation/jobs/${jobId}/file?format=pdf`,
-      }),
-    )
-    .mockResolvedValueOnce(new Response('# Daily report', { status: 200 }));
-  const tool = createLeafReportGenerationTool(testUrl, undefined, authorize, fetchMock, {
-    allowInsecureTestApi: true,
-  });
-
-  const result = JSON.parse(await tool.invoke(input));
-
-  expect(authorize).toHaveBeenCalledWith('764');
-  expect(fetchMock).toHaveBeenCalledTimes(3);
-  expect(String(fetchMock.mock.calls[0][0])).toBe(`${testUrl}/report-generation/jobs`);
-  expect(fetchMock.mock.calls[0][1]?.headers).not.toHaveProperty('Authorization');
-  expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
-    id_group: 764,
-    date_from: input.dateFrom,
-    date_to: input.dateTo,
-  });
-  expect(String(fetchMock.mock.calls[1][0])).toBe(`${testUrl}/report-generation/jobs/${jobId}`);
-  expect(String(fetchMock.mock.calls[2][0])).toBe(
-    `${testUrl}/report-generation/jobs/${jobId}/file?format=md`,
-  );
-  expect(result).toMatchObject({
-    success: true,
-    reportType: 'ai_manager_daily_operations_report',
-    reportPeriod: '2026-10-31',
-    markdown: '# Daily report',
-    markdownUrl: `${testUrl}/report-generation/jobs/${jobId}/file?format=md`,
-    pdfUrl: `${testUrl}/report-generation/jobs/${jobId}/file?format=pdf`,
-  });
-});
-
-test('continues polling a test-console job before its artifact links are available', async () => {
-  const testUrl = 'http://54.218.143.104:8081';
-  const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
-    .mockResolvedValueOnce(
-      jsonResponse({
-        job_id: jobId,
-        status: 'running',
-        markdown_file_url: null,
-        pdf_file_url: null,
-      }),
-    )
-    .mockResolvedValueOnce(
-      jsonResponse({
-        job_id: jobId,
-        status: 'succeeded',
-        report_type: 'ai_manager_daily_operations_report',
-        report_period: '2026-10-31',
-        markdown_file_url: `/report-generation/jobs/${jobId}/file?format=md`,
-        pdf_file_url: `/report-generation/jobs/${jobId}/file?format=pdf`,
-      }),
-    )
-    .mockResolvedValueOnce(new Response('# Daily report', { status: 200 }));
-  const tool = createLeafReportGenerationTool(testUrl, undefined, async () => {}, fetchMock, {
-    allowInsecureTestApi: true,
-  });
-
-  const result = JSON.parse(await tool.invoke(input));
-
-  expect(result).toMatchObject({ success: true, markdown: '# Daily report' });
-  expect(fetchMock).toHaveBeenCalledTimes(4);
-});
-
-test('fails closed when a succeeded test-console job has no artifact links', async () => {
-  const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'succeeded' }));
-  const tool = createLeafReportGenerationTool(
-    'http://54.218.143.104:8081',
-    undefined,
-    async () => {},
-    fetchMock,
-    { allowInsecureTestApi: true },
-  );
-
-  const result = JSON.parse(await tool.invoke(input));
-
-  expect(result).toMatchObject({ success: false, code: 'REPORT_ARTIFACTS_UNAVAILABLE' });
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-});
-
-test('fails closed when the test-console status response belongs to a different job', async () => {
-  const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
-    .mockResolvedValueOnce(
-      jsonResponse({
-        job_id: '09676cb0-f761-4bdd-a283-12cc98a47e1e',
-        status: 'succeeded',
-        report_type: 'ai_manager_daily_operations_report',
-        markdown_file_url: `/report-generation/jobs/${jobId}/file?format=md`,
-        pdf_file_url: `/report-generation/jobs/${jobId}/file?format=pdf`,
-      }),
-    );
-  const tool = createLeafReportGenerationTool(
-    'http://54.218.143.104:8081',
-    undefined,
-    async () => {},
-    fetchMock,
-    { allowInsecureTestApi: true },
-  );
-
-  const result = JSON.parse(await tool.invoke(input));
-
-  expect(result).toMatchObject({ success: false, code: 'REPORT_JOB_ID_MISMATCH' });
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-});
-
 test.each([
   {
     name: 'daily',
@@ -308,23 +212,16 @@ test.each([
     reportType: 'hillcrest_monthly_complete_operations_report',
   },
 ])('passes $name report ranges through the source API unchanged', async (range) => {
-  const testUrl = 'http://54.218.143.104:8081';
   const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
+    .mockResolvedValueOnce(secureJobResponse(jobId, 'queued'))
     .mockResolvedValueOnce(
-      jsonResponse({
-        job_id: jobId,
-        status: 'succeeded',
+      secureJobResponse(jobId, 'succeeded', {
         report_type: range.reportType,
-        report_period: `${range.dateFrom}..${range.dateTo}`,
-        markdown_file_url: `/report-generation/jobs/${jobId}/file?format=md`,
-        pdf_file_url: `/report-generation/jobs/${jobId}/file?format=pdf`,
+        artifact_urls: { markdown: markdownPath, pdf: pdfPath },
       }),
     )
     .mockResolvedValueOnce(new Response('# Source report', { status: 200 }));
-  const tool = createLeafReportGenerationTool(testUrl, undefined, async () => {}, fetchMock, {
-    allowInsecureTestApi: true,
-  });
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
 
   const result = JSON.parse(
     await tool.invoke({
@@ -336,11 +233,19 @@ test.each([
   );
 
   expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
-    id_group: 764,
+    id_group: '764',
     date_from: range.dateFrom,
     date_to: range.dateTo,
+    report_type: range.reportType,
+    callback_enabled: false,
+    options: { disable_s3: true },
   });
-  expect(result).toMatchObject({ success: true, reportType: range.reportType });
+  expect(result).toMatchObject({
+    success: true,
+    reportType: range.reportType,
+    markdownUrl: `${serviceUrl}${markdownPath}`,
+    pdfUrl: `${serviceUrl}${pdfPath}`,
+  });
 });
 
 test('reads Markdown artifacts split across response chunks', async () => {
@@ -690,41 +595,4 @@ test('requires HTTPS and a service token of at least 32 characters', () => {
   expect(() => createLeafReportGenerationTool(serviceUrl, 'short', async () => {})).toThrow(
     'REPORT_API_TOKEN_NOT_CONFIGURED',
   );
-});
-
-test('restricts insecure test mode to the documented test host and port', () => {
-  expect(() =>
-    createLeafReportGenerationTool(
-      'http://reports.example.com:8081',
-      undefined,
-      async () => {},
-      fetch,
-      { allowInsecureTestApi: true },
-    ),
-  ).toThrow('REPORT_API_URL_INVALID');
-});
-
-test('rejects source artifact links outside the job and expected format', async () => {
-  const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
-    .mockResolvedValueOnce(
-      jsonResponse({
-        job_id: jobId,
-        status: 'succeeded',
-        markdown_file_url: 'https://example.com/report.md',
-        pdf_file_url: `/report-generation/jobs/${jobId}/file?format=pdf`,
-      }),
-    );
-  const tool = createLeafReportGenerationTool(
-    'http://54.218.143.104:8081',
-    undefined,
-    async () => {},
-    fetchMock,
-    { allowInsecureTestApi: true },
-  );
-
-  const result = JSON.parse(await tool.invoke(input));
-
-  expect(result).toMatchObject({ success: false, code: 'REPORT_ARTIFACT_URL_INVALID' });
-  expect(fetchMock).toHaveBeenCalledTimes(2);
 });

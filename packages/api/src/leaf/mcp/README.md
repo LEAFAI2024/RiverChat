@@ -13,12 +13,8 @@ report job with that explicit type, polls only that job, and returns Markdown co
 PDF and Markdown links after success. It does not retry job creation.
 Status polling retries at most twice after the initial read, and only for transport failures, timeouts, and HTTP 408/425/429/5xx responses. Authorization failures and invalid response schemas fail immediately.
 
-The temporary HTTP test-console contract is exercised only by isolated unit tests. It is not
-available through authenticated assistant runtime configuration: `LEAF_REPORT_GENERATION_TEST_HTTP`
-does not enable or alter the runtime tool. The runtime installs `leaf_generate_report` only when
-both `LEAF_REPORT_GENERATION_URL` and `LEAF_REPORT_GENERATION_TOKEN` are configured, and the
-service URL must use HTTPS. The source-specific `/report-generation/jobs` contract, including any
-Group/date report-type conventions, is not treated as the production report API contract.
+The MCP only supports the secured report API contract over HTTPS with a bearer token. Legacy
+unauthenticated report endpoints are not supported.
 
 The production report service must be deployed with `REPORT_API_TOKEN` and
 `REPORT_ARTIFACT_SIGNING_SECRET` (each at least 32 characters). Job creation, listing and status
