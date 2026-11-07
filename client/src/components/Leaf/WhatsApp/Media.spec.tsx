@@ -172,18 +172,6 @@ test.each([
 
 test.each([
   {
-    mimeType: 'application/octet-stream',
-    filename: 'Leaf_IM.pem',
-    text: '## Access details\n\nUse **verified** Markdown.\n\n[reference](https://example.org)',
-    heading: 'Access details',
-  },
-  {
-    mimeType: 'application/x-putty-private-key',
-    filename: 'Leaf_IM.ppk',
-    text: '## PuTTY key note\n\nThe key is **available** to authorized chat readers.',
-    heading: 'PuTTY key note',
-  },
-  {
     mimeType: 'text/plain',
     filename: 'Notes.txt',
     text: '## Plain text note\n\nReadable without downloading.',
@@ -207,7 +195,8 @@ test.each([
     const blob = new Blob([text], { type: mimeType });
     jest.spyOn(axios, 'get').mockResolvedValue({ data: blob });
     const { container } = mount(false, { type: 'document', filename, mimeType });
-
+    expect(axios.get).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: filename }));
     expect(await screen.findByRole('heading', { name: heading })).toBeInTheDocument();
     expect(container.querySelector('a[href^="https:"]')).toBeNull();
     expect(container.querySelector('script, iframe, object, embed')).toBeNull();
@@ -236,7 +225,7 @@ test('keeps large text previews bounded and leaves the original download availab
     filename: 'Large-notes.md',
     mimeType: 'text/markdown',
   });
-
+  await userEvent.click(screen.getByRole('button', { name: 'Large-notes.md' }));
   expect(await screen.findByRole('heading', { name: 'Large notes' })).toBeInTheDocument();
   expect(textRead).toHaveBeenCalledTimes(1);
   await userEvent.click(screen.getByRole('button', { name: 'Open text attachment' }));
@@ -253,6 +242,31 @@ test('keeps large text previews bounded and leaves the original download availab
   );
   expect(textRead).toHaveBeenCalledTimes(1);
   expect(container.querySelector('a[href^="https:"]')).toBeNull();
+});
+
+test('a text attachment must be reopened after switching accounts or sessions', async () => {
+  const text = 'Synthetic private file contents';
+  const get = jest.spyOn(axios, 'get').mockResolvedValue({
+    data: new Blob([text], { type: 'application/octet-stream' }),
+  });
+  const { changeOwner } = mount(false, {
+    type: 'document',
+    filename: 'example.pem',
+    mimeType: 'application/octet-stream',
+  });
+  await userEvent.click(screen.getByRole('button', { name: 'example.pem' }));
+  expect(await screen.findByText(text)).toBeVisible();
+  changeOwner({ ...owner, accountId: 'second' });
+  expect(screen.queryByText(text)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'example.pem' })).toBeInTheDocument();
+  changeOwner(owner);
+  expect(screen.queryByText(text)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'example.pem' })).toBeInTheDocument();
+  expect(get).toHaveBeenCalledTimes(1);
+  act(() => beginLeafSession(owner.userId));
+  changeOwner(owner);
+  expect(screen.queryByText(text)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'example.pem' })).toBeInTheDocument();
 });
 
 test('changing owner while a PDF preview is open does not open the next attachment', async () => {

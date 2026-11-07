@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Download, Expand, FileText, Play, RotateCw } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogTitle } from '@librechat/client';
 import type { WhatsAppMedia } from 'librechat-data-provider';
+import { useWhatsAppOwnerScope } from '~/data-provider/Leaf/whatsappConnection';
 import { useWhatsAppMedia } from '~/data-provider/Leaf/whatsappMedia';
 import useLocalize from '~/hooks/useLocalize';
 import Transcribe from './Transcribe';
@@ -25,22 +26,45 @@ interface MediaProps {
 const MAX_FULL_TEXT_PREVIEW_BYTES = 1024 * 1024;
 
 export default function Media(props: MediaProps) {
+  const scope = useWhatsAppOwnerScope(props.userId, props.accountId);
+  if (!scope.active) return null;
+  const key = JSON.stringify([
+    props.userId,
+    scope.session.generation,
+    props.accountId,
+    props.chatId,
+    props.messageId,
+    props.document?.filename,
+    props.document?.mimeType,
+  ]);
+  return <ScopedMedia key={key} {...props} />;
+}
+
+function ScopedMedia(props: MediaProps) {
   const localize = useLocalize();
   const mediaKey = JSON.stringify([props.userId, props.accountId, props.chatId, props.messageId]);
   const host = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
+  const [openedDocument, setOpenedDocument] = useState<string>();
   const documentMime = props.document?.mimeType?.split(';')[0].trim().toLowerCase();
   const documentFilename = props.document?.filename?.toLowerCase() ?? '';
-  const textPreviewRequested = isTextAttachment(documentMime, documentFilename);
+  const privateKey = /\.(pem|ppk)$/i.test(documentFilename);
+  const documentKey = JSON.stringify([mediaKey, documentFilename, documentMime]);
   const documentImagePreviewRequested =
-    documentMime?.startsWith('image/') === true ||
-    /\.(avif|bmp|gif|jpe?g|png|webp)$/.test(documentFilename);
+    !privateKey &&
+    (documentMime?.startsWith('image/') === true ||
+      /\.(avif|bmp|gif|jpe?g|png|webp)$/.test(documentFilename));
   const pdfPreviewRequested =
-    documentMime === 'application/pdf' || documentFilename.endsWith('.pdf');
+    !privateKey && (documentMime === 'application/pdf' || documentFilename.endsWith('.pdf'));
+  const textDocument =
+    !!props.document &&
+    (privateKey ||
+      (!documentImagePreviewRequested &&
+        !pdfPreviewRequested &&
+        isTextAttachment(documentMime, documentFilename)));
   const previewRequested =
     documentImagePreviewRequested ||
     pdfPreviewRequested ||
-    textPreviewRequested ||
     (!props.document && ['image', 'video', 'gif', 'sticker'].includes(props.mediaType ?? ''));
   const unsupported = previewRequested && typeof IntersectionObserver === 'undefined';
   const automatic = previewRequested && !unsupported;
@@ -77,15 +101,33 @@ export default function Media(props: MediaProps) {
       <div className="flex min-w-0 items-start gap-2">
         <FileText aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
         <div className="min-w-0">
-          <p className="text-text-primary text-sm font-medium break-all">
-            {props.document.filename ?? localize('com_ui_whatsapp_media_document')}
-          </p>
+          {textDocument && openedDocument !== documentKey ? (
+            <Button
+              variant="ghost"
+              size="bare"
+              className="text-left"
+              onClick={() => setOpenedDocument(documentKey)}
+            >
+              {props.document.filename ?? localize('com_ui_whatsapp_media_document')}
+            </Button>
+          ) : (
+            <p className="text-text-primary text-sm font-medium break-all">
+              {props.document.filename ?? localize('com_ui_whatsapp_media_document')}
+            </p>
+          )}
           {props.document.mimeType && (
             <p className="text-text-secondary text-xs break-all">{props.document.mimeType}</p>
           )}
         </div>
       </div>
-      <Attachment key={mediaKey} {...props} automatic={automatic} visible={visible} />
+      {(!textDocument || openedDocument === documentKey) && (
+        <Attachment
+          key={mediaKey}
+          {...props}
+          automatic={textDocument || automatic}
+          visible={textDocument || visible}
+        />
+      )}
     </div>
   );
 }
@@ -271,6 +313,7 @@ function Attachment({
   }, [media.data]);
   const ready = media.active && resource?.blob === media.data ? resource : undefined;
   const attachmentFilename = document?.filename ?? filename;
+  const privateKey = /\.(pem|ppk)$/i.test(attachmentFilename ?? '');
   const textDocument =
     !!document &&
     !!ready &&
@@ -469,15 +512,18 @@ function Attachment({
     if (textDocument && ready) {
       const shownPreview = textPreview?.blob === ready.blob ? textPreview : undefined;
       const shownFullText = fullText?.blob === ready.blob ? fullText.text : undefined;
+      const renderText = (text: string) =>
+        privateKey ? (
+          <pre className="break-all whitespace-pre-wrap">{text}</pre>
+        ) : (
+          <Format text={text} end={text.length} links={[]} />
+        );
       const renderTextContent = () => {
-        if (shownFullText !== undefined)
-          return <Format text={shownFullText} end={shownFullText.length} links={[]} />;
+        if (shownFullText !== undefined) return renderText(shownFullText);
         if (textPreviewLimited)
           return (
             <>
-              {shownPreview && (
-                <Format text={`${shownPreview.text}\n`} end={shownPreview.text.length} links={[]} />
-              )}
+              {shownPreview && renderText(`${shownPreview.text}\n`)}
               <p role="status">{localize('com_ui_whatsapp_media_text_preview_limited')}</p>
             </>
           );
@@ -531,11 +577,7 @@ function Attachment({
           </div>
           {shownPreview && (
             <div className="border-border-light rounded-theme-control max-h-32 max-w-64 overflow-auto border p-2 text-left text-xs">
-              <Format
-                text={shownPreview.complete ? shownPreview.text : `${shownPreview.text}\n`}
-                end={shownPreview.text.length}
-                links={[]}
-              />
+              {renderText(shownPreview.complete ? shownPreview.text : `${shownPreview.text}\n`)}
               {!shownPreview.complete && <span aria-hidden="true">…</span>}
             </div>
           )}

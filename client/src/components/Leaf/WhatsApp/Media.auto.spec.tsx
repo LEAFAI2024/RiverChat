@@ -454,21 +454,27 @@ test.each([
     heading: 'Markdown attachment',
   },
 ])(
-  'visible $filename text attachment automatically previews as Markdown',
+  'visible $filename text attachment opens only after clicking its filename',
   async ({ mimeType, filename, text, heading }) => {
     const blob = new Blob([text], { type: mimeType });
     const { get, post } = provider(blob);
-    mount({ document: { type: 'document', filename, mimeType } }, true);
-    expect(observers.size).toBe(1);
+    const { container } = mount({ document: { type: 'document', filename, mimeType } }, true);
     expect(get).not.toHaveBeenCalled();
-    visibility(true);
-    expect(await screen.findByRole('heading', { name: heading })).toBeVisible();
+    expect(screen.queryByText(text)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: filename }));
+    if (filename.endsWith('.md')) {
+      expect(await screen.findByRole('heading', { name: heading })).toBeVisible();
+    } else {
+      await waitFor(() => expect(container.querySelector('pre')?.textContent).toBe(text));
+    }
     expect(screen.getByRole('button', { name: 'Open text attachment' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Download attachment' })).toHaveAttribute(
       'download',
       filename,
     );
-    expect(get.mock.calls.map(([url]) => url)).toEqual([mediaUrl, connectionUrl, mediaUrl]);
+    expect(get.mock.calls.map(([url]) => url)).toEqual(
+      expect.arrayContaining([mediaUrl, connectionUrl]),
+    );
     expect(post).toHaveBeenCalledTimes(1);
     expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
   },
@@ -495,6 +501,20 @@ test('visible image sent as a document automatically displays a thumbnail', asyn
     'Site-photo.jpg',
   );
 });
+
+test.each([
+  { filename: 'picture.png', blobType: 'image/png', role: 'img', name: 'WhatsApp image' },
+  { filename: 'report.pdf', blobType: 'application/pdf', role: 'button', name: 'Open PDF' },
+])(
+  '$filename still previews when the declared MIME is text/plain',
+  async ({ filename, blobType, role, name }) => {
+    provider(binary(blobType));
+    mount({ document: { type: 'document', filename, mimeType: 'text/plain' } }, true);
+    visibility(true);
+    expect(await screen.findByRole(role, { name })).toBeVisible();
+    expect(screen.queryByRole('button', { name: filename })).not.toBeInTheDocument();
+  },
+);
 
 test('automatic POST failure stays visible and never retries on time or visibility changes', async () => {
   jest.useFakeTimers();
