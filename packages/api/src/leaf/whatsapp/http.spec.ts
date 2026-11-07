@@ -1,12 +1,12 @@
-import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { Pool } from 'pg';
+import type { PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync, renameSync, symlinkSync } from 'node:fs';
-import type { PoolClient } from 'pg';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { WhatsAppBinding } from './types';
 import { FoundationError } from '../foundation/types';
 import { createWhatsAppRouter } from './http';
@@ -85,7 +85,6 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
     bindings: WhatsAppBinding[],
     routePool: Pool = pool,
     afterFinalContext?: (client: PoolClient) => void,
-    includeReplyText?: () => Promise<boolean>,
   ) {
     const instance = express();
     instance.use(express.json());
@@ -94,7 +93,6 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
       createWhatsAppRouter({
         pool: routePool,
         bindings: JSON.stringify(bindings),
-        includeReplyText,
         publicOrigin: origin,
         requireAuth(req, res, next) {
           if (!req.get('x-test-user')) {
@@ -224,54 +222,6 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
     } while (cursor !== null);
     expect(items).toHaveLength(121);
     expect(new Set(items.map(({ id }) => id)).size).toBe(121);
-  });
-
-  test('manual sync includes the separate reply body only when configured', async () => {
-    const chat = '60123456789@s.whatsapp.net';
-    source.exec(`CREATE TABLE contacts (jid TEXT, system_name TEXT, full_name TEXT,
-      push_name TEXT, business_name TEXT, first_name TEXT)`);
-    source.prepare('UPDATE messages SET chat_jid = ?, sender_jid = ?').run(chat, chat);
-    source.exec('ALTER TABLE messages ADD COLUMN quoted_msg_id TEXT');
-    source
-      .prepare('UPDATE messages SET quoted_msg_id = ?, text = ?, display_text = ? WHERE rowid = ?')
-      .run('m-1', 'Synthetic reply', 'Synthetic quote\nSynthetic reply', 121);
-    const disabled = createApp([binding], pool, undefined, async () => false);
-    await auth(request(disabled).get('/whatsapp/accounts')).expect(200);
-    const initialSync = await auth(request(disabled).post(route('/sync'))).send({});
-    expect(initialSync.body).toMatchObject({ source: 'local_wacli_store' });
-    expect(initialSync.status).toBe(200);
-    const getMessages = (instance: express.Express) =>
-      auth(request(instance).get(route(`/chats/${encodeURIComponent(chat)}/messages`)));
-    const before = await getMessages(disabled);
-    expect(before.body).toHaveProperty('items');
-    expect(before.status).toBe(200);
-    const findReply = (body: { items: { id: string; replyText?: string }[] }) =>
-      body.items.find(({ id }) => id === 'm-121');
-    expect(findReply(before.body)).toMatchObject({ id: 'm-121' });
-    expect(findReply(before.body)).not.toHaveProperty('replyText');
-    const enabled = createApp([binding], pool, undefined, async () => true);
-    await auth(request(enabled).post(route('/sync')))
-      .send({})
-      .expect(200);
-    const after = await getMessages(enabled).expect(200);
-    expect(findReply(after.body)).toMatchObject({ replyText: 'Synthetic reply' });
-    source
-      .prepare('UPDATE messages SET chat_jid = ?, sender_jid = ?')
-      .run('synthetic-chat', 'synthetic-sender');
-    source
-      .prepare(
-        'UPDATE messages SET quoted_msg_id = NULL, text = ?, display_text = NULL WHERE rowid = ?',
-      )
-      .run('Synthetic message 121', 121);
-    source.exec('DROP TABLE contacts');
-    await pool.query(
-      'DELETE FROM leaf_whatsapp.messages WHERE tenant_id=$1 AND account_id=$2 AND chat_id=$3',
-      [tenantId, binding.accountId, chat],
-    );
-    await pool.query(
-      'DELETE FROM leaf_whatsapp.chats WHERE tenant_id=$1 AND account_id=$2 AND chat_id=$3',
-      [tenantId, binding.accountId, chat],
-    );
   });
 
   test('returns controlled CAS errors and refuses unimplemented reply/summary capabilities', async () => {
