@@ -181,6 +181,10 @@ def main():
     docker_output("image", "inspect", "--format", "{{.Id}}", args.buildkit_image)
     if args.tag in docker_output("image", "ls", "--format", "{{.Repository}}:{{.Tag}}").splitlines():
         raise RuntimeError("candidate tag already exists")
+    preexisting_buildkit = set(docker_output("ps", "-aq", "--no-trunc", "--filter",
+                                              "ancestor=" + args.buildkit_image).splitlines())
+    preexisting_anonymous = set(docker_output("volume", "ls", "-q", "--filter",
+                                               "label=com.docker.volume.anonymous").splitlines())
     builder = "riverchat-release-" + uuid.uuid4().hex
     receipt = {"schemaVersion": 1, "builderName": builder, "candidateTag": args.tag,
                "commit": args.commit, "status": "failed", "cacheCleanup": "pending",
@@ -216,7 +220,18 @@ def main():
                     builders = [x.strip().rstrip("*") for x in docker_output("buildx", "ls", "--format", "{{.Name}}").splitlines()]
                 if builder in builders:
                     raise RuntimeError("dedicated builder still present")
-                receipt["cacheCleanup"] = "removed"
+                remaining = set(docker_output("ps", "-aq", "--no-trunc", "--filter",
+                                               "ancestor=" + args.buildkit_image).splitlines())
+                new_containers = sorted(remaining - preexisting_buildkit)
+                volumes = set(docker_output("volume", "ls", "-q", "--filter",
+                                            "label=com.docker.volume.anonymous").splitlines())
+                new_volumes = sorted(volumes - preexisting_anonymous)
+                if new_containers or new_volumes:
+                    receipt["unverifiedBuildkitContainers"] = new_containers
+                    receipt["unverifiedAnonymousVolumes"] = new_volumes
+                    receipt["cacheCleanup"] = "pending-unverified-resources"
+                else:
+                    receipt["cacheCleanup"] = "removed"
             except (RuntimeError, subprocess.SubprocessError, OSError):
                 receipt["cacheCleanup"] = "failed"
         if not build_succeeded and build_started and receipt["cacheCleanup"] == "removed":

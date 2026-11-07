@@ -20,9 +20,10 @@ TAG = 'riverchat-release-' + 'd' * 32 + ':candidate'
 
 
 class BuildLifecycleTests(unittest.TestCase):
-    def run_case(self, failure=None, create_failure=None):
+    def run_case(self, failure=None, create_failure=None, orphan=False):
         calls = []
         builders = set()
+        created = [False]
         def fake_output(*args):
             if 'rev-parse' in args:
                 return SHA.encode()
@@ -38,6 +39,7 @@ class BuildLifecycleTests(unittest.TestCase):
             calls.append(args)
             if args[:2] == ('buildx', 'create'):
                 builders.add(args[3])
+                created[0] = True
                 if create_failure:
                     raise create_failure
                 return args[3]
@@ -48,6 +50,8 @@ class BuildLifecycleTests(unittest.TestCase):
                 return args[2]
             if args[:2] == ('image', 'inspect'):
                 return IMAGE
+            if args[:2] == ('ps', '-aq') and orphan and created[0]:
+                return 'container-id'
             return ''
 
         with tempfile.TemporaryDirectory() as directory:
@@ -61,21 +65,23 @@ class BuildLifecycleTests(unittest.TestCase):
                     patch.object(module, 'monitored_docker', side_effect=lambda args, receipt, deadline: fake_docker(*args)), \
                     patch.object(module, 'build_candidate', side_effect=failure), \
                     contextlib.redirect_stdout(io.StringIO()):
-                if failure or create_failure:
-                    with self.assertRaises(type(failure or create_failure)):
+                if failure or create_failure or orphan:
+                    with self.assertRaises(type(failure or create_failure or RuntimeError())):
                         module.main()
                 else:
                     module.main()
             receipts = list(Path(directory).glob('*.json'))
             self.assertEqual(len(receipts), 1)
             receipt = json.loads(receipts[0].read_text())
-            self.assertEqual(receipt['cacheCleanup'], 'removed')
+            self.assertEqual(receipt['cacheCleanup'], 'pending-unverified-resources' if orphan else 'removed')
             self.assertTrue(any(c[:2] == ('buildx', 'rm') for c in calls))
             create = next(c for c in calls if c[:2] == ('buildx', 'create'))
             self.assertIn('memory=6g', create)
             self.assertIn('memory-swap=6g', create)
             self.assertIn('cpu-quota=200000', create)
-            if create_failure:
+            if orphan:
+                self.assertEqual(receipt['unverifiedBuildkitContainers'], ['container-id'])
+            elif create_failure:
                 self.assertEqual(receipt['status'], 'failed')
                 self.assertEqual(receipt['candidateCleanup'], 'not-started')
             elif failure:
@@ -99,6 +105,9 @@ class BuildLifecycleTests(unittest.TestCase):
 
     def test_create_timeout_after_server_created_builder(self):
         self.run_case(create_failure=module.subprocess.TimeoutExpired('docker', 60))
+
+    def test_orphan_prevents_cleanup_success(self):
+        self.run_case(orphan=True)
 
     def test_monitor_stops_owned_processes_at_disk_limit(self):
         class Process:
