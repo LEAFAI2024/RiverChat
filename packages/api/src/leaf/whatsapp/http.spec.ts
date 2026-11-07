@@ -509,6 +509,10 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
         request(app).get(route('/chats/60111111111@s.whatsapp.net/messages')),
       ).expect(200);
       expect(history.body.items).toHaveLength(50);
+      await auth(
+        request(app).get(route('/chats/60111111111@s.whatsapp.net/messages')),
+        'synthetic-other',
+      ).expect(404);
       const failed = await auth(request(app).post(route('/sync')))
         .send({})
         .expect(503);
