@@ -148,6 +148,34 @@ test('offers multi-photo and mobile camera evidence drafts without submitting th
   expect(update).not.toHaveBeenCalled();
 });
 
+test('rejects unsupported and oversized evidence photos while keeping valid photos', async () => {
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: jest.fn((file: File) => `blob:${file.name}`),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
+  editor({ subtaskId: 9275 });
+
+  const oversized = new File(['small fixture'], 'large.png', { type: 'image/png' });
+  Object.defineProperty(oversized, 'size', { configurable: true, value: 15 * 1024 * 1024 + 1 });
+  const picker = screen.getByLabelText('com_ui_leaf_task_choose_photos');
+  expect(picker).toHaveAttribute('accept', 'image/jpeg,image/png,.jpg,.jpeg,.png');
+  fireEvent.change(picker, {
+    target: {
+      files: [
+        new File(['valid'], 'valid.jpg', { type: 'image/jpeg' }),
+        new File(['invalid'], 'unsupported.gif', { type: 'image/gif' }),
+        oversized,
+      ],
+    },
+  });
+
+  expect(await screen.findByAltText('valid.jpg')).toBeVisible();
+  expect(screen.queryByAltText('unsupported.gif')).not.toBeInTheDocument();
+  expect(screen.queryByAltText('large.png')).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_task_photo_invalid');
+});
+
 test('shows a subtask priority without inheriting its parent task priority', () => {
   editor({
     readOnly: true,

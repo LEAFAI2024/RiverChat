@@ -1481,6 +1481,35 @@ it('allows choosing and previewing evidence photos without claiming they were up
   expect(update).not.toHaveBeenCalled();
 });
 
+it('rejects unsupported and oversized Work Order evidence photos', async () => {
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: jest.fn((file: File) => `blob:${file.name}`),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
+  setup(order);
+
+  const oversized = new File(['small fixture'], 'large.png', { type: 'image/png' });
+  Object.defineProperty(oversized, 'size', { configurable: true, value: 15 * 1024 * 1024 + 1 });
+  const picker = screen.getByLabelText('com_ui_wo_add_photos');
+  expect(picker).toHaveAttribute('accept', 'image/jpeg,image/png,.jpg,.jpeg,.png');
+  Object.defineProperty(picker, 'files', {
+    configurable: true,
+    value: [
+      new File(['valid'], 'valid.jpg', { type: 'image/jpeg' }),
+      new File(['invalid'], 'unsupported.gif', { type: 'image/gif' }),
+      oversized,
+    ],
+  });
+  fireEvent.change(picker);
+
+  expect(await screen.findByRole('img', { name: 'valid.jpg' })).toBeVisible();
+  expect(screen.queryByRole('img', { name: 'unsupported.gif' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('img', { name: 'large.png' })).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_wo_photo_invalid');
+  expect(update).not.toHaveBeenCalled();
+});
+
 it('keeps an unsupported Remark draft from triggering an empty Work Order update', async () => {
   setup(order);
   fireEvent.change(screen.getByLabelText('com_ui_wo_comment'), {

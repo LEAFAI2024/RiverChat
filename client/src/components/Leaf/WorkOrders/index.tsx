@@ -41,6 +41,7 @@ import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { currentContext } from '~/data-provider/Leaf/context';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import AdministrativeHandoffs from './AdministrativeHandoffs';
+import { validateEvidencePhotos } from '../evidencePhotos';
 import { useLeafLifecycle } from '~/data-provider/Leaf';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -1042,6 +1043,7 @@ function WorkOrderEditorForm({
   }));
   const [locationDraftChanged, setLocationDraftChanged] = useState(false);
   const [evidenceFiles, setEvidenceFiles] = useState<File[]>([]);
+  const [photoError, setPhotoError] = useState(false);
   const [unsupportedDraft, setUnsupportedDraft] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
@@ -1476,63 +1478,91 @@ function WorkOrderEditorForm({
             <p className="text-text-secondary text-sm">
               {localize('com_ui_wo_photo_upload_contract_note')}
             </p>
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="outline" onClick={() => photoInput.current?.click()}>
-                <ImagePlus size={16} className="mr-2" />
-                {localize('com_ui_wo_choose_photos')}
-              </Button>
-              <Button type="button" variant="outline" onClick={() => cameraInput.current?.click()}>
-                <Camera size={16} className="mr-2" />
-                {localize('com_ui_wo_take_photo')}
-              </Button>
-            </div>
-            <input
-              ref={photoInput}
-              className="sr-only"
-              type="file"
-              accept="image/*"
-              multiple
-              aria-label={localize('com_ui_wo_choose_photos')}
-              onChange={(event) => {
-                const added = Array.from(event.currentTarget.files ?? []);
-                if (added.length) {
-                  setUnsupportedDraft(false);
-                  setEvidenceFiles((current) => [...current, ...added]);
-                  if (order) markUnsupportedDraft(true);
-                }
-                event.currentTarget.value = '';
-              }}
-            />
-            <input
-              ref={cameraInput}
-              className="sr-only"
-              type="file"
-              accept="image/*"
-              capture="environment"
-              aria-label={localize('com_ui_wo_take_photo')}
-              onChange={(event) => {
-                const added = Array.from(event.currentTarget.files ?? []);
-                if (added.length) {
-                  setUnsupportedDraft(false);
-                  setEvidenceFiles((current) => [...current, ...added]);
-                  if (order) markUnsupportedDraft(true);
-                }
-                event.currentTarget.value = '';
-              }}
-            />
-            <p className="text-text-secondary text-sm">{localize('com_ui_wo_photo_draft_only')}</p>
-            {evidenceFiles.length > 0 && (
-              <EvidencePhotoDraft
-                files={evidenceFiles}
-                onChange={(files) => {
-                  setEvidenceFiles(files);
-                  if (files.length === 0 && order) {
+            <div className="space-y-2">
+              <Label htmlFor="wo-photo-files">{localize('com_ui_wo_add_photos')}</Label>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-describedby="wo-photo-note"
+                  onClick={() => photoInput.current?.click()}
+                >
+                  <ImagePlus size={16} className="mr-2" />
+                  {localize('com_ui_wo_choose_photos')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-describedby="wo-photo-note"
+                  onClick={() => cameraInput.current?.click()}
+                >
+                  <Camera size={16} className="mr-2" />
+                  {localize('com_ui_wo_take_photo')}
+                </Button>
+              </div>
+              <input
+                id="wo-photo-files"
+                ref={photoInput}
+                className="sr-only"
+                type="file"
+                accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+                multiple
+                aria-label={localize('com_ui_wo_add_photos')}
+                onChange={(event) => {
+                  const { accepted, rejected } = validateEvidencePhotos(
+                    Array.from(event.currentTarget.files ?? []),
+                  );
+                  setPhotoError(rejected);
+                  if (accepted.length) {
                     setUnsupportedDraft(false);
-                    markUnsupportedDraft(hasFindingDraft);
+                    setEvidenceFiles((current) => [...current, ...accepted]);
+                    if (order) markUnsupportedDraft(true);
                   }
+                  event.currentTarget.value = '';
                 }}
               />
-            )}
+              <input
+                id="wo-camera-file"
+                ref={cameraInput}
+                className="sr-only"
+                type="file"
+                accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+                capture="environment"
+                aria-label={localize('com_ui_wo_take_photo')}
+                onChange={(event) => {
+                  const { accepted, rejected } = validateEvidencePhotos(
+                    Array.from(event.currentTarget.files ?? []),
+                  );
+                  setPhotoError(rejected);
+                  if (accepted.length) {
+                    setUnsupportedDraft(false);
+                    setEvidenceFiles((current) => [...current, ...accepted]);
+                    if (order) markUnsupportedDraft(true);
+                  }
+                  event.currentTarget.value = '';
+                }}
+              />
+              <p id="wo-photo-note" className="text-text-secondary text-sm">
+                {localize('com_ui_wo_photo_draft_only')}
+              </p>
+              {photoError && (
+                <p role="alert" className="text-status-error-strong text-sm">
+                  {localize('com_ui_wo_photo_invalid')}
+                </p>
+              )}
+              {evidenceFiles.length > 0 && (
+                <EvidencePhotoDraft
+                  files={evidenceFiles}
+                  onChange={(files) => {
+                    setEvidenceFiles(files);
+                    if (files.length === 0) {
+                      setUnsupportedDraft(false);
+                      if (order) markUnsupportedDraft(hasFindingDraft);
+                    }
+                  }}
+                />
+              )}
+            </div>
             {!order && (
               <div className="space-y-1">
                 <Label htmlFor="wo-photo-url">{localize('com_ui_wo_photo_url')}</Label>

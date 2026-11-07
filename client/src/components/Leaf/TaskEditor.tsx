@@ -13,6 +13,7 @@ import type { LeafTaskMutationRequest, LeafTaskEditorValue } from 'librechat-dat
 import { useUpdateLeafTask } from '~/data-provider/Leaf/work';
 import InteractionPanel from '~/components/InteractionPanel';
 import { SourceFields } from '~/components/Leaf/TaskDetail';
+import { validateEvidencePhotos } from './evidencePhotos';
 import useLocalize from '~/hooks/useLocalize';
 import { writeOutcomeUnknown } from './write';
 import Draft from './Proposal';
@@ -26,12 +27,15 @@ function TaskEvidenceDraft() {
   const photosRef = useRef<EvidencePhoto[]>([]);
   const nextPhotoId = useRef(0);
   const [photos, setPhotos] = useState<EvidencePhoto[]>([]);
+  const [photoError, setPhotoError] = useState(false);
 
   useEffect(() => () => photosRef.current.forEach(({ url }) => URL.revokeObjectURL(url)), []);
 
   const addPhotos = (files: FileList | null) => {
     if (!files?.length) return;
-    const added = Array.from(files).map((file) => ({
+    const { accepted, rejected } = validateEvidencePhotos(Array.from(files));
+    setPhotoError(rejected);
+    const added = accepted.map((file) => ({
       id: String(nextPhotoId.current++),
       name: file.name,
       url: URL.createObjectURL(file),
@@ -70,7 +74,7 @@ function TaskEvidenceDraft() {
           ref={photoInput}
           className="sr-only"
           type="file"
-          accept="image/*"
+          accept="image/jpeg,image/png,.jpg,.jpeg,.png"
           multiple
           aria-label={localize('com_ui_leaf_task_choose_photos')}
           onChange={(event) => {
@@ -82,7 +86,7 @@ function TaskEvidenceDraft() {
           ref={cameraInput}
           className="sr-only"
           type="file"
-          accept="image/*"
+          accept="image/jpeg,image/png,.jpg,.jpeg,.png"
           capture="environment"
           aria-label={localize('com_ui_leaf_task_take_photo')}
           onChange={(event) => {
@@ -91,6 +95,11 @@ function TaskEvidenceDraft() {
           }}
         />
       </div>
+      {photoError && (
+        <p role="alert" className="text-status-error-strong text-sm">
+          {localize('com_ui_leaf_task_photo_invalid')}
+        </p>
+      )}
       {photos.length > 0 && (
         <ul
           className="grid grid-cols-2 gap-3 sm:grid-cols-3"
