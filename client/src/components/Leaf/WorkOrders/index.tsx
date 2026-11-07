@@ -120,10 +120,6 @@ function AssigneePanel({
 }) {
   const localize = useLocalize();
   const source = useWorkOrderAssignees(accountId, groupId, id ?? NaN);
-  const canUpdate = useHasAccess({
-    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
-    permission: Permissions.UPDATE,
-  });
   const assign = useWorkOrderAssign(accountId, groupId, id ?? NaN);
   useEffect(() => {
     onPendingChange(assign.isLoading);
@@ -141,7 +137,7 @@ function AssigneePanel({
   );
   const eligible =
     selected.length > 0 && selected.every((id) => users.some((user) => user.id === id));
-  const unavailable = !canUpdate || assign.isLoading || unknown;
+  const unavailable = assign.isLoading || unknown;
   return (
     <section
       className={`border-border-medium min-w-0 space-y-3 rounded-lg border p-4 sm:p-5 ${className}`}
@@ -281,7 +277,6 @@ function AssigneePanel({
           }
           onClick={() => {
             if (
-              !canUpdate ||
               inFlight.current ||
               blocked ||
               unavailable ||

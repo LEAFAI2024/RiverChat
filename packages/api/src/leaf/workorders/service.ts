@@ -18,11 +18,7 @@ import type { LeafRemoteClient, RemoteInput } from '../mcp/tools';
 import type { LeafFoundation } from '../foundation/service';
 import type { LeafLoginBridge } from '../login/bridge';
 import type { AuthContext } from '../foundation/types';
-import {
-  authorizeWorkOrderSubmit,
-  workOrderAssigneeReadPermission,
-  workOrderReadPermission,
-} from './permissions';
+import { authorizeWorkOrderSubmit, workOrderReadPermission } from './permissions';
 import { validateLosslessJsonNumbers } from '../work/payload';
 import { FoundationError } from '../foundation/types';
 import { remoteDefinitions } from '../mcp/tools';
@@ -487,7 +483,7 @@ export class WorkOrderService {
   }
 
   async users(owner: AuthContext, groupId: string): Promise<WorkOrderUsersResponse> {
-    await this.readAuthority(owner, groupId, workOrderAssigneeReadPermission.featureCode);
+    await this.readAuthority(owner, groupId);
     const users = verifiedResult(
       await this.call(owner, groupId, 'get_users_by_group', {
         id_group: Number(groupId),
@@ -514,7 +510,6 @@ export class WorkOrderService {
     if (!workOrderIdSchema.safeParse(workOrderId).success)
       throw new FoundationError('INVALID_WORK_ID');
     await this.readAuthority(owner, groupId);
-    await this.readAuthority(owner, groupId, workOrderAssigneeReadPermission.featureCode);
     const result = verifiedResult(
       await this.call(owner, groupId, 'get_work_order_assignees', {
         id_work_order: Number(workOrderId),

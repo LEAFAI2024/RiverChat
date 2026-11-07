@@ -310,12 +310,14 @@ fixed disabled-only contract permits omitted restriction paths and exact scalar
 restrictions. Generic `hasPermission(...execute)` and `foundation.createScope`
 write gating are unchanged.
 
-Assignment checks Assign User (feature 518) and direct Edit (feature 501), plus
-the same source module/submodule/category/list restrictions. Reads use separate
-category or Assign User feature scopes; writes require the fresh high-risk
-authority evaluation. Exact WorkOrder preflight precedes assignee reads/writes,
-and eligible Group-user preflight precedes assignment dispatch. Create/update
-and assignment are independent mutations, not an atomic combined operation.
+Assignment is available to authenticated employees with read scope for the
+selected Group; it does not require the separate Assign User (feature 518) or
+Edit (feature 501) feature flags. Candidate and current-assignee reads use the
+same Group-scoped work-order read authority. Writes still require a fresh
+high-risk bridge refresh, identity-matched Group snapshot, exact Work Order
+preflight, and eligible Group-user preflight before dispatch. Create/update
+field permissions remain unchanged. Create/update and assignment are
+independent mutations, not an atomic combined operation.
 
 Writes use `LeafRemoteClient`, `remoteDefinitions` and official input validation.
 Create category/subcategory ownership and global category rules, and update's

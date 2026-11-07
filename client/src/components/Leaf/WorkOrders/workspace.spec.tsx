@@ -513,7 +513,7 @@ it.each(['2026-10-27 10:15:00', '2026-10-27T23:15:00-05:00'])(
 );
 
 it.each([{}, { CREATE: false, UPDATE: false }])(
-  'explicitly denies read-only Work Order creation and assignment %j',
+  'blocks Work Order creation but allows group-scoped assignment after a Work Order exists %j',
   async (permissions) => {
     mockActionPermissions = permissions;
     setup();
@@ -522,8 +522,8 @@ it.each([{}, { CREATE: false, UPDATE: false }])(
     expect(screen.getByRole('button', { name: 'com_ui_wo_submit' })).toBeDisabled();
     expect(screen.getByRole('combobox', { name: 'com_ui_wo_status' })).toBeDisabled();
     expect(screen.getByRole('combobox', { name: 'com_ui_wo_priority' })).toBeDisabled();
-    expect(await screen.findByRole('checkbox', { name: 'Alice' })).toBeDisabled();
-    expect(screen.getByRole('combobox', { name: 'com_ui_wo_assignee_mode' })).toBeDisabled();
+    expect(await screen.findByRole('checkbox', { name: 'Alice' })).toBeEnabled();
+    expect(screen.getByRole('combobox', { name: 'com_ui_wo_assignee_mode' })).toBeEnabled();
     fireEvent.submit(title.closest('form')!);
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
     expect(create).not.toHaveBeenCalled();
@@ -532,7 +532,7 @@ it.each([{}, { CREATE: false, UPDATE: false }])(
   },
 );
 
-it('keeps the Work Order source visible but blocks UPDATE and assignment for read-only roles', async () => {
+it('keeps the Work Order source visible and permits group-scoped assignment for read-only roles', async () => {
   mockActionPermissions = {};
   setup({ ...order, content: 'Recorded inspection', date: '2026-10-07', dueDate: '2026-10-08' });
   const title = screen.getByLabelText('com_ui_wo_name');
@@ -541,10 +541,15 @@ it('keeps the Work Order source visible but blocks UPDATE and assignment for rea
   expect(screen.getByLabelText('com_ui_wo_description')).toHaveValue('Recorded inspection');
   expect(screen.getByLabelText('com_ui_wo_start')).toHaveValue('2026-10-07');
   expect(screen.getByLabelText('com_ui_wo_due')).toHaveValue('2026-10-08');
-  expect(await screen.findByRole('checkbox', { name: 'Alice' })).toBeDisabled();
+  expect(await screen.findByRole('checkbox', { name: 'Alice' })).toBeEnabled();
   fireEvent.submit(title.closest('form')!);
   expect(update).not.toHaveBeenCalled();
-  expect(assign).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice' }));
+  await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
+  await waitFor(() =>
+    expect(assign).toHaveBeenCalledWith('764', order.id, { user_ids: [7], mode: 'append' }),
+  );
   expect(mockAccess).toHaveBeenCalledWith({
     permissionType: PermissionTypes.LEAF_WORK_ORDERS,
     permission: Permissions.UPDATE,
@@ -680,13 +685,16 @@ it('groups editable Work Order fields into readable detail, description, and sch
   expect(screen.getByRole('region', { name: 'com_ui_wo_schedule' })).toBeInTheDocument();
 });
 
-it('allows CREATE without allowing assignee UPDATE', async () => {
+it('allows group-scoped assignments without requiring Work Order UPDATE', async () => {
   mockActionPermissions = { CREATE: true };
-  setup();
-  expect(screen.getByLabelText('com_ui_wo_name')).toBeEnabled();
-  expect(screen.getByRole('button', { name: 'com_ui_wo_submit' })).toBeEnabled();
-  expect(await screen.findByRole('checkbox', { name: 'Alice' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeDisabled();
+  setup(order);
+  expect(screen.getByLabelText('com_ui_wo_name')).toBeDisabled();
+  expect(await screen.findByRole('checkbox', { name: 'Alice' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice' }));
+  await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
+  );
 });
 
 it('allows UPDATE without requiring CREATE for existing Work Orders', async () => {
@@ -725,7 +733,7 @@ it.each([undefined, order])(
   },
 );
 
-it('blocks a prepared assignment after UPDATE permission is revoked', async () => {
+it('keeps group-scoped assignment available when Work Order UPDATE is absent', async () => {
   const { rerenderForm } = setup(order);
   fireEvent.click(await screen.findByRole('checkbox', { name: 'Alice' }));
   await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
@@ -735,9 +743,11 @@ it('blocks a prepared assignment after UPDATE permission is revoked', async () =
   mockActionPermissions = { CREATE: true };
   rerenderForm();
   const action = screen.getByRole('button', { name: 'com_ui_wo_assign' });
-  expect(action).toBeDisabled();
+  expect(action).toBeEnabled();
   fireEvent.click(action);
-  expect(assign).not.toHaveBeenCalled();
+  await waitFor(() =>
+    expect(assign).toHaveBeenCalledWith('764', order.id, { user_ids: [7], mode: 'append' }),
+  );
 });
 
 it('hides the Work Order create link while preserving read-only list navigation', async () => {

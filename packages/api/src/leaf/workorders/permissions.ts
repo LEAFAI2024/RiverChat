@@ -1,5 +1,4 @@
 import type { AccessNode, AccessPayload } from '../foundation/permissions';
-import type { PermissionRequest } from '../foundation/types';
 import { parseAccess } from '../foundation/permissions';
 import { FoundationError } from '../foundation/types';
 
@@ -7,12 +6,6 @@ export const workOrderReadPermission = {
   moduleCode: 'MODULE__PMS',
   featureCode: 'FEATURE__PMS__MANAGE_WORK_ORDER__MANAGE_WORK_ORDER_WO_LIST_AND_EXECUTION',
   capability: 'read' as const,
-};
-
-export const workOrderAssigneeReadPermission: PermissionRequest & { featureCode: string } = {
-  moduleCode: workOrderReadPermission.moduleCode,
-  featureCode: 'FEATURE__PMS__MANAGE_WORK_ORDER__CREATE_NEW_WORK_ORDER__ASSIGN_USER',
-  capability: workOrderReadPermission.capability,
 };
 
 const submoduleCode = 'SUBMODULE__PMS__MANAGE_WORK_ORDER';
@@ -50,6 +43,16 @@ export function authorizeWorkOrderSubmit(
   fields: string[],
 ): void {
   const payload = parseAccess(source, userId, groupId);
+  for (const field of fields) {
+    if (!fieldFeatures[field]) throw new FoundationError('WORK_ORDER_UNSUPPORTED_FIELD');
+  }
+  // Group-scoped employees may reassign work to one another; do not require
+  // the separate PMS Assign User/Edit feature flags for this operation.
+  if (action === 'assign') {
+    if (fields.some((field) => field !== 'user_ids'))
+      throw new FoundationError('WORK_ORDER_UNSUPPORTED_FIELD');
+    return;
+  }
   const modules = payload.packages.flatMap((pkg) =>
     pkg.modules.filter((mod) => mod.code === workOrderReadPermission.moduleCode),
   );
@@ -76,7 +79,6 @@ export function authorizeWorkOrderSubmit(
   if (action !== 'create') codes.add('FEATURE__PMS__MANAGE_WORK_ORDER__EDIT');
   for (const field of fields) {
     const feature = fieldFeatures[field];
-    if (!feature) throw new FoundationError('WORK_ORDER_UNSUPPORTED_FIELD');
     codes.add(prefix + feature);
   }
   const features = [...sub.features, ...(cat ? cat.features : [])];

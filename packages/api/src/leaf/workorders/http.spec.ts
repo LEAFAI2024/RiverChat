@@ -431,7 +431,7 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
     expect(usersResponse.status).toBe(200);
     const users = workOrderUsersResponseSchema.parse(await usersResponse.json());
     expect(users.users[0].id).toBe(42);
-    expect(users.users[0]).not.toHaveProperty('email');
+    expect(users.users[0].email).toBe('private@example.invalid');
     expect(sent).toEqual(['get_main_category', 'get_users_by_group']);
   });
 

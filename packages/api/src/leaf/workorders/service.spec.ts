@@ -870,16 +870,12 @@ describe('official category options and assignee integration', () => {
   test.each(['category', 'assign'] as const)(
     'denied %s feature cannot block the independently permitted section',
     async (denied) => {
-      const { service, requests, createScope } = harness([
-        JSON.stringify(denied === 'assign' ? [categoryFixture] : [userFixture]),
-      ]);
+      const { service, requests, createScope } = harness([JSON.stringify([userFixture])]);
       createScope.mockImplementation(async (_owner, input) => {
         const feature = input.permission.featureCode;
         if (
-          (denied === 'category' &&
-            feature === 'FEATURE__PMS__MANAGE_WORK_ORDER__WORK_ORDER_CATEGORY') ||
-          (denied === 'assign' &&
-            feature === 'FEATURE__PMS__MANAGE_WORK_ORDER__CREATE_NEW_WORK_ORDER__ASSIGN_USER')
+          denied === 'category' &&
+          feature === 'FEATURE__PMS__MANAGE_WORK_ORDER__WORK_ORDER_CATEGORY'
         )
           throw new FoundationError('PERMISSION_DENIED');
         return {
@@ -891,9 +887,17 @@ describe('official category options and assignee integration', () => {
         };
       });
       if (denied === 'assign') {
-        await expect(service.users(owner, '764')).rejects.toThrow('PERMISSION_DENIED');
-        expect((await service.categories(owner, '764')).categories).toHaveLength(1);
-        expect(requests.map((request) => request.name)).toEqual(['get_main_category']);
+        await expect(service.users(owner, '764')).resolves.toMatchObject({ users: [{ id: 42 }] });
+        expect(createScope).toHaveBeenCalledWith(
+          owner,
+          expect.objectContaining({
+            permission: expect.objectContaining({
+              featureCode:
+                'FEATURE__PMS__MANAGE_WORK_ORDER__MANAGE_WORK_ORDER_WO_LIST_AND_EXECUTION',
+            }),
+          }),
+        );
+        expect(requests.map((request) => request.name)).toEqual(['get_users_by_group']);
         return;
       }
       await expect(service.categories(owner, '764')).rejects.toThrow('PERMISSION_DENIED');
@@ -1007,64 +1011,59 @@ describe('official category options and assignee integration', () => {
     ).toBe(false);
   });
 
-  test.each(['submit', ['submit'], ['all']] as const)(
-    'source Assign User restriction %j prevents resource reads and writes',
-    async (disabled) => {
-      const { service, requests, payload } = harness([]);
-      payload.packages[0].modules = [
-        {
-          id: 1,
-          code: 'MODULE__PMS',
-          name: 'PMS',
-          actions: { disabled: 'all' },
-          submodules: [
-            {
-              id: 2,
-              code: 'SUBMODULE__PMS__MANAGE_WORK_ORDER',
-              name: 'Work orders',
-              actions: { disabled: '' },
-              features: [],
-              categories: [
-                {
-                  id: 3,
-                  code: 'CATEGORY__PMS__MANAGE_WORK_ORDER__CREATE_NEW_WORK_ORDER',
-                  name: 'Create',
-                  actions: { disabled: '' },
-                  features: [
-                    {
-                      id: 518,
-                      code: 'FEATURE__PMS__MANAGE_WORK_ORDER__CREATE_NEW_WORK_ORDER__ASSIGN_USER',
-                      name: 'Assign User',
-                      actions: {
-                        disabled: typeof disabled === 'string' ? disabled : [...disabled],
-                      },
-                    },
-                  ],
-                },
-              ],
-            },
-          ],
-        },
-      ];
-      await expect(
-        service.assign(owner, '764', '1016', { user_ids: [42], mode: 'replace' }),
-      ).rejects.toThrow('WORK_ORDER_SUBMIT_DENIED');
-      expect(requests).toHaveLength(0);
-      expect(hasPermission(payload, { moduleCode: 'MODULE__PMS', capability: 'execute' })).toBe(
-        false,
-      );
-      payload.packages[0].modules[0].submodules[0].categories[0].features[0].actions.disabled = '';
-      payload.packages[0].modules[0].submodules[0].features = [
-        {
-          id: 501,
-          code: 'FEATURE__PMS__MANAGE_WORK_ORDER__EDIT',
-          name: 'Edit',
-          actions: { disabled: 'submit' },
-        },
-      ];
-      expect(() => authorizeWorkOrderSubmit(payload, '41', '764', 'assign', ['user_ids'])).toThrow(
-        'WORK_ORDER_SUBMIT_DENIED',
-      );
-    },
-  );
+  test('group-scoped employees can assign without Assign User/Edit feature flags', () => {
+    const source = sourceAccess();
+    source.packages[0].modules = [
+      {
+        id: 1,
+        code: 'MODULE__PMS',
+        name: 'PMS',
+        actions: { disabled: '' },
+        submodules: [
+          {
+            id: 2,
+            code: 'SUBMODULE__PMS__MANAGE_WORK_ORDER',
+            name: 'Work orders',
+            actions: { disabled: '' },
+            features: [
+              {
+                id: 501,
+                code: 'FEATURE__PMS__MANAGE_WORK_ORDER__EDIT',
+                name: 'Edit',
+                actions: { disabled: 'submit' },
+              },
+            ],
+            categories: [
+              {
+                id: 3,
+                code: 'CATEGORY__PMS__MANAGE_WORK_ORDER__CREATE_NEW_WORK_ORDER',
+                name: 'Create',
+                actions: { disabled: '' },
+                features: [
+                  {
+                    id: 518,
+                    code: 'FEATURE__PMS__MANAGE_WORK_ORDER__CREATE_NEW_WORK_ORDER__ASSIGN_USER',
+                    name: 'Assign User',
+                    actions: { disabled: 'submit' },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    expect(() =>
+      authorizeWorkOrderSubmit(source, '41', '764', 'assign', ['user_ids']),
+    ).not.toThrow();
+    expect(() => authorizeWorkOrderSubmit(source, 'other', '764', 'assign', ['user_ids'])).toThrow(
+      'ACCESS_IDENTITY_MISMATCH',
+    );
+    expect(() => authorizeWorkOrderSubmit(source, '41', '765', 'assign', ['user_ids'])).toThrow(
+      'ACCESS_IDENTITY_MISMATCH',
+    );
+    expect(() => authorizeWorkOrderSubmit(source, '41', '764', 'assign', ['content'])).toThrow(
+      'WORK_ORDER_UNSUPPORTED_FIELD',
+    );
+  });
 });
