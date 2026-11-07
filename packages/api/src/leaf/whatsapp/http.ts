@@ -126,12 +126,6 @@ export interface WhatsAppHttpOptions {
       cursor?: string,
       query?: WhatsAppMessageQuery,
     ) => Promise<WhatsAppPage<WhatsAppMessage>>;
-    readMessage: (
-      scope: WhatsAppCompanyLineDataScope,
-      access: WhatsAppCompanyLineDataAccess,
-      chatId: string,
-      messageId: string,
-    ) => Promise<WhatsAppMessage>;
     listContacts: (
       scope: WhatsAppCompanyLineDataScope,
       access: WhatsAppCompanyLineDataAccess,
@@ -259,7 +253,6 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
               : 'WHATSAPP_PREFERENCES_INVALID';
         } else if (error instanceof WhatsAppCompanyLineError) {
           if (error.code === 'CHAT_NOT_FOUND') code = 'WHATSAPP_CHAT_NOT_FOUND';
-          if (error.code === 'MESSAGE_NOT_FOUND') code = 'WHATSAPP_MESSAGE_NOT_FOUND';
           if (error.code === 'CURSOR_INVALID') code = 'WHATSAPP_CURSOR_INVALID';
         }
         if (error instanceof WhatsAppSourceBatchValidationError) {
@@ -640,20 +633,9 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
   router.get(
     '/accounts/:accountId/chats/:chatId/messages/:messageId',
     handle(async (req) => {
+      const { owner, binding } = await account(req);
       const messageId = z.string().min(1).max(512).safeParse(req.params.messageId);
       if (!messageId.success) throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
-      const company = await companyAccess(req);
-      if (company)
-        return options.companyLines!.readMessage(
-          company.scope,
-          {
-            platformUserId: company.owner.riverUserId,
-            ...(company.companyAdminRead ? { companyAdminAuthorized: true as const } : {}),
-          },
-          chatId(req),
-          messageId.data,
-        );
-      const { owner, binding } = await account(req);
       return store.message(owner, binding.accountId, chatId(req), messageId.data, binding);
     }),
   );

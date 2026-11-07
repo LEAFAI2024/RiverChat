@@ -80,7 +80,6 @@ describe('company-line WhatsApp reads', () => {
     mode: null,
   }));
   const readMessages = jest.fn(async () => page);
-  const readMessage = jest.fn(async () => page.items[0]);
   const listContacts = jest.fn(async () => contactPage);
   const syncResult = {
     captured: 1,
@@ -139,7 +138,6 @@ describe('company-line WhatsApp reads', () => {
         listChats,
         readChat,
         readMessages,
-        readMessage,
         listContacts,
       },
       publicOrigin: 'http://localhost',
@@ -172,24 +170,8 @@ describe('company-line WhatsApp reads', () => {
     listChats.mockClear();
     readChat.mockClear();
     readMessages.mockClear();
-    readMessage.mockClear();
     listContacts.mockClear();
     reported.length = 0;
-  });
-
-  test('reads a quoted company message only for an authorized user', async () => {
-    const url = `/accounts/${accountId}/chats/${encodeURIComponent(chatId)}/messages/company-message-1`;
-    const response = await request(app).get(url).set('x-user', assignedUser).expect(200);
-    expect(response.body).toEqual(page.items[0]);
-    expect(readMessage).toHaveBeenCalledWith(
-      scope,
-      { platformUserId: assignedUser },
-      chatId,
-      'company-message-1',
-    );
-    readMessage.mockClear();
-    await request(app).get(url).set('x-user', formerUser).expect(404);
-    expect(readMessage).not.toHaveBeenCalled();
   });
 
   test('syncs the assigned company scope and returns the actual capture receipt', async () => {

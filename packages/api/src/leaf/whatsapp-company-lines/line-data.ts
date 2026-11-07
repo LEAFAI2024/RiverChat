@@ -667,44 +667,6 @@ export class WhatsAppCompanyLineDataStore {
     }
   }
 
-  async readMessage(
-    scope: WhatsAppCompanyLineDataScope,
-    access: WhatsAppCompanyLineDataAccess,
-    chatId: string,
-    messageId: string,
-  ): Promise<WhatsAppMessage> {
-    validateScope(scope);
-    validateAccess(access);
-    if (!chatId?.trim() || chatId !== chatId.trim() || !messageId?.trim() || messageId.length > 512)
-      throw new WhatsAppCompanyLineError('MESSAGE_NOT_FOUND');
-    const client = await this.pool.connect();
-    try {
-      const assignment = currentAssignmentExists('m', '$6', '$7');
-      const result = await client.query<{ payload: WhatsAppMessage }>(
-        `SELECT m.payload FROM leaf_whatsapp_company.messages m
-         JOIN leaf_whatsapp_company.identity_generations g
-           ON g.tenant_id=m.tenant_id AND g.line_id=m.line_id
-             AND g.generation=m.identity_generation
-         WHERE m.tenant_id=$1 AND m.line_id=$2 AND m.identity_generation=$3
-           AND m.chat_id=$4 AND m.message_id=$5 AND NOT m.removed
-           AND g.lifecycle IN ('active','disconnected') AND ${assignment}`,
-        [
-          scope.tenantId,
-          scope.lineId,
-          scope.identityGeneration,
-          chatId,
-          messageId,
-          access.platformUserId,
-          access.companyAdminAuthorized ?? false,
-        ],
-      );
-      if (result.rows.length !== 1) throw new WhatsAppCompanyLineError('MESSAGE_NOT_FOUND');
-      return result.rows[0].payload;
-    } finally {
-      client.release();
-    }
-  }
-
   async readMessages(
     scope: WhatsAppCompanyLineDataScope,
     access: WhatsAppCompanyLineDataAccess,
