@@ -51,15 +51,17 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
       rowid INTEGER PRIMARY KEY, chat_jid TEXT, msg_id TEXT, chat_name TEXT,
       sender_jid TEXT, ts INTEGER, from_me INTEGER, text TEXT, media_type TEXT,
       media_caption TEXT, filename TEXT, mime_type TEXT, deleted_at INTEGER, display_text TEXT);
-      CREATE TABLE message_payload_purges (chat_jid TEXT, msg_id TEXT);`);
+      CREATE TABLE message_payload_purges (chat_jid TEXT, msg_id TEXT);
+      CREATE TABLE contacts (jid TEXT, system_name TEXT, full_name TEXT,
+        push_name TEXT, business_name TEXT, first_name TEXT);`);
     const insert = source.prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     for (let i = 1; i <= 121; i++)
       insert.run(
         i,
-        'synthetic-chat',
+        '60111111111@s.whatsapp.net',
         `m-${i}`,
         'Synthetic chat',
-        'synthetic-sender',
+        '60111111111@s.whatsapp.net',
         1791252000 + i,
         i % 2,
         `Synthetic message ${i}`,
@@ -160,7 +162,7 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
       manualSend: false,
     });
     expect(JSON.stringify(owned.body)).not.toContain(directory);
-    for (const suffix of ['/chats', '/chats/synthetic-chat/messages']) {
+    for (const suffix of ['/chats', '/chats/60111111111@s.whatsapp.net/messages']) {
       const forbidden = await auth(request(app).get(route(suffix)), 'synthetic-other').expect(404);
       expect(forbidden.body.error_code).toBe('WHATSAPP_ACCOUNT_NOT_FOUND');
     }
@@ -212,11 +214,13 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
       .send({})
       .expect(200);
     const chats = await auth(request(app).get(route('/chats'))).expect(200);
-    expect(chats.body.items).toMatchObject([{ id: 'synthetic-chat', title: 'Synthetic chat' }]);
+    expect(chats.body.items).toMatchObject([
+      { id: '60111111111@s.whatsapp.net', title: 'Synthetic chat' },
+    ]);
     const items: { id: string }[] = [];
     let cursor: string | null = null;
     do {
-      const test = auth(request(app).get(route('/chats/synthetic-chat/messages')));
+      const test = auth(request(app).get(route('/chats/60111111111@s.whatsapp.net/messages')));
       const page: request.Response = await (cursor ? test.query({ cursor }) : test).expect(200);
       expect(page.body.items.length).toBeLessThanOrEqual(50);
       items.push(...page.body.items);
@@ -228,8 +232,6 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
 
   test('manual sync includes the separate reply body only when configured', async () => {
     const chat = '60123456789@s.whatsapp.net';
-    source.exec(`CREATE TABLE contacts (jid TEXT, system_name TEXT, full_name TEXT,
-      push_name TEXT, business_name TEXT, first_name TEXT)`);
     source.prepare('UPDATE messages SET chat_jid = ?, sender_jid = ?').run(chat, chat);
     source.exec('ALTER TABLE messages ADD COLUMN quoted_msg_id TEXT');
     source
@@ -257,13 +259,13 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
     expect(findReply(after.body)).toMatchObject({ replyText: 'Synthetic reply' });
     source
       .prepare('UPDATE messages SET chat_jid = ?, sender_jid = ?')
-      .run('synthetic-chat', 'synthetic-sender');
+      .run('60111111111@s.whatsapp.net', '60111111111@s.whatsapp.net');
     source
       .prepare(
         'UPDATE messages SET quoted_msg_id = NULL, text = ?, display_text = NULL WHERE rowid = ?',
       )
       .run('Synthetic message 121', 121);
-    source.exec('DROP TABLE contacts');
+    source.exec('ALTER TABLE messages DROP COLUMN quoted_msg_id');
     await pool.query(
       'DELETE FROM leaf_whatsapp.messages WHERE tenant_id=$1 AND account_id=$2 AND chat_id=$3',
       [tenantId, binding.accountId, chat],
@@ -307,9 +309,9 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
   test('does not serve stored content after the verified LEAF session is revoked', async () => {
     revoked = true;
     try {
-      const denied = await auth(request(app).get(route('/chats/synthetic-chat/messages'))).expect(
-        401,
-      );
+      const denied = await auth(
+        request(app).get(route('/chats/60111111111@s.whatsapp.net/messages')),
+      ).expect(401);
       expect(denied.body.error_code).toBe('SESSION_INVALID');
       expect(denied.headers['cache-control']).toBe('no-store');
     } finally {
@@ -337,10 +339,10 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
     for (let i = 122; i <= 501; i++)
       insert.run(
         i,
-        'synthetic-chat',
+        '60111111111@s.whatsapp.net',
         `m-${i}`,
         'Synthetic chat',
-        'synthetic-sender',
+        '60111111111@s.whatsapp.net',
         1791252000 + i,
         i % 2,
         `Synthetic message ${i}`,
@@ -503,9 +505,9 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
     const offline = join(directory, 'fixture-offline.db');
     renameSync(file, offline);
     try {
-      const history = await auth(request(app).get(route('/chats/synthetic-chat/messages'))).expect(
-        200,
-      );
+      const history = await auth(
+        request(app).get(route('/chats/60111111111@s.whatsapp.net/messages')),
+      ).expect(200);
       expect(history.body.items).toHaveLength(50);
       const failed = await auth(request(app).post(route('/sync')))
         .send({})
