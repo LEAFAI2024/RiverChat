@@ -412,6 +412,15 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
     await expect(
       data.readMessage(scopeA, { platformUserId: userA }, chatId, 'missing'),
     ).rejects.toMatchObject({ code: 'MESSAGE_NOT_FOUND' });
+    await pool.query(
+      `INSERT INTO leaf_whatsapp_company.messages
+         (tenant_id,line_id,identity_generation,chat_id,message_id,source_cursor,removed)
+       VALUES ($1,$2,1,$3,'removed-quote',1,true)`,
+      [tenantA, lineId, chatId],
+    );
+    await expect(
+      data.readMessage(scopeA, { platformUserId: userA }, chatId, 'removed-quote'),
+    ).rejects.toMatchObject({ code: 'MESSAGE_NOT_FOUND' });
     await expect(
       data.readMessages(scopeB, { platformUserId: userB }, chatId),
     ).resolves.toMatchObject({
