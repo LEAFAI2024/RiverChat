@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -25,7 +26,9 @@ class BuildLifecycleTests(unittest.TestCase):
             if 'rev-parse' in args:
                 return SHA.encode()
             if 'show' in args and args[-1].endswith(':Dockerfile'):
-                return f'FROM {module.NODE}\nCOPY --from={module.UV} /a /b\n'.encode()
+                return (f'FROM {module.NODE} AS runtime-base\nCOPY --from={module.UV} /a /b\n'
+                        'FROM runtime-base AS build\nFROM runtime-base AS runtime\n'
+                        'COPY --from=build /app /app\n').encode()
             if 'show' in args:
                 return b'camera'
             return IMAGE.encode()
@@ -66,6 +69,10 @@ class BuildLifecycleTests(unittest.TestCase):
             receipt = json.loads(receipts[0].read_text())
             self.assertEqual(receipt['cacheCleanup'], 'removed')
             self.assertTrue(any(c[:2] == ('buildx', 'rm') for c in calls))
+            create = next(c for c in calls if c[:2] == ('buildx', 'create'))
+            self.assertIn('memory=6g', create)
+            self.assertIn('memory-swap=6g', create)
+            self.assertIn('cpu-quota=200000', create)
             if create_failure:
                 self.assertEqual(receipt['status'], 'failed')
                 self.assertEqual(receipt['candidateCleanup'], 'not-started')
@@ -90,6 +97,35 @@ class BuildLifecycleTests(unittest.TestCase):
 
     def test_create_timeout_after_server_created_builder(self):
         self.run_case(create_failure=module.subprocess.TimeoutExpired('docker', 60))
+
+    def test_monitor_stops_owned_processes_at_disk_limit(self):
+        class Process:
+            stopped = False
+            def poll(self): return 0 if self.stopped else None
+            def terminate(self): self.stopped = True
+            def wait(self, timeout): return 0
+        class Vhdx:
+            def stat(self): return type('Stat', (), {'st_size': 100})()
+        processes = [Process(), Process()]
+        state = {}
+        module.watch_build(threading.Event(), state, processes, Vhdx(), 100, 10)
+        self.assertEqual(state['reason'], 'vhdx-limit')
+        self.assertTrue(all(p.stopped for p in processes))
+
+    def test_monitor_stops_when_vhdx_unavailable(self):
+        class Vhdx:
+            def stat(self): raise OSError('unavailable')
+        state = {}
+        module.watch_build(threading.Event(), state, [], Vhdx(), 100, 10)
+        self.assertEqual(state['reason'], 'vhdx-monitor-unavailable')
+
+    def test_monitor_stops_at_time_limit(self):
+        class Vhdx:
+            def stat(self): return type('Stat', (), {'st_size': 1})()
+        state = {}
+        moments = iter([0, 2])
+        module.watch_build(threading.Event(), state, [], Vhdx(), 100, 1, clock=lambda: next(moments))
+        self.assertEqual(state['reason'], 'build-timeout')
 
 
 if __name__ == '__main__':

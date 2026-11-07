@@ -6,11 +6,14 @@ The caller supplies the expected local image IDs for both external build inputs.
 import argparse
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tarfile
+import threading
+import time
 import uuid
 
 NODE = "node:24.16.0-alpine"
@@ -68,6 +71,34 @@ def write_build_receipt(directory, receipt):
     return filename
 
 
+def watch_build(stop, state, processes, vhdx, max_bytes, seconds, clock=time.monotonic):
+    deadline = clock() + seconds
+    while not stop.is_set():
+        try:
+            size = vhdx.stat().st_size
+            state['maxVhdxBytes'] = max(state.get('maxVhdxBytes', 0), size)
+            if size >= max_bytes:
+                state['reason'] = 'vhdx-limit'
+            elif clock() >= deadline:
+                state['reason'] = 'build-timeout'
+        except OSError:
+            state['reason'] = 'vhdx-monitor-unavailable'
+        if state.get('reason'):
+            for process in processes:
+                try:
+                    if process.poll() is None:
+                        process.terminate()
+                except OSError:
+                    state['terminationError'] = True
+            for process in processes:
+                try:
+                    stop_and_wait(process)
+                except (OSError, subprocess.TimeoutExpired):
+                    state['terminationError'] = True
+            return
+        stop.wait(0.5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
@@ -79,6 +110,7 @@ def main():
     parser.add_argument("--uv-image-id", required=True, help="Expected local uv image ID")
     parser.add_argument("--buildkit-image", help="Locally available BuildKit image pinned by digest")
     parser.add_argument("--receipt-dir", help="Directory for this run's build receipt")
+    parser.add_argument("--max-seconds", type=int, default=1800)
     parser.add_argument("--build", action="store_true", help="Actually build; otherwise preflight only")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
@@ -87,14 +119,18 @@ def main():
         raise ValueError("build requires a pinned BuildKit image and receipt directory")
     if args.build and not re.fullmatch(r"riverchat-release-[a-f0-9]{32}:[a-z0-9][a-z0-9._-]*", args.tag):
         raise ValueError("candidate tag must be unique to this release")
+    if args.max_seconds < 1 or args.max_seconds > 1800:
+        raise ValueError("build time limit must be 1 to 1800 seconds")
     git = ["git", "-C", args.repo]
     actual = output(*git, "rev-parse", args.commit + "^{commit}").decode().strip()
     if actual != args.commit:
         raise ValueError("commit does not resolve exactly")
     dockerfile = output(*git, "show", args.commit + ":Dockerfile").decode()
     froms = re.findall(r"(?im)^\s*FROM\s+(\S+)", dockerfile)
+    stages = re.findall(r"(?im)^\s*FROM\s+\S+\s+AS\s+(\S+)\s*$", dockerfile)
     externals = re.findall(r"(?im)^\s*COPY\s+--from=(\S+)", dockerfile)
-    if froms != [NODE] or externals != [UV]:
+    if (froms != [NODE, "runtime-base", "runtime-base"] or
+            stages != ["runtime-base", "build", "runtime"] or externals != [UV, "build"]):
         raise ValueError("Dockerfile build inputs differ from the approved clean-base recipe")
     camera = output(*git, "show", args.commit + ":" + CAMERA_PATH)
     required_camera = output(*git, "show", CAMERA_COMMIT + ":" + CAMERA_PATH)
@@ -120,7 +156,8 @@ def main():
         raise RuntimeError("candidate tag already exists")
     builder = "riverchat-release-" + uuid.uuid4().hex
     receipt = {"schemaVersion": 1, "builderName": builder, "candidateTag": args.tag,
-               "commit": args.commit, "status": "failed", "cacheCleanup": "pending"}
+               "commit": args.commit, "status": "failed", "cacheCleanup": "pending",
+               "maxSeconds": args.max_seconds, "vhdxLimitBytes": int(59.9 * 1024**3)}
     create_attempted = False
     create_confirmed = False
     build_started = False
@@ -128,10 +165,13 @@ def main():
     try:
         create_attempted = True
         docker_output("buildx", "create", "--name", builder, "--driver", "docker-container",
-                      "--driver-opt", "image=" + args.buildkit_image)
+                      "--driver-opt", "image=" + args.buildkit_image,
+                      "--driver-opt", "memory=6g", "--driver-opt", "memory-swap=6g",
+                      "--driver-opt", "cpu-period=100000", "--driver-opt", "cpu-quota=200000",
+                      "--driver-opt", "restart-policy=no")
         create_confirmed = True
         build_started = True
-        build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder)
+        build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt)
         receipt["imageId"] = docker_output("image", "inspect", "--format", "{{.Id}}", args.tag)
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", receipt["imageId"]):
             raise RuntimeError("candidate image identity invalid")
@@ -166,7 +206,7 @@ def main():
     print("BUILD_COMPLETE: verify image contents and runtime before deployment")
 
 
-def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder):
+def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt):
     # The release recipe is taken from the commit; only external image references
     # are replaced in the build stream with the already-checked immutable digests.
     pinned_dockerfile = dockerfile.replace("FROM " + NODE, "FROM " + pinned_node, 1)
@@ -174,15 +214,22 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder):
     archive = None
     build = None
     completed = False
+    stop_monitor = threading.Event()
+    monitor = None
     try:
         archive = subprocess.Popen([*git, "archive", "--format=tar", args.commit], stdout=subprocess.PIPE)
         build = subprocess.Popen([
         "docker", "buildx", "build", "--builder", builder, "--load", "--pull=false", "--file", "Dockerfile", "--tag", args.tag,
+        "--resource", "memory=6g", "--resource", "cpu-period=100000", "--resource", "cpu-quota=200000",
         "--build-arg", "BUILD_COMMIT=" + args.commit,
         "--label", "org.opencontainers.image.revision=" + args.commit,
         "--label", "org.leaf.release.whatsapp-camera=" + CAMERA_COMMIT,
         "-",
         ], stdin=subprocess.PIPE)
+        vhdx = Path(os.environ['LOCALAPPDATA']) / 'Docker' / 'wsl' / 'disk' / 'docker_data.vhdx'
+        monitor = threading.Thread(target=watch_build, args=(stop_monitor, receipt, (build, archive), vhdx,
+                                           receipt['vhdxLimitBytes'], args.max_seconds), daemon=True)
+        monitor.start()
         found = False
         with tarfile.open(fileobj=archive.stdout, mode="r|*") as source, tarfile.open(fileobj=build.stdin, mode="w|") as target:
             for member in source:
@@ -198,10 +245,15 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder):
         archive.stdout.close()
         build_status = build.wait()
         archive_status = archive.wait()
+        if receipt.get('reason'):
+            raise RuntimeError('build stopped: ' + receipt['reason'])
         if build_status or archive_status:
             raise RuntimeError(f"build failed (docker={build_status}, archive={archive_status})")
         completed = True
     finally:
+        stop_monitor.set()
+        if monitor is not None:
+            monitor.join(timeout=2)
         try:
             if archive is not None and archive.stdout is not None:
                 archive.stdout.close()

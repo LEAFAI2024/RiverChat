@@ -1,7 +1,7 @@
 # v0.8.8
 
 # Base node image
-FROM node:24.16.0-alpine AS node
+FROM node:24.16.0-alpine AS runtime-base
 
 RUN apk upgrade --no-cache
 RUN apk add --no-cache jemalloc
@@ -15,6 +15,8 @@ ENV SCARF_ANALYTICS=false
 # Add `uv` for extended MCP support
 COPY --from=ghcr.io/astral-sh/uv:0.9.5-python3.12-alpine /usr/local/bin/uv /usr/local/bin/uvx /bin/
 RUN uv --version
+
+FROM runtime-base AS build
 
 # Set configurable max-old-space-size with default
 ARG NODE_MAX_OLD_SPACE_SIZE=4096
@@ -77,6 +79,12 @@ RUN set -eu; \
     NODE_OPTIONS="--max-old-space-size=${NODE_MAX_OLD_SPACE_SIZE}" npm run frontend && \
     npm prune --production && \
     npm cache clean --force
+
+FROM runtime-base AS runtime
+WORKDIR /app
+COPY --from=build --chown=node:node /app /app
+ARG VITE_LEAF_ENGLISH_ONLY=false
+ENV VITE_LEAF_ENGLISH_ONLY=${VITE_LEAF_ENGLISH_ONLY}
 
 # Preserve the original LEAF deployment's explicit empty-plugin policy.
 USER root
