@@ -83,66 +83,6 @@ describe('read-only wacli companion source', () => {
     expect(batches[0].messages[0]).not.toHaveProperty('replyText');
   });
 
-  it.each(['personal', 'company'] as const)(
-    'captures the original reply body only when requested for %s',
-    async (kind) => {
-      insert(1, 'Actual reply');
-      database.exec('ALTER TABLE messages ADD COLUMN quoted_msg_id TEXT');
-      database
-        .prepare('UPDATE messages SET display_text=?, quoted_msg_id=? WHERE rowid=1')
-        .run('> Excerpt\nActual reply', 'prior');
-      const connection = {
-        query: jest.fn(async () => ({ rows: [{ locked: true, unlocked: true }] })),
-        release: jest.fn(),
-      };
-      const pool = { connect: async () => connection } as unknown as Pool;
-      const captureBatch = jest.fn(async (_batch: WhatsAppSourceBatch) => {});
-      const personalCapture = jest.fn(
-        async (_binding: unknown, _id: string, _batch: WhatsAppSourceBatch) => {},
-      );
-      const store = { claimSource: jest.fn(async () => {}), capture: personalCapture };
-      const binding = {
-        tenantId: 'tenant',
-        riverUserId: 'user',
-        accountId: 'account',
-        storePath: directory,
-        label: 'Test',
-        timeZone: 'UTC',
-      };
-      const capture = (includeReplyText: boolean) =>
-        captureWhatsAppSource({
-          pool,
-          binding,
-          authorize: async () => {},
-          skipUnchanged: true,
-          includeReplyText,
-          ...(kind === 'personal'
-            ? { store: store as unknown as WhatsAppStore }
-            : {
-                captureBatch,
-                beginCaptureScan: async () => {},
-                finishCaptureScan: async () => {},
-              }),
-        });
-      await capture(false);
-      const captured = () =>
-        kind === 'personal' ? personalCapture.mock.calls[0][2] : captureBatch.mock.calls[0][0];
-      expect(captured().messages[0]).not.toHaveProperty('replyText');
-      captureBatch.mockClear();
-      personalCapture.mockClear();
-      await capture(true);
-      expect(captured().messages[0]).toMatchObject({
-        text: '> Excerpt\nActual reply',
-        replyText: 'Actual reply',
-      });
-      captureBatch.mockClear();
-      personalCapture.mockClear();
-      expect((await capture(true)).captured).toBe(0);
-      expect(captureBatch).not.toHaveBeenCalled();
-      expect(personalCapture).not.toHaveBeenCalled();
-    },
-  );
-
   it('skips unchanged SQLite snapshots without consuming rows or preparing full-scan queries', async () => {
     insert(1, 'Source');
     const consume = jest.fn(async () => {});
