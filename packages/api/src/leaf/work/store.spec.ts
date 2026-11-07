@@ -278,15 +278,13 @@ function workOrderSnapshotFixture(
     item: { id_work_order: 1142, id_group: 764, ai_subtasks_id: 8 },
     ticket: 1142,
   };
-  const sourceItem = (
-    workOrderPayload as {
-      item?: { ai_subtasks_id?: unknown; id_group?: unknown; id_work_order?: unknown };
-    }
-  ).item;
   const hasExactSourceLink =
-    sourceItem?.id_group === 764 &&
-    sourceItem.id_work_order === 1142 &&
-    sourceItem.ai_subtasks_id === 8;
+    taskSourcePayload.ai_tasks.ai_tasks_id === 2061 &&
+    taskSourcePayload.ai_tasks.id_group === 764 &&
+    taskSourcePayload.ai_subtasks.length === 1 &&
+    taskSourcePayload.ai_subtasks[0]?.ai_tasks_id === 2061 &&
+    taskSourcePayload.ai_subtasks[0]?.ai_subtasks_id === 8 &&
+    taskSourcePayload.ai_subtasks[0]?.id_work_order === 1142;
   const originalQuery = base.query.getMockImplementation();
   if (!originalQuery) throw new Error('TEST_FIXTURE_QUERY_UNAVAILABLE');
   base.query.mockImplementation(async (sql: string, values?: unknown[]) => {
@@ -391,19 +389,24 @@ function workOrderTaskReferenceFixture(
     overrides.subtaskPayloadHash === undefined
       ? canonicalHash(subtaskPayload)
       : overrides.subtaskPayloadHash;
-  const subtaskSourceItem = subtaskPayload as { ai_subtasks_id?: unknown };
   const workOrderPayload = overrides.workOrderPayload ?? {
     item: { id_work_order: 1142, id_group: 764, ai_subtasks_id: 8 },
   };
-  const workOrderItem = (
-    workOrderPayload as {
-      item?: { ai_subtasks_id?: unknown; id_group?: unknown; id_work_order?: unknown };
-    }
-  ).item;
+  const taskSourceRecord = taskSourcePayload as {
+    ai_tasks?: { ai_tasks_id?: unknown; id_group?: unknown };
+    ai_subtasks?: Array<{
+      ai_subtasks_id?: unknown;
+      ai_tasks_id?: unknown;
+      id_work_order?: unknown;
+    }>;
+  } | null;
   const hasExactWorkOrderSourceLink =
-    workOrderItem?.id_group === 764 &&
-    workOrderItem.id_work_order === 1142 &&
-    workOrderItem.ai_subtasks_id === subtaskSourceItem.ai_subtasks_id;
+    taskSourceRecord?.ai_tasks?.ai_tasks_id === 2061 &&
+    taskSourceRecord.ai_tasks.id_group === 764 &&
+    taskSourceRecord.ai_subtasks?.filter(
+      (item) =>
+        item.ai_subtasks_id === 8 && item.ai_tasks_id === 2061 && item.id_work_order === 1142,
+    ).length === 1;
   const originalQuery = base.query.getMockImplementation();
   if (!originalQuery) throw new Error('TEST_FIXTURE_QUERY_UNAVAILABLE');
   base.query.mockImplementation(async (sql: string, values?: unknown[]) => {
@@ -1080,9 +1083,7 @@ describe('LeafWorkStore bounded source validation', () => {
       sql.includes('INSERT INTO leaf_foundation.work_order_subtask_references'),
     );
     expect(link?.[1]).toEqual(['tenant-a', 'river-a', 'leaf-a', '764', 1142, captureId]);
-    expect(link?.[0]).toContain(
-      "jsonb_typeof(w.source_payload #> '{item,ai_subtasks_id}')='number'",
-    );
+    expect(link?.[0]).toContain("jsonb_typeof(t.source_payload->'ai_subtasks')='array'");
     expect(link?.[0]).toContain("jsonb_typeof(source_subtask.value->'ai_subtasks_id')='number'");
     expect(link?.[0]).toContain("source_subtask.value->>'id_work_order'=s.work_order_id::text");
   });
@@ -1099,9 +1100,7 @@ describe('LeafWorkStore bounded source validation', () => {
     const link = query.mock.calls.find(([sql]) =>
       sql.includes('INSERT INTO leaf_foundation.work_order_subtask_references'),
     );
-    expect(link?.[0]).toContain(
-      "jsonb_typeof(w.source_payload #> '{item,ai_subtasks_id}')='number'",
-    );
+    expect(link?.[0]).toContain("jsonb_typeof(t.source_payload->'ai_subtasks')='array'");
     expect(link?.[0]).toContain("source_subtask.value->>'ai_subtasks_id'=s.subtask_id::text");
     expect(link?.[0]).toContain("source_subtask.value->>'id_work_order'=s.work_order_id::text");
   });
@@ -1656,7 +1655,7 @@ describe('LeafWorkStore bounded source validation', () => {
       statement.includes('candidate_capture_history AS MATERIALIZED'),
     );
     const sql = summaryCall?.[0];
-    expect(summaryCall?.[1]).toEqual(['tenant-a', 'river-a', 'leaf-a', '764', 1142, 8, 25, 0]);
+    expect(summaryCall?.[1]).toEqual(['tenant-a', 'river-a', 'leaf-a', '764', 1142, 25, 0]);
     expect(sql).not.toMatch(/LIMIT \$\d+\+1/);
     expect(sql).toContain('c.tenant_id=$1 AND c.river_user_id=$2 AND c.leaf_user_id=$3');
     expect(sql).toContain('c.group_id=$4 AND s.work_order_id=$5');
@@ -1670,9 +1669,9 @@ describe('LeafWorkStore bounded source validation', () => {
     expect(sql).toContain('SELECT (SELECT COUNT(*)::text FROM matching) AS total_count');
     expect(sql).toContain('page_cost AS');
     expect(sql).toContain('JOIN leaf_foundation.work_task_captures c ON c.capture_id=p.capture_id');
-    expect(sql).toContain('s.subtask_id=$6');
+    expect(sql).toContain("source_subtask.value->>'id_work_order'=s.work_order_id::text");
     expect(sql).toContain("jsonb_typeof(source_subtask.value->'id_work_order')='number'");
-    expect(sql).toContain('LIMIT $7 OFFSET $8');
+    expect(sql).toContain('LIMIT $6 OFFSET $7');
     expect(sql).not.toContain('SELECT DISTINCT ON (task_id) *');
 
     const dataCall = query.mock.calls.find(
@@ -1681,7 +1680,7 @@ describe('LeafWorkStore bounded source validation', () => {
         statement.includes('SELECT c.capture_id,c.group_id,c.task_id,c.name'),
     );
     expect(dataCall?.[0]).not.toMatch(/LIMIT \$\d+\+1/);
-    expect(dataCall?.[1]).toEqual(['tenant-a', 'river-a', 'leaf-a', '764', 1142, 8, 25, 0]);
+    expect(dataCall?.[1]).toEqual(['tenant-a', 'river-a', 'leaf-a', '764', 1142, 25, 0]);
   });
 
   test.each([
@@ -1690,22 +1689,21 @@ describe('LeafWorkStore bounded source validation', () => {
     ['zero', { item: { id_work_order: 1142, id_group: 764, ai_subtasks_id: 0 } }],
     ['mismatched', { item: { id_work_order: 1142, id_group: 764, ai_subtasks_id: 9 } }],
   ])(
-    'omits Task references when the Work Order source Subtask ID is %s',
+    'resolves Task references independently of the Work Order reverse Subtask ID (%s)',
     async (label, workOrderPayload) => {
       const { store, query } = workOrderTaskReferenceFixture({ workOrderPayload });
       await expect(store.workOrderReferences(context, '764', 1142)).resolves.toMatchObject({
-        page: { total: 0 },
-        tasks: [],
+        page: { total: 1 },
+        tasks: [{ task_id: 2061 }],
       });
       const sourceQuery = query.mock.calls.find(([sql]) =>
         sql.includes('candidate_capture_history AS MATERIALIZED'),
       );
-      if (label === 'mismatched') {
-        expect(sourceQuery?.[1]?.[5]).toBe(9);
-        expect(sourceQuery?.[0]).toContain('s.subtask_id=$6');
-      } else {
-        expect(sourceQuery).toBeUndefined();
-      }
+      expect(sourceQuery).toBeDefined();
+      expect(sourceQuery?.[1]).toEqual(['tenant-a', 'river-a', 'leaf-a', '764', 1142, 25, 0]);
+      expect(sourceQuery?.[0]).toContain(
+        "source_subtask.value->>'id_work_order'=s.work_order_id::text",
+      );
     },
   );
 
@@ -1873,13 +1871,14 @@ describe('LeafWorkStore bounded source validation', () => {
     );
   });
 
-  test('fails closed when a reference-only Subtask embeds a different Task ID', async () => {
+  test('omits a reference-only Subtask when its source embeds a different Task ID', async () => {
     const { store } = workOrderTaskReferenceFixture({
       subtaskPayload: { ai_subtasks_id: 8, ai_tasks_id: 9999, id_work_order: 1142 },
     });
-    await expect(store.workOrderReferences(context, '764', 1142)).rejects.toThrow(
-      'STORED_WORK_REFERENCE_IDENTITY_MISMATCH',
-    );
+    await expect(store.workOrderReferences(context, '764', 1142)).resolves.toMatchObject({
+      page: { total: 0 },
+      tasks: [],
+    });
   });
 
   test('retains pagination beyond the removed Task reference ceiling', async () => {
@@ -1907,18 +1906,26 @@ describe('LeafWorkStore bounded source validation', () => {
     ['zero', { item: { id_work_order: 1142, id_group: 764, ai_subtasks_id: 0 } }],
     ['mismatched', { item: { id_work_order: 1142, id_group: 764, ai_subtasks_id: 9 } }],
   ])(
-    'does not return a Task reference when the Work Order source Subtask ID is %s',
+    'returns Task references regardless of the Work Order reverse Subtask ID (%s)',
     async (_label, workOrderPayload) => {
       const { store, query } = workOrderSnapshotFixture({ workOrderPayload });
       await expect(store.getWorkOrder(context, '764', 1142)).resolves.toMatchObject({
-        subtask_references_page: { total: 0 },
-        subtask_references: [],
+        subtask_references_page: { total: 1 },
+        subtask_references: [{ task_id: 2061, subtask_id: 8 }],
       });
       const summary = query.mock.calls.find(([sql]) => sql.includes('AS reference_total'));
-      const sourceSubtaskId = (workOrderPayload as { item: { ai_subtasks_id?: number | null } })
-        .item.ai_subtasks_id;
-      expect(summary?.[1]?.[8]).toBe(
-        sourceSubtaskId && sourceSubtaskId > 0 ? sourceSubtaskId : null,
+      expect(summary?.[1]).toEqual([
+        'tenant-a',
+        'river-a',
+        'leaf-a',
+        '764',
+        1142,
+        'wo-capture-a',
+        25,
+        0,
+      ]);
+      expect(summary?.[0]).toContain(
+        "source_subtask.value->>'id_work_order'=s.work_order_id::text",
       );
     },
   );
@@ -1939,7 +1946,6 @@ describe('LeafWorkStore bounded source validation', () => {
       'wo-capture-a',
       25,
       0,
-      8,
     ]);
     expect(summarySql).not.toMatch(/LIMIT \$\d+\+1/);
     expect(summarySql).toContain('r.work_order_capture_id=$6 AND r.tenant_id=$1');
@@ -1969,7 +1975,6 @@ describe('LeafWorkStore bounded source validation', () => {
       'wo-capture-a',
       25,
       0,
-      8,
     ]);
   });
 

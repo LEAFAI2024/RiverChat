@@ -417,33 +417,6 @@ function exactPositiveId(value: unknown): string | null {
   return null;
 }
 
-function getWorkOrderSourceSubtaskId(
-  payload: LeafWorkObject,
-  groupId: string,
-  workOrderId: number,
-): number | null {
-  const parsed = z
-    .object({
-      item: z
-        .object({
-          id_group: z.number().int().positive().safe(),
-          id_work_order: z.number().int().positive().safe(),
-          ai_subtasks_id: z.number().int().nonnegative().safe().nullable().optional(),
-        })
-        .passthrough(),
-    })
-    .passthrough()
-    .safeParse(payload);
-  if (
-    !parsed.success ||
-    String(parsed.data.item.id_group) !== groupId ||
-    parsed.data.item.id_work_order !== workOrderId ||
-    !parsed.data.item.ai_subtasks_id
-  )
-    return null;
-  return parsed.data.item.ai_subtasks_id;
-}
-
 function exactTaskSubtaskSourceMatchSql(taskAlias: string, subtaskAlias: string): string {
   return `${taskAlias}.source_payload IS NOT NULL
     AND jsonb_typeof(${taskAlias}.source_payload->'ai_subtasks')='array'
@@ -472,13 +445,26 @@ function exactTaskSubtaskSourceMatchSql(taskAlias: string, subtaskAlias: string)
     )`;
 }
 
-function exactWorkOrderSourceSubtaskMatchSql(workOrderAlias: string, subtaskAlias: string): string {
-  return `jsonb_typeof(${workOrderAlias}.source_payload #> '{item,id_group}')='number'
-    AND ${workOrderAlias}.source_payload #>> '{item,id_group}'=${workOrderAlias}.group_id
-    AND jsonb_typeof(${workOrderAlias}.source_payload #> '{item,id_work_order}')='number'
-    AND ${workOrderAlias}.source_payload #>> '{item,id_work_order}'=${workOrderAlias}.work_order_id::text
-    AND jsonb_typeof(${workOrderAlias}.source_payload #> '{item,ai_subtasks_id}')='number'
-    AND ${workOrderAlias}.source_payload #>> '{item,ai_subtasks_id}'=${subtaskAlias}.subtask_id::text`;
+function taskSourceSubtaskIdentityMatchSql(taskAlias: string, subtaskAlias: string): string {
+  return `${taskAlias}.source_payload IS NOT NULL
+    AND jsonb_typeof(${taskAlias}.source_payload->'ai_subtasks')='array'
+    AND jsonb_typeof(${taskAlias}.source_payload #> '{ai_tasks,ai_tasks_id}')='number'
+    AND ${taskAlias}.source_payload #>> '{ai_tasks,ai_tasks_id}'=${taskAlias}.task_id::text
+    AND jsonb_typeof(${taskAlias}.source_payload #> '{ai_tasks,id_group}')='number'
+    AND ${taskAlias}.source_payload #>> '{ai_tasks,id_group}'=${taskAlias}.group_id
+    AND (
+      SELECT COUNT(*)=1
+      FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(${taskAlias}.source_payload->'ai_subtasks')='array'
+          THEN ${taskAlias}.source_payload->'ai_subtasks' ELSE '[]'::jsonb END
+      ) AS source_subtask(value)
+      WHERE jsonb_typeof(source_subtask.value->'ai_subtasks_id')='number'
+        AND source_subtask.value->>'ai_subtasks_id'=${subtaskAlias}.subtask_id::text
+        AND jsonb_typeof(source_subtask.value->'ai_tasks_id')='number'
+        AND source_subtask.value->>'ai_tasks_id'=${taskAlias}.task_id::text
+        AND jsonb_typeof(source_subtask.value->'id_work_order')='number'
+        AND source_subtask.value->>'id_work_order'=${subtaskAlias}.work_order_id::text
+    )`;
 }
 
 function validateWorkOrderSourceMetadata(
@@ -697,6 +683,9 @@ function normalizeCapturedTask(
       !Object.prototype.hasOwnProperty.call(sourcePayload, 'assigned_admin'))
   )
     throw new FoundationError('INVALID_STORED_WORK_PAYLOAD');
+  const sourcePayloadVerified = sourcePayload !== null && sourcePayloadHash !== null;
+  if (sourcePayloadVerified && hash(canonicalJson(sourcePayload)) !== sourcePayloadHash)
+    throw new FoundationError('STORED_WORK_PAYLOAD_HASH_MISMATCH');
   if (
     parsedSource?.success &&
     (parsedSource.data.ai_tasks.ai_tasks_id !== taskId ||
@@ -704,9 +693,6 @@ function normalizeCapturedTask(
       !isDeepStrictEqual(parsedSource.data.ai_tasks, parsedTask.data))
   )
     throw new FoundationError('STORED_WORK_REFERENCE_IDENTITY_MISMATCH');
-  const sourcePayloadVerified = sourcePayload !== null && sourcePayloadHash !== null;
-  if (sourcePayloadVerified && hash(canonicalJson(sourcePayload)) !== sourcePayloadHash)
-    throw new FoundationError('STORED_WORK_PAYLOAD_HASH_MISMATCH');
 
   const sourceSubtasks = new Map<number, z.infer<typeof subtaskSchema>>();
   if (parsedSource?.success) {
@@ -732,6 +718,10 @@ function normalizeCapturedTask(
             'STORED_WORK_PAYLOAD_TOO_LARGE',
           ).value
         : validateWorkObject(subtask.payload, 'INVALID_STORED_WORK_PAYLOAD');
+    const subtaskPayloadHash = subtask.source_payload_hash ?? null;
+    const subtaskHashVerified = subtaskPayloadHash !== null;
+    if (subtaskHashVerified && hash(canonicalJson(payload)) !== subtaskPayloadHash)
+      throw new FoundationError('STORED_WORK_PAYLOAD_HASH_MISMATCH');
     const parsedSubtask = subtaskSchema.safeParse(payload);
     if (
       !parsedSubtask.success ||
@@ -749,11 +739,6 @@ function normalizeCapturedTask(
       (!sourceSubtask || !isDeepStrictEqual(sourceSubtask, parsedSubtask.data))
     )
       throw new FoundationError('STORED_WORK_REFERENCE_IDENTITY_MISMATCH');
-
-    const subtaskPayloadHash = subtask.source_payload_hash ?? null;
-    const subtaskHashVerified = subtaskPayloadHash !== null;
-    if (subtaskHashVerified && hash(canonicalJson(payload)) !== subtaskPayloadHash)
-      throw new FoundationError('STORED_WORK_PAYLOAD_HASH_MISMATCH');
 
     const {
       source_payload_hash: _sourceHash,
@@ -1602,7 +1587,6 @@ export class LeafWorkStore {
          AND w.leaf_user_id=$3 AND w.group_id=$4 AND w.work_order_id=$5
          AND t.tenant_id=$1 AND t.river_user_id=$2 AND t.leaf_user_id=$3
          AND t.group_id=$4 AND s.work_order_id=w.work_order_id
-         AND ${exactWorkOrderSourceSubtaskMatchSql('w', 's')}
          AND ${exactTaskSubtaskSourceMatchSql('t', 's')}
        ON CONFLICT (work_order_capture_id,task_capture_id,subtask_id) DO NOTHING`,
       [
@@ -1635,7 +1619,6 @@ export class LeafWorkStore {
         AND w.work_order_id=s.work_order_id
        WHERE t.tenant_id=$1 AND t.river_user_id=$2 AND t.leaf_user_id=$3
          AND t.group_id=$4 AND t.capture_id=$5 AND s.work_order_id IS NOT NULL
-         AND ${exactWorkOrderSourceSubtaskMatchSql('w', 's')}
          AND ${exactTaskSubtaskSourceMatchSql('t', 's')}
        ON CONFLICT (work_order_capture_id,task_capture_id,subtask_id) DO NOTHING`,
       [context.tenantId, context.riverUserId, context.leafUserId, groupId, taskCaptureId],
@@ -2123,10 +2106,6 @@ export class LeafWorkStore {
       ).value;
       if (hash(canonicalJson(workOrderPayload)) !== sourceRow.source_payload_hash)
         throw new FoundationError('STORED_WORK_PAYLOAD_HASH_MISMATCH');
-      const sourceSubtaskId = getWorkOrderSourceSubtaskId(workOrderPayload, groupId, workOrderId);
-      if (sourceSubtaskId === null)
-        return { tasks: [], page: createWorkPage('tasks', page.limit, page.offset, 0) };
-
       const summary = await db.query<{
         total_count: string | number;
         candidate_count: string | number;
@@ -2137,18 +2116,19 @@ export class LeafWorkStore {
           FROM leaf_foundation.work_subtask_captures s
           JOIN leaf_foundation.work_task_captures c ON c.capture_id=s.capture_id
           WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.leaf_user_id=$3
-            AND c.group_id=$4 AND s.work_order_id=$5 AND s.subtask_id=$6
-            AND ${exactTaskSubtaskSourceMatchSql('c', 's')}
+            AND c.group_id=$4 AND s.work_order_id=$5
+            AND ${taskSourceSubtaskIdentityMatchSql('c', 's')}
         ), candidate_count AS (
           SELECT COUNT(*)::text AS candidate_count FROM candidate_capture_history
         ), candidate_tasks AS MATERIALIZED (
           SELECT DISTINCT task_id FROM candidate_capture_history
         ), latest AS MATERIALIZED (
           SELECT candidate_tasks.task_id,latest_capture.capture_id,
-            latest_capture.source_read_at,latest_capture.captured_at
+            latest_capture.group_id,latest_capture.source_read_at,latest_capture.captured_at,
+            latest_capture.source_payload
           FROM candidate_tasks
           CROSS JOIN LATERAL (
-            SELECT c.capture_id,c.source_read_at,c.captured_at
+            SELECT c.capture_id,c.group_id,c.source_read_at,c.captured_at,c.source_payload
             FROM leaf_foundation.work_task_captures c
             WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.leaf_user_id=$3
               AND c.group_id=$4 AND c.task_id=candidate_tasks.task_id
@@ -2158,18 +2138,18 @@ export class LeafWorkStore {
         ), matching AS MATERIALIZED (
           SELECT c.capture_id,c.task_id,c.source_read_at,c.captured_at FROM latest c
           WHERE EXISTS (SELECT 1 FROM leaf_foundation.work_subtask_captures s
-            WHERE s.capture_id=c.capture_id AND s.work_order_id=$5 AND s.subtask_id=$6
-              AND ${exactTaskSubtaskSourceMatchSql('c', 's')})
+            WHERE s.capture_id=c.capture_id AND s.work_order_id=$5
+              AND ${taskSourceSubtaskIdentityMatchSql('c', 's')})
           ORDER BY c.source_read_at DESC,c.captured_at DESC,c.task_id DESC
         ), page AS MATERIALIZED (
           SELECT capture_id,task_id,source_read_at,captured_at FROM matching
-          ORDER BY source_read_at DESC,captured_at DESC,task_id DESC LIMIT $7 OFFSET $8
+          ORDER BY source_read_at DESC,captured_at DESC,task_id DESC LIMIT $6 OFFSET $7
         ), page_cost AS (
           SELECT p.capture_id,
             (SELECT COUNT(*)::int FROM (
               SELECT 1 FROM leaf_foundation.work_subtask_captures s
-              WHERE s.capture_id=p.capture_id AND s.work_order_id=$5 AND s.subtask_id=$6
-                AND ${exactTaskSubtaskSourceMatchSql('c', 's')}
+              WHERE s.capture_id=p.capture_id AND s.work_order_id=$5
+                AND ${taskSourceSubtaskIdentityMatchSql('c', 's')}
             ) bounded_subtasks) AS subtask_count,
             octet_length(jsonb_build_object(
               'capture_id',c.capture_id,'group_id',c.group_id,'task_id',c.task_id,
@@ -2189,8 +2169,8 @@ export class LeafWorkStore {
               FROM (
                 SELECT s.subtask_id,s.work_order_id,s.source_order,s.payload
                 FROM leaf_foundation.work_subtask_captures s
-                WHERE s.capture_id=p.capture_id AND s.work_order_id=$5 AND s.subtask_id=$6
-                  AND ${exactTaskSubtaskSourceMatchSql('c', 's')}
+                 WHERE s.capture_id=p.capture_id AND s.work_order_id=$5
+                  AND ${taskSourceSubtaskIdentityMatchSql('c', 's')}
               ) s),0) AS response_bytes
           FROM page p
           JOIN leaf_foundation.work_task_captures c ON c.capture_id=p.capture_id
@@ -2207,7 +2187,6 @@ export class LeafWorkStore {
           context.leafUserId,
           groupId,
           workOrderId,
-          sourceSubtaskId,
           page.limit,
           page.offset,
         ],
@@ -2226,16 +2205,17 @@ export class LeafWorkStore {
           FROM leaf_foundation.work_subtask_captures s
           JOIN leaf_foundation.work_task_captures c ON c.capture_id=s.capture_id
           WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.leaf_user_id=$3
-            AND c.group_id=$4 AND s.work_order_id=$5 AND s.subtask_id=$6
-            AND ${exactTaskSubtaskSourceMatchSql('c', 's')}
+            AND c.group_id=$4 AND s.work_order_id=$5
+            AND ${taskSourceSubtaskIdentityMatchSql('c', 's')}
         ), candidate_tasks AS MATERIALIZED (
           SELECT DISTINCT task_id FROM candidate_capture_history
         ), latest AS MATERIALIZED (
           SELECT candidate_tasks.task_id,latest_capture.capture_id,
-            latest_capture.source_read_at,latest_capture.captured_at
+            latest_capture.group_id,latest_capture.source_read_at,latest_capture.captured_at,
+            latest_capture.source_payload
           FROM candidate_tasks
           CROSS JOIN LATERAL (
-            SELECT c.capture_id,c.source_read_at,c.captured_at
+            SELECT c.capture_id,c.group_id,c.source_read_at,c.captured_at,c.source_payload
             FROM leaf_foundation.work_task_captures c
             WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.leaf_user_id=$3
               AND c.group_id=$4 AND c.task_id=candidate_tasks.task_id
@@ -2245,10 +2225,10 @@ export class LeafWorkStore {
         ), page AS MATERIALIZED (
           SELECT c.capture_id,c.task_id,c.source_read_at,c.captured_at FROM latest c
           WHERE EXISTS (SELECT 1 FROM leaf_foundation.work_subtask_captures s
-            WHERE s.capture_id=c.capture_id AND s.work_order_id=$5 AND s.subtask_id=$6
-              AND ${exactTaskSubtaskSourceMatchSql('c', 's')})
+            WHERE s.capture_id=c.capture_id AND s.work_order_id=$5
+              AND ${taskSourceSubtaskIdentityMatchSql('c', 's')})
           ORDER BY c.source_read_at DESC,c.captured_at DESC,c.task_id DESC
-          LIMIT $7 OFFSET $8
+          LIMIT $6 OFFSET $7
         )
         SELECT c.capture_id,c.group_id,c.task_id,c.name,c.status,c.house_id,c.complaint_id,
           c.task_payload::text AS task_payload_json,
@@ -2266,7 +2246,6 @@ export class LeafWorkStore {
           context.leafUserId,
           groupId,
           workOrderId,
-          sourceSubtaskId,
           page.limit,
           page.offset,
         ],
@@ -2276,9 +2255,9 @@ export class LeafWorkStore {
           s.payload::text AS payload_json,
           s.source_payload_hash
          FROM leaf_foundation.work_subtask_captures s
-         WHERE s.capture_id=ANY($1::uuid[]) AND s.work_order_id=$2 AND s.subtask_id=$3
+         WHERE s.capture_id=ANY($1::uuid[]) AND s.work_order_id=$2
          ORDER BY s.capture_id,${subtaskOrderSql}`,
-        [result.rows.map((row) => row.capture_id), workOrderId, sourceSubtaskId],
+        [result.rows.map((row) => row.capture_id), workOrderId],
       );
       const subtasksByCapture = new Map<string, CapturedWorkOrderSubtaskRow[]>();
       for (const subtask of subtasks.rows) {
@@ -2327,6 +2306,11 @@ export class LeafWorkStore {
           ).value;
           const taskId = parseStoredId(taskRow.task_id, 1);
           const subtaskId = parseStoredId(subtask.subtask_id, 1);
+          if (
+            subtaskPayloadHash != null &&
+            hash(canonicalJson(parsedSubtaskPayload)) !== subtaskPayloadHash
+          )
+            throw new FoundationError('STORED_WORK_PAYLOAD_HASH_MISMATCH');
           validateWorkReferenceIdentity(
             taskPayload,
             taskSourcePayload,
@@ -2336,11 +2320,6 @@ export class LeafWorkStore {
             subtaskId,
             workOrderId,
           );
-          if (
-            subtaskPayloadHash != null &&
-            hash(canonicalJson(parsedSubtaskPayload)) !== subtaskPayloadHash
-          )
-            throw new FoundationError('STORED_WORK_PAYLOAD_HASH_MISMATCH');
           return {
             ...subtaskRow,
             payload: parsedSubtaskPayload,
@@ -2429,7 +2408,16 @@ export class LeafWorkStore {
       ).value;
       if (hash(canonicalJson(payload)) !== capture.source_payload_hash)
         throw new FoundationError('STORED_WORK_PAYLOAD_HASH_MISMATCH');
-      const sourceSubtaskId = getWorkOrderSourceSubtaskId(payload, groupId, workOrderId);
+
+      // Older snapshots may predate normalized references or omit the reverse Subtask ID in PMS.
+      // Rebuild the scoped, idempotent association from the Task-side Work Order ID.
+      await this.linkWorkOrderCaptureToSubtasks(
+        db,
+        context,
+        groupId,
+        workOrderId,
+        capture.capture_id,
+      );
 
       const referenceSummary = await db.query<{
         reference_total: string | number;
@@ -2446,19 +2434,20 @@ export class LeafWorkStore {
             ON s.capture_id=c.capture_id AND s.subtask_id=r.subtask_id
           WHERE r.work_order_capture_id=$6 AND r.tenant_id=$1
             AND r.river_user_id=$2 AND r.leaf_user_id=$3 AND r.group_id=$4
-            AND r.work_order_id=$5 AND $9::bigint IS NOT NULL AND r.subtask_id=$9
+            AND r.work_order_id=$5
             AND s.work_order_id=r.work_order_id
-            AND ${exactTaskSubtaskSourceMatchSql('c', 's')}
+            AND ${taskSourceSubtaskIdentityMatchSql('c', 's')}
         ), candidate_count AS (
           SELECT COUNT(*)::text AS candidate_count FROM candidate_reference_history
         ), candidate_tasks AS MATERIALIZED (
           SELECT DISTINCT task_id FROM candidate_reference_history
         ), latest_tasks AS MATERIALIZED (
           SELECT candidate_tasks.task_id,latest_capture.capture_id,
-            latest_capture.source_read_at,latest_capture.captured_at
+            latest_capture.group_id,latest_capture.source_read_at,latest_capture.captured_at,
+            latest_capture.source_payload
           FROM candidate_tasks
           CROSS JOIN LATERAL (
-            SELECT c.capture_id,c.source_read_at,c.captured_at
+            SELECT c.capture_id,c.group_id,c.source_read_at,c.captured_at,c.source_payload
             FROM leaf_foundation.work_task_captures c
             WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.leaf_user_id=$3
               AND c.group_id=$4 AND c.task_id=candidate_tasks.task_id
@@ -2474,8 +2463,8 @@ export class LeafWorkStore {
           JOIN leaf_foundation.work_subtask_captures s
             ON s.capture_id=t.capture_id AND s.subtask_id=r.subtask_id
            AND s.work_order_id=r.work_order_id
-          WHERE s.work_order_id=$5 AND s.subtask_id=$9
-            AND ${exactTaskSubtaskSourceMatchSql('t', 's')}
+          WHERE s.work_order_id=$5
+            AND ${taskSourceSubtaskIdentityMatchSql('t', 's')}
           ORDER BY t.task_id,s.subtask_id
         ), page_references AS MATERIALIZED (
           SELECT task_capture_id,task_id,task_source_read_at,captured_at,subtask_id
@@ -2490,8 +2479,8 @@ export class LeafWorkStore {
           JOIN leaf_foundation.work_task_captures t ON t.capture_id=p.task_capture_id
           JOIN leaf_foundation.work_subtask_captures s
             ON s.capture_id=p.task_capture_id AND s.subtask_id=p.subtask_id
-           AND s.work_order_id=$5 AND s.subtask_id=$9
-           AND ${exactTaskSubtaskSourceMatchSql('t', 's')}
+           AND s.work_order_id=$5
+           AND ${taskSourceSubtaskIdentityMatchSql('t', 's')}
         )
         SELECT (SELECT COUNT(*)::text FROM logical_references) AS reference_total,
           candidate_count.candidate_count,
@@ -2506,7 +2495,6 @@ export class LeafWorkStore {
           capture.capture_id,
           page.limit,
           page.offset,
-          sourceSubtaskId,
         ],
       );
       const summary = referenceSummary.rows[0];
@@ -2535,17 +2523,18 @@ export class LeafWorkStore {
             ON s.capture_id=c.capture_id AND s.subtask_id=r.subtask_id
           WHERE r.work_order_capture_id=$6 AND r.tenant_id=$1
             AND r.river_user_id=$2 AND r.leaf_user_id=$3 AND r.group_id=$4
-            AND r.work_order_id=$5 AND $9::bigint IS NOT NULL AND r.subtask_id=$9
+            AND r.work_order_id=$5
             AND s.work_order_id=r.work_order_id
-            AND ${exactTaskSubtaskSourceMatchSql('c', 's')}
+            AND ${taskSourceSubtaskIdentityMatchSql('c', 's')}
         ), candidate_tasks AS MATERIALIZED (
           SELECT DISTINCT task_id FROM candidate_reference_history
         ), latest_tasks AS MATERIALIZED (
           SELECT candidate_tasks.task_id,latest_capture.capture_id,
-            latest_capture.source_read_at,latest_capture.captured_at
+            latest_capture.group_id,latest_capture.source_read_at,latest_capture.captured_at,
+            latest_capture.source_payload
           FROM candidate_tasks
           CROSS JOIN LATERAL (
-            SELECT c.capture_id,c.source_read_at,c.captured_at
+            SELECT c.capture_id,c.group_id,c.source_read_at,c.captured_at,c.source_payload
             FROM leaf_foundation.work_task_captures c
             WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.leaf_user_id=$3
               AND c.group_id=$4 AND c.task_id=candidate_tasks.task_id
@@ -2561,8 +2550,8 @@ export class LeafWorkStore {
           JOIN leaf_foundation.work_subtask_captures s
             ON s.capture_id=t.capture_id AND s.subtask_id=r.subtask_id
            AND s.work_order_id=r.work_order_id
-          WHERE s.work_order_id=$5 AND s.subtask_id=$9
-            AND ${exactTaskSubtaskSourceMatchSql('t', 's')}
+          WHERE s.work_order_id=$5
+            AND ${taskSourceSubtaskIdentityMatchSql('t', 's')}
           ORDER BY t.task_id,s.subtask_id
         ), page_references AS MATERIALIZED (
           SELECT task_capture_id,task_id,task_source_read_at,captured_at,subtask_id
@@ -2580,8 +2569,8 @@ export class LeafWorkStore {
         JOIN leaf_foundation.work_task_captures t ON t.capture_id=p.task_capture_id
         JOIN leaf_foundation.work_subtask_captures s
           ON s.capture_id=p.task_capture_id AND s.subtask_id=p.subtask_id
-         AND s.work_order_id=$5 AND s.subtask_id=$9
-         AND ${exactTaskSubtaskSourceMatchSql('t', 's')}
+         AND s.work_order_id=$5
+         AND ${taskSourceSubtaskIdentityMatchSql('t', 's')}
         ORDER BY p.task_source_read_at DESC,p.captured_at DESC,p.task_capture_id DESC,p.subtask_id`,
         [
           context.tenantId,
@@ -2592,7 +2581,6 @@ export class LeafWorkStore {
           capture.capture_id,
           page.limit,
           page.offset,
-          sourceSubtaskId,
         ],
       );
       if (referenceRows.rows.length > page.limit)
@@ -2619,15 +2607,6 @@ export class LeafWorkStore {
           'INVALID_STORED_WORK_PAYLOAD',
           'STORED_WORK_PAYLOAD_TOO_LARGE',
         ).value;
-        validateWorkReferenceIdentity(
-          taskPayload,
-          taskSourcePayload,
-          taskId,
-          groupId,
-          subtaskPayload,
-          subtaskId,
-          workOrderId,
-        );
         const hasVerifiedHashes =
           reference.task_source_payload_hash !== null &&
           reference.subtask_payload_hash !== null &&
@@ -2645,6 +2624,15 @@ export class LeafWorkStore {
           hash(canonicalJson(subtaskPayload)) !== reference.subtask_payload_hash
         )
           throw new FoundationError('STORED_WORK_PAYLOAD_HASH_MISMATCH');
+        validateWorkReferenceIdentity(
+          taskPayload,
+          taskSourcePayload,
+          taskId,
+          groupId,
+          subtaskPayload,
+          subtaskId,
+          workOrderId,
+        );
         return {
           task_capture_id: reference.task_capture_id,
           task_id: taskId,

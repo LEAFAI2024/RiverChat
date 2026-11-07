@@ -398,8 +398,8 @@ integration('bounded work data in task-owned PostgreSQL', () => {
         unit: 'subtask_references',
         limit: 1,
         offset: 0,
-        total: 1,
-        hasMore: false,
+        total: 2,
+        hasMore: true,
       },
       subtask_references: [
         expect.objectContaining({
@@ -420,10 +420,17 @@ integration('bounded work data in task-owned PostgreSQL', () => {
         unit: 'subtask_references',
         limit: 1,
         offset: 1,
-        total: 1,
+        total: 2,
         hasMore: false,
       },
-      subtask_references: [],
+      subtask_references: [
+        expect.objectContaining({
+          task_capture_id: beforeTaskCaptureId,
+          task_id: beforeTaskId,
+          subtask_id: beforeSubtask.ai_subtasks_id,
+          payload_integrity: 'verified',
+        }),
+      ],
     });
     const linkedTasksPage = await store.workOrderReferences(context('a'), groupId, workOrderId, {
       limit: 1,
@@ -433,8 +440,8 @@ integration('bounded work data in task-owned PostgreSQL', () => {
       unit: 'tasks',
       limit: 1,
       offset: 0,
-      total: 1,
-      hasMore: false,
+      total: 2,
+      hasMore: true,
     });
     expect(linkedTasksPage.tasks).toHaveLength(1);
     expect(linkedTasksPage.tasks[0]?.subtasks[0]?.payload_integrity).toBe('verified');
@@ -445,7 +452,7 @@ integration('bounded work data in task-owned PostgreSQL', () => {
       [changedCaptureId, afterTaskId, afterSubtask.ai_subtasks_id],
     );
     expect(linkedCaptureVersions.rows[0].count).toBe(2);
-    expect(detail?.subtask_references_page.total).toBe(1);
+    expect(detail?.subtask_references_page.total).toBe(2);
     const history = await pool.query(
       `SELECT capture_id,source_payload,source_read_at,captured_at
        FROM leaf_foundation.work_order_captures
@@ -557,7 +564,7 @@ integration('bounded work data in task-owned PostgreSQL', () => {
     expect(hashes.rows[0]).toEqual({ task_hash: null, subtask_hash: null });
   });
 
-  test('creates and reads only exact bidirectional Work Order/Subtask source links', async () => {
+  test('resolves Work Order/Subtask links from the Task-side Work Order ID', async () => {
     const groupId = '1';
     const cases = [
       { side: 'task' as const, label: 'missing', value: undefined },
@@ -641,16 +648,17 @@ integration('bounded work data in task-owned PostgreSQL', () => {
          WHERE work_order_capture_id=$1 AND task_capture_id=$2 AND subtask_id=$3`,
         [workOrderCaptureId, taskCaptureId, subtaskId],
       );
-      expect(references.rows[0].count).toBe(0);
+      const linkedFromTask = testCase.side === 'work-order';
+      expect(references.rows[0].count).toBe(linkedFromTask ? 1 : 0);
       await expect(store.getWorkOrder(context('a'), groupId, workOrderId)).resolves.toMatchObject({
-        subtask_references_page: { total: 0 },
-        subtask_references: [],
+        subtask_references_page: { total: linkedFromTask ? 1 : 0 },
+        subtask_references: linkedFromTask ? [{ task_id: taskId, subtask_id: subtaskId }] : [],
       });
       await expect(
         store.workOrderReferences(context('a'), groupId, workOrderId),
       ).resolves.toMatchObject({
-        page: { total: 0 },
-        tasks: [],
+        page: { total: linkedFromTask ? 1 : 0 },
+        tasks: linkedFromTask ? [{ task_id: taskId }] : [],
       });
     }
   });
@@ -686,6 +694,11 @@ integration('bounded work data in task-owned PostgreSQL', () => {
       }),
       sourceReadAt: new Date('2026-10-20T02:01:00Z'),
     });
+    const originalCapture = await pool.query(
+      `SELECT source_payload,source_payload_hash FROM leaf_foundation.work_task_captures
+       WHERE capture_id=$1`,
+      [taskCaptureId],
+    );
 
     const oneSidedSource = {
       ai_tasks: task,
@@ -720,6 +733,15 @@ integration('bounded work data in task-owned PostgreSQL', () => {
       [workOrderCaptureId, taskCaptureId, subtaskId],
     );
     expect(stillPreserved.rows[0].count).toBe(1);
+    await pool.query(
+      `UPDATE leaf_foundation.work_task_captures SET source_payload=$2,source_payload_hash=$3
+       WHERE capture_id=$1`,
+      [
+        taskCaptureId,
+        originalCapture.rows[0].source_payload,
+        originalCapture.rows[0].source_payload_hash,
+      ],
+    );
   });
 
   test('fails closed on PostgreSQL hash tampering and embedded Task/Subtask identity mismatch', async () => {
@@ -768,7 +790,7 @@ integration('bounded work data in task-owned PostgreSQL', () => {
     await expect(store.getWorkOrder(context('a'), groupId, workOrderId)).rejects.toThrow(
       'STORED_WORK_PAYLOAD_HASH_MISMATCH',
     );
-    await expect(store.search(context('a'), { groupId })).rejects.toThrow(
+    await expect(store.search(context('a'), { groupId, query: String(taskId) })).rejects.toThrow(
       'STORED_WORK_PAYLOAD_HASH_MISMATCH',
     );
     await expect(store.getTask(context('a'), groupId, taskId)).rejects.toThrow(
@@ -793,7 +815,7 @@ integration('bounded work data in task-owned PostgreSQL', () => {
     await expect(store.getWorkOrder(context('a'), groupId, workOrderId)).rejects.toThrow(
       'STORED_WORK_PAYLOAD_HASH_MISMATCH',
     );
-    await expect(store.search(context('a'), { groupId })).rejects.toThrow(
+    await expect(store.search(context('a'), { groupId, query: String(taskId) })).rejects.toThrow(
       'STORED_WORK_PAYLOAD_HASH_MISMATCH',
     );
     await expect(store.getTask(context('a'), groupId, taskId)).rejects.toThrow(
@@ -813,7 +835,7 @@ integration('bounded work data in task-owned PostgreSQL', () => {
 
     await pool.query(
       `UPDATE leaf_foundation.work_subtask_captures
-       SET payload=jsonb_set(payload,'{ai_tasks_id}','9999'::jsonb)
+       SET payload=jsonb_set(payload,'{ai_tasks_id}','9999'::jsonb),source_payload_hash=NULL
        WHERE capture_id=$1 AND subtask_id=$2`,
       [captureId, subtaskId],
     );
