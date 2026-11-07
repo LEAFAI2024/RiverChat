@@ -961,7 +961,7 @@ function WorkOrderResults({
   ]);
   const offset = page.scope === scope ? page.offset : 0;
   const snapshotToken = page.scope === scope ? page.snapshotToken : undefined;
-  const results = useWorkOrderSearch(userId, groupId, query.trim(), offset, snapshotToken, 'all');
+  const results = useWorkOrderSearch(userId, groupId, query.trim(), offset, snapshotToken);
   const changed =
     isAxiosError(results.error) &&
     results.error.response?.status === 409 &&
