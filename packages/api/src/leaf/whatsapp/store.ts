@@ -881,7 +881,15 @@ export class WhatsAppStore {
       ids.add(message.chatId);
       if (message.senderId) ids.add(message.senderId);
     }
-    const names = await this.currentContactNames(owner, id, [...ids], binding);
+    let names: Awaited<ReturnType<WhatsAppStore['currentContactNames']>>;
+    try {
+      names = await this.currentContactNames(owner, id, [...ids], binding);
+    } catch (error) {
+      if (error instanceof FoundationError && error.code === 'WHATSAPP_SOURCE_UNAVAILABLE') {
+        return messages;
+      }
+      throw error;
+    }
     return messages.map((message) => {
       const result = { ...message };
       const sender = message.senderId === undefined ? undefined : names.get(message.senderId);
