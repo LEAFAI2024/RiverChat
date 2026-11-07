@@ -288,6 +288,34 @@ test('unloaded exact quote preview displays the original or an explicit retrieva
   ).toBeInTheDocument();
 });
 
+test('quote preview resolves the original sender and text when the message is itself a reply', async () => {
+  const original = { ...message('original'), text: 'Original text', senderName: 'Source Alice' };
+  const reply = {
+    ...message('reply'),
+    replyTo: { messageId: original.id },
+    text: '> Original text\nReply text',
+  };
+  const get = jest.mocked(axios.get).mockImplementation(async (url) => {
+    if (url.endsWith('/messages/reply')) return { data: reply };
+    if (url.endsWith('/messages/original')) return { data: original };
+    throw new Error('UNEXPECTED_GET');
+  });
+  mount(
+    <QuotePreview
+      userId="user-A"
+      accountId={accountId}
+      chatId={groupId}
+      messageId="reply"
+      close={jest.fn()}
+    />,
+  );
+  expect(await screen.findByText('Source Alice')).toBeInTheDocument();
+  expect(screen.getByText('Original text')).toBeInTheDocument();
+  expect(screen.getByText('Reply text')).toBeInTheDocument();
+  expect(screen.queryByText('> Original text')).not.toBeInTheDocument();
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
 test('group header opens inspector outside composer; loaded quotes scroll to exact DOM anchor without requesting history', async () => {
   const original = { ...message('original/a'), senderName: 'Source Alice' };
   const reply = { ...message('reply'), replyTo: { messageId: original.id }, text: 'Reply text' };

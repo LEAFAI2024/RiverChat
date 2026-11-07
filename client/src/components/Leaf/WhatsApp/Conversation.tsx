@@ -976,7 +976,14 @@ export function QuotePreview({
             retry={() => void quote.refetch()}
           />
           {quote.isError && <p role="status">{localize('com_ui_whatsapp_quote_unavailable')}</p>}
-          {quote.data && <Message message={quote.data} mediaOwner={{ userId, accountId }} />}
+          {quote.data && (
+            <ResolvedMessage
+              userId={userId}
+              accountId={accountId}
+              message={quote.data}
+              mediaOwner={{ userId, accountId }}
+            />
+          )}
         </div>
       </DialogContent>
     </Dialog>
