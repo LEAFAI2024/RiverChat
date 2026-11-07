@@ -172,6 +172,8 @@ export class WhatsAppCompanySummaryStore {
            AND p.daily_summary_enabled AND p.summary_enabled_at=s.enabled_at AND p.time_zone=s.time_zone`,
         [now],
       );
+      // A post-hold source update permits a bounded new attempt; the old failed snapshot is unknown.
+      // generate() compares the full snapshot hash before calling the model and keeps the old summary on failure.
       const rows = await client.query<ScheduleRow>(
         `SELECT p.tenant_id,p.line_id,g.generation,p.revision,p.time_zone,p.summary_enabled_at,
         CASE WHEN s.enabled_at=p.summary_enabled_at AND s.time_zone=p.time_zone THEN s.next_date::text END AS next_date,
@@ -198,7 +200,17 @@ export class WhatsAppCompanySummaryStore {
             AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.summary_legacy_holds h
               WHERE h.tenant_id=g.tenant_id AND h.line_id=g.line_id AND h.identity_generation=g.generation
                 AND h.enabled_at=p.summary_enabled_at AND h.time_zone=p.time_zone
-                AND candidate.local_date<=(h.last_attempt AT TIME ZONE h.time_zone)::date)
+                AND candidate.local_date<=(h.last_attempt AT TIME ZONE h.time_zone)::date
+                AND NOT EXISTS (
+                  SELECT 1 FROM leaf_whatsapp_company.daily_summaries previous
+                  JOIN leaf_whatsapp_company.messages changed ON changed.tenant_id=previous.tenant_id
+                    AND changed.line_id=previous.line_id AND changed.identity_generation=previous.identity_generation
+                    AND changed.updated_at>h.last_attempt
+                    AND ((changed.source_timestamp AT TIME ZONE p.time_zone)::date=previous.local_date
+                      OR EXISTS (SELECT 1 FROM jsonb_array_elements(previous.payload->'sourceRefs') ref
+                        WHERE ref->>'chatId'=changed.chat_id AND ref->>'messageId'=changed.message_id))
+                  WHERE previous.tenant_id=g.tenant_id AND previous.line_id=g.line_id
+                    AND previous.identity_generation=g.generation AND previous.local_date=candidate.local_date))
             AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.summary_date_failures f
               WHERE f.tenant_id=g.tenant_id AND f.line_id=g.line_id AND f.identity_generation=g.generation
                 AND f.policy_revision=p.revision AND f.local_date=candidate.local_date

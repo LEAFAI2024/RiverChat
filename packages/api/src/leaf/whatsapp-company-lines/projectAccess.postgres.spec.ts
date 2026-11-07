@@ -1262,8 +1262,13 @@ integration(
       const failedAt = new Date('2026-10-23T15:00:00.000Z');
       await makeWorker().tick(failedAt, () => false);
       await pool.query(
+        `UPDATE leaf_whatsapp_company.daily_summaries SET checked_at='2026-10-23T14:58:00Z'
+         WHERE tenant_id=$1 AND line_id=$2 AND local_date='2026-10-23'`,
+        [tenantId, lineId],
+      );
+      await pool.query(
         `UPDATE leaf_whatsapp_company.messages
-         SET payload=jsonb_set(payload,'{text}',to_jsonb($3::text)),updated_at=clock_timestamp()+interval '1 second'
+         SET payload=jsonb_set(payload,'{text}',to_jsonb($3::text)),updated_at='2026-10-23T14:59:00Z'
          WHERE tenant_id=$1 AND line_id=$2 AND message_id='date-a'`,
         [tenantId, lineId, 'Synthetic changed old source'],
       );
@@ -1639,8 +1644,13 @@ integration(
         );
         expect(original.rows).toHaveLength(1);
         await pool.query(
+          `UPDATE leaf_whatsapp_company.daily_summaries SET checked_at='2026-10-23T14:58:00Z'
+           WHERE tenant_id=$1 AND line_id=$2 AND local_date='2026-10-23'`,
+          [tenantId, lineId],
+        );
+        await pool.query(
           `UPDATE leaf_whatsapp_company.messages
-         SET payload=jsonb_set(payload,'{text}',to_jsonb($3::text)),updated_at=clock_timestamp()+interval '1 second'
+         SET payload=jsonb_set(payload,'{text}',to_jsonb($3::text)),updated_at='2026-10-23T14:59:00Z'
          WHERE tenant_id=$1 AND line_id=$2 AND message_id='date-a'`,
           [tenantId, lineId, 'Synthetic changed old source'],
         );
@@ -1694,6 +1704,85 @@ integration(
         });
       },
     );
+
+    test('changed source under a legacy hold is retried per date without replacing a failed summary', async () => {
+      await setupSummaryDayFixtures();
+      let failRepair = false;
+      const summarize = jest.fn<
+        ReturnType<SummaryModel['summarize']>,
+        Parameters<SummaryModel['summarize']>
+      >(async (messages, authorize) => {
+        await authorize();
+        if (failRepair && messages[0].id === 'date-a') throw new Error('SYNTHETIC_FAILURE');
+        return {
+          text: `Synthetic summary ${messages[0].id}`,
+          citedRefs: [{ chatId: messages[0].chatId, messageId: messages[0].id }],
+          calls: 1,
+          chunks: 1,
+        };
+      });
+      const worker = new WhatsAppCompanySummaries({
+        pool,
+        policies,
+        model: () => ({ summarize }),
+        reportFailure: jest.fn(),
+      });
+      const failedAt = new Date('2026-10-23T15:00:00Z');
+      await worker.tick(failedAt, () => false);
+      const before = await pool.query(
+        `SELECT payload FROM leaf_whatsapp_company.daily_summaries
+         WHERE tenant_id=$1 AND line_id=$2 AND local_date='2026-10-23'`,
+        [tenantId, lineId],
+      );
+      expect(before.rows).toHaveLength(1);
+      await pool.query(
+        `UPDATE leaf_whatsapp_company.daily_summaries SET checked_at='2026-10-23T14:58:00Z'
+         WHERE tenant_id=$1 AND line_id=$2 AND local_date='2026-10-23'`,
+        [tenantId, lineId],
+      );
+      await pool.query(
+        `UPDATE leaf_whatsapp_company.summary_state
+         SET next_date='2026-10-23',last_error='WHATSAPP_SUMMARY_SOURCE_REF_INVALID',attempts=3,last_attempt=$3
+         WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1`,
+        [tenantId, lineId, failedAt],
+      );
+      const nextDay = new Date('2026-10-24T15:00:00Z');
+      await worker.tick(nextDay, () => false);
+      await worker.tick(new Date(nextDay.getTime() + 60000), () => false);
+      await pool.query(
+        `UPDATE leaf_whatsapp_company.messages SET updated_at=clock_timestamp()
+         WHERE tenant_id=$1 AND line_id=$2 AND message_id='date-a'`,
+        [tenantId, lineId],
+      );
+      await worker.tick(new Date(nextDay.getTime() + 120000), () => false);
+      expect(summarize.mock.calls.filter(([items]) => items[0].id === 'date-a')).toHaveLength(1);
+      await pool.query(
+        `UPDATE leaf_whatsapp_company.messages SET payload=jsonb_set(payload,'{text}',to_jsonb($3::text)),
+         updated_at=clock_timestamp()+interval '1 second' WHERE tenant_id=$1 AND line_id=$2 AND message_id='date-a'`,
+        [tenantId, lineId, 'Synthetic changed source after legacy failure'],
+      );
+      failRepair = true;
+      for (const minute of [3, 13, 23, 33])
+        await worker.tick(new Date(nextDay.getTime() + minute * 60000), () => false);
+      expect(summarize.mock.calls.filter(([items]) => items[0].id === 'date-a')).toHaveLength(4);
+      const after = await pool.query(
+        `SELECT payload FROM leaf_whatsapp_company.daily_summaries
+         WHERE tenant_id=$1 AND line_id=$2 AND local_date='2026-10-23'`,
+        [tenantId, lineId],
+      );
+      expect(after.rows).toEqual(before.rows);
+      const failure = await pool.query(
+        `SELECT attempts FROM leaf_whatsapp_company.summary_date_failures
+         WHERE tenant_id=$1 AND line_id=$2 AND local_date='2026-10-23'`,
+        [tenantId, lineId],
+      );
+      expect(failure.rows).toEqual([{ attempts: 3 }]);
+      const hold = await pool.query(
+        `SELECT attempts FROM leaf_whatsapp_company.summary_legacy_holds WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      expect(hold.rows).toEqual([{ attempts: 3 }]);
+    });
 
     test('an initial failed summary date is retained without blocking a later date', async () => {
       const scope = await setupSummaryDayFixtures();
