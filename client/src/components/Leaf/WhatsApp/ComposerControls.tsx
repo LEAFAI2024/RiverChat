@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { AtSign, Paperclip, X } from 'lucide-react';
-import { Button, Input, Label } from '@librechat/client';
+import * as Ariakit from '@ariakit/react';
+import { AtSign, Camera, Paperclip, Plus, X } from 'lucide-react';
+import { Button, DropdownPopup, Input, Label } from '@librechat/client';
 import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
+import CameraCaptureDialog from '~/components/Chat/Input/Composer/CameraCaptureDialog';
 import { useWhatsAppGroupInfo } from '~/data-provider/Leaf/whatsappGroup';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -68,7 +70,7 @@ export function FileStrip({
         <img
           src={preview}
           alt={file.name}
-          className="size-10 shrink-0 rounded-theme-control object-cover"
+          className="rounded-theme-control size-10 shrink-0 object-cover"
         />
       )}
       <span className="min-w-0 flex-1 truncate text-xs" title={file.name}>
@@ -97,6 +99,16 @@ export function FilePicker({
   const localize = useLocalize();
   const input = useRef<HTMLInputElement>(null);
   const id = useId();
+  const [open, setOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const label = localize('com_ui_add_or_search');
+  const trigger = (
+    <Ariakit.MenuButton
+      render={<Button variant="ghost" size="icon" disabled={disabled} aria-label={label} />}
+    >
+      <Plus aria-hidden="true" className="size-4" />
+    </Ariakit.MenuButton>
+  );
   return (
     <>
       <Label htmlFor={id} className="sr-only">
@@ -114,15 +126,34 @@ export function FilePicker({
           event.target.value = '';
         }}
       />
-      <Button
-        variant="ghost"
-        size="icon"
-        disabled={disabled}
-        onClick={() => input.current?.click()}
-        aria-label={localize('com_ui_whatsapp_file_pick')}
-      >
-        <Paperclip aria-hidden="true" className="size-4" />
-      </Button>
+      <DropdownPopup
+        menuId={`whatsapp-attach-menu-${id}`}
+        isOpen={open}
+        setIsOpen={setOpen}
+        modal={false}
+        portal
+        unmountOnHide
+        trigger={trigger}
+        items={[
+          {
+            id: 'whatsapp-upload-file',
+            label: localize('com_ui_whatsapp_file_pick'),
+            icon: <Paperclip className="size-4" aria-hidden="true" />,
+            onClick: () => input.current?.click(),
+          },
+          {
+            id: 'whatsapp-take-photo',
+            label: localize('com_files_take_photo'),
+            icon: <Camera className="size-4" aria-hidden="true" />,
+            onClick: () => setCameraOpen(true),
+          },
+        ]}
+      />
+      <CameraCaptureDialog
+        open={cameraOpen}
+        onOpenChange={setCameraOpen}
+        onCapture={(file) => select(file)}
+      />
     </>
   );
 }
@@ -164,7 +195,7 @@ export function MemberSelector({
       </Button>
       {open && (
         <div
-          className="border-border-medium bg-surface-primary absolute bottom-full left-0 z-10 mb-1 w-64 space-y-1 rounded-theme-surface border p-2"
+          className="border-border-medium bg-surface-primary rounded-theme-surface absolute bottom-full left-0 z-10 mb-1 w-64 space-y-1 border p-2"
           role="group"
           aria-label={localize('com_ui_whatsapp_mention_members')}
         >
