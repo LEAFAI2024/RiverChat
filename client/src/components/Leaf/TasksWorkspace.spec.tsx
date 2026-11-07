@@ -116,7 +116,7 @@ jest.mock('@librechat/client', () => ({
     onValueChange: (value: string) => void;
   }) => (
     <select
-      aria-label="Group"
+      aria-label={value === 'mine' || value === 'all' ? 'Assignment' : 'Group'}
       value={value}
       onChange={(event) => onValueChange(event.target.value)}
     >
@@ -256,12 +256,24 @@ test('requires explicit Group selection before listing the shared Task snapshot'
   fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
     target: { value: '764' },
   });
-  expect(mockTasks).toHaveBeenCalledWith('A', '764', '', 0, undefined);
+  expect(mockTasks).toHaveBeenCalledWith('A', '764', '', 0, undefined, 'mine');
   expect(mockAttempts).toHaveBeenCalledWith('A', '764');
   expect(screen.getByText('com_ui_leaf_group_tasks_index_scope')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'com_ui_leaf_work_sync' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_task_id:2061' }));
   expect(mockNavigate).toHaveBeenCalledWith('/tasks/764/2061');
+});
+
+test('defaults Task assignment to the current user and allows viewing all assignments', () => {
+  render(<TasksWorkspace />);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
+  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', '', 0, undefined, 'mine');
+  fireEvent.change(screen.getByRole('combobox', { name: 'Assignment' }), {
+    target: { value: 'all' },
+  });
+  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', '', 0, undefined, 'all');
 });
 
 test('restores the last Group when returning to Tasks without trusting an unavailable Group', () => {
@@ -275,7 +287,7 @@ test('restores the last Group when returning to Tasks without trusting an unavai
   mockTasks.mockClear();
   const second = render(<TasksWorkspace />);
   expect((screen.getByRole('combobox', { name: 'Group' }) as HTMLSelectElement).value).toBe('764');
-  expect(mockTasks).toHaveBeenCalledWith('A', '764', '', 0, undefined);
+  expect(mockTasks).toHaveBeenCalledWith('A', '764', '', 0, undefined, 'mine');
   second.unmount();
 
   localStorage.setItem('leaf:tasks:selected-group:v1:A', 'not-authorized');
@@ -517,22 +529,22 @@ test('Task filter submission sends search and source status together, resets pag
     target: { value: '764' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_next' }));
-  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', '', 25, undefined);
+  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', '', 25, undefined, 'mine');
   fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_wo_search' }), {
     target: { value: '  valve  ' },
   });
   fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_leaf_tasks_column_status' }), {
     target: { value: '  pending  ' },
   });
-  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', '', 25, undefined);
+  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', '', 25, undefined, 'mine');
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_search' }));
-  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', 'valve', 0, 'pending');
+  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', 'valve', 0, 'pending', 'mine');
   expect(screen.getByText('Repair')).toBeVisible();
   fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_leaf_tasks_column_status' }), {
     target: { value: '' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_search' }));
-  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', 'valve', 0, undefined);
+  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', 'valve', 0, undefined, 'mine');
 });
 
 test('Task index hides cached rows and pagination after a failed read instead of showing an authorized-looking table', () => {
@@ -842,7 +854,7 @@ test('Task list uses validated server page metadata for total and next-page avai
   const next = screen.getByRole('button', { name: 'com_ui_leaf_work_next' });
   expect(next).not.toBeDisabled();
   fireEvent.click(next);
-  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', '', 25, undefined);
+  expect(mockTasks).toHaveBeenLastCalledWith('A', '764', '', 25, undefined, 'mine');
 });
 
 test.each([
@@ -917,7 +929,7 @@ test('sorts Groups naturally and submits the selected source Group ID unchanged'
   ).toEqual(['', 'Alpha', 'Building 2', 'Building 10']);
   fireEvent.change(selector, { target: { value: 'g2' } });
 
-  expect(mockTasks).toHaveBeenCalledWith('A', 'g2', '', 0, undefined);
+  expect(mockTasks).toHaveBeenCalledWith('A', 'g2', '', 0, undefined, 'mine');
 });
 
 test('detail retains chat return and offers explicit link only for READY bound Group', () => {

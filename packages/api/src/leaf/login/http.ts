@@ -79,6 +79,12 @@ function parseWorkPage(query: Request['query']): WorkPageRequest {
   return { limit, offset };
 }
 
+function parseAssignment(value: unknown): 'mine' | 'all' {
+  if (value === undefined || value === 'mine') return 'mine';
+  if (value === 'all') return 'all';
+  throw new FoundationError('INVALID_WORK_SEARCH');
+}
+
 export interface LeafHttpOptions {
   conversations: LeafConversationStore;
   drafts: LeafDraftStore;
@@ -693,6 +699,7 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
           ...page,
           query: parseOptional(req.query.query, 200),
           status: parseOptional(req.query.status, 200),
+          assignment: parseAssignment(req.query.assignment),
         }),
       );
     }),

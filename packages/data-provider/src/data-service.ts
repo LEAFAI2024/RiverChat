@@ -221,6 +221,10 @@ export const searchWorkOrders = async (
         parsed.limit,
         parsed.offset,
         parsed.snapshotToken,
+        parsed.assignment,
+        parsed.status,
+        parsed.priority,
+        parsed.direction,
       ),
     ),
   );
@@ -583,8 +587,9 @@ export const getLeafSystemWorkTasks = (
   status: string | undefined,
   limit: number,
   offset: number,
+  assignment: 'mine' | 'all' = 'mine',
 ): Promise<LeafSystemWorkTasksResponse> =>
-  request.get(endpoints.leafSystemWorkTasks(groupId, query, status, limit, offset));
+  request.get(endpoints.leafSystemWorkTasks(groupId, query, status, limit, offset, assignment));
 export const getLeafSystemWorkOrderTasks = (
   groupId: string,
   workOrderId: number,

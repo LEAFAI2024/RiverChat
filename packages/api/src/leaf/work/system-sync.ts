@@ -752,6 +752,8 @@ export class LeafSystemWorkSync {
       status?: string;
       fromDate?: string;
       throughDate?: string;
+      assignment?: 'mine' | 'all';
+      leafUserId: string;
       limit: number;
       offset: number;
     },
@@ -766,6 +768,8 @@ export class LeafSystemWorkSync {
       (input.fromDate !== undefined &&
         input.throughDate !== undefined &&
         input.fromDate > input.throughDate) ||
+      (input.assignment !== undefined && !['mine', 'all'].includes(input.assignment)) ||
+      !/^[1-9]\d*$/.test(input.leafUserId) ||
       !Number.isSafeInteger(input.limit) ||
       input.limit < 1 ||
       input.limit > 25 ||
@@ -780,13 +784,33 @@ export class LeafSystemWorkSync {
       input.fromDate ?? null,
       input.throughDate ?? null,
       input.status?.trim() || null,
+      input.assignment ?? 'mine',
+      input.leafUserId,
     ];
     const where = `tenant_id=$1 AND group_id=$2 AND active=true
       AND ($3::text IS NULL OR task_id::text=$3 OR house_id::text=$3 OR
         name ILIKE '%' || $3 || '%' OR source_json ILIKE '%' || $3 || '%')
       AND ($4::date IS NULL OR entry_date >= $4::date)
       AND ($5::date IS NULL OR entry_date <= $5::date)
-      AND ($6::text IS NULL OR status ILIKE '%' || $6 || '%')`;
+      AND ($6::text IS NULL OR status ILIKE '%' || $6 || '%')
+      AND ($7::text='all' OR (
+        (lower(status) NOT IN ('completed','closed','cancelled','canceled','resolved','wontfix')
+          AND (source_json::jsonb #>> '{assigned_admin,id_user}'=$8 OR
+            source_json::jsonb->>'assigned_admin'=$8)) OR EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(source_json::jsonb->'ai_subtasks')='array'
+              THEN source_json::jsonb->'ai_subtasks' ELSE '[]'::jsonb END
+          ) AS assigned_subtask
+          CROSS JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(assigned_subtask->'assigned_users')='array'
+              THEN assigned_subtask->'assigned_users' ELSE '[]'::jsonb END
+          ) AS assigned_user
+          WHERE lower(coalesce(assigned_subtask->>'status','')) NOT IN
+            ('completed','closed','cancelled','canceled','resolved','wontfix')
+            AND assigned_user #>> '{ai_subtasks_users,id_user}'=$8
+        )
+      ))`;
     const count = await db.query<{ total: string }>(
       `SELECT COUNT(*)::text AS total FROM leaf_foundation.work_system_tasks WHERE ${where}`,
       values,
@@ -799,7 +823,7 @@ export class LeafSystemWorkSync {
     }>(
       `SELECT task_id::text AS task_id,source_json,source_hash,source_read_at
        FROM leaf_foundation.work_system_tasks WHERE ${where}
-       ORDER BY source_read_at DESC,task_id DESC LIMIT $7 OFFSET $8`,
+       ORDER BY source_read_at DESC,task_id DESC LIMIT $9 OFFSET $10`,
       [...values, input.limit, input.offset],
     );
     const sourceCompleteness = await this.completeness(groupId, db);
