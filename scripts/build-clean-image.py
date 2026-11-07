@@ -315,7 +315,9 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
                                            receipt['vhdxLimitBytes'], remaining), daemon=True)
         monitor.start()
         found = False
-        with tarfile.open(fileobj=archive.stdout, mode="r|*") as source, tarfile.open(fileobj=build.stdin, mode="w|") as target:
+        # GNU format avoids a leading PAX metadata header that buildx can
+        # mistake for a Dockerfile when it peeks only the first 1024 bytes.
+        with tarfile.open(fileobj=archive.stdout, mode="r|*") as source, tarfile.open(fileobj=build.stdin, mode="w|", format=tarfile.GNU_FORMAT) as target:
             for member in source:
                 if member.name == "Dockerfile":
                     found = True

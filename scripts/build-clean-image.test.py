@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -177,6 +178,18 @@ class BuildLifecycleTests(unittest.TestCase):
                 result = module.monitored_docker(['buildx', 'create'], receipt, module.time.monotonic() + 10)
             self.assertEqual(result, 'created')
             self.assertEqual(start.call_args.args[0], ['docker', 'buildx', 'create'])
+
+    def test_gnu_stream_starts_with_readable_archive_header(self):
+        stream = io.BytesIO()
+        info = tarfile.TarInfo('.gitattributes')
+        info.size = 1
+        info.pax_headers = {'mtime': '1794000000.123456'}
+        with tarfile.open(fileobj=stream, mode='w|', format=tarfile.GNU_FORMAT) as target:
+            target.addfile(info, io.BytesIO(b'x'))
+        header = stream.getvalue()[:1024]
+        self.assertFalse(header.startswith(b'././@PaxHeader'))
+        with tarfile.open(fileobj=io.BytesIO(header), mode='r:') as source:
+            self.assertEqual(source.next().name, '.gitattributes')
 
 
 if __name__ == '__main__':
