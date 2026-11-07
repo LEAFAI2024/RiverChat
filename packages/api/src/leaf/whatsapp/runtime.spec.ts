@@ -1043,7 +1043,7 @@ describe('background source routing', () => {
       authorize,
       assertPersonalSourceWritable,
       captureSource,
-      run: () =>
+      run: (includeReplyText = false) =>
         captureWhatsAppRuntimeSource({
           pool,
           store,
@@ -1052,6 +1052,7 @@ describe('background source routing', () => {
           binding: sourceBinding,
           authorize,
           assertPersonalSourceWritable,
+          includeReplyText,
         }),
     };
   }
@@ -1073,11 +1074,14 @@ describe('background source routing', () => {
       binding,
       sourceScopeKey: JSON.stringify([binding.tenantId, binding.riverUserId, binding.accountId]),
       skipUnchanged: true,
+      includeReplyText: false,
     });
     expect(captureOptions).not.toHaveProperty('captureBatch');
     expect(state.companyDataStore.beginSourceScan).not.toHaveBeenCalled();
     await captureOptions.authorize(state.client);
     expect(state.assertPersonalSourceWritable).toHaveBeenCalledWith(binding, state.client);
+    await state.run(true);
+    expect(state.captureSource.mock.calls[1]?.[0]).toMatchObject({ includeReplyText: true });
   });
 
   test('keeps verified company accounts on the identity-generation store', async () => {
@@ -1088,7 +1092,7 @@ describe('background source routing', () => {
     const state = setup(true, scope, sourceBinding);
 
     try {
-      await expect(state.run()).resolves.toEqual({
+      await expect(state.run(true)).resolves.toEqual({
         captured: 0,
         reconciled: 0,
         sourceCursor: 0,
@@ -1112,6 +1116,7 @@ describe('background source routing', () => {
         binding: sourceBinding,
         sourceScopeKey: JSON.stringify([scope.tenantId, scope.lineId, scope.identityGeneration]),
         skipUnchanged: true,
+        includeReplyText: true,
       });
       expect(captureOptions).not.toHaveProperty('store');
       expect(captureOptions?.captureBatch).toEqual(expect.any(Function));
