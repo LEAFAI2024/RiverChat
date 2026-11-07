@@ -615,6 +615,8 @@ describe('system-owned work sync', () => {
       sync.searchTasks('764', {
         query: 'permit',
         status: 'pending',
+        assignment: 'mine',
+        leafUserId: '41',
         limit: 25,
         offset: 0,
       }),
@@ -632,8 +634,20 @@ describe('system-owned work sync', () => {
     });
     expect(query).toHaveBeenCalledTimes(3);
     expect(query.mock.calls[0]?.[0]).toContain("status ILIKE '%' || $6 || '%'");
-    expect(query.mock.calls[0]?.[1]).toEqual(['tenant', '764', 'permit', null, null, 'pending']);
-    expect(query.mock.calls[1]?.[0]).toContain('LIMIT $7 OFFSET $8');
+    expect(query.mock.calls[0]?.[0]).toContain(
+      "assigned_user #>> '{ai_subtasks_users,id_user}'=$8",
+    );
+    expect(query.mock.calls[0]?.[1]).toEqual([
+      'tenant',
+      '764',
+      'permit',
+      null,
+      null,
+      'pending',
+      'mine',
+      '41',
+    ]);
+    expect(query.mock.calls[1]?.[0]).toContain('LIMIT $9 OFFSET $10');
     expect(query.mock.calls[1]?.[1]).toEqual([
       'tenant',
       '764',
@@ -641,6 +655,8 @@ describe('system-owned work sync', () => {
       null,
       null,
       'pending',
+      'mine',
+      '41',
       25,
       0,
     ]);

@@ -1,5 +1,5 @@
-import type { AuthContext } from '../foundation/types';
 import type { SystemWorkSyncStatus, WorkSqlRow } from '../work/system-sync';
+import type { AuthContext } from '../foundation/types';
 import { workOrderReadPermission } from './permissions';
 import { FoundationError } from '../foundation/types';
 import { WorkOrderSearchService } from './search';
@@ -12,22 +12,29 @@ const owner: AuthContext = {
 };
 const observedAt = '2026-10-26T12:00:00.000Z';
 
-function order(id: number, title: string, content: string | null): WorkSqlRow {
+function order(
+  id: number,
+  title: string,
+  content: string | null,
+  status = 'pending',
+  assignees: WorkSqlRow['assignees'] = [{ assignmentId: id, userId: 41, name: 'Fixture user' }],
+): WorkSqlRow {
   return {
     source: 'work_orders',
     id,
     groupId: '764',
     title,
-    status: 'pending',
+    status,
     entryDate: '2026-10-26',
     sourceReadAt: observedAt,
+    assignees,
     sourceJson: JSON.stringify({
       item: {
         id_work_order: id,
         id_group: 764,
         title,
         content,
-        status: 'pending',
+        status,
         priority: 'high',
         created_by_name: 'Fixture requester',
         entry_date: '2026-10-26',
@@ -75,16 +82,18 @@ describe('Work Order keyword search over verified Group captures', () => {
       groupIds: ['764'],
       permission: workOrderReadPermission,
     });
-    expect(read).toHaveBeenCalledWith(owner, '764', 'fixture-v1', undefined);
+    expect(read).toHaveBeenCalledWith(owner, '764', 'fixture-v1', undefined, true);
     expect(result).toMatchObject({
       groupId: '764',
       query: 'LeAk',
       completeness: 'captured_work_orders',
       scope: 'authorized_group_system_captures',
       sourceCompleteness: 'not_established',
+      assignment: 'mine',
+      assignmentCompleteness: 'not_established',
       page: { total: 2, limit: 1, offset: 1, hasMore: false },
       syncStatus: { lastAttemptStatus: 'partial', lastCompletedAt: null },
-      orders: [{ kind: 'work_order', id: 1202, groupId: '764', sourceReadAt: observedAt }],
+      orders: [{ kind: 'work_order', id: 1201, groupId: '764', sourceReadAt: observedAt }],
     });
     expect(result.orders[0]).not.toHaveProperty('content');
     expect(result).not.toHaveProperty('tasks');
@@ -98,7 +107,7 @@ describe('Work Order keyword search over verified Group captures', () => {
     expect((await service.search(owner, '764', { query: '1201' })).orders.map((o) => o.id)).toEqual(
       [1201],
     );
-    expect(read).toHaveBeenCalledWith(owner, '764', 'fixture-v1', 1201);
+    expect(read).toHaveBeenCalledWith(owner, '764', 'fixture-v1', 1201, true);
     expect((await service.search(owner, '764', { query: "%_'" })).orders.map((o) => o.id)).toEqual([
       12010,
     ]);
@@ -164,8 +173,6 @@ describe('Work Order keyword search over verified Group captures', () => {
   });
 
   test.each([
-    { query: '' },
-    { query: ' ' },
     { query: 'x'.repeat(201) },
     { query: 'fixture', limit: 51 },
     { query: 'fixture', offset: -1 },
@@ -178,6 +185,20 @@ describe('Work Order keyword search over verified Group captures', () => {
     });
     expect(createScope).not.toHaveBeenCalled();
     expect(read).not.toHaveBeenCalled();
+  });
+
+  test('defaults to current-user unresolved Work Orders and permits an explicit all view', async () => {
+    const rows = [
+      order(1201, 'Assigned open', null),
+      order(1202, 'Other open', null, 'pending', []),
+      order(1203, 'Assigned closed', null, 'completed'),
+    ];
+    const { service } = harness(rows);
+    const mine = await service.search(owner, '764', {});
+    expect(mine.assignment).toBe('mine');
+    expect(mine.orders.map((record) => record.id)).toEqual([1201]);
+    const all = await service.search(owner, '764', { assignment: 'all' });
+    expect(all.orders.map((record) => record.id)).toEqual([1203, 1202, 1201]);
   });
 
   test.each(['0', '764x', '9007199254740992'])('rejects invalid Group %s', async (groupId) => {
