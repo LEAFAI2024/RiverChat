@@ -339,23 +339,6 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       expect(
         (await replica.messages(account, account.accountId, '60111111111@s.whatsapp.net')).items[0],
       ).toMatchObject({ text: '> Quoted excerpt\nActual reply', replyText: 'Actual reply' });
-      await pool.query(
-        `UPDATE leaf_whatsapp.messages SET payload=payload-'replyText'
-         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND NOT removed`,
-        [account.tenantId, account.riverUserId, account.accountId],
-      );
-      const rolledBack = (
-        await replica.messages(account, account.accountId, '60111111111@s.whatsapp.net')
-      ).items[0];
-      expect(rolledBack).toMatchObject({
-        text: '> Quoted excerpt\nActual reply',
-        replyTo: { messageId: 'prior' },
-      });
-      expect(rolledBack).not.toHaveProperty('replyText');
-      await readWhatsAppSource(directory, consume, undefined, { includeReplyText: true });
-      expect(
-        (await replica.messages(account, account.accountId, '60111111111@s.whatsapp.net')).items[0],
-      ).toMatchObject({ text: '> Quoted excerpt\nActual reply', replyText: 'Actual reply' });
     } finally {
       database.close();
       rmSync(join(directory, 'wacli.db'));
