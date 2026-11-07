@@ -830,7 +830,11 @@ export function Message({
                 localize('com_ui_whatsapp_quote_preview')}
             </span>
             <span className="text-text-secondary line-clamp-2 text-xs break-words">
-              {quotedMessage?.text ?? localize('com_ui_whatsapp_quote_open')}
+              {quotedMessage?.text ||
+                quotedMessage?.media?.caption ||
+                (quotedMessage?.media?.type === 'image'
+                  ? localize('com_ui_whatsapp_media_image')
+                  : localize('com_ui_whatsapp_quote_open'))}
             </span>
           </div>
         </Button>
@@ -951,6 +955,51 @@ export function QuotePreview({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Load older quoted messages only when their reply is visible. */
+export function ResolvedMessage({
+  userId,
+  accountId,
+  ...props
+}: Parameters<typeof Message>[0] & { userId: string; accountId: string }) {
+  if (!props.message.replyTo || props.quotedMessage) return <Message {...props} />;
+  return <MissingQuoteMessage userId={userId} accountId={accountId} {...props} />;
+}
+
+function MissingQuoteMessage({
+  userId,
+  accountId,
+  ...props
+}: Parameters<typeof Message>[0] & { userId: string; accountId: string }) {
+  const host = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const element = host.current;
+    if (!element) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      setVisible(true);
+      observer.disconnect();
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const quote = useWhatsAppQuotedMessage(
+    userId,
+    accountId,
+    props.message.chatId,
+    visible && !props.quotedMessage ? props.message.replyTo?.messageId : undefined,
+  );
+  return (
+    <div ref={host}>
+      <Message {...props} quotedMessage={props.quotedMessage ?? quote.data} />
+    </div>
   );
 }
 
@@ -1515,7 +1564,9 @@ export default function Conversation({
                     </time>
                   </div>
                 )}
-                <Message
+                <ResolvedMessage
+                  userId={userId}
+                  accountId={accountId}
                   message={message}
                   mediaOwner={
                     mediaEnabled ? { userId, accountId, transcriptionEnabled } : undefined
