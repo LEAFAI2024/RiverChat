@@ -864,7 +864,7 @@ it('keeps local photo drafts from being mistaken for an uploaded create attachme
   });
   Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
   setup();
-  const picker = screen.getByLabelText('com_ui_wo_add_photos');
+  const picker = screen.getByLabelText('com_ui_wo_choose_photos');
   Object.defineProperty(picker, 'files', {
     configurable: true,
     value: [new File(['evidence'], 'evidence.jpg', { type: 'image/jpeg' })],
@@ -883,7 +883,7 @@ it('previews and removes an existing-order photo draft without submitting it', a
   });
   Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
   setup(order);
-  const picker = screen.getByLabelText('com_ui_wo_add_photos');
+  const picker = screen.getByLabelText('com_ui_wo_choose_photos');
   Object.defineProperty(picker, 'files', {
     configurable: true,
     value: [new File(['evidence'], 'evidence.jpg', { type: 'image/jpeg' })],
@@ -1457,7 +1457,7 @@ it('allows choosing and previewing evidence photos without claiming they were up
   Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
   setup(order);
 
-  const picker = screen.getByLabelText('com_ui_wo_add_photos');
+  const picker = screen.getByLabelText('com_ui_wo_choose_photos');
   const files = [
     new File(['evidence'], 'evidence.jpg', { type: 'image/jpeg' }),
     new File(['follow-up'], 'follow-up.png', { type: 'image/png' }),
@@ -1491,7 +1491,7 @@ it('rejects unsupported and oversized Work Order evidence photos', async () => {
 
   const oversized = new File(['small fixture'], 'large.png', { type: 'image/png' });
   Object.defineProperty(oversized, 'size', { configurable: true, value: 15 * 1024 * 1024 + 1 });
-  const picker = screen.getByLabelText('com_ui_wo_add_photos');
+  const picker = screen.getByLabelText('com_ui_wo_choose_photos');
   expect(picker).toHaveAttribute('accept', 'image/jpeg,image/png,.jpg,.jpeg,.png');
   Object.defineProperty(picker, 'files', {
     configurable: true,

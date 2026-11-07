@@ -1479,7 +1479,7 @@ function WorkOrderEditorForm({
               {localize('com_ui_wo_photo_upload_contract_note')}
             </p>
             <div className="space-y-2">
-              <Label htmlFor="wo-photo-files">{localize('com_ui_wo_add_photos')}</Label>
+              <Label htmlFor="wo-photo-files">{localize('com_ui_wo_choose_photos')}</Label>
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
@@ -1507,7 +1507,7 @@ function WorkOrderEditorForm({
                 type="file"
                 accept="image/jpeg,image/png,.jpg,.jpeg,.png"
                 multiple
-                aria-label={localize('com_ui_wo_add_photos')}
+                aria-label={localize('com_ui_wo_choose_photos')}
                 onChange={(event) => {
                   const { accepted, rejected } = validateEvidencePhotos(
                     Array.from(event.currentTarget.files ?? []),
