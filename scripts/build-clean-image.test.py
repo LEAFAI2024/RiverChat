@@ -110,7 +110,8 @@ class BuildLifecycleTests(unittest.TestCase):
             def stat(self): return type('Stat', (), {'st_size': 100})()
         processes = [Process(), Process()]
         state = {}
-        module.watch_build(threading.Event(), state, processes, Vhdx(), 100, 10)
+        with patch.object(module, 'stop_and_wait', side_effect=lambda process: process.terminate()):
+            module.watch_build(threading.Event(), state, processes, Vhdx(), 100, 10)
         self.assertEqual(state['reason'], 'vhdx-limit')
         self.assertTrue(all(p.stopped for p in processes))
 

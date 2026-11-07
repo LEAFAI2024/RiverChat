@@ -27,11 +27,17 @@ def output(*args):
 
 
 def stop_and_wait(process):
-    """Stop only a process launched by this build, then reap it."""
+    """Stop this build's process tree, then reap the direct child."""
     if process is None:
         return
     if process.poll() is None:
-        process.terminate()
+        if os.name == 'nt':
+            result = subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            if result.returncode != 0 and process.poll() is None:
+                raise RuntimeError('owned build process tree termination failed')
+        else:
+            process.terminate()
         try:
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
@@ -86,14 +92,8 @@ def watch_build(stop, state, processes, vhdx, max_bytes, seconds, clock=time.mon
         if state.get('reason'):
             for process in processes:
                 try:
-                    if process.poll() is None:
-                        process.terminate()
-                except OSError:
-                    state['terminationError'] = True
-            for process in processes:
-                try:
                     stop_and_wait(process)
-                except (OSError, subprocess.TimeoutExpired):
+                except (OSError, RuntimeError, subprocess.TimeoutExpired):
                     state['terminationError'] = True
             return
         stop.wait(0.5)
