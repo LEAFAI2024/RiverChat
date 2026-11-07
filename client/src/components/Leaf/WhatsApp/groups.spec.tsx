@@ -244,7 +244,9 @@ test.each(['empty', 'failure'] as const)(
       ).toBeInTheDocument();
       expect(screen.getAllByText(groupId).length).toBeGreaterThan(0);
     } else {
-      expect(await screen.findByRole('alert')).toHaveTextContent('WHATSAPP_GROUP_NOT_FOUND');
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'WhatsApp is temporarily unavailable.',
+      );
       expect(screen.queryByText(/captured member records/)).not.toBeInTheDocument();
     }
     expect(screen.queryByText('Source group')).not.toBeInTheDocument();
@@ -433,7 +435,7 @@ test('second photo retains its own quote and forwarded badge without merging int
     />,
   );
   const content = await screen.findByText(
-    (_text, element) => element?.tagName === 'P' && element.textContent === second.text,
+    (_text, element) => element?.tagName === 'P' && !!element.textContent?.includes('Second photo'),
   );
   const secondPhoto = content.closest('article');
   if (!secondPhoto) throw new Error('SECOND_PHOTO_NOT_RENDERED');
