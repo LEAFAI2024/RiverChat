@@ -12,9 +12,6 @@ import {
   SelectValue,
   SelectContent,
   SelectItem,
-  Dialog,
-  DialogContent,
-  DialogTitle,
 } from '@librechat/client';
 import type { LeafGroup } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -22,10 +19,9 @@ import { useLeafLifecycle, useSelectLeafRoom, useLeafConversationRoom } from '~/
 import { currentContext } from '~/data-provider/Leaf/context';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import { useAuthContext } from '~/hooks/AuthContext';
-import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
+import { cn } from '~/utils';
 import { sortLeafGroups } from './groupSort';
-import Drafts from './Drafts';
 
 function AccountGroupSwitch({
   accountId,
@@ -37,7 +33,7 @@ function AccountGroupSwitch({
   const localize = useLocalize();
   const navigate = useNavigate();
   const { conversationId } = useParams();
-  const { context, refresh } = useLeafLifecycle(accountId);
+  const { context } = useLeafLifecycle(accountId);
   const selectRoom = useSelectLeafRoom(accountId);
   const boundRoom = useLeafConversationRoom(
     accountId,
@@ -49,7 +45,6 @@ function AccountGroupSwitch({
     existingConversation && !boundRoom.error && (boundRoom.isLoading || boundRoom.isFetching);
   const [selected, setSelected] = useState<string[]>([]);
   const [choosingAll, setChoosingAll] = useState(false);
-  const [panel, setPanel] = useState<'scope' | 'drafts' | null>(null);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const workspaceMenuId = useId();
   const [online, setOnline] = useState(navigator.onLine);
@@ -117,24 +112,17 @@ function AccountGroupSwitch({
   let selectedValue = '';
   if (room?.type === 'single') selectedValue = `group:${room.groupIds[0]}`;
   else if (room) selectedValue = 'all';
-  const selectedGroups = room
-    ? groups.filter((group) => room.groupIds.includes(group.groupId))
-    : [];
-  const scopeLabels = room?.groupIds.map((id) => {
-    const group = groups.find((entry) => entry.groupId === id);
-    return group ? name(group) : localize('com_ui_leaf_group_id', { id });
-  });
   const error = selectRoom.error || context.error || boundRoom.error;
+  const showDesktopControls =
+    room?.type === 'all-group' ||
+    choosingAll ||
+    bindingPending ||
+    !online ||
+    context.data.source === 'cache' ||
+    (existingConversation && !bindingPending && !room) ||
+    (room != null && room.state !== 'READY') ||
+    !!error;
   const workspaceMenuItems = [
-    {
-      id: 'refresh',
-      label: localize(refresh.isRefreshing ? 'com_ui_leaf_refreshing' : 'com_ui_leaf_refresh'),
-      disabled: !online || refresh.isRefreshing,
-      onClick: () =>
-        void refresh.refresh('manual').catch(() => {
-          /* The lifecycle hook owns the refresh failure state. */
-        }),
-    },
     {
       id: 'edit-scope',
       label: localize('com_ui_leaf_edit_scope'),
@@ -146,100 +134,95 @@ function AccountGroupSwitch({
         }
       },
     },
-    {
-      id: 'scope',
-      label: localize('com_ui_leaf_scope', { groups: String(room?.groupIds.length ?? 0) }),
-      show: !!room,
-      onClick: () => setPanel('scope'),
-    },
-    {
-      id: 'drafts',
-      label: localize('com_ui_leaf_drafts'),
-      disabled: !room || room.state !== 'READY',
-      onClick: () => setPanel('drafts'),
-    },
   ];
   return (
     <section
       aria-label={localize('com_ui_leaf_workspace')}
-      className="border-border-medium text-text-primary relative flex min-w-0 shrink-0 flex-col gap-2 border-b px-3 py-2 text-sm"
+      className={cn(
+        'border-border-medium text-text-primary relative flex min-w-0 shrink-0 flex-col gap-2 border-b px-3 py-2 text-sm',
+        !showDesktopControls && 'md:hidden',
+      )}
     >
       <div className="flex flex-wrap items-center gap-2">
         <div className="md:hidden">
           <OpenSidebar testId="leaf-open-sidebar-button" />
         </div>
-        <Label
-          htmlFor="leaf-group-switch"
-          className={headerAction ? 'w-auto shrink-0 max-sm:sr-only' : 'w-auto shrink-0'}
-        >
-          {localize('com_ui_leaf_group')}
-        </Label>
-        <Select
-          value={selectedValue}
-          disabled={selectRoom.isLoading || bindingPending}
-          onValueChange={(value) => {
-            if (value === 'all') {
-              setSelected(
-                room?.type === 'all-group'
-                  ? room.groupIds
-                  : groups.filter(usable).map((group) => group.groupId),
-              );
-              setChoosingAll(true);
-            } else void choose('single', [value.slice('group:'.length)]);
-          }}
-        >
-          <SelectTrigger
-            id="leaf-group-switch"
-            className={
-              headerAction
-                ? 'w-48 max-w-full min-w-0 max-md:flex-1 max-md:basis-0'
-                : 'w-48 max-w-full min-w-0'
-            }
-            aria-label={localize('com_ui_leaf_group')}
+        <div className="flex items-center gap-2 md:hidden">
+          <Label
+            htmlFor="leaf-group-switch"
+            className={headerAction ? 'w-auto shrink-0 max-sm:sr-only' : 'w-auto shrink-0'}
           >
-            <SelectValue placeholder={localize('com_ui_leaf_choose_group')} />
-          </SelectTrigger>
-          <SelectContent>
-            {sortedGroups.map((group) => (
-              <SelectItem
-                key={group.groupId}
-                value={`group:${group.groupId}`}
-                disabled={!usable(group)}
-              >
-                {name(group)}
-              </SelectItem>
-            ))}
-            <SelectItem value="all" disabled={!groups.some(usable)}>
-              {localize('com_ui_leaf_all_groups')}
-            </SelectItem>
-          </SelectContent>
-        </Select>
-        <DropdownPopup
-          portal={true}
-          menuId={workspaceMenuId}
-          focusLoop={true}
-          unmountOnHide={true}
-          isOpen={workspaceMenuOpen}
-          setIsOpen={setWorkspaceMenuOpen}
-          items={workspaceMenuItems}
-          trigger={
-            <Ariakit.MenuButton
-              aria-label={localize('com_ui_leaf_workspace_actions')}
-              aria-expanded={workspaceMenuOpen}
-              disabled={bindingPending}
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={localize('com_ui_leaf_workspace_actions')}
-                  disabled={bindingPending}
-                />
+            {localize('com_ui_leaf_group')}
+          </Label>
+          <Select
+            value={selectedValue}
+            disabled={selectRoom.isLoading || bindingPending}
+            onValueChange={(value) => {
+              if (value === 'all') {
+                setSelected(
+                  room?.type === 'all-group'
+                    ? room.groupIds
+                    : groups.filter(usable).map((group) => group.groupId),
+                );
+                setChoosingAll(true);
+              } else void choose('single', [value.slice('group:'.length)]);
+            }}
+          >
+            <SelectTrigger
+              id="leaf-group-switch"
+              className={
+                headerAction
+                  ? 'w-48 max-w-full min-w-0 max-md:flex-1 max-md:basis-0'
+                  : 'w-48 max-w-full min-w-0'
               }
+              aria-label={localize('com_ui_leaf_group')}
             >
-              <Ellipsis className="size-4" aria-hidden="true" />
-            </Ariakit.MenuButton>
-          }
-        />
+              <SelectValue placeholder={localize('com_ui_leaf_choose_group')} />
+            </SelectTrigger>
+            <SelectContent>
+              {sortedGroups.map((group) => (
+                <SelectItem
+                  key={group.groupId}
+                  value={`group:${group.groupId}`}
+                  disabled={!usable(group)}
+                >
+                  {name(group)}
+                </SelectItem>
+              ))}
+              <SelectItem value="all" disabled={!groups.some(usable)}>
+                {localize('com_ui_leaf_all_groups')}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        {room?.type === 'all-group' && (
+          <DropdownPopup
+            portal={true}
+            menuId={workspaceMenuId}
+            focusLoop={true}
+            unmountOnHide={true}
+            isOpen={workspaceMenuOpen}
+            setIsOpen={setWorkspaceMenuOpen}
+            items={workspaceMenuItems}
+            trigger={
+              <Ariakit.MenuButton
+                aria-label={localize('com_ui_leaf_workspace_actions')}
+                aria-expanded={workspaceMenuOpen}
+                disabled={bindingPending}
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={localize('com_ui_leaf_workspace_actions')}
+                    disabled={bindingPending}
+                  />
+                }
+              >
+                <Ellipsis className="size-4" aria-hidden="true" />
+              </Ariakit.MenuButton>
+            }
+          />
+        )}
         {headerAction && <div className="ms-auto shrink-0 md:hidden">{headerAction}</div>}
         {(!online || context.data.source === 'cache') && (
           <span role="status" className="text-text-secondary max-md:basis-full">
@@ -251,44 +234,6 @@ function AccountGroupSwitch({
             {stateLabels[room.state]}
           </span>
         )}
-        {room && (
-          <Dialog open={panel === 'scope'} onOpenChange={(open) => !open && setPanel(null)}>
-            <DialogContent className="max-w-lg" aria-describedby={undefined}>
-              <DialogTitle>
-                {localize('com_ui_leaf_scope', { groups: String(room.groupIds.length) })}
-              </DialogTitle>
-              <div className="text-text-secondary flex max-h-60 flex-col gap-2 overflow-y-auto p-3">
-                <p className="break-words">
-                  {localize('com_ui_leaf_scope', { groups: scopeLabels?.join(', ') ?? '' })}
-                </p>
-                {context.data.source === 'cache' && (
-                  <p>
-                    {localize('com_ui_leaf_captured', {
-                      time: formatDisplayDateTime(new Date(context.data.servedAt)),
-                    })}
-                  </p>
-                )}
-                {selectedGroups.map((group) => (
-                  <p className="break-words" key={group.groupId}>
-                    {name(group)}:{' '}
-                    {group.snapshot
-                      ? localize('com_ui_leaf_captured', {
-                          time: formatDisplayDateTime(new Date(group.snapshot.capturedAt)),
-                        })
-                      : localize('com_ui_leaf_not_synced')}
-                  </p>
-                ))}
-              </div>
-            </DialogContent>
-          </Dialog>
-        )}
-        <Drafts
-          accountId={accountId}
-          room={room}
-          ready={!context.locked && room?.state === 'READY'}
-          open={panel === 'drafts'}
-          onOpenChange={(open) => !open && setPanel(null)}
-        />
       </div>
       {choosingAll && (
         <fieldset className="min-w-0" disabled={bindingPending}>

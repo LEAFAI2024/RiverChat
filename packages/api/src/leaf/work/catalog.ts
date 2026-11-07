@@ -1,3 +1,5 @@
+import { workOrderQueryCapabilityId } from '../capabilities/catalog';
+
 interface Column {
   name: string;
   type: 'INTEGER' | 'TEXT';
@@ -54,14 +56,10 @@ export function describeWorkOrderCapability(groupId: string, assigneeReadAllowed
     tables.push({ name: 'work_order_assignees', columns: snapshotTables.work_order_assignees });
   }
   return {
-    id: 'rc.work.work-order.query',
+    id: workOrderQueryCapabilityId,
     revision: 1,
     source: 'authorized_group_work_snapshot',
     query: { tool: 'leaf_query_local_work_sql', groupId, sources: ['work_orders'] },
     tables,
   };
 }
-
-export type LeafCapabilityHubPort = (
-  groupId: string,
-) => Promise<ReturnType<typeof describeWorkOrderCapability>>;

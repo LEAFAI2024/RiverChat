@@ -5,7 +5,7 @@ import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useLocalize from '~/hooks/useLocalize';
 
-export default function Builder() {
+export default function Builder({ enabled }: { enabled: boolean }) {
   const localize = useLocalize();
   const { setSidebarOpen } = useSidebarToggle();
   const [failed, setFailed] = useState(false);
@@ -17,7 +17,7 @@ export default function Builder() {
     permissionType: PermissionTypes.AGENTS,
     permission: Permissions.CREATE,
   });
-  if (!canUse || !canCreate) {
+  if (!enabled || !canUse || !canCreate) {
     return <p>{localize('com_ui_workspace_builder_access')}</p>;
   }
   return (

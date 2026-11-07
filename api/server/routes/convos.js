@@ -291,41 +291,47 @@ function requireLeafSingleConversationBinding(req, res, next) {
 }
 
 /** Create a real owner- and Group-bound chat before a new-chat voice call starts. */
+const voiceBootstrapOptions = {
+  isLeafUser: (req) => req.user?.provider === 'leaf',
+  getModelSpecs: (req) => req.config?.modelSpecs,
+  canUseOpenAIModel: leaf.canUseOpenAIModel,
+  resolveAuthorizedAgentModel: async (req, agentId) => {
+    const role = await db.getRoleByName(req.user.role);
+    if (role?.permissions?.[PermissionTypes.AGENTS]?.[Permissions.USE] !== true) return null;
+    const agent = await db.getAgent({ id: agentId });
+    if (!agent?._id || !agent.model) return null;
+    const allowed = await checkPermission({
+      userId: req.user.id,
+      role: req.user.role,
+      resourceType: ResourceType.AGENT,
+      resourceId: agent._id,
+      requiredPermission: PermissionBits.VIEW,
+    });
+    return allowed ? agent.model : null;
+  },
+  captureConversation: leaf.captureConversation,
+  saveConversation: (req, convo) =>
+    db.saveConvo(
+      { userId: req.user.id, isTemporary: false, interfaceConfig: req.config?.interfaceConfig },
+      convo,
+      { context: `POST /api/convos/voice-bootstrap ${convo.conversationId}` },
+    ),
+  rollbackConversation: async (req, conversationId) => {
+    if (await db.getConvo(req.user.id, conversationId))
+      await db.deleteConvos(req.user.id, { conversationId });
+    await leaf.releaseNewConversation(req, conversationId);
+  },
+  reportFailure: (error) => logger.error('Error creating conversation', error),
+};
 router.post(
   '/voice-bootstrap',
   configMiddleware,
-  createVoiceBootstrapHandler({
-    isLeafUser: (req) => req.user?.provider === 'leaf',
-    getModelSpecs: (req) => req.config?.modelSpecs,
-    canUseOpenAIModel: leaf.canUseOpenAIModel,
-    resolveAuthorizedAgentModel: async (req, agentId) => {
-      const role = await db.getRoleByName(req.user.role);
-      if (role?.permissions?.[PermissionTypes.AGENTS]?.[Permissions.USE] !== true) return null;
-      const agent = await db.getAgent({ id: agentId });
-      if (!agent?._id || !agent.model) return null;
-      const allowed = await checkPermission({
-        userId: req.user.id,
-        role: req.user.role,
-        resourceType: ResourceType.AGENT,
-        resourceId: agent._id,
-        requiredPermission: PermissionBits.VIEW,
-      });
-      return allowed ? agent.model : null;
-    },
-    captureConversation: leaf.captureConversation,
-    saveConversation: (req, convo) =>
-      db.saveConvo(
-        { userId: req.user.id, isTemporary: false, interfaceConfig: req.config?.interfaceConfig },
-        convo,
-        { context: `POST /api/convos/voice-bootstrap ${convo.conversationId}` },
-      ),
-    rollbackConversation: async (req, conversationId) => {
-      if (await db.getConvo(req.user.id, conversationId))
-        await db.deleteConvos(req.user.id, { conversationId });
-      await leaf.releaseNewConversation(req, conversationId);
-    },
-    reportFailure: (error) => logger.error('Error creating voice conversation', error),
-  }),
+  createVoiceBootstrapHandler(voiceBootstrapOptions),
+);
+router.post(
+  '/master-bootstrap',
+  configMiddleware,
+  createVoiceBootstrapHandler({ ...voiceBootstrapOptions, master: true }),
 );
 
 const isValidProjectFilter = (projectId) =>
@@ -357,6 +363,13 @@ router.get('/', async (req, res) => {
   }
 
   try {
+    const requestedGroups = req.query.leafGroupId;
+    const groupIds = requestedGroups == null ? undefined : [requestedGroups].flat();
+    if (groupIds && groupIds.some((id) => typeof id !== 'string' || !id.trim())) {
+      return res.status(400).json({ error: 'Invalid Group selection' });
+    }
+    const allowedIds = await leafHistory.listIds(req, res, groupIds);
+    if (allowedIds === null) return;
     const { filters, error: filterError } = await resolveConversationListFilters(
       req.query,
       getAppConfig,
@@ -377,7 +390,7 @@ router.get('/', async (req, res) => {
       sortDirection,
       projectId,
       ...filters,
-      allowedConversationIds: leafHistory.ids(res),
+      allowedConversationIds: allowedIds,
       allowedConversationOwners: storageBindings,
     });
     if (!(await leafHistory.verify(req, res))) return;

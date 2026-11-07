@@ -35,6 +35,7 @@ function Inbox({
   account,
   mediaEnabled,
   requestedChatId,
+  capturedChat,
   clearContactLink,
   listWidth,
   listMin,
@@ -47,6 +48,7 @@ function Inbox({
   account: WhatsAppAccount;
   mediaEnabled: boolean;
   requestedChatId?: string;
+  capturedChat?: boolean;
   clearContactLink: () => void;
   listWidth: number;
   listMin: number;
@@ -59,7 +61,13 @@ function Inbox({
   const dragging = useRef(false);
   const [selectedChat, setChat] = useState<WhatsAppChat>();
   const features = useWhatsAppFeatures(userId);
-  const contactChat = useContactChat(userId, account.id, requestedChatId, account.kind);
+  const contactChat = useContactChat(
+    userId,
+    account.id,
+    requestedChatId,
+    account.kind,
+    capturedChat,
+  );
   const chat = requestedChatId ? contactChat.data : selectedChat;
   const navigate = useNavigate();
   const missingChat =
@@ -343,6 +351,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
           account={selected}
           mediaEnabled={accounts.data?.capabilities.mediaRetrieval === true}
           requestedChatId={contactLink?.accountId === selected.id ? contactLink.chatId : undefined}
+          capturedChat={contactLink?.capturedChat}
           clearContactLink={() => {
             if (location.search) navigate('/whatsapp', { replace: true });
           }}

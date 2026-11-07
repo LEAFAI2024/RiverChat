@@ -1,4 +1,6 @@
+import { ZodObject, ZodString, ZodNumber, ZodBoolean } from 'zod';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import { whatsappMessageScopeInstructions } from '../leaf/whatsapp/assistant-tools';
 
 const MAX_FIELDS = 8;
 const safeName = (name: string): string => name.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 80);
@@ -19,7 +21,20 @@ export function toolValidationFeedback(
     return undefined;
   }
   const fields: string[] = [];
-  if (schema != null && typeof schema === 'object' && 'required' in schema) {
+  if (schema instanceof ZodObject) {
+    for (const [field, property] of Object.entries(schema.shape).slice(0, MAX_FIELDS)) {
+      if (
+        (input == null ||
+          typeof input !== 'object' ||
+          !Object.prototype.hasOwnProperty.call(input, field)) &&
+        (property instanceof ZodString ||
+          property instanceof ZodNumber ||
+          property instanceof ZodBoolean)
+      ) {
+        fields.push(safeName(field));
+      }
+    }
+  } else if (schema != null && typeof schema === 'object' && 'required' in schema) {
     const required = schema.required;
     if (Array.isArray(required)) {
       for (const field of required.slice(0, MAX_FIELDS)) {
@@ -68,5 +83,9 @@ export function toolValidationFeedback(
     Object.prototype.hasOwnProperty.call(input, 'background_task_id')
       ? ' To inspect an existing background task, call check_background_task with background_task_id.'
       : '';
-  return `Tool "${safeName(toolName)}" input failed schema validation.${missing}${invalidTypes} Use this tool's declared arguments.${polling}`;
+  const guidance =
+    toolName === 'leaf_company_whatsapp_messages'
+      ? whatsappMessageScopeInstructions
+      : "Use this tool's declared arguments.";
+  return `Tool "${safeName(toolName)}" input failed schema validation.${missing}${invalidTypes} ${guidance}${polling}`;
 }

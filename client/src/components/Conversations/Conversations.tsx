@@ -59,6 +59,7 @@ export type MeasuredCellParent = {
 
 interface ConversationsProps {
   conversations: Array<TConversation | null>;
+  excludedConversationId?: string | null;
   moveToTop: () => void;
   toggleNav: () => void;
   containerRef: React.RefObject<List>;
@@ -158,7 +159,7 @@ const ChatsHeader: FC<ChatsHeaderProps> = memo(({ isExpanded, onToggle, trailing
         type="button"
         aria-expanded={isExpanded}
       >
-        <span className="select-none truncate">{localize('com_ui_chats')}</span>
+        <span className="truncate select-none">{localize('com_ui_chats')}</span>
         <ChevronDown
           className={cn(
             'h-3 w-3 shrink-0 transition-transform duration-200',
@@ -204,7 +205,7 @@ const DateLabel: FC<DateLabelProps> = memo(
       <h2
         aria-label={ariaLabel}
         className={cn(
-          'text-text-secondary pl-1 pt-0.5 text-xs',
+          'text-text-secondary pt-0.5 pl-1 text-xs',
           isFirst === true ? 'mt-0' : 'mt-1.5',
         )}
       >
@@ -224,6 +225,7 @@ type FlattenedItem =
 
 const Conversations: FC<ConversationsProps> = ({
   conversations: rawConversations,
+  excludedConversationId,
   moveToTop,
   toggleNav,
   containerRef,
@@ -357,9 +359,18 @@ const Conversations: FC<ConversationsProps> = ({
   const runningIdsToFetch = useMemo(
     () =>
       isUnnarrowed && isChatsExpanded && listsNewestFirst
-        ? unlistedRunningIds(datedConversations, activeJobIds)
+        ? unlistedRunningIds(datedConversations, activeJobIds).filter(
+            (id) => id !== excludedConversationId,
+          )
         : [],
-    [isUnnarrowed, isChatsExpanded, listsNewestFirst, datedConversations, activeJobIds],
+    [
+      isUnnarrowed,
+      isChatsExpanded,
+      listsNewestFirst,
+      datedConversations,
+      activeJobIds,
+      excludedConversationId,
+    ],
   );
   const unlistedRunning = useRunningConversationsQuery(runningIdsToFetch);
   /** The archive keeps its server order, while search still promotes active matches. */
@@ -373,7 +384,11 @@ const Conversations: FC<ConversationsProps> = ({
           direction: sort.direction,
           includePinned: isArchivedView,
         },
-        isUnnarrowed ? unlistedRunning : undefined,
+        isUnnarrowed
+          ? unlistedRunning.filter(
+              (conversation) => conversation.conversationId !== excludedConversationId,
+            )
+          : undefined,
       ),
     [
       datedConversations,
@@ -381,6 +396,7 @@ const Conversations: FC<ConversationsProps> = ({
       isArchivedView,
       isUnnarrowed,
       unlistedRunning,
+      excludedConversationId,
       sort.direction,
       sort.field,
     ],
@@ -713,7 +729,7 @@ const Conversations: FC<ConversationsProps> = ({
   return (
     <div
       ref={chatsRegionRef}
-      className="text-text-primary relative flex flex-1 flex-col pb-2 pt-3 text-sm"
+      className="text-text-primary relative flex flex-1 flex-col pt-3 pb-2 text-sm"
     >
       <div className="px-3">
         <ChatsHeader

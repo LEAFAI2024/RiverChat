@@ -13,7 +13,6 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('~/models', () => ({
   getConvo: jest.fn(),
-  isUnclassifiedConversation: jest.fn().mockResolvedValue(true),
   bulkSaveConvos: jest.fn(),
   getMessages: jest.fn(),
   bulkSaveMessages: jest.fn(),
@@ -56,7 +55,6 @@ const {
   bulkSaveMessages,
   getSharedMessages,
 } = require('~/models');
-const { isUnclassifiedConversation } = require('~/models');
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 const { createImportBatchBuilder } = require('./importBatchBuilder');
 const BaseClient = require('~/app/clients/BaseClient');
@@ -109,20 +107,6 @@ const mockMessages = [
 ];
 
 const mockConversation = { convoId: 'abc123', title: 'Original Title' };
-
-describe('native copy privacy', () => {
-  it.each(['fork', 'duplicate'])('rejects %s of a protected conversation', async (operation) => {
-    getConvo.mockResolvedValueOnce({ endpoint: 'openAI' });
-    getMessages.mockResolvedValueOnce([]);
-    isUnclassifiedConversation.mockResolvedValueOnce(false);
-    const result =
-      operation === 'fork'
-        ? forkConversation({ requestUserId: 'owner', originalConvoId: 'protected' })
-        : duplicateConversation({ userId: 'owner', conversationId: 'protected' });
-    await expect(result).rejects.toMatchObject({ statusCode: 403 });
-    expect(isUnclassifiedConversation).toHaveBeenLastCalledWith('owner', 'protected');
-  });
-});
 
 describe('forkConversation', () => {
   beforeEach(() => {

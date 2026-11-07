@@ -67,6 +67,7 @@ const {
   releaseBalanceReservation,
   reserveBalance,
   getMultiplier,
+  updateMessage,
   saveMessage,
   getMessages,
   saveConvo,
@@ -2937,6 +2938,107 @@ describe('BaseClient', () => {
       expect(result.context[0]).toBe(instructions);
       expect(result.messagesToRefine).toHaveLength(2);
       expect(result.remainingContextTokens).toBe(2); // 25 - 20 - 3(assistant label)
+    });
+  });
+
+  describe('user message token calibration', () => {
+    const messageId = 'calibration-user-message';
+    const owner = 'calibration-owner';
+
+    function calibrationClient(index) {
+      const client = initializeFakeClient(
+        apiKey,
+        {
+          modelOptions: { model: 'gpt-4o-mini' },
+          req: {
+            user: { id: owner },
+            body: {
+              overrideUserMessageId:
+                index == null ? messageId : `${messageId}${Constants.COMMON_DIVIDER}${index}`,
+            },
+          },
+        },
+        [],
+      );
+      client.contextMeta = { calibrationRatio: 0.5 };
+      client.buildMessages = jest.fn(async () => ({
+        prompt: [],
+        tokenCountMap: { [messageId]: 80 },
+        promptTokens: 80,
+      }));
+      return client;
+    }
+
+    afterEach(() => updateMessage.mockReset());
+
+    test('does not write calibration for a bare override without a user message writer', async () => {
+      const client = calibrationClient();
+      client.saveMessageToDatabase = jest.fn(async (message) => ({ message }));
+      const getReqData = jest.fn();
+
+      await expect(client.sendMessage('Hello', { user: owner, getReqData })).resolves.toBeDefined();
+      expect(client.saveMessageToDatabase.mock.calls[0][0].isCreatedByUser).toBe(false);
+      expect(getReqData.mock.calls[0][0].userMessage.tokenCount).toBe(40);
+      expect(updateMessage).not.toHaveBeenCalled();
+    });
+
+    test('lets the secondary turn finish while the primary still owns the first save', async () => {
+      const primary = calibrationClient(0);
+      const secondary = calibrationClient(1);
+      const firstSave = deferred();
+      const saveStarted = deferred();
+      let stored = false;
+      const save = jest.fn(async (message) => {
+        if (message.isCreatedByUser) {
+          saveStarted.resolve();
+          await firstSave.promise;
+          stored = true;
+        }
+        return { message };
+      });
+      primary.saveMessageToDatabase = save;
+      secondary.saveMessageToDatabase = save;
+      updateMessage.mockImplementation(async () => {
+        if (!stored) throw new Error('Message not found or user not authorized.');
+      });
+
+      const primaryTurn = primary.sendMessage('Hello', { user: owner });
+      await saveStarted.promise;
+      try {
+        await expect(secondary.sendMessage('Hello', { user: owner })).resolves.toMatchObject({
+          parentMessageId: messageId,
+        });
+        expect(updateMessage).not.toHaveBeenCalled();
+      } finally {
+        firstSave.resolve();
+        await primaryTurn;
+      }
+      expect(save.mock.calls.filter(([message]) => message.isCreatedByUser)).toHaveLength(1);
+      expect(updateMessage).toHaveBeenCalledTimes(1);
+      expect(updateMessage).toHaveBeenCalledWith(owner, { messageId, tokenCount: 40 });
+    });
+
+    test('surfaces a failed calibration update for the turn that saved the user message', async () => {
+      const client = calibrationClient(0);
+      client.saveMessageToDatabase = jest.fn(async (message) => ({ message }));
+      updateMessage.mockRejectedValue(new Error('Message not found or user not authorized.'));
+
+      await expect(client.sendMessage('Hello', { user: owner })).rejects.toThrow(
+        'Message not found or user not authorized.',
+      );
+      expect(updateMessage).toHaveBeenCalledWith(owner, { messageId, tokenCount: 40 });
+    });
+
+    test('rejects when a primary save fails and the user row cannot be updated', async () => {
+      const client = calibrationClient(0);
+      client.saveMessageToDatabase = jest.fn().mockRejectedValue(new Error('Save failed'));
+      updateMessage.mockRejectedValue(new Error('Message not found or user not authorized.'));
+
+      await expect(client.sendMessage('Hello', { user: owner })).rejects.toThrow(
+        'Message not found or user not authorized.',
+      );
+      expect(client.saveMessageToDatabase).toHaveBeenCalledTimes(1);
+      expect(updateMessage).toHaveBeenCalledWith(owner, { messageId, tokenCount: 40 });
     });
   });
 

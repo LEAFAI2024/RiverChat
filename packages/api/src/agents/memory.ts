@@ -1,8 +1,8 @@
 /** Memories */
 import { z } from 'zod';
+import { logger, isValidMemoryKey } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
 import { Run, Providers, GraphEvents } from '@librechat/agents';
-import { logger, isValidMemoryKey } from '@librechat/data-schemas';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import {
   Tools,
@@ -663,7 +663,6 @@ export async function isMemoryToolAllowed({
  * or a disabled capability), so the executor drops the tool.
  */
 export async function buildInlineMemoryTool({
-  authorizeConversationWrite,
   toolName,
   req,
   agent,
@@ -672,7 +671,6 @@ export async function buildInlineMemoryTool({
   getRoleByName,
 }: {
   toolName: string;
-  authorizeConversationWrite?: () => Promise<boolean>;
   req: ServerRequest;
   agent: InlineMemoryAgent;
   userId: string | ObjectId;
@@ -700,7 +698,6 @@ export async function buildInlineMemoryTool({
       userId,
       agentId: memoryAgentId,
       deleteMemory: memoryMethods.deleteMemory,
-      authorize: authorizeConversationWrite,
       validKeys,
       onWrite: () => invalidateRequestMemories(req, memoryAgentId),
     });
@@ -748,7 +745,6 @@ export async function buildInlineMemoryTool({
     userId,
     agentId: memoryAgentId,
     setMemory: memoryMethods.setMemory,
-    authorize: authorizeConversationWrite,
     validKeys,
     charLimit,
     tokenLimit,
@@ -757,20 +753,6 @@ export async function buildInlineMemoryTool({
     filters: req.config?.filters,
     onWrite: () => invalidateRequestMemories(req, memoryAgentId),
   });
-}
-
-/** Recheck before each capture because an Email tool can classify an existing conversation mid-turn. */
-export function createLeafMemoryCaptureGuard(
-  req: Pick<ServerRequest, 'user'> & { privateEmailContentRead?: boolean },
-  conversationId: string | undefined,
-  canCapture: (userId: string, conversationId: string) => Promise<boolean>,
-): (() => Promise<boolean>) | undefined {
-  if (req?.user?.provider !== 'leaf') return undefined;
-  return async () => {
-    const userId = req.user?.id?.toString();
-    if (!userId || !conversationId || req.privateEmailContentRead === true) return false;
-    return canCapture(userId, conversationId);
-  };
 }
 
 export class BasicToolEndHandler implements EventHandler {
@@ -1090,7 +1072,6 @@ ${memory ?? 'No existing memories'}`;
 }
 
 export async function createMemoryProcessor({
-  allowConversationCapture,
   res,
   userId,
   agentId,
@@ -1107,7 +1088,6 @@ export async function createMemoryProcessor({
   getRoleByName,
 }: {
   res: ServerResponse;
-  allowConversationCapture?: () => Promise<boolean>;
   messageId: string;
   conversationId: string;
   userId: string | ObjectId;
@@ -1171,7 +1151,6 @@ export async function createMemoryProcessor({
       signal?: AbortSignal,
     ): Promise<(TAttachment | null)[] | undefined> {
       try {
-        if (allowConversationCapture && !(await allowConversationCapture())) return;
         return await processMemory({
           res,
           userId,
@@ -1199,7 +1178,6 @@ export async function createMemoryProcessor({
           user,
           tenantId,
           authorizeWrite: async (permissions) => {
-            if (allowConversationCapture && !(await allowConversationCapture())) return false;
             const request = req as ServerRequest | undefined;
             if (
               !request?.user ||

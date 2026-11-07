@@ -58,3 +58,52 @@ it('creates, lists, and updates To-Dos only for the requested user', async () =>
     record: { title: 'Review updated lift schedule', revision: created.revision + 1 },
   });
 });
+
+it('deletes only the selected user and tenant To-Dos', async () => {
+  const userId = new mongoose.Types.ObjectId().toString();
+  await Todo.insertMany([
+    {
+      id: 'erase-a',
+      user: userId,
+      title: 'A',
+      purpose: 'A',
+      status: 'pending',
+      action: 'notify_user',
+      source: { kind: 'instruction', reference: 'todo:a', instruction: 'A' },
+      wakeMode: 'time',
+      timezone: 'UTC',
+      nextWakeAt: new Date(),
+    },
+    {
+      id: 'erase-b',
+      user: userId,
+      tenantId: 'tenant-b',
+      title: 'B',
+      purpose: 'B',
+      status: 'pending',
+      action: 'notify_user',
+      source: { kind: 'instruction', reference: 'todo:b', instruction: 'B' },
+      wakeMode: 'time',
+      timezone: 'UTC',
+      nextWakeAt: new Date(),
+    },
+    {
+      id: 'erase-other-user',
+      user: new mongoose.Types.ObjectId().toString(),
+      title: 'Other',
+      purpose: 'Other',
+      status: 'pending',
+      action: 'notify_user',
+      source: { kind: 'instruction', reference: 'todo:other', instruction: 'Other' },
+      wakeMode: 'time',
+      timezone: 'UTC',
+      nextWakeAt: new Date(),
+    },
+  ]);
+
+  await methods.deleteAllTodosForUser({ userId });
+
+  await expect(Todo.countDocuments({ user: userId })).resolves.toBe(1);
+  await expect(Todo.exists({ id: 'erase-b', tenantId: 'tenant-b' })).resolves.not.toBeNull();
+  await expect(Todo.exists({ id: 'erase-other-user' })).resolves.not.toBeNull();
+});

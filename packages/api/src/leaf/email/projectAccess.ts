@@ -74,6 +74,21 @@ export function createPrivateEmailProjectGrant(deps: Dependencies) {
     if (!allowed) throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
   }
 
+  function isPilot(req: Request) {
+    const principal: LeafEmailPrincipal | undefined = req.user;
+    return (
+      principal?.provider === 'leaf' &&
+      principal._id?.toString() === pilot.riverUserId &&
+      principal.idOnTheSource === pilot.leafUserId
+    );
+  }
+
+  async function authorizeRequest(req: Request) {
+    if (!isPilot(req)) return false;
+    await authorizeProject(await deps.resolveContext(req));
+    return true;
+  }
+
   const gate =
     (standardGate: RequestHandler): RequestHandler =>
     (req, res, next) => {
@@ -82,18 +97,9 @@ export function createPrivateEmailProjectGrant(deps: Dependencies) {
 
       return deps.requireAuth(req, res, (error) => {
         if (error) return next(error);
-        const principal: LeafEmailPrincipal | undefined = req.user;
-        if (
-          principal?.provider !== 'leaf' ||
-          principal._id?.toString() !== pilot.riverUserId ||
-          principal.idOnTheSource !== pilot.leafUserId
-        )
-          return standardGate(req, res, next);
-
+        if (!isPilot(req)) return standardGate(req, res, next);
         res.setHeader('Cache-Control', 'no-store');
-        void (async () => {
-          await authorizeProject(await deps.resolveContext(req));
-        })().then(
+        void authorizeRequest(req).then(
           () => next(),
           (failure: unknown) => {
             if (failure instanceof FoundationError && failure.code === 'SESSION_INVALID') {
@@ -109,6 +115,7 @@ export function createPrivateEmailProjectGrant(deps: Dependencies) {
   return {
     gate,
     authorizeProject,
+    authorizeRequest,
     mailboxAddressForOwner: (owner: { tenantId: string; userId: string }) =>
       owner.tenantId === tenantId && owner.userId === pilot.riverUserId
         ? pilot.emailAddress

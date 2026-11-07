@@ -3,7 +3,6 @@ import {
   type WhatsAppCompanyLineReadInput,
   type WhatsAppCompanyLineReadOperation,
 } from './assistant-tools';
-import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
 import { FoundationError } from '../foundation/types';
 
 const accountId = '9f5036fd-0e12-4d36-8dce-8ef9a761e299';
@@ -92,29 +91,14 @@ describe('company WhatsApp assistant read tools', () => {
     expect(output).toEqual({ success: false, code: 'WHATSAPP_ACCOUNT_NOT_FOUND' });
   });
 
-  test.each([
-    new Error('private database detail'),
-    new FoundationError('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED'),
-  ])('does not expose internal provider or database errors: %s', async (error) => {
+  test('does not expose unexpected provider or database exception text', async () => {
     const tool = createWhatsAppCompanyLineAssistantReadTools(async () => {
-      throw error;
+      throw new Error('private database detail');
     }, 1000)[0] as InvokableTool;
     const output = await invokeTool(tool, { groupId: '901' });
 
     expect(output).toBe(JSON.stringify({ success: false, code: 'WHATSAPP_READ_UNAVAILABLE' }));
     expect(output).not.toContain('private database detail');
-  });
-
-  test.each([
-    ['CHAT_NOT_FOUND', 'WHATSAPP_CHAT_NOT_FOUND'],
-    ['CURSOR_INVALID', 'WHATSAPP_CURSOR_INVALID'],
-    ['DATABASE_RECORD_INVALID', 'WHATSAPP_READ_UNAVAILABLE'],
-  ] as const)('returns the allowed read code for %s', async (internal, code) => {
-    const tool = createWhatsAppCompanyLineAssistantReadTools(async () => {
-      throw new WhatsAppCompanyLineError(internal);
-    }, 1000)[2] as InvokableTool;
-    const output = await invokeTool(tool, { groupId: '901', accountId, chatId: 'chat-1' });
-    expect(JSON.parse(output)).toEqual({ success: false, code });
   });
 
   test('blocks tool output above the configured result limit', async () => {

@@ -15,8 +15,17 @@ const now = new Date('2026-10-08T00:00:00Z');
 let mockState = 'ready';
 let mockSession = 'active';
 let mockBinding = true;
+const mockMasterChats = new Map<string, string>();
 const mockRelease = jest.fn();
 const mockQuery = jest.fn(async (sql: string, _values?: SqlValue[]) => {
+  if (sql.includes('leaf_foundation.personal_master_chats')) {
+    const key = JSON.stringify(_values?.slice(0, 3));
+    if (sql.includes('INSERT INTO') && !mockMasterChats.has(key)) {
+      mockMasterChats.set(key, String(_values?.[3]));
+    }
+    const conversation = mockMasterChats.get(key);
+    return { rows: conversation ? [{ conversation_id: conversation }] : [], rowCount: null };
+  }
   if (sql.includes('pg_advisory_xact_lock')) throw new Error('READ_WAITED_ON_REFRESH');
   if (sql.includes('SELECT i.leaf_user_id')) {
     return {
@@ -54,6 +63,15 @@ const mockQuery = jest.fn(async (sql: string, _values?: SqlValue[]) => {
     };
   }
   if (sql.includes('FROM leaf_foundation.conversations')) {
+    if (sql.includes('SELECT conversation_id,definition')) {
+      return {
+        rows: [
+          { conversation_id: id, definition: { type: 'single', groupIds: ['1'] } },
+          { conversation_id: 'other', definition: { type: 'single', groupIds: ['2'] } },
+        ],
+        rowCount: null,
+      };
+    }
     return {
       rows: mockBinding
         ? [{ definition: { type: 'single', groupIds: ['1'] }, created_at: now }]
@@ -79,6 +97,7 @@ describe('conversation GET authenticating committed Group read', () => {
     mockState = 'ready';
     mockSession = 'active';
     mockBinding = true;
+    mockMasterChats.clear();
     const pool = new Pool();
     foundation = new LeafFoundation({
       pool,
@@ -151,6 +170,41 @@ describe('conversation GET authenticating committed Group read', () => {
   it('does not invent a binding for an unbound conversation', async () => {
     mockBinding = false;
     await expect(store.get(owner, id)).resolves.toBeNull();
+  });
+
+  it('filters history by a usable Group and rejects an unavailable Group', async () => {
+    await expect(store.readableIds(owner, ['1'])).resolves.toEqual([id]);
+    await expect(store.readableIds(owner, ['2'])).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
+    await expect(store.readableIds(owner, [])).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
+  });
+
+  it('retains the first Master conversation for each user and Group', async () => {
+    const scope = { type: 'single', groupIds: ['1'] };
+    expect(await store.masterConversation(owner, scope)).toBeNull();
+    expect(await store.claimMasterConversation(owner, id)).toBe(id);
+    expect(await store.masterConversation(owner, scope)).toBe(id);
+    expect(
+      await store.masterConversation({ ...owner, riverUserId: 'another-user' }, scope),
+    ).toBeNull();
+    expect(await store.claimMasterConversation(owner, 'a0000000-0000-4000-8000-000000000002')).toBe(
+      id,
+    );
+  });
+
+  it('refuses to reopen a Master conversation after Group access is revoked', async () => {
+    const scope = { type: 'single', groupIds: ['1'] };
+    await store.claimMasterConversation(owner, id);
+    mockState = 'revoked';
+    await expect(store.masterConversation(owner, scope)).rejects.toThrow(
+      'CONVERSATION_SCOPE_NOT_USABLE',
+    );
+  });
+
+  it('cannot bind a conversation to a different selected Group', async () => {
+    await expect(
+      store.claimMasterConversation(owner, id, { type: 'single', groupIds: ['2'] }),
+    ).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
+    expect(mockMasterChats.size).toBe(0);
   });
 
   it('rejects invalid UUID before any query', async () => {

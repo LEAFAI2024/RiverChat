@@ -3,9 +3,10 @@ import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useForm } from 'react-hook-form';
 import { useParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { Button, Spinner } from '@librechat/client';
-import { Constants, buildTree } from 'librechat-data-provider';
 import { useIsSubmitting, submissionByIndex } from '@librechat/chat/react';
+import { Constants, buildTree, dataService } from 'librechat-data-provider';
 import type { TChatProject, TMessage } from 'librechat-data-provider';
 import type { QueryObserverResult } from '@tanstack/react-query';
 import type { WhatsAppChatReference, WorkReference } from './Selection/work';
@@ -27,8 +28,11 @@ import {
   useFileMapContext,
   ComposerRestoreProvider,
 } from '~/Providers';
+import { assistantNameAtom } from '~/components/UnifiedSidebar/assistantState';
 import { WorkSelectionProvider, useWorkSelection } from './Selection/context';
+import { masterConversationKey } from '~/data-provider/Leaf/masterBootstrap';
 import Footer, { useLandingFooter, useConfiguredFooter } from './Footer';
+import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { QueuedTurnPortalProvider } from './Steering/QueuedTurnPortal';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
@@ -119,6 +123,20 @@ function ChatView({
   const [isComposerFocused, setIsComposerFocused] = useState(false);
   const { conversationId } = useParams();
   const { user } = useAuthContext();
+  const lifecycle = useOptionalLeafLifecycle();
+  const masterRoom = lifecycle?.context.data?.room;
+  const masterScope =
+    masterRoom?.state === 'READY'
+      ? { type: masterRoom.type, groupIds: masterRoom.groupIds }
+      : undefined;
+  const masterQuery = useQuery(
+    lifecycle && masterScope
+      ? masterConversationKey(lifecycle.accountId, masterScope)
+      : ['leafMasterDisabled'],
+    () => dataService.resolveLeafMasterConversation(masterScope!),
+    { enabled: !!lifecycle && !!masterScope && !!user, staleTime: 30000, retry: false },
+  );
+  const assistantName = useAtomValue(assistantNameAtom);
   useEffect(() => setIsComposerFocused(false), [conversationId]);
   const localize = useLocalize();
   const rootSubmission = useAtomValue(submissionByIndex(index));
@@ -188,9 +206,18 @@ function ChatView({
   useQueueDrain(index, conversationId, chatHelpers.ask, revealQueuedTurn);
 
   let content: JSX.Element | null | undefined;
-  const isLandingPage =
-    (!messagesTree || messagesTree.length === 0) &&
-    (conversationId === Constants.NEW_CONVO || !conversationId);
+  const isNewConversation = conversationId === Constants.NEW_CONVO || !conversationId;
+  const isLoadedEmptyConversation =
+    Array.isArray(messages) &&
+    messages.length === 0 &&
+    !isLoading &&
+    !isFetching &&
+    !isError &&
+    !routePending &&
+    !isSubmitting &&
+    !olderMessages?.hasOlder &&
+    activeSubagentThread == null;
+  const isLandingPage = !messagesTree && (isNewConversation || isLoadedEmptyConversation);
   /** The welcome screen carries the full footer unless the deployment turned it
    *  off; otherwise a footer bar renders only for configured content. */
   const fullFooter = isLandingPage && landingFooter;
@@ -252,8 +279,10 @@ function ChatView({
     chatHelpers.conversation?.conversationId === conversationId
       ? chatHelpers.conversation?.title?.trim()
       : undefined;
-  const pageHeading =
-    isLandingPage || !conversationTitle ? localize('com_ui_new_chat') : conversationTitle;
+  const isMaster = !!conversationId && masterQuery.data?.conversationId === conversationId;
+  let pageHeading = conversationTitle || localize('com_ui_new_chat');
+  if (isLandingPage) pageHeading = localize('com_ui_new_chat');
+  if (isMaster) pageHeading = assistantName.trim() || localize('com_ui_leaf_assistant');
   const parentConversationId = activeSubagentThread?.parentConversationId;
   /** Durable child threads are an execution record owned by their parent agent.
    * Human continuation is a separate future fork/promotion flow, never an

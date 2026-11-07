@@ -58,7 +58,7 @@ it('binds the catalog immediately while keeping Work SQL deferred', async () => 
   expect(names()).toEqual(['leaf_capability_hub', 'tool_search']);
   expect(describe).not.toHaveBeenCalled();
   expect(await catalog.invoke({ groupId: '764' })).toContain('entry_date');
-  expect(describe).toHaveBeenCalledWith('764');
+  expect(describe).toHaveBeenCalledWith('764', undefined);
   expect(result.registry.get('leaf_query_local_work_sql')?.defer_loading).toBe(true);
   expect(query).not.toHaveBeenCalled();
 });

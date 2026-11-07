@@ -2,12 +2,14 @@ import express from 'express';
 import type { Request, RequestHandler, Router } from 'express';
 import type { PrivateEmailActor, PrivateEmailReadResult } from './private';
 import type { PrivateEmailToolInput } from './input';
+import { LeafFeatureError } from '../features/permissions';
 import { FoundationError } from '../foundation/types';
 import { privateEmailReadSchema } from './input';
 import { privateEmailEnvelope } from './output';
 
 type Dependencies = {
   requireAuth: RequestHandler;
+  authorizeResponse: (request: Request) => Promise<void>;
   /** Resolve from verified session and server-side selection, never from the request body. */
   resolveContext: (request: Request) => Promise<{ actor: PrivateEmailActor; mailboxId: string }>;
   read: (
@@ -68,10 +70,15 @@ export function createPrivateEmailReadRouter(deps: Dependencies): Router {
           res.status(502).json({ code: 'EMAIL_RESPONSE_TOO_LARGE' });
           return;
         }
+        await deps.authorizeResponse(req);
         res.status(200).json(payload);
       } catch (error) {
         if (error instanceof FoundationError && error.code === 'SESSION_INVALID') {
           res.status(401).json({ code: 'EMAIL_SESSION_REQUIRED' });
+          return;
+        }
+        if (error instanceof LeafFeatureError && error.status === 403) {
+          res.status(403).json({ code: 'EMAIL_ACCESS_DENIED' });
           return;
         }
         if (error instanceof Error && error.message === 'EMAIL_MAILBOX_SELECTION_REQUIRED') {

@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import { LeafFeatureError } from '../features/permissions';
 import { createPrivateEmailReadRouter } from './http';
 import { createPrivateEmailReader } from './private';
 
@@ -12,6 +13,7 @@ function setup() {
     projectId: null,
   };
   const deps = {
+    authorizeResponse: jest.fn().mockResolvedValue(undefined),
     isSessionValid: jest.fn().mockResolvedValue(true),
     canReadEmail: jest.fn().mockResolvedValue(true),
     isProjectAllowed: jest.fn().mockResolvedValue(true),
@@ -29,6 +31,7 @@ function setup() {
   app.use(
     '/email',
     createPrivateEmailReadRouter({
+      authorizeResponse: deps.authorizeResponse,
       requireAuth: (req, res, next) => {
         if (req.header('x-test-auth') !== 'allowed') {
           res.sendStatus(401);
@@ -97,11 +100,13 @@ it('does not return a different owner’s mailbox or revoked data', async () => 
     active: true,
     revision: 1,
   });
-  await request(app)
+  const crossAccount = await request(app)
     .post('/email/read')
     .set('x-test-auth', 'allowed')
-    .send({ operation: 'folders' })
+    .send({ operation: 'search', folder: 'INBOX', query: '邀請' })
     .expect(403);
+  expect(crossAccount.body).not.toHaveProperty('data');
+  expect(crossAccount.body).not.toHaveProperty('source');
   expect(deps.readMailbox).not.toHaveBeenCalled();
 
   const revoked = setup();
@@ -112,6 +117,21 @@ it('does not return a different owner’s mailbox or revoked data', async () => 
     .send({ operation: 'folders' })
     .expect(403);
   expect(JSON.stringify(response.body)).not.toContain('private content');
+});
+
+it('drops search results when the permission is revoked during the provider call', async () => {
+  const { app, deps } = setup();
+  deps.readMailbox.mockImplementationOnce(async () => {
+    deps.authorizeResponse.mockRejectedValueOnce(new LeafFeatureError('LEAF_FEATURE_DENIED', 403));
+    return { messages: [], truncated: false };
+  });
+  const response = await request(app)
+    .post('/email/read')
+    .set('x-test-auth', 'allowed')
+    .send({ operation: 'search', folder: 'INBOX', query: '邀請' })
+    .expect(403);
+  expect(deps.authorizeResponse).toHaveBeenCalledTimes(1);
+  expect(response.body).toEqual({ code: 'EMAIL_ACCESS_DENIED' });
 });
 
 it('returns a safe failure when the provider fails', async () => {
@@ -135,6 +155,7 @@ it('rejects a missing selected mailbox without leaking provider data', async () 
         throw new Error('EMAIL_MAILBOX_SELECTION_REQUIRED');
       },
       read: jest.fn(),
+      authorizeResponse: jest.fn(),
       maxBodyBytes: 1024,
       maxResponseBytes: 1024,
     }),

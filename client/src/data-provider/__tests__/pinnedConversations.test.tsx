@@ -94,6 +94,31 @@ beforeEach(() => {
 });
 
 describe('usePinnedConversationsQuery', () => {
+  it('keeps each selected Group in its own pinned-chat cache and request', async () => {
+    listConversations.mockResolvedValue(listResponse([]));
+    const queryClient = createQueryClient();
+    const { rerender } = renderHook(
+      ({ group }) => usePinnedConversationsQuery(undefined, [group]),
+      { wrapper: createWrapper(queryClient), initialProps: { group: '1' } },
+    );
+    await waitFor(() =>
+      expect(listConversations).toHaveBeenCalledWith(
+        expect.objectContaining({ leafGroupId: ['1'] }),
+      ),
+    );
+    rerender({ group: '2' });
+    await waitFor(() =>
+      expect(listConversations).toHaveBeenCalledWith(
+        expect.objectContaining({ leafGroupId: ['2'] }),
+      ),
+    );
+    expect(
+      queryClient.getQueryData([QueryKeys.pinnedConversations, { leafGroupId: ['1'] }]),
+    ).toBeDefined();
+    expect(
+      queryClient.getQueryData([QueryKeys.pinnedConversations, { leafGroupId: ['2'] }]),
+    ).toBeDefined();
+  });
   it('fetches pins directly instead of filtering the paginated chats list', async () => {
     listConversations.mockResolvedValue(listResponse([pinnedConvo]));
     const queryClient = createQueryClient();

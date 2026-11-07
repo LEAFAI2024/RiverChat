@@ -43,6 +43,7 @@ export type NotebookMethods = {
     id: string;
     revision: number;
   }) => Promise<{ status: 'deleted'; id: string } | { status: 'conflict' | 'not_found' }>;
+  deleteAllNotebookRecordsForUser: (scope: NotebookOwnerScope) => Promise<void>;
 };
 
 function escapeRegex(value: string): string {
@@ -237,6 +238,13 @@ export function createNotebookMethods(mongoose: typeof import('mongoose')): Note
     return { status: exists ? 'conflict' : 'not_found' };
   }
 
+  async function deleteAllNotebookRecordsForUser(scope: NotebookOwnerScope): Promise<void> {
+    await getModel().deleteMany({
+      user: new mongoose.Types.ObjectId(scope.userId),
+      tenantId: scope.tenantId ?? { $exists: false },
+    });
+  }
+
   return {
     createNotebookNote,
     listNotebookRecords,
@@ -244,5 +252,6 @@ export function createNotebookMethods(mongoose: typeof import('mongoose')): Note
     searchNotebookNotes,
     updateNotebookRecord,
     deleteNotebookRecord,
+    deleteAllNotebookRecordsForUser,
   };
 }

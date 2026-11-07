@@ -607,7 +607,7 @@ describe('Conversations: Running lists chats outside the Chats list', () => {
     updatedAt: '2026-01-02T00:00:00.000Z',
   } as TConversation;
 
-  const renderList = (searchQuery = '') =>
+  const renderList = (searchQuery = '', excludedConversationId?: string) =>
     render(
       <QueryClientProvider client={queryClient}>
         <DndProvider backend={HTML5Backend}>
@@ -624,6 +624,7 @@ describe('Conversations: Running lists chats outside the Chats list', () => {
           >
             <Conversations
               conversations={[idle]}
+              excludedConversationId={excludedConversationId}
               moveToTop={jest.fn()}
               toggleNav={jest.fn()}
               containerRef={containerRef}
@@ -663,6 +664,13 @@ describe('Conversations: Running lists chats outside the Chats list', () => {
     /* Project chats list under Chats too, so every row may badge; the row draws it only
        for a chat that is filed in a project. */
     expect(rows.map((row) => row.getAttribute('data-project-badge'))).toEqual(['true', 'true']);
+  });
+
+  it('does not reintroduce the fixed assistant through running jobs', () => {
+    renderList('', 'project-chat');
+    expect(mockRunningConversationsQuery).toHaveBeenLastCalledWith([]);
+    expect(screen.queryByText('Project chat')).not.toBeInTheDocument();
+    expect(screen.getByText('Idle chat')).toBeInTheDocument();
   });
 
   it('fetches nothing under a sort that has no Running group', () => {

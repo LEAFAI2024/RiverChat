@@ -6,14 +6,14 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, renameSync, rmSync, symlinkSync } from 'node:fs';
-import type { WhatsAppContactsPage } from 'librechat-data-provider';
 import type { WhatsAppMessage, WhatsAppPage, WhatsAppChat } from 'librechat-data-provider';
+import type { WhatsAppContactsPage } from 'librechat-data-provider';
 import type { WhatsAppBinding } from './types';
-import * as contacts from './contacts';
 import { FoundationError } from '../foundation/types';
 import { canonicalWhatsAppSource } from './bindings';
 import { createWhatsAppRouter } from './http';
 import { WhatsAppStore } from './store';
+import * as contacts from './contacts';
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
 
@@ -320,6 +320,23 @@ integration('Contacts HTTP and current display with real isolated PostgreSQL/SQL
     expect((await get(`/contacts/${direct}/chat`).expect(404)).body.error_code).toBe(
       'WHATSAPP_CHAT_NOT_FOUND',
     );
+  });
+  test('opens a captured personal group and rejects a chat without captured history', async () => {
+    const path = `/chats/${encodeURIComponent(group)}`;
+    const response = await get(path).expect(200);
+    expect(response.body).toMatchObject({
+      id: group,
+      title: 'Historical title',
+      lastMessageAt: '2026-10-07T00:00:00.000Z',
+    });
+    expect((await get(`/chats/${encodeURIComponent(noHistory)}`).expect(404)).body.error_code).toBe(
+      'WHATSAPP_CHAT_NOT_FOUND',
+    );
+    await get(`/chats/${encodeURIComponent(group.toUpperCase())}`).expect(404);
+    await get(`${path}?search=x`).expect(404);
+    await get(path, binding.riverUserId, tenantId, sibling.accountId).expect(404);
+    await get(path, 'different-user').expect(404);
+    await get(path, binding.riverUserId, 'different-tenant').expect(404);
   });
   test('hydrates current names per page without excluding unknown contacts or changing historical payload', async () => {
     const namesRead = jest.spyOn(contacts, 'readWhatsAppContactNames');

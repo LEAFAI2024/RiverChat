@@ -383,6 +383,25 @@ describe('useChatFunctions ask', () => {
     expect(submission.initialResponse?.clientQueueParentMessageId).toBe(userMessageId);
   });
 
+  it('keeps the source selection ID and marks its new turn as the user message writer', () => {
+    const { result, setSubmission } = renderAsk([]);
+    const selectionId = '5a8762cf-10db-409c-a234-f7699c5e923b';
+
+    act(() => {
+      result.current.ask({
+        text: 'Use the selected source',
+        conversationId: 'conversation-1',
+        overrideUserMessageId: selectionId,
+      });
+    });
+
+    const submission = setSubmission.mock.calls.at(-1)?.[0] as TSubmission;
+    expect(submission.userMessage.messageId).toBe(selectionId);
+    expect(createPayload(submission).payload.overrideUserMessageId).toBe(
+      `${selectionId}${Constants.COMMON_DIVIDER}0`,
+    );
+  });
+
   it('submits the latest validated workspace selection', () => {
     const selection = { environmentId: 'personal-vm', workspaceId: 'project-a' };
     mockResolveCodeWorkspaceSubmission.mockReturnValue({ codeWorkspaces: [selection] });

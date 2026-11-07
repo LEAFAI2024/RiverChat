@@ -13,6 +13,11 @@ const mockChatFormProps = jest.fn();
 const mockAskHostSaveDrafts = jest.fn();
 const mockLatestMessage = jest.fn();
 const mockMobileProps = jest.fn();
+let mockLeafLifecycle: unknown;
+let mockUser: { id: string } | null = null;
+jest.mock('~/data-provider/Leaf/provider', () => ({
+  useOptionalLeafLifecycle: () => mockLeafLifecycle,
+}));
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
@@ -22,7 +27,7 @@ jest.mock('react-router-dom', () => ({
 /** Auth is out of scope for heading selection; keep the shared harness wrappers. */
 jest.mock('~/hooks/AuthContext', () => ({
   AuthContextProvider: ({ children }: { children: React.ReactNode }) => children,
-  useAuthContext: () => ({ isAuthenticated: false, user: null, roles: {} }),
+  useAuthContext: () => ({ isAuthenticated: !!mockUser, user: mockUser, roles: {} }),
 }));
 
 jest.mock('~/data-provider', () => ({
@@ -62,7 +67,7 @@ jest.mock('../Footer', () => ({
   useConfiguredFooter: () => mockConfiguredFooter,
   useLandingFooter: () => mockLandingFooter,
 }));
-jest.mock('../Landing', () => ({ __esModule: true, default: () => <div /> }));
+jest.mock('../Landing', () => ({ __esModule: true, default: () => <div data-testid="landing" /> }));
 jest.mock('../Messages/MessagesView', () => ({
   __esModule: true,
   default: ({ messagesTree }: { messagesTree: Array<{ messageId: string }> | null }) => (
@@ -116,6 +121,8 @@ const ChatViewHarness = (props: Partial<React.ComponentProps<typeof ChatView>>) 
 
 describe('ChatView page heading', () => {
   beforeEach(() => {
+    mockLeafLifecycle = undefined;
+    mockUser = null;
     mockParams.mockReturnValue({});
     mockConversation.mockReturnValue(null);
     mockLatestMessage.mockReturnValue(null);
@@ -127,6 +134,37 @@ describe('ChatView page heading', () => {
 
     const headings = screen.getAllByRole('heading', { level: 1 });
     expect(headings).toHaveLength(1);
+  });
+
+  test('identifies the fixed Master instead of calling it a new chat', async () => {
+    mockUser = { id: 'user-1' };
+    mockLeafLifecycle = {
+      accountId: 'user-1',
+      context: {
+        data: {
+          room: {
+            state: 'READY',
+            type: 'single',
+            groupIds: ['1'],
+          },
+        },
+      },
+    };
+    mockParams.mockReturnValue({ conversationId: 'master-id' });
+    mockConversation.mockReturnValue({ conversationId: 'master-id', title: 'New Chat' });
+    const resolve = jest
+      .spyOn(dataService, 'resolveLeafMasterConversation')
+      .mockResolvedValue({ conversationId: 'master-id' });
+    try {
+      render(<ChatView messagesQuery={{ data: [], isLoading: false, isFetching: false }} />);
+      await waitFor(() =>
+        expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+          'com_ui_leaf_assistant',
+        ),
+      );
+    } finally {
+      resolve.mockRestore();
+    }
   });
 
   test('keeps the heading visually hidden', () => {
@@ -329,13 +367,24 @@ describe('ChatView composer column', () => {
 });
 
 describe('ChatView route-owned message acquisition', () => {
-  test('stops the loading spinner when a saved voice conversation has no messages', () => {
+  test('shows the welcome screen when a saved conversation has no messages', () => {
     mockParams.mockReturnValue({ conversationId: 'voice-convo' });
     mockConversation.mockReturnValue({ conversationId: 'voice-convo', title: 'New Chat' });
     render(<ChatView messagesQuery={{ data: [], isLoading: false, isFetching: false }} />);
 
-    expect(screen.getByTestId('messages-view')).toBeInTheDocument();
+    expect(screen.getByTestId('landing')).toBeInTheDocument();
+    expect(screen.queryByTestId('messages-view')).not.toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  test('does not show a welcome screen when an empty cached result failed to refresh', () => {
+    mockParams.mockReturnValue({ conversationId: 'convo-1' });
+    mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'New Chat' });
+    render(
+      <ChatView messagesQuery={{ data: [], isLoading: false, isFetching: false, isError: true }} />,
+    );
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByTestId('landing')).not.toBeInTheDocument();
   });
 
   test('shows a retryable error when the message read fails', () => {

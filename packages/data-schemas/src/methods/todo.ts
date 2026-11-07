@@ -6,8 +6,7 @@ import { createTodoModel } from '~/models/todo';
 export type TodoOwnerScope = { userId: string; tenantId?: string };
 
 export type TodoUpdateResult =
-  | { status: 'updated'; record: TodoRecord }
-  | { status: 'not_found' | 'conflict' | 'running' };
+  { status: 'updated'; record: TodoRecord } | { status: 'not_found' | 'conflict' | 'running' };
 
 export type TodoMethods = {
   listTodos: (params: TodoOwnerScope & { cursor?: string }) => Promise<{
@@ -25,6 +24,7 @@ export type TodoMethods = {
     id: string;
     input: TodoEdit;
   }) => Promise<TodoUpdateResult>;
+  deleteAllTodosForUser: (scope: TodoOwnerScope) => Promise<void>;
 };
 
 function toTodoRecord(row: ITodoDocument): TodoRecord {
@@ -162,5 +162,12 @@ export function createTodoMethods(mongoose: typeof import('mongoose')): TodoMeth
     return { status: 'updated', record: toTodoRecord(row) };
   }
 
-  return { listTodos, createTodo, updateTodo };
+  async function deleteAllTodosForUser(scope: TodoOwnerScope): Promise<void> {
+    await getModel().deleteMany({
+      user: new mongoose.Types.ObjectId(scope.userId),
+      tenantId: scope.tenantId ?? { $exists: false },
+    });
+  }
+
+  return { listTodos, createTodo, updateTodo, deleteAllTodosForUser };
 }

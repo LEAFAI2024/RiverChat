@@ -12,18 +12,6 @@ const detailFields: readonly [string, TranslationKeys][] = [
   ['acknowledgedAt', 'com_ui_whatsapp_detail_time'],
 ];
 
-const readFailureCopy: Readonly<Record<string, TranslationKeys>> = {
-  SESSION_INVALID: 'com_ui_whatsapp_session_required',
-  GROUP_NOT_AUTHORIZED: 'com_ui_whatsapp_read_scope',
-  WHATSAPP_ACTION_FORBIDDEN: 'com_ui_whatsapp_read_scope',
-  WHATSAPP_ACCOUNT_NOT_FOUND: 'com_ui_whatsapp_read_scope',
-  WHATSAPP_CHAT_NOT_FOUND: 'com_ui_whatsapp_read_chat_unavailable',
-  WHATSAPP_CURSOR_INVALID: 'com_ui_whatsapp_read_restart_search',
-  WHATSAPP_READ_INPUT_INVALID: 'com_ui_whatsapp_read_restart_search',
-  WHATSAPP_ACTION_INPUT_INVALID: 'com_ui_whatsapp_read_restart_search',
-  WHATSAPP_READ_RESULT_TOO_LARGE: 'com_ui_whatsapp_read_narrow_search',
-};
-
 function receiptRecord(output: string | null | undefined): Record<string, unknown> | null {
   if (!output) return null;
   try {
@@ -61,13 +49,8 @@ export default function WhatsAppReceipt({
   else if (pending) outcome = 'com_ui_whatsapp_working';
   else if (readOnly) {
     if (result?.success === true) outcome = 'com_ui_whatsapp_read_complete';
-    else if (failed || result?.success === false) {
-      outcome =
-        (typeof result?.code === 'string' &&
-          Object.hasOwn(readFailureCopy, result.code) &&
-          readFailureCopy[result.code]) ||
-        'com_ui_whatsapp_read_error';
-    } else outcome = 'com_ui_whatsapp_read_unconfirmed';
+    else if (failed || result?.success === false) outcome = 'com_ui_whatsapp_read_error';
+    else outcome = 'com_ui_whatsapp_read_unconfirmed';
   } else if (approvalDecision === 'reject') outcome = 'com_ui_whatsapp_send_cancelled';
   else if (!uncertainSend && (failed || result?.success === false || result?.status === 'rejected'))
     outcome = 'com_ui_whatsapp_send_error';

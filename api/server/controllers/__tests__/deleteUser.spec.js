@@ -46,6 +46,8 @@ jest.mock('../../../../packages/api/src/mcp/oauth/cleanup', () => ({
 jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn(), info: jest.fn() },
   webSearchKeys: [],
+  SYSTEM_TENANT_ID: '__SYSTEM__',
+  tenantStorage: new (require('node:async_hooks').AsyncLocalStorage)(),
 }));
 
 jest.mock('librechat-data-provider', () => ({
@@ -53,6 +55,7 @@ jest.mock('librechat-data-provider', () => ({
   CacheKeys: {},
   Constants: { mcp_delimiter: '::', mcp_prefix: 'mcp_' },
   FileSources: {},
+  SystemRoles: { ADMIN: 'ADMIN' },
 }));
 
 jest.mock('@librechat/api', () => ({
@@ -119,6 +122,8 @@ jest.mock('~/models', () => ({
   deleteAssistants: jest.fn(),
   deleteConversationTags: jest.fn(),
   deleteAllUserMemories: jest.fn(),
+  deleteAllNotebookRecordsForUser: jest.fn(),
+  deleteAllTodosForUser: jest.fn(),
   deleteActions: jest.fn(),
   deleteTokens: jest.fn(),
   removeUserFromAllGroups: jest.fn(),
@@ -137,6 +142,10 @@ jest.mock('~/server/services/PluginService', () => ({
   updateUserPluginAuth: jest.fn(),
   deleteUserPluginAuth: jest.fn(),
 }));
+
+jest.mock('~/server/services/UserErasureAuthority', () =>
+  jest.fn().mockResolvedValue({ kind: 'absent' }),
+);
 
 jest.mock('~/server/services/twoFactorService', () => ({
   verifyOTPOrBackupCode: (...args) => mockVerifyOTPOrBackupCode(...args),
@@ -193,6 +202,7 @@ jest.mock('~/cache', () => ({
 
 const { deleteUserController } = require('~/server/controllers/UserController');
 const { deleteOwnedAgentCheckpoints, clearSessionHintCookie } = require('@librechat/api');
+const resolveUserErasureScope = require('~/server/services/UserErasureAuthority');
 
 function createRes() {
   const res = {};
@@ -266,6 +276,10 @@ describe('deleteUserController - 2FA enforcement', () => {
     const res = createRes();
     mockGetUserById.mockResolvedValue({ _id: USER_ID, twoFactorEnabled: false });
     mockGetFiles.mockResolvedValue(files);
+    mockProcessDeleteRequest.mockResolvedValueOnce({
+      deletedFileIds: ['file-1'],
+      failedFileIds: [],
+    });
 
     await deleteUserController(req, res);
 
@@ -286,6 +300,16 @@ describe('deleteUserController - 2FA enforcement', () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.send).toHaveBeenCalledWith({ message: 'User deleted' });
     expect(mockDeleteMessages).toHaveBeenCalled();
+    expect(require('~/models').deleteAllNotebookRecordsForUser).toHaveBeenCalledWith({
+      userId: USER_ID,
+    });
+    expect(require('~/models').deleteAllTodosForUser).toHaveBeenCalledWith({ userId: USER_ID });
+    expect(
+      require('~/models').deleteAllNotebookRecordsForUser.mock.invocationCallOrder[0],
+    ).toBeLessThan(mockDeleteUserById.mock.invocationCallOrder[0]);
+    expect(require('~/models').deleteAllTodosForUser.mock.invocationCallOrder[0]).toBeLessThan(
+      mockDeleteUserById.mock.invocationCallOrder[0],
+    );
     expect(mockDeleteUserAgents).toHaveBeenCalledWith(USER_ID);
     expect(mockDeleteUserPrompts).toHaveBeenCalledWith(USER_ID);
     expect(mockDeleteUserSkills).toHaveBeenCalledWith(USER_ID);
@@ -326,6 +350,56 @@ describe('deleteUserController - 2FA enforcement', () => {
     );
     expect(mockCancelAgentTriggerUserDeletion).not.toHaveBeenCalled();
     expect(mockCancelAgentTriggerUserPurge).not.toHaveBeenCalled();
+  });
+
+  it('passes the verified native tenant scope to Notebook cleanup', async () => {
+    const req = {
+      user: { id: USER_ID, _id: USER_ID, email: 'a@b.com', tenantId: 'identity-tenant' },
+      body: {},
+    };
+    const res = createRes();
+    mockGetUserById.mockResolvedValue({ _id: USER_ID, twoFactorEnabled: false });
+    resolveUserErasureScope.mockResolvedValueOnce({ kind: 'tenant', tenantId: 'native-tenant' });
+
+    await deleteUserController(req, res);
+
+    expect(require('~/models').deleteAllNotebookRecordsForUser).toHaveBeenCalledWith({
+      userId: USER_ID,
+      tenantId: 'native-tenant',
+    });
+    expect(require('~/models').deleteAllTodosForUser).toHaveBeenCalledWith({
+      userId: USER_ID,
+      tenantId: 'identity-tenant',
+    });
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it('does not delete the user document when Notebook cleanup fails', async () => {
+    const req = { user: { id: USER_ID, _id: USER_ID, email: 'a@b.com' }, body: {} };
+    const res = createRes();
+    mockGetUserById.mockResolvedValue({ _id: USER_ID, twoFactorEnabled: false });
+    require('~/models').deleteAllNotebookRecordsForUser.mockRejectedValueOnce(
+      new Error('Notebook cleanup failed'),
+    );
+
+    await deleteUserController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(mockDeleteUserById).not.toHaveBeenCalled();
+  });
+
+  it('does not delete the user document when To-Do cleanup fails', async () => {
+    const req = { user: { id: USER_ID, _id: USER_ID, email: 'a@b.com' }, body: {} };
+    const res = createRes();
+    mockGetUserById.mockResolvedValue({ _id: USER_ID, twoFactorEnabled: false });
+    require('~/models').deleteAllTodosForUser.mockRejectedValueOnce(
+      new Error('To-Do cleanup failed'),
+    );
+
+    await deleteUserController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(mockDeleteUserById).not.toHaveBeenCalled();
   });
 
   it('logs the deleted account by id and tenant without the email address', async () => {
@@ -386,7 +460,7 @@ describe('deleteUserController - 2FA enforcement', () => {
 
     await deleteUserController(req, res);
 
-    expect(deleteOwnedAgentCheckpoints).toHaveBeenCalledWith(USER_ID, 'tenant-1', undefined, {
+    expect(deleteOwnedAgentCheckpoints).toHaveBeenCalledWith(USER_ID, undefined, undefined, {
       ttl: 60,
     });
     expect(deleteOwnedAgentCheckpoints.mock.invocationCallOrder[0]).toBeLessThan(

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { SelectedReference } from '../../Selection/work';
 import { WorkSelectionProvider, useWorkSelection } from '../../Selection/context';
@@ -59,17 +59,32 @@ jest.mock('./SearchSourcePreview', () => ({
   default: ({
     reference,
     onClose,
-    backRef,
+    onOpenSource,
   }: {
     reference: SelectedReference;
     onClose: () => void;
-    backRef: React.RefObject<HTMLButtonElement>;
+    onOpenSource: () => void;
   }) => (
-    <button ref={backRef} type="button" data-testid="source-preview" onClick={onClose}>
-      {reference.kind}
-    </button>
+    <>
+      <button type="button" data-testid="source-preview" onClick={onClose}>
+        {reference.kind}
+      </button>
+      <button type="button" onClick={onOpenSource}>
+        {'Open source'}
+      </button>
+    </>
   ),
 }));
+
+function LocationSummary() {
+  const { pathname, search } = useLocation();
+  return (
+    <output data-testid="location">
+      {pathname}
+      {search}
+    </output>
+  );
+}
 
 function SelectionSummary() {
   const selection = useWorkSelection();
@@ -103,6 +118,7 @@ function setup(seed?: SelectedReference | SelectedReference[]) {
         />
         <SeedSelection references={references} />
         <SelectionSummary />
+        <LocationSummary />
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
@@ -204,22 +220,12 @@ test('opens a work order preview and returns to the same search', async () => {
   });
   setup();
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Door' } });
-  const trigger = await screen.findByRole('button', {
-    name: 'com_ui_leaf_search_preview_source: Door repair',
-  });
-  const results = screen.getByRole('tabpanel');
-  results.scrollTop = 180;
-  fireEvent.click(trigger);
-  expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
-  expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'com_ui_leaf_search_preview_source: Door repair' }),
+  );
   expect(screen.getByTestId('source-preview')).toHaveTextContent('work_order');
-  expect(screen.getByTestId('source-preview')).toHaveFocus();
-  results.scrollTop = 0;
   fireEvent.click(screen.getByTestId('source-preview'));
   expect(screen.getByRole('searchbox')).toHaveValue('Door');
-  expect(screen.getByRole('tabpanel')).toBe(results);
-  expect(results.scrollTop).toBe(180);
-  expect(trigger).toHaveFocus();
 });
 
 test('keeps the work order page and snapshot when returning from preview', async () => {
@@ -477,6 +483,35 @@ test('limits WhatsApp search to personal accounts and attaches the chosen chat i
     '"kind":"whatsapp_chat","accountId":"personal-1","chatId":"60123456789@s.whatsapp.net"',
   );
   expect(onOpenChange).toHaveBeenCalledWith(false);
+});
+
+test('previews a WhatsApp search result without attaching it and opens its exact source', async () => {
+  setup();
+  fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_whatsapp' }));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Aaron' } });
+  const preview = await screen.findByRole('button', {
+    name: 'com_ui_leaf_search_preview_source: Aaron',
+  });
+  const results = screen.getByRole('tabpanel');
+  results.scrollTop = 40;
+  fireEvent.click(preview);
+  expect(screen.getByTestId('source-preview')).toHaveTextContent('whatsapp_chat');
+  expect(screen.getByTestId('selected-references')).toHaveTextContent('[]');
+  expect(results).toBeInTheDocument();
+  expect(results).not.toBeVisible();
+  fireEvent.click(screen.getByTestId('source-preview'));
+  expect(screen.getByRole('searchbox')).toHaveValue('Aaron');
+  expect(screen.getByRole('tabpanel')).toBe(results);
+  expect(results.scrollTop).toBe(40);
+  const restoredPreview = await screen.findByRole('button', {
+    name: 'com_ui_leaf_search_preview_source: Aaron',
+  });
+  await waitFor(() => expect(restoredPreview).toHaveFocus());
+  fireEvent.click(restoredPreview);
+  fireEvent.click(screen.getByRole('button', { name: 'Open source' }));
+  expect(screen.getByTestId('location')).toHaveTextContent(
+    '/whatsapp?accountId=personal-1&chatId=60123456789%40s.whatsapp.net&source=chat',
+  );
 });
 
 test('finds and attaches a personal WhatsApp contact when chat-title search has no match', async () => {

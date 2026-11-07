@@ -262,6 +262,10 @@ export const leafLogin = () => `${BASE_URL}/api/auth/leaf/login`;
 export const leafContext = () => `${BASE_URL}/api/auth/leaf/context`;
 export const whatsappCompanySetup = () => `${BASE_URL}/api/auth/leaf/whatsapp/setup`;
 export const leafRoom = () => `${BASE_URL}/api/auth/leaf/room`;
+export const leafMasterConversationResolve = () =>
+  `${BASE_URL}/api/auth/leaf/master/conversation/resolve`;
+export const leafMasterConversationClaim = () =>
+  `${BASE_URL}/api/auth/leaf/master/conversation/claim`;
 export const leafRefresh = () => `${BASE_URL}/api/auth/leaf/sync`;
 export const leafDrafts = () => `${BASE_URL}/api/auth/leaf/drafts`;
 export const leafWorkTasks = (

@@ -55,6 +55,15 @@ import WorkDate from '../WorkDate';
 import Handoffs from './Handoffs';
 import Draft from '../Proposal';
 
+const supportedWorkOrderUpdateFields = new Set<keyof WorkOrderFormValues>([
+  'title',
+  'status',
+  'priority',
+  'content',
+  'date',
+  'due_date',
+]);
+
 function NamedChoice({
   label,
   value,
@@ -702,7 +711,13 @@ function WorkOrderReadOnlyView({
   );
 }
 
-function WorkOrderSourceDetails({ order }: { order: WorkOrderRecord }) {
+function WorkOrderSourceDetails({
+  order,
+  includeLocationFields = true,
+}: {
+  order: WorkOrderRecord;
+  includeLocationFields?: boolean;
+}) {
   const localize = useLocalize();
   const fields = [
     ...(order.ticketNumber == null || order.ticketNumber === ''
@@ -714,15 +729,15 @@ function WorkOrderSourceDetails({ order }: { order: WorkOrderRecord }) {
     ...(order.source == null || order.source === ''
       ? []
       : [['com_ui_wo_source_channel', order.source] as [string, string]]),
-    ...(order.assetId == null
-      ? []
-      : [['com_ui_wo_asset_id', String(order.assetId)] as [string, string]]),
-    ...(order.locationId == null
-      ? []
-      : [['com_ui_wo_location_id', String(order.locationId)] as [string, string]]),
-    ...(order.scope == null || order.scope === ''
-      ? []
-      : [['com_ui_wo_scope', order.scope] as [string, string]]),
+    ...(includeLocationFields && order.assetId != null
+      ? [['com_ui_wo_asset_id', String(order.assetId)] as [string, string]]
+      : []),
+    ...(includeLocationFields && order.locationId != null
+      ? [['com_ui_wo_location_id', String(order.locationId)] as [string, string]]
+      : []),
+    ...(includeLocationFields && order.scope != null && order.scope !== ''
+      ? [['com_ui_wo_scope', order.scope] as [string, string]]
+      : []),
     ...(order.arrivalTime == null || order.arrivalTime === ''
       ? []
       : [['com_ui_wo_arrival_time', order.arrivalTime] as [string, string]]),
@@ -848,6 +863,79 @@ function WorkOrderSourceDetails({ order }: { order: WorkOrderRecord }) {
   );
 }
 
+function WorkOrderLocationFields({ order }: { order: WorkOrderRecord }) {
+  const localize = useLocalize();
+  const fields = [
+    ['com_ui_wo_asset_id', order.assetId],
+    ['com_ui_wo_location_id', order.locationId],
+    ['com_ui_wo_scope', order.scope],
+  ] as const;
+
+  return (
+    <section
+      aria-label={localize('com_ui_wo_location_section')}
+      className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5 lg:col-start-1 lg:row-start-5"
+    >
+      <h2 className="border-b pb-3 text-base font-semibold">
+        {localize('com_ui_wo_location_section')}
+      </h2>
+      <p className="text-text-secondary text-sm">{localize('com_ui_wo_source_readonly_note')}</p>
+      <dl className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+        {fields.map(([label, value]) => (
+          <div key={label} className="min-w-0 space-y-1">
+            <dt className="text-sm font-medium">{localize(label)}</dt>
+            <dd className="border-border-light bg-surface-secondary min-h-10 rounded-md border px-3 py-2 text-sm break-words">
+              {value == null || value === ''
+                ? localize('com_ui_wo_source_value_not_returned')
+                : String(value)}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+function EvidencePhotoDraft({
+  files,
+  onChange,
+}: {
+  files: File[];
+  onChange: (files: File[]) => void;
+}) {
+  const localize = useLocalize();
+  const [previews, setPreviews] = useState<Array<{ name: string; url: string }>>([]);
+
+  useEffect(() => {
+    const next = files.map((file) => ({ name: file.name, url: URL.createObjectURL(file) }));
+    setPreviews(next);
+    return () => next.forEach(({ url }) => URL.revokeObjectURL(url));
+  }, [files]);
+
+  return (
+    <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+      {previews.map((preview, index) => (
+        <li key={`${preview.name}:${index}`} className="min-w-0 rounded-md border p-2">
+          <img src={preview.url} alt={preview.name} className="h-28 w-full rounded object-cover" />
+          <p className="mt-2 truncate text-xs" title={preview.name}>
+            {preview.name}
+          </p>
+          <Button
+            className="mt-2 w-full"
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label={localize('com_ui_wo_remove_photo', { name: preview.name })}
+            onClick={() => onChange(files.filter((_, fileIndex) => fileIndex !== index))}
+          >
+            {localize('com_ui_wo_remove_photo', { name: preview.name })}
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function WorkOrderEditorForm({
   accountId,
   groupId,
@@ -876,7 +964,14 @@ function WorkOrderEditorForm({
   const [editDates, setEditDates] = useState(
     !order || order.date !== undefined || order.dueDate !== undefined,
   );
-  const [editRemark, setEditRemark] = useState('');
+  const [findingDrafts, setFindingDrafts] = useState(() => [
+    { id: 0, summary: '', comment: order ? '' : values.photo_remark },
+  ]);
+  const [evidenceFiles, setEvidenceFiles] = useState<File[]>([]);
+  const [unsupportedDraft, setUnsupportedDraft] = useState(false);
+  const photoInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
+  const nextFindingId = useRef(1);
   const categories = useWorkOrderCategories(accountId, groupId);
   const users = useWorkOrderUsers(accountId, groupId);
   const submit = useWorkOrderSubmit(accountId, groupId, order?.id);
@@ -891,7 +986,7 @@ function WorkOrderEditorForm({
   const detailPosition = order ? 'lg:row-start-2' : 'lg:row-start-1';
   const descriptionPosition = order ? 'lg:row-start-3' : 'lg:row-start-2';
   const schedulePosition = order ? 'lg:row-start-4' : 'lg:row-start-3';
-  const notesPosition = order ? 'lg:row-start-7' : 'lg:row-start-5';
+  const notesPosition = 'lg:row-start-5';
   const submitPosition = order ? 'lg:col-start-2 lg:row-start-4' : 'lg:col-start-1 lg:row-start-6';
   const assigneePosition = order ? 'lg:row-start-3' : 'lg:row-start-2';
   let submitLabel: TranslationKeys = order ? 'com_ui_wo_update' : 'com_ui_wo_submit';
@@ -904,6 +999,61 @@ function WorkOrderEditorForm({
     setValidation(false);
     submit.reset();
   };
+  const markUnsupportedDraft = (present: boolean) => {
+    setChanged((current) => {
+      const next = new Set(current);
+      if (present) next.add('photo_remark');
+      else next.delete('photo_remark');
+      return next;
+    });
+    onDirtyChange?.(present || [...changed].some((field) => field !== 'photo_remark'));
+  };
+  const hasFindingDraft = findingDrafts.some(
+    (finding) => finding.summary.trim() !== '' || finding.comment.trim() !== '',
+  );
+  const hasUnsupportedFindingDraft =
+    findingDrafts.some((finding) => finding.summary.trim() !== '') ||
+    (order
+      ? findingDrafts.some((finding) => finding.comment.trim() !== '')
+      : findingDrafts.filter((finding) => finding.comment.trim() !== '').length > 1);
+  const hasUnsupportedDraft = evidenceFiles.length > 0 || hasUnsupportedFindingDraft;
+  const hasSupportedUpdate = [...changed].some((field) =>
+    supportedWorkOrderUpdateFields.has(field),
+  );
+  const updateFinding = (id: number, field: 'summary' | 'comment', value: string) => {
+    const next = findingDrafts.map((finding) =>
+      finding.id === id ? { ...finding, [field]: value } : finding,
+    );
+    setFindingDrafts(next);
+    setUnsupportedDraft(false);
+    if (field === 'comment' && !order) change('photo_remark', value);
+    if (order) {
+      markUnsupportedDraft(
+        evidenceFiles.length > 0 ||
+          next.some((finding) => finding.summary.trim() !== '' || finding.comment.trim() !== ''),
+      );
+    } else if (field === 'summary') onDirtyChange?.(true);
+  };
+  const addFinding = () => {
+    setFindingDrafts((current) => [
+      ...current,
+      { id: nextFindingId.current++, summary: '', comment: '' },
+    ]);
+    onDirtyChange?.(true);
+  };
+  const removeFinding = (id: number) => {
+    const next = findingDrafts.filter((finding) => finding.id !== id);
+    setFindingDrafts(next);
+    if (order) {
+      markUnsupportedDraft(
+        evidenceFiles.length > 0 ||
+          next.some((finding) => finding.summary.trim() !== '' || finding.comment.trim() !== ''),
+      );
+    } else {
+      change('photo_remark', next[0]?.comment ?? '');
+      onDirtyChange?.(true);
+    }
+  };
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(18rem,0.9fr)]">
       <form
@@ -913,6 +1063,11 @@ function WorkOrderEditorForm({
           event.preventDefault();
           if (!canWrite) return;
           if (submit.isLoading || assignPending || inFlight.current || unknown || created) return;
+          if (hasUnsupportedDraft && (!order || !hasSupportedUpdate)) {
+            setUnsupportedDraft(true);
+            return;
+          }
+          setUnsupportedDraft(hasUnsupportedDraft);
           try {
             const submission = order
               ? {
@@ -940,8 +1095,10 @@ function WorkOrderEditorForm({
                 inFlight.current = false;
                 setSavedId(order?.id ?? result.workOrderId);
                 setCreated(!order);
-                setChanged(new Set());
-                onDirtyChange?.(false);
+                setUnsupportedDraft(false);
+                const keepLocalDraft = Boolean(order && hasUnsupportedDraft);
+                setChanged(keepLocalDraft ? new Set(['photo_remark']) : new Set());
+                onDirtyChange?.(keepLocalDraft);
               },
               onError: (error) => {
                 const uncertain = workOrderWriteOutcomeUnknown(error);
@@ -1197,40 +1354,75 @@ function WorkOrderEditorForm({
           </section>
           <section
             aria-label={localize(order ? 'com_ui_wo_update_notes' : 'com_ui_wo_findings_summary')}
-            className={`border-border-medium space-y-4 rounded-lg border p-4 sm:p-5 lg:col-start-1 ${order ? 'lg:row-start-5' : 'lg:row-start-4'}`}
+            className={`border-border-medium space-y-4 rounded-lg border p-4 sm:p-5 lg:col-start-1 ${order ? 'lg:row-start-6' : 'lg:row-start-4'}`}
           >
-            <h2 className="border-b pb-3 text-base font-semibold">
-              {localize('com_ui_wo_findings_summary')}
-            </h2>
+            <header className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+              <h2 className="text-base font-semibold">{localize('com_ui_wo_findings_summary')}</h2>
+              <Button type="button" variant="outline" size="sm" onClick={addFinding}>
+                <Plus size={16} className="mr-2" />
+                {localize('com_ui_wo_add_finding')}
+              </Button>
+            </header>
             <p className="text-text-secondary text-sm">
               {localize('com_ui_wo_photo_upload_contract_note')}
             </p>
-            <div className="space-y-2">
-              <Label htmlFor="wo-photo-files">{localize('com_ui_wo_add_photos')}</Label>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" disabled aria-describedby="wo-photo-note">
-                  <ImagePlus size={16} className="mr-2" />
-                  {localize('com_ui_wo_choose_photos')}
-                </Button>
-                <Button type="button" variant="outline" disabled aria-describedby="wo-photo-note">
-                  <Camera size={16} className="mr-2" />
-                  {localize('com_ui_wo_take_photo')}
-                </Button>
-              </div>
-              <input
-                id="wo-photo-files"
-                className="sr-only"
-                type="file"
-                accept="image/*"
-                multiple
-                capture="environment"
-                disabled
-                aria-label={localize('com_ui_wo_add_photos')}
-              />
-              <p id="wo-photo-note" className="text-text-secondary text-sm">
-                {localize('com_ui_wo_photo_controls_unavailable')}
-              </p>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="outline" onClick={() => photoInput.current?.click()}>
+                <ImagePlus size={16} className="mr-2" />
+                {localize('com_ui_wo_choose_photos')}
+              </Button>
+              <Button type="button" variant="outline" onClick={() => cameraInput.current?.click()}>
+                <Camera size={16} className="mr-2" />
+                {localize('com_ui_wo_take_photo')}
+              </Button>
             </div>
+            <input
+              ref={photoInput}
+              className="sr-only"
+              type="file"
+              accept="image/*"
+              multiple
+              aria-label={localize('com_ui_wo_choose_photos')}
+              onChange={(event) => {
+                const added = Array.from(event.currentTarget.files ?? []);
+                if (added.length) {
+                  setUnsupportedDraft(false);
+                  setEvidenceFiles((current) => [...current, ...added]);
+                  if (order) markUnsupportedDraft(true);
+                }
+                event.currentTarget.value = '';
+              }}
+            />
+            <input
+              ref={cameraInput}
+              className="sr-only"
+              type="file"
+              accept="image/*"
+              capture="environment"
+              aria-label={localize('com_ui_wo_take_photo')}
+              onChange={(event) => {
+                const added = Array.from(event.currentTarget.files ?? []);
+                if (added.length) {
+                  setUnsupportedDraft(false);
+                  setEvidenceFiles((current) => [...current, ...added]);
+                  if (order) markUnsupportedDraft(true);
+                }
+                event.currentTarget.value = '';
+              }}
+            />
+            <p className="text-text-secondary text-sm">{localize('com_ui_wo_photo_draft_only')}</p>
+            {evidenceFiles.length > 0 && (
+              <EvidencePhotoDraft
+                files={evidenceFiles}
+                onChange={(files) => {
+                  setEvidenceFiles(files);
+                  if (files.length === 0 && order) {
+                    setUnsupportedDraft(false);
+                    markUnsupportedDraft(hasFindingDraft);
+                  }
+                }}
+              />
+            )}
             {!order && (
               <div className="space-y-1">
                 <Label htmlFor="wo-photo-url">{localize('com_ui_wo_photo_url')}</Label>
@@ -1244,18 +1436,52 @@ function WorkOrderEditorForm({
                 />
               </div>
             )}
-            <div className="space-y-1">
-              <Label htmlFor="wo-photo-remark">{localize('com_ui_wo_comment')}</Label>
-              <Textarea
-                id="wo-photo-remark"
-                rows={3}
-                value={order ? editRemark : values.photo_remark}
-                onChange={(event) =>
-                  order
-                    ? setEditRemark(event.target.value)
-                    : change('photo_remark', event.target.value)
-                }
-              />
+            <div className="space-y-3">
+              {findingDrafts.map((finding, index) => (
+                <section
+                  key={finding.id}
+                  aria-label={localize('com_ui_wo_finding_number', { number: index + 1 })}
+                  className="border-border-light bg-surface-secondary min-w-0 space-y-3 rounded-md border p-3 sm:p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold">
+                      {localize('com_ui_wo_finding_number', { number: index + 1 })}
+                    </h3>
+                    {findingDrafts.length > 1 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => removeFinding(finding.id)}
+                      >
+                        {localize('com_ui_wo_remove_finding')}
+                      </Button>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor={`wo-finding-summary-${finding.id}`}>
+                      {localize('com_ui_wo_summary')}
+                    </Label>
+                    <Textarea
+                      id={`wo-finding-summary-${finding.id}`}
+                      rows={3}
+                      value={finding.summary}
+                      onChange={(event) => updateFinding(finding.id, 'summary', event.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor={`wo-finding-comment-${finding.id}`}>
+                      {localize('com_ui_wo_comment')}
+                    </Label>
+                    <Textarea
+                      id={`wo-finding-comment-${finding.id}`}
+                      rows={3}
+                      value={finding.comment}
+                      onChange={(event) => updateFinding(finding.id, 'comment', event.target.value)}
+                    />
+                  </div>
+                </section>
+              ))}
               {order && (
                 <p className="text-text-secondary text-sm">
                   {localize('com_ui_wo_remark_not_submitted')}
@@ -1270,6 +1496,11 @@ function WorkOrderEditorForm({
           {validation && (
             <p className="lg:col-start-1" role="alert">
               {localize('com_ui_wo_validation')}
+            </p>
+          )}
+          {unsupportedDraft && (
+            <p className="lg:col-start-1" role="alert">
+              {localize('com_ui_wo_evidence_not_supported')}
             </p>
           )}
           {submit.isError && (
@@ -1302,7 +1533,7 @@ function WorkOrderEditorForm({
                 submit.isLoading ||
                 unknown ||
                 created ||
-                (!!order && changed.size === 0)
+                (!!order && !hasSupportedUpdate)
               }
             >
               {localize(submitLabel)}
@@ -1318,9 +1549,14 @@ function WorkOrderEditorForm({
         </fieldset>
       </form>
       {order && (
-        <div className="lg:col-start-1 lg:row-start-6">
-          <WorkOrderSourceDetails order={order} />
-        </div>
+        <>
+          <div className="lg:col-start-1 lg:row-start-5">
+            <WorkOrderLocationFields order={order} />
+          </div>
+          <div className="lg:col-start-1 lg:row-start-8">
+            <WorkOrderSourceDetails order={order} includeLocationFields={false} />
+          </div>
+        </>
       )}
       <AssigneePanel
         accountId={accountId}

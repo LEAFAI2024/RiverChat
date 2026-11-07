@@ -23,7 +23,6 @@ import {
   resolveActionApprovalForReview,
   resolveConsumedActionSourceReceipt,
 } from './approval';
-import { whatsappReadErrorCode } from '../leaf/whatsapp/assistant-tools';
 import { WhatsAppSendNotDispatchedError } from '../leaf/whatsapp/send';
 import { whatsappActionInputs } from '../leaf/whatsapp/action-tools';
 import { FoundationError } from '../leaf/foundation/types';
@@ -492,7 +491,7 @@ export function bindWhatsAppActionRequest(
         error instanceof FoundationError && error.code === 'WHATSAPP_PHOTO_READ_CANCELLED'
           ? 'cancelled'
           : 'failed',
-        whatsappReadErrorCode(error),
+        error instanceof FoundationError ? error.code : 'WHATSAPP_READ_UNAVAILABLE',
         approval,
       );
       throw error;

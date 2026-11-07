@@ -57,3 +57,43 @@ it('creates, lists, updates, and deletes notes within the requested user scope',
     methods.deleteNotebookRecord({ scope, id: created.id, revision: update.record.revision }),
   ).resolves.toEqual({ status: 'deleted', id: created.id });
 });
+
+it('deletes only the selected user and tenant notebook records', async () => {
+  const userId = new mongoose.Types.ObjectId().toString();
+  await Notebook.insertMany([
+    {
+      id: 'erase-a',
+      user: userId,
+      kind: 'note',
+      title: 'A',
+      content: 'A',
+      source: { kind: 'manual', reference: 'a' },
+      archived: false,
+    },
+    {
+      id: 'erase-b',
+      user: userId,
+      tenantId: 'tenant-b',
+      kind: 'note',
+      title: 'B',
+      content: 'B',
+      source: { kind: 'manual', reference: 'b' },
+      archived: false,
+    },
+    {
+      id: 'erase-other-user',
+      user: new mongoose.Types.ObjectId(),
+      kind: 'note',
+      title: 'Other',
+      content: 'Other',
+      source: { kind: 'manual', reference: 'other' },
+      archived: false,
+    },
+  ]);
+
+  await methods.deleteAllNotebookRecordsForUser({ userId });
+
+  await expect(Notebook.countDocuments({ user: userId })).resolves.toBe(1);
+  await expect(Notebook.exists({ id: 'erase-b', tenantId: 'tenant-b' })).resolves.not.toBeNull();
+  await expect(Notebook.exists({ id: 'erase-other-user' })).resolves.not.toBeNull();
+});

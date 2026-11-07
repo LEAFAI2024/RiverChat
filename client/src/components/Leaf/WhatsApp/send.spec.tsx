@@ -412,10 +412,13 @@ test('a safe-shaped denial on status GET cannot release an ambiguous original se
   expect(post).toHaveBeenCalledTimes(1);
 });
 
-test('actual Conversation renders message history plus compact composer without out-of-scope state', async () => {
+test('actual Conversation waits for history before showing empty and keeps the composer compact', async () => {
+  const pendingHistory = deferred<{ data: { items: []; nextCursor: null } }>();
+  const emptyHistory = translation.com_ui_whatsapp_no_messages;
   jest.spyOn(axios, 'get').mockImplementation(async (url) => {
     if (url.endsWith('/features')) return { data: features };
     if (url.endsWith('/connection')) return { data: { connection: connected } };
+    if (url.includes('/messages')) return pendingHistory.promise;
     return { data: { items: [], nextCursor: null } };
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -433,7 +436,10 @@ test('actual Conversation renders message history plus compact composer without 
       back={jest.fn()}
     />,
   );
-  expect(await screen.findByText(translation.com_ui_whatsapp_no_messages)).toBeInTheDocument();
+  expect(await screen.findByText(translation.com_ui_loading)).toBeInTheDocument();
+  expect(screen.queryByText(emptyHistory)).not.toBeInTheDocument();
+  pendingHistory.resolve({ data: { items: [], nextCursor: null } });
+  expect(await screen.findByText(emptyHistory)).toBeInTheDocument();
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toBeEnabled());
   expect(screen.getByRole('textbox')).toHaveAttribute('rows', '1');
 });

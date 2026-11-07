@@ -7,6 +7,18 @@ import { leafModelSelectionError } from '../leaf/login/models';
 const scope = z
   .object({ type: z.literal('single'), groupIds: z.tuple([z.string().regex(/^[1-9]\d*$/)]) })
   .strict();
+const masterScope = z.discriminatedUnion('type', [
+  scope,
+  z
+    .object({
+      type: z.literal('all-group'),
+      groupIds: z
+        .array(z.string().regex(/^[1-9]\d*$/))
+        .min(1)
+        .refine((ids) => new Set(ids).size === ids.length),
+    })
+    .strict(),
+]);
 const model = z.string().trim().min(1);
 const input = z.discriminatedUnion('endpoint', [
   z.object({ endpoint: z.literal('openAI'), model, leafRoom: scope }).strict(),
@@ -20,7 +32,12 @@ const input = z.discriminatedUnion('endpoint', [
     .strict(),
 ]);
 
+const masterInput = z
+  .object({ endpoint: z.literal('openAI'), model, leafRoom: masterScope })
+  .strict();
+
 export interface VoiceBootstrapOptions {
+  master?: boolean;
   isLeafUser: (req: Request) => boolean;
   getModelSpecs: (req: Request) => TSpecsConfig | undefined;
   resolveAuthorizedAgentModel: (req: Request, agentId: string) => Promise<string | null>;
@@ -40,7 +57,7 @@ export interface VoiceBootstrapOptions {
 /** The native conversation and immutable LEAF Group binding must both exist before voice admission. */
 export function createVoiceBootstrapHandler(options: VoiceBootstrapOptions): RequestHandler {
   return async (req, res) => {
-    const parsed = input.safeParse(req.body);
+    const parsed = (options.master ? masterInput : input).safeParse(req.body);
     if (!options.isLeafUser(req) || !parsed.success) {
       res.status(400).json({ error_code: 'VOICE_BOOTSTRAP_REQUEST_INVALID' });
       return;
@@ -54,10 +71,11 @@ export function createVoiceBootstrapHandler(options: VoiceBootstrapOptions): Req
       model: body.model,
       ...(body.endpoint === 'agents' ? { agent_id: body.agent_id } : {}),
     });
-    if (selectionError || !spec) {
+    if (selectionError || !spec || (options.master && spec.preset.model !== body.model)) {
       res.status(403).json({
         success: false,
-        error_code: selectionError ?? 'LEAF_MODEL_POLICY_REQUIRED',
+        error_code:
+          selectionError ?? (spec ? 'LEAF_MODEL_SELECTION_DENIED' : 'LEAF_MODEL_POLICY_REQUIRED'),
         write_allowed: false,
       });
       return;

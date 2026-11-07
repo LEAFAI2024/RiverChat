@@ -133,7 +133,6 @@ const {
   getRequestMemories,
   getMemoryAgentId,
   createMemoryProcessor,
-  createLeafMemoryCaptureGuard,
   agentHasInlineMemoryTools,
   loadAgent: loadAgentFn,
   createMultiAgentMapper,
@@ -3472,11 +3471,6 @@ class AgentClient extends BaseClient {
     const conversationId = this.conversationId + '';
     const streamId = this.options.req?._resumableStreamId || null;
     const [withoutKeys, processMemory] = await createMemoryProcessor({
-      allowConversationCapture: createLeafMemoryCaptureGuard(
-        this.options.req,
-        this.conversationId,
-        db.isUnclassifiedConversation,
-      ),
       userId,
       agentId: memoryAgentId,
       config,

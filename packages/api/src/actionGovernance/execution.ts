@@ -525,7 +525,7 @@ export class WhatsAppActionExecution {
       ...scope(plan.source),
       terminal,
       report: actionReportEvent(terminal, plan.source, terminal.createdAt),
-      preserveStarted: true,
+      preserveStarted: plan.identity.toolName === 'leaf_company_whatsapp_send',
     });
   }
 

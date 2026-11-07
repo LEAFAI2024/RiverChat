@@ -1226,10 +1226,13 @@ class BaseClient {
           ratio: this.contextMeta.calibrationRatio,
         });
         userMessage.tokenCount = calibrated;
-        await this.updateMessageInDatabase({
-          messageId: userMessage.messageId,
-          tokenCount: calibrated,
-        });
+        // The primary turn owns the shared user row and may still be saving it.
+        if (!this.skipSaveUserMessage) {
+          await this.updateMessageInDatabase({
+            messageId: userMessage.messageId,
+            tokenCount: calibrated,
+          });
+        }
       }
     }
 

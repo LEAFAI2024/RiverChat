@@ -10,7 +10,7 @@ import {
   tenantStorage,
   createSkillDeletionPersistenceAdapter,
 } from '@librechat/data-schemas';
-import type { AppConfig, IMongoFile } from '@librechat/data-schemas';
+import type { AppConfig, IAgentQueuedTurnSequence, IMongoFile } from '@librechat/data-schemas';
 import type { CheckpointDeletion } from '~/agents/checkpoints/deletion';
 import type { UserErasureDeps, UserErasureParams } from './erasure';
 import { deleteAllSharedLinksWithCleanup } from '~/shared-links/service';
@@ -40,6 +40,13 @@ afterEach(async () => {
 
 const model = (name: string) => mongoose.models[name].collection;
 const count = (name: string, filter: Record<string, unknown>) => model(name).countDocuments(filter);
+const queuedTurnSequenceCollection = () => {
+  const db = mongoose.connection.db;
+  if (!db) throw new Error('MongoDB test connection is unavailable');
+  return db.collection<IAgentQueuedTurnSequence>(
+    mongoose.models.AgentQueuedTurnSequence.collection.collectionName,
+  );
+};
 
 async function seedUser(userId: mongoose.Types.ObjectId, tenantId?: string) {
   const user = userId.toString();
@@ -263,6 +270,16 @@ describe('eraseUserData', () => {
           ...(tenantId !== undefined && { tenantId }),
         })),
       );
+      await queuedTurnSequenceCollection().insertMany(
+        rows.map(({ index, tenantId }) => ({
+          _id: `sequence-${index}`,
+          user: userId,
+          conversationId: 'master',
+          laneId: `lane-${index}`,
+          value: index,
+          ...(tenantId !== undefined && { tenantId }),
+        })),
+      );
       await model('Conversation').insertOne({
         user: otherId.toString(),
         conversationId: 'master',
@@ -282,6 +299,37 @@ describe('eraseUserData', () => {
         rows.map(({ index, tenantId }) => ({
           user,
           name: `Project-${index}`,
+          ...(tenantId !== undefined && { tenantId }),
+        })),
+      );
+      await model('Notebook').insertMany(
+        rows.map(({ index, tenantId }) => ({
+          id: `notebook-${index}`,
+          user: userId,
+          kind: 'note',
+          title: `Note-${index}`,
+          content: 'Synthetic note',
+          source: { kind: 'manual', reference: `test:${index}` },
+          archived: false,
+          ...(tenantId !== undefined && { tenantId }),
+        })),
+      );
+      await model('Todo').insertMany(
+        rows.map(({ index, tenantId }) => ({
+          id: `todo-${index}`,
+          user: userId,
+          title: `Todo-${index}`,
+          purpose: 'Synthetic reminder',
+          status: 'pending',
+          action: 'notify_user',
+          source: {
+            kind: 'instruction',
+            reference: `todo:${index}`,
+            instruction: 'Synthetic reminder',
+          },
+          wakeMode: 'time',
+          timezone: 'UTC',
+          nextWakeAt: new Date(Date.now() + 60_000),
           ...(tenantId !== undefined && { tenantId }),
         })),
       );
@@ -312,27 +360,43 @@ describe('eraseUserData', () => {
         async () =>
           eraseUserData({ userId: user, tenantId: 'identity-target', nativeDataScope }, deps),
       );
-      expect(deps.openCheckpointDeletion).toHaveBeenCalledWith(
-        user,
-        nativeTenant,
-        undefined,
-        undefined,
-      );
-      for (const name of ['Conversation', 'Message', 'ChatProject']) {
-        expect(await count(name, { user, ...targetTenantFilter })).toBe(0);
-        expect(await count(name, { user })).toBe(3);
-      }
-      expect(await count('File', { user: userId, ...targetTenantFilter })).toBe(0);
-      expect(await count('File', { user: userId })).toBe(3);
-      expect(await count('AgentQueuedTurn', { user: userId, ...targetTenantFilter })).toBe(0);
-      expect(await count('AgentQueuedTurn', { user: userId })).toBe(3);
-      expect(await count('Conversation', { user: otherId.toString() })).toBe(1);
-      expect(await count('Session', { user: userId })).toBe(0);
-      expect(await count('Session', { user: otherId })).toBe(1);
-      const deleted = storedFileDeletion.mock.calls[0][0];
-      expect(deleted.map((file) => file.file_id)).toEqual([
-        `file-${namespaces.indexOf(nativeTenant)}`,
-      ]);
+      await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, async () => {
+        expect(deps.openCheckpointDeletion).toHaveBeenCalledWith(
+          user,
+          nativeTenant,
+          undefined,
+          undefined,
+        );
+        for (const name of ['Conversation', 'Message', 'ChatProject']) {
+          expect(await count(name, { user, ...targetTenantFilter })).toBe(0);
+          expect(await count(name, { user })).toBe(3);
+        }
+        expect(await count('Notebook', { user: userId, ...targetTenantFilter })).toBe(0);
+        expect(await count('Notebook', { user: userId })).toBe(3);
+        expect(await count('Todo', { user: userId, tenantId: 'identity-target' })).toBe(0);
+        expect(await count('Todo', { user: userId })).toBe(3);
+        expect(await count('File', { user: userId, ...targetTenantFilter })).toBe(0);
+        expect(await count('File', { user: userId })).toBe(3);
+        expect(await count('AgentQueuedTurn', { user: userId, ...targetTenantFilter })).toBe(0);
+        expect(await count('AgentQueuedTurn', { user: userId, tenantId: 'identity-target' })).toBe(
+          0,
+        );
+        expect(await count('AgentQueuedTurn', { user: userId })).toBe(2);
+        expect(
+          await count('AgentQueuedTurnSequence', { user: userId, ...targetTenantFilter }),
+        ).toBe(0);
+        expect(
+          await count('AgentQueuedTurnSequence', { user: userId, tenantId: 'identity-target' }),
+        ).toBe(0);
+        expect(await count('AgentQueuedTurnSequence', { user: userId })).toBe(2);
+        expect(await count('Conversation', { user: otherId.toString() })).toBe(1);
+        expect(await count('Session', { user: userId })).toBe(0);
+        expect(await count('Session', { user: otherId })).toBe(1);
+        const deleted = storedFileDeletion.mock.calls[0][0];
+        expect(deleted.map((file) => file.file_id)).toEqual([
+          `file-${namespaces.indexOf(nativeTenant)}`,
+        ]);
+      });
     },
   );
 

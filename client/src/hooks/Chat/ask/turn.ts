@@ -243,10 +243,13 @@ export function buildTurn({
       endpointType,
       overrideConvoId,
       overrideUserMessageId:
-        overrideUserMessageId ??
-        (endpoint === EModelEndpoint.agents && !regenerateShaped && !isContinued
+        endpoint === EModelEndpoint.agents &&
+        !regenerateShaped &&
+        !isContinued &&
+        (overrideUserMessageId == null ||
+          (!isEdited && !overrideUserMessageId.includes(Constants.COMMON_DIVIDER)))
           ? `${intermediateId}${Constants.COMMON_DIVIDER}0`
-          : undefined),
+          : overrideUserMessageId,
     },
     convo,
     chatProjectId ? { chatProjectId } : {},

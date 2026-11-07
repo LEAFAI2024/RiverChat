@@ -18,6 +18,11 @@ export interface LeafHistory {
   readableIds?: (req: Request) => Promise<string[] | undefined>;
   prepare: RequestHandler;
   ids: (res: Response) => string[] | undefined;
+  listIds: (
+    req: Request,
+    res: Response,
+    groupIds?: string[],
+  ) => Promise<string[] | undefined | null>;
   storageBindings: (
     res: Response,
   ) => { conversationId: string; storageOwnerId: string }[] | undefined;
@@ -87,7 +92,13 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
     ]);
     if (options.getNativeUserId(req) !== nativeUserId) throw new FoundationError('SESSION_INVALID');
     if (!options.restrictIds)
-      return { context, nativeUserId, conversationIds: groupIds, scopeKey: 'legacy', storageBindings: [] };
+      return {
+        context,
+        nativeUserId,
+        conversationIds: groupIds,
+        scopeKey: 'legacy',
+        storageBindings: [],
+      };
     if (
       !restricted ||
       !restricted.scopeKey ||
@@ -144,6 +155,22 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
       }
     },
     ids: (res) => leases.get(res)?.conversationIds,
+    listIds: async (req, res, groupIds) => {
+      if (!options.isLeafUser(req)) return undefined;
+      const lease = leases.get(res);
+      if (!lease) {
+        reject(res, 'HISTORY_SCOPE_REQUIRED');
+        return null;
+      }
+      if (!groupIds) return lease.conversationIds;
+      try {
+        const scoped = new Set(await options.conversations.readableIds(lease.context, groupIds));
+        return lease.conversationIds.filter((id) => scoped.has(id));
+      } catch (error) {
+        failure(res, error instanceof Error ? error : new Error('LEAF_HISTORY_FAILED'));
+        return null;
+      }
+    },
     storageBindings: (res) => leases.get(res)?.storageBindings,
     storageOwnerId: (req, res, conversationId) => {
       if (!options.isLeafUser(req)) return options.getNativeUserId(req);

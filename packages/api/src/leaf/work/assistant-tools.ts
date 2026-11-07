@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { tool } from '@librechat/agents/langchain/tools';
 import { leafWorkDraftSchema } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
-import type { LeafCapabilityHubPort } from './catalog';
+import type { LeafCapabilityHubPort } from '../capabilities/catalog';
 import { FoundationError } from '../foundation/types';
 
 const groupIdSchema = z.string().regex(/^[1-9][0-9]*$/);
@@ -46,9 +46,9 @@ function boundedResult(value: unknown, maxResultChars: number): string {
 
 export function createWorkCatalogTool(describe: LeafCapabilityHubPort, maxResultChars: number) {
   return tool(
-    async ({ groupId }) => {
+    async ({ groupId, capabilityId }) => {
       try {
-        const data = await describe(groupId);
+        const data = await describe(groupId, capabilityId);
         const output = JSON.stringify({ success: true, data });
         return output.length <= maxResultChars
           ? output
@@ -69,8 +69,21 @@ export function createWorkCatalogTool(describe: LeafCapabilityHubPort, maxResult
     {
       name: 'leaf_capability_hub',
       description:
-        'Discover the authorized Work Order query for the selected Group. Returns its tool name, source and queryable SQLite columns. Use it before writing Work Order SQL when you need the schema or column meanings. It does not run a query or refresh the snapshot.',
-      schema: z.object({ groupId: groupIdSchema }).strict(),
+        'Discover authorized capabilities for the selected Group. Set capabilityId to "list" for available IDs and revisions, or use a returned ID for its contract. Omit capabilityId for the Work Order query schema. Discovery does not run tools.',
+      schema: z
+        .object({
+          groupId: groupIdSchema,
+          capabilityId: z
+            .union([
+              z.literal('list'),
+              z
+                .string()
+                .regex(/^rc(?:\.[a-z0-9-]+){3}$/)
+                .max(120),
+            ])
+            .optional(),
+        })
+        .strict(),
     },
   );
 }

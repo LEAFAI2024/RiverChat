@@ -19,7 +19,6 @@ import {
   memoryInstructions,
   formatMemoryContext,
   createMemoryProcessor,
-  createLeafMemoryCaptureGuard,
   createMemoryTool,
   getMemoryToolDefinitions,
   getMemoryAgentId,
@@ -1327,76 +1326,6 @@ describe('buildInlineMemoryContext', () => {
       }),
     ).resolves.toBe('');
     expect(getFormattedMemories).not.toHaveBeenCalled();
-  });
-});
-
-describe('LEAF private Email memory guard', () => {
-  it('rechecks the authenticated conversation and denies capture after a same-turn read', async () => {
-    const req = {
-      user: { id: 'owner', provider: 'leaf' } as ServerRequest['user'],
-      privateEmailContentRead: false,
-    };
-    const canCapture = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-    const guard = createLeafMemoryCaptureGuard(req, 'conversation', canCapture);
-    await expect(guard?.()).resolves.toBe(true);
-    await expect(guard?.()).resolves.toBe(false);
-    expect(canCapture).toHaveBeenLastCalledWith('owner', 'conversation');
-    req.privateEmailContentRead = true;
-    await expect(guard?.()).resolves.toBe(false);
-    expect(canCapture).toHaveBeenCalledTimes(2);
-  });
-
-  it.each(['set_memory', 'delete_memory'])('rechecks %s at invocation', async (toolName) => {
-    const req = {
-      config: {
-        endpoints: { [EModelEndpoint.agents]: { capabilities: [AgentCapabilities.memory] } },
-        memory: { disabled: false },
-      },
-      user: { id: 'owner', provider: 'leaf', personalization: { memories: true } },
-      privateEmailContentRead: false,
-    } as ServerRequest & { privateEmailContentRead: boolean };
-    const setMemory = jest.fn();
-    const deleteMemory = jest.fn();
-    const canCapture = jest.fn().mockResolvedValue(true);
-    const memoryTool = await buildInlineMemoryTool({
-      toolName,
-      req,
-      agent: { tools: [AgentCapabilities.memory] },
-      userId: 'owner',
-      memoryMethods: { setMemory, deleteMemory, getFormattedMemories: jest.fn() },
-      getRoleByName: jest.fn(),
-      authorizeConversationWrite: createLeafMemoryCaptureGuard(req, 'conversation', canCapture),
-    });
-
-    expect(memoryTool).not.toBeNull();
-    req.privateEmailContentRead = true;
-    const args =
-      toolName === 'set_memory' ? { key: 'subject', value: 'private' } : { key: 'subject' };
-    await memoryTool?.invoke(args);
-    expect(canCapture).not.toHaveBeenCalled();
-    expect(setMemory).not.toHaveBeenCalled();
-    expect(deleteMemory).not.toHaveBeenCalled();
-  });
-
-  it('skips extraction before the model sees content from a protected conversation', async () => {
-    const setMemory = jest.fn();
-    const [, runMemory] = await createMemoryProcessor({
-      allowConversationCapture: async () => false,
-      res: {} as Response,
-      userId: 'owner',
-      messageId: 'message',
-      conversationId: 'protected',
-      memoryMethods: {
-        setMemory,
-        deleteMemory: jest.fn(),
-        getUserMemories: jest.fn(),
-        getFormattedMemories: jest.fn().mockResolvedValue({ totalTokens: 0 }),
-      },
-    });
-    expect(runMemory).toBeDefined();
-    await expect(runMemory?.([new HumanMessage('private content')])).resolves.toBeUndefined();
-    expect(Run.create).not.toHaveBeenCalled();
-    expect(setMemory).not.toHaveBeenCalled();
   });
 });
 

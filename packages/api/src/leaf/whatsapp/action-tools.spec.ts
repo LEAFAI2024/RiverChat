@@ -1,9 +1,9 @@
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import type { WhatsAppActionPort } from './action-tools';
 import { whatsappActionInputs, createWhatsAppActionTools } from './action-tools';
-import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
 import { FoundationError } from '../foundation/types';
 import { whatsappSendActionSchema } from './inputs';
+import { toolValidationFeedback } from '../../agents/validationFeedback';
 
 const accountId = '9f5036fd-0e12-4d36-8dce-8ef9a761e299';
 const groupId = '764';
@@ -63,6 +63,45 @@ async function invoke(
 }
 
 describe('request-owned WhatsApp action tool factory with the real SDK', () => {
+  test('explains a missing chat account ID and permits a corrected authorized lookup', async () => {
+    const port = jest.fn<ReturnType<WhatsAppActionPort>, Parameters<WhatsAppActionPort>>(
+      async () => ({ success: true }),
+    );
+    const chats = createWhatsAppActionTools(port, agentId, limit)[1];
+    const args = { groupId, search: 'private-search-value' };
+    const error = await invoke(chats, args).catch((failure: Error) => failure);
+    const feedback = toolValidationFeedback(error, chats.name, chats.schema, args);
+
+    expect(port).not.toHaveBeenCalled();
+    expect(feedback).toContain('Missing required fields: accountId.');
+    expect(feedback).not.toContain('private-search-value');
+    expect(chats.description).toContain('leaf_company_whatsapp_lines');
+    expect(JSON.parse(await invoke(chats, { ...args, accountId }))).toEqual({ success: true });
+    expect(port).toHaveBeenCalledWith(
+      'chats',
+      { ...args, accountId },
+      expect.objectContaining({ toolCallId: 'synthetic-actual-sdk-call' }),
+      limit,
+    );
+  });
+
+  test('explains an account-only message lookup and accepts an explicitly scoped retry', async () => {
+    const port = jest.fn(async () => ({ success: true }));
+    const messages = createWhatsAppActionTools(port, agentId, limit)[2];
+    const args = { groupId, accountId };
+    const error = await invoke(messages, args).catch((failure: Error) => failure);
+
+    expect(port).not.toHaveBeenCalled();
+    expect(messages.description).toMatch(
+      /^Read captured WhatsApp messages\. Every call requires a scope/,
+    );
+    expect(toolValidationFeedback(error, messages.name, messages.schema, args)).toContain(
+      'provide chatId for one chat, or provide search or both after and before',
+    );
+    expect(JSON.parse(await invoke(messages, { ...args, chatId }))).toEqual({ success: true });
+    expect(port).toHaveBeenCalledTimes(1);
+  });
+
   test('requires a keyword or complete time window when no chat is specified', () => {
     const scope = { groupId, accountId };
     expect(whatsappActionInputs.messages.safeParse(scope).success).toBe(false);
@@ -80,21 +119,6 @@ describe('request-owned WhatsApp action tool factory with the real SDK', () => {
         before: '2026-11-07T00:00:00Z',
       }).success,
     ).toBe(true);
-  });
-
-  test('reports an unavailable captured chat without treating it as a service outage', async () => {
-    const port = jest.fn().mockRejectedValue(new WhatsAppCompanyLineError('CHAT_NOT_FOUND'));
-    const messages = createWhatsAppActionTools(port, agentId, limit)[2];
-    expect(JSON.parse(await invoke(messages, cases[2].args))).toEqual({
-      success: false,
-      code: 'WHATSAPP_CHAT_NOT_FOUND',
-    });
-    expect(port).toHaveBeenCalledWith(
-      'messages',
-      cases[2].args,
-      expect.objectContaining({ toolCallId: 'synthetic-actual-sdk-call' }),
-      limit,
-    );
   });
 
   test('photo-only actions preserve an empty caption and require a server-verified image identifier', () => {

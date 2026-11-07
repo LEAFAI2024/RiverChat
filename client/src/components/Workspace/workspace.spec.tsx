@@ -3,7 +3,7 @@ import { Provider, createStore } from 'jotai';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type {
   WorkspaceConversation,
   TAgentQueuedTurnReceipt,
@@ -116,7 +116,7 @@ function setup(sidebar = false) {
       </QueryClientProvider>
     </Provider>,
   );
-  return { ...result, onNavigate, queryClient };
+  return { ...result, onNavigate };
 }
 
 beforeEach(() => {
@@ -432,27 +432,6 @@ it('offers the existing Agent Builder when no saved agent is available', async (
   } finally {
     target.remove();
   }
-});
-
-it('directs users to their administrator when agent creation is managed in the back office', async () => {
-  api.getWorkspaceSettings.mockResolvedValue({
-    enabled: true,
-    todoWakeEnabled: false,
-    masterAgentConfigured: false,
-    maxDescriptionLength: 2000,
-    maxDispatchLength: 8000,
-  });
-  const { queryClient } = setup();
-  act(() => {
-    queryClient.setQueryData([QueryKeys.endpoints], { agents: { disableBuilder: true } });
-  });
-  expect(await screen.findByText('com_ui_workspace_admin_managed_agents')).toBeInTheDocument();
-  expect(screen.queryByText('com_ui_workspace_no_agents')).not.toBeInTheDocument();
-  expect(screen.queryByText('com_ui_workspace_builder_access')).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole('button', { name: 'com_ui_workspace_builder' }),
-  ).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'com_ui_workspace_refresh_agents' })).toBeEnabled();
 });
 
 it('retries an agent-list failure without pretending that no saved agents exist', async () => {

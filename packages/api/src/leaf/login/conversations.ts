@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { AuthContext } from '../foundation/types';
 import type { LeafRoom } from 'librechat-data-provider';
@@ -32,6 +33,14 @@ export class LeafConversationStore {
         PRIMARY KEY(tenant_id,river_user_id,conversation_id),
         FOREIGN KEY(tenant_id,river_user_id) REFERENCES leaf_foundation.identities
       )`);
+      await connection.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.personal_master_chats (
+        tenant_id text NOT NULL, river_user_id text NOT NULL, scope_key text NOT NULL,
+        conversation_id uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY (tenant_id, river_user_id, scope_key),
+        FOREIGN KEY (tenant_id, river_user_id, conversation_id)
+          REFERENCES leaf_foundation.conversations (tenant_id, river_user_id, conversation_id)
+          ON DELETE CASCADE
+      )`);
       await connection.query('COMMIT');
     } catch (error) {
       await connection.query('ROLLBACK');
@@ -39,6 +48,75 @@ export class LeafConversationStore {
     } finally {
       connection.release();
     }
+  }
+
+  /** One user's Master can retain a separate conversation for each authorized Group scope. */
+  private masterScope(value: unknown): { key: string; groupIds: string[] } {
+    const parsed = definition.safeParse(value);
+    if (!parsed.success) throw new FoundationError('INVALID_SCOPE');
+    const room = parsed.data;
+    if (
+      new Set(room.groupIds).size !== room.groupIds.length ||
+      (room.type === 'single' && room.groupIds.length !== 1)
+    )
+      throw new FoundationError('INVALID_SCOPE');
+    const groupIds = [...room.groupIds].sort();
+    const key = createHash('sha256')
+      .update(JSON.stringify({ type: room.type, groupIds }))
+      .digest('hex');
+    return { key, groupIds };
+  }
+
+  async masterConversation(context: AuthContext, requestedRoom: unknown): Promise<string | null> {
+    const scope = this.masterScope(requestedRoom);
+    const groups = await this.foundation.listGroupsForHistory(context);
+    if (
+      scope.groupIds.some((id) => {
+        const group = groups.find((entry) => entry.groupId === id);
+        return !group?.snapshot || !['FRESH', 'CACHED'].includes(group.state);
+      })
+    )
+      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    const result = await this.pool.query<{ conversation_id: string }>(
+      `SELECT conversation_id FROM leaf_foundation.personal_master_chats
+       WHERE tenant_id=$1 AND river_user_id=$2 AND scope_key=$3`,
+      [context.tenantId, context.riverUserId, scope.key],
+    );
+    const conversationId = result.rows[0]?.conversation_id;
+    if (!conversationId) return null;
+    const bound = await this.get(context, conversationId);
+    if (
+      !bound ||
+      bound.state !== 'READY' ||
+      this.masterScope({ type: bound.type, groupIds: bound.groupIds }).key !== scope.key
+    )
+      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    return conversationId;
+  }
+
+  /** Claim only a previously Group-bound conversation; a concurrent claim never replaces it. */
+  async claimMasterConversation(
+    context: AuthContext,
+    conversationId: string,
+    requestedRoom?: unknown,
+  ): Promise<string> {
+    const room = await this.get(context, conversationId);
+    if (!room || room.state !== 'READY') throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    const scope = this.masterScope({ type: room.type, groupIds: room.groupIds });
+    if (requestedRoom !== undefined && this.masterScope(requestedRoom).key !== scope.key)
+      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    await this.pool.query(
+      `INSERT INTO leaf_foundation.personal_master_chats
+         (tenant_id, river_user_id, scope_key, conversation_id)
+       VALUES ($1,$2,$3,$4) ON CONFLICT (tenant_id, river_user_id, scope_key) DO NOTHING`,
+      [context.tenantId, context.riverUserId, scope.key, conversationId],
+    );
+    const claimed = await this.masterConversation(context, {
+      type: room.type,
+      groupIds: room.groupIds,
+    });
+    if (!claimed) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    return claimed;
   }
 
   async get(context: AuthContext, conversationId: string): Promise<LeafRoom | null> {
@@ -69,7 +147,7 @@ export class LeafConversationStore {
   }
 
   /** Native history must constrain its database query before cursor pagination. */
-  async readableIds(context: AuthContext): Promise<string[]> {
+  async readableIds(context: AuthContext, groupIds?: readonly string[]): Promise<string[]> {
     const groups = await this.foundation.listGroupsForHistory(context);
     const rows = await this.pool.query<{
       conversation_id: string;
@@ -84,6 +162,10 @@ export class LeafConversationStore {
         .filter((group) => group.snapshot && ['FRESH', 'CACHED'].includes(group.state))
         .map((group) => group.groupId),
     );
+    if (groupIds && (groupIds.length === 0 || groupIds.some((id) => !usable.has(id)))) {
+      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    }
+    const selected = groupIds ? new Set(groupIds) : undefined;
     return rows.rows.flatMap((row) => {
       const room = definition.parse(row.definition);
       if (
@@ -92,7 +174,10 @@ export class LeafConversationStore {
       ) {
         throw new FoundationError('INVALID_CONVERSATION_SCOPE');
       }
-      return room.groupIds.every((id) => usable.has(id)) ? [row.conversation_id] : [];
+      return room.groupIds.every((id) => usable.has(id)) &&
+        (!selected || room.groupIds.some((id) => selected.has(id)))
+        ? [row.conversation_id]
+        : [];
     });
   }
 

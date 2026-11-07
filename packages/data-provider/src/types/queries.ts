@@ -25,6 +25,8 @@ export type ConversationListParams = {
   tags?: string[];
   search?: string;
   projectId?: string;
+  /** LEAF community scope, distinct from a chat project folder. */
+  leafGroupId?: string[];
   /**
    * Absolute cutoffs rather than a named window, so the server validates one thing
    * (a date) instead of an enum it would have to keep in step with the client, and a

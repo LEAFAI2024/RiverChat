@@ -177,44 +177,39 @@ export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): Me
     const conversationIds = [...new Set(inputs.map((input) => input.conversationId))];
     const projection =
       'conversationId messageId isCreatedByUser parentMessageId text content createdAt updatedAt privacyRevision +privateText';
-    const rows = await mongoose.models.Message.find({
-      ...eligible,
-      unfinished: { $ne: true },
-      error: { $ne: true },
-      $and: [
-        {
-          $or: inputs.flatMap((input) => [
-            {
-              conversationId: input.conversationId,
-              messageId: input.userMessageId,
-              isCreatedByUser: true,
-            },
-            {
-              conversationId: input.conversationId,
-              messageId: input.responseMessageId,
-              isCreatedByUser: false,
-              parentMessageId: input.userMessageId,
-            },
-          ]),
-        },
-      ],
-    })
-      .select(projection)
-      .limit(inputs.length * 2 + 1)
-      .lean<SourceRow[]>();
-    // Email marks the conversation before releasing mail. Check after reading messages
-    // so a capture racing the mark cannot accept a newer reply from a protected conversation.
-    const conversations = await mongoose.models.Conversation.find({
-      ...eligible,
-      conversationId: { $in: conversationIds },
-    })
-      .select('conversationId +privateEmailProtected')
-      .limit(conversationIds.length + 1)
-      .lean<{ conversationId: string; privateEmailProtected?: boolean }[]>();
-    const protectedConversations = new Set<string>();
+    const [conversations, rows] = await Promise.all([
+      mongoose.models.Conversation.find({ ...eligible, conversationId: { $in: conversationIds } })
+        .select('conversationId')
+        .limit(conversationIds.length + 1)
+        .lean<{ conversationId: string }[]>(),
+      mongoose.models.Message.find({
+        ...eligible,
+        unfinished: { $ne: true },
+        error: { $ne: true },
+        $and: [
+          {
+            $or: inputs.flatMap((input) => [
+              {
+                conversationId: input.conversationId,
+                messageId: input.userMessageId,
+                isCreatedByUser: true,
+              },
+              {
+                conversationId: input.conversationId,
+                messageId: input.responseMessageId,
+                isCreatedByUser: false,
+                parentMessageId: input.userMessageId,
+              },
+            ]),
+          },
+        ],
+      })
+        .select(projection)
+        .limit(inputs.length * 2 + 1)
+        .lean<SourceRow[]>(),
+    ]);
     const conversationCounts = new Map<string, number>();
     for (const row of conversations) {
-      if (row.privateEmailProtected === true) protectedConversations.add(row.conversationId);
       conversationCounts.set(
         row.conversationId,
         (conversationCounts.get(row.conversationId) ?? 0) + 1,
@@ -249,9 +244,6 @@ export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): Me
         assistant.parentMessageId !== userMessageId
       ) {
         return { ok: false, code: 'SOURCE_UNAVAILABLE' };
-      }
-      if (protectedConversations.has(conversationId)) {
-        return { ok: false, code: 'SOURCE_PRIVATE_EMAIL' };
       }
       if (
         user.privateText !== undefined ||
@@ -346,9 +338,7 @@ export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): Me
         const records = await Capture.find({ ...ownerPredicate(owner), generation })
           .sort({ _id: 1 })
           .limit(maxRecords + 1)
-          .select(
-            'conversationId userMessageId responseMessageId contentHash state attempts errorCode',
-          )
+          .select('conversationId userMessageId responseMessageId contentHash')
           .lean();
         if (records.length > maxRecords) {
           return { ok: false, code: 'SOURCE_VALIDATION_LIMIT_EXCEEDED' };
@@ -364,19 +354,10 @@ export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): Me
             expectedContentHash: record.contentHash,
           })),
         );
-        for (const [index, result] of results.entries()) {
-          if (result.ok) continue;
-          const record = records[index];
-          // Only ignore rows known never to have reached the remote Memory service.
-          if (
-            result.code === 'SOURCE_PRIVATE_EMAIL' &&
-            ((record.state === 'pending' && record.attempts === 0) ||
-              (record.state === 'failed' &&
-                record.attempts === 1 &&
-                record.errorCode === 'MEMORY_SOURCE_PRIVATE_EMAIL_NOT_SENT'))
-          )
-            continue;
-          return result;
+        for (const result of results) {
+          if (!result.ok) {
+            return result;
+          }
         }
         return { ok: true };
       },

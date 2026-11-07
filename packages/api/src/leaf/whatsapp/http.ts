@@ -272,15 +272,19 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
           .json({ success: false, error_code: code, write_allowed: false });
       }
     };
-  const account = async (req: Request) => {
+  const personalAccount = async (req: Request) => {
     const owner = await options.context(req);
     const id = z.string().uuid().safeParse(req.params.accountId);
     if (!id.success) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
-    if (await companyAccess(req)) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
     const binding = await resolveOwnedBinding(owner, id.data);
+    if (binding.companyLine) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
     await initialize();
     await ensureAccount(binding);
     return { owner, binding };
+  };
+  const account = async (req: Request) => {
+    if (await companyAccess(req)) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    return personalAccount(req);
   };
   const cursor = (req: Request): string | undefined => {
     if (req.query.cursor === undefined) return undefined;
@@ -531,7 +535,11 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
     handle(async (req) => {
       if (Object.keys(req.query).length > 0) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
       const company = await companyAccess(req);
-      if (!company) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      if (!company) {
+        const exactChatId = chatId(req);
+        const { binding } = await personalAccount(req);
+        return store.readCapturedChat(binding, exactChatId);
+      }
       return options.companyLines!.readChat(
         company.scope,
         {

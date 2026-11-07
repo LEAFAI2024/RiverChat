@@ -35,6 +35,8 @@ const room = z
     groupIds: z.array(z.string().min(1).max(256)).min(1).max(500),
   })
   .strict();
+const masterResolve = z.object({ room }).strict();
+const masterClaim = z.object({ room, conversationId: z.string().uuid() }).strict();
 const sync = z
   .object({
     reason: z.enum(['open', 'foreground', 'daily', 'manual', 'reconnect', 'high-risk']),
@@ -472,6 +474,54 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
       if (typeof req.params.conversationId !== 'string')
         throw new FoundationError('INVALID_CONVERSATION_ID');
       res.json(await options.conversations.get(await context(req), req.params.conversationId));
+    }),
+  );
+  router.post(
+    '/master/conversation/resolve',
+    options.requireAuth,
+    handle(async (req, res) => {
+      const input = masterResolve.safeParse(req.body);
+      if (!input.success) throw new FoundationError('INVALID_SCOPE');
+      if (!options.getOwnedConversation)
+        throw new FoundationError('CONVERSATION_STORE_UNAVAILABLE');
+      const owner = await context(req);
+      const conversationId = await options.conversations.masterConversation(owner, input.data.room);
+      if (
+        conversationId &&
+        !(await options.getOwnedConversation(owner.riverUserId, conversationId))
+      )
+        throw new FoundationError('CONVERSATION_NOT_FOUND');
+      if (
+        conversationId &&
+        (await options.conversations.masterConversation(owner, input.data.room)) !== conversationId
+      )
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      res.json({ conversationId });
+    }),
+  );
+  router.post(
+    '/master/conversation/claim',
+    options.requireAuth,
+    handle(async (req, res) => {
+      const input = masterClaim.safeParse(req.body);
+      if (!input.success) throw new FoundationError('INVALID_SCOPE');
+      if (!options.getOwnedConversation)
+        throw new FoundationError('CONVERSATION_STORE_UNAVAILABLE');
+      const owner = await context(req);
+      if (!(await options.getOwnedConversation(owner.riverUserId, input.data.conversationId)))
+        throw new FoundationError('CONVERSATION_NOT_FOUND');
+      const conversationId = await options.conversations.claimMasterConversation(
+        owner,
+        input.data.conversationId,
+        input.data.room,
+      );
+      if (!(await options.getOwnedConversation(owner.riverUserId, conversationId)))
+        throw new FoundationError('CONVERSATION_NOT_FOUND');
+      if (
+        (await options.conversations.masterConversation(owner, input.data.room)) !== conversationId
+      )
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      res.json({ conversationId });
     }),
   );
   router.post(

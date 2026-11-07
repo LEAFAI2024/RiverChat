@@ -16,7 +16,7 @@ const policy: TSpecsConfig = {
   ],
 };
 
-function setup(modelSpecs: TSpecsConfig | null = policy) {
+function setup(modelSpecs: TSpecsConfig | null = policy, master = false) {
   const resolveAuthorizedAgentModel = jest.fn(async () => 'gpt-4o');
   const canUseOpenAIModel = jest.fn(async () => true);
   const captureConversation = jest.fn(async (_req: Request, _res: Response) => true);
@@ -28,6 +28,7 @@ function setup(modelSpecs: TSpecsConfig | null = policy) {
   app.post(
     '/bootstrap',
     createVoiceBootstrapHandler({
+      master,
       isLeafUser: () => true,
       getModelSpecs: () => modelSpecs ?? undefined,
       resolveAuthorizedAgentModel,
@@ -149,4 +150,32 @@ it('compensates the immutable binding if native storage fails', async () => {
     expect.anything(),
     fixture.saveConversation.mock.calls[0][1].conversationId,
   );
+});
+
+it('creates a saved Master conversation for an authorized multi-Group scope', async () => {
+  const fixture = setup(policy, true);
+  const result = await request(fixture.app)
+    .post('/bootstrap')
+    .send({ ...openAI, leafRoom: { type: 'all-group', groupIds: ['764', '765'] } });
+  expect(result.status).toBe(201);
+  expect(fixture.captureConversation).toHaveBeenCalled();
+  expect(fixture.saveConversation).toHaveBeenCalled();
+});
+
+it('rejects a Master model outside the enforced platform spec', async () => {
+  const fixture = setup(policy, true);
+  const result = await request(fixture.app)
+    .post('/bootstrap')
+    .send({ ...openAI, model: 'other' });
+  expect(result.status).toBe(403);
+  expect(fixture.saveConversation).not.toHaveBeenCalled();
+});
+
+it('keeps multi-Group bootstrap unavailable to voice', async () => {
+  const fixture = setup();
+  const result = await request(fixture.app)
+    .post('/bootstrap')
+    .send({ ...openAI, leafRoom: { type: 'all-group', groupIds: ['764', '765'] } });
+  expect(result.status).toBe(400);
+  expect(fixture.saveConversation).not.toHaveBeenCalled();
 });

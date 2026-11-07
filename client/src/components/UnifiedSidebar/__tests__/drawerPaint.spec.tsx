@@ -1,5 +1,5 @@
-import { render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { DRAWER_UNPAINTED, MOBILE_DRAWER_ID } from '../constants';
 import UnifiedSidebar from '../UnifiedSidebar';
@@ -21,14 +21,29 @@ import UnifiedSidebar from '../UnifiedSidebar';
 const mockSidebarState = { isSmallScreen: true, expanded: false, setExpanded: jest.fn() };
 
 jest.mock('@librechat/client', () => ({
+  pxToRem: (value: number) => `${value}px`,
   useMediaQuery: () => false,
   useRemScale: () => 1,
 }));
 
-jest.mock('~/hooks/Nav/useSidebarState', () => ({
-  __esModule: true,
-  default: () => mockSidebarState,
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ isAuthenticated: true, user: { id: 'test-user' } }),
 }));
+
+jest.mock('~/hooks/Nav/useSidebarState', () => {
+  const { useSyncExternalStore } = jest.requireActual('react');
+  const subscribe = (notify: () => void) => {
+    globalThis.addEventListener('resize', notify);
+    return () => globalThis.removeEventListener('resize', notify);
+  };
+  return {
+    __esModule: true,
+    default: function useSidebarState() {
+      const isSmallScreen = useSyncExternalStore(subscribe, () => mockSidebarState.isSmallScreen);
+      return { ...mockSidebarState, isSmallScreen };
+    },
+  };
+});
 
 jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
@@ -56,6 +71,9 @@ jest.mock('~/components/SidePanel/Nav', () => ({
   __esModule: true,
   default: () => <div data-testid="side-panel-nav" />,
 }));
+
+jest.mock('~/components/Leaf/WhatsApp/Navigation', () => () => null);
+jest.mock('~/components/Nav/AgentMarketplaceButton', () => () => null);
 
 jest.mock('../mobile', () => ({
   MobileHeader: () => <div data-testid="mobile-header" />,
@@ -98,5 +116,29 @@ describe('mobile drawer painting', () => {
 
   it('is painted while open', () => {
     expect(drawerVisibility(true, false)).toBe('');
+  });
+
+  it('replaces the mobile drawer with the desktop sidebar and restores it on resize', () => {
+    mockSidebarState.isSmallScreen = true;
+    mockSidebarState.expanded = true;
+    render(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId('mobile-header')).toBeInTheDocument();
+    expect(document.getElementById(MOBILE_DRAWER_ID)).toBeInTheDocument();
+
+    mockSidebarState.isSmallScreen = false;
+    fireEvent(window, new Event('resize'));
+    expect(screen.queryByTestId('mobile-header')).not.toBeInTheDocument();
+    expect(document.getElementById(MOBILE_DRAWER_ID)).not.toBeInTheDocument();
+    expect(screen.getByTestId('desktop-sidebar')).toBeInTheDocument();
+
+    mockSidebarState.isSmallScreen = true;
+    fireEvent(window, new Event('resize'));
+    expect(screen.getByTestId('mobile-header')).toBeInTheDocument();
+    expect(document.getElementById(MOBILE_DRAWER_ID)).toBeInTheDocument();
+    expect(screen.queryByTestId('desktop-sidebar')).not.toBeInTheDocument();
   });
 });

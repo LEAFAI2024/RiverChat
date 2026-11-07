@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiBaseUrl, request } from 'librechat-data-provider';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { WhatsAppChat } from 'librechat-data-provider';
 import { isLeafSessionCurrent } from './session';
 import { useWhatsAppSession } from './whatsapp';
@@ -24,7 +24,15 @@ export function parseContactChatLink(search: string) {
     chatId.length > 256
   )
     return null;
-  return { accountId, chatId };
+  return {
+    accountId,
+    chatId,
+    ...(parameters.get('source') === 'chat' ? { capturedChat: true } : {}),
+  };
+}
+
+export function whatsappChatSourcePath(accountId: string, chatId: string): string {
+  return `/whatsapp?${new URLSearchParams({ accountId, chatId, source: 'chat' }).toString()}`;
 }
 
 export function useContactChat(
@@ -32,10 +40,11 @@ export function useContactChat(
   accountId: string,
   contactId?: string,
   kind: 'personal' | 'company' = 'personal',
+  capturedChat = false,
 ) {
   const client = useQueryClient();
   const { session, active } = useWhatsAppSession(userId);
-  const target = `${kind}\u0000${accountId}\u0000${contactId ?? ''}`;
+  const target = `${capturedChat}\u0000${kind}\u0000${accountId}\u0000${contactId ?? ''}`;
   const currentTarget = useRef(target);
   currentTarget.current = target;
   const validTarget =
@@ -48,8 +57,16 @@ export function useContactChat(
     !contactId.includes('\0') &&
     contactId.length <= 256;
   const key = useMemo(
-    () => ['leaf-contact-chat', userId, session.generation, kind, accountId, contactId],
-    [userId, session.generation, kind, accountId, contactId],
+    () => [
+      'leaf-contact-chat',
+      userId,
+      session.generation,
+      kind,
+      accountId,
+      contactId,
+      capturedChat,
+    ],
+    [userId, session.generation, kind, accountId, contactId, capturedChat],
   );
   const lifetime = useMemo(() => ({ key, retired: false }), [key]);
   useLayoutEffect(() => {
@@ -66,7 +83,7 @@ export function useContactChat(
       if (lifetime.retired || !validTarget || currentTarget.current !== target)
         throw new Error('WHATSAPP_CONTACT_CHAT_TARGET_INVALID');
       const path =
-        kind === 'company'
+        kind === 'company' || capturedChat
           ? `chats/${encodeURIComponent(contactId ?? '')}`
           : `contacts/${encodeURIComponent(contactId ?? '')}/chat`;
       const chat = await request.get<WhatsAppChat>(

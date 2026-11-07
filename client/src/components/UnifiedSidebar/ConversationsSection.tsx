@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, useMemo, memo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
+import { useQuery } from '@tanstack/react-query';
+import { dataService } from 'librechat-data-provider';
 import type { InfiniteQueryObserverResult } from '@tanstack/react-query';
 import type { ConversationListResponse } from 'librechat-data-provider';
 import type { List } from 'react-virtualized';
@@ -24,9 +26,13 @@ import {
   useScrollFade,
 } from '~/hooks';
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
+import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
+import { masterConversationKey } from '~/data-provider/Leaf/masterBootstrap';
 import PrimaryAssistant from '~/components/UnifiedSidebar/PrimaryAssistant';
 import ProjectsSection from '~/components/Conversations/ProjectsSection';
+import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
+import SidebarGroupSwitch from '~/components/Leaf/SidebarGroupSwitch';
 import PinnedSection from '~/components/Conversations/PinnedSection';
 import ProjectNamesProvider from '~/Providers/ProjectNamesContext';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -43,6 +49,23 @@ const ConversationsSection = memo(() => {
   const isSmallScreen = useDrawerViewport();
   const { setSidebarOpen } = useSidebarToggle();
   const { isAuthenticated } = useAuthContext();
+  const lifecycle = useOptionalLeafLifecycle();
+  const leafGroupId = lifecycle?.context.data?.room?.groupIds;
+  const scopeReady = !lifecycle || !!leafGroupId?.length;
+  const masterRoom = lifecycle?.context.data?.room;
+  const masterScope =
+    masterRoom && masterRoom.state === 'READY'
+      ? { type: masterRoom.type, groupIds: masterRoom.groupIds }
+      : undefined;
+  const masterIdQuery = useQuery(
+    lifecycle && masterScope
+      ? masterConversationKey(lifecycle.accountId, masterScope)
+      : ['leafMasterDisabled'],
+    () => dataService.resolveLeafMasterConversation(masterScope!),
+    { enabled: !!lifecycle && !!masterScope && isAuthenticated, staleTime: 30000, retry: false },
+  );
+  const masterId = masterIdQuery.data?.conversationId;
+  const masterEntryRef = useRef<{ open: () => void }>(null);
   useTitleGeneration(isAuthenticated);
 
   const [isChatsExpanded, setIsChatsExpanded] = useLocalStorage('chatsExpanded', true);
@@ -102,10 +125,12 @@ const ConversationsSection = memo(() => {
       tags: tags.length === 0 ? undefined : tags,
       search: search.debouncedQuery || undefined,
       projectId: scopeToUnassigned ? 'unassigned' : undefined,
+      leafGroupId,
       ...facetParams,
     },
     {
-      enabled: isAuthenticated,
+      enabled: isAuthenticated && scopeReady,
+      keepPreviousData: false,
       staleTime: 30000,
       cacheTime: 300000,
     },
@@ -132,8 +157,12 @@ const ConversationsSection = memo(() => {
   });
 
   const conversations = useMemo(() => {
-    return data ? data.pages.flatMap((page) => page.conversations) : [];
-  }, [data]);
+    return data
+      ? data.pages
+          .flatMap((page) => page.conversations)
+          .filter((conversation) => conversation.conversationId !== masterId)
+      : [];
+  }, [data, masterId]);
 
   /** Pins are fetched on their own so one older than the first page of the chats list
    * still shows on first paint, instead of appearing only once that list scrolls to it.
@@ -143,7 +172,7 @@ const ConversationsSection = memo(() => {
     isSuccess: isPinnedFetched,
     isFetching: isPinnedFetching,
     dataUpdatedAt: pinnedUpdatedAt,
-  } = usePinnedConversationsQuery({ enabled: isAuthenticated });
+  } = usePinnedConversationsQuery({ enabled: isAuthenticated && scopeReady }, leafGroupId);
   const isPinnedComplete = isPinnedFetched && !isPinnedFetching;
 
   /* `groupConversations` strips pins from the chats groups. A failed
@@ -152,8 +181,13 @@ const ConversationsSection = memo(() => {
      cache holds the same unarchived chats this section shows. */
   const pinnedConversations = useMemo(
     () =>
-      collectPinnedConversations(pinnedData?.conversations, isArchivedView ? [] : conversations),
-    [pinnedData?.conversations, conversations, isArchivedView],
+      collectPinnedConversations(
+        pinnedData?.conversations?.filter(
+          (conversation) => conversation.conversationId !== masterId,
+        ),
+        isArchivedView ? [] : conversations,
+      ),
+    [pinnedData?.conversations, conversations, isArchivedView, masterId],
   );
 
   /**
@@ -225,7 +259,13 @@ const ConversationsSection = memo(() => {
         role="region"
         aria-label={localize('com_ui_chat_history')}
       >
-        <PrimaryAssistant onNavigate={toggleNav} />
+        <SidebarGroupSwitch onRoomSelected={() => masterEntryRef.current?.open()} />
+        <div className="flex items-center pr-3">
+          <div className="min-w-0 flex-1">
+            <PrimaryAssistant ref={masterEntryRef} onNavigate={toggleNav} />
+          </div>
+          <AgentMarketplaceButton onNavigate={toggleNav} />
+        </div>
         {/* The search field owns this row alone; filtering and ordering moved beside the
           Chats heading, where the list they act on is labelled. On mobile the field
           itself lives in the drawer's bottom bar, within thumb reach. */}
@@ -261,6 +301,7 @@ const ConversationsSection = memo(() => {
               )}
               <Conversations
                 conversations={conversations}
+                excludedConversationId={masterId}
                 moveToTop={moveToTop}
                 toggleNav={toggleNav}
                 containerRef={conversationsRef}

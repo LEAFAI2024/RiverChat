@@ -28,6 +28,8 @@ type ErasureMethods = Pick<
   | 'deleteAssistants'
   | 'deleteConversationTags'
   | 'deleteAllUserMemories'
+  | 'deleteAllNotebookRecordsForUser'
+  | 'deleteAllTodosForUser'
   | 'deleteUserPrompts'
   | 'deleteUserSkills'
   | 'findUserErasableMCPServers'
@@ -296,19 +298,25 @@ async function eraseUserDataInScope(
 
   await deps.deleteUserChatProjects(userId);
   await deps.deleteMessages({ user: userId });
-  // Queue rows are keyed by the content namespace, independently of the
-  // account's identity tenant. Do not erase another native namespace's rows.
-  await tenantStorage.run(
-    {
-      ...tenantStorage.getStore(),
-      tenantId: nativeDataScope.kind === 'tenant' ? nativeDataScope.tenantId : undefined,
-    },
-    async () =>
-      await deps.deleteAllAgentQueuedTurnsForUser({
-        user: userObjectId,
-        tenantId: nativeDataScope.kind === 'tenant' ? nativeDataScope.tenantId : undefined,
-      }),
-  );
+  // Queued work can be owned by the account's identity tenant (for example,
+  // To-Do wake jobs) or by a native content namespace. Erase only those exact
+  // two scopes; a tenantless scope uses a precise owner + missing-tenant filter.
+  const nativeQueueTenantId =
+    nativeDataScope.kind === 'tenant' ? nativeDataScope.tenantId : undefined;
+  const queueTenantIds = new Set([tenantId, nativeQueueTenantId]);
+  for (const queueTenantId of queueTenantIds) {
+    await tenantStorage.run(
+      {
+        ...tenantStorage.getStore(),
+        tenantId: queueTenantId ?? SYSTEM_TENANT_ID,
+      },
+      async () =>
+        await deps.deleteAllAgentQueuedTurnsForUser({
+          user: userObjectId,
+          tenantId: queueTenantId,
+        }),
+    );
+  }
   /** Before user keys: provider-stored files need the user's own assistants credentials. */
   const files = await deps.getFiles({ user: userId });
   if (files == null) {
@@ -350,6 +358,25 @@ async function eraseUserDataInScope(
   await deps.deleteConversationTags({ user: userId });
   await deps.deleteUserToolFavorites(userId);
   await deps.deleteAllUserMemories(userId);
+  const notebookScope = {
+    userId,
+    ...(nativeDataScope.kind === 'tenant' ? { tenantId: nativeDataScope.tenantId } : {}),
+  };
+  await tenantStorage.run(
+    {
+      ...tenantStorage.getStore(),
+      tenantId: notebookScope.tenantId ?? SYSTEM_TENANT_ID,
+    },
+    async () => await deps.deleteAllNotebookRecordsForUser(notebookScope),
+  );
+  const todoScope = { userId, ...(tenantId != null ? { tenantId } : {}) };
+  await tenantStorage.run(
+    {
+      ...tenantStorage.getStore(),
+      tenantId: todoScope.tenantId ?? SYSTEM_TENANT_ID,
+    },
+    async () => await deps.deleteAllTodosForUser(todoScope),
+  );
   await deps.deleteUserPrompts(userId);
   await deps.deleteUserSkills(userId);
   await deleteUserMCPServers(userId, deps, tenantId);

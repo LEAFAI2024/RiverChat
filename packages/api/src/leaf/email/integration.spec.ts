@@ -119,6 +119,7 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     app.use(
       '/email',
       createPrivateEmailReadRouter({
+        authorizeResponse: async () => {},
         requireAuth: (_req, _res, next) => next(),
         resolveContext: async () => ({ actor: { ...ownerActor, userId }, mailboxId }),
         read: service,
@@ -243,6 +244,7 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     const id = new database.Types.ObjectId().toString();
     let revoked = false;
     const runtime = createLeafPrivateEmailRuntime({
+      authorizeResponse: async () => {},
       vault,
       bridge: {
         context: async (userId, session) => {

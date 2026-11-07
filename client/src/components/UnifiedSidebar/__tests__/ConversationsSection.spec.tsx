@@ -27,16 +27,23 @@ const mockUseFavorites = jest.fn(() => ({
 }));
 const mockUseGetConversationTags = jest.fn(() => ({ data: [] as unknown[] }));
 const mockConversationsRender = jest.fn();
+const mockLeafLifecycle = jest.fn((): unknown => undefined);
+jest.mock('~/data-provider/Leaf/provider', () => ({
+  useOptionalLeafLifecycle: () => mockLeafLifecycle(),
+}));
+jest.mock('~/components/Leaf/SidebarGroupSwitch', () => () => null);
 /** The projects the section reads to word an empty Chats list; none, loaded, by default. */
 type ProjectsResult = {
   data?: { pages: { projects: unknown[]; nextCursor: null }[]; pageParams: undefined[] };
   isSuccess: boolean;
   isError?: boolean;
 };
-const mockUseProjectsInfiniteQuery = jest.fn((): ProjectsResult => ({
-  data: { pages: [{ projects: [], nextCursor: null }], pageParams: [undefined] },
-  isSuccess: true,
-}));
+const mockUseProjectsInfiniteQuery = jest.fn(
+  (): ProjectsResult => ({
+    data: { pages: [{ projects: [], nextCursor: null }], pageParams: [undefined] },
+    isSuccess: true,
+  }),
+);
 /** What the chats list asks the server for, captured per render. */
 const mockListParams = jest.fn();
 const mockSetChatsExpanded = jest.fn();
@@ -51,7 +58,8 @@ const mockUseTitleGeneration = jest.fn(() => {
  *  guarantee below depends on. */
 const mockConversationsResult = {
   data: { pages: [{ conversations: [] as unknown[], nextCursor: null }] } as
-    { pages: Array<{ conversations: unknown[]; nextCursor: string | null }> } | undefined,
+    | { pages: Array<{ conversations: unknown[]; nextCursor: string | null }> }
+    | undefined,
   fetchNextPage: jest.fn(),
   refetch: jest.fn(),
   isFetchingNextPage: false,
@@ -159,6 +167,10 @@ jest.mock('~/components/UnifiedSidebar/PrimaryAssistant', () => ({
   __esModule: true,
   default: () => <div data-testid="primary-assistant-stub" />,
 }));
+jest.mock('~/components/Nav/AgentMarketplaceButton', () => ({
+  __esModule: true,
+  default: () => <div data-testid="marketplace-stub" />,
+}));
 
 jest.mock('~/components/Conversations/PinnedSection', () => {
   const { memo } = jest.requireActual('react');
@@ -184,6 +196,7 @@ jest.mock('~/components/Nav/Favorites/FavoriteItem', () => ({
 }));
 
 import { showProjectChatsAtom } from '~/components/Conversations/chatFilters';
+import { dataService } from 'librechat-data-provider';
 import ConversationsSection from '../ConversationsSection';
 import store from '~/store';
 
@@ -247,11 +260,57 @@ const renderSection = (searchQuery = '') =>
   );
 
 describe('ConversationsSection section order', () => {
+  it('keeps the fixed Master out of ordinary chats while preserving a separate New Chat', async () => {
+    const previous = mockConversationsResult.data;
+    mockConversationsResult.data = {
+      pages: [
+        {
+          conversations: [
+            { conversationId: 'master-id', title: 'New Chat' },
+            { conversationId: 'other-id', title: 'New Chat' },
+          ],
+          nextCursor: null,
+        },
+      ],
+    };
+    mockLeafLifecycle.mockReturnValue({
+      accountId: 'user-1',
+      context: {
+        data: {
+          room: {
+            state: 'READY',
+            type: 'single',
+            groupIds: ['1'],
+          },
+        },
+      },
+    });
+    const resolve = jest
+      .spyOn(dataService, 'resolveLeafMasterConversation')
+      .mockResolvedValue({ conversationId: 'master-id' });
+    try {
+      renderSection();
+      await screen.findAllByText('New Chat');
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getAllByText('New Chat')).toHaveLength(1);
+      expect(mockConversationsRender.mock.calls.at(-1)?.[0].conversations).toEqual([
+        { conversationId: 'other-id', title: 'New Chat' },
+      ]);
+    } finally {
+      resolve.mockRestore();
+      mockLeafLifecycle.mockReturnValue(undefined);
+      mockConversationsResult.data = previous;
+    }
+  });
   it('keeps the primary assistant above Projects, Pinned and Chats', async () => {
     const { getByTestId } = renderSection();
     await settleRenders();
 
     const assistant = getByTestId('primary-assistant-stub');
+    const marketplace = getByTestId('marketplace-stub');
+    expect(assistant.parentElement?.parentElement).toBe(marketplace.parentElement);
     const projects = getByTestId('projects-stub');
     const pinned = getByTestId('pinned-stub');
     const chats = getByTestId('conversations-stub');

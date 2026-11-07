@@ -1136,7 +1136,7 @@ export default function Conversation({
             )}
           </Button>
         )}
-        {items?.length === 0 && !messages.isError && (
+        {items.length === 0 && messages.isSuccess && !messages.isFetching && (
           <p role="status" className="text-text-secondary py-4 text-sm">
             {localize('com_ui_whatsapp_no_messages')}
           </p>

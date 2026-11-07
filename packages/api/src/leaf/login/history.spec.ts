@@ -83,6 +83,12 @@ describe('native history authorization and late publication', () => {
       const result = await nativeRead(allowed);
       if (await history.verify(req, res)) res.json({ result, allowed });
     });
+    app.get('/scoped', async (req, res) => {
+      const allowed = await history.listIds(req, res, [String(req.query.group)]);
+      if (allowed === null) return;
+      await nativeRead(allowed);
+      if (await history.verify(req, res)) res.json({ allowed });
+    });
     app.get('/:id', async (req, res) => {
       if (!history.permits(req, res, req.params.id)) return;
       const result = await nativeRead();
@@ -108,6 +114,27 @@ describe('native history authorization and late publication', () => {
     expect(response.body.allowed).toEqual(['bound-a']);
     expect(nativeRead).toHaveBeenCalledWith(['bound-a']);
     expect(context).toHaveBeenCalledTimes(2);
+  });
+
+  it('intersects the requested Group with authorized history before the list query', async () => {
+    ids = ['a', 'b'];
+    readableIds.mockImplementation(async (_context, groups) =>
+      groups ? ['b', 'outside'] : [...ids],
+    );
+    const response = await request(app).get('/scoped?group=2');
+    expect(response.status).toBe(200);
+    expect(response.body.allowed).toEqual(['b']);
+    expect(nativeRead).toHaveBeenCalledWith(['b']);
+    await request(app).get('/a').expect(200);
+  });
+
+  it('rejects an unavailable Group before accessing native history', async () => {
+    readableIds.mockImplementation(async (_context, groups) => {
+      if (groups) throw new implementation.FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      return [...ids];
+    });
+    await request(app).get('/scoped?group=outside').expect(403);
+    expect(nativeRead).not.toHaveBeenCalled();
   });
 
   it('intersects an RC restriction with group access before querying native history', async () => {
@@ -148,7 +175,9 @@ describe('native history authorization and late publication', () => {
       ],
     });
     expect((await request(app).get('/')).body.allowed).toEqual(['own-chat']);
-    expect((await request(app).get('/owner/own-chat')).body).toEqual({ storageOwnerId: 'native-a' });
+    expect((await request(app).get('/owner/own-chat')).body).toEqual({
+      storageOwnerId: 'native-a',
+    });
     expect((await request(app).get('/old-owner-chat')).status).toBe(403);
   });
 

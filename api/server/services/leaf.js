@@ -36,6 +36,7 @@ const {
   getConvo,
   getAgent,
   getRoleByName,
+  findRolesByNames,
   listVerifiedLeafTenantUsers,
   createWorkHandoff,
   getReceivedWorkHandoff,
@@ -112,6 +113,7 @@ module.exports = createLeafRuntime({
   getWhatsAppRuntimeConfig: () => getAppConfig({ baseOnly: true }),
   privateEmail,
   getRoleByName,
+  findRolesByNames,
   handoff: {
     ...createWorkHandoffAuthority({
       tenantStorage,

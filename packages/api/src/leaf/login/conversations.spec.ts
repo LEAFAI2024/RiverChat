@@ -79,6 +79,40 @@ integration('conversation-bound Group scope in real PostgreSQL', () => {
     await foundation.bindSession(other, { ...identity, leafUserId: '52' }, expires);
     expect(await store.get(other, id)).toBeNull();
   });
+  it('keeps one Master conversation per user and Group under concurrent claims', async () => {
+    const first = randomUUID();
+    const second = randomUUID();
+    const scope = { type: 'single' as const, groupIds: ['1'] };
+    await store.capture(owner, first, true, scope);
+    await store.capture(owner, second, true, scope);
+    const claims = await Promise.all([
+      store.claimMasterConversation(owner, first),
+      store.claimMasterConversation(owner, second),
+    ]);
+    expect(claims[0]).toBe(claims[1]);
+    expect([first, second]).toContain(claims[0]);
+    expect(await store.masterConversation(owner, scope)).toBe(claims[0]);
+  });
+  it('filters history by selected Group without changing the underlying conversation binding', async () => {
+    const one = randomUUID();
+    const two = randomUUID();
+    const both = randomUUID();
+    await store.capture(owner, one, true, { type: 'single', groupIds: ['1'] });
+    await store.capture(owner, two, true, { type: 'single', groupIds: ['2'] });
+    await store.capture(owner, both, true, { type: 'all-group', groupIds: ['1', '2'] });
+    const first = await store.readableIds(owner, ['1']);
+    expect(first).toContain(one);
+    expect(first).toContain(both);
+    expect(first).not.toContain(two);
+    const second = await store.readableIds(owner, ['2']);
+    expect(second).toContain(two);
+    expect(second).toContain(both);
+    expect(second).not.toContain(one);
+    expect((await store.get(owner, one))?.groupIds).toEqual(['1']);
+    await expect(store.readableIds(owner, ['outside'])).rejects.toThrow(
+      'CONVERSATION_SCOPE_NOT_USABLE',
+    );
+  });
   it('binds a snapshot-backed conversation without Login role codes', async () => {
     const identityWithoutCodes = {
       ...identity,
@@ -115,6 +149,7 @@ integration('conversation-bound Group scope in real PostgreSQL', () => {
     await expect(store.capture(owner, id, false)).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
   });
   it('reads the last committed Group snapshot while refresh is waiting on the remote Access API', async () => {
+    const previousHistory = await store.readableIds(owner);
     let signalAccessStarted!: () => void;
     let releaseAccess!: () => void;
     const accessStarted = new Promise<void>((resolve) => {
@@ -148,7 +183,7 @@ integration('conversation-bound Group scope in real PostgreSQL', () => {
       ]).finally(() => {
         if (timeout) clearTimeout(timeout);
       });
-      expect(history).toEqual([]);
+      expect(history).toEqual(previousHistory);
     } finally {
       releaseAccess();
       await refresh;

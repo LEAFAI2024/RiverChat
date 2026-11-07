@@ -907,6 +907,18 @@ export class WhatsAppStore {
     const path = canonicalWhatsAppSource(binding);
     await this.verifySource(binding, binding.accountId, path);
     const contact = readWhatsAppContactSource(path, binding.accountId, contactId);
+    const chat = await this.readCapturedChat(binding, contactId);
+    const title = contact.displayName ?? contact.phone;
+    return {
+      id: chat.id,
+      lastMessageAt: chat.lastMessageAt,
+      mode: chat.mode,
+      ...(title === undefined ? {} : { title }),
+    };
+  }
+
+  async readCapturedChat(binding: WhatsAppBinding, chatId: string): Promise<WhatsAppChat> {
+    const id = validate(idSchema, chatId, 'WHATSAPP_INVALID_CHAT_ID');
     const result = await this.pool.query<ChatRow>(
       `
       SELECT c.chat_id,c.mode,m.payload->>'chatTitle' AS title,
@@ -918,7 +930,7 @@ export class WhatsAppStore {
         ORDER BY m.source_timestamp DESC,m.message_id DESC LIMIT 1
       ) m ON true
       WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3 AND c.chat_id=$4`,
-      [...scopeValues(binding, binding.accountId), contactId],
+      [...scopeValues(binding, binding.accountId), id],
     );
     const row = result.rows[0];
     if (!row) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
@@ -926,9 +938,7 @@ export class WhatsAppStore {
       id: row.chat_id,
       mode: row.mode,
       lastMessageAt: row.last_message_at,
-      ...(contact.displayName === undefined && contact.phone === undefined
-        ? {}
-        : { title: contact.displayName ?? contact.phone }),
+      ...(row.title == null ? {} : { title: row.title }),
     };
   }
 

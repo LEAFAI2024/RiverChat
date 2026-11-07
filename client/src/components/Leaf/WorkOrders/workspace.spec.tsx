@@ -118,6 +118,25 @@ const order: WorkOrderRecord = {
   priority: 'medium',
   createdBy: 'System',
 };
+
+it('shows source-backed asset, location, and area values in the shared edit form', () => {
+  setup({ ...order, assetId: 24, locationId: 51, scope: 'Block A' });
+
+  const section = screen.getByRole('region', { name: 'com_ui_wo_location_section' });
+  expect(within(section).getByText('com_ui_wo_asset_id')).toBeInTheDocument();
+  expect(within(section).getByText('24')).toBeInTheDocument();
+  expect(within(section).getByText('com_ui_wo_location_id')).toBeInTheDocument();
+  expect(within(section).getByText('51')).toBeInTheDocument();
+  expect(within(section).getByText('com_ui_wo_scope')).toBeInTheDocument();
+  expect(within(section).getByText('Block A')).toBeInTheDocument();
+});
+
+it('states when PMS has not returned asset, location, or area values', () => {
+  setup(order);
+
+  const section = screen.getByRole('region', { name: 'com_ui_wo_location_section' });
+  expect(within(section).getAllByText('com_ui_wo_source_value_not_returned')).toHaveLength(3);
+});
 const create = jest.mocked(dataService.createWorkOrder);
 const update = jest.mocked(dataService.updateWorkOrder);
 const list = jest.mocked(dataService.getWorkOrders);
@@ -798,6 +817,58 @@ it('submits the PMS-supported pre-uploaded photo URL and photo remark when creat
   );
 });
 
+it('keeps local photo drafts from being mistaken for an uploaded create attachment', async () => {
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: jest.fn(() => 'blob:evidence-preview'),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
+  setup();
+  const picker = screen.getByLabelText('com_ui_wo_choose_photos');
+  Object.defineProperty(picker, 'files', {
+    configurable: true,
+    value: [new File(['evidence'], 'evidence.jpg', { type: 'image/jpeg' })],
+  });
+  fireEvent.change(picker);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_wo_evidence_not_supported');
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('previews and removes an existing-order photo draft without submitting it', async () => {
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: jest.fn(() => 'blob:evidence-preview'),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
+  setup(order);
+  const picker = screen.getByLabelText('com_ui_wo_choose_photos');
+  Object.defineProperty(picker, 'files', {
+    configurable: true,
+    value: [new File(['evidence'], 'evidence.jpg', { type: 'image/jpeg' })],
+  });
+  fireEvent.change(picker);
+
+  expect(await screen.findByRole('img', { name: 'evidence.jpg' })).toHaveAttribute(
+    'src',
+    'blob:evidence-preview',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_remove_photo' }));
+  expect(screen.queryByRole('img', { name: 'evidence.jpg' })).not.toBeInTheDocument();
+  expect(update).not.toHaveBeenCalled();
+});
+
+it('blocks an existing Work Order update when its Remark is only a local draft', async () => {
+  setup(order);
+  fireEvent.change(screen.getByLabelText('com_ui_wo_comment'), {
+    target: { value: 'Inspection started' },
+  });
+  expect(screen.getByRole('button', { name: 'com_ui_wo_update' })).toBeDisabled();
+  expect(screen.getByText('com_ui_wo_remark_not_submitted')).toBeVisible();
+  expect(update).not.toHaveBeenCalled();
+});
+
 it('does not claim local sync when a legacy API omits the snapshot result', async () => {
   create.mockResolvedValue({ submitted: true, sourceMessage: 'Created', workOrderId: 1200 });
   setup();
@@ -1301,6 +1372,111 @@ it('hides cached editable Work Order details after a failed refresh', async () =
   expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_wo_read_error');
   expect(screen.queryByLabelText('com_ui_wo_name')).not.toBeInTheDocument();
   expect(screen.queryByText(order.title)).not.toBeInTheDocument();
+});
+
+it('allows choosing and previewing evidence photos without claiming they were uploaded', async () => {
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: jest.fn(() => 'blob:evidence-preview'),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
+  setup(order);
+
+  const picker = screen.getByLabelText('com_ui_wo_choose_photos');
+  const files = [
+    new File(['evidence'], 'evidence.jpg', { type: 'image/jpeg' }),
+    new File(['follow-up'], 'follow-up.png', { type: 'image/png' }),
+  ];
+  expect(picker).toHaveAttribute('multiple');
+  expect(screen.getByLabelText('com_ui_wo_take_photo')).toHaveAttribute('capture', 'environment');
+  Object.defineProperty(picker, 'files', { configurable: true, value: files });
+  fireEvent.change(picker);
+
+  expect(await screen.findByRole('img', { name: 'evidence.jpg' })).toHaveAttribute(
+    'src',
+    'blob:evidence-preview',
+  );
+  expect(screen.getByRole('img', { name: 'follow-up.png' })).toBeVisible();
+  expect(screen.getByText('com_ui_wo_photo_draft_only')).toBeVisible();
+  const removeButtons = screen.getAllByRole('button', { name: 'com_ui_wo_remove_photo' });
+  expect(removeButtons).toHaveLength(2);
+  fireEvent.click(removeButtons[0]);
+  expect(screen.queryByRole('img', { name: 'evidence.jpg' })).not.toBeInTheDocument();
+  expect(screen.getByRole('img', { name: 'follow-up.png' })).toBeVisible();
+  expect(update).not.toHaveBeenCalled();
+});
+
+it('keeps an unsupported Remark draft from triggering an empty Work Order update', async () => {
+  setup(order);
+  fireEvent.change(screen.getByLabelText('com_ui_wo_comment'), {
+    target: { value: 'Inspection started' },
+  });
+  expect(screen.getByRole('button', { name: 'com_ui_wo_update' })).toBeDisabled();
+  expect(update).not.toHaveBeenCalled();
+});
+
+it('submits supported fields while retaining an unsupported Remark draft', async () => {
+  update.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Updated',
+    workOrderId: order.id,
+    snapshotRefreshed: true,
+  });
+  setup(order);
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'New title' } });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_comment'), {
+    target: { value: 'Inspection started' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+
+  await waitFor(() => expect(update).toHaveBeenCalledWith('764', order.id, { title: 'New title' }));
+  expect(screen.getByLabelText('com_ui_wo_comment')).toHaveValue('Inspection started');
+  expect(await screen.findByText('com_ui_wo_submitted')).toBeVisible();
+  expect(screen.getByText('com_ui_wo_remark_not_submitted')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'com_ui_wo_update' })).toBeDisabled();
+});
+
+it('allows multiple Findings / Summary drafts while submitting supported fields only', async () => {
+  update.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Updated',
+    workOrderId: order.id,
+    snapshotRefreshed: true,
+  });
+  setup(order);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_add_finding' }));
+
+  const summaries = screen.getAllByLabelText('com_ui_wo_summary');
+  expect(summaries).toHaveLength(2);
+  fireEvent.change(summaries[1], { target: { value: 'Inspected the ceiling light' } });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Updated title' } });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+
+  await waitFor(() =>
+    expect(update).toHaveBeenCalledWith('764', order.id, { title: 'Updated title' }),
+  );
+  expect(summaries[1]).toHaveValue('Inspected the ceiling light');
+  expect(await screen.findByText('com_ui_wo_submitted')).toBeVisible();
+  expect(screen.getByText('com_ui_wo_remark_not_submitted')).toBeVisible();
+});
+
+it('shows multiple Findings / Summary entries when creating a Work Order', async () => {
+  setup();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_add_finding' }));
+
+  expect(screen.getAllByLabelText('com_ui_wo_summary')).toHaveLength(2);
+  expect(screen.getAllByLabelText('com_ui_wo_comment')).toHaveLength(2);
+});
+
+it('blocks a new Work Order submission with an unsupported Findings / Summary draft', async () => {
+  setup();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_summary'), {
+    target: { value: 'Inspection findings' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_wo_evidence_not_supported');
+  expect(create).not.toHaveBeenCalled();
 });
 
 it('keeps category selection available when eligible-user retrieval fails', async () => {

@@ -42,6 +42,7 @@ type Dependencies = Pick<
     }) => Promise<PrivateMailboxIdentity[]>;
     bridge: Pick<LeafLoginBridge, 'context'>;
     requireAuth: RequestHandler;
+    authorizeResponse: (request: Request) => Promise<void>;
     mailboxAddressForOwner?: ConnectDeps['mailboxAddressForOwner'];
     readOnlySession?: ReturnType<typeof createPrivateEmailReadOnlySession>;
     requireCsrf: RequestHandler;
@@ -59,7 +60,7 @@ type Dependencies = Pick<
 
 export type LeafPrivateEmailHostOptions = Omit<
   Dependencies,
-  'bridge' | 'requireAuth' | 'mailboxAddressForOwner' | 'readOnlySession'
+  'bridge' | 'requireAuth' | 'mailboxAddressForOwner' | 'readOnlySession' | 'authorizeResponse'
 >;
 
 /** Server-side wiring only: the host must provide scoped repositories and trusted provider configuration. */
@@ -127,6 +128,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
     }),
     readRouter: createPrivateEmailReadRouter({
       requireAuth: deps.requireAuth,
+      authorizeResponse: deps.authorizeResponse,
       maxBodyBytes: deps.maxBodyBytes,
       maxResponseBytes: deps.maxResponseBytes,
       resolveContext: async (request) => {

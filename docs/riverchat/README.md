@@ -99,7 +99,3 @@ Task/Subtask 记录里出现准确的 Work Order ID，只表示该来源记录�
 | M17 Runtime | [Runtime](modules/runtime.md) | W24 |
 
 [W19–W24](workflows/chat-access-runtime.md) 已記錄各入口、權限、結果與失敗處理。M01–M17均已有獨立模組文件（Subtask另有子模組專篇）；M18保持預留/未閉合狀態，不宣稱可用。Runtime 的登入自動啟動於 2026-10-18 設定；冷開機仍待驗收。文件覆蓋不等於所有呼叫路徑已完整追蹤或功能驗收完成。
-
-## 2026-11-07 本机功能更新
-
-[功能更新快照](current-function-update-2026-11-07.md)记录33090当前API版本、Hub日期工单查询的局部结果与失败根因；服务健康及路由200不等于功能验收。M01–M18的既有详细目录、Workflow与历史证据均保留。

@@ -47,6 +47,7 @@ import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
 import { Collapse } from '~/components/ui';
 import Convo from './Convo';
 import store from '~/store';
+import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 
 const INLINE_CHAT_LIMIT = 8;
 
@@ -82,6 +83,8 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
   onShowAll,
 }: ProjectChatsInlineProps) {
   const localize = useLocalize();
+  const lifecycle = useOptionalLeafLifecycle();
+  const leafGroupId = lifecycle?.context.data?.room?.groupIds;
   const { data: activeJobsData } = useActiveJobs();
   const activeJobIds = useMemo(
     () => new Set(activeJobsData?.activeJobIds ?? []),
@@ -90,8 +93,13 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
   /** Collapse keeps its children mounted, so without this every project row in
    *  the sidebar would fetch its chats on load whether or not it is open. */
   const { data, isLoading, isError, refetch } = useConversationsInfiniteQuery(
-    { projectId, sortBy: 'updatedAt', sortDirection: 'desc' },
-    { staleTime: 30000, cacheTime: 300000, enabled: expanded },
+    { projectId, sortBy: 'updatedAt', sortDirection: 'desc', leafGroupId },
+    {
+      staleTime: 30000,
+      cacheTime: 300000,
+      enabled: expanded && (!lifecycle || !!leafGroupId?.length),
+      keepPreviousData: false,
+    },
   );
 
   const conversations = useMemo<TConversation[]>(

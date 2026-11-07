@@ -220,9 +220,7 @@ describe('GroupSwitch shell', () => {
     const assistant = screen.getByRole('button', { name: 'Assistant' });
     expect(assistant.parentElement).toHaveClass('ms-auto', 'md:hidden');
     expect(assistant.parentElement?.parentElement).toContainElement(screen.getByRole('combobox'));
-    expect(assistant.parentElement?.parentElement).toContainElement(
-      screen.getByRole('button', { name: 'com_ui_leaf_workspace_actions' }),
-    );
+    expect(screen.queryByRole('button', { name: 'com_ui_leaf_workspace_actions' })).toBeNull();
   });
   test('does not offer Related work without Task read access', () => {
     mockParams.mockReturnValue({ conversationId: 'existing' });
@@ -285,7 +283,7 @@ describe('GroupSwitch shell', () => {
       expect(screen.queryByText('com_ui_leaf_unscoped')).toBeNull();
       expect(screen.queryByText('com_ui_leaf_incomplete')).toBeNull();
       expect(screen.getByLabelText('group-select')).toBeDisabled();
-      expect(screen.getByRole('button', { name: 'com_ui_leaf_workspace_actions' })).toBeDisabled();
+      expect(screen.queryByRole('button', { name: 'com_ui_leaf_workspace_actions' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
       fireEvent.change(screen.getByLabelText('group-select'), { target: { value: 'group:1' } });
       expect(mockSelect).not.toHaveBeenCalled();
@@ -566,7 +564,7 @@ describe('GroupSwitch shell', () => {
     ).toBe(true);
     expect(mockSelect).not.toHaveBeenCalled();
   });
-  test('manual refresh surfaces its failure and shows incomplete restored scope', () => {
+  test('incomplete restored scope stays visible without the old refresh action', () => {
     const value = context();
     value.groups[0].state = 'INVALID';
     value.room = {
@@ -586,8 +584,7 @@ describe('GroupSwitch shell', () => {
       'com_ui_leaf_incomplete',
     );
     openWorkspaceMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_leaf_refresh' }));
-    expect(mockRefresh).toHaveBeenCalledWith('manual');
+    expect(screen.queryByRole('menuitem', { name: 'com_ui_leaf_refresh' })).toBeNull();
   });
   test('structured sync failures stay out of the chat controls while unavailable Groups remain disabled', () => {
     const value = context();
@@ -698,13 +695,7 @@ describe('GroupSwitch shell', () => {
     render(<GroupSwitch />);
     expect(screen.getByText('com_ui_leaf_state_stale')).toBeVisible();
     expect(screen.queryByRole('dialog')).toBeNull();
-    const alerts = screen.getAllByRole('alert');
-    openWorkspaceMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_leaf_scope' }));
-    expect(screen.getByText(/com_ui_leaf_captured/).closest('[role="dialog"]')).toBe(
-      screen.getByRole('dialog'),
-    );
-    for (const alert of alerts) expect(alert.closest('[role="dialog"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'com_ui_leaf_workspace_actions' })).toBeNull();
   });
   test('normal toolbar has no routine online, ready, refresh or draft controls until the menu opens', () => {
     const value = context();
@@ -720,9 +711,7 @@ describe('GroupSwitch shell', () => {
     expect(screen.queryByText('com_ui_leaf_state_ready')).toBeNull();
     expect(screen.queryByText('com_ui_leaf_refresh')).toBeNull();
     expect(screen.queryByText('com_ui_leaf_drafts')).toBeNull();
-    openWorkspaceMenu();
-    expect(screen.getByRole('menuitem', { name: 'com_ui_leaf_refresh' })).toBeVisible();
-    expect(screen.getByRole('menuitem', { name: 'com_ui_leaf_drafts' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'com_ui_leaf_workspace_actions' })).toBeNull();
   });
   test('offline cache status remains visible with the workspace menu closed', () => {
     mockContext.mockReturnValue({

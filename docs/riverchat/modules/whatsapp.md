@@ -13,7 +13,7 @@
 | M08-S05 媒体/上传 | 图片/相册、视频、音频、文件、原始媒体获取；附件上传和语音输入组件 | 有组件、media/upload API、类型/原始数据验证路径；编码器需独立配置 | 待验收；不保证历史媒体在 provider 仍可下载 |
 | M08-S06 手动发送/转发 | 输入框、回复、附件、Forward 预览、发送状态及未知结果检查 | send provider、ledger、clientRequestId 与 dispatch fence 已实现 | 待验收；未知结果不可盲重试 |
 | M08-S07 摘要/转文字 | DailySummary、摘要设置、Transcribe、账号 AI 偏好 | 摘要 store/model/worker 与用户触发转文字授权已接线 | provider、计费、同意与定时实际执行待验收 |
-| M08-S08 Agent 存取边界 | Agent 可按当前对话 LEAF Group 读取已指派、身份已验证的公司 WhatsApp line、已捕获聊天与消息；只读工具不发送消息 | `leaf_company_whatsapp_lines`、`leaf_company_whatsapp_chats`、`leaf_company_whatsapp_messages` 在公司 line 功能启用、LEAF Agent 请求授权通过且读 port 存在时注册；若治理 action port 存在，则走受审批配置保护的治理工具路径 | 33090 对应 source `fe0a9f9` 已核对实现与注册条件；实际部署的 Agent 工具清单、账号可读范围和真实操作仍待验收 |
+| M08-S08 Agent 存取边界 | 内置 LEAF Agent 不查询 WhatsApp 账号、聊天或消息 | 旧查询工具实现已从 Agent 注册链移除；旧请求中残留的同类工具会被排除 | 候选源码状态已核对；运行中版本仍须以实际 API/Agent 工具清单确认 |
 | M08-S09 approved reply | 审批记录、按账号/聊天绑定的 assistant 来源与发送引用 | API、来源验证、send ledger 已实现 | 独立 UI 完整入口和端到端发送待核对；不等于自动回复 |
 | M08-S10 公司号码资料 | line/identity generation、指派可读、捕获 source scan、交接后独立保留 | runtime 已接公司 line-data store；角色/开关/指派/verified identity 各自限制 | 迁移、无指派接收/分析/备份闭合均待验收 |
 
@@ -21,13 +21,11 @@
 
 ## Agent 与 WhatsApp 的存取边界
 
-33090 回报对应的 source revision `fe0a9f928549492e8d93299d01fabf5fa8f2767a` 包含公司 WhatsApp 的只读 Agent 查询工具，先前“内置 LEAF Agent 不注册 WhatsApp 查询工具”的盘点已过时。`assistant-tools.ts` 定义三个工具：`leaf_company_whatsapp_lines` 列出该对话 Group 中分配给当前用户且身份已验证的公司号码；`leaf_company_whatsapp_chats` 分页列出该号码已捕获的聊天；`leaf_company_whatsapp_messages` 读取准确聊天的已捕获消息，可按关键词/时间筛选并分页。只读工具不发送或回复 WhatsApp 消息。它不提供个人 WhatsApp 账号或任意 Group/账号访问。
+在候选源码 `ec4bf5fd839899aaba85f51c24774b0861476a70` 中，内置 LEAF Agent 不注册查询 WhatsApp 账号、聊天、联系人或消息的工具；初始化流程也会排除旧请求中残留的 WhatsApp 查询工具。Agent 因此不能绕过页面直接读取这些内容。这个判断只对应当前候选源码，不证明运行中的 RiverChat API 已整合该提交。
 
-注册有条件：公司 line 功能开关启用、当前 LEAF 请求具有 WhatsApp READ 权限、runtime ready，且请求上下文包含有效 Group 时，登录 runtime 才提供 read port；每次工具调用仍核对 Group 属于当前对话 scope，并只查当前用户在该 Group 被指派、号码身份已验证且接收政策启用的公司 line。Agent 初始化只会在相应 port 可用时注册工具。如果治理 action port 可用，初始化走治理工具分支并要求启用 tool approval runtime；只读工具集与治理读写工具路径必须区分。
+用户仍可在已认证的 `/whatsapp` 页面读取有权访问的账号、联系人和聊天，并通过页面调用受认证及发送权限保护的 API 手动发送或转发。API 的存在不代表 Agent 可调用，也不代表发送已经通过当前部署验收。联系人页面只负责用户查看捕获联系人及导航到准确聊天，不开放 Agent 消息读取。
 
-源码与初始化测试覆盖了只读工具注册、治理工具注册以及越权 Group 拒绝等路径；本窗口没有运行这些测试，也没有在 33090 实际调用 Agent。统筹回报的 API image 与 source 关联尚未在本窗口独立验证，因此不能据此宣称正式部署帐号访问已验收。用户仍可在已认证的 `/whatsapp` 页面读取其权限范围内的资料并手动发送/转发；发送权限、审批与部署验收另行判断。联系人页面供用户查看捕获联系人及准确聊天导航。
-
-每日摘要与音讯转录仍是独立流程：摘要由账号持有人设置，worker 按排程处理明确纳入的聊天；转录须用户点选某一条音讯，再针对该媒体请求转录。它们不扩大 Agent 查询工具的公司 line 范围。
+每日摘要与转录是单独流程，不是 Agent 任意读取工具：摘要设置由账号持有人启用，worker 按排程生成，范围只包含用户明确纳入的聊天；页面另可针对指定日期查看或请求摘要。音讯转录要由用户在某一条音讯上主动点击，页面只为该音讯取回媒体并请求转录。两者分别受账号权限、同意、来源/模型或转录服务配置约束。
 
 ## approved reply 与发送边界
 
@@ -51,13 +49,13 @@ API 统一前缀 `/api/auth/leaf/whatsapp`。包含 accounts/contacts/chats/mess
 | [WhatsApp UI目录](../../../client/src/components/Leaf/WhatsApp)、[前端请求目录](../../../client/src/data-provider/Leaf) | 各子模块与 whatsapp*.ts hooks |
 | [runtime.ts](../../../packages/api/src/leaf/whatsapp/runtime.ts)、[http.ts](../../../packages/api/src/leaf/whatsapp/http.ts)、[connection.ts](../../../packages/api/src/leaf/whatsapp/connection.ts) | 装配、读接口、账号/公司分支与连接 |
 | [capture.ts](../../../packages/api/src/leaf/whatsapp/capture.ts)、[source.ts](../../../packages/api/src/leaf/whatsapp/source.ts)、[line-data.ts](../../../packages/api/src/leaf/whatsapp-company-lines/line-data.ts) | 来源捕获与公司资料 |
-| [assistant-tools.ts](../../../packages/api/src/leaf/whatsapp/assistant-tools.ts)、[initialize.ts](../../../packages/api/src/agents/initialize.ts)、[login/runtime.ts](../../../packages/api/src/leaf/login/runtime.ts) | 公司 line 只读工具定义、按 port/审批模式注册、LEAF READ 权限与对话 Group scope 检查 |
+| [initialize.ts](../../../packages/api/src/agents/initialize.ts) | Agent 初始化时排除旧 WhatsApp 查询工具；不注册 WhatsApp 内容查询或发送工具 |
 | [sendHttp.ts](../../../packages/api/src/leaf/whatsapp/sendHttp.ts)、[send.ts](../../../packages/api/src/leaf/whatsapp/send.ts)、[approvalSource.ts](../../../packages/api/src/leaf/whatsapp/approvalSource.ts) | 审批、来源与发送 ledger |
 | [summaryWorker.ts](../../../packages/api/src/leaf/whatsapp/summaryWorker.ts)、[summaryModel.ts](../../../packages/api/src/leaf/whatsapp/summaryModel.ts)、[mediaHttp.ts](../../../packages/api/src/leaf/whatsapp/mediaHttp.ts)、[uploadHttp.ts](../../../packages/api/src/leaf/whatsapp/uploadHttp.ts) | 摘要、媒体与上传入口 |
 
 ## 验收缺口
 
-需验证同版本UI/API、配对/接收/断线恢复、source scan、原始附件及hash、搜索时间边界/分页、会话切换、公司转交失权；Agent 侧需从实际部署确认三个 company-line read tools 的注册、权限允许/拒绝、精确 Group 隔离、指派与撤权即时生效、消息分页/时间边界及失败提示。治理 action 路径另验审批来源/内容绑定、发送不确定结果及防重复。摘要同意与定时执行、用户点选音讯转录亦待验收。本轮核对了 33090 source revision 与注册/授权逻辑，但没有在 33090 调用 Agent、切换或重启服务。
+需验证同版本UI/API、配对/接收/断线恢复、source scan、原始附件及hash、搜索时间边界/分页、会话切换、公司转交失权、候选版本不再暴露旧 Agent 查询工具、审批来源/内容绑定、发送不确定结果及防重复、摘要同意与定时执行、用户点选音讯转录。若运行中的 Agent 仍收到 `leaf_personal_whatsapp_all_chat_window` 等旧工具并显示 Schema 错误，应先核对实际运行 API/Agent 工具清单是否包含候选提交；本轮只核对源码与修订文档，没有切换或重启服务。
 
 历史 [Personal WhatsApp OpenSpec](../../../openspec/changes/leaf-personal-whatsapp) 与 [Company Lines](../../../openspec/changes/leaf-whatsapp-company-lines) 只作对照，不覆盖当前代码。本轮未运行测试，未发送消息、启动接收、调用收费模型或变更开关。
 

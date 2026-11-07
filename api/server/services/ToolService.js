@@ -2494,7 +2494,6 @@ async function loadToolsForExecution({
         req,
         res,
         requestBody: runtimeRequestBody,
-        conversationId,
         agentResourceType,
         jobCreatedAt,
         tool_resources,

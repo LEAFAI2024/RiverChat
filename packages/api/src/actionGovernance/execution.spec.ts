@@ -55,7 +55,11 @@ function setup() {
       enqueue: jest.fn(async (_client, { event }) => {
         events.set(event.eventId, event);
       }),
-      settleAction: jest.fn(async ({ terminal, report }) => {
+      settleAction: jest.fn(async ({ terminal, report, preserveStarted }) => {
+        const started = [...events.values()].find(
+          (event) => event.actionId === terminal.actionId && event.eventType === 'action_started',
+        );
+        if (preserveStarted && started) return started;
         events.set(terminal.eventId, terminal);
         events.set(report.eventId, report);
         return terminal;
@@ -67,6 +71,39 @@ function setup() {
   };
   return { dependencies, execution: new WhatsAppActionExecution(dependencies), events, policy };
 }
+
+it.each([
+  'leaf_company_whatsapp_lines',
+  'leaf_company_whatsapp_chats',
+  'leaf_company_whatsapp_messages',
+])('settles a started read and records its report for %s', async (toolName) => {
+  const { execution, events } = setup();
+  const plan = await execution.prepare({ ...identity, toolName }, source, {
+    groupId: input.groupId,
+  });
+  await execution.startRead(plan, 'not_required');
+
+  await expect(
+    execution.recordTerminal(plan, 'completed', 'Read result digest', 'not_required'),
+  ).resolves.toMatchObject({ eventType: 'action_completed', status: 'completed' });
+  expect([...events.values()]).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ eventType: 'report_recorded', reportedOutcome: 'completed' }),
+    ]),
+  );
+});
+
+it('preserves an in-flight send fence when a separate failure tries to settle the action', async () => {
+  const { execution, events } = setup();
+  const plan = await execution.prepare(identity, source, input);
+  await execution.startRead(plan, 'approved');
+
+  await expect(
+    execution.recordTerminal(plan, 'failed', 'Failure before dispatch', 'approved'),
+  ).resolves.toMatchObject({ eventType: 'action_started', status: 'running' });
+  expect([...events.values()].some((event) => event.eventType === 'action_failed')).toBe(false);
+});
+
 it('retains original source, exact review input and saved policy without inventing CRS grades', async () => {
   const { execution, events } = setup();
   const plan = await execution.prepare(identity, source, { ...input, policyVersion: 999 });

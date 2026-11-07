@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { createPrivateEmailProjectGrant } from './projectAccess';
+import { LeafFeatureError } from '../features/permissions';
 
 const context = {
   tenantId: 'tenant-a',
@@ -16,7 +17,7 @@ const pilotConfig = JSON.stringify({
   emailAddress: 'staff@example.test',
 });
 
-function fixture(config: string | null = pilotConfig) {
+function fixture(config: string | null = pilotConfig, recheck = false) {
   const resolveContext = jest.fn().mockResolvedValue(context);
   const getSavedRoom = jest.fn().mockResolvedValue({
     type: 'single',
@@ -59,9 +60,25 @@ function fixture(config: string | null = pilotConfig) {
     next();
   };
   app.use(grant?.gate(standardGate) ?? standardGate);
-  app.use((_req, res) => {
-    res.sendStatus(204);
+  app.use(async (req, res, next) => {
+    try {
+      if (recheck) await grant?.authorizeRequest(req);
+      res.sendStatus(204);
+    } catch (error) {
+      next(error);
+    }
   });
+  app.use(
+    (
+      error: unknown,
+      _req: import('express').Request,
+      res: import('express').Response,
+      next: import('express').NextFunction,
+    ) => {
+      if (!(error instanceof LeafFeatureError)) return next(error);
+      res.sendStatus(error.status);
+    },
+  );
   return { app, grant, resolveContext, getSavedRoom, verifyUserGroupAccess };
 }
 
@@ -93,6 +110,14 @@ it('denies a revoked Project and missing selection before any mailbox handler', 
     .set('x-fixture-email-access', 'granted')
     .expect(403);
   expect(verifyUserGroupAccess).toHaveBeenCalledTimes(1);
+});
+
+it('rechecks the pilot selection and PMS grant after an authorized request', async () => {
+  const { app, getSavedRoom, verifyUserGroupAccess } = fixture(pilotConfig, true);
+  verifyUserGroupAccess.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  await request(app).post('/email/private/read').set('x-fixture-user', '42').expect(403);
+  expect(getSavedRoom).toHaveBeenCalledTimes(2);
+  expect(verifyUserGroupAccess).toHaveBeenCalledTimes(2);
 });
 
 it('retains the normal gate for other accounts, company Email and writes', async () => {

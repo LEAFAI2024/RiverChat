@@ -1,9 +1,9 @@
-import { renderHook, waitFor, act, cleanup } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { PropsWithChildren } from 'react';
 import axios from 'axios';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderHook, waitFor, act, cleanup } from '@testing-library/react';
+import type { PropsWithChildren } from 'react';
+import { parseContactChatLink, useContactChat, whatsappChatSourcePath } from './contactChat';
 import { beginLeafSession, captureLeafSession, lockActiveLeafSession } from './session';
-import { parseContactChatLink, useContactChat } from './contactChat';
 
 const clients: QueryClient[] = [];
 function wrapper() {
@@ -240,4 +240,25 @@ test('aborts the previous generation and ignores its late response after a fresh
   const currentGeneration = captureLeafSession('owner-A').generation;
   const queries = clients[0].getQueryCache().findAll(['leaf-contact-chat', 'owner-A']);
   expect(queries.map((query) => query.queryKey[2])).toEqual([currentGeneration]);
+});
+
+test('opens a captured personal group by chat identity instead of contact identity', async () => {
+  const chat = { ...descriptor, id: '12-34@g.us' };
+  const path = whatsappChatSourcePath('account/A', chat.id);
+  expect(parseContactChatLink(path.split('?')[1])).toEqual({
+    accountId: 'account/A',
+    chatId: chat.id,
+    capturedChat: true,
+  });
+  const get = jest.spyOn(axios, 'get').mockResolvedValue({ data: chat });
+  const { result } = renderHook(
+    () => useContactChat('owner-A', 'account/A', chat.id, 'personal', true),
+    {
+      wrapper: wrapper(),
+    },
+  );
+  await waitFor(() => expect(result.current.data).toEqual(chat));
+  expect(get.mock.calls[0][0]).toBe(
+    '/api/auth/leaf/whatsapp/accounts/account%2FA/chats/12-34%40g.us',
+  );
 });

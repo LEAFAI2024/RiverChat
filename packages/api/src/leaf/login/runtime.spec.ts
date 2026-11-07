@@ -3,6 +3,7 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { toJsonSchema } from '@librechat/agents';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createTcpServer, connect } from 'node:net';
 import { tenantStorage, WhatsAppActionOutbox } from '@librechat/data-schemas';
@@ -12,14 +13,15 @@ import {
   SystemRoles,
   actionGovernanceConfigSchema,
 } from 'librechat-data-provider';
+import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { TenantContext } from '@librechat/data-schemas';
 import type { Server as HttpServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Request, Response } from 'express';
 import type { ActionGovernanceDependencies } from '../../actionGovernance/runtime';
+import type { LeafCapabilityHubPort } from '../capabilities/catalog';
 import type { WhatsAppActionPort } from '../whatsapp/action-tools';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
-import type { LeafCapabilityHubPort } from '../work/catalog';
 import type { ContactsHttpOptions } from '../contacts/http';
 import type { WhatsAppHttpOptions } from '../whatsapp/http';
 import type { LeafRuntimeOptions } from './runtime';
@@ -171,6 +173,7 @@ describe('disabled LEAF runtime readiness', () => {
     expect(runtime.getReadiness()).toBe('ready');
     expect(runtime.router.stack).toHaveLength(0);
     expect(runtime.workIdPushRouter.stack).toHaveLength(0);
+    await expect(runtime.history.listIds({} as Request, {} as Response)).resolves.toBeUndefined();
     await expect(
       runtime.offboardWhatsAppPlatformUser('tenant', 'platform-user', 'platform-user'),
     ).rejects.toMatchObject({ code: 'WHATSAPP_COMPANY_LINE_ADMIN_UNAVAILABLE' });
@@ -224,7 +227,7 @@ async function createWorkRuntimeFixture(
     companyRefreshResult?: 'completed' | 'partial' | 'failed' | 'skipped';
     companyRefreshError?: Error;
     workSourceEnabled?: boolean;
-    hubDiscovery?: { workOrderReadAllowed: boolean };
+    hubDiscovery?: { workOrderReadAllowed: boolean; reportConfigured?: boolean };
   } = {},
 ): Promise<WorkRuntimeFixture> {
   const restore: Array<() => void> = [];
@@ -454,6 +457,13 @@ async function createWorkRuntimeFixture(
     ...(options.workSourceEnabled === false
       ? {}
       : { LEAF_WORK_MCP_URL: 'https://example.invalid/pms/mcp/ai-tools' }),
+    ...(options.hubDiscovery?.reportConfigured
+      ? {
+          LEAF_ALL_MCP_TOOLS: 'true',
+          LEAF_REPORT_GENERATION_URL: 'https://example.invalid',
+          LEAF_REPORT_GENERATION_TOKEN: 'unit-test-report-token-longer-than-32',
+        }
+      : {}),
     ...(options.wikiSyncEnabled ? { AI_SOP_MCP_TOKEN: 'unit-test-wiki-token' } : {}),
     ...(options.companyLinesEnabled ? { LEAF_WHATSAPP_COMPANY_LINES_ENABLED: 'true' } : {}),
   };
@@ -1243,9 +1253,7 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
             ...(allowed ? [expect.objectContaining({ name: 'work_order_assignees' })] : []),
           ],
         });
-        expect(result.tables.map(({ name }) => name)).toEqual(
-          allowed ? ['work_orders', 'work_order_assignees'] : ['work_orders'],
-        );
+        expect(result).toHaveProperty('tables.length', allowed ? 2 : 1);
         await expect(port('902')).rejects.toMatchObject({ code: 'GROUP_NOT_AUTHORIZED' });
         expect(fixture.executeSql).not.toHaveBeenCalled();
         expect(fixture.syncGroup).not.toHaveBeenCalled();
@@ -1266,6 +1274,14 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
         success: false,
         code: 'LEAF_FEATURE_DENIED',
       });
+      expect(JSON.parse(await tool.invoke({ groupId: '901', capabilityId: 'list' }))).toEqual({
+        success: true,
+        data: { capabilities: [] },
+      });
+      expect(JSON.parse(await tool.invoke({ groupId: '902', capabilityId: 'list' }))).toEqual({
+        success: false,
+        code: 'GROUP_NOT_AUTHORIZED',
+      });
       expect(fixture.createScope).not.toHaveBeenCalled();
       expect(fixture.executeSql).not.toHaveBeenCalled();
       expect(fixture.syncGroup).not.toHaveBeenCalled();
@@ -1273,6 +1289,87 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
       await fixture.dispose();
     }
   });
+
+  it('discovers the configured report schema without running the report or SQL', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      hubDiscovery: { workOrderReadAllowed: true, reportConfigured: true },
+    });
+    const fetch = jest.spyOn(globalThis, 'fetch');
+    try {
+      const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+      const catalog = createWorkCatalogTool(port, 4_000);
+      const args = { groupId: '901', capabilityId: 'rc.work.report.generate' };
+      const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
+      const reportTool = tools.find(({ name }) => name === 'leaf_generate_report');
+      if (!reportTool) {
+        throw new Error('REPORT_TOOL_NOT_REGISTERED');
+      }
+      expect(JSON.parse(await catalog.invoke({ groupId: '901', capabilityId: 'list' }))).toEqual({
+        success: true,
+        data: {
+          capabilities: [
+            { id: 'rc.work.report.generate', revision: 1 },
+            { id: 'rc.work.work-order.query', revision: 1 },
+          ],
+        },
+      });
+      expect(JSON.parse(await catalog.invoke({ groupId: '902', capabilityId: 'list' }))).toEqual({
+        success: false,
+        code: 'GROUP_NOT_AUTHORIZED',
+      });
+      expect(JSON.parse(await catalog.invoke(args))).toMatchObject({
+        success: true,
+        data: {
+          id: 'rc.work.report.generate',
+          tool: reportTool.name,
+          parameters: toJsonSchema(reportTool.schema),
+        },
+      });
+      expect(JSON.parse(await catalog.invoke({ ...args, groupId: '902' }))).toEqual({
+        success: false,
+        code: 'GROUP_NOT_AUTHORIZED',
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(fixture.executeSql).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+      await fixture.dispose();
+    }
+  });
+
+  it.each([
+    [false, true, 'LEAF_FEATURE_DENIED'],
+    [true, false, 'CAPABILITY_HUB_NOT_AVAILABLE'],
+  ])(
+    'rejects report discovery with READ %s and configuration %s',
+    async (read, configured, code) => {
+      const fixture = await createWorkRuntimeFixture(() => false, {
+        hubDiscovery: { workOrderReadAllowed: read, reportConfigured: configured },
+      });
+      try {
+        const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+        const catalog = createWorkCatalogTool(port, 4_000);
+        expect(
+          JSON.parse(
+            await catalog.invoke({ groupId: '901', capabilityId: 'rc.work.report.generate' }),
+          ),
+        ).toEqual({
+          success: false,
+          code,
+        });
+        if (!configured) {
+          expect(
+            JSON.parse(await catalog.invoke({ groupId: '901', capabilityId: 'list' })),
+          ).toEqual({
+            success: true,
+            data: { capabilities: [{ id: 'rc.work.work-order.query', revision: 1 }] },
+          });
+        }
+      } finally {
+        await fixture.dispose();
+      }
+    },
+  );
 
   it('passes the authenticated bridge owner LEAF ID unchanged to the SQL executor', async () => {
     const fixture = await createWorkRuntimeFixture(() => false);

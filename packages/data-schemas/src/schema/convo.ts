@@ -30,8 +30,6 @@ const convoSchema: Schema<IConversation> = new Schema(
       default: 'New Chat',
       meiliIndex: true,
     },
-    /** Server-owned marker for conversations containing private mailbox data. */
-    privateEmailProtected: { type: Boolean, select: false },
     titleSetByUser: { type: Boolean },
     titleRevision: { type: Number },
     /** Server-owned workspace metadata; generic saves and imports must strip it. */

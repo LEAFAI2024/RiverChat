@@ -1,10 +1,7 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import type { ReactNode, ComponentProps } from 'react';
-import GroupSwitchComponent from './GroupSwitch';
-
-const GroupSwitch = () => <GroupSwitchComponent />;
 import Drafts from './Drafts';
 
 const mockTimestamp = new Date().toISOString();
@@ -179,20 +176,6 @@ describe('Leaf UI dates use real application Intl locale', () => {
     });
   });
   afterEach(() => jest.restoreAllMocks());
-
-  test('GroupSwitch snapshot date is English with Chinese browser', () => {
-    render(<GroupSwitch />);
-    fireEvent.keyDown(screen.getByRole('button', { name: 'com_ui_leaf_workspace_actions' }), {
-      key: 'Enter',
-    });
-    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_leaf_scope' }));
-    expect(
-      screen.getByText(`Captured ${new Date(mockTimestamp).toLocaleString('en')}`, {
-        exact: false,
-      }),
-    ).toBeDefined();
-    expect(navigator.language).toBe('zh-TW');
-  });
 
   test('saved draft date is English while original draft content remains unchanged', () => {
     render(<Drafts accountId="synthetic-A" room={mockRoom} ready />);

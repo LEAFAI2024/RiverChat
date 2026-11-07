@@ -245,17 +245,21 @@ function AccountContacts({
       ? accounts.data?.accounts.find((account) => account.id === candidate)
       : undefined;
   const accountPicker = accounts.active && !accounts.isError && available.length > 0 && (
-    <div className="ms-auto w-full min-w-0 sm:w-64">
+    <div className="ms-auto max-w-64 min-w-0 grow basis-40">
       <Label htmlFor="contacts-account" className="sr-only">
         {localize('com_ui_contacts_account')}
       </Label>
       <Select value={selected?.id ?? ''} onValueChange={setChosenId}>
-        <SelectTrigger id="contacts-account" className="w-full min-w-0">
+        <SelectTrigger
+          id="contacts-account"
+          className="min-w-0 [&>svg]:shrink-0"
+          title={selected?.label}
+        >
           <SelectValue placeholder={localize('com_ui_contacts_select_account')} />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent align="end" className="max-w-[var(--radix-select-content-available-width)]">
           {available.map((account) => (
-            <SelectItem key={account.id} value={account.id}>
+            <SelectItem key={account.id} value={account.id} className="wrap-anywhere">
               {account.label}
             </SelectItem>
           ))}

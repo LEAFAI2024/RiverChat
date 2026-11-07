@@ -530,6 +530,15 @@ export const getLeafConversationRoom = (id: string): Promise<LeafRoom | null> =>
   request.get(endpoints.leafConversationRoom(id));
 export const selectLeafRoom = (payload: LeafRoomRequest): Promise<LeafRoom> =>
   request.post(endpoints.leafRoom(), payload);
+export const resolveLeafMasterConversation = (
+  room: LeafRoomRequest,
+): Promise<{ conversationId: string | null }> =>
+  request.post(endpoints.leafMasterConversationResolve(), { room });
+export const claimLeafMasterConversation = (
+  room: LeafRoomRequest,
+  conversationId: string,
+): Promise<{ conversationId: string }> =>
+  request.post(endpoints.leafMasterConversationClaim(), { room, conversationId });
 export const refreshLeafAccess = (payload: LeafRefreshRequest): Promise<LeafRefreshResponse> =>
   request.post(endpoints.leafRefresh(), payload);
 

@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
+import { toJsonSchema } from '@librechat/agents';
 import {
   Permissions,
   PermissionTypes,
@@ -40,10 +41,10 @@ import type { LeafFeatureDependencies } from '../features/permissions';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
 import type { VoiceConversationIdentity } from '../../voice/http';
+import type { CapabilityResolver } from '../capabilities/catalog';
 import type { CommunityToolPort } from '../work/community-tools';
 import type { LeafWorkAssistantSummary } from '../work/service';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
-import type { LeafCapabilityHubPort } from '../work/catalog';
 import type { LeafTenantContextStorage } from './session';
 import type { ServerRequest } from '../../types/http';
 import type { ComposerFileLookup } from './composer';
@@ -71,6 +72,11 @@ import {
   getLeafRequestSessionId,
   prepareLeafRequestSession,
 } from './session';
+import {
+  createCapabilityHub,
+  reportGenerationCapabilityId,
+  workOrderQueryCapabilityId,
+} from '../capabilities/catalog';
 import {
   nativePrincipalGuard,
   resolveNativeRequestTenantId,
@@ -279,6 +285,7 @@ export interface LeafRuntimeOptions
   resolveWorkspaceSession?: WorkspaceSessionResolver;
   canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
+  findRolesByNames?: (names: string[], fields?: string | string[]) => Promise<IRole[]>;
   runAsSystem: <T>(operation: () => Promise<T>) => Promise<T>;
   tenantStorage: LeafTenantContextStorage;
   createNativeUser: (id: string, identity: VerifiedIdentity, tenantId: string) => Promise<void>;
@@ -426,6 +433,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           if (req.method !== 'GET' || allowLeafGeneration(req, res, undefined, options.env)) next();
         },
         ids: () => undefined,
+        listIds: async () => undefined,
         storageBindings: () => undefined,
         storageOwnerId: (req) => options.getNativeUserId(req),
         permits: (req, res) => allowLeafGeneration(req, res, undefined, options.env),
@@ -632,29 +640,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       findNativeUser: findNativeUserInSystem,
     }),
   });
+  const resolvePrivateEmailContext = createLeafPrivateEmailContextResolver(bridge);
   const privateEmailGrant = createPrivateEmailProjectGrant({
     pilotConfig: options.env.LEAF_EMAIL_PROJECT_PILOT,
     tenantId,
     requireAuth,
-    resolveContext: createLeafPrivateEmailContextResolver(bridge),
+    resolveContext: resolvePrivateEmailContext,
     foundation,
   });
-  const privateEmail = options.privateEmail
-    ? createLeafPrivateEmailRuntime({
-        ...options.privateEmail,
-        bridge,
-        requireAuth,
-        mailboxAddressForOwner: privateEmailGrant?.mailboxAddressForOwner,
-        readOnlySession: privateEmailGrant
-          ? createPrivateEmailReadOnlySession({
-              ...privateEmailGrant,
-              bridge,
-              bridgeKey: options.privateEmail.signInBridgeKey,
-              findMailbox: options.privateEmail.findMailbox,
-            })
-          : undefined,
-      })
-    : undefined;
   const roleScope = createVerifiedLeafRoleScopeResolver({
     tenantId,
     resolveContext: (userId, sessionId) => bridge.context(userId, sessionId),
@@ -673,6 +666,49 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     getRoleByName: options.getRoleByName,
     getRoleForRequest: readRoleForRequest,
   };
+  const readPrivateEmailRole = createLeafScopedRoleReader({
+    resolveScope: roleScope,
+    tenantStorage: options.tenantStorage,
+    getRoleByName: async (name) => {
+      const roles = await options.findRolesByNames?.([name], 'permissions');
+      return roles?.length === 1 ? roles[0] : null;
+    },
+  });
+  const privateEmail = options.privateEmail
+    ? createLeafPrivateEmailRuntime({
+        ...options.privateEmail,
+        bridge,
+        requireAuth,
+        authorizeResponse: async (request) => {
+          if (await privateEmailGrant?.authorizeRequest(request)) return;
+          const context = await resolvePrivateEmailContext(request);
+          const native = await findNativeUserInSystem(context.riverUserId);
+          if (
+            !native?.role ||
+            native.role !== (request as ServerRequest).user?.role ||
+            native.provider !== 'leaf' ||
+            native.idOnTheSource !== context.leafUserId ||
+            (Object.prototype.hasOwnProperty.call(native, 'tenantId') &&
+              native.tenantId !== context.tenantId)
+          ) {
+            throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
+          }
+          await createLeafFeatureAuthorizer(request, { getRoleForRequest: readPrivateEmailRole })(
+            PermissionTypes.LEAF_EMAIL,
+            'READ',
+          );
+        },
+        mailboxAddressForOwner: privateEmailGrant?.mailboxAddressForOwner,
+        readOnlySession: privateEmailGrant
+          ? createPrivateEmailReadOnlySession({
+              ...privateEmailGrant,
+              bridge,
+              bridgeKey: options.privateEmail.signInBridgeKey,
+              findMailbox: options.privateEmail.findMailbox,
+            })
+          : undefined,
+      })
+    : undefined;
   let initializationState: 'starting' | 'ready' | 'failed' = 'starting';
   const drafts = new LeafDraftStore(pool, foundation);
   const conversations = new LeafConversationStore(pool, foundation);
@@ -1206,6 +1242,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     // Install only on the primary, authenticated conversation request. Each
     // invocation renews identity and permission; the model never receives keys.
     if (options.env.LEAF_WORK_ASSISTANT_TOOLS === 'true') {
+      const capabilityResolvers = new Map<string, CapabilityResolver>();
       if (options.env.LEAF_ALL_MCP_TOOLS === 'true' && options.env.LEAF_WORK_MCP_URL) {
         const remoteClient = new LeafRemoteClient(
           options.env.LEAF_WORK_MCP_URL,
@@ -1266,28 +1303,36 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           serviceToken: options.env.LEAF_REPORT_GENERATION_TOKEN,
         };
         if (isLeafReportGenerationConfigured(reportConfig)) {
-          assistantTools.push(
-            createLeafReportGenerationTool(
-              reportConfig.serviceUrl,
-              reportConfig.serviceToken,
-              async (groupId) => {
-                await ready;
-                await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
-                const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
-                if (!Array.isArray(scope?.groupIds) || !scope.groupIds.includes(groupId))
-                  throw new FoundationError('GROUP_NOT_AUTHORIZED');
-                const sessionId = getLeafRequestSessionId(req);
-                if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
-                const owner = await bridge.context(options.getNativeUserId(req), sessionId);
-                await foundation.createScope(owner, {
-                  type: 'single',
-                  groupIds: [groupId],
-                  permission: { moduleCode: 'MODULE__PMS', capability: 'read' },
-                });
-              },
-              undefined,
-            ),
+          const authorizeReport = async (groupId: string) => {
+            await ready;
+            await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
+            const sessionId = getWorkSessionId(groupId);
+            const owner = await bridge.context(options.getNativeUserId(req), sessionId);
+            await foundation.createScope(owner, {
+              type: 'single',
+              groupIds: [groupId],
+              permission: { moduleCode: 'MODULE__PMS', capability: 'read' },
+            });
+          };
+          const reportTool = createLeafReportGenerationTool(
+            reportConfig.serviceUrl,
+            reportConfig.serviceToken,
+            authorizeReport,
+            undefined,
           );
+          assistantTools.push(reportTool);
+          capabilityResolvers.set(reportGenerationCapabilityId, async (groupId) => {
+            await authorizeReport(groupId);
+            return {
+              id: reportGenerationCapabilityId,
+              revision: 1,
+              source: 'report_generation_service',
+              groupId,
+              tool: reportTool.name,
+              description: reportTool.description,
+              parameters: toJsonSchema(reportTool.schema),
+            };
+          });
         }
         res.locals.leafRemoteTools = assistantTools;
       }
@@ -1347,7 +1392,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           return false;
         }
       }
-      const describeCapability: LeafCapabilityHubPort = async (groupId) => {
+      capabilityResolvers.set(workOrderQueryCapabilityId, async (groupId) => {
         await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
         await ready;
         const sessionId = getWorkSessionId(groupId);
@@ -1356,7 +1401,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         const assigneeReadAllowed = await authorizeWorkOrderSources(owner, groupId);
         await workStore.authorize(owner, groupId);
         return describeWorkOrderCapability(groupId, assigneeReadAllowed);
-      };
+      });
       const invoke: LeafWorkToolPort = async (input) => {
         const sourcePermissions = {
           tasks: PermissionTypes.LEAF_TASKS,
@@ -1572,7 +1617,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         };
       };
       res.locals.leafWorkToolPort = invoke;
-      res.locals.leafCapabilityHubPort = describeCapability;
+      res.locals.leafCapabilityHubPort = createCapabilityHub(capabilityResolvers, getWorkSessionId);
     }
     const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
     const groupIds =
