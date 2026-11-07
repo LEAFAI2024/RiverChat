@@ -210,13 +210,14 @@ def main():
         # buildx 0.37.1 probes GPU support during creation. Supplying its
         # expected named container avoids that probe; it has no GPU request.
         receipt['stage'] = 'create-owned-volume'
-        monitored_docker(["volume", "create", "--label", owner_label, owned_volume], receipt, deadline)
+        monitored_docker(["volume", "create", "--label", owner_label, owned_volume], receipt,
+                         min(deadline, time.monotonic() + 45))
         receipt['stage'] = 'create-no-gpu-builder-container'
         monitored_docker(["create", "--name", owned_container, "--label", owner_label,
                           "--privileged", "--init", "--restart", "no",
                           "--memory", "6g", "--memory-swap", "6g", "--cpus", "2",
                           "--mount", "type=volume,source=" + owned_volume + ",target=/var/lib/buildkit",
-                          args.buildkit_image], receipt, deadline)
+                          args.buildkit_image], receipt, min(deadline, time.monotonic() + 45))
         build_started = True
         receipt['stage'] = 'build-candidate'
         build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, receipt, deadline)
