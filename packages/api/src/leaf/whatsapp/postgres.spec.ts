@@ -363,6 +363,24 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
     }
   });
 
+  test('persists a media reply with an explicitly absent text body', async () => {
+    const account = await createAccount();
+    const mediaReply: WhatsAppMessage = {
+      ...message('media-reply'),
+      replyTo: { messageId: 'prior' },
+      replyText: null,
+      text: '> Quoted text\nSent image',
+      media: { type: 'image' },
+    };
+    await store.capture(account, account.accountId, {
+      messages: [mediaReply],
+      removals: [],
+      sourceCursor: 1,
+    });
+    const page = await replica.messages(account, account.accountId, mediaReply.chatId);
+    expect(page.items).toEqual([mediaReply]);
+  });
+
   test('rejects an invalid mixed batch without persisting valid entries or applying removals', async () => {
     const account = await createAccount();
     await store.capture(account, account.accountId, {
