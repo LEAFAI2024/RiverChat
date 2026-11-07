@@ -206,7 +206,6 @@ const messageSchema = z
     timestamp: timestampSchema,
     fromMe: z.boolean(),
     text: sourceText.optional(),
-    replyText: sourceText.optional(),
     media: z
       .object({
         type: idSchema,

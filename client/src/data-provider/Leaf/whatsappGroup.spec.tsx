@@ -1,19 +1,15 @@
-import axios from 'axios';
 import { webcrypto } from 'node:crypto';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import axios from 'axios';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import type {
   WhatsAppChatFilter,
   WhatsAppGroupInfo,
 } from '../../../../packages/data-provider/src/whatsappGroup';
-import {
-  useWhatsAppGroupInfo,
-  useWhatsAppQuotedMessage,
-  whatsappMessageSchema,
-} from './whatsappGroup';
 import { beginLeafSession, lockActiveLeafSession } from './session';
 import { useWhatsAppChats } from './whatsapp';
+import { useWhatsAppGroupInfo, useWhatsAppQuotedMessage } from './whatsappGroup';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 const clients = new Set<QueryClient>();
@@ -32,11 +28,6 @@ const message = {
   text: 'Original',
 };
 const base = '/api/auth/leaf/whatsapp/accounts/personal%2Fa/chats/room%2Fa%40g.us';
-test('accepts both legacy messages and a separately provided reply body', () => {
-  expect(whatsappMessageSchema.parse(message)).toEqual(message);
-  const reply = { ...message, replyTo: { messageId: 'previous' }, replyText: 'Actual reply' };
-  expect(whatsappMessageSchema.parse(reply)).toEqual(reply);
-});
 function setup() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },

@@ -21,23 +21,6 @@ function sourceBatch(message: WhatsAppMessage): WhatsAppSourceBatch {
 }
 
 describe('WhatsApp source ownership and batch validation', () => {
-  test('preserves an optional provider reply body without changing the original display text', () => {
-    const message: WhatsAppMessage = {
-      id: 'reply',
-      chatId: directJid,
-      timestamp: '2026-10-11T12:30:00.000Z',
-      fromMe: false,
-      replyTo: { messageId: 'original' },
-      text: '> Original excerpt\nActual reply',
-      replyText: 'Actual reply',
-    };
-    expect(validateWhatsAppSourceBatch(sourceBatch(message)).messages[0]).toEqual(message);
-    const { replyText: _replyText, ...legacy } = message;
-    expect(validateWhatsAppSourceBatch(sourceBatch(legacy)).messages[0]).toEqual(legacy);
-    expect(() =>
-      validateWhatsAppSourceBatch(sourceBatch({ ...message, replyText: 'bad\0body' })),
-    ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
-  });
   test('reads own-group history without treating the conversation as a participant', () => {
     const chatId = '120363000000001@g.us';
     const message = {
