@@ -21,8 +21,10 @@ test('keeps summary input and its fingerprint stable for duplicated reply displa
   const original = message('one', 'Quoted text\nActual reply');
   const withReply = { ...original, replyText: 'Actual reply' };
   const withNoReply = { ...original, replyText: null };
+  const withEmptyReply = { ...original, replyText: '' };
   expect(JSON.stringify(whatsappSummarySource(withReply))).toBe(JSON.stringify(original));
   expect(JSON.stringify(whatsappSummarySource(withNoReply))).toBe(JSON.stringify(original));
+  expect(JSON.stringify(whatsappSummarySource(withEmptyReply))).toBe(JSON.stringify(original));
   expect(projectSummarySource(withReply)).toEqual(projectSummarySource(original));
   expect(withReply.replyText).toBe('Actual reply');
 });

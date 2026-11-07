@@ -95,7 +95,8 @@ export interface WhatsAppMessage {
 export function whatsappSummarySource(message: WhatsAppMessage): WhatsAppMessage {
   if (
     message.replyText != null &&
-    (message.replyText === '' || !message.text?.includes(message.replyText))
+    message.replyText !== '' &&
+    !message.text?.includes(message.replyText)
   ) {
     return message;
   }
