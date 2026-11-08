@@ -46,6 +46,7 @@ import type { LeafFeatureDependencies } from '../features/permissions';
 import type { PrivateEmailSenderDependencies } from '../email/sender';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { FilexDependencies, FilexActorRequest } from '../filex';
+import type { PrivateEmailInitialAssistant } from '../email/initial';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
 import type { VoiceConversationIdentity } from '../../voice/http';
 import type { CapabilityResolver } from '../capabilities/catalog';
@@ -424,7 +425,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   ) => Promise<boolean>;
   admitPrivateEmailFirstTurn: (
     request: Request,
-    input: {
+    input: PrivateEmailInitialAssistant & {
       projectId: string;
       conversationId: string;
       clientRequestId: string;

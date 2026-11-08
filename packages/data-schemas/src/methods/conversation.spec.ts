@@ -162,6 +162,63 @@ describe('Conversation Operations', () => {
   });
 
   describe('saveConvo', () => {
+    it('creates an owner-only private native-assistant shell and rejects mixed-endpoint reuse', async () => {
+      const tenantId = 'email-native-tenant';
+      await tenantStorage.run({ tenantId, userId: mockCtx.userId }, async () => {
+        await Conversation.init();
+        const project = await ChatProject.create({ user: mockCtx.userId, name: 'Private Email' });
+        const scope = {
+          tenantId,
+          userId: mockCtx.userId,
+          projectId: String(project._id),
+          conversationId: uuidv4(),
+          endpoint: EModelEndpoint.openAI,
+          initialAgentId: null,
+          admissionId: 'd'.repeat(64),
+          interfaceConfig: { retentionMode: RetentionMode.ALL },
+        };
+        await expect(methods.createPrivateEmailConversation(scope)).resolves.toMatchObject({
+          ok: true,
+        });
+        await expect(methods.createPrivateEmailConversation(scope)).resolves.toMatchObject({
+          ok: true,
+        });
+        const shell = await Conversation.findOne({ conversationId: scope.conversationId })
+          .select('+privateEmailProtected +initial_agent_id')
+          .lean<IConversation>();
+        expect(shell).toMatchObject({
+          endpoint: 'openAI',
+          initial_agent_id: null,
+          privateEmailProtected: true,
+          user: scope.userId,
+        });
+        await expect(
+          methods.createPrivateEmailConversation({ ...scope, endpoint: 'agents' }),
+        ).resolves.toMatchObject({ ok: false, code: 'CONFLICT' });
+        for (const override of [
+          { endpoint: 'anthropic' },
+          { initialAgentId: 'agent_client' },
+          { userId: 'other-user' },
+        ]) {
+          await expect(
+            methods.createPrivateEmailConversation({
+              ...scope,
+              conversationId: uuidv4(),
+              ...override,
+            }),
+          ).resolves.toMatchObject({ ok: false, code: 'DENIED' });
+        }
+        const ordinary = uuidv4();
+        await saveConvo(
+          { userId: scope.userId },
+          { conversationId: ordinary, endpoint: scope.endpoint, chatProjectId: scope.projectId },
+        );
+        await expect(
+          methods.createPrivateEmailConversation({ ...scope, conversationId: ordinary }),
+        ).resolves.toMatchObject({ ok: false, code: 'CONFLICT' });
+      });
+    });
+
     it('creates a private Email conversation through the standard project and retention path', async () => {
       const tenantId = 'email-tenant';
       await tenantStorage.run({ tenantId, userId: mockCtx.userId }, async () => {

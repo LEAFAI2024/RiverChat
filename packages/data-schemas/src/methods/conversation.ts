@@ -4821,7 +4821,8 @@ export function createConversationMethods(
       !conversationId ||
       conversationId.trim() !== conversationId ||
       !isValidObjectIdString(projectId) ||
-      endpoint !== 'agents' ||
+      (endpoint !== 'agents' && endpoint !== 'openAI') ||
+      (endpoint === 'openAI' && initialAgentId !== null) ||
       !interfaceConfig ||
       !/^[a-f0-9]{64}$/.test(admissionId) ||
       isForcedTemporaryRetention(interfaceConfig.retentionMode) ||

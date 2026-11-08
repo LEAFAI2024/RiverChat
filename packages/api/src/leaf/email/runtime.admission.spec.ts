@@ -1,3 +1,4 @@
+import { encodeEphemeralAgentId } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import { getLeafRequestSessionId } from '../login/session';
 import { createLeafPrivateEmailRuntime } from './runtime';
@@ -17,10 +18,12 @@ function makeRuntime(allowed = true, createFailure?: Error) {
     return { ok: true as const, shellId: 'shell-1' };
   });
   const authorizeResponse = jest.fn(async () => undefined);
-  const resolveAdmissionScope = jest.fn(async () => ({
-    groupId: '772',
-    mailboxId: 'b'.repeat(24),
-  }));
+  const resolveAdmissionScope = jest.fn(
+    async (): Promise<{ groupId: string; mailboxId: string } | null> => ({
+      groupId: '772',
+      mailboxId: 'b'.repeat(24),
+    }),
+  );
   const authorizeAdmission = jest.fn(async () => allowed);
   const runtime = createLeafPrivateEmailRuntime({
     admissionKey: Buffer.alloc(32, 7),
@@ -81,7 +84,8 @@ const input = {
   conversationId: '64b000000000000000000002',
   clientRequestId: 'request-1',
   claimToken: 'claim-1',
-  initialAgentId: 'assistant-1',
+  initialAgentId: 'agent_assistant1',
+  assistant: { id: 'agent_assistant1', provider: 'openAI', model: 'gpt-6-luna' },
   endpoint: 'agents',
   interfaceConfig: {},
   ownsClaim: async () => true,
@@ -141,3 +145,136 @@ it('returns an uncertain result when admission scope lookup fails', async () => 
   expect(createConversation).not.toHaveBeenCalled();
   expect(request.privateEmailContentRead).not.toBe(true);
 });
+
+const defaultAssistant = {
+  ...input,
+  endpoint: 'openAI',
+  initialAgentId: null,
+  spec: 'leaf-assistant',
+  modelSpecs: {
+    enforce: true,
+    prioritize: true,
+    list: [
+      {
+        name: 'leaf-assistant',
+        label: 'LEAF Assistant',
+        preset: { endpoint: 'openAI', model: 'gpt-6-luna' },
+      },
+    ],
+  },
+  assistant: {
+    id: encodeEphemeralAgentId({
+      endpoint: 'openAI',
+      model: 'gpt-6-luna',
+      sender: 'LEAF Assistant',
+    }),
+    provider: 'openAI',
+    model: 'gpt-6-luna',
+  },
+};
+
+it('admits the enforced default native assistant before marking the first turn private', async () => {
+  const { runtime, request, createConversation } = makeRuntime();
+  expect(request.privateEmailContentRead).not.toBe(true);
+  await expect(runtime.admitFirstTurn(request, defaultAssistant)).resolves.toEqual({ ok: true });
+  expect(createConversation).toHaveBeenCalledWith(
+    expect.objectContaining({ endpoint: 'openAI', initialAgentId: null }),
+  );
+  expect(request.privateEmailContentRead).toBe(true);
+});
+
+it.each([
+  { assistant: undefined },
+  { modelSpecs: undefined },
+  { spec: 'other' },
+  { endpoint: 'anthropic' },
+  { initialAgentId: 'agent_client' },
+  { modelSpecs: { ...defaultAssistant.modelSpecs, enforce: false } },
+  { modelSpecs: { enforce: true, prioritize: true, list: [] } },
+  {
+    modelSpecs: {
+      enforce: true,
+      prioritize: true,
+      list: [
+        {
+          ...defaultAssistant.modelSpecs.list[0],
+          preset: { endpoint: 'openAI', model: 'gpt-6-luna', agent_id: 'agent_saved' },
+        },
+      ],
+    },
+  },
+  { assistant: { ...defaultAssistant.assistant, provider: 'anthropic' } },
+  { assistant: { ...defaultAssistant.assistant, model: 'other' } },
+  { assistant: { ...defaultAssistant.assistant, id: 'agent_saved' } },
+  { assistant: { ...defaultAssistant.assistant, id: 'openAI__other' } },
+])(
+  'rejects an unverified default assistant without looking up or creating a shell: %j',
+  async (override) => {
+    const { runtime, request, createConversation, resolveAdmissionScope } = makeRuntime();
+    await expect(
+      runtime.admitFirstTurn(request, { ...defaultAssistant, ...override }),
+    ).resolves.toEqual({ ok: false, code: 'EMAIL_ACCESS_DENIED' });
+    expect(createConversation).not.toHaveBeenCalled();
+    expect(resolveAdmissionScope).not.toHaveBeenCalled();
+    expect(request.privateEmailContentRead).not.toBe(true);
+  },
+);
+
+it('keeps Group denial and lost claim protection for the default assistant', async () => {
+  const denied = makeRuntime(false);
+  await expect(denied.runtime.admitFirstTurn(denied.request, defaultAssistant)).resolves.toEqual({
+    ok: false,
+    code: 'EMAIL_ACCESS_DENIED',
+  });
+  expect(denied.createConversation).not.toHaveBeenCalled();
+  const lost = makeRuntime();
+  await expect(
+    lost.runtime.admitFirstTurn(lost.request, {
+      ...defaultAssistant,
+      ownsClaim: async () => false,
+    }),
+  ).resolves.toEqual({ ok: false, code: 'EMAIL_GENERATION_CLAIM_LOST' });
+  expect(lost.createConversation).not.toHaveBeenCalled();
+  expect(lost.request.privateEmailContentRead).not.toBe(true);
+});
+
+it.each([
+  { assistant: undefined },
+  { initialAgentId: null },
+  { assistant: { id: 'agent_other', provider: 'openAI', model: 'gpt-6-luna' } },
+  { assistant: { id: 'agent_assistant1', provider: 'openAI' } },
+])(
+  'rejects a persisted-agent route without matching server-loaded identity: %j',
+  async (override) => {
+    const { runtime, request, createConversation } = makeRuntime();
+    await expect(runtime.admitFirstTurn(request, { ...input, ...override })).resolves.toEqual({
+      ok: false,
+      code: 'EMAIL_ACCESS_DENIED',
+    });
+    expect(createConversation).not.toHaveBeenCalled();
+    expect(request.privateEmailContentRead).not.toBe(true);
+  },
+);
+
+it.each(['other-user', 'other-tenant', 'missing-mailbox', 'mailbox-changed', 'group-changed'])(
+  'rejects native first-turn scope %s before creating a shell',
+  async (mismatch) => {
+    const { runtime, request, createConversation, resolveAdmissionScope } = makeRuntime();
+    if (mismatch === 'other-user')
+      request.user = { ...request.user, _id: 'other-user' } as typeof request.user;
+    if (mismatch === 'other-tenant')
+      request.user = { ...request.user, tenantId: 'other-tenant' } as typeof request.user;
+    if (mismatch === 'missing-mailbox') resolveAdmissionScope.mockResolvedValue(null);
+    if (mismatch === 'mailbox-changed')
+      resolveAdmissionScope
+        .mockResolvedValueOnce({ groupId: '772', mailboxId: 'b'.repeat(24) })
+        .mockResolvedValue({ groupId: '772', mailboxId: 'c'.repeat(24) });
+    if (mismatch === 'group-changed')
+      resolveAdmissionScope
+        .mockResolvedValueOnce({ groupId: '772', mailboxId: 'b'.repeat(24) })
+        .mockResolvedValue({ groupId: '773', mailboxId: 'b'.repeat(24) });
+    expect((await runtime.admitFirstTurn(request, defaultAssistant)).ok).toBe(false);
+    expect(createConversation).not.toHaveBeenCalled();
+    expect(request.privateEmailContentRead).not.toBe(true);
+  },
+);

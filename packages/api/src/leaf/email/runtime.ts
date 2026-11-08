@@ -14,6 +14,7 @@ import type { PrivateEmailFirstTurnAdmissionScope } from './admission';
 import type { PrivateEmailAssistantPort } from './assistantTools';
 import type { PrivateEmailDraftAssistantPort } from './draftMcp';
 import type { PrivateEmailSendAssistantPort } from './sendMcp';
+import type { PrivateEmailInitialAssistant } from './initial';
 import type { PrivateEmailHostOptions } from './hostOptions';
 import type { LeafLoginBridge } from '../login/bridge';
 import type { PrivateEmailActor } from './private';
@@ -28,6 +29,7 @@ import { createPrivateEmailDraftRequestPort } from './draftRequest';
 import { createPrivateEmailAttachmentService } from './attachment';
 import { createPrivateEmailConnectRouter } from './connectHttp';
 import { createPrivateEmailSendBridge } from './sendBridge';
+import { isPrivateEmailInitialAssistant } from './initial';
 import { createPrivateMailboxConnector } from './connect';
 import { createPrivateDraftBridge } from './draftBridge';
 import { FoundationError } from '../foundation/types';
@@ -128,7 +130,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   ) => PrivateEmailAssistantPort | undefined;
   admitFirstTurn: (
     request: Request,
-    input: {
+    input: PrivateEmailInitialAssistant & {
       projectId: string;
       conversationId: string;
       clientRequestId: string;
@@ -315,7 +317,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   };
   const admitFirstTurn = async (
     request: Request,
-    input: {
+    input: PrivateEmailInitialAssistant & {
       projectId: string;
       conversationId: string;
       clientRequestId: string;
@@ -334,7 +336,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
       !resolveAdmissionScope ||
       !authorizeAdmission ||
       !isOwnerPrivateConversation ||
-      input.endpoint !== 'agents'
+      !isPrivateEmailInitialAssistant(input)
     )
       return { ok: false as const, code: 'EMAIL_ACCESS_DENIED' as const };
     let result;

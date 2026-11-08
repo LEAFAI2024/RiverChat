@@ -1593,8 +1593,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       ownedIdempotencyClaim?.claimToken &&
       typeof clientRequestId === 'string' &&
       typeof projectContext?.projectId === 'string' &&
-      interfaceConfig != null &&
-      endpointOption.endpoint === 'agents';
+      interfaceConfig != null;
     if (!canAdmit) {
       let claimReleased = true;
       if (ownedIdempotencyClaim) {
@@ -1636,7 +1635,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         conversationId,
         clientRequestId,
         claimToken: ownedIdempotencyClaim.claimToken,
-        initialAgentId: endpointOption.agent_id ?? req.body?.agent_id ?? null,
+        initialAgentId: endpointOption.agent_id ?? null,
+        assistant: await endpointOption.agent,
+        modelSpecs: req.config.modelSpecs,
+        spec: endpointOption.spec,
         endpoint: endpointOption.endpoint,
         interfaceConfig,
         ownsClaim: (scope) =>
