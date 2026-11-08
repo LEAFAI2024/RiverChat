@@ -254,6 +254,11 @@ export function buildTurn({
     convo,
     chatProjectId ? { chatProjectId } : {},
   ) as TEndpointOption;
+  // LEAF model specs resolve the Master on the server; a persisted saved-agent id
+  // must not turn the next request into an explicit client-side agent selection.
+  if (user?.provider === 'leaf' && conversation?.spec && endpoint === EModelEndpoint.agents) {
+    delete endpointOption.agent_id;
+  }
   if (endpoint !== EModelEndpoint.agents) {
     endpointOption.key = userKey;
     endpointOption.thread_id = thread_id;
