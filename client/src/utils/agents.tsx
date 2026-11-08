@@ -74,7 +74,7 @@ const LazyAgentAvatar = ({
 export const renderAgentAvatar = (
   agent: t.Agent | null | undefined,
   options: {
-    size?: 'icon' | 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+    size?: 'icon' | 'sidebar' | 'xs' | 'sm' | 'md' | 'lg' | 'xl';
     className?: string;
     showBorder?: boolean;
   } = {},
@@ -86,6 +86,7 @@ export const renderAgentAvatar = (
   // Size mappings for responsive design
   const sizeClasses = {
     icon: 'h-5 w-5',
+    sidebar: 'size-7 md:size-9',
     xs: 'h-8 w-8 sm:h-10 sm:w-10',
     sm: 'h-12 w-12 sm:h-14 sm:w-14',
     md: 'h-16 w-16 sm:h-20 sm:w-20 md:h-24 md:w-24',
@@ -95,6 +96,7 @@ export const renderAgentAvatar = (
 
   const iconSizeClasses = {
     icon: 'h-4 w-4',
+    sidebar: 'size-5 md:size-6',
     xs: 'h-5 w-5 sm:h-6 sm:w-6',
     sm: 'h-6 w-6 sm:h-7 sm:w-7',
     md: 'h-6 w-6 sm:h-8 sm:w-8 md:h-10 md:w-10',

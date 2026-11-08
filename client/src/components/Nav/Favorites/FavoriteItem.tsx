@@ -102,7 +102,7 @@ export default function FavoriteItem(props: FavoriteItemProps) {
 
   const renderIcon = () => {
     if (props.type === 'agent') {
-      return renderAgentAvatar(props.item, { size: 'xs', className: 'mr-2 shrink-0' });
+      return renderAgentAvatar(props.item, { size: 'sidebar', className: 'mr-2 shrink-0' });
     }
     if (props.type === 'spec') {
       return (
