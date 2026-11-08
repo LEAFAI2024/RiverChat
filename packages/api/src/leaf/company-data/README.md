@@ -14,10 +14,26 @@ partial or failed read keeps prior rows and cannot become a complete zero.
 `group_id` is the Group selected for the query and local snapshot. The Wiki
 form's owning Group is stored separately as `form_group_id`; a shared form can
 therefore be queried from another Group without rewriting its source ownership.
-Rows whose source owner is absent remain in the restricted raw mirror for
-traceability, but are excluded from AI and Contacts views until ownership can
-be established. Existing rows are not assigned an inferred owner during
-bootstrap.
+A known owner must match the query Group or the source must explicitly list the
+query Group in `shared_with_groups`. A form with no reported owner is accepted
+only when `shared_with_groups` explicitly lists the query Group. Its original
+owner remains null; the query Group is not substituted as the form owner.
+Submission envelopes must filter by that exact query Group, and every returned
+submission must carry that exact `group_id`. Ownerless shared forms and their
+submissions remain Group-scoped in the raw catalog/SQL snapshot. They are not
+used to infer an original owner, and normalized Contacts/company projections
+continue to require a known form owner. Existing rows are not assigned an
+inferred owner during bootstrap.
+
+Wiki also returns `visible_to_roles`. RiverChat has no verified mapping from
+those source role IDs to the authenticated session's roles, and the Wiki
+contract for an empty list has not been established. The company-form reader
+therefore fails closed for every supported company form unless a caller
+supplies a verified source-role authorization check; the production runtime
+currently supplies none. For Group 764, this stops before form-schema or
+submission reads, so the source forms are not yet available to Contacts or
+assistant SQL. Do not describe this source as synced or demo-ready until the
+role mapping and per-user SQL authorization are implemented and verified.
 
 The assistant uses the existing `leaf_query_local_work_sql` entry point with
 `sources: ["company_data"]`; this does not add one MCP tool per form. PostgreSQL

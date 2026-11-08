@@ -119,8 +119,7 @@ function validEnvelope(row: Record<string, unknown>, groupId: string): boolean {
 
 function visibleToGroup(form: Record<string, unknown>, groupId: string): boolean {
   if (sourceGroupId(form.group_id) === groupId) return true;
-  if (!isBlankGroup(form.group_id) && !Array.isArray(form.shared_with_groups)) return false;
-  if (!Array.isArray(form.shared_with_groups)) return isBlankGroup(form.group_id);
+  if (!Array.isArray(form.shared_with_groups)) return false;
   return form.shared_with_groups.some((value) => {
     if (typeof value === 'string' || typeof value === 'number')
       return sourceGroupId(value) === groupId;
@@ -163,6 +162,7 @@ export class LeafCompanyFormClient {
     endpoint: string,
     private readonly token: () => string | undefined,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly canReadSourceRoles: (roleIds: string[]) => boolean = () => false,
   ) {
     try {
       this.endpoint = new URL(endpoint);
@@ -287,6 +287,21 @@ export class LeafCompanyFormClient {
       if (!title || !threadId || !formId || formGroupId === undefined || count === undefined)
         throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
       const kind = title ? kindForTitle(title) : undefined;
+      const sourceRoleValues = Array.isArray(listed.visible_to_roles)
+        ? listed.visible_to_roles.map(sourceId)
+        : undefined;
+      const sourceRoleIds = sourceRoleValues?.filter(
+        (roleId): roleId is string => roleId !== undefined,
+      );
+      // Wiki role IDs have no verified RiverChat mapping; deny by default. An empty
+      // source list is not treated as public without a documented contract either.
+      if (
+        kind &&
+        (!sourceRoleValues ||
+          sourceRoleIds.length !== sourceRoleValues.length ||
+          !this.canReadSourceRoles(sourceRoleIds))
+      )
+        throw new FoundationError('WIKI_FORM_ROLE_ACCESS_UNVERIFIED');
       const detailResponse = await this.call('sop_smartio_get_form', {
         thread_id: threadId,
         form_id: formId,
@@ -371,7 +386,7 @@ export class LeafCompanyFormClient {
         const submittedAt = requiredText(row.submitted_at);
         const data = objectSchema.safeParse(row.data);
         if (
-          !matchesScopedGroup(row.group_id, groupId) ||
+          sourceGroupId(row.group_id) !== groupId ||
           (row.form_group_id !== undefined &&
             formOwnerGroup(row.form_group_id) !== form.formGroupId) ||
           (row.thread_id !== undefined && sourceId(row.thread_id) !== form.threadId) ||

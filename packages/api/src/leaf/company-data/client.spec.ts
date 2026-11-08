@@ -18,7 +18,7 @@ function createFetch(responses: unknown[]) {
             status: 200,
             group_id: request.params.arguments.group_id,
             count: response.length,
-            forms: response,
+            forms: response.map((form) => ({ visible_to_roles: [], ...form })),
           };
         } else if (request.params.name === 'sop_smartio_list_submissions') {
           result = {
@@ -48,7 +48,13 @@ function createFetch(responses: unknown[]) {
 }
 
 function formsEnvelope(forms: unknown[], groupId: string | number = 764, count = forms.length) {
-  return { ok: true, status: 200, group_id: groupId, count, forms };
+  return {
+    ok: true,
+    status: 200,
+    group_id: groupId,
+    count,
+    forms: forms.map((form) => ({ visible_to_roles: [], ...(form as Record<string, unknown>) })),
+  };
 }
 
 function submissionsEnvelope(
@@ -137,6 +143,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     const snapshot = await client.readGroup('764');
@@ -173,11 +180,12 @@ describe('LeafCompanyFormClient', () => {
     expect(calls[4].args).toMatchObject({ group_id: '764', include_data: true, limit: 200 });
   });
 
-  test('uses the requested Group filter when form and submission rows omit Group metadata', async () => {
+  test('requires explicit form sharing and submitter Group when source owners are absent', async () => {
     const { fetchImpl, calls } = createFetch([
       [
         {
           group_id: '',
+          shared_with_groups: ['764'],
           thread_id: 'vendor-thread',
           form_id: 'vendor-form',
           title: 'Vendor Staff Registration Form',
@@ -185,6 +193,7 @@ describe('LeafCompanyFormClient', () => {
         },
         {
           group_id: null,
+          shared_with_groups: ['764'],
           thread_id: 'hours-thread',
           form_id: 'hours-form',
           title: 'Business Operating Hours Form',
@@ -195,7 +204,7 @@ describe('LeafCompanyFormClient', () => {
       [{ group_id: null, thread_id: 'hours-thread', form_id: 'hours-form', fields: [] }],
       [
         {
-          group_id: '',
+          group_id: '764',
           thread_id: 'vendor-thread',
           form_id: 'vendor-form',
           submission_id: 'vendor-submission',
@@ -205,7 +214,7 @@ describe('LeafCompanyFormClient', () => {
       ],
       [
         {
-          group_id: null,
+          group_id: '764',
           form_group_id: '',
           thread_id: 'hours-thread',
           form_id: 'hours-form',
@@ -219,6 +228,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     const snapshot = await client.readGroup('764');
@@ -280,6 +290,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).resolves.toMatchObject({
@@ -307,6 +318,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).resolves.toMatchObject({
@@ -347,6 +359,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).resolves.toMatchObject({
@@ -392,6 +405,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -430,6 +444,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -466,6 +481,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -501,6 +517,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -542,6 +559,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).resolves.toMatchObject({
@@ -552,6 +570,101 @@ describe('LeafCompanyFormClient', () => {
       submissions: [{ groupId: '764', formGroupId: null, recordStatus: 'preview' }],
     });
     expect(calls[2].args.group_id).toBe('764');
+  });
+
+  test('rejects a null-owner form unless the source explicitly shares it with the requested Group', async () => {
+    const { fetchImpl } = createFetch([
+      [
+        {
+          group_id: null,
+          thread_id: 'vendor-thread',
+          form_id: 'vendor-form',
+          label: 'Vendor Staff Registration Form',
+          submission_count: 0,
+        },
+      ],
+    ]);
+    const client = new LeafCompanyFormClient(
+      'https://doc.leaf.com.my/api/ai/sop/mcp',
+      () => 'test-token',
+      fetchImpl,
+      () => true,
+    );
+
+    await expect(client.readGroup('764')).rejects.toMatchObject({
+      code: 'WIKI_FORM_INVENTORY_INCOMPLETE',
+    });
+  });
+
+  test.each([{ visibleToRoles: [] }, { visibleToRoles: ['72731'] }])(
+    'fails closed for source role visibility $visibleToRoles before reading schema or answers',
+    async ({ visibleToRoles }) => {
+      const { fetchImpl, calls } = createFetch([
+        [
+          {
+            group_id: null,
+            shared_with_groups: ['764'],
+            thread_id: 'vendor-thread',
+            form_id: 'vendor-form',
+            title: 'Vendor Staff Registration Form',
+            submission_count: 6,
+            visible_to_roles: visibleToRoles,
+          },
+        ],
+      ]);
+      const client = new LeafCompanyFormClient(
+        'https://doc.leaf.com.my/api/ai/sop/mcp',
+        () => 'test-token',
+        fetchImpl,
+      );
+
+      await expect(client.readGroup('764')).rejects.toMatchObject({
+        code: 'WIKI_FORM_ROLE_ACCESS_UNVERIFIED',
+      });
+      expect(calls.map(({ name }) => name)).toEqual(['sop_smartio_list_forms']);
+    },
+  );
+
+  test('rejects a scoped submission row without an explicit submitter Group', async () => {
+    const { fetchImpl } = createFetch([
+      [
+        {
+          group_id: null,
+          shared_with_groups: ['764'],
+          thread_id: 'vendor-thread',
+          form_id: 'vendor-form',
+          label: 'Vendor Staff Registration Form',
+          submission_count: 1,
+        },
+      ],
+      [{ thread_id: 'vendor-thread', form_id: 'vendor-form', fields: [] }],
+      {
+        ok: true,
+        status: 200,
+        count: 1,
+        filters: { group_id: '764' },
+        submissions: [
+          {
+            group_id: null,
+            id: 'submission-without-owner',
+            submitted_at: '2026-10-16T11:46:09+08:00',
+            source: 'form-preview',
+            platform: 'form-preview',
+            data: { example: 'preview' },
+          },
+        ],
+      },
+    ]);
+    const client = new LeafCompanyFormClient(
+      'https://doc.leaf.com.my/api/ai/sop/mcp',
+      () => 'test-token',
+      fetchImpl,
+      () => true,
+    );
+
+    await expect(client.readGroup('764')).rejects.toMatchObject({
+      code: 'WIKI_FORM_SCOPE_NOT_VERIFIED',
+    });
   });
 
   test('rejects a null-owner form not explicitly shared with the requested Group', async () => {
@@ -571,6 +684,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
     await expect(client.readGroup('764')).rejects.toMatchObject({
       code: 'WIKI_FORM_INVENTORY_INCOMPLETE',
@@ -596,6 +710,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
     await expect(client.readGroup('764')).rejects.toMatchObject({
       code: 'WIKI_FORM_SCOPE_NOT_VERIFIED',
@@ -618,6 +733,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -639,6 +755,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -664,6 +781,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).resolves.toMatchObject({
@@ -686,6 +804,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -702,6 +821,7 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => undefined,
       fetchImpl,
+      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({

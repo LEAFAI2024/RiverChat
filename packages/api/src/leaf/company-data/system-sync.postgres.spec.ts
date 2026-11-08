@@ -387,6 +387,7 @@ integration('Wiki company form sync in isolated PostgreSQL', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'synthetic-token',
       fetchImpl,
+      () => true,
     );
     const pipeline = new LeafCompanyFormSync(pool, tenantId, sourceClient);
     await expect(pipeline.syncGroup('764')).resolves.toBe('completed');
@@ -409,7 +410,7 @@ integration('Wiki company form sync in isolated PostgreSQL', () => {
 
   const liveSource = process.env.LEAF_COMPANY_FORM_LIVE_TEST === '1' ? describe : describe.skip;
   liveSource('live Wiki source', () => {
-    test('syncs the live Hillcrest Wiki source into an isolated PostgreSQL database', async () => {
+    test('fails closed until live Wiki source roles are mapped to RiverChat access', async () => {
       const token = process.env.LEAF_COMPANY_FORM_LIVE_TOKEN;
       if (!token) throw new Error('LIVE_WIKI_TEST_TOKEN_REQUIRED');
       const sourceClient = new LeafCompanyFormClient(
@@ -417,35 +418,19 @@ integration('Wiki company form sync in isolated PostgreSQL', () => {
         () => token,
       );
       const pipeline = new LeafCompanyFormSync(pool, tenantId, sourceClient);
-      const status = await pipeline.syncGroup('764');
-      if (status !== 'completed') {
-        const failure = await pool.query<{ error_code: string | null }>(
-          `SELECT error_code FROM leaf_foundation.application_form_sync_runs
-           WHERE tenant_id=$1 AND group_id=$2 ORDER BY started_at DESC LIMIT 1`,
-          [tenantId, '764'],
-        );
-        throw new Error(
-          `LIVE_WIKI_SYNC_${status.toUpperCase()}: ${failure.rows[0]?.error_code ?? 'NO_CODE'}`,
-        );
-      }
-      const result = await pool.query<{ count: string }>(
-        `SELECT count(*) AS count FROM leaf_foundation.application_form_catalog
+      await expect(pipeline.syncGroup('764')).resolves.toBe('failed');
+      const failure = await pool.query<{ error_code: string | null }>(
+        `SELECT error_code FROM leaf_foundation.application_form_sync_runs
+         WHERE tenant_id=$1 AND group_id=$2 ORDER BY started_at DESC LIMIT 1`,
+        [tenantId, '764'],
+      );
+      expect(failure.rows[0]?.error_code).toBe('WIKI_FORM_ROLE_ACCESS_UNVERIFIED');
+      const submissions = await pool.query<{ count: string }>(
+        `SELECT count(*) AS count FROM leaf_foundation.application_form_submissions
          WHERE tenant_id=$1 AND group_id=$2 AND active=true`,
         [tenantId, '764'],
       );
-      expect(Number(result.rows[0].count)).toBeGreaterThan(0);
-      const counts = await pool.query<{ total: string; preview: string }>(
-        `SELECT count(*) AS total, count(*) FILTER (WHERE record_status='preview') AS preview
-         FROM leaf_foundation.application_form_submissions
-         WHERE tenant_id=$1 AND group_id=$2 AND active=true`,
-        [tenantId, '764'],
-      );
-      process.stdout.write(
-        `Hillcrest isolated sync: forms=${result.rows[0].count} submissions=${counts.rows[0].total} previews=${counts.rows[0].preview}\n`,
-      );
-      await expect(pipeline.exportForSql('764')).rejects.toMatchObject({
-        code: 'WIKI_FORM_VISIBILITY_NOT_VERIFIED',
-      });
+      expect(Number(submissions.rows[0].count)).toBe(0);
     }, 120_000);
   });
 });
