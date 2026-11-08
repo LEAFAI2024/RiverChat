@@ -109,6 +109,7 @@ export interface WorkCategorySearchResult {
     mainCategoryName: string;
     name: string;
     sourceGroupId: string;
+    sourceScope: 'shared' | 'group';
     isObsolete: boolean;
     categoryCode?: JsonValue;
     baselineRui?: JsonValue;
@@ -142,6 +143,10 @@ const cursorSchema = z.object({
 });
 
 type WorkCategoryCursor = z.infer<typeof cursorSchema>;
+
+export function getWorkCategorySourceScope(sourceGroupId: string): 'shared' | 'group' {
+  return sourceGroupId === '0' ? 'shared' : 'group';
+}
 
 function readCursor(value: string, groupId: string, query: string | undefined): WorkCategoryCursor {
   let decoded: unknown;
@@ -341,6 +346,7 @@ export class LeafWorkCategoryCatalog {
           mainCategoryName: record.mainCategoryName,
           name: record.name,
           sourceGroupId: record.sourceGroupId,
+          sourceScope: getWorkCategorySourceScope(record.sourceGroupId),
           isObsolete: record.isObsolete,
           ...(asJsonValue(payload?.category_code) !== undefined
             ? { categoryCode: asJsonValue(payload?.category_code) }

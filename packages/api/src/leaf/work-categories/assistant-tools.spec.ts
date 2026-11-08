@@ -13,7 +13,8 @@ describe('PMS work category assistant tool', () => {
           mainCategoryId: 12,
           mainCategoryName: 'Maintenance',
           name: 'Plumbing',
-          sourceGroupId: '764',
+          sourceGroupId: '0',
+          sourceScope: 'shared',
           isObsolete: false,
         },
       ],
@@ -58,6 +59,7 @@ describe('PMS work category assistant tool', () => {
       mainCategoryName: 'Maintenance',
       name: `Maintenance plumbing ${String(index + 1).padStart(3, '0')}`,
       sourceGroupId: '764',
+      sourceScope: 'group' as const,
       isObsolete: false,
     }));
     const result = {

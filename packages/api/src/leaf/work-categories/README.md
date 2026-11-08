@@ -15,6 +15,10 @@ Order read capability, the authorized conversation Group, and the specific PMS
 category permission. The local search returns main categories and
 subcategories with their PMS IDs, parent ID, source Group, obsolete flag,
 source hash/read time, and available source metadata.
+Each result also reports `sourceScope`: `shared` when the official source
+`id_group` is `0`, or `group` when it matches the requested Group. The
+requested Group identifies the mirror context; it does not redefine the
+source category's scope.
 
 The first search fetches a snapshot when none exists. Snapshots refresh after
 24 hours. If a refresh fails because the MCP transport is unavailable, an
