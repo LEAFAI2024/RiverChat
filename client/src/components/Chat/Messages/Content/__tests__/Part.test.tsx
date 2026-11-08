@@ -216,6 +216,21 @@ describe('Part tool renderer selection', () => {
     expect(screen.queryByTestId('tool-call')).not.toBeInTheDocument();
   });
 
+  it('keeps failed report results on the generic failure disclosure', () => {
+    const part = toolCallPart('leaf_generate_report') as Extract<
+      TMessageContentParts,
+      { type: typeof ContentTypes.TOOL_CALL }
+    >;
+    Object.assign(part[ContentTypes.TOOL_CALL], {
+      output: JSON.stringify({ success: false, code: 'REPORT_JOB_FAILED' }),
+      runStepStatus: 'failed',
+    });
+
+    renderPart(part);
+
+    expect(screen.getByTestId('tool-call')).toHaveAttribute('data-run-step-status', 'failed');
+  });
+
   it('routes edit_file calls through the file-authoring renderer', () => {
     renderPart(
       toolCallPart(

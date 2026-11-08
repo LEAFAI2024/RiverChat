@@ -44,6 +44,7 @@ import {
 } from '~/utils';
 import { isCompanyWhatsAppTool } from '~/components/Chat/approval/whatsapp';
 import WhatsAppReceipt from '~/components/Chat/approval/Receipt';
+import { parseLeafReportResult } from './Parts/ReportResult';
 import BackgroundTaskCall from './Parts/BackgroundTaskCall';
 import { getAskUserQuestionPart } from '~/utils/approval';
 import AskUserQuestionCall from './AskUserQuestionCall';
@@ -408,6 +409,18 @@ const renderDefaultTool: ToolRenderer = ({
     toolExecutionDurationMs={toolCall.toolExecutionDurationMs}
   />
 );
+
+const renderLeafReport: ToolRenderer = (props) => {
+  const report = parseLeafReportResult(props.toolCall.output);
+  if (!report) {
+    return renderDefaultTool(props);
+  }
+  // Successful reports are hoisted by ContentParts so they remain visible
+  // when the surrounding tool activity group is collapsed.
+  return null;
+};
+
+tools.leaf_generate_report = renderLeafReport;
 
 /** Calls a name alone cannot route: programmatic bash by its arguments, handoffs by prefix. */
 const matchTool = ({ name, args }: AgentToolCall): ToolRenderer | undefined => {

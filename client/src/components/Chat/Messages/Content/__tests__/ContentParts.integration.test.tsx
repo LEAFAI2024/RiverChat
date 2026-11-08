@@ -189,6 +189,17 @@ jest.mock('../MemoryArtifacts', () => ({
   default: () => <div data-testid="memory-artifacts" />,
 }));
 
+jest.mock('../Parts/ReportResult', () => {
+  const actual = jest.requireActual('../Parts/ReportResult');
+  return {
+    ...actual,
+    __esModule: true,
+    default: ({ report }: { report: { markdown: string } }) => (
+      <section data-testid="report-result">{report.markdown}</section>
+    ),
+  };
+});
+
 jest.mock('../WebSearch', () => ({
   __esModule: true,
   default: ({ attachments }: { attachments?: TAttachment[] }) => (
@@ -1305,6 +1316,32 @@ describe('ContentParts: synthesized activity folds', () => {
 
   const TICKER = 'Confirmed the fix';
   const FIRST = 'Found 43 available GitHub tools';
+
+  const reportCall = (): TMessageContentParts =>
+    ({
+      type: ContentTypes.TOOL_CALL,
+      [ContentTypes.TOOL_CALL]: {
+        id: 'report-1',
+        name: 'leaf_generate_report',
+        args: '{}',
+        output: JSON.stringify({
+          success: true,
+          markdown: '# Synthetic report body',
+          markdownUrl: 'https://reports.example.test/daily.md',
+          pdfUrl: 'https://reports.example.test/daily.pdf',
+        }),
+      },
+    }) as unknown as TMessageContentParts;
+
+  it('keeps a successful report readable outside a collapsed activity group in history', () => {
+    renderContentParts({ ...baseProps, content: [reportCall(), makeMcpToolCall('other')] });
+
+    expect(screen.getByTestId('report-result')).toHaveTextContent('# Synthetic report body');
+    expect(screen.getByRole('button', { name: /^Ran 2 actions/ })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+  });
 
   const labeledRun = () => [
     makeMcpToolCall('t1'),

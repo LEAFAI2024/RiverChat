@@ -36,6 +36,7 @@ import WorkspaceChanges, { partitionWorkspaceChanges } from './Parts/WorkspaceCh
 import { MCPAppSuppressionContext, MCPAppViews } from '~/components/MCPUIResource';
 import { ParallelContentRenderer, type PartWithIndex } from './ParallelContent';
 import { isPreviewedToolCallPart, PreviewedToolCallPart } from './hydration';
+import ReportResult, { parseLeafReportResult } from './Parts/ReportResult';
 import { MediaContext, MessageContext, SearchContext } from '~/Providers';
 import MemoryArtifacts, { hasMemoryArtifacts } from './MemoryArtifacts';
 import { hasParallelLanes, parallelLaneGroups } from '~/utils/lanes';
@@ -868,10 +869,29 @@ const ContentPartsBody = memo(function ContentPartsBody({
       }
       if (group.type === 'single') {
         const { part, idx } = group.part;
-        nodes.push(renderPart(part, idx, idx === lastContentIdx));
+        const toolCall = part[ContentTypes.TOOL_CALL] as Agents.ToolCall | undefined;
+        const report =
+          toolCall?.name === 'leaf_generate_report' ? parseLeafReportResult(toolCall.output) : null;
+        nodes.push(
+          report ? (
+            <ReportResult key={`report-${toolCall?.id ?? idx}`} report={report} />
+          ) : (
+            renderPart(part, idx, idx === lastContentIdx)
+          ),
+        );
         return nodes;
       }
       const { groupId } = group;
+      const reports = group.parts.flatMap(({ part, idx }) => {
+        const toolCall = part[ContentTypes.TOOL_CALL] as Agents.ToolCall | undefined;
+        if (toolCall?.name !== 'leaf_generate_report') {
+          return [];
+        }
+        const report = parseLeafReportResult(toolCall.output);
+        return report == null
+          ? []
+          : [<ReportResult key={`report-${toolCall.id ?? idx}`} report={report} />];
+      });
       nodes.push(
         <ToolCallGroup
           key={`tool-group-${groupId}`}
@@ -898,6 +918,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
           parentPhaseOwnsFailurePill={parentPhaseOwnsFailurePill}
         />,
       );
+      nodes.push(...reports);
       return nodes;
     });
 
