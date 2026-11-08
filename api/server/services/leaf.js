@@ -126,6 +126,7 @@ module.exports = createLeafRuntime({
   },
   env: process.env,
   getWhatsAppRuntimeConfig: () => getAppConfig({ baseOnly: true }),
+  getCompanyFormsRuntimeConfig: () => getAppConfig({ baseOnly: true }),
   getFilexRuntimeConfig: () => getAppConfig({ baseOnly: true }),
   privateEmail,
   emailSender: {

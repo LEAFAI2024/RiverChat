@@ -100,3 +100,10 @@ Those records are therefore not accepted as formal operating data. Unit tests
 and source discovery do not establish that the recurring runtime sync has run,
 that the source has since received formal submissions, or that a deployed
 service exposes the new query source.
+
+Scheduled mirror sync can be scoped with `leafCompanyForms.syncGroupIds` in
+`librechat.yaml`. Omitting the setting preserves the existing behavior for all
+eligible Groups; setting it to `['764']` limits scheduled sync to Group 764; an
+empty list disables scheduled sync. This is an operational scope control only:
+it grants no Wiki permission and does not bypass the per-request Group and role
+authorization checks.

@@ -146,6 +146,23 @@ function createFixture(sourceSnapshot = snapshot()) {
 }
 
 describe('system-owned Wiki application form sync', () => {
+  test('limits scheduled sync to configured Groups and rejects malformed Group IDs', async () => {
+    const { sync, queries } = createFixture();
+
+    await expect(sync.dueGroups(['764'])).resolves.toEqual([]);
+    expect(queries.at(-1)?.sql).toContain('m.group_id=ANY($4::text[])');
+    expect(queries.at(-1)?.values).toEqual([
+      'tenant-1',
+      expect.any(Number),
+      expect.any(Number),
+      ['764'],
+    ]);
+
+    await expect(sync.dueGroups([])).resolves.toEqual([]);
+    expect(queries.at(-1)?.values?.[3]).toEqual([]);
+    await expect(sync.dueGroups(['0'])).rejects.toMatchObject({ code: 'INVALID_WIKI_GROUP' });
+  });
+
   test('persists verified Group forms and submissions, including explicitly tagged previews', async () => {
     const { sync, queries } = createFixture();
 

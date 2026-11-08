@@ -4320,6 +4320,22 @@ export const configSchema = z.object({
     })
     .strict()
     .default(() => ({ receiverStaleThresholdMs: 90_000, captureReplyText: false })),
+  /** Optional allowlist for scheduled Wiki company-form sync; omit to preserve all-member behavior. */
+  leafCompanyForms: z
+    .object({
+      /** Omit for all eligible Groups; [] disables scheduled sync; values scope it to explicit Groups. */
+      syncGroupIds: z
+        .array(
+          z
+            .string()
+            .regex(/^[1-9]\d*$/)
+            .refine((value) => Number.isSafeInteger(Number(value))),
+        )
+        .max(500)
+        .optional(),
+    })
+    .strict()
+    .optional(),
   skillDeletion: z
     .object({
       /** Enable only after every server that can write Skill files uses upload intents. */

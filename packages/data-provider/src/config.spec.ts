@@ -156,6 +156,30 @@ describe('LEAF WhatsApp receiver config', () => {
   });
 });
 
+describe('LEAF Company Forms sync config', () => {
+  it('keeps scheduled sync unrestricted by default and accepts explicit Group scopes', () => {
+    expect(configSchema.parse({ version: '1.0' }).leafCompanyForms).toBeUndefined();
+    expect(
+      configSchema.parse({ version: '1.0', leafCompanyForms: { syncGroupIds: ['764'] } })
+        .leafCompanyForms?.syncGroupIds,
+    ).toEqual(['764']);
+    expect(
+      configSchema.parse({ version: '1.0', leafCompanyForms: { syncGroupIds: [] } })
+        .leafCompanyForms?.syncGroupIds,
+    ).toEqual([]);
+  });
+
+  it.each([['0'], ['764x'], ['9007199254740992']])(
+    'rejects invalid scheduled sync Group ID %s',
+    (groupId) => {
+      expect(
+        configSchema.safeParse({ version: '1.0', leafCompanyForms: { syncGroupIds: [groupId] } })
+          .success,
+      ).toBe(false);
+    },
+  );
+});
+
 describe('Notebook daily log schedule config', () => {
   it('defaults to automatic Singapore-time generation and accepts an override', () => {
     expect(configSchema.parse({ version: '1.0' }).notebook.dailyLogSearchCandidates).toBe(90);

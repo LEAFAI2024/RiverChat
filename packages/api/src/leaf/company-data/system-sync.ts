@@ -450,7 +450,10 @@ export class LeafCompanyFormSync {
     }
   }
 
-  async dueGroups(): Promise<string[]> {
+  async dueGroups(groupIds?: readonly string[]): Promise<string[]> {
+    if (groupIds?.some((groupId) => !groupIdSchema.safeParse(groupId).success)) {
+      throw new FoundationError('INVALID_WIKI_GROUP');
+    }
     const result = await this.pool.query<{ group_id: string }>(
       `SELECT group_id FROM (
          SELECT m.group_id,
@@ -459,6 +462,7 @@ export class LeafCompanyFormSync {
          FROM leaf_foundation.memberships m
          WHERE m.tenant_id=$1 AND m.revoked_at IS NULL
            AND m.group_id ~ '^[1-9][0-9]*$'
+           AND ($4::text[] IS NULL OR m.group_id=ANY($4::text[]))
            AND NOT EXISTS (
              SELECT 1 FROM leaf_foundation.application_form_sync_runs r
              WHERE r.tenant_id=m.tenant_id AND r.group_id=m.group_id
@@ -474,14 +478,14 @@ export class LeafCompanyFormSync {
        ) due_groups
        ORDER BY latest_started_at NULLS FIRST, group_id
        LIMIT 10`,
-      [this.tenantId, retryIntervalMs, syncIntervalMs],
+      [this.tenantId, retryIntervalMs, syncIntervalMs, groupIds ?? null],
     );
     return result.rows.map((row) => row.group_id);
   }
 
-  async syncDueGroups(): Promise<void> {
+  async syncDueGroups(groupIds?: readonly string[]): Promise<void> {
     let failed = false;
-    for (const groupId of await this.dueGroups()) {
+    for (const groupId of await this.dueGroups(groupIds)) {
       if (this.stopping) break;
       try {
         const status = await this.syncGroup(groupId);

@@ -304,6 +304,9 @@ export interface LeafRuntimeOptions
   getWhatsAppRuntimeConfig?: () => Promise<{
     config?: { leafWhatsApp?: { receiverStaleThresholdMs?: number } };
   }>;
+  getCompanyFormsRuntimeConfig?: () => Promise<{
+    config?: { leafCompanyForms?: unknown };
+  }>;
   getFilexRuntimeConfig?: () => Promise<{ config?: { filex?: unknown } }>;
   isLeafUser: (request: Request) => boolean;
   getOwnedConversation?: LeafHttpOptions['getOwnedConversation'];
@@ -1224,8 +1227,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     )
       return;
     companyFormSyncRunning = true;
-    companyFormSyncPromise = companyForms
-      .syncDueGroups()
+    companyFormSyncPromise = (async () => {
+      const runtimeConfig = options.getCompanyFormsRuntimeConfig
+        ? await options.getCompanyFormsRuntimeConfig()
+        : undefined;
+      const syncGroupIds = configSchema.shape.leafCompanyForms.parse(
+        runtimeConfig?.config?.leafCompanyForms,
+      )?.syncGroupIds;
+      await companyForms.syncDueGroups(syncGroupIds);
+    })()
       .catch(() => reportFailureSafely(options.reportFailure, 'LEAF_COMPANY_FORM_SYNC_FAILED'))
       .finally(() => {
         companyFormSyncRunning = false;
