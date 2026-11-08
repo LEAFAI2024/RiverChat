@@ -5587,6 +5587,37 @@ describe('AgentClient - titleConvo', () => {
       client.maxContextTokens = 4096;
     });
 
+    it('keeps failed assistant responses out of model input while preserving the history chain', async () => {
+      const rows = [
+        {
+          messageId: 'one',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'First',
+          isCreatedByUser: true,
+        },
+        {
+          messageId: 'two',
+          parentMessageId: 'one',
+          sender: 'AI',
+          text: 'TEST_FAILURE',
+          error: true,
+          isCreatedByUser: false,
+        },
+        {
+          messageId: 'three',
+          parentMessageId: 'two',
+          sender: 'User',
+          text: 'Next',
+          isCreatedByUser: true,
+        },
+      ];
+      const result = await client.buildMessages(rows, 'three', {});
+      expect(result.messages.map((message) => message.messageId)).toEqual(['one', 'three']);
+      expect(JSON.stringify(result.prompt)).not.toContain('TEST_FAILURE');
+      expect(rows).toHaveLength(3);
+    });
+
     it('loads RAG, memory, attachment, and MCP context without serial waits', async () => {
       const ragContext = deferred();
       const memoryContext = deferred();

@@ -160,6 +160,7 @@ export {
   createNotebookDailyRunDay,
   startNotebookDailyScheduler,
 } from './notebook/scheduler';
+export { selectModelHistory } from './agents/historyErrors';
 export type {
   NotebookDailyOwner,
   NotebookDailyRunResult,
