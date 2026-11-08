@@ -72,6 +72,8 @@ async function authenticate(config: FullConfig, user: User) {
     await page.context().addInitScript(() => {
       localStorage.setItem('navVisible', 'true');
       localStorage.setItem('enterToSend', 'true');
+      // Authentication selectors are English, independent of the host browser's locale.
+      localStorage.setItem('lang', 'en');
     });
     console.log('🤖: ✔️  localStorage: set Nav as Visible', storageState);
 
