@@ -13,13 +13,14 @@ const mockChats = jest.fn();
 const mockWhatsAppContacts = jest.fn();
 const mockWhatsAppCompanyContacts = jest.fn();
 const mockLifecycle = jest.fn();
+const mockAuth = jest.fn();
 
 jest.mock('../../../../hooks/useLocalize', () => ({
   __esModule: true,
   default: () => (key: string) => key,
 }));
 jest.mock('../../../../hooks/AuthContext', () => ({
-  useAuthContext: () => ({ user: { id: 'user-1' } }),
+  useAuthContext: () => mockAuth(),
 }));
 jest.mock('../../../../data-provider/Leaf/provider', () => ({
   useOptionalLeafLifecycle: () => mockLifecycle(),
@@ -54,6 +55,11 @@ jest.mock('../../../../data-provider/Leaf/contacts', () => ({
 jest.mock('../../../../data-provider/Leaf/companyContacts', () => ({
   useWhatsAppCompanyContacts: (...args: unknown[]) => mockWhatsAppCompanyContacts(...args),
 }));
+jest.mock('./EmailSearch', () => ({
+  __esModule: true,
+  default: ({ query }: { query: string }) => <output data-testid="email-query">{query}</output>,
+}));
+
 jest.mock('./SearchSourcePreview', () => ({
   __esModule: true,
   default: ({
@@ -126,6 +132,7 @@ function setup(seed?: SelectedReference | SelectedReference[]) {
 }
 
 beforeEach(() => {
+  mockAuth.mockReturnValue({ user: { id: 'user-1' } });
   mockLifecycle.mockReturnValue({
     accountId: 'leaf-account-1',
     context: { data: {}, locked: false },
@@ -809,4 +816,46 @@ test('moves focus and selection across search tabs with arrow keys', () => {
     'aria-selected',
     'true',
   );
+});
+
+test('shares one query with Email in All and preserves it when switching categories', () => {
+  mockAuth.mockReturnValue({ user: { id: 'user-1', provider: 'leaf' } });
+  setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '維修' } });
+  const emailResults = screen.getByTestId('email-query');
+  expect(emailResults).toHaveTextContent('維修');
+  fireEvent.click(screen.getByRole('tab', { name: 'com_ui_email_title' }));
+  expect(screen.getByRole('searchbox')).toHaveValue('維修');
+  expect(screen.getByTestId('email-query')).toBe(emailResults);
+  expect(emailResults).toHaveTextContent('維修');
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Invoice' } });
+  expect(screen.getByTestId('email-query')).toHaveTextContent('Invoice');
+});
+
+test('retries only the failed WhatsApp source while preserving successful contacts', () => {
+  const refetch = jest.fn();
+  mockChats.mockReturnValue({ isLoading: false, error: new Error('read failed'), refetch });
+  mockWhatsAppContacts.mockReturnValue({
+    isLoading: false,
+    data: {
+      pages: [{ items: [{ id: '60123456789@s.whatsapp.net', displayName: 'Available contact' }] }],
+    },
+  });
+  const view = setup();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'contact' } });
+  fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_whatsapp' }));
+  expect(screen.getByText('Available contact')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  expect(refetch).toHaveBeenCalledTimes(1);
+  mockChats.mockReturnValue({ isLoading: true, refetch });
+  view.rerender(
+    <MemoryRouter>
+      <WorkSelectionProvider>
+        <SearchAndAttachDialog open onOpenChange={jest.fn()} onReferencesSelected={jest.fn()} />
+        <SelectionSummary />
+        <LocationSummary />
+      </WorkSelectionProvider>
+    </MemoryRouter>,
+  );
+  expect(screen.getByText('Available contact')).toBeVisible();
 });

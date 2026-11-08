@@ -32,13 +32,14 @@ it('searches the authorized folder in UTF-8 and retires results when the session
     })
     .mockRejectedValueOnce(new Error('EMAIL_ACCESS_DENIED'))
     .mockResolvedValueOnce({ data: { data: { messages: [], truncated: false } } });
-  const view = render(
+  const content = (query: string) => (
     <QueryClientProvider client={client}>
-      <EmailSearch userId="user-1" />
-    </QueryClientProvider>,
+      <EmailSearch userId="user-1" query={query} />
+    </QueryClientProvider>
   );
+  const view = render(content('維修'));
   try {
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '維修' } });
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
     expect(await screen.findByText('維修報告')).toBeVisible();
     expect(get).toHaveBeenCalledWith(
       expect.stringMatching(/\/email\/private\/mailboxes$/),
@@ -53,7 +54,7 @@ it('searches the authorized folder in UTF-8 and retires results when the session
     );
     expect(screen.queryByText('42')).not.toBeInTheDocument();
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '另一封' } });
+    view.rerender(content('另一封'));
     expect(screen.queryByText('維修報告')).not.toBeInTheDocument();
     expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_leaf_search_failed');
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));

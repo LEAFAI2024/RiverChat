@@ -2,7 +2,6 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Button,
-  Input,
   Select,
   SelectContent,
   SelectItem,
@@ -26,7 +25,7 @@ import useLocalize from '../../../../hooks/useLocalize';
 
 const options = { cacheTime: 0, retry: false, refetchOnWindowFocus: false };
 
-export default function EmailSearch({ userId }: { userId: string }) {
+export default function EmailSearch({ userId, query }: { userId: string; query: string }) {
   const generation = useSyncExternalStore(
     subscribeLeafSession,
     () => captureLeafSession(userId).generation,
@@ -35,15 +34,29 @@ export default function EmailSearch({ userId }: { userId: string }) {
   if (!isLeafSessionCurrent({ accountId: userId, generation })) {
     return <p className="p-4 text-sm">{localize('com_ui_leaf_session_locked')}</p>;
   }
-  return <MailboxSearch key={`${userId}:${generation}`} userId={userId} generation={generation} />;
+  return (
+    <MailboxSearch
+      key={`${userId}:${generation}`}
+      userId={userId}
+      generation={generation}
+      query={query}
+    />
+  );
 }
 
-function MailboxSearch({ userId, generation }: { userId: string; generation: number }) {
+function MailboxSearch({
+  userId,
+  generation,
+  query,
+}: {
+  userId: string;
+  generation: number;
+  query: string;
+}) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
   const [mailboxChoice, setMailboxChoice] = useState('');
   const [folderChoice, setFolderChoice] = useState('');
-  const [query, setQuery] = useState('');
   const rootKey = QueryKeys.leafPrivateEmailSearch;
   const key = [rootKey, userId, generation];
   useEffect(() => {
@@ -139,13 +152,6 @@ function MailboxSearch({ userId, generation }: { userId: string; generation: num
           </SelectContent>
         </Select>
       </div>
-      <Input
-        role="searchbox"
-        aria-label={localize('com_ui_leaf_search_email_placeholder')}
-        placeholder={localize('com_ui_leaf_search_email_placeholder')}
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-      />
       {term && !validTerm && (
         <p role="alert">{localize('com_ui_leaf_search_email_invalid_query')}</p>
       )}

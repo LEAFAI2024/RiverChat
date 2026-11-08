@@ -351,18 +351,16 @@ export default function SearchAndAttachDialog({
                 <X className="size-4" aria-hidden="true" />
               </Button>
             </div>
-            {tab !== 'email' && (
-              <div className="border-border-medium bg-surface-primary focus-within:border-border-heavy flex min-h-12 items-center gap-3 rounded-xl border px-3 shadow-sm transition-colors">
-                <Search className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-                <Input
-                  role="searchbox"
-                  aria-label={localize('com_ui_leaf_search_placeholder')}
-                  placeholder={localize('com_ui_leaf_search_placeholder')}
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                />
-              </div>
-            )}
+            <div className="border-border-medium bg-surface-primary focus-within:border-border-heavy flex min-h-12 items-center gap-3 rounded-xl border px-3 shadow-sm transition-colors">
+              <Search className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+              <Input
+                role="searchbox"
+                aria-label={localize('com_ui_leaf_search_placeholder')}
+                placeholder={localize('com_ui_leaf_search_placeholder')}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </div>
             <div
               className="flex gap-1 overflow-x-auto pb-1"
               role="tablist"
@@ -415,7 +413,16 @@ export default function SearchAndAttachDialog({
                   {selectionErrorMessage}
                 </p>
               )}
-              {tab === 'email' && open && emailUserId && <EmailSearch userId={emailUserId} />}
+              {open && emailUserId && (
+                <div hidden={(tab !== 'all' && tab !== 'email') || !query.trim()}>
+                  <SearchCategory title={localize('com_ui_email_title')} Icon={Mail}>
+                    <EmailSearch
+                      userId={emailUserId}
+                      query={tab === 'all' || tab === 'email' ? query : ''}
+                    />
+                  </SearchCategory>
+                </div>
+              )}
               {tab !== 'email' && query.trim().length > 0 && (
                 <>
                   {tab === 'all' && (
@@ -1264,6 +1271,10 @@ function PersonalWhatsAppAccountSearchResults({
         chats.isSearchPending || chats.isLoading || contacts.isSearchPending || contacts.isLoading
       }
       error={!!chats.error || !!contacts.error}
+      onRetry={() => {
+        if (chats.error) void chats.refetch();
+        if (contacts.error) void contacts.refetch();
+      }}
       hasNextPage={!!chats.hasNextPage || !!contacts.hasNextPage}
       fetchNextPage={() => {
         if (chats.hasNextPage) void chats.fetchNextPage();
@@ -1313,6 +1324,10 @@ function CompanyWhatsAppAccountSearchResults({
         chats.isSearchPending || chats.isLoading || contacts.isSearchPending || contacts.isLoading
       }
       error={!!chats.error || !!contacts.error}
+      onRetry={() => {
+        if (chats.error) void chats.refetch();
+        if (contacts.error) void contacts.refetch();
+      }}
       hasNextPage={!!chats.hasNextPage || !!contacts.hasNextPage}
       fetchNextPage={() => {
         if (chats.hasNextPage) void chats.fetchNextPage();
@@ -1351,6 +1366,7 @@ function WhatsAppSearchResultsList({
   rows,
   loading,
   error,
+  onRetry,
   hasNextPage,
   fetchNextPage,
   isFetchingNextPage,
@@ -1365,6 +1381,7 @@ function WhatsAppSearchResultsList({
   rows: WhatsAppSearchRow[];
   loading: boolean;
   error: boolean;
+  onRetry: () => void;
   hasNextPage: boolean;
   fetchNextPage: () => void;
   isFetchingNextPage: boolean;
@@ -1375,24 +1392,23 @@ function WhatsAppSearchResultsList({
   showEmpty: boolean;
 }) {
   const localize = useLocalize();
-  if (loading)
+  if (loading && rows.length === 0)
     return (
       <p role="status" className="p-4 text-sm">
         {localize('com_ui_loading')} · {accountLabel}
       </p>
     );
-  if (error && rows.length === 0)
-    return (
-      <p role="alert" className="p-4 text-sm">
-        {localize('com_ui_leaf_search_failed')} · {accountLabel}
-      </p>
-    );
   return (
     <>
-      {error && rows.length > 0 && (
-        <p role="status" className="text-text-secondary p-3 text-xs">
-          {localize('com_ui_leaf_search_failed')} · {accountLabel}
-        </p>
+      {error && (
+        <div className="space-y-2 p-3" role="alert">
+          <p className="text-text-secondary text-sm">
+            {localize('com_ui_leaf_search_failed')} · {accountLabel}
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+            {localize('com_ui_retry')}
+          </Button>
+        </div>
       )}
       {rows.length > 0 && (
         <ul className="divide-y">
