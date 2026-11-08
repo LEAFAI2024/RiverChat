@@ -6,6 +6,9 @@ import {
   WHATSAPP_COMPANY_SUMMARY_SCHEMA,
   WHATSAPP_COMPANY_REGISTRY_SCHEMA,
   WHATSAPP_COMPANY_USER_PREFERENCES_SCHEMA,
+  WHATSAPP_COMPANY_CALL_SCHEMA,
+  WHATSAPP_COMPANY_CALL_INDEX,
+  WHATSAPP_COMPANY_CALL_STATUS_SCHEMA,
 } from '@librechat/data-schemas';
 
 export interface PostgresQueryResult<Row extends object = object> {
@@ -85,6 +88,9 @@ export const COMPANY_LINE_SCHEMA_BOOTSTRAP: readonly string[] = [
         AND verified_at IS NOT NULL)
     )
   )`,
+  WHATSAPP_COMPANY_CALL_SCHEMA,
+  WHATSAPP_COMPANY_CALL_INDEX,
+  WHATSAPP_COMPANY_CALL_STATUS_SCHEMA,
   `ALTER TABLE leaf_whatsapp_company.identity_generations
     ADD COLUMN IF NOT EXISTS identity_observed_at timestamptz`,
   `ALTER TABLE leaf_whatsapp_company.identity_generations

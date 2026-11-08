@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { saveWhatsAppCalls } from '@librechat/data-schemas';
 import { mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import type {
   WhatsAppSettings,
@@ -109,6 +110,48 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       throw new Error('WHATSAPP_TEST_REQUIRES_ISOLATED_DATABASE');
     }
     await store.bootstrap();
+  });
+  test('lists and opens a chat containing only a call', async () => {
+    const account = await createAccount();
+    const chatId = '12025559999@s.whatsapp.net';
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await saveWhatsAppCalls(
+        client,
+        {
+          kind: 'personal',
+          tenantId: account.tenantId,
+          userId: account.riverUserId,
+          accountId: account.accountId,
+        },
+        [
+          {
+            chatId,
+            chatName: 'Call only',
+            callId: 'call-only',
+            timestamp: 1791252000,
+            eventType: 'call_log',
+            outcome: 'missed',
+          },
+          { chatId, callId: 'call-later', timestamp: 1791252100, eventType: 'offer' },
+        ],
+      );
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
+    const page = await store.chats(account, account.accountId);
+    expect(page.items).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: chatId, title: 'Call only' })]),
+    );
+    await expect(store.readCapturedChat(account, chatId)).resolves.toMatchObject({
+      id: chatId,
+      title: 'Call only',
+    });
+    await expect(store.preferences(account, account.accountId, chatId)).resolves.toMatchObject({
+      chatId,
+    });
   });
   afterAll(async () => {
     try {

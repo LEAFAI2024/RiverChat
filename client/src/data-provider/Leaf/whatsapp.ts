@@ -13,10 +13,14 @@ import type {
 } from 'librechat-data-provider';
 import type { InfiniteData } from '@tanstack/react-query';
 import type {
+  WhatsAppCall,
+  WhatsAppMessage,
+  WhatsAppTimelineItem,
+} from '../../../../packages/data-provider/src/whatsapp';
+import type {
   WhatsAppChatFilter,
   WhatsAppChatSort,
 } from '../../../../packages/data-provider/src/whatsappGroup';
-import type { WhatsAppMessage } from '../../../../packages/data-provider/src/whatsapp';
 import { captureLeafSession, isLeafSessionCurrent, subscribeLeafSession } from './session';
 
 const rootKey = 'leaf-whatsapp';
@@ -34,6 +38,15 @@ export const whatsappAcknowledgedMessagesQueryKey = (
   accountId: string,
   chatId: string,
 ) => [...whatsappMessagesQueryKey(userId, generation, accountId, chatId), 'acknowledged'] as const;
+export const whatsappTimelineQueryKey = (
+  userId: string,
+  generation: number,
+  accountId: string,
+  chatId: string,
+) => [...whatsappMessagesQueryKey(userId, generation, accountId, chatId), 'timeline'] as const;
+export type WhatsAppTimelineEntry =
+  | { id: string; kind: 'message'; message: WhatsAppMessage }
+  | { id: string; kind: 'call'; call: WhatsAppCall };
 const cursorQuery = (cursor?: string) =>
   cursor === undefined ? '' : `?cursor=${encodeURIComponent(cursor)}`;
 const validString = (value: string) => typeof value === 'string' && value.trim().length > 0;
@@ -230,7 +243,7 @@ function uniquePages<T extends { id: string }>(data: InfiniteData<WhatsAppPage<T
 function useWhatsAppPages<T extends { id: string }>(
   userId: string,
   accountId: string,
-  kind: 'chats' | 'messages',
+  kind: 'chats' | 'messages' | 'timeline',
   validate: (item: T) => boolean,
   live?: boolean,
   chatId?: string,
@@ -238,13 +251,17 @@ function useWhatsAppPages<T extends { id: string }>(
   ready = true,
   filter: WhatsAppChatFilter = 'all',
   sort: WhatsAppChatSort = 'newest',
+  adapt?: (value: unknown) => T,
 ) {
   const scope = useScope(userId, accountId, chatId);
   const generation = scope.session.generation;
   const queryKey = useMemo(
     () =>
-      kind === 'messages' && chatId !== undefined
-        ? whatsappMessagesQueryKey(userId, generation, accountId, chatId)
+      (kind === 'messages' || kind === 'timeline') && chatId !== undefined
+        ? [
+            ...whatsappMessagesQueryKey(userId, generation, accountId, chatId),
+            ...(kind === 'timeline' ? ['timeline'] : []),
+          ]
         : [
             rootKey,
             userId,
@@ -270,7 +287,7 @@ function useWhatsAppPages<T extends { id: string }>(
   let url: string | undefined;
   if (kind === 'chats') url = `${accountUrl(accountId)}/chats`;
   else if (chatId !== undefined)
-    url = `${accountUrl(accountId)}/chats/${encodeURIComponent(chatId)}/messages`;
+    url = `${accountUrl(accountId)}/chats/${encodeURIComponent(chatId)}/${kind === 'timeline' ? 'timeline' : 'messages'}`;
   const query = useInfiniteQuery<WhatsAppPage<T>, Error>(
     queryKey,
     async ({ pageParam, signal }) => {
@@ -301,7 +318,18 @@ function useWhatsAppPages<T extends { id: string }>(
           },
         );
         check();
-        return validatePage(page, validate, cursor);
+        if (
+          kind === 'timeline' &&
+          page.callHistoryAvailable !== undefined &&
+          page.callHistoryAvailable !== null &&
+          typeof page.callHistoryAvailable !== 'boolean'
+        )
+          throw new Error('WHATSAPP_PAGE_INVALID');
+        return validatePage(
+          adapt ? { ...page, items: page.items.map(adapt) } : page,
+          validate,
+          cursor,
+        );
       };
       const page = await read(pageParam);
       // Chat positions can move in either direction after capture/reconciliation.
@@ -327,9 +355,9 @@ function useWhatsAppPages<T extends { id: string }>(
         }
         next = older.nextCursor;
       }
-      if (next === null) return { items: [...fresh.values()], nextCursor: null };
+      if (next === null) return { ...page, items: [...fresh.values()], nextCursor: null };
       for (const item of previous.items) if (!fresh.has(item.id)) fresh.set(item.id, item);
-      return { items: [...fresh.values()], nextCursor: previous.nextCursor };
+      return { ...page, items: [...fresh.values()], nextCursor: previous.nextCursor };
     },
     {
       ...queryOptions,
@@ -416,6 +444,54 @@ export function useWhatsAppMessages(
     (message) => validMessage(message, chatId),
     live,
     chatId,
+  );
+}
+
+export function useWhatsAppTimeline(
+  userId: string,
+  accountId: string,
+  chatId: string,
+  live?: boolean,
+) {
+  return useWhatsAppPages<WhatsAppTimelineEntry>(
+    userId,
+    accountId,
+    'timeline',
+    (entry) => {
+      if (entry.kind === 'message') return validMessage(entry.message, chatId);
+      const call = entry.call;
+      return (
+        entry.kind === 'call' &&
+        !!call &&
+        call.chatId === chatId &&
+        validString(call.callId) &&
+        validString(call.eventType) &&
+        Number.isSafeInteger(call.timestamp) &&
+        call.timestamp >= 0 &&
+        Number.isFinite(new Date(call.timestamp * 1000).getTime()) &&
+        [call.direction, call.media, call.outcome].every(
+          (value) => value === undefined || typeof value === 'string',
+        ) &&
+        (call.durationSeconds === undefined ||
+          (Number.isSafeInteger(call.durationSeconds) && call.durationSeconds > 0))
+      );
+    },
+    live,
+    chatId,
+    '',
+    true,
+    'all',
+    'newest',
+    (value) => {
+      if (!value || typeof value !== 'object' || !('kind' in value))
+        throw new Error('WHATSAPP_PAGE_INVALID');
+      const item = value as WhatsAppTimelineItem;
+      if (item.kind === 'message' && item.message)
+        return { id: `message:${item.message.id}`, kind: 'message', message: item.message };
+      if (item.kind === 'call' && item.call)
+        return { id: `call:${item.call.callId}`, kind: 'call', call: item.call };
+      throw new Error('WHATSAPP_PAGE_INVALID');
+    },
   );
 }
 

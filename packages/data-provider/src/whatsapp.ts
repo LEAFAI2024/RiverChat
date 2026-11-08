@@ -91,6 +91,22 @@ export interface WhatsAppMessage {
   media?: WhatsAppMedia;
 }
 
+export interface WhatsAppCall {
+  chatId: string;
+  chatName?: string;
+  callId: string;
+  timestamp: number;
+  eventType: string;
+  direction?: string;
+  media?: string;
+  outcome?: string;
+  durationSeconds?: number;
+}
+
+export type WhatsAppTimelineItem =
+  | { kind: 'message'; message: WhatsAppMessage }
+  | { kind: 'call'; call: WhatsAppCall };
+
 /** Keep summary fingerprints stable when the reply body duplicates existing source text. */
 export function whatsappSummarySource(message: WhatsAppMessage): WhatsAppMessage {
   if (
@@ -107,6 +123,8 @@ export function whatsappSummarySource(message: WhatsAppMessage): WhatsAppMessage
 export interface WhatsAppPage<T> {
   items: T[];
   nextCursor: string | null;
+  /** Only present on the call-aware timeline; null means not yet checked. */
+  callHistoryAvailable?: boolean | null;
 }
 
 export interface WhatsAppAccountsResponse {
@@ -127,4 +145,8 @@ export interface WhatsAppSyncResponse {
   reconciled: number;
   sourceCursor: number;
   source: 'local_wacli_store';
+  callSourceError?:
+    | 'WHATSAPP_CALL_SOURCE_SCHEMA_UNSUPPORTED'
+    | 'WHATSAPP_CALL_SOURCE_ROW_INVALID'
+    | 'WHATSAPP_CALL_SOURCE_UNAVAILABLE';
 }

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync, renameSync, symlinkSync } from 'node:fs';
 import type { Pool } from 'pg';
+import type { ProjectedCallEvent } from './callEvents';
 import type { WhatsAppSourceBatch } from './types';
 import type { WhatsAppStore } from './store';
 import { readWhatsAppSource, closeWhatsAppSourceReaders } from './source';
@@ -50,6 +51,376 @@ describe('read-only wacli companion source', () => {
   const gate = (scopeKey = 'test-tenant/test-owner/test-account') => ({
     scopeKey,
     afterRead: async () => {},
+  });
+
+  it('reads call events in the same snapshot and rescans when calls are enabled', async () => {
+    insert(1, 'Message');
+    database.exec(`CREATE TABLE call_events (
+      chat_jid TEXT,call_id TEXT,event_type TEXT,direction TEXT,media TEXT,
+      outcome TEXT,duration_secs INTEGER,ts INTEGER
+    )`);
+    database
+      .prepare('INSERT INTO call_events VALUES (?,?,?,?,?,?,?,?)')
+      .run(
+        'test-chat@s.whatsapp.net',
+        'call-1',
+        'call_log',
+        'incoming',
+        'audio',
+        'missed',
+        0,
+        1791252002,
+      );
+    const calls: (ProjectedCallEvent[] | null)[] = [];
+    const consumeCalls = async (batch: ProjectedCallEvent[] | null) => {
+      calls.push(batch);
+    };
+    const readGate = gate();
+    await readWhatsAppSource(directory, async () => {}, readGate);
+    await readWhatsAppSource(directory, async () => {}, readGate, { consumeCalls });
+    expect(calls).toEqual([
+      [
+        {
+          chatId: 'test-chat@s.whatsapp.net',
+          callId: 'call-1',
+          eventType: 'call_log',
+          direction: 'incoming',
+          media: 'audio',
+          outcome: 'missed',
+          timestamp: 1791252002,
+        },
+      ],
+    ]);
+    await readWhatsAppSource(directory, async () => {}, readGate, { consumeCalls });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('does not mark a source scan complete when call capture fails', async () => {
+    const readGate = gate();
+    await expect(
+      readWhatsAppSource(directory, async () => {}, readGate, {
+        consumeCalls: async () => {
+          throw new Error('storage unavailable');
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_SOURCE_READ_FAILED' });
+    const consumeCalls = jest.fn(async (_calls: ProjectedCallEvent[] | null) => {});
+    await readWhatsAppSource(directory, async () => {}, readGate, { consumeCalls });
+    expect(consumeCalls).toHaveBeenCalledWith(null);
+  });
+
+  it('streams call records in bounded batches, including an empty available table', async () => {
+    database.exec(`CREATE TABLE call_events (
+      chat_jid TEXT,call_id TEXT,event_type TEXT,direction TEXT,media TEXT,
+      outcome TEXT,duration_secs INTEGER,ts INTEGER
+    )`);
+    const consumeCalls = jest.fn(async (_calls: ProjectedCallEvent[] | null) => {});
+    await readWhatsAppSource(directory, async () => {}, undefined, { consumeCalls });
+    expect(consumeCalls).toHaveBeenCalledWith([]);
+    consumeCalls.mockClear();
+    const insertCall = database.prepare('INSERT INTO call_events VALUES (?,?,?,?,?,?,?,?)');
+    for (let i = 0; i < 501; i++) {
+      insertCall.run('chat', `call-${i}`, 'offer', null, null, null, null, i);
+    }
+    await readWhatsAppSource(directory, async () => {}, undefined, { consumeCalls });
+    expect(consumeCalls.mock.calls.map(([batch]) => batch?.length)).toEqual([250, 250, 1]);
+  });
+
+  it('captures calls within a transaction and rolls back when authorization is revoked', async () => {
+    database.exec(`CREATE TABLE call_events (
+      chat_jid TEXT,call_id TEXT,event_type TEXT,direction TEXT,media TEXT,
+      outcome TEXT,duration_secs INTEGER,ts INTEGER
+    ); INSERT INTO call_events VALUES ('chat','call','offer',NULL,NULL,NULL,NULL,100)`);
+    const query = jest.fn(async (_sql: string) => ({ rows: [{ locked: true, unlocked: true }] }));
+    const connection = { query, release: jest.fn() };
+    const pool = { connect: async () => connection } as unknown as Pool;
+    const store = {
+      claimSource: jest.fn(async () => {}),
+      capture: jest.fn(async () => {}),
+    } as unknown as WhatsAppStore;
+    const binding = {
+      tenantId: 'tenant',
+      riverUserId: 'user',
+      accountId: 'account',
+      label: 'Test',
+      storePath: directory,
+      timeZone: 'UTC',
+    };
+    let authorizationCount = 0;
+    const authorize = jest.fn(async () => {
+      authorizationCount++;
+      if (authorizationCount === 3) throw new Error('access revoked');
+    });
+    const captureCallBatch = jest.fn(async () => {});
+    await expect(
+      captureWhatsAppSource({ pool, store, binding, authorize, captureCallBatch }),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_SOURCE_READ_FAILED' });
+    expect(captureCallBatch).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls.map(([sql]) => sql)).toContain('ROLLBACK');
+    expect(query.mock.calls.map(([sql]) => sql)).not.toContain('COMMIT');
+  });
+
+  it('rolls back all call batches when a later batch fails', async () => {
+    database.exec(`CREATE TABLE call_events (
+      chat_jid TEXT,call_id TEXT,event_type TEXT,direction TEXT,media TEXT,
+      outcome TEXT,duration_secs INTEGER,ts INTEGER
+    )`);
+    const insertCall = database.prepare('INSERT INTO call_events VALUES (?,?,?,?,?,?,?,?)');
+    for (let i = 0; i < 251; i++)
+      insertCall.run('chat', `call-${i}`, 'offer', null, null, null, null, i);
+    const query = jest.fn(async (_sql: string) => ({ rows: [{ locked: true, unlocked: true }] }));
+    const pool = { connect: async () => ({ query, release: jest.fn() }) } as unknown as Pool;
+    const store = {
+      claimSource: jest.fn(async () => {}),
+      capture: jest.fn(async () => {}),
+    } as unknown as WhatsAppStore;
+    const binding = {
+      tenantId: 'tenant',
+      riverUserId: 'user',
+      accountId: 'account',
+      label: 'Test',
+      storePath: directory,
+      timeZone: 'UTC',
+    };
+    const captureCallBatch = jest.fn(async () => {});
+    captureCallBatch
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('write failed'));
+    await expect(
+      captureWhatsAppSource({ pool, store, binding, authorize: async () => {}, captureCallBatch }),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_SOURCE_READ_FAILED' });
+    expect(captureCallBatch).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls.map(([sql]) => sql)).toContain('ROLLBACK');
+    expect(query.mock.calls.map(([sql]) => sql)).not.toContain('COMMIT');
+  });
+
+  it.each(['schema', 'row', 'nul'] as const)(
+    'preserves message capture while reporting an invalid call %s and retrying later',
+    async (failure) => {
+      insert(1, 'Message remains available');
+      if (failure === 'schema') database.exec('CREATE TABLE call_events (chat_jid TEXT)');
+      else {
+        database.exec(`CREATE TABLE call_events (chat_jid TEXT,call_id TEXT,event_type TEXT,
+          direction TEXT,media TEXT,outcome TEXT,duration_secs INTEGER,ts INTEGER)`);
+        const insertCall = database.prepare('INSERT INTO call_events VALUES (?,?,?,?,?,?,?,?)');
+        for (let i = 0; i < 251; i++)
+          insertCall.run(
+            'chat',
+            `call-${String(i).padStart(3, '0')}`,
+            'offer',
+            null,
+            null,
+            null,
+            null,
+            i,
+          );
+        insertCall.run(
+          'chat',
+          'call-999',
+          'offer',
+          failure === 'nul' ? 'bad\u0000value' : null,
+          null,
+          null,
+          null,
+          failure === 'nul' ? 999 : null,
+        );
+      }
+      const query = jest.fn(async (_sql: string) => ({ rows: [{ locked: true, unlocked: true }] }));
+      const pool = { connect: async () => ({ query, release: jest.fn() }) } as unknown as Pool;
+      const capture = jest.fn(async () => {});
+      const store = { claimSource: jest.fn(async () => {}), capture } as unknown as WhatsAppStore;
+      const binding = {
+        tenantId: 'tenant',
+        riverUserId: 'user',
+        accountId: 'account',
+        label: 'Test',
+        storePath: directory,
+        timeZone: 'UTC',
+      };
+      const captureCallBatch = jest.fn(async () => {});
+      const reportCallSourceError = jest.fn();
+      const saveCallAvailability = jest.fn(async () => {});
+      const options = {
+        pool,
+        store,
+        binding,
+        captureCallBatch,
+        reportCallSourceError,
+        saveCallAvailability,
+        skipUnchanged: true,
+        authorize: async () => {},
+      };
+      const result = await captureWhatsAppSource(options);
+      const code =
+        failure === 'schema'
+          ? 'WHATSAPP_CALL_SOURCE_SCHEMA_UNSUPPORTED'
+          : 'WHATSAPP_CALL_SOURCE_ROW_INVALID';
+      expect(result).toMatchObject({ captured: 1, callSourceError: code });
+      expect(reportCallSourceError).toHaveBeenCalledWith(code);
+      expect(saveCallAvailability).toHaveBeenCalledWith(false, expect.anything());
+      expect(capture).toHaveBeenCalled();
+      const unchanged = await captureWhatsAppSource(options);
+      expect(unchanged).toMatchObject({ captured: 0, callSourceError: code });
+      expect(reportCallSourceError).toHaveBeenCalledTimes(1);
+      if (failure !== 'schema') {
+        expect(captureCallBatch).toHaveBeenCalledTimes(1);
+        expect(query.mock.calls.map(([sql]) => sql)).toContain('ROLLBACK');
+        expect(query.mock.calls.map(([sql]) => sql).indexOf('ROLLBACK')).toBeLessThan(
+          query.mock.calls.map(([sql]) => sql).lastIndexOf('COMMIT'),
+        );
+        database.exec("UPDATE call_events SET ts=999, direction=NULL WHERE call_id='call-999'");
+      } else {
+        database.exec(
+          'DROP TABLE call_events; CREATE TABLE call_events (chat_jid TEXT,call_id TEXT,event_type TEXT,direction TEXT,media TEXT,outcome TEXT,duration_secs INTEGER,ts INTEGER)',
+        );
+      }
+      const recovered = await captureWhatsAppSource(options);
+      expect(recovered).not.toHaveProperty('callSourceError');
+      expect(saveCallAvailability).toHaveBeenLastCalledWith(true, expect.anything());
+      expect(recovered.captured).toBe(1);
+    },
+  );
+
+  it('reports an older source without call history without blocking its messages', async () => {
+    insert(1, 'Message');
+    const query = jest.fn(async (_sql: string) => ({ rows: [{ locked: true, unlocked: true }] }));
+    const pool = { connect: async () => ({ query, release: jest.fn() }) } as unknown as Pool;
+    const capture = jest.fn(async () => {});
+    const store = { claimSource: jest.fn(async () => {}), capture } as unknown as WhatsAppStore;
+    const binding = {
+      tenantId: 'tenant',
+      riverUserId: 'user',
+      accountId: 'account',
+      label: 'Test',
+      storePath: directory,
+      timeZone: 'UTC',
+    };
+    const reportCallSourceError = jest.fn();
+    const result = await captureWhatsAppSource({
+      pool,
+      store,
+      binding,
+      authorize: async () => {},
+      captureCallBatch: async () => {},
+      reportCallSourceError,
+    });
+    expect(result).toMatchObject({
+      captured: 1,
+      callSourceError: 'WHATSAPP_CALL_SOURCE_UNAVAILABLE',
+    });
+    expect(capture).toHaveBeenCalled();
+    expect(reportCallSourceError).toHaveBeenCalledWith('WHATSAPP_CALL_SOURCE_UNAVAILABLE');
+  });
+
+  it.each([
+    ['blank identifier', ' ', 100],
+    ['unsupported timestamp', 'call', 253402300800],
+  ])(
+    'reports a call with %s without blocking message capture',
+    async (_label, callId, timestamp) => {
+      insert(1, 'Message');
+      database.exec(`CREATE TABLE call_events (chat_jid TEXT,call_id TEXT,event_type TEXT,
+      direction TEXT,media TEXT,outcome TEXT,duration_secs INTEGER,ts INTEGER)`);
+      database
+        .prepare('INSERT INTO call_events VALUES (?,?,?,?,?,?,?,?)')
+        .run('chat', callId, 'offer', null, null, null, null, timestamp);
+      const query = jest.fn(async (_sql: string) => ({ rows: [{ locked: true, unlocked: true }] }));
+      const pool = { connect: async () => ({ query, release: jest.fn() }) } as unknown as Pool;
+      const capture = jest.fn(async () => {});
+      const store = { claimSource: jest.fn(async () => {}), capture } as unknown as WhatsAppStore;
+      const binding = {
+        tenantId: 'tenant',
+        riverUserId: 'user',
+        accountId: 'account',
+        label: 'Test',
+        storePath: directory,
+        timeZone: 'UTC',
+      };
+      const result = await captureWhatsAppSource({
+        pool,
+        store,
+        binding,
+        authorize: async () => {},
+        captureCallBatch: async () => {},
+      });
+      expect(result).toMatchObject({
+        captured: 1,
+        callSourceError: 'WHATSAPP_CALL_SOURCE_ROW_INVALID',
+      });
+      expect(capture).toHaveBeenCalled();
+    },
+  );
+
+  it('rescans if the company scan completion fails before the source cache is marked', async () => {
+    insert(1, 'Message');
+    const query = jest.fn(async (_sql: string) => ({ rows: [{ locked: true, unlocked: true }] }));
+    const connection = { query, release: jest.fn() };
+    const pool = { connect: async () => connection } as unknown as Pool;
+    const binding = {
+      tenantId: 'tenant',
+      riverUserId: 'user',
+      accountId: 'account',
+      label: 'Test',
+      storePath: directory,
+      timeZone: 'UTC',
+    };
+    const captureBatch = jest.fn(async () => {});
+    const finishCaptureScan = jest.fn(async () => {}).mockRejectedValueOnce(new Error('failure'));
+    const options = {
+      pool,
+      binding,
+      captureBatch,
+      finishCaptureScan,
+      skipUnchanged: true,
+      beginCaptureScan: async () => {},
+      authorize: async () => {},
+    };
+    await expect(captureWhatsAppSource(options)).rejects.toMatchObject({
+      code: 'WHATSAPP_SOURCE_READ_FAILED',
+    });
+    await captureWhatsAppSource(options);
+    expect(captureBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads messages and calls from the same SQLite snapshot during a concurrent update', async () => {
+    database.exec('PRAGMA journal_mode=WAL');
+    insert(1, 'Before');
+    database.exec(`CREATE TABLE call_events (
+      chat_jid TEXT,call_id TEXT,event_type TEXT,direction TEXT,media TEXT,
+      outcome TEXT,duration_secs INTEGER,ts INTEGER
+    )`);
+    database
+      .prepare('INSERT INTO call_events VALUES (?,?,?,?,?,?,?,?)')
+      .run(
+        'test-chat@s.whatsapp.net',
+        'call-1',
+        'call_log',
+        'incoming',
+        'audio',
+        'missed',
+        0,
+        1791252002,
+      );
+    const calls: (ProjectedCallEvent[] | null)[] = [];
+    await readWhatsAppSource(
+      directory,
+      async (batch) => {
+        if (batch.messages.length) database.exec("UPDATE call_events SET outcome='connected'");
+      },
+      undefined,
+      {
+        consumeCalls: async (batch) => {
+          calls.push(batch);
+        },
+      },
+    );
+    expect(calls[0]?.[0].outcome).toBe('missed');
+    await readWhatsAppSource(directory, async () => {}, undefined, {
+      consumeCalls: async (batch) => {
+        calls.push(batch);
+      },
+    });
+    expect(calls[1]?.[0].outcome).toBe('connected');
   });
 
   it('optionally preserves the provider reply body and rescans when the capture format changes', async () => {

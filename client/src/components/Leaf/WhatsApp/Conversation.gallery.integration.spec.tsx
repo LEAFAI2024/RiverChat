@@ -35,7 +35,7 @@ jest.mock('./PhotoAlbum', () => ({
 const userId = 'gallery-user';
 const accountId = 'personal/gallery';
 const chatId = 'gallery-group@g.us';
-const messagesPath = `/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(accountId)}/chats/${encodeURIComponent(chatId)}/messages`;
+const messagesPath = `/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(accountId)}/chats/${encodeURIComponent(chatId)}/timeline`;
 const i18n = i18next.createInstance();
 const cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
 const clients = new Set<QueryClient>();
@@ -80,7 +80,13 @@ beforeEach(() => {
   requestedUrls = [];
   jest.spyOn(axios, 'get').mockImplementation(async (url: string) => {
     requestedUrls.push(url);
-    if (url.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    if (url.endsWith(messagesPath))
+      return {
+        data: {
+          items: messages.map((message) => ({ kind: 'message', message })),
+          nextCursor: null,
+        },
+      };
     if (url.endsWith('/features'))
       return { data: { connections: false, dailySummary: false, manualSend: false } };
     throw new Error(`UNEXPECTED_GALLERY_INTEGRATION_GET:${url}`);
@@ -209,7 +215,7 @@ test('Conversation shows a provider-acknowledged send while archive refresh fail
       if (archived) archivedReads += 1;
       return {
         data: {
-          items: archived
+          items: (archived
             ? [
                 ...messages,
                 {
@@ -220,7 +226,8 @@ test('Conversation shows a provider-acknowledged send while archive refresh fail
                   text: messageText,
                 },
               ]
-            : messages,
+            : messages
+          ).map((message) => ({ kind: 'message', message })),
           nextCursor: null,
         },
       };
@@ -350,7 +357,13 @@ test('Conversation keeps consecutive acknowledged sends quiet and does not resen
         },
       };
     }
-    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    if (path.endsWith(messagesPath))
+      return {
+        data: {
+          items: messages.map((message) => ({ kind: 'message', message })),
+          nextCursor: null,
+        },
+      };
     throw new Error(`UNEXPECTED_SEQUENTIAL_ACK_GET:${path}`);
   });
   jest.spyOn(axios, 'post').mockImplementation(async (url, body?: unknown) => {

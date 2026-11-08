@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowLeft,
   Forward,
+  Phone,
   Ellipsis,
   Reply,
   Search,
@@ -24,11 +25,14 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { WhatsAppChat, WhatsAppFailedSend } from 'librechat-data-provider';
+import type {
+  WhatsAppCall,
+  WhatsAppMessage,
+} from '../../../../../packages/data-provider/src/whatsapp';
 import type { WhatsAppUploadResult } from '../../../../../packages/data-provider/src/whatsappSend';
-import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 import {
   useWhatsAppAcknowledgedMessages,
-  useWhatsAppMessages,
+  useWhatsAppTimeline,
   whatsappAcknowledgedMessagesQueryKey,
 } from '~/data-provider/Leaf/whatsapp';
 import {
@@ -1054,7 +1058,7 @@ export default function Conversation({
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const messages = useWhatsAppMessages(userId, accountId, chat.id, live);
+  const messages = useWhatsAppTimeline(userId, accountId, chat.id, live);
   const acknowledgedMessages = useWhatsAppAcknowledgedMessages(userId, accountId, chat.id);
   const scope = useWhatsAppOwnerScope(userId, accountId);
   const send = useWhatsAppSend(userId, accountId, chat.id);
@@ -1110,7 +1114,17 @@ export default function Conversation({
     if (!messages.isError && !messages.isFetching) paging.attempted = false;
   }, [messages.isError, messages.isFetching, messages.dataUpdatedAt, paging]);
   const archivedItems = useMemo(
-    () => messages.data?.pages.flatMap((page) => page.items) ?? [],
+    () =>
+      messages.data?.pages.flatMap((page) =>
+        page.items.flatMap((entry) => (entry.kind === 'message' ? [entry.message] : [])),
+      ) ?? [],
+    [messages.data],
+  );
+  const calls = useMemo(
+    () =>
+      messages.data?.pages.flatMap((page) =>
+        page.items.flatMap((entry) => (entry.kind === 'call' ? [entry.call] : [])),
+      ) ?? [],
     [messages.data],
   );
   const archivedIds = useMemo(
@@ -1147,10 +1161,6 @@ export default function Conversation({
       return 0;
     });
   }, [acknowledgedMessages.data, archivedItems]);
-  const groups = useMemo<WhatsAppMessage[][]>(
-    () => (mediaEnabled ? groupPhotoMessages(items ?? []) : (items?.map((item) => [item]) ?? [])),
-    [items, mediaEnabled],
-  );
   const savedFailures = useMemo(
     () => failures.pages.data?.pages.flatMap((page) => page.items) ?? [],
     [failures.pages.data],
@@ -1186,6 +1196,7 @@ export default function Conversation({
   const timeline = useMemo(() => {
     type Entry =
       | { kind: 'message'; timestamp: string; group: WhatsAppMessage[] }
+      | { kind: 'call'; timestamp: string; call: WhatsAppCall }
       | { kind: 'rejected'; timestamp: string; attempt: (typeof rejectedHistory)[number] }
       | { kind: 'savedRejected'; timestamp: string; failure: WhatsAppFailedSend };
     const rejected: Entry[] = [
@@ -1201,15 +1212,54 @@ export default function Conversation({
     const appendRejected = () => {
       entries.push(rejected[next++]);
     };
-    for (const group of groups) {
-      const timestamp = group[0].timestamp;
-      while (next < rejected.length && Date.parse(rejected[next].timestamp) < Date.parse(timestamp))
+    const ordered = [
+      ...items.map((message) => ({
+        kind: 'message' as const,
+        timestamp: message.timestamp,
+        message,
+      })),
+      ...calls.map((call) => ({
+        kind: 'call' as const,
+        timestamp: new Date(call.timestamp * 1000).toISOString(),
+        call,
+      })),
+    ].sort((a, b) => {
+      const time = Date.parse(a.timestamp) - Date.parse(b.timestamp);
+      if (time) return time;
+      if (a.kind === 'message' && b.kind === 'message')
+        return a.message.id < b.message.id ? -1 : Number(a.message.id > b.message.id);
+      if (a.kind === 'call' && b.kind === 'call')
+        return a.call.callId < b.call.callId ? -1 : Number(a.call.callId > b.call.callId);
+      return a.kind === 'call' ? -1 : 1;
+    });
+    let pending: WhatsAppMessage[] = [];
+    const flush = () => {
+      for (const group of mediaEnabled
+        ? groupPhotoMessages(pending)
+        : pending.map((item) => [item])) {
+        entries.push({ kind: 'message', timestamp: group[0].timestamp, group });
+      }
+      pending = [];
+    };
+    for (const item of ordered) {
+      const timestamp = item.timestamp;
+      while (
+        next < rejected.length &&
+        Date.parse(rejected[next].timestamp) < Date.parse(timestamp)
+      ) {
+        flush();
         appendRejected();
-      entries.push({ kind: 'message', timestamp, group });
+      }
+      if (item.kind === 'message') pending.push(item.message);
+      else {
+        flush();
+        entries.push(item);
+      }
     }
+    flush();
     while (next < rejected.length) appendRejected();
     return entries;
-  }, [groups, rejectedHistory, savedFailures]);
+  }, [items, calls, mediaEnabled, rejectedHistory, savedFailures]);
   const messageById = useMemo(
     () => new Map(items?.filter((item) => item.chatId === chat.id).map((item) => [item.id, item])),
     [items, chat.id],
@@ -1236,10 +1286,10 @@ export default function Conversation({
     if (nearBottom.current) setNewMessages(false);
     anchor.current = undefined;
     const top = element.getBoundingClientRect().top;
-    for (const row of element.querySelectorAll<HTMLLIElement>('li[data-message-id]')) {
+    for (const row of element.querySelectorAll<HTMLLIElement>('li[data-timeline-id]')) {
       const bounds = row.getBoundingClientRect();
       if (bounds.bottom <= top) continue;
-      anchor.current = { id: row.dataset.messageId!, offset: bounds.top - top };
+      anchor.current = { id: row.dataset.timelineId!, offset: bounds.top - top };
       break;
     }
   }, [paging]);
@@ -1299,15 +1349,39 @@ export default function Conversation({
     observer.observe(messageList.current);
     return () => observer.disconnect();
   }, [jumpToLatest, rememberPosition]);
+  const callOnlyInitialized = useRef<string>();
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element || items.length || !calls.length) return;
+    if (callOnlyInitialized.current !== pagingIdentity || nearBottom.current) {
+      jumpToLatest();
+      callOnlyInitialized.current = pagingIdentity;
+      return;
+    }
+    const saved = anchor.current;
+    const row =
+      saved &&
+      Array.from(element.querySelectorAll<HTMLLIElement>('li[data-timeline-id]')).find(
+        (candidate) => candidate.dataset.timelineId === saved.id,
+      );
+    if (row && saved)
+      element.scrollTop +=
+        row.getBoundingClientRect().top - element.getBoundingClientRect().top - saved.offset;
+    rememberPosition();
+  }, [items.length, calls, pagingIdentity, jumpToLatest, rememberPosition]);
   useLayoutEffect(() => {
     const element = viewport.current;
     if (!element || !items?.length) return;
-    const first = items[0].id;
+    const earliest = timeline.find((entry) => entry.kind === 'message' || entry.kind === 'call');
+    let first = `message:${items[0].id}`;
+    if (earliest?.kind === 'call') first = `call:${earliest.call.callId}`;
+    else if (earliest?.kind === 'message') first = `message:${earliest.group[0].id}`;
     const last = items[items.length - 1];
     const timestamp = Date.parse(last.timestamp);
     const headIds = new Set<string>();
-    for (const message of messages.data?.pages[0].items ?? []) {
-      if (Date.parse(message.timestamp) === timestamp) headIds.add(message.id);
+    for (const entry of messages.data?.pages[0].items ?? []) {
+      if (entry.kind === 'message' && Date.parse(entry.message.timestamp) === timestamp)
+        headIds.add(entry.message.id);
     }
     const acknowledgedIds = new Set(acknowledgedMessages.data.map((message) => message.id));
     const savedHead = previous.current;
@@ -1328,10 +1402,13 @@ export default function Conversation({
     } else {
       if (savedHead.first !== first && anchor.current) {
         const saved = anchor.current;
-        const row = Array.from(element.querySelectorAll<HTMLLIElement>('li[data-message-id]')).find(
+        const row = Array.from(
+          element.querySelectorAll<HTMLLIElement>('li[data-timeline-id]'),
+        ).find(
           (candidate) =>
-            candidate.dataset.messageId === saved.id ||
-            JSON.parse(candidate.dataset.messageIds ?? '[]').includes(saved.id),
+            candidate.dataset.timelineId === saved.id ||
+            (saved.id.startsWith('message:') &&
+              JSON.parse(candidate.dataset.messageIds ?? '[]').includes(saved.id.slice(8))),
         );
         if (row)
           element.scrollTop +=
@@ -1343,6 +1420,7 @@ export default function Conversation({
     previous.current = { first, timestamp, headIds, acknowledgedIds };
   }, [
     items,
+    timeline,
     messages.data,
     acknowledgedMessages.data,
     archivedIds,
@@ -1478,6 +1556,16 @@ export default function Conversation({
             else void messages.refetch();
           }}
         />
+        {messages.data?.pages[0]?.callHistoryAvailable === false && (
+          <p className="text-text-secondary py-2 text-xs" role="status">
+            {localize('com_ui_whatsapp_call_history_unavailable')}
+          </p>
+        )}
+        {messages.data?.pages[0]?.callHistoryAvailable === null && (
+          <p className="text-text-secondary py-2 text-xs" role="status">
+            {localize('com_ui_whatsapp_call_history_pending')}
+          </p>
+        )}
         {messages.hasNextPage && (
           <Button
             variant="outline"
@@ -1565,6 +1653,47 @@ export default function Conversation({
                 </li>
               );
             }
+            if (entry.kind === 'call') {
+              let label = localize('com_ui_whatsapp_call');
+              if (entry.call.media === 'video') label = localize('com_ui_whatsapp_call_video');
+              else if (entry.call.media === 'audio') label = localize('com_ui_whatsapp_call_voice');
+              if (entry.call.outcome === 'missed') label = localize('com_ui_whatsapp_call_missed');
+              else if (entry.call.outcome === 'rejected')
+                label = localize('com_ui_whatsapp_call_rejected');
+              return (
+                <li
+                  key={`call:${entry.call.callId}`}
+                  data-timeline-id={`call:${entry.call.callId}`}
+                >
+                  {startsDay && (
+                    <div className="flex justify-center py-2">
+                      <time
+                        dateTime={entry.timestamp}
+                        className="bg-surface-primary text-text-secondary rounded-theme-control px-3 py-1 text-xs shadow-sm"
+                      >
+                        {date.toLocaleDateString('en-GB', {
+                          day: 'numeric',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </time>
+                    </div>
+                  )}
+                  <div className="bg-surface-primary rounded-theme-surface text-text-primary flex w-fit items-center gap-2 px-3 py-2 text-sm shadow-sm">
+                    <Phone aria-hidden="true" className="size-4" />
+                    <span>
+                      {label}
+                      {entry.call.durationSeconds !== undefined
+                        ? ` · ${entry.call.durationSeconds}s`
+                        : ''}
+                    </span>
+                    <time className="text-text-secondary text-xs" dateTime={entry.timestamp}>
+                      {date.toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' })}
+                    </time>
+                  </div>
+                </li>
+              );
+            }
             const group = entry.group;
             const message = group[0];
             return (
@@ -1572,6 +1701,7 @@ export default function Conversation({
                 key={message.id}
                 id={`${listId}-${encodeURIComponent(message.id)}`}
                 data-message-id={message.id}
+                data-timeline-id={`message:${message.id}`}
                 data-message-last-id={group[group.length - 1].id}
                 data-message-ids={JSON.stringify(group.map((item) => item.id))}
               >

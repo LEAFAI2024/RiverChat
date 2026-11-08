@@ -20,6 +20,25 @@ export {
 } from './methods/whatsappCapture';
 export type { WhatsAppManualActorScope } from './methods/whatsappCapture';
 export {
+  saveWhatsAppCalls,
+  saveWhatsAppCallAvailability,
+  readWhatsAppCallAvailability,
+  WHATSAPP_PERSONAL_CALL_STATUS_SCHEMA,
+  WHATSAPP_COMPANY_CALL_STATUS_SCHEMA,
+  readWhatsAppTimelineRows,
+  WHATSAPP_PERSONAL_CALL_SCHEMA,
+  WHATSAPP_PERSONAL_CALL_INDEX,
+  WHATSAPP_COMPANY_CALL_SCHEMA,
+  WHATSAPP_COMPANY_CALL_INDEX,
+} from './methods/whatsappCalls';
+export type {
+  WhatsAppCapturedCall,
+  WhatsAppCallScope,
+  WhatsAppTimelineScope,
+  WhatsAppTimelineAnchor,
+  WhatsAppTimelineRow,
+} from './methods/whatsappCalls';
+export {
   bootstrapWhatsAppFailedSends,
   hasWhatsAppFailedSendChat,
   listWhatsAppFailedSends,

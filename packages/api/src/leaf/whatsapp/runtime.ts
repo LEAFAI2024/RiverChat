@@ -10,6 +10,8 @@ import {
   WhatsAppCompanyPolicyStore,
   WhatsAppEnrollmentStore,
   WhatsAppRegistryStore,
+  saveWhatsAppCalls,
+  saveWhatsAppCallAvailability,
 } from '@librechat/data-schemas';
 import type { WhatsAppCompanySetup, WhatsAppSyncResponse } from 'librechat-data-provider';
 import type { PoolClient } from 'pg';
@@ -152,6 +154,7 @@ export async function captureWhatsAppRuntimeSource({
   authorize,
   assertPersonalSourceWritable,
   includeReplyText = false,
+  reportCallSourceError,
 }: {
   pool: Pool;
   store: WhatsAppStore;
@@ -167,6 +170,7 @@ export async function captureWhatsAppRuntimeSource({
   authorize: (client: PoolClient) => Promise<void>;
   assertPersonalSourceWritable: (binding: WhatsAppBinding, client: PoolClient) => Promise<void>;
   includeReplyText?: boolean;
+  reportCallSourceError?: (code: string) => void;
 }): Promise<WhatsAppSyncResponse> {
   const client = await pool.connect();
   let companyAccount: boolean;
@@ -203,6 +207,29 @@ export async function captureWhatsAppRuntimeSource({
       sourceScopeKey: JSON.stringify([binding.tenantId, binding.riverUserId, binding.accountId]),
       skipUnchanged: true,
       includeReplyText,
+      reportCallSourceError,
+      saveCallAvailability: (available, client) =>
+        saveWhatsAppCallAvailability(
+          client,
+          {
+            kind: 'personal',
+            tenantId: binding.tenantId,
+            userId: binding.riverUserId,
+            accountId: binding.accountId,
+          },
+          available,
+        ),
+      captureCallBatch: (calls, captureClient) =>
+        saveWhatsAppCalls(
+          captureClient,
+          {
+            kind: 'personal',
+            tenantId: binding.tenantId,
+            userId: binding.riverUserId,
+            accountId: binding.accountId,
+          },
+          calls,
+        ),
     });
   }
 
@@ -229,6 +256,31 @@ export async function captureWhatsAppRuntimeSource({
       companyDataStore.finishSourceScan(scope, sourceScanId, authorize, captureClient),
     skipUnchanged: true,
     includeReplyText,
+    reportCallSourceError,
+    saveCallAvailability: (available, client) =>
+      saveWhatsAppCallAvailability(
+        client,
+        {
+          kind: 'company',
+          tenantId: scope.tenantId,
+          lineId: scope.lineId,
+          generation: scope.identityGeneration,
+          providerAccountReference: scope.providerAccountReference,
+        },
+        available,
+      ),
+    captureCallBatch: (calls, captureClient) =>
+      saveWhatsAppCalls(
+        captureClient,
+        {
+          kind: 'company',
+          tenantId: scope.tenantId,
+          lineId: scope.lineId,
+          generation: scope.identityGeneration,
+          providerAccountReference: scope.providerAccountReference,
+        },
+        calls,
+      ),
   });
 }
 
@@ -657,6 +709,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
             binding,
             authorize,
             includeReplyText: await includeReplyText(),
+            reportCallSourceError: (code) => reportFailureSafely(options.reportFailure, code),
             assertPersonalSourceWritable: async (personalBinding, client) => {
               if (options.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED === 'true') {
                 await assertLegacyWhatsAppSourceWritable(client, {
@@ -821,6 +874,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         binding,
         authorize,
         includeReplyText: await includeReplyText(),
+        reportCallSourceError: (code) => reportFailureSafely(options.reportFailure, code),
         assertPersonalSourceWritable: async () => {
           throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
         },

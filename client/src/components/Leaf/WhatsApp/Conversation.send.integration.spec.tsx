@@ -22,7 +22,7 @@ jest.unmock('react-i18next');
 const userId = 'archive-warning-user';
 const accountId = 'personal/archive-warning';
 const chatId = 'archive-warning-chat@g.us';
-const messagesPath = `/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(accountId)}/chats/${encodeURIComponent(chatId)}/messages`;
+const messagesPath = `/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(accountId)}/chats/${encodeURIComponent(chatId)}/timeline`;
 const stamp = Date.UTC(2026, 9, 8, 12, 0, 0);
 const messages: WhatsAppMessage[] = [
   {
@@ -158,7 +158,13 @@ test('saved failed messages are retried and deleted individually after reload', 
         },
       };
     if (path.includes('/failed-sends?')) return { data: { items: saved, nextCursor: null } };
-    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    if (path.endsWith(messagesPath))
+      return {
+        data: {
+          items: messages.map((message) => ({ kind: 'message', message })),
+          nextCursor: null,
+        },
+      };
     throw new Error(`UNEXPECTED_GET:${path}`);
   });
   const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -276,7 +282,13 @@ test('a changed forward source is not shown or retried as the original', async (
           previewFingerprint: 'b'.repeat(64),
         },
       };
-    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    if (path.endsWith(messagesPath))
+      return {
+        data: {
+          items: messages.map((message) => ({ kind: 'message', message })),
+          nextCursor: null,
+        },
+      };
     throw new Error(`UNEXPECTED_GET:${path}`);
   });
   const client = new QueryClient({
@@ -345,7 +357,13 @@ test('an old attachment without a fingerprint offers deletion and a new message'
           nextCursor: null,
         },
       };
-    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    if (path.endsWith(messagesPath))
+      return {
+        data: {
+          items: messages.map((message) => ({ kind: 'message', message })),
+          nextCursor: null,
+        },
+      };
     throw new Error(`UNEXPECTED_GET:${path}`);
   });
   const client = new QueryClient({
@@ -407,7 +425,13 @@ test('a saved failed attachment requires a new file before retrying', async () =
         },
       };
     if (path.includes('/failed-sends?')) return { data: { items: saved, nextCursor: null } };
-    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    if (path.endsWith(messagesPath))
+      return {
+        data: {
+          items: messages.map((message) => ({ kind: 'message', message })),
+          nextCursor: null,
+        },
+      };
     throw new Error(`UNEXPECTED_GET:${path}`);
   });
   const uploadId = '62b02225-3420-49e5-bc71-191846926db4';
@@ -508,7 +532,13 @@ test('a failure resolved on another device does not return as a local retry', as
         },
       };
     if (path.includes('/failed-sends?')) return { data: { items: saved, nextCursor: null } };
-    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    if (path.endsWith(messagesPath))
+      return {
+        data: {
+          items: messages.map((message) => ({ kind: 'message', message })),
+          nextCursor: null,
+        },
+      };
     throw new Error(`UNEXPECTED_GET:${path}`);
   });
   jest.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -654,7 +684,7 @@ test('Conversation allows the next send after acknowledged message history refre
                 fromMe: true,
                 text,
               })),
-          ],
+          ].map((message) => ({ kind: 'message', message })),
           nextCursor: null,
         },
       };
@@ -784,7 +814,13 @@ test('Conversation never labels an acknowledged send failed when local ledger st
           },
         },
       };
-    if (path.endsWith(messagesPath)) return { data: { items: messages, nextCursor: null } };
+    if (path.endsWith(messagesPath))
+      return {
+        data: {
+          items: messages.map((message) => ({ kind: 'message', message })),
+          nextCursor: null,
+        },
+      };
     if (path.includes('/messages/provider-ack-ledger-')) {
       const providerMessageId = path.slice(path.lastIndexOf('/') + 1);
       const index = sendCalls.findIndex((send) => send.providerMessageId === providerMessageId);

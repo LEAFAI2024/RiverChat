@@ -16,13 +16,18 @@ import type {
   WhatsAppMessage,
   WhatsAppPage,
 } from '../../../../packages/data-provider/src/whatsapp';
+import type { WhatsAppTimelineEntry } from './whatsapp';
 import type { LeafSessionLifetime } from './session';
+import {
+  whatsappAcknowledgedMessagesQueryKey,
+  whatsappMessagesQueryKey,
+  whatsappTimelineQueryKey,
+} from './whatsapp';
 import {
   useWhatsAppOwnerScope,
   whatsappAccountUrl,
   whatsappConnectionQueryKey,
 } from './whatsappConnection';
-import { whatsappAcknowledgedMessagesQueryKey, whatsappMessagesQueryKey } from './whatsapp';
 import { whatsappUploadProofKey } from './whatsappUpload';
 import { whatsappMessageSchema } from './whatsappGroup';
 import { isLeafSessionCurrent } from './session';
@@ -355,15 +360,25 @@ function acknowledgedMessage(
 ): WhatsAppMessage | undefined {
   if (!input) return undefined;
   if (input.forward) {
-    const source = queryClient
+    const cached = queryClient
       .getQueryData<InfiniteData<WhatsAppPage<WhatsAppMessage>>>(
         whatsappMessagesQueryKey(userId, generation, accountId, input.forward.chatId),
       )
       ?.pages.flatMap((page) => page.items)
       .find((message) => message.id === input.forward?.messageId);
-    if (!source) return undefined;
+    const timeline = queryClient.getQueryData<InfiniteData<WhatsAppPage<WhatsAppTimelineEntry>>>(
+      whatsappTimelineQueryKey(userId, generation, accountId, input.forward.chatId),
+    );
+    const sourceMessage =
+      cached ??
+      timeline?.pages
+        .flatMap((page) =>
+          page.items.flatMap((entry) => (entry.kind === 'message' ? [entry.message] : [])),
+        )
+        .find((message) => message.id === input.forward?.messageId);
+    if (!sourceMessage) return undefined;
     return whatsappMessageSchema.parse({
-      ...source,
+      ...sourceMessage,
       id: result.providerMessageId,
       chatId: result.chatId,
       timestamp: result.acknowledgedAt,

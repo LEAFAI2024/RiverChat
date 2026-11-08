@@ -322,7 +322,13 @@ test('group header opens inspector outside composer; loaded quotes scroll to exa
   const original = { ...message('original/a'), senderName: 'Source Alice' };
   const reply = { ...message('reply'), replyTo: { messageId: original.id }, text: 'Reply text' };
   const get = jest.mocked(axios.get).mockImplementation(async (url) => {
-    if (url.endsWith('/messages')) return { data: { items: [original, reply], nextCursor: null } };
+    if (url.endsWith('/timeline'))
+      return {
+        data: {
+          items: [original, reply].map((message) => ({ kind: 'message', message })),
+          nextCursor: null,
+        },
+      };
     if (url.endsWith('/features'))
       return { data: { connections: false, dailySummary: false, manualSend: false } };
     if (url.endsWith('/group')) return { data: group };
@@ -363,8 +369,13 @@ test('quote to a photo album member scrolls to its containing message row', asyn
     replyTo: { messageId: second.id },
   };
   const get = jest.mocked(axios.get).mockImplementation(async (url) => {
-    if (url.endsWith('/messages'))
-      return { data: { items: [first, second, reply], nextCursor: null } };
+    if (url.endsWith('/timeline'))
+      return {
+        data: {
+          items: [first, second, reply].map((message) => ({ kind: 'message', message })),
+          nextCursor: null,
+        },
+      };
     if (url.endsWith('/features'))
       return { data: { connections: false, dailySummary: false, manualSend: false } };
     throw new Error(`UNEXPECTED_GET:${url}`);
@@ -419,8 +430,13 @@ test('second photo retains its own quote and forwarded badge without merging int
     forwarded: true,
   };
   jest.mocked(axios.get).mockImplementation(async (url) => {
-    if (url.endsWith('/messages'))
-      return { data: { items: [original, first, second], nextCursor: null } };
+    if (url.endsWith('/timeline'))
+      return {
+        data: {
+          items: [original, first, second].map((message) => ({ kind: 'message', message })),
+          nextCursor: null,
+        },
+      };
     if (url.endsWith('/features'))
       return { data: { connections: false, dailySummary: false, manualSend: false } };
     throw new Error(`UNEXPECTED_GET:${url}`);

@@ -636,10 +636,16 @@ export class WhatsAppCompanyLineDataStore {
          JOIN leaf_whatsapp_company.identity_generations identity
            ON identity.tenant_id=chat.tenant_id AND identity.line_id=chat.line_id
              AND identity.generation=chat.identity_generation
-         JOIN leaf_whatsapp_company.messages message
-           ON message.tenant_id=chat.tenant_id AND message.line_id=chat.line_id
-             AND message.identity_generation=chat.identity_generation
-             AND message.chat_id=chat.chat_id AND NOT message.removed
+         JOIN LATERAL (
+           SELECT source_timestamp FROM leaf_whatsapp_company.messages message
+             WHERE message.tenant_id=chat.tenant_id AND message.line_id=chat.line_id
+               AND message.identity_generation=chat.identity_generation
+               AND message.chat_id=chat.chat_id AND NOT message.removed
+           UNION ALL
+           SELECT source_timestamp FROM leaf_whatsapp_company.calls call
+             WHERE call.tenant_id=chat.tenant_id AND call.line_id=chat.line_id
+               AND call.identity_generation=chat.identity_generation AND call.chat_id=chat.chat_id
+         ) message ON true
          WHERE chat.tenant_id=$1 AND chat.line_id=$2 AND chat.identity_generation=$3
            AND chat.chat_id=$4 AND identity.lifecycle IN ('active','disconnected')
            AND ${assignment}
@@ -1026,10 +1032,16 @@ export class WhatsAppCompanyLineDataStore {
                : ''
            }
          FROM leaf_whatsapp_company.chats c
-         JOIN leaf_whatsapp_company.messages m
-           ON m.tenant_id=c.tenant_id AND m.line_id=c.line_id
-             AND m.identity_generation=c.identity_generation AND m.chat_id=c.chat_id
-             AND NOT m.removed
+         JOIN LATERAL (
+           SELECT source_timestamp FROM leaf_whatsapp_company.messages message
+             WHERE message.tenant_id=c.tenant_id AND message.line_id=c.line_id
+               AND message.identity_generation=c.identity_generation AND message.chat_id=c.chat_id
+               AND NOT message.removed
+           UNION ALL
+           SELECT source_timestamp FROM leaf_whatsapp_company.calls call
+             WHERE call.tenant_id=c.tenant_id AND call.line_id=c.line_id
+               AND call.identity_generation=c.identity_generation AND call.chat_id=c.chat_id
+         ) m ON true
          JOIN leaf_whatsapp_company.identity_generations g
            ON g.tenant_id=c.tenant_id AND g.line_id=c.line_id
              AND g.generation=c.identity_generation

@@ -3,7 +3,9 @@ import { statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join, isAbsolute } from 'node:path';
 import type { WhatsAppMessage } from 'librechat-data-provider';
+import type { ProjectedCallEvent } from './callEvents';
 import type { WhatsAppSourceBatch } from './types';
+import { iterateCallEvents, WhatsAppCallSourceError } from './callEvents';
 import { registerShutdownTask } from '../../app/shutdown';
 import { FoundationError } from '../foundation/types';
 
@@ -13,7 +15,13 @@ interface SourceReader {
   busy: boolean;
   dispose: boolean;
   lastUsed: number;
-  completed?: { version: number; sourceCursor: number; includeReplyText: boolean };
+  completed?: {
+    version: number;
+    sourceCursor: number;
+    includeReplyText: boolean;
+    includeCalls: boolean;
+    callSourceError?: WhatsAppCallSourceError['code'];
+  };
 }
 
 interface SourceReadGate {
@@ -197,16 +205,29 @@ export async function readWhatsAppSource(
   storePath: string,
   consume: (batch: WhatsAppSourceBatch) => Promise<void>,
   gate?: SourceReadGate,
-  options?: { includeReplyText?: boolean },
-): Promise<{ captured: number; reconciled: number; sourceCursor: number }> {
+  options?: {
+    includeReplyText?: boolean;
+    consumeCalls?: (calls: ProjectedCallEvent[] | null) => Promise<void>;
+    finishCalls?: () => Promise<void>;
+    onCallsError?: (error: WhatsAppCallSourceError) => Promise<void>;
+  },
+): Promise<{
+  captured: number;
+  reconciled: number;
+  sourceCursor: number;
+  callSourceError?: WhatsAppCallSourceError['code'];
+}> {
   if (!isAbsolute(storePath)) throw new FoundationError('WHATSAPP_SOURCE_PATH_INVALID');
   if (gate && !gate.scopeKey) throw new FoundationError('WHATSAPP_SOURCE_SCOPE_INVALID');
   const filename = join(storePath, 'wacli.db');
   const includeReplyText = options?.includeReplyText === true;
+  const includeCalls = options?.consumeCalls !== undefined;
   const key = gate ? JSON.stringify([gate.scopeKey, filename]) : undefined;
   let reader: SourceReader | undefined;
   let database: DatabaseSync;
+  let openedIdentity: string;
   try {
+    openedIdentity = sourceIdentity(filename);
     reader = key ? acquireReader(key, filename) : undefined;
     database = reader?.database ?? new DatabaseSync(filename, { readOnly: true, timeout: 250 });
   } catch (error) {
@@ -214,6 +235,11 @@ export async function readWhatsAppSource(
     throw new FoundationError('WHATSAPP_SOURCE_UNAVAILABLE');
   }
   try {
+    if (
+      sourceIdentity(filename) !== openedIdentity ||
+      (reader && reader.identity !== openedIdentity)
+    )
+      throw new FoundationError('WHATSAPP_SOURCE_REPLACED');
     database.exec('PRAGMA busy_timeout=250');
     /** A later version can include commits outside this snapshot while consume awaits. */
     const version = z
@@ -221,12 +247,20 @@ export async function readWhatsAppSource(
       .parse(database.prepare('PRAGMA data_version').get()).data_version;
     if (
       reader?.completed?.version === version &&
-      reader.completed.includeReplyText === includeReplyText
+      reader.completed.includeReplyText === includeReplyText &&
+      reader.completed.includeCalls === includeCalls
     ) {
-      await gate?.afterRead();
-      if (sourceIdentity(filename) !== reader.identity)
+      if (sourceIdentity(filename) !== openedIdentity)
         throw new FoundationError('WHATSAPP_SOURCE_REPLACED');
-      return { captured: 0, reconciled: 0, sourceCursor: reader.completed.sourceCursor };
+      await gate?.afterRead();
+      return {
+        captured: 0,
+        reconciled: 0,
+        sourceCursor: reader.completed.sourceCursor,
+        ...(reader.completed.callSourceError
+          ? { callSourceError: reader.completed.callSourceError }
+          : {}),
+      };
     }
     const columns = z
       .array(z.object({ name: z.string() }))
@@ -288,12 +322,46 @@ export async function readWhatsAppSource(
       await consume({ messages, removals: [], sourceCursor });
       captured += messages.length;
     }
+    let callSourceError: WhatsAppCallSourceError['code'] | undefined;
+    if (options?.consumeCalls)
+      try {
+        const calls = iterateCallEvents(database);
+        if (calls === null) {
+          if (options.onCallsError)
+            throw new WhatsAppCallSourceError('WHATSAPP_CALL_SOURCE_UNAVAILABLE');
+          await options.consumeCalls(null);
+        } else {
+          let batch: ProjectedCallEvent[] = [];
+          let hasCalls = false;
+          for (const call of calls) {
+            hasCalls = true;
+            batch.push(call);
+            if (batch.length === 250) {
+              await options.consumeCalls(batch);
+              batch = [];
+            }
+          }
+          if (batch.length || !hasCalls) await options.consumeCalls(batch);
+        }
+      } catch (error) {
+        if (!(error instanceof WhatsAppCallSourceError) || !options.onCallsError) throw error;
+        await options.onCallsError(error);
+        callSourceError = error.code;
+      }
     database.exec('COMMIT');
-    await gate?.afterRead();
-    if (reader && sourceIdentity(filename) !== reader.identity)
+    if (sourceIdentity(filename) !== openedIdentity)
       throw new FoundationError('WHATSAPP_SOURCE_REPLACED');
-    if (reader) reader.completed = { version, sourceCursor, includeReplyText };
-    return { captured, reconciled, sourceCursor };
+    await options?.finishCalls?.();
+    await gate?.afterRead();
+    if (reader)
+      reader.completed = {
+        version,
+        sourceCursor,
+        includeReplyText,
+        includeCalls,
+        ...(callSourceError ? { callSourceError } : {}),
+      };
+    return { captured, reconciled, sourceCursor, ...(callSourceError ? { callSourceError } : {}) };
   } catch (error) {
     if (reader) reader.dispose = true;
     if (error instanceof FoundationError) throw error;

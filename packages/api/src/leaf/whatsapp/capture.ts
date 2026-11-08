@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { WhatsAppSyncResponse } from 'librechat-data-provider';
+import type { WhatsAppCapturedCall } from '@librechat/data-schemas';
 import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppSourceBatch } from './types';
 import type { WhatsAppBinding } from './types';
@@ -15,6 +16,9 @@ export async function captureWhatsAppSource({
   captureBatch,
   beginCaptureScan,
   finishCaptureScan,
+  captureCallBatch,
+  saveCallAvailability,
+  reportCallSourceError,
   sourceScopeKey,
   binding,
   authorize,
@@ -30,6 +34,9 @@ export async function captureWhatsAppSource({
   ) => Promise<void>;
   beginCaptureScan?: (sourceScanId: string, client: PoolClient) => Promise<void>;
   finishCaptureScan?: (sourceScanId: string, client: PoolClient) => Promise<void>;
+  captureCallBatch?: (calls: WhatsAppCapturedCall[], client: PoolClient) => Promise<void>;
+  saveCallAvailability?: (available: boolean, client: PoolClient) => Promise<void>;
+  reportCallSourceError?: (code: string) => void;
   sourceScopeKey?: string;
   binding: WhatsAppBinding;
   authorize: (client: PoolClient) => Promise<void>;
@@ -54,6 +61,7 @@ export async function captureWhatsAppSource({
     sourceScopeKey ?? JSON.stringify([binding.tenantId, binding.riverUserId, binding.accountId]);
   let locked = false;
   let discard = false;
+  let callTransaction = false;
   let result: WhatsAppSyncResponse | undefined;
   let failure: Error | undefined;
   try {
@@ -72,15 +80,71 @@ export async function captureWhatsAppSource({
         store
           ? store.capture(binding, binding.accountId, batch, authorize, connection)
           : captureBatch!(batch, connection, sourceScanId),
-      skipUnchanged ? { scopeKey: key, afterRead: () => authorize(connection) } : undefined,
-      { includeReplyText },
+      skipUnchanged
+        ? {
+            scopeKey: key,
+            afterRead: async () => {
+              await authorize(connection);
+              await finishCaptureScan?.(sourceScanId, connection);
+            },
+          }
+        : undefined,
+      {
+        includeReplyText,
+        ...(captureCallBatch && {
+          consumeCalls: async (calls: WhatsAppCapturedCall[] | null) => {
+            if (calls === null) return;
+            if (!callTransaction) {
+              await connection.query('BEGIN');
+              callTransaction = true;
+            }
+            await authorize(connection);
+            await captureCallBatch(calls, connection);
+            await authorize(connection);
+          },
+          finishCalls: async () => {
+            if (!callTransaction) return;
+            await authorize(connection);
+            await saveCallAvailability?.(true, connection);
+            await authorize(connection);
+            await connection.query('COMMIT');
+            callTransaction = false;
+          },
+          onCallsError: async (error) => {
+            if (callTransaction) {
+              await connection.query('ROLLBACK');
+              callTransaction = false;
+            }
+            if (saveCallAvailability) {
+              await connection.query('BEGIN');
+              callTransaction = true;
+              await authorize(connection);
+              await saveCallAvailability(false, connection);
+              await authorize(connection);
+              await connection.query('COMMIT');
+              callTransaction = false;
+            }
+            reportCallSourceError?.(error.code);
+          },
+        }),
+      },
     );
-    if (!skipUnchanged) await authorize(connection);
-    await finishCaptureScan?.(sourceScanId, connection);
+    if (!skipUnchanged) {
+      await authorize(connection);
+      await finishCaptureScan?.(sourceScanId, connection);
+    }
     result = { ...source, source: 'local_wacli_store' };
   } catch (error) {
     discard = true;
     failure = error instanceof Error ? error : new FoundationError('WHATSAPP_REQUEST_FAILED');
+  }
+  if (callTransaction) {
+    try {
+      await connection.query('ROLLBACK');
+      callTransaction = false;
+    } catch {
+      failure = new FoundationError('WHATSAPP_SYNC_ROLLBACK_FAILED');
+    }
   }
   try {
     if (locked) {

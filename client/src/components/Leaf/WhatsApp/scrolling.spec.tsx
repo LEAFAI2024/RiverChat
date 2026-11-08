@@ -8,6 +8,8 @@ import type {
   WhatsAppMessage,
   WhatsAppPage,
   WhatsAppPreferenceInput,
+  WhatsAppTimelineItem,
+  WhatsAppCall,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import {
@@ -38,6 +40,17 @@ const i18n = i18next.createInstance();
 const clients: QueryClient[] = [];
 let head: WhatsAppPage<WhatsAppMessage>;
 let older: WhatsAppPage<WhatsAppMessage>;
+let calls: WhatsAppCall[];
+let olderCalls: WhatsAppCall[];
+const asTimeline = (page: WhatsAppPage<WhatsAppMessage>): WhatsAppPage<WhatsAppTimelineItem> => ({
+  ...page,
+  items: [
+    ...page.items.map((item): WhatsAppTimelineItem => ({ kind: 'message', message: item })),
+    ...(page === older ? olderCalls : calls).map(
+      (call): WhatsAppTimelineItem => ({ kind: 'call', call }),
+    ),
+  ],
+});
 
 function message(index: number, room = chatId): WhatsAppMessage {
   return {
@@ -63,10 +76,10 @@ function rowHeight(element: Element) {
 }
 function geometry(element: Element): DOMRect {
   let top = 0;
-  if (element instanceof HTMLLIElement && element.dataset.messageId) {
+  if (element instanceof HTMLLIElement && element.dataset.timelineId) {
     const viewport = element.closest('div.overflow-y-auto');
     if (!viewport || !isViewport(viewport)) throw new Error('MISSING_SCROLL_VIEWPORT');
-    const siblings = Array.from(viewport.querySelectorAll('li[data-message-id]'));
+    const siblings = Array.from(viewport.querySelectorAll('li[data-timeline-id]'));
     top =
       siblings.slice(0, siblings.indexOf(element)).reduce((sum, row) => sum + rowHeight(row), 0) -
       viewport.scrollTop;
@@ -94,11 +107,13 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   beginLeafSession(userId);
+  calls = [];
+  olderCalls = [];
   head = { items: rows(10, 12), nextCursor: 'synthetic-older-cursor' };
   older = { items: rows(0, 10), nextCursor: null };
   jest.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
     return isViewport(this)
-      ? Array.from(this.querySelectorAll('li[data-message-id]')).reduce(
+      ? Array.from(this.querySelectorAll('li[data-timeline-id]')).reduce(
           (sum, row) => sum + rowHeight(row),
           0,
         )
@@ -126,8 +141,8 @@ beforeEach(() => {
           },
         },
       };
-    if (url.includes('/messages?cursor=')) return { data: older };
-    if (url.endsWith('/messages')) return { data: head };
+    if (url.includes('/timeline?cursor=')) return { data: asTimeline(older) };
+    if (url.endsWith('/timeline')) return { data: asTimeline(head) };
     throw new Error(`UNEXPECTED_HTTP:${url}`);
   });
   jest.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
@@ -156,6 +171,57 @@ beforeEach(() => {
       },
     };
   });
+});
+
+test('shows unavailable call history without hiding messages', async () => {
+  head = { items: rows(10, 1), nextCursor: null, callHistoryAvailable: false };
+  mount();
+  expect(await screen.findByText('Call history is unavailable.')).toBeInTheDocument();
+  expect(screen.getByText(`Synthetic ${chatId} message 10`)).toBeInTheDocument();
+});
+
+test('distinguishes a call scan that has not completed', async () => {
+  head = { items: rows(10, 1), nextCursor: null, callHistoryAvailable: null };
+  mount();
+  expect(await screen.findByText('Call history is not available yet.')).toBeInTheDocument();
+  expect(screen.getByText(`Synthetic ${chatId} message 10`)).toBeInTheDocument();
+});
+
+test('shows a captured missed call without treating it as a message', async () => {
+  head = { items: [], nextCursor: null };
+  calls = [
+    {
+      chatId,
+      callId: 'call-1',
+      timestamp: 1791252000,
+      eventType: 'call_log',
+      outcome: 'missed',
+      media: 'audio',
+    },
+  ];
+  const view = mount();
+  expect(await screen.findByText(translation.com_ui_whatsapp_call_missed)).toBeInTheDocument();
+  expect(view.viewport().querySelectorAll('li[data-message-id]')).toHaveLength(0);
+});
+
+test('keeps the visible message in place when an older page contains only calls', async () => {
+  older = { items: [], nextCursor: null };
+  const timestamp = Date.UTC(2026, 9, 5, 23, 58) / 1000;
+  olderCalls = [
+    { chatId, callId: 'older-1', timestamp, eventType: 'call_log', outcome: 'missed' },
+    {
+      chatId,
+      callId: 'older-2',
+      timestamp: timestamp + 1,
+      eventType: 'call_log',
+      outcome: 'missed',
+    },
+  ];
+  const view = mount();
+  await ready(view);
+  scroll(view, 70);
+  await screen.findAllByText(translation.com_ui_whatsapp_call_missed);
+  expect(view.viewport().scrollTop).toBe(270);
 });
 afterEach(() => {
   act(() => lockActiveLeafSession());
@@ -224,11 +290,11 @@ test('opening a chat waits for captured messages then starts at the newest messa
   const view = mount();
   await ready(view);
   expect(screen.queryByRole('button', { name: translation.com_ui_scroll_to_bottom })).toBeNull();
-  expect(jest.mocked(axios.get).mock.calls.some(([url]) => url.includes('/messages?cursor='))).toBe(
+  expect(jest.mocked(axios.get).mock.calls.some(([url]) => url.includes('/timeline?cursor='))).toBe(
     false,
   );
   await refresh(view);
-  expect(jest.mocked(axios.get).mock.calls.some(([url]) => url.includes('/messages?cursor='))).toBe(
+  expect(jest.mocked(axios.get).mock.calls.some(([url]) => url.includes('/timeline?cursor='))).toBe(
     false,
   );
 });
@@ -243,14 +309,14 @@ test('upward scrolling near the top loads one older page and preserves the visib
   expect(view.viewport().scrollTop).toBe(1050);
   expect(anchor.getBoundingClientRect().top).toBe(offset);
   expect(
-    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/messages?cursor=')),
+    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/timeline?cursor=')),
   ).toHaveLength(1);
   scroll(view, 0);
   await act(async () => {
     await Promise.resolve();
   });
   expect(
-    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/messages?cursor=')),
+    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/timeline?cursor=')),
   ).toHaveLength(1);
 });
 
@@ -268,7 +334,7 @@ test.each(['wheel', 'touch'])(
     }
     await screen.findByText(message(0).text!);
     expect(
-      jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/messages?cursor=')),
+      jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/timeline?cursor=')),
     ).toHaveLength(1);
   },
 );
@@ -286,7 +352,7 @@ test('one touch gesture cannot load multiple pages through scroll and touch even
     await Promise.resolve();
   });
   expect(
-    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/messages?cursor=')),
+    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/timeline?cursor=')),
   ).toHaveLength(1);
 });
 
@@ -304,18 +370,18 @@ test('switching chats discards an unfinished touch gesture', async () => {
     await Promise.resolve();
   });
   expect(
-    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/messages?cursor=')),
+    jest.mocked(axios.get).mock.calls.filter(([url]) => url.includes('/timeline?cursor=')),
   ).toHaveLength(0);
 });
 
 test('repeated scroll events share one pending older-page request', async () => {
   const view = mount();
   await ready(view);
-  let finish!: (response: { data: WhatsAppPage<WhatsAppMessage> }) => void;
+  let finish!: (response: { data: WhatsAppPage<WhatsAppTimelineItem> }) => void;
   const get = jest.mocked(axios.get);
   const serve = get.getMockImplementation()!;
   get.mockImplementation((url, config) =>
-    url.includes('/messages?cursor=')
+    url.includes('/timeline?cursor=')
       ? new Promise((resolve) => {
           finish = resolve;
         })
@@ -325,10 +391,10 @@ test('repeated scroll events share one pending older-page request', async () => 
   scroll(view, 60);
   scroll(view, 50);
   await waitFor(() => expect(finish).toBeDefined());
-  expect(get.mock.calls.filter(([url]) => url.includes('/messages?cursor='))).toHaveLength(1);
+  expect(get.mock.calls.filter(([url]) => url.includes('/timeline?cursor='))).toHaveLength(1);
   expect(screen.getByText(translation.com_ui_loading)).toHaveAttribute('role', 'status');
   await act(async () => {
-    finish({ data: older });
+    finish({ data: asTimeline(older) });
   });
   await screen.findByText(message(0).text!);
   expect(view.viewport().scrollTop).toBe(1050);
@@ -341,7 +407,7 @@ test('an older-page failure stops automatic retries and the explicit retry retri
   const serve = get.getMockImplementation()!;
   let attempts = 0;
   get.mockImplementation(async (url, config) => {
-    if (url.includes('/messages?cursor=')) {
+    if (url.includes('/timeline?cursor=')) {
       attempts++;
       if (attempts === 1) throw new Error('SYNTHETIC_OLDER_HTTP_FAILURE');
     }
@@ -372,8 +438,8 @@ test('a later refresh failure retries the refresh after an older-page failure wa
   let failOlder = true;
   let failHead = false;
   get.mockImplementation(async (url, config) => {
-    if (url.includes('/messages?cursor=') && failOlder) throw new Error('OLDER_FAILED');
-    if (url.endsWith('/messages') && failHead) throw new Error('REFRESH_FAILED');
+    if (url.includes('/timeline?cursor=') && failOlder) throw new Error('OLDER_FAILED');
+    if (url.endsWith('/timeline') && failHead) throw new Error('REFRESH_FAILED');
     return serve(url, config);
   });
   scroll(view, 70);
@@ -388,8 +454,8 @@ test('a later refresh failure retries the refresh after an older-page failure wa
   get.mockClear();
   await userEvent.click(screen.getByRole('button', { name: translation.com_ui_whatsapp_retry }));
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-  expect(get.mock.calls.some(([url]) => url.endsWith('/messages'))).toBe(true);
-  expect(get.mock.calls.some(([url]) => url.includes('/messages?cursor='))).toBe(false);
+  expect(get.mock.calls.some(([url]) => url.endsWith('/timeline'))).toBe(true);
+  expect(get.mock.calls.some(([url]) => url.includes('/timeline?cursor='))).toBe(false);
 });
 
 test.each(['chat', 'account'])(
@@ -397,11 +463,11 @@ test.each(['chat', 'account'])(
   async (kind) => {
     const view = mount();
     await ready(view);
-    let finish!: (response: { data: WhatsAppPage<WhatsAppMessage> }) => void;
+    let finish!: (response: { data: WhatsAppPage<WhatsAppTimelineItem> }) => void;
     const get = jest.mocked(axios.get);
     const serve = get.getMockImplementation()!;
     get.mockImplementation((url, config) =>
-      url.includes('/messages?cursor=')
+      url.includes('/timeline?cursor=')
         ? new Promise((resolve) => {
             finish = resolve;
           })
@@ -415,12 +481,12 @@ test.each(['chat', 'account'])(
     view.switchTo(room, kind === 'account' ? 'synthetic-second-account' : accountId);
     await screen.findByText(message(41, room).text!);
     await act(async () => {
-      finish({ data: retiredPage });
+      finish({ data: asTimeline(retiredPage) });
     });
     expect(screen.queryByText(message(0).text!)).toBeNull();
     expect(view.viewport().scrollTop).toBe(800);
     scroll(view, 50);
-    expect(get.mock.calls.filter(([url]) => url.includes('/messages?cursor='))).toHaveLength(1);
+    expect(get.mock.calls.filter(([url]) => url.includes('/timeline?cursor='))).toHaveLength(1);
   },
 );
 
@@ -432,7 +498,7 @@ test('locking the owner session prevents scroll events from paging captured priv
   await act(async () => {
     await Promise.resolve();
   });
-  expect(jest.mocked(axios.get).mock.calls.some(([url]) => url.includes('/messages?cursor='))).toBe(
+  expect(jest.mocked(axios.get).mock.calls.some(([url]) => url.includes('/timeline?cursor='))).toBe(
     false,
   );
   expect(screen.queryByText(message(21).text!)).toBeNull();
@@ -760,8 +826,8 @@ test('a pending background message poll does not insert a loading row or move th
   const view = mount();
   await ready(view);
   scroll(view, 200);
-  let finish!: (response: { data: WhatsAppPage<WhatsAppMessage> }) => void;
-  const response = new Promise<{ data: WhatsAppPage<WhatsAppMessage> }>((resolve) => {
+  let finish!: (response: { data: WhatsAppPage<WhatsAppTimelineItem> }) => void;
+  const response = new Promise<{ data: WhatsAppPage<WhatsAppTimelineItem> }>((resolve) => {
     finish = resolve;
   });
   jest.mocked(axios.get).mockImplementationOnce(() => response);
@@ -784,7 +850,7 @@ test('a pending background message poll does not insert a loading row or move th
   expect(view.viewport().querySelector('[role="status"]')).toBeNull();
   expect(view.viewport().scrollTop).toBe(200);
   await act(async () => {
-    finish({ data: head });
+    finish({ data: asTimeline(head) });
     await pending;
   });
   expect(view.viewport().scrollTop).toBe(200);

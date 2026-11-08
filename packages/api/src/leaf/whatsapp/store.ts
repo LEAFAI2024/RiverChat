@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
+import {
+  WHATSAPP_PERSONAL_CALL_SCHEMA,
+  WHATSAPP_PERSONAL_CALL_INDEX,
+  WHATSAPP_PERSONAL_CALL_STATUS_SCHEMA,
+} from '@librechat/data-schemas';
 import type {
   WhatsAppAccount,
   WhatsAppChat,
@@ -450,6 +455,27 @@ interface ChatRow extends PreferenceRow {
 const pageSize = 50;
 const accountColumns = 'account_id, label, settings, revision';
 const cursorTimestamp = `to_char(m.source_timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+const recentCapturedEvents = `
+  SELECT event.source_timestamp,event.payload FROM (
+    SELECT message.source_timestamp,message.payload,'message'::text AS kind,message.message_id AS id
+    FROM leaf_whatsapp.messages message WHERE message.tenant_id=c.tenant_id
+      AND message.river_user_id=c.river_user_id AND message.account_id=c.account_id
+      AND message.chat_id=c.chat_id AND NOT message.removed
+    UNION ALL
+    SELECT call.source_timestamp,jsonb_build_object('chatTitle',COALESCE(call.payload->>'chatName',
+      (SELECT prior.payload->>'chatName' FROM leaf_whatsapp.calls prior
+       WHERE prior.tenant_id=c.tenant_id AND prior.river_user_id=c.river_user_id
+         AND prior.account_id=c.account_id AND prior.chat_id=c.chat_id
+         AND NULLIF(btrim(prior.payload->>'chatName'),'') IS NOT NULL
+       ORDER BY prior.source_timestamp DESC,prior.call_id DESC LIMIT 1),
+      (SELECT previous.payload->>'chatTitle' FROM leaf_whatsapp.messages previous
+       WHERE previous.tenant_id=c.tenant_id AND previous.river_user_id=c.river_user_id
+         AND previous.account_id=c.account_id AND previous.chat_id=c.chat_id AND NOT previous.removed
+       ORDER BY previous.source_timestamp DESC,previous.message_id DESC LIMIT 1)),
+      'timestamp',to_char(call.source_timestamp AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+      'call'::text,call.call_id FROM leaf_whatsapp.calls call WHERE call.tenant_id=c.tenant_id
+      AND call.river_user_id=c.river_user_id AND call.account_id=c.account_id AND call.chat_id=c.chat_id
+  ) event ORDER BY event.source_timestamp DESC,event.kind DESC,event.id DESC LIMIT 1`;
 
 function validate<T>(schema: z.ZodType<T>, input: T, code: string): T {
   const result = schema.safeParse(input);
@@ -603,6 +629,9 @@ export class WhatsAppStore {
           FOREIGN KEY (tenant_id, river_user_id, account_id)
             REFERENCES leaf_whatsapp.accounts ON DELETE CASCADE
         );
+        ${WHATSAPP_PERSONAL_CALL_SCHEMA};
+        ${WHATSAPP_PERSONAL_CALL_INDEX};
+        ${WHATSAPP_PERSONAL_CALL_STATUS_SCHEMA};
         CREATE TABLE IF NOT EXISTS leaf_whatsapp.messages (
           tenant_id text NOT NULL,
           river_user_id text NOT NULL,
@@ -870,7 +899,7 @@ export class WhatsAppStore {
     return path;
   }
 
-  private async currentMessageNames(
+  async currentMessageNames(
     owner: WhatsAppOwner,
     id: string,
     messages: WhatsAppMessage[],
@@ -933,10 +962,7 @@ export class WhatsAppStore {
       SELECT c.chat_id,c.mode,m.payload->>'chatTitle' AS title,
         m.payload->>'timestamp' AS last_message_at,${cursorTimestamp} AS at
       FROM leaf_whatsapp.chats c JOIN LATERAL (
-        SELECT m.source_timestamp,m.payload FROM leaf_whatsapp.messages m
-        WHERE m.tenant_id=c.tenant_id AND m.river_user_id=c.river_user_id
-          AND m.account_id=c.account_id AND m.chat_id=c.chat_id AND NOT m.removed
-        ORDER BY m.source_timestamp DESC,m.message_id DESC LIMIT 1
+        ${recentCapturedEvents}
       ) m ON true
       WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3 AND c.chat_id=$4`,
       [...scopeValues(binding, binding.accountId), id],
@@ -977,9 +1003,11 @@ export class WhatsAppStore {
       const chat = await client.query(
         `SELECT 1 FROM leaf_whatsapp.chats c
         WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3 AND c.chat_id=$4
-          AND EXISTS (SELECT 1 FROM leaf_whatsapp.messages m WHERE m.tenant_id=c.tenant_id
+          AND (EXISTS (SELECT 1 FROM leaf_whatsapp.messages m WHERE m.tenant_id=c.tenant_id
             AND m.river_user_id=c.river_user_id AND m.account_id=c.account_id
-            AND m.chat_id=c.chat_id AND NOT m.removed)`,
+            AND m.chat_id=c.chat_id AND NOT m.removed) OR EXISTS (
+              SELECT 1 FROM leaf_whatsapp.calls call WHERE call.tenant_id=c.tenant_id
+                AND call.river_user_id=c.river_user_id AND call.account_id=c.account_id AND call.chat_id=c.chat_id))`,
         values,
       );
       if (!chat.rows[0]) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
@@ -1087,10 +1115,7 @@ export class WhatsAppStore {
       FROM leaf_whatsapp.chats c
       ${includePreferences ? preferenceJoins : ''}
       JOIN LATERAL (
-        SELECT m.source_timestamp, m.payload FROM leaf_whatsapp.messages m
-        WHERE m.tenant_id=c.tenant_id AND m.river_user_id=c.river_user_id
-          AND m.account_id=c.account_id AND m.chat_id=c.chat_id AND NOT m.removed
-        ORDER BY m.source_timestamp DESC, m.message_id DESC LIMIT 1
+        ${recentCapturedEvents}
       ) m ON true
       WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3
         ${filter}
@@ -1145,9 +1170,11 @@ export class WhatsAppStore {
       SELECT c.chat_id FROM leaf_whatsapp.chats c
       WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3
         AND c.chat_id ~ $4 AND ($5::text IS NULL OR c.chat_id > $5::text COLLATE "C")
-        AND EXISTS (SELECT 1 FROM leaf_whatsapp.messages m WHERE m.tenant_id=c.tenant_id
+        AND (EXISTS (SELECT 1 FROM leaf_whatsapp.messages m WHERE m.tenant_id=c.tenant_id
           AND m.river_user_id=c.river_user_id AND m.account_id=c.account_id
-          AND m.chat_id=c.chat_id AND NOT m.removed)
+          AND m.chat_id=c.chat_id AND NOT m.removed) OR EXISTS (
+            SELECT 1 FROM leaf_whatsapp.calls call WHERE call.tenant_id=c.tenant_id
+              AND call.river_user_id=c.river_user_id AND call.account_id=c.account_id AND call.chat_id=c.chat_id))
       ORDER BY c.chat_id LIMIT 100`,
         [...values, whatsappDirectJidPattern, anchor],
       );

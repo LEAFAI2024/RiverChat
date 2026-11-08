@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { Router } from 'express';
-import { companyChatPreferences, WhatsAppAccessError } from '@librechat/data-schemas';
+import {
+  companyChatPreferences,
+  WhatsAppAccessError,
+  saveWhatsAppCalls,
+  saveWhatsAppCallAvailability,
+} from '@librechat/data-schemas';
 import type {
   WhatsAppAccount,
   WhatsAppChat,
@@ -31,6 +36,7 @@ import { parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
 import { FoundationError } from '../foundation/types';
 import { preferenceInputSchema } from './preferences';
 import { captureWhatsAppSource } from './capture';
+import { readWhatsAppTimeline } from './timeline';
 import { readWhatsAppGroup } from './groups';
 
 interface WhatsAppSourceBatchFailureDiagnostic extends LeafFailureDiagnostic {
@@ -599,6 +605,50 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
     }),
   );
   router.get(
+    '/accounts/:accountId/chats/:chatId/timeline',
+    handle(async (req) => {
+      const company = await companyAccess(req);
+      const chat = chatId(req);
+      if (company)
+        return readWhatsAppTimeline(
+          options.pool,
+          {
+            kind: 'company',
+            tenantId: company.scope.tenantId,
+            lineId: company.scope.lineId,
+            generation: company.scope.identityGeneration,
+            userId: company.owner.riverUserId,
+            adminRead: company.companyAdminRead === true,
+          },
+          chat,
+          cursor(req),
+        );
+      const { owner, binding } = await account(req);
+      const page = await readWhatsAppTimeline(
+        options.pool,
+        {
+          kind: 'personal',
+          tenantId: owner.tenantId,
+          userId: owner.riverUserId,
+          accountId: binding.accountId,
+        },
+        chat,
+        cursor(req),
+      );
+      const originals = page.items.flatMap((item) =>
+        item.kind === 'message' ? [item.message] : [],
+      );
+      const names = await store.currentMessageNames(owner, binding.accountId, originals, binding);
+      let index = 0;
+      return {
+        ...page,
+        items: page.items.map((item) =>
+          item.kind === 'message' ? { ...item, message: names[index++] } : item,
+        ),
+      };
+    }),
+  );
+  router.get(
     '/accounts/:accountId/chats/:chatId/messages',
     handle(async (req) => {
       const queryStart = req.originalUrl.indexOf('?');
@@ -696,6 +746,37 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
         store,
         binding,
         includeReplyText: (await options.includeReplyText?.()) === true,
+        reportCallSourceError: (code) => {
+          try {
+            options.reportFailure(code);
+          } catch {
+            process.emitWarning('WhatsApp call diagnostics unavailable', {
+              code: 'WHATSAPP_DIAGNOSTICS_FAILED',
+            });
+          }
+        },
+        captureCallBatch: (calls, client) =>
+          saveWhatsAppCalls(
+            client,
+            {
+              kind: 'personal',
+              tenantId: owner.tenantId,
+              userId: owner.riverUserId,
+              accountId: binding.accountId,
+            },
+            calls,
+          ),
+        saveCallAvailability: (available, client) =>
+          saveWhatsAppCallAvailability(
+            client,
+            {
+              kind: 'personal',
+              tenantId: owner.tenantId,
+              userId: owner.riverUserId,
+              accountId: binding.accountId,
+            },
+            available,
+          ),
         authorize: async (client) => {
           const current = await options.context(req, client);
           if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
