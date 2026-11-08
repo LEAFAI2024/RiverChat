@@ -319,6 +319,7 @@ async function createWorkRuntimeFixture(
   const companyFormDefinitions = [
     {
       groupId: '901',
+      formGroupId: null,
       threadId: 'hours-thread',
       formId: 'hours-form',
       title: 'Business Operating Hours Form',
@@ -337,6 +338,7 @@ async function createWorkRuntimeFixture(
     jest.spyOn(LeafCompanyFormSync.prototype, 'exportForSql').mockResolvedValue({
       catalog: companyFormDefinitions.map((form) => ({
         groupId: form.groupId,
+        formGroupId: form.formGroupId,
         threadId: form.threadId,
         formId: form.formId,
         title: form.title,
