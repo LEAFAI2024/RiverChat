@@ -2,7 +2,7 @@ import { Provider, createStore } from 'jotai';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import PrimaryAssistant from '../PrimaryAssistant';
 
 const mockHandleNewChatClick = jest.fn();
@@ -136,6 +136,9 @@ describe('PrimaryAssistant', () => {
   });
 
   it.each(['/c/new', '/c/staff-room', '/'])('does not highlight Master at %s', (path) => {
+    jest.spyOn(dataService, 'getConversationById').mockResolvedValue({
+      conversationId: 'master-id',
+    } as never);
     renderAssistant(jest.fn(), undefined, false, undefined, 'master-id', path);
     const entry = screen.getByTestId('primary-assistant-entry');
     expect(entry).not.toHaveAttribute('aria-current');
@@ -254,7 +257,7 @@ describe('PrimaryAssistant', () => {
       .mockResolvedValueOnce({ conversationId: 'saved-id' } as never);
     const ref = createRef<{ open: () => void }>();
     renderAssistant(jest.fn(), undefined, false, ref);
-    ref.current?.open();
+    act(() => ref.current?.open());
     await waitFor(() =>
       expect(mockNavigateToConvo).toHaveBeenCalledWith({ conversationId: 'saved-id' }),
     );
