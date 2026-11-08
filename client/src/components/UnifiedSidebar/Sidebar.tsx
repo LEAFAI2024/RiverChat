@@ -13,6 +13,7 @@ function Sidebar({
   onCollapse,
   onExpand,
   onLeaveInsights,
+  onChatReturn,
   switchToHistory,
   onResizeStart,
   onResizeKeyboard,
@@ -25,6 +26,7 @@ function Sidebar({
   onCollapse: () => void;
   onExpand: () => void;
   onLeaveInsights: () => void;
+  onChatReturn: () => void;
   switchToHistory: boolean;
   onResizeStart: (e: React.MouseEvent) => void;
   onResizeKeyboard: (direction: 'shrink' | 'grow') => void;
@@ -38,6 +40,7 @@ function Sidebar({
           onCollapse={onCollapse}
           onExpand={onExpand}
           onLeaveInsights={onLeaveInsights}
+          onChatReturn={onChatReturn}
           switchToHistory={switchToHistory}
         />
         <nav

@@ -1,6 +1,7 @@
 import { createContext } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { Provider, createStore } from 'jotai';
 import { Link, MemoryRouter, useLocation } from 'react-router-dom';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import UnifiedSidebar from '../UnifiedSidebar';
 
@@ -8,11 +9,51 @@ const mockAuth = jest.fn();
 const mockAuthContext = createContext({ user: { id: 'owner-A' }, isAuthenticated: true });
 const mockSidebarState = jest.fn();
 const mockSetSidebarOpen = jest.fn();
+const mockOpenMaster = jest.fn();
+const mockReadConversation = jest.fn();
+const mockToast = jest.fn();
+let mockDraft = 0;
+let mockRoom: { type: string; groupIds: string[] } | undefined = {
+  type: 'single',
+  groupIds: ['764'],
+};
+let mockLifecycle: object | null = null;
+let mockAtomStore = createStore();
+jest.mock('~/data-provider/Leaf/useMasterConversation', () => ({
+  __esModule: true,
+  default: () => ({ open: mockOpenMaster }),
+}));
+jest.mock('~/data-provider/Leaf/provider', () => ({
+  useOptionalLeafLifecycle: () => mockLifecycle,
+}));
+jest.mock('~/data-provider/Leaf/requestRoom', () => ({ getLeafRequestRoom: () => mockRoom }));
+jest.mock('~/data-provider/Leaf/session', () => ({
+  captureLeafSession: (accountId: string) => ({ accountId, generation: 1 }),
+  isLeafSessionCurrent: () => true,
+}));
+jest.mock('~/data-provider/Leaf/hooks', () => ({
+  useLeafConversationRoom: (accountId: string, id: string) => ({
+    data:
+      accountId === 'owner-A' && ['A', 'B'].includes(id)
+        ? { state: 'READY', type: 'single', groupIds: [id === 'A' ? '764' : '765'] }
+        : null,
+  }),
+}));
+jest.mock('~/hooks/Conversations/useNavigateToConvo', () => ({
+  __esModule: true,
+  default: () => ({ navigateToConvo: jest.fn() }),
+}));
+jest.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({}) }));
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  dataService: { getConversationById: (...args: string[]) => mockReadConversation(...args) },
+}));
 
 jest.mock('@librechat/client', () => ({
   pxToRem: (value: number) => `${value}px`,
   useRemScale: () => 1,
   useMediaQuery: () => false,
+  useToastContext: () => ({ showToast: mockToast }),
 }));
 jest.mock('~/hooks/AuthContext', () => {
   const { useContext } = jest.requireActual('react');
@@ -34,7 +75,10 @@ jest.mock('~/hooks/Nav/useUnifiedSidebarLinks', () => ({
   __esModule: true,
   default: () => [],
 }));
-jest.mock('~/utils', () => ({ cn: (...values: string[]) => values.join(' ') }));
+jest.mock('~/utils', () => ({
+  cn: (...values: string[]) => values.join(' '),
+  getNewConversationDraftToken: () => mockDraft,
+}));
 jest.mock('~/Providers', () => {
   const { createContext } = jest.requireActual('react');
   const Provider = ({ children }: { children: ReactNode }) => <>{children}</>;
@@ -55,12 +99,14 @@ jest.mock('../Sidebar', () => {
     default: ({
       onLeaveInsights,
       onExpand,
+      onChatReturn,
     }: {
       onLeaveInsights: () => void;
       onExpand: () => void;
+      onChatReturn: () => void;
     }) => (
       <>
-        <button onClick={onLeaveInsights}>{'desktop history'}</button>
+        <button onClick={onChatReturn ?? onLeaveInsights}>{'desktop history'}</button>
         <button onClick={onExpand}>{'desktop expand'}</button>
         <Link to="/c/new">{'New chat'}</Link>
       </>
@@ -100,9 +146,11 @@ function Harness() {
 }
 
 const view = (route = '/c/A?view=chat#message-1') => (
-  <MemoryRouter initialEntries={[route]}>
-    <Harness />
-  </MemoryRouter>
+  <Provider store={mockAtomStore}>
+    <MemoryRouter initialEntries={[route]}>
+      <Harness />
+    </MemoryRouter>
+  </Provider>
 );
 const click = (name: string) =>
   fireEvent.click(
@@ -115,9 +163,175 @@ const click = (name: string) =>
   );
 
 beforeEach(() => {
+  mockDraft = 0;
+  mockAtomStore = createStore();
+  mockOpenMaster.mockReset();
+  mockReadConversation
+    .mockReset()
+    .mockImplementation(async (id: string) => ({ conversationId: id }));
+  mockToast.mockReset();
+  mockLifecycle = null;
+  mockRoom = { type: 'single', groupIds: ['764'] };
   mockAuth.mockReturnValue({ user: { id: 'owner-A' }, isAuthenticated: true });
   mockSidebarState.mockReturnValue({ isSmallScreen: false, expanded: true });
 });
+
+const leafUser = () => {
+  mockAuth.mockReturnValue({ user: { id: 'owner-A', provider: 'leaf' }, isAuthenticated: true });
+  mockLifecycle = {};
+};
+
+test.each(['desktop history', 'mobile history', 'mobile shortcut'])(
+  'LEAF %s returns to its existing chat instead of recording New Chat',
+  async (handler) => {
+    leafUser();
+    mockSidebarState.mockReturnValue({
+      isSmallScreen: handler.startsWith('mobile'),
+      expanded: true,
+    });
+    render(view());
+    click('New chat');
+    click('Tasks');
+    await act(async () => click(handler));
+    await waitFor(() =>
+      expect(screen.getByTestId('route')).toHaveTextContent('/c/A?view=chat#message-1'),
+    );
+    expect(mockReadConversation).toHaveBeenCalledWith('A');
+    expect(mockOpenMaster).not.toHaveBeenCalled();
+  },
+);
+
+test('LEAF with no recent chat opens the fixed Master without navigating to New Chat', async () => {
+  leafUser();
+  render(view('/tasks'));
+  await act(async () => click('desktop history'));
+  expect(mockOpenMaster).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId('route')).toHaveTextContent('/tasks');
+});
+
+test.each(['/c/new', '/agents', '/files'])(
+  'LEAF Chat History from %s opens Master when no recent chat exists',
+  async (route) => {
+    leafUser();
+    render(view(route));
+    await act(async () => click('desktop history'));
+    expect(mockOpenMaster).toHaveBeenCalledTimes(1);
+    expect(mockReadConversation).not.toHaveBeenCalled();
+  },
+);
+
+test('LEAF ordinary sidebar expansion keeps an explicitly opened New Chat', () => {
+  leafUser();
+  render(view('/c/new'));
+  click('desktop expand');
+  expect(mockOpenMaster).not.toHaveBeenCalled();
+  expect(screen.getByTestId('route')).toHaveTextContent('/c/new');
+});
+
+test('LEAF keeps recent routes separate across Group changes and ignores the departing route', async () => {
+  leafUser();
+  const { rerender } = render(view());
+  mockRoom = { type: 'single', groupIds: ['765'] };
+  leafUser();
+  rerender(view());
+  click('Tasks');
+  await act(async () => click('desktop history'));
+  expect(mockOpenMaster).toHaveBeenCalledTimes(1);
+  expect(mockReadConversation).not.toHaveBeenCalled();
+  click('Chat B');
+  click('Tasks');
+  mockRoom = { type: 'single', groupIds: ['764'] };
+  leafUser();
+  rerender(view());
+  await act(async () => click('desktop history'));
+  await waitFor(() =>
+    expect(screen.getByTestId('route')).toHaveTextContent('/c/A?view=chat#message-1'),
+  );
+});
+
+test('LEAF revalidates a missing/revoked recent chat and resolves Master instead', async () => {
+  leafUser();
+  mockReadConversation.mockRejectedValue({ status: 404 });
+  render(view());
+  click('Tasks');
+  await act(async () => click('desktop history'));
+  expect(mockOpenMaster).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId('route')).toHaveTextContent('/tasks');
+});
+
+test('LEAF does not return an old account route after switching users', async () => {
+  leafUser();
+  const { rerender } = render(view());
+  mockAuth.mockReturnValue({ user: { id: 'owner-B', provider: 'leaf' }, isAuthenticated: true });
+  rerender(view());
+  click('Tasks');
+  await act(async () => click('desktop history'));
+  expect(mockOpenMaster).toHaveBeenCalledTimes(1);
+  expect(mockReadConversation).not.toHaveBeenCalled();
+});
+
+test('LEAF unavailable scope fails visibly without opening a new or remembered chat', async () => {
+  leafUser();
+  mockRoom = undefined;
+  render(view('/tasks'));
+  await act(async () => click('desktop history'));
+  expect(mockToast).toHaveBeenCalled();
+  expect(mockReadConversation).not.toHaveBeenCalled();
+  expect(mockOpenMaster).not.toHaveBeenCalled();
+});
+
+test('LEAF transport failures keep the recent chat and show an error instead of treating it as absent', async () => {
+  leafUser();
+  mockReadConversation.mockRejectedValue({ status: 503 });
+  render(view());
+  click('Tasks');
+  await act(async () => click('desktop history'));
+  expect(mockToast).toHaveBeenCalledTimes(1);
+  expect(mockOpenMaster).not.toHaveBeenCalled();
+  mockReadConversation.mockResolvedValue({ conversationId: 'A' });
+  await act(async () => click('desktop history'));
+  expect(screen.getByTestId('route')).toHaveTextContent('/c/A?view=chat#message-1');
+});
+
+test('LEAF abandons a delayed recent-chat result after the user opens a different chat', async () => {
+  leafUser();
+  let finish: (value: { conversationId: string }) => void = () => {};
+  mockReadConversation.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  render(view());
+  click('Tasks');
+  click('desktop history');
+  click('Chat B');
+  await act(async () => finish({ conversationId: 'A' }));
+  expect(screen.getByTestId('route')).toHaveTextContent('/c/B');
+  expect(mockOpenMaster).not.toHaveBeenCalled();
+});
+
+test.each(['success', 'rejected'])(
+  'LEAF ignores a pending %s return when New Chat replaces the draft at the same URL',
+  async (outcome) => {
+    leafUser();
+    let finish: () => void = () => {};
+    mockReadConversation.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          finish = () =>
+            outcome === 'success' ? resolve({ conversationId: 'A' }) : reject({ status: 404 });
+        }),
+    );
+    render(view());
+    click('New chat');
+    click('desktop history');
+    mockDraft++;
+    await act(async () => finish());
+    expect(screen.getByTestId('route')).toHaveTextContent('/c/new');
+    expect(mockOpenMaster).not.toHaveBeenCalled();
+  },
+);
 
 test.each(['desktop history', 'desktop expand', 'mobile history', 'mobile shortcut'])(
   '%s restores the latest exact chat route from Tasks, ToDo and Notebook',

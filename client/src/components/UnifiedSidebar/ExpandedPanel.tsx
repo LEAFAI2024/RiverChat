@@ -61,6 +61,7 @@ const NavIconButton = memo(function NavIconButton({
   onCollapse,
   onNavigate,
   onLeaveInsights,
+  onChatReturn,
 }: {
   link: NavLink;
   isActive: boolean;
@@ -70,6 +71,7 @@ const NavIconButton = memo(function NavIconButton({
   onCollapse?: () => void;
   onNavigate?: () => void;
   onLeaveInsights?: () => void;
+  onChatReturn?: () => void;
 }) {
   const localize = useLocalize();
 
@@ -78,6 +80,15 @@ const NavIconButton = memo(function NavIconButton({
       if (link.onClick) {
         link.onClick(e);
         onNavigate?.();
+        return;
+      }
+      if (link.id === 'conversations') {
+        setActive(link.id);
+        if (onChatReturn) onChatReturn();
+        else {
+          onLeaveInsights?.();
+          if (!expanded) onExpand?.();
+        }
         return;
       }
       if (isActive && expanded) {
@@ -93,7 +104,17 @@ const NavIconButton = memo(function NavIconButton({
         onLeaveInsights?.();
       }
     },
-    [link, isActive, setActive, expanded, onExpand, onCollapse, onNavigate, onLeaveInsights],
+    [
+      link,
+      isActive,
+      setActive,
+      expanded,
+      onExpand,
+      onCollapse,
+      onNavigate,
+      onLeaveInsights,
+      onChatReturn,
+    ],
   );
 
   return (
@@ -126,6 +147,7 @@ function ExpandedPanel({
   onNavigate,
   onLeaveInsights,
   switchToHistory,
+  onChatReturn,
 }: {
   links: NavLink[];
   expanded?: boolean;
@@ -133,6 +155,7 @@ function ExpandedPanel({
   onExpand?: () => void;
   onNavigate?: () => void;
   onLeaveInsights?: () => void;
+  onChatReturn?: () => void;
   switchToHistory: boolean;
 }) {
   const localize = useLocalize();
@@ -180,7 +203,10 @@ function ExpandedPanel({
             onExpand={onExpand}
             onCollapse={onCollapse}
             onNavigate={onNavigate}
-            onLeaveInsights={routeActiveId ? onLeaveInsights : undefined}
+            onChatReturn={onChatReturn}
+            onLeaveInsights={
+              routeActiveId || link.id === 'conversations' ? onLeaveInsights : undefined
+            }
           />
         ))}
       </div>

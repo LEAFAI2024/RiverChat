@@ -11,6 +11,9 @@ import { ActivePanelProvider, DEFAULT_PANEL, activePanelAtom } from '~/Providers
 
 const mockNewConversation = jest.fn();
 const mockClearMessagesCache = jest.fn();
+jest.mock('~/lib/assets/lazy', () => ({
+  lazyWithRecovery: () => () => <div data-testid="account-settings" />,
+}));
 
 jest.mock('~/store', () => {
   const { atom } = jest.requireActual('recoil');
@@ -151,11 +154,13 @@ describe('ExpandedPanel', () => {
   });
 
   describe('NavIconButton collapse toggle', () => {
-    it('collapses sidebar when clicking the active icon while expanded', () => {
-      const { onCollapse } = renderPanel({ expanded: true });
+    it('returns to chat rather than collapsing when clicking the active chat icon', () => {
+      const onLeaveInsights = jest.fn();
+      const { onCollapse } = renderPanel({ expanded: true, onLeaveInsights });
       const activeButton = screen.getByRole('button', { name: 'com_ui_chat_history' });
       fireEvent.click(activeButton);
-      expect(onCollapse).toHaveBeenCalledTimes(1);
+      expect(onCollapse).not.toHaveBeenCalled();
+      expect(onLeaveInsights).toHaveBeenCalledTimes(1);
     });
 
     it('switches panel when clicking an inactive icon while expanded', () => {

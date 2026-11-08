@@ -20,8 +20,9 @@ const resolution = z.union([
   z.object({ conversationId: z.string().uuid() }),
 ]);
 export function cancelSpecialAgentOpening() {
-  generation++;
+  return ++generation;
 }
+export const isAssistantOpeningCurrent = (attempt: number) => attempt === generation;
 
 export default function useSpecialAgent() {
   const { user } = useAuthContext();

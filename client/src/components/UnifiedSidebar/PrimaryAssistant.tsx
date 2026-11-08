@@ -1,38 +1,24 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
+import { useAtom } from 'jotai';
 import { flushSync } from 'react-dom';
 import * as Ariakit from '@ariakit/react';
-import { useAtom, useSetAtom } from 'jotai';
+import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { dataService, QueryKeys } from 'librechat-data-provider';
 import { DropdownPopup, useToastContext } from '@librechat/client';
 import { ArchiveRestore, Check, Ellipsis, Mail, Pencil, X } from 'lucide-react';
-import { dataService, QueryKeys, resolveModelSpecEndpoint } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
 import type { AssistantFaceMood } from '~/components/UnifiedSidebar/AssistantFaceIcon';
-import {
-  useArchiveConvoMutation,
-  useGetStartupConfig,
-  useMarkConversationUnreadMutation,
-} from '~/data-provider';
-import {
-  bootstrapMasterConversation,
-  masterConversationKey,
-} from '~/data-provider/Leaf/masterBootstrap';
-import {
-  activeSpecialAgentAtom,
-  cancelSpecialAgentOpening,
-} from '~/data-provider/Leaf/useSpecialAgent';
-import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
+import { useArchiveConvoMutation, useMarkConversationUnreadMutation } from '~/data-provider';
+import useMasterConversation from '~/data-provider/Leaf/useMasterConversation';
 import { assistantNameAtom } from '~/components/UnifiedSidebar/assistantState';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
-import useNavigateToConvo from '~/hooks/Conversations/useNavigateToConvo';
-import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
-import { cn, getNewConversationDraftToken } from '~/utils';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { NotificationSeverity } from '~/common';
 import { isConversationUnseen } from '~/utils';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 type PrimaryAssistantProps = {
   onNavigate: () => void;
@@ -49,20 +35,19 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     ref,
   ) {
     const localize = useLocalize();
-    const setSpecial = useSetAtom(activeSpecialAgentAtom);
     const { handleNewChatClick } = useNewChat({ onNewChat: onNavigate });
-    const { data: startupConfig } = useGetStartupConfig();
-    const { navigateToConvo } = useNavigateToConvo();
     const { user } = useAuthContext();
-    const queryClient = useQueryClient();
     const navigate = useNavigate();
     const { conversationId: activeId } = useParams();
     const { showToast } = useToastContext();
     const archiveMutation = useArchiveConvoMutation();
     const unreadMutation = useMarkConversationUnreadMutation();
-    const [openError, setOpenError] = useState(false);
-    const [opening, setOpening] = useState(false);
-    const openGeneration = useRef(0);
+    const {
+      open: openMaster,
+      openError,
+      setOpenError,
+      opening,
+    } = useMasterConversation(onNavigate);
     const [savedName, setSavedName] = useAtom(assistantNameAtom);
     const [isEditing, setIsEditing] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
@@ -83,7 +68,7 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
       const failed = () => setOpenError(true);
       window.addEventListener('leaf:master-claim-failed', failed);
       return () => window.removeEventListener('leaf:master-claim-failed', failed);
-    }, []);
+    }, [setOpenError]);
 
     useEffect(() => {
       if (isEditing) {
@@ -108,93 +93,6 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
       }
       setSavedName(nextName === defaultName ? '' : nextName);
       setIsEditing(false);
-    };
-
-    const openMaster = async () => {
-      cancelSpecialAgentOpening();
-      setSpecial(null);
-      if (!user || user.provider !== 'leaf') return;
-      const generation = ++openGeneration.current;
-      const initialLocation = window.location.href;
-      const initialDraftToken = getNewConversationDraftToken(0);
-      const stillWanted = () =>
-        generation === openGeneration.current &&
-        window.location.href === initialLocation &&
-        getNewConversationDraftToken(0) === initialDraftToken;
-      const session = captureLeafSession(user.id);
-      const selected = getLeafRequestRoom(queryClient, user);
-      if (!selected) {
-        setOpenError(true);
-        return;
-      }
-      const room = { type: selected.type, groupIds: selected.groupIds };
-      setOpenError(false);
-      setOpening(true);
-      try {
-        const result = await dataService.resolveLeafMasterConversation(room);
-        if (!stillWanted() || !isLeafSessionCurrent(session)) return;
-        const current = getLeafRequestRoom(queryClient, user);
-        if (
-          !current ||
-          current.type !== room.type ||
-          current.groupIds.length !== room.groupIds.length ||
-          !room.groupIds.every((id) => current.groupIds.includes(id))
-        )
-          throw new Error('MASTER_SCOPE_CHANGED');
-        if (result.conversationId) {
-          queryClient.setQueryData(masterConversationKey(user.id, room), result);
-          const conversation = await dataService.getConversationById(result.conversationId);
-          if (!stillWanted() || !isLeafSessionCurrent(session)) return;
-          const latest = getLeafRequestRoom(queryClient, user);
-          if (
-            !latest ||
-            latest.type !== room.type ||
-            latest.groupIds.length !== room.groupIds.length ||
-            !room.groupIds.every((id) => latest.groupIds.includes(id))
-          )
-            throw new Error('MASTER_SCOPE_CHANGED');
-          navigateToConvo(conversation);
-          onNavigate();
-        } else {
-          const specs = startupConfig?.modelSpecs;
-          const spec = specs?.enforce && specs.list?.length === 1 ? specs.list[0] : undefined;
-          const model = spec?.preset.model;
-          if (
-            !spec ||
-            resolveModelSpecEndpoint(spec) !== 'openAI' ||
-            typeof model !== 'string' ||
-            !model
-          )
-            throw new Error('MASTER_MODEL_UNAVAILABLE');
-          const created = await bootstrapMasterConversation(room, model);
-          if (!stillWanted() || !isLeafSessionCurrent(session)) return;
-          const claimed = await dataService.claimLeafMasterConversation(
-            room,
-            created.conversationId!,
-          );
-          if (!stillWanted() || !isLeafSessionCurrent(session)) return;
-          queryClient.setQueryData(masterConversationKey(user.id, room), claimed);
-          const target =
-            claimed.conversationId === created.conversationId
-              ? created
-              : await dataService.getConversationById(claimed.conversationId);
-          if (!stillWanted() || !isLeafSessionCurrent(session)) return;
-          const latest = getLeafRequestRoom(queryClient, user);
-          if (
-            !latest ||
-            latest.type !== room.type ||
-            latest.groupIds.length !== room.groupIds.length ||
-            !room.groupIds.every((id) => latest.groupIds.includes(id))
-          )
-            throw new Error('MASTER_SCOPE_CHANGED');
-          navigateToConvo(target);
-          onNavigate();
-        }
-      } catch {
-        if (generation === openGeneration.current) setOpenError(true);
-      } finally {
-        if (generation === openGeneration.current) setOpening(false);
-      }
     };
 
     useImperativeHandle(ref, () => ({ open: () => void openMaster() }));

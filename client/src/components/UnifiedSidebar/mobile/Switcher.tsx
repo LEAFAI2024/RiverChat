@@ -49,7 +49,7 @@ function Switcher({
             return;
           }
           setActive(link.id);
-          if (routeActiveId) {
+          if (routeActiveId || link.id === 'conversations') {
             onLeaveInsights?.();
           }
         },

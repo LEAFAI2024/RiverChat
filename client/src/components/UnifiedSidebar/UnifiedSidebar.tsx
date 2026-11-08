@@ -29,6 +29,7 @@ import { useChatHelpers, useLocalize } from '~/hooks';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { getActiveRouteLinkId } from './route';
+import useChatReturn from './useChatReturn';
 import Sidebar from './Sidebar';
 import { cn } from '~/utils';
 
@@ -116,13 +117,17 @@ function UnifiedSidebar({
     setSidebarOpen(true);
   }, [setSidebarOpen]);
 
-  const handleLeaveInsights = useCallback(() => {
+  const nativeChatReturn = useCallback(() => {
     const route =
       ownerId && lastChatRoute.current.ownerId === ownerId
         ? lastChatRoute.current.route
         : undefined;
     navigate(route ?? '/c/new');
   }, [navigate, ownerId]);
+  const returnToChat = useChatReturn(nativeChatReturn);
+  const handleLeaveInsights = useCallback(() => {
+    void returnToChat();
+  }, [returnToChat]);
 
   const handlePanelExpand = useCallback(() => {
     if (routeActiveId) {
@@ -130,6 +135,10 @@ function UnifiedSidebar({
     }
     handleExpand();
   }, [handleExpand, handleLeaveInsights, routeActiveId]);
+  const handleChatReturn = () => {
+    handleLeaveInsights();
+    handleExpand();
+  };
 
   const handleResizeStart = useCallback(() => {
     setIsResizing(true);
@@ -310,6 +319,7 @@ function UnifiedSidebar({
             onCollapse={handleCollapse}
             onExpand={handlePanelExpand}
             onLeaveInsights={handleLeaveInsights}
+            onChatReturn={handleChatReturn}
             switchToHistory={switchToHistory}
             onResizeStart={handleResizeStart}
             onResizeKeyboard={handleResizeKeyboard}
