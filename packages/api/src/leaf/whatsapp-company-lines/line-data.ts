@@ -994,6 +994,7 @@ export class WhatsAppCompanyLineDataStore {
       throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
     const scopeHash = cursorScope('chats', [
       ...filterScope,
+      ...(search ? ['message_content_v1'] : []),
       ...(includePreferences ? ['preferences'] : []),
       ...(unreadOnly ? ['unread'] : []),
     ]);
@@ -1067,7 +1068,15 @@ export class WhatsAppCompanyLineDataStore {
           }
          WHERE c.tenant_id=$1 AND c.line_id=$2 AND c.identity_generation=$3
            AND g.lifecycle IN ('active','disconnected')
-           AND ($4='' OR c.chat_id ILIKE '%' || $4 || '%' OR c.title ILIKE '%' || $4 || '%')
+           AND ($4='' OR strpos(lower(c.chat_id),lower($4)) > 0
+             OR strpos(lower(c.title),lower($4)) > 0
+             OR EXISTS (
+               SELECT 1 FROM leaf_whatsapp_company.messages searched
+               WHERE searched.tenant_id=c.tenant_id AND searched.line_id=c.line_id
+                 AND searched.identity_generation=c.identity_generation
+                 AND searched.chat_id=c.chat_id AND NOT searched.removed
+                 AND (strpos(lower(searched.payload->>'text'),lower($4)) > 0
+                   OR strpos(lower(searched.payload->'media'->>'caption'),lower($4)) > 0)))
            AND ($5='all' OR ($5='group' AND c.is_group) OR ($5='direct' AND NOT c.is_group))
          GROUP BY c.tenant_id,c.line_id,c.identity_generation,c.chat_id,c.title
            ${

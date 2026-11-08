@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { WhatsAppCompanyLineAnalysisStore } from './analysis-store';
 import { bootstrapWhatsAppCompanyLineSchema } from './postgres';
 import { WhatsAppCompanyLineDataStore } from './line-data';
+import { bootstrapSQL } from '../foundation/migration';
 import { WhatsAppCompanyLineStore } from './store';
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
 
 integration('WhatsApp company-line data PostgreSQL integration', () => {
-  const pool = new Pool({
+  const connection = {
     host: '127.0.0.1',
     port: 55439,
     database: 'leaf_foundation_test',
@@ -16,7 +17,11 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
     password: 'isolated_local_test_only',
     max: 2,
     connectionTimeoutMillis: 3000,
-  });
+  };
+  const parent = new Pool(connection);
+  const database = `g_company_search_${randomUUID().replace(/-/g, '')}`;
+  const pool = new Pool({ ...connection, database });
+  let databaseCreated = false;
   const tenantId = `company-line-data-${randomUUID()}`;
   const lineId = randomUUID();
   const accountId = randomUUID();
@@ -27,7 +32,6 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
   const data = new WhatsAppCompanyLineDataStore(pool);
   const sourceScanId = randomUUID();
   const sourceLockKey = JSON.stringify([tenantId, lineId, 1]);
-  let schemaReady = false;
   const scope = {
     tenantId,
     lineId,
@@ -36,86 +40,32 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
   };
 
   beforeAll(async () => {
-    const probe = await pool.query<{ database: string; role: string }>(
+    const probe = await parent.query<{ database: string; role: string }>(
       'SELECT current_database() AS database,current_user AS role',
     );
     if (probe.rows[0]?.database !== 'leaf_foundation_test' || probe.rows[0]?.role !== 'leaf_test') {
       throw new Error('ONLY_OWNED_ISOLATED_DATABASE_ALLOWED');
     }
+    if (!/^g_company_search_[a-f0-9]{32}$/.test(database))
+      throw new Error('INVALID_OWNED_DATABASE_NAME');
+    await parent.query(`CREATE DATABASE ${database}`);
+    databaseCreated = true;
+    await pool.query(bootstrapSQL);
     await bootstrapWhatsAppCompanyLineSchema(pool);
-    schemaReady = true;
   });
 
   afterAll(async () => {
-    if (!schemaReady) {
-      await pool.end();
-      return;
-    }
-    const client = await pool.connect();
+    await pool.end();
     try {
-      await client.query('BEGIN');
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.contacts WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.messages WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.chat_preferences WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.chats WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.source_state WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.source_scan_state WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.analysis_work_items WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.analysis_checkpoints WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.staff_profile_events WHERE tenant_id=$1`,
-        [tenantId],
-      );
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.line_assignment_events WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query(`DELETE FROM leaf_whatsapp_company.staff_profiles WHERE tenant_id=$1`, [
-        tenantId,
-      ]);
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.identity_generation_events WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.identity_generations WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query(
-        `DELETE FROM leaf_whatsapp_company.lines WHERE tenant_id=$1 AND line_id=$2`,
-        [tenantId, lineId],
-      );
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
+      if (databaseCreated) {
+        await parent.query(`DROP DATABASE ${database}`);
+        const remaining = await parent.query('SELECT datname FROM pg_database WHERE datname=$1', [
+          database,
+        ]);
+        if (remaining.rows.length !== 0) throw new Error('OWNED_DATABASE_CLEANUP_FAILED');
+      }
     } finally {
-      client.release();
-      await pool.end();
+      await parent.end();
     }
   });
 
@@ -166,6 +116,25 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       reason: 'isolated read authorization test',
       occurredAt: new Date(Date.parse(staffAuditAt) + 1).toISOString(),
     });
+
+    await pool.query(
+      `INSERT INTO leaf_foundation.identities
+        (tenant_id,river_user_id,leaf_user_id,email,name,verified_at)
+       VALUES ($1,$2,'41','reader@example.invalid','Synthetic reader',$3)`,
+      [tenantId, platformUserId, verifiedAt],
+    );
+    await pool.query(
+      `INSERT INTO leaf_foundation.memberships
+        (tenant_id,river_user_id,group_id,name,roles,verified_at)
+       VALUES ($1,$2,'764','Synthetic project','[]',$3)`,
+      [tenantId, platformUserId, verifiedAt],
+    );
+    await pool.query(
+      `INSERT INTO leaf_whatsapp_company.project_lines
+        (tenant_id,group_id,line_id,enabled,is_default,revision)
+       VALUES ($1,'764',$2,true,true,1)`,
+      [tenantId, lineId],
+    );
 
     const beginScanClient = await pool.connect();
     let beginLockHeld = false;
@@ -277,7 +246,8 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
     const editedMessage = {
       ...message,
       timestamp: new Date(Date.parse(verifiedAt) + 1000).toISOString(),
-      text: 'Synthetic quote review request, corrected.',
+      text: 'Synthetic quote review request, corrected. 水管漏水 50%_done',
+      media: { type: 'image', caption: '天花板滲水 CompanyCaptionOnly' },
     };
     await data.capture(
       scope,
@@ -362,6 +332,23 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
     }
 
     const access = { platformUserId };
+    for (const search of ['水管漏水', 'corrected.', 'companycaptiononly', '50%_done']) {
+      await expect(data.listChats(scope, access, { search })).resolves.toMatchObject({
+        items: [{ id: chatId }],
+        nextCursor: null,
+      });
+    }
+    await expect(data.listChats(scope, access, { search: 'facil_ties' })).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    });
+    await expect(data.listChats(scope, access, { search: 'facilities%' })).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    });
+    await expect(
+      data.listChats(scope, access, { search: 'CompanyCaptionOnly', includePreferences: true }),
+    ).resolves.toMatchObject({ items: [{ id: chatId }] });
     await expect(data.listChats(scope, access)).resolves.toEqual({
       items: [
         {
@@ -811,5 +798,121 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       [tenantId, lineId],
     );
     expect(retainedHistory.rows).toEqual([{ identity_generation: 1, count: 10 }]);
+  });
+
+  test('searches content across pages while enforcing line, tenant, lifecycle and reader boundaries', async () => {
+    const searchTenant = randomUUID();
+    const searchLine = randomUUID();
+    const reader = {
+      platformUserId: 'synthetic-search-reader',
+      companyAdminAuthorized: true as const,
+    };
+    const makeScope = async (tenant: string, line: string, phone: string) => {
+      const providerAccountReference = randomUUID();
+      const at = new Date().toISOString();
+      await lines.createLine({
+        tenantId: tenant,
+        lineId: line,
+        createdByUserId: reader.platformUserId,
+      });
+      await lines.verifyIdentity(
+        { tenantId: tenant, lineId: line },
+        {
+          verificationStatus: 'verified',
+          tenantId: tenant,
+          lineId: line,
+          identityGeneration: 1,
+          providerAccountReference,
+          observedPhoneNumber: phone,
+          observedAt: at,
+          sourceKind: 'isolated-provider-observation',
+          sourceReference: `synthetic:${randomUUID()}`,
+          verifiedAt: at,
+          verifiedByUserId: reader.platformUserId,
+          verificationReference: randomUUID(),
+        },
+      );
+      return { tenantId: tenant, lineId: line, identityGeneration: 1, providerAccountReference };
+    };
+    const primary = await makeScope(searchTenant, searchLine, '+12025550201');
+    const sibling = await makeScope(searchTenant, randomUUID(), '+12025550202');
+    const foreign = await makeScope(randomUUID(), searchLine, '+12025550201');
+    const seed = async (target: typeof primary, text: string, count: number) => {
+      const messages = Array.from({ length: count }, (_, index) => ({
+        id: `search-${index}`,
+        chatId: `1202556${String(index).padStart(4, '0')}@g.us`,
+        chatTitle: 'Synthetic conversation',
+        timestamp: '2026-11-01T00:00:00.000Z',
+        fromMe: false,
+        text,
+      }));
+      const values = [
+        target.tenantId,
+        target.lineId,
+        target.identityGeneration,
+        JSON.stringify(messages),
+      ];
+      await pool.query(
+        `INSERT INTO leaf_whatsapp_company.chats
+          (tenant_id,line_id,identity_generation,chat_id,title,is_group)
+         SELECT $1,$2,$3,m->>'chatId',m->>'chatTitle',true FROM jsonb_array_elements($4::jsonb) m`,
+        values,
+      );
+      await pool.query(
+        `INSERT INTO leaf_whatsapp_company.messages
+          (tenant_id,line_id,identity_generation,chat_id,message_id,source_timestamp,source_cursor,payload)
+         SELECT $1,$2,$3,m->>'chatId',m->>'id',(m->>'timestamp')::timestamptz,1,m
+         FROM jsonb_array_elements($4::jsonb) m`,
+        values,
+      );
+      return messages.map((message) => message.chatId).reverse();
+    };
+    const expected = await seed(primary, '獨立搜尋 BatchBodyOnly', 65);
+    await seed(sibling, 'ForeignLineOnly', 1);
+    await seed(foreign, 'ForeignTenantOnly', 1);
+    const first = await data.listChats(primary, reader, { search: '獨立搜尋' });
+    expect(first.items.map((chat) => chat.id)).toEqual(expected.slice(0, 50));
+    if (!first.nextCursor) throw new Error('SEARCH_TEST_REQUIRES_NEXT_CURSOR');
+    const second = await data.listChats(primary, reader, {
+      search: '獨立搜尋',
+      cursor: first.nextCursor,
+    });
+    expect(second.items.map((chat) => chat.id)).toEqual(expected.slice(50));
+    expect(second.nextCursor).toBeNull();
+    for (const search of ['ForeignLineOnly', 'ForeignTenantOnly']) {
+      await expect(data.listChats(primary, reader, { search })).resolves.toEqual({
+        items: [],
+        nextCursor: null,
+      });
+    }
+    await expect(
+      data.listChats(sibling, reader, { search: 'ForeignLineOnly' }),
+    ).resolves.toMatchObject({ items: [{ id: expected[64] }] });
+    await expect(
+      data.listChats(foreign, reader, { search: 'ForeignTenantOnly' }),
+    ).resolves.toMatchObject({ items: [{ id: expected[64] }] });
+    await expect(
+      data.listChats(
+        primary,
+        { platformUserId: reader.platformUserId },
+        { search: 'BatchBodyOnly' },
+      ),
+    ).resolves.toEqual({ items: [], nextCursor: null });
+    await expect(
+      data.listChats(primary, reader, { search: 'other', cursor: first.nextCursor }),
+    ).rejects.toMatchObject({ code: 'CURSOR_INVALID' });
+    await lines.rollOverIdentity(
+      { tenantId: primary.tenantId, lineId: primary.lineId },
+      {
+        auditId: randomUUID(),
+        changedByUserId: reader.platformUserId,
+        reason: 'Synthetic search lifecycle verification',
+        occurredAt: new Date(Date.now() + 1000).toISOString(),
+      },
+    );
+    await expect(data.listChats(primary, reader, { search: 'BatchBodyOnly' })).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    });
   });
 });

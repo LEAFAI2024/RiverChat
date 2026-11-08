@@ -147,7 +147,7 @@ describe('WhatsApp company-line data store', () => {
     const read = pool.calls.find(({ sql }) => sql.includes('SELECT chat.chat_id,chat.title,'));
     expect(read?.sql).toContain('chat.chat_id=$4');
     expect(read?.sql).toContain('NOT message.removed');
-    expect(read?.sql).toContain('line_assignment_events assignment');
+    expect(read?.sql).toContain('number_user_assignments holder');
     expect(read?.values).toEqual([
       scope.tenantId,
       scope.lineId,
@@ -420,10 +420,10 @@ describe('WhatsApp company-line data store', () => {
         .prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .run(
           id,
-          'source-sync-chat@s.whatsapp.net',
+          '12025550124@s.whatsapp.net',
           `source-sync-message-${id}`,
           'Source sync chat',
-          'source-sync-sender@s.whatsapp.net',
+          '12025550125@s.whatsapp.net',
           1791252000 + id,
           id % 2,
           text,
@@ -475,7 +475,7 @@ describe('WhatsApp company-line data store', () => {
       );
       expect(observedBatches.map(({ messages }) => messages.length)).toEqual([0, 250, 250]);
       expect(observedBatches[0].removals).toEqual([
-        { chatId: 'source-sync-chat@s.whatsapp.net', messageId: 'source-sync-message-2' },
+        { chatId: '12025550124@s.whatsapp.net', messageId: 'source-sync-message-2' },
       ]);
       expect(pool.sourceScanId).toBe('dddddddd-dddd-4ddd-8ddd-dddddddddddd');
       expect(pool.lastSourceCursor).toBe('251');
@@ -496,7 +496,7 @@ describe('WhatsApp company-line data store', () => {
       });
       expect(observedBatches.map(({ messages }) => messages.length)).toEqual([0, 250, 250, 1]);
       expect(observedBatches[0].removals).toEqual([
-        { chatId: 'source-sync-chat@s.whatsapp.net', messageId: 'source-sync-message-2' },
+        { chatId: '12025550124@s.whatsapp.net', messageId: 'source-sync-message-2' },
       ]);
       expect(observedBatches[1].messages[0].text).toBe('Changed message from an earlier row');
       expect(pool.sourceCursor).toBe('502');
@@ -520,7 +520,7 @@ describe('WhatsApp company-line data store', () => {
         sql.includes('jsonb_to_recordset($5::jsonb)'),
       );
       expect(JSON.parse(String(retryRemovalWrite?.values?.[4]))).toEqual([
-        { chatId: 'source-sync-chat@s.whatsapp.net', messageId: 'source-sync-message-2' },
+        { chatId: '12025550124@s.whatsapp.net', messageId: 'source-sync-message-2' },
       ]);
     } finally {
       database.close();
@@ -563,8 +563,8 @@ describe('WhatsApp company-line data store', () => {
       access.platformUserId,
       false,
     ]);
-    expect(read.sql).toContain('line_assignment_events assignment');
-    expect(read.sql).toContain("staff.status='active'");
+    expect(read.sql).toContain('number_user_assignments holder');
+    expect(read.sql).toContain('member.revoked_at IS NULL');
     await expect(
       store.readMessages(scope, access, message.chatId, 'bad-cursor'),
     ).rejects.toMatchObject({ code: 'CURSOR_INVALID' });
@@ -702,8 +702,8 @@ describe('WhatsApp company-line data store', () => {
     const query = pool.calls[0];
     expect(query.sql).toContain('ORDER BY MAX(m.source_timestamp) DESC,c.chat_id DESC');
     expect(query.sql).toContain('LIMIT 51');
-    expect(query.sql).toContain('line_assignment_events assignment');
-    expect(query.sql).toContain("staff.status='active'");
+    expect(query.sql).toContain('number_user_assignments holder');
+    expect(query.sql).toContain('member.revoked_at IS NULL');
     expect(query.values?.slice(0, 5)).toEqual([
       scope.tenantId,
       scope.lineId,
@@ -729,7 +729,7 @@ describe('WhatsApp company-line data store', () => {
     expect(query.sql).toContain('preference.read_timestamp');
     expect(query.sql).toContain('source_state.source_cursor >= 0 AND unread.count > 0');
     expect(query.sql).toContain('END) < $8::boolean');
-    expect(query.sql).toContain("staff.platform_user_id=$9 AND staff.status='active'");
+    expect(query.sql).toContain('member.river_user_id=$9');
     expect(query.sql).toContain('$10::boolean OR EXISTS');
     expect(query.sql).toContain('ORDER BY pinned DESC,MAX(m.source_timestamp) DESC');
     expect(query.values).toEqual([
