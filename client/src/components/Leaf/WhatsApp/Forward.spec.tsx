@@ -163,6 +163,23 @@ beforeEach(async () => {
     if (
       id &&
       call.method === 'GET' &&
+      url.pathname === `${accountPath(id)}/chats/${encodeURIComponent(source.chatId)}/timeline`
+    ) {
+      json(response, { items: [{ kind: 'message', message: source }], nextCursor: null });
+      return;
+    }
+    if (
+      id &&
+      call.method === 'GET' &&
+      url.pathname ===
+        `${accountPath(id)}/chats/${encodeURIComponent('qc-original/new-source@g.us')}/timeline`
+    ) {
+      json(response, { items: [], nextCursor: null });
+      return;
+    }
+    if (
+      id &&
+      call.method === 'GET' &&
       url.pathname === `${accountPath(id)}/chats/${encodeURIComponent(source.chatId)}/messages`
     ) {
       json(response, { items: [source], nextCursor: null } satisfies WhatsAppPage<WhatsAppMessage>);
@@ -507,6 +524,33 @@ test('legacy uncertain forward without fingerprint stays visible without a manua
   fireEvent.click(screen.getByRole('button', { name: 'Confirm forward' }));
   expect(writes()).toEqual([]);
   expect(fixture.client.getQueryData(key)).toEqual(input);
+});
+
+test('an uncertain forward does not block a different source to the same recipient', async () => {
+  const input: WhatsAppSendRequest = {
+    chatId: group.id,
+    text: '',
+    clientRequestId: webcrypto.randomUUID(),
+    forward: {
+      chatId: source.chatId,
+      messageId: 'another-message',
+      confirmed: true,
+      previewFingerprint,
+    },
+  };
+  const key = [
+    'leaf-whatsapp',
+    userId,
+    captureLeafSession(userId).generation,
+    accountId,
+    'manual-send',
+    group.id,
+  ];
+  fixture.client.setQueryData(key, input);
+  mount();
+  await confirm();
+  expect(sendInputs[0].forward?.messageId).toBe(source.id);
+  expect(sendInputs[0].clientRequestId).not.toBe(input.clientRequestId);
 });
 
 test('SOURCE_CHANGED then explicit Retry of fresh same fingerprint A requires and permits a new human confirmation', async () => {

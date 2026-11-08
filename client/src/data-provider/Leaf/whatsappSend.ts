@@ -1129,7 +1129,6 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
       !currentLedger.errorCode &&
       !attempt.retired &&
       currentAttempt.current === attempt &&
-      (!options.forward || !!options.retryOfRequestId) &&
       !options.approvedReply &&
       !attempt.inFlight &&
       available() &&

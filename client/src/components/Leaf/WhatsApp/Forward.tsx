@@ -65,7 +65,14 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
     matching?.chatId === source.chatId &&
     matching.messageId === source.id &&
     matching.previewFingerprint === preview.data?.previewFingerprint;
-  const frozen = send.isLoading || send.unresolved || accepted;
+  const forward = preview.data && {
+    chatId: source.chatId,
+    messageId: source.id,
+    confirmed: true as const,
+    previewFingerprint: preview.data.previewFingerprint,
+  };
+  const blockedByPrevious = send.unresolved && (!forward || !send.canSendNew('', { forward }));
+  const frozen = send.isLoading || blockedByPrevious || accepted;
   const rejection =
     send.errorCode === 'WHATSAPP_FORWARD_SOURCE_CHANGED' &&
     send.variables?.kind === 'send' &&
@@ -213,11 +220,10 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
                   disabled={
                     frozen || !connected || !preview.data || preview.isLoading || versionRejected
                   }
-                  onClick={() =>
-                    send.send('', {
-                      forward: preview.source(),
-                    })
-                  }
+                  onClick={() => {
+                    const options = { forward: preview.source() };
+                    (send.unresolved ? send.sendNew : send.send)('', options);
+                  }}
                 >
                   {localize('com_ui_whatsapp_forward_confirm')}
                 </Button>
@@ -227,7 +233,7 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
                 <p role="status">{localize('com_ui_whatsapp_send_connection_required')}</p>
               )}
               {accepted && <p role="status">{localize('com_ui_whatsapp_send_ack')}</p>}
-              {send.unresolved && (
+              {blockedByPrevious && (
                 <p role="alert">{localize('com_ui_whatsapp_send_uncertain_compact')}</p>
               )}
               {send.data?.status === 'rejected' && (
