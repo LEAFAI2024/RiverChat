@@ -1,8 +1,12 @@
 import express from 'express';
 import request from 'supertest';
 import { tenantStorage } from '@librechat/data-schemas';
+import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
+import type { IRole } from '@librechat/data-schemas';
+import type { Request, Response } from 'express';
 import { createLeafAgentAdminScope } from './agentAdminScope';
+import { createAgentManagementCreateHandler } from '../../agents/creates';
 
 describe('LEAF Agent administration scope', () => {
   const hasPlatformAccess = jest.fn();
@@ -57,5 +61,47 @@ describe('LEAF Agent administration scope', () => {
     const response = await request(app).get('/');
     expect(response.status).toBe(503);
     expect(response.text).not.toContain('private detail');
+  });
+
+  it('preserves the native Agent USE and CREATE gate in the deployment scope', async () => {
+    const createAgent = jest.fn(async (req: Request, res: Response) => {
+      expect((req.user as IUser).tenantId).toBe('deployment-a');
+      expect(tenantStorage.getStore()?.tenantId).toBe('deployment-a');
+      return res.status(201).json({
+        id: 'agent-test',
+        name: 'Test',
+        provider: 'openAI',
+        model: 'example',
+        versions: [{}],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    });
+    const getRoleByName = jest.fn().mockImplementation(
+      async () =>
+        ({
+          permissions: {
+            [PermissionTypes.AGENTS]: { [Permissions.USE]: true, [Permissions.CREATE]: true },
+          },
+        }) as Promise<IRole>,
+    );
+    const createApp = express();
+    createApp.use(express.json());
+    createApp.use((req, _res, next) => {
+      req.user = user as typeof req.user;
+      next();
+    });
+    createApp.use(createLeafAgentAdminScope({ deploymentTenant: () => tenant, hasPlatformAccess }));
+    createApp.post('/', createAgentManagementCreateHandler({ getRoleByName, createAgent }));
+    const body = { name: 'Test', provider: 'openAI', model: 'example' };
+    expect((await request(createApp).post('/').send(body)).status).toBe(201);
+    expect(createAgent).toHaveBeenCalledTimes(1);
+    getRoleByName.mockResolvedValueOnce({
+      permissions: {
+        [PermissionTypes.AGENTS]: { [Permissions.USE]: true, [Permissions.CREATE]: false },
+      },
+    });
+    expect((await request(createApp).post('/').send(body)).status).toBe(403);
+    expect(createAgent).toHaveBeenCalledTimes(1);
   });
 });
