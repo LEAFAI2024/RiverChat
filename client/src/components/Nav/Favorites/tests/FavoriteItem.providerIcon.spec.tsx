@@ -3,6 +3,16 @@ import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
 import FavoriteItem from '../FavoriteItem';
 
+jest.mock('~/data-provider/Leaf/useSpecialAgent', () => ({
+  __esModule: true,
+  default: () => async () => false,
+}));
+
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: jest.fn() }),
+}));
+
 /** Model favorites use LEAF branding regardless of provider icon configuration. */
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,

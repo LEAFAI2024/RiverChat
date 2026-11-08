@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { Agent, TModelSpec } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
 import FavoriteItem from '../FavoriteItem';
@@ -6,6 +6,16 @@ import FavoriteItem from '../FavoriteItem';
 const mockRemoveFavoriteAgent = jest.fn();
 const mockRemoveFavoriteModel = jest.fn();
 const mockRemoveFavoriteSpec = jest.fn();
+
+jest.mock('~/data-provider/Leaf/useSpecialAgent', () => ({
+  __esModule: true,
+  default: () => async () => false,
+}));
+
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: jest.fn() }),
+}));
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -70,11 +80,13 @@ describe('FavoriteItem', () => {
       ).toBeInTheDocument();
     });
 
-    it('calls onSelectEndpoint with agents endpoint + agent_id on click', () => {
+    it('calls onSelectEndpoint with agents endpoint + agent_id on click', async () => {
       const onSelectEndpoint = jest.fn();
       render(<FavoriteItem type="agent" item={baseAgent} onSelectEndpoint={onSelectEndpoint} />);
       fireEvent.click(screen.getByTestId('favorite-item'));
-      expect(onSelectEndpoint).toHaveBeenCalledWith('agents', { agent_id: 'agent-123' });
+      await waitFor(() =>
+        expect(onSelectEndpoint).toHaveBeenCalledWith('agents', { agent_id: 'agent-123' }),
+      );
     });
   });
 

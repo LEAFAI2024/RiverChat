@@ -102,7 +102,7 @@ export default function FavoriteItem(props: FavoriteItemProps) {
 
   const renderIcon = () => {
     if (props.type === 'agent') {
-      return renderAgentAvatar(props.item, { size: 'icon', className: 'mr-2' });
+      return renderAgentAvatar(props.item, { size: 'xs', className: 'mr-2 shrink-0' });
     }
     if (props.type === 'spec') {
       return (
@@ -152,10 +152,7 @@ export default function FavoriteItem(props: FavoriteItemProps) {
         <span className="truncate">{name}</span>
       </div>
 
-      {/* Inset by the same 4px the 28px control leaves above and below it in a
-          36px row, which is also where a pinned chat keeps its last control, so
-          the two row kinds line up. Clicks are swallowed here rather than
-          reaching the row underneath. */}
+      {/* Keep the unpin control separate from the assistant's open action. */}
       <div className="absolute right-1 flex items-center" onClick={(e) => e.stopPropagation()}>
         <UnpinButton
           testId="favorite-unpin-button"
