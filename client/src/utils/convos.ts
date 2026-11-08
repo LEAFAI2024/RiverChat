@@ -152,7 +152,11 @@ export const groupConversations = (
   const now = new Date(Date.now());
 
   conversations.forEach((conversation) => {
-    if (!conversation || (!includePinned && conversation.pinned)) {
+    if (
+      !conversation ||
+      conversation.leafFixedAssistant === true ||
+      (!includePinned && conversation.pinned)
+    ) {
       return;
     }
     if (seenConversationIds.has(conversation.conversationId)) {

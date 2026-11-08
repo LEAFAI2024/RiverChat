@@ -317,3 +317,27 @@ describe('groupConversationsByStatus finished chats', () => {
     expect(partitionGroups(dated, new Set(), options)).toBe(dated);
   });
 });
+
+describe('fixed assistant conversations stay outside ordinary Chats', () => {
+  it.each(['updatedAt', 'createdAt', 'title'] as const)(
+    'excludes fixed assistants under %s sorting',
+    (field) => {
+      const fixed = { ...convo('staff', 0), leafFixedAssistant: true };
+      const ordinary = convo('ordinary', 1);
+      expect(
+        ids(
+          groupConversations([fixed, ordinary], { field, direction: 'desc', includePinned: true }),
+        ),
+      ).toEqual(['ordinary']);
+    },
+  );
+
+  it('does not reinsert an unlisted fixed assistant while it is running', () => {
+    const fixed = { ...convo('operating', 0), leafFixedAssistant: true };
+    const ordinary = convo('ordinary', 1);
+    const grouped = groupConversations([ordinary], newestFirst);
+    expect(ids(partitionGroups(grouped, new Set(['operating']), newestFirst, [fixed]))).toEqual([
+      'ordinary',
+    ]);
+  });
+});

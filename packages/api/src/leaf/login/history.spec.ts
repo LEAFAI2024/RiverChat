@@ -30,7 +30,6 @@ describe('native history authorization and late publication', () => {
   let nativeRead: jest.Mock;
   let context: jest.Mock;
   let readableIds: jest.Mock;
-  let masterConversationIds: jest.Mock;
   let fixedConversationIds: jest.Mock;
   let restrictIds: jest.Mock;
   let reportFailure: jest.Mock;
@@ -67,7 +66,6 @@ describe('native history authorization and late publication', () => {
       if (failure) throw new Error('Synthetic database failure');
       return [...ids];
     });
-    masterConversationIds = jest.fn(async () => []);
     fixedConversationIds = jest.fn(async () => ['bound-a']);
     restrictIds = jest.fn(async () => ({
       ids: [...ids],
@@ -79,7 +77,6 @@ describe('native history authorization and late publication', () => {
       bridge: { context },
       conversations: {
         readableIds,
-        masterConversationIds,
         fixedConversationIds,
       },
       restrictIds,
@@ -113,6 +110,12 @@ describe('native history authorization and late publication', () => {
       });
       const fixed = history.present(res, { conversationId: 'bound-a' });
       if (await history.verify(req, res)) res.json({ ordinary, fixed });
+    });
+    app.get('/unscoped-list', async (req, res) => {
+      const allowed = await history.listIds(req, res);
+      if (allowed === null) return;
+      await nativeRead(allowed);
+      if (await history.verify(req, res)) res.json({ allowed });
     });
     app.get('/scoped', async (req, res) => {
       const allowed = await history.listIds(req, res, [String(req.query.group)]);
@@ -165,18 +168,24 @@ describe('native history authorization and late publication', () => {
     await request(app).get('/a').expect(200);
   });
 
-  it('hides each fixed Master from the combined list without blocking direct access', async () => {
-    ids = ['master-a', 'master-b', 'ordinary'];
-    masterConversationIds.mockResolvedValue(['master-a', 'master-b']);
-    const response = await request(app).get('/all-groups');
-    expect(response.status).toBe(200);
-    expect(response.body.allowed).toEqual(['ordinary']);
-    expect(nativeRead).toHaveBeenCalledWith(['ordinary']);
-    await request(app).get('/master-a').expect(200);
-  });
+  it.each(['/unscoped-list', '/scoped?group=1', '/all-groups'])(
+    'excludes every fixed assistant before native pagination at %s but preserves direct access',
+    async (route) => {
+      ids = ['master-a', 'staff-a', 'operating-a', 'future-special', 'ordinary'];
+      fixedConversationIds.mockResolvedValue(ids.slice(0, 4));
+      const response = await request(app).get(route);
+      expect(response.status).toBe(200);
+      expect(response.body.allowed).toEqual(['ordinary']);
+      expect(nativeRead).toHaveBeenCalledWith(['ordinary']);
+      for (const id of ids)
+        await request(app)
+          .get('/' + id)
+          .expect(200);
+    },
+  );
 
-  it('fails closed if fixed Master bindings cannot be read', async () => {
-    masterConversationIds.mockRejectedValue(new Error('database failure'));
+  it('fails closed if fixed assistant bindings cannot be read', async () => {
+    fixedConversationIds.mockRejectedValue(new Error('database failure'));
     await request(app).get('/all-groups').expect(503);
     expect(nativeRead).not.toHaveBeenCalled();
   });

@@ -47,10 +47,7 @@ export interface LeafHistory {
 interface HistoryOptions {
   ready: Promise<void>;
   bridge: Pick<LeafLoginBridge, 'context'>;
-  conversations: Pick<
-    LeafConversationStore,
-    'readableIds' | 'masterConversationIds' | 'fixedConversationIds'
-  >;
+  conversations: Pick<LeafConversationStore, 'readableIds' | 'fixedConversationIds'>;
   /** Optional additional request-scoped restriction, never an authorization grant. */
   restrictIds?: (
     req: Request,
@@ -189,17 +186,11 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
         reject(res, 'HISTORY_SCOPE_REQUIRED');
         return null;
       }
-      if (!groupIds) return lease.conversationIds;
+      if (!groupIds) return lease.conversationIds.filter((id) => !lease.fixedIds.has(id));
       try {
-        const [readable, masters] = await Promise.all([
-          options.conversations.readableIds(lease.context, groupIds),
-          groupIds.length > 1
-            ? options.conversations.masterConversationIds(lease.context)
-            : Promise.resolve([]),
-        ]);
+        const readable = await options.conversations.readableIds(lease.context, groupIds);
         const scoped = new Set(readable);
-        const hidden = new Set(masters);
-        return lease.conversationIds.filter((id) => scoped.has(id) && !hidden.has(id));
+        return lease.conversationIds.filter((id) => scoped.has(id) && !lease.fixedIds.has(id));
       } catch (error) {
         failure(res, error instanceof Error ? error : new Error('LEAF_HISTORY_FAILED'));
         return null;

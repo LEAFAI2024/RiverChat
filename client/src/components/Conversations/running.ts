@@ -100,6 +100,7 @@ export function groupConversationsByStatus(
           const id = conversation.conversationId;
           if (
             !id ||
+            conversation.leafFixedAssistant === true ||
             conversation.isArchived === true ||
             isTemporaryConversation(conversation) ||
             !activeJobIds.has(id) ||
