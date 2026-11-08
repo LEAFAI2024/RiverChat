@@ -389,6 +389,7 @@ it('identifies assignment candidates by name and email instead of numeric user I
 
   const assigneePanel = screen.getByRole('region', { name: 'com_ui_wo_assignees' });
   expect(assigneePanel).toHaveClass('min-w-0');
+  expect(assigneePanel.querySelector('fieldset')).toHaveClass('min-w-0');
   const assigneeTable = assigneePanel.querySelector('table');
   expect(assigneeTable).toHaveClass('table-fixed');
   expect(assigneeTable?.closest('.max-h-64')).toHaveClass('min-w-0', 'max-w-full', 'overflow-auto');

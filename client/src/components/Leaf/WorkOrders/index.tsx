@@ -206,7 +206,10 @@ function AssigneePanel({
           </Button>
         </div>
       )}
-      <fieldset disabled={unavailable || !options.data || options.isError} className="space-y-3">
+      <fieldset
+        disabled={unavailable || !options.data || options.isError}
+        className="min-w-0 space-y-3"
+      >
         <Label htmlFor="wo-assignee-search">{localize('com_ui_wo_assignee_search')}</Label>
         <Input
           id="wo-assignee-search"
