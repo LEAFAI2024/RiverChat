@@ -64,7 +64,8 @@ export function createPrivateEmailReadCapabilities(options: {
   };
   const searchTool = tool(async (input) => execute({ operation: 'search', ...input }), {
     name: 'leaf_private_email_search',
-    description: 'Search the current user’s private mailbox.',
+    description:
+      'Search the current user’s private mailbox. Report searchSummary.returnedCount as the number returned and searchSummary.hasMore for additional matches; do not recount the messages or claim a total when hasMore is true.',
     schema: z.strictObject({
       folder: safeText(255),
       query: safeText(256),
@@ -114,7 +115,7 @@ export function createPrivateEmailReadCapabilities(options: {
       if (!(await options.isGroupAllowed(scope))) throw new FoundationError('LEAF_FEATURE_DENIED');
       return {
         id,
-        revision: 1,
+        revision: id === privateEmailSearchCapabilityId ? 2 : 1,
         source: 'private-email:mcp',
         groupId,
         tool: selectedTool.name,

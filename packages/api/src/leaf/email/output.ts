@@ -31,9 +31,15 @@ export function privateEmailEnvelope(
   }
   if (input.includeSourceIdentity && typeof parsed.data.uidValidity !== 'string') return null;
   const data = parsed.data;
+  let searchSummary: { returnedCount: number; hasMore: boolean } | undefined;
+  if (input.operation === 'search') {
+    if (!Array.isArray(data.messages) || typeof data.truncated !== 'boolean') return null;
+    searchSummary = { returnedCount: data.messages.length, hasMore: data.truncated };
+  }
   const responseSha256 = createHash('sha256').update(JSON.stringify(data)).digest('hex');
   return {
     data,
+    ...(searchSummary ? { searchSummary } : {}),
     source: {
       classification: 'private_personal' as const,
       tenantId: actor.tenantId,

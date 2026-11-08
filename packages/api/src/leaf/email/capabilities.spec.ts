@@ -69,7 +69,12 @@ it('registers search and read descriptors for the existing authorized MCP tool',
     privateEmailReadCapabilityId,
   ].entries()) {
     const descriptor = await resolvers.get(id)?.('123');
-    expect(descriptor).toMatchObject({ id, groupId: '123', revision: 1, tool: tools[index].name });
+    expect(descriptor).toMatchObject({
+      id,
+      groupId: '123',
+      revision: index === 0 ? 2 : 1,
+      tool: tools[index].name,
+    });
     expect(descriptor?.parameters).toBeDefined();
   }
   await expect(tools[0].invoke({ operation: 'read', folder: 'INBOX', uid: '1' })).rejects.toThrow();

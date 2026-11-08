@@ -218,3 +218,14 @@ it('does not expose malformed or oversized request contents', async () => {
   expect(oversized.body).toEqual({ code: 'EMAIL_REQUEST_TOO_LARGE' });
   expect(deps.readMailbox).not.toHaveBeenCalled();
 });
+
+it('returns server-calculated search counts through the authenticated HTTP boundary', async () => {
+  const { app, deps } = setup();
+  deps.readMailbox.mockResolvedValueOnce({ messages: [], truncated: true });
+  const response = await request(app)
+    .post('/email/read')
+    .set('x-test-auth', 'allowed')
+    .send({ operation: 'search', folder: 'INBOX', query: '中文' })
+    .expect(200);
+  expect(response.body.searchSummary).toEqual({ returnedCount: 0, hasMore: true });
+});

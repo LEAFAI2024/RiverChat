@@ -78,3 +78,44 @@ it('does not copy unexpected provider fields into provenance', () => {
   );
   expect(JSON.stringify(result)).not.toContain('sensitive');
 });
+
+it.each([0, 1, 50])('counts exactly the %s validated returned search rows', (count) => {
+  for (const truncated of [true, false]) {
+    const data = {
+      messages: Array.from({ length: count }, (_, index) => ({
+        ...message,
+        uid: String(index + 1),
+      })),
+      truncated,
+    };
+    const result = privateEmailEnvelope(
+      actor,
+      'mailbox',
+      { operation: 'search', folder: 'INBOX', query: '中文' },
+      { ok: true, source, value: data },
+    );
+    expect(result?.searchSummary).toEqual({ returnedCount: count, hasMore: truncated });
+    expect(result?.data).toEqual(data);
+    expect(result?.source.responseSha256).toBe(
+      createHash('sha256').update(JSON.stringify(data)).digest('hex'),
+    );
+    expect(result?.searchSummary).not.toHaveProperty('total');
+  }
+});
+
+it('does not use a provider-supplied count or emit a summary for an invalid search payload', () => {
+  for (const data of [
+    { messages: [message], truncated: true, returnedCount: 44 },
+    { messages: [message], truncated: 'false' },
+    { messages: [{ ...message, uid: '' }], truncated: false },
+  ]) {
+    expect(
+      privateEmailEnvelope(
+        actor,
+        'mailbox',
+        { operation: 'search', folder: 'INBOX', query: '中文' },
+        { ok: true, source, value: data },
+      ),
+    ).toBeNull();
+  }
+});
