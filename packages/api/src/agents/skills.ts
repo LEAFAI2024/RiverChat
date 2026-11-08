@@ -387,6 +387,60 @@ export function resolveAgentScopedSkillIds(
   return scopeSkillIds(accessibleSkillIds, agent.skills);
 }
 
+/** Include the current chat's shared skill policy for a verified saved Master. */
+export async function resolveMasterSharedSkills(params: {
+  isMaster: boolean;
+  baseAgent: Pick<Agent, 'id' | 'skills' | 'skills_enabled' | 'skills_scope'>;
+  modelSpecSkills?: boolean | string[];
+  accessibleSkillIds: ResolveAgentScopedSkillIdsParams['accessibleSkillIds'];
+  editableSkillIds: ResolveAgentScopedSkillIdsParams['accessibleSkillIds'];
+  skillsCapabilityEnabled: boolean;
+  ephemeralSkillsToggle: boolean;
+  getSkillByName?: TGetSkillByName;
+  selected: ResolveAgentScopedSkillIdsParams['accessibleSkillIds'];
+  editable: ResolveAgentScopedSkillIdsParams['accessibleSkillIds'];
+}): Promise<{
+  selected: ResolveAgentScopedSkillIdsParams['accessibleSkillIds'];
+  editable: ResolveAgentScopedSkillIdsParams['accessibleSkillIds'];
+}> {
+  const { baseAgent, modelSpecSkills } = params;
+  if (!params.isMaster || !isEphemeralAgentId(baseAgent.id)) {
+    return { selected: params.selected, editable: params.editable };
+  }
+  const sharedAgent = { ...baseAgent };
+  if (modelSpecSkills === true) {
+    sharedAgent.skills_enabled = true;
+    delete sharedAgent.skills;
+  } else if (modelSpecSkills === false) {
+    sharedAgent.skills_enabled = false;
+    sharedAgent.skills = [];
+  } else if (Array.isArray(modelSpecSkills)) {
+    const ids = await resolveModelSpecSkillIds({
+      names: modelSpecSkills,
+      accessibleSkillIds: params.accessibleSkillIds,
+      getSkillByName: params.getSkillByName,
+    });
+    sharedAgent.skills_enabled = true;
+    sharedAgent.skills = ids.map((id) => id.toString());
+  }
+  const resolve = (ids: Types.ObjectId[]) =>
+    resolveAgentScopedSkillIds({
+      agent: sharedAgent,
+      accessibleSkillIds: ids,
+      skillsCapabilityEnabled: params.skillsCapabilityEnabled,
+      ephemeralSkillsToggle: params.ephemeralSkillsToggle,
+    });
+  const merge = (first: Types.ObjectId[], second: Types.ObjectId[]) => {
+    const ids = new Map(first.map((id) => [id.toString(), id]));
+    for (const id of second) ids.set(id.toString(), id);
+    return [...ids.values()];
+  };
+  return {
+    selected: merge(params.selected, resolve(params.accessibleSkillIds)),
+    editable: merge(params.editable, resolve(params.editableSkillIds)),
+  };
+}
+
 export interface ResolveSkillActiveParams {
   /** Skill being evaluated. Only `_id` and `author` matter for resolution. */
   skill: { _id: Types.ObjectId | string; author: Types.ObjectId | string; deployment?: boolean };

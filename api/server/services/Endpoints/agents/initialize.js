@@ -19,6 +19,7 @@ const {
   discoverConnectedAgents,
   resolveAgentTokenConfig,
   resolveAgentScopedSkillIds,
+  resolveMasterSharedSkills,
   resolveModelSpecSkillIds,
   getAgentStartupTelemetry,
   isContentFilterError,
@@ -424,7 +425,7 @@ const initializeClientWithProvider = async ({
         throw new Error(validationResult.error?.message);
       }
 
-      return { primaryAgent, modelsConfig };
+      return { primaryAgent, baseAgent: loadedAgent, modelsConfig };
     },
   );
 
@@ -677,7 +678,7 @@ const initializeClientWithProvider = async ({
     editableSkillIds,
     skillCreateAllowed,
     { skillStates, defaultActiveOnShare },
-    { primaryAgent, modelsConfig },
+    { primaryAgent, baseAgent, modelsConfig },
     requestConversation,
     chatProjectContext,
     toolRoleGrants,
@@ -782,18 +783,31 @@ const initializeClientWithProvider = async ({
       primaryAgent.skills = resolvedSkillIds.map((id) => id.toString());
     }
   }
-  const primaryScopedSkillIds = resolveAgentScopedSkillIds({
+  const selectedSkillIds = resolveAgentScopedSkillIds({
     agent: primaryAgent,
     accessibleSkillIds,
     skillsCapabilityEnabled,
     ephemeralSkillsToggle,
   });
-  const primaryScopedEditableSkillIds = resolveAgentScopedSkillIds({
+  const selectedEditableSkillIds = resolveAgentScopedSkillIds({
     agent: primaryAgent,
     accessibleSkillIds: editableSkillIds,
     skillsCapabilityEnabled,
     ephemeralSkillsToggle,
   });
+  const { selected: primaryScopedSkillIds, editable: primaryScopedEditableSkillIds } =
+    await resolveMasterSharedSkills({
+      isMaster: res.locals?.leafMasterConversation === true && !!res.locals?.leafMasterAgentId,
+      baseAgent,
+      modelSpecSkills: selectedModelSpec?.skills,
+      accessibleSkillIds,
+      editableSkillIds,
+      skillsCapabilityEnabled,
+      ephemeralSkillsToggle,
+      getSkillByName: skillDbMethods.getSkillByName,
+      selected: selectedSkillIds,
+      editable: selectedEditableSkillIds,
+    });
   const primarySkillAuthoringAvailable = canAuthorSkillFiles({
     agent: primaryAgent,
     scopedEditableSkillIds: primaryScopedEditableSkillIds,
