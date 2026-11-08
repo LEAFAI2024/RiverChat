@@ -1,14 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { Alert, Button } from '@librechat/client';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
-import {
-  Alert,
-  Button,
-  OGDialog,
-  OGDialogTitle,
-  OGDialogHeader,
-  OGDialogContent,
-} from '@librechat/client';
 import type { FilexNativeSession } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
 
@@ -28,6 +21,7 @@ export default function Upload({
   const localize = useLocalize();
   const client = useQueryClient();
   const controller = useRef<AbortController>();
+  const trigger = useRef<HTMLButtonElement>(null);
   const mounted = useRef(true);
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -69,24 +63,37 @@ export default function Upload({
     if (upload.isLoading) {
       setStopped(true);
       controller.current?.abort();
-    } else setOpen(false);
+    } else {
+      setOpen(false);
+      setFile(null);
+      setStopped(false);
+      upload.reset();
+      trigger.current?.focus();
+    }
   };
   return (
     <>
       <div className="border-border-light flex shrink-0 justify-end border-b px-4 py-2">
-        <Button variant="outline" onClick={() => setOpen(true)}>
+        <Button
+          ref={trigger}
+          variant="outline"
+          aria-expanded={open}
+          aria-controls="filex-upload-panel"
+          onClick={() => setOpen(true)}
+        >
           {localize('com_ui_filex_upload')}
         </Button>
       </div>
-      <OGDialog open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
-        <OGDialogContent
-          showCloseButton={false}
+      {open && (
+        <section
+          id="filex-upload-panel"
+          aria-labelledby="filex-upload-title"
           aria-describedby="filex-upload-destination"
-          className="w-11/12 max-w-lg p-5"
+          className="border-border-light flex max-h-[60dvh] shrink-0 flex-col gap-4 overflow-y-auto border-b p-4"
         >
-          <OGDialogHeader>
-            <OGDialogTitle>{localize('com_ui_filex_upload')}</OGDialogTitle>
-          </OGDialogHeader>
+          <h2 id="filex-upload-title" className="text-lg font-semibold">
+            {localize('com_ui_filex_upload')}
+          </h2>
           <p id="filex-upload-destination">
             {localize('com_ui_filex_upload_destination')}: {session.displayName}
           </p>
@@ -134,8 +141,8 @@ export default function Upload({
               {localize('com_ui_filex_upload')}
             </Button>
           </div>
-        </OGDialogContent>
-      </OGDialog>
+        </section>
+      )}
     </>
   );
 }

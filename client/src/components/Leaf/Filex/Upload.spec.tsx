@@ -42,11 +42,34 @@ function mount() {
     refresh,
     submit: () =>
       fireEvent.click(
-        within(screen.getByRole('dialog')).getByRole('button', { name: 'com_ui_filex_upload' }),
+        within(screen.getByRole('region', { name: 'com_ui_filex_upload' })).getByRole('button', {
+          name: 'com_ui_filex_upload',
+        }),
       ),
   };
 }
 afterEach(() => jest.restoreAllMocks());
+
+it('keeps the file input in the workspace without a modal focus or pointer lock', () => {
+  mount();
+  const region = screen.getByRole('region', { name: 'com_ui_filex_upload' });
+  expect(within(region).getByLabelText('com_ui_filex_upload_choose')).toBeEnabled();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(document.body.style.pointerEvents).not.toBe('none');
+});
+
+it('clears the previous selection and receipt when the upload panel is reopened', () => {
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
+  expect(screen.getByRole('button', { name: 'com_ui_filex_upload' })).toHaveFocus();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_filex_upload' }));
+  expect(screen.getByLabelText('com_ui_filex_upload_choose')).toHaveValue('');
+  expect(
+    within(screen.getByRole('region', { name: 'com_ui_filex_upload' })).getByRole('button', {
+      name: 'com_ui_filex_upload',
+    }),
+  ).toBeDisabled();
+});
 
 it('reports completion only after the verified receipt and refreshes the original file view', async () => {
   const upload = jest.spyOn(dataService, 'uploadFilexFile').mockResolvedValue(receipt);
