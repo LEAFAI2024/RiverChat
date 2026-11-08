@@ -171,6 +171,7 @@ function Inbox({
                 key={chat.id}
                 userId={userId}
                 accountId={account.id}
+                deleteEnabled={account.kind === 'personal'}
                 chat={chat}
                 mediaEnabled={mediaEnabled}
                 transcriptionEnabled={account.settings.voiceTranscriptionEnabled}

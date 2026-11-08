@@ -184,6 +184,12 @@ export interface WhatsAppSendAcknowledgement {
 
 export interface WhatsAppSendProvider {
   prepare: (binding: WhatsAppBinding) => Promise<void>;
+  deleteForEveryone?: (
+    binding: WhatsAppBinding,
+    chatId: string,
+    messageId: string,
+    authorizeImmediatelyBeforeSpawn: () => Promise<void>,
+  ) => Promise<void>;
   send: (
     binding: WhatsAppBinding,
     input: WhatsAppSendRequest,
@@ -495,6 +501,43 @@ export function createWhatsAppSendProvider(
       const pinned = await pin(binding);
       if (!(await pinned.cleanup()))
         throw new FoundationError('WHATSAPP_SEND_EXECUTABLE_CLEANUP_FAILED');
+    },
+    async deleteForEveryone(binding, chatId, messageId, authorizeImmediatelyBeforeSpawn) {
+      if (!recipientChatId.safeParse(chatId).success || !replyIdentity.safeParse(messageId).success)
+        throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
+      const pinned = await pin(binding);
+      try {
+        const path = await realpath(binding.storePath);
+        await authorizeImmediatelyBeforeSpawn();
+        const stdout = await run(
+          pinned.path,
+          ['--store', path, '--json', 'messages', 'delete', '--chat', chatId, '--id', messageId],
+          55000,
+        );
+        const receipt = z
+          .object({
+            success: z.literal(true),
+            error: z.null(),
+            data: z.object({
+              revoked: z.literal(true),
+              to: z.string(),
+              target: z.string(),
+              id: z.string().min(1),
+            }),
+          })
+          .safeParse(JSON.parse(stdout));
+        if (
+          !receipt.success ||
+          receipt.data.data.to !== chatId ||
+          receipt.data.data.target !== messageId
+        )
+          throw new FoundationError('WHATSAPP_SEND_UNCERTAIN');
+      } catch (error) {
+        if (error instanceof FoundationError) throw error;
+        throw new FoundationError('WHATSAPP_SEND_UNCERTAIN');
+      } finally {
+        await pinned.cleanup();
+      }
     },
     async send(binding, input, authorizeImmediatelyBeforeSpawn, attachment) {
       if (!whatsappSendInputSchema.safeParse(input).success)

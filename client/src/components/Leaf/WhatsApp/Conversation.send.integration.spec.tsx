@@ -64,6 +64,58 @@ afterAll(() => {
   else Reflect.deleteProperty(globalThis, 'crypto');
 });
 
+test('deletes only the selected outgoing message after confirmation', async () => {
+  const outgoing = { ...messages[0], id: 'outgoing-photo', fromMe: true, text: 'Photo' };
+  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    const path = String(url);
+    if (path.endsWith('/features'))
+      return { data: { connections: true, dailySummary: false, manualSend: true } };
+    if (path.endsWith('/connection'))
+      return {
+        data: {
+          connection: {
+            accountId,
+            phase: 'connected',
+            desiredRunning: true,
+            verifiedConnected: true,
+          },
+        },
+      };
+    if (path.includes('/failed-sends?')) return { data: { items: [], nextCursor: null } };
+    if (path.endsWith(messagesPath))
+      return { data: { items: [{ kind: 'message', message: outgoing }], nextCursor: null } };
+    throw new Error('UNEXPECTED_GET');
+  });
+  const post = jest.spyOn(axios, 'post').mockResolvedValue({ data: { success: true } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  clients.add(client);
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <Conversation
+          userId={userId}
+          accountId={accountId}
+          chat={{ id: chatId, title: 'Chat', lastMessageAt: outgoing.timestamp, mode: null }}
+          deleteEnabled
+          back={() => undefined}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  expect(await screen.findByText('Photo')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Message actions' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  expect(post).not.toHaveBeenCalled();
+  const dialog = await screen.findByRole('dialog');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  expect(String(post.mock.calls[0][0])).toContain('/delete-message');
+  expect(JSON.parse(String(post.mock.calls[0][1]))).toEqual({ chatId, messageId: outgoing.id });
+});
+
 test('empty conversation waits for message and failed-send history before showing empty state', async () => {
   let resolveFailures!: (value: { data: { items: []; nextCursor: null } }) => void;
   const pendingFailures = new Promise<{ data: { items: []; nextCursor: null } }>((resolve) => {

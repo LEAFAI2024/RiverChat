@@ -1273,6 +1273,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         assertReady: (binding, _actor, access) =>
           connections.assertReady(binding, undefined, access),
         withForward: (binding, authorize, run) => connections.withForward(binding, authorize, run),
+        withDelete: (binding, authorize, run) => connections.withForward(binding, authorize, run),
         provider: sendProvider!,
       }),
     );

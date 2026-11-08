@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
+import { useMutation } from '@tanstack/react-query';
+import { MutationKeys, request } from 'librechat-data-provider';
 import {
   ArrowDown,
   ArrowLeft,
@@ -9,6 +11,7 @@ import {
   Reply,
   Search,
   Send,
+  Trash2,
   UserRound,
   UsersRound,
   X,
@@ -31,15 +34,16 @@ import type {
 } from '../../../../../packages/data-provider/src/whatsapp';
 import type { WhatsAppUploadResult } from '../../../../../packages/data-provider/src/whatsappSend';
 import {
+  useWhatsAppConnection,
+  useWhatsAppFeatures,
+  useWhatsAppOwnerScope,
+  whatsappAccountUrl,
+} from '~/data-provider/Leaf/whatsappConnection';
+import {
   useWhatsAppAcknowledgedMessages,
   useWhatsAppTimeline,
   whatsappAcknowledgedMessagesQueryKey,
 } from '~/data-provider/Leaf/whatsapp';
-import {
-  useWhatsAppConnection,
-  useWhatsAppFeatures,
-  useWhatsAppOwnerScope,
-} from '~/data-provider/Leaf/whatsappConnection';
 import {
   editMentionText,
   emptyMentionDraft,
@@ -694,6 +698,7 @@ export function Message({
   onQuote,
   onReply,
   onForward,
+  onDelete,
   onExpand,
 }: {
   message: WhatsAppMessage;
@@ -703,6 +708,7 @@ export function Message({
   onQuote?: (messageId: string) => void;
   onReply?: (message: WhatsAppMessage) => void;
   onForward?: (message: WhatsAppMessage) => void;
+  onDelete?: (message: WhatsAppMessage) => void;
   onExpand?: () => void;
 }) {
   const localize = useLocalize();
@@ -753,7 +759,7 @@ export function Message({
       </time>
     </div>
   );
-  const actions = (onReply || onForward) && (
+  const actions = (onReply || onForward || (onDelete && message.fromMe)) && (
     <>
       <Ariakit.PopoverDisclosure
         store={actionsStore}
@@ -800,6 +806,20 @@ export function Message({
           >
             <Reply aria-hidden="true" className="size-4" />
             {localize('com_ui_whatsapp_reply')}
+          </Button>
+        )}
+        {onDelete && message.fromMe && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="justify-start"
+            onClick={() => {
+              actionsStore.hide();
+              onDelete(message);
+            }}
+          >
+            <Trash2 aria-hidden="true" className="size-4" />
+            {localize('com_ui_delete')}
           </Button>
         )}
       </Ariakit.Popover>
@@ -1047,6 +1067,7 @@ export default function Conversation({
   live = false,
   mediaEnabled = false,
   transcriptionEnabled = false,
+  deleteEnabled = false,
 }: {
   userId: string;
   accountId: string;
@@ -1055,6 +1076,7 @@ export default function Conversation({
   live?: boolean;
   mediaEnabled?: boolean;
   transcriptionEnabled?: boolean;
+  deleteEnabled?: boolean;
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
@@ -1073,12 +1095,37 @@ export default function Conversation({
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const [reply, setReply] = useState<WhatsAppMessage>();
   const [forward, setForward] = useState<WhatsAppMessage>();
+  const [deleteMessage, setDeleteMessage] = useState<WhatsAppMessage>();
+  const deletion = useMutation(
+    async (message: WhatsAppMessage) => {
+      scope.check();
+      const response = await request.post(`${whatsappAccountUrl(accountId)}/delete-message`, {
+        chatId: chat.id,
+        messageId: message.id,
+      });
+      if (!response || typeof response !== 'object' || response.success !== true)
+        throw new Error('WHATSAPP_DELETE_UNCONFIRMED');
+      scope.check();
+    },
+    {
+      mutationKey: [MutationKeys.whatsappDeleteMessage, userId, accountId, chat.id],
+      retry: false,
+      onSuccess: () => {
+        setDeleteMessage(undefined);
+        void scope.queryClient.invalidateQueries(scope.key);
+      },
+      onError: () => {
+        showToast({ message: localize('com_ui_whatsapp_delete_failed'), status: 'error' });
+      },
+    },
+  );
   const [selectedQuote, setSelectedQuote] = useState<string>();
   const listId = useId();
   const isGroup = chat.id.endsWith('@g.us');
   useEffect(() => {
     setReply(undefined);
     setForward(undefined);
+    setDeleteMessage(undefined);
     setSelectedQuote(undefined);
     setShowSearch(false);
   }, [userId, accountId, chat.id, scope.active, scope.session.generation]);
@@ -1513,6 +1560,33 @@ export default function Conversation({
           close={() => setForward(undefined)}
         />
       )}
+      {deleteMessage && scope.active && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !deletion.isLoading) setDeleteMessage(undefined);
+          }}
+        >
+          <DialogContent showCloseButton={false} className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>{localize('com_ui_whatsapp_delete_for_everyone')}</DialogTitle>
+              <DialogDescription>{localize('com_ui_whatsapp_delete_confirm')}</DialogDescription>
+            </DialogHeader>
+            <div className="flex justify-end gap-2 p-4">
+              <Button
+                variant="ghost"
+                disabled={deletion.isLoading}
+                onClick={() => setDeleteMessage(undefined)}
+              >
+                {localize('com_ui_cancel')}
+              </Button>
+              <Button disabled={deletion.isLoading} onClick={() => deletion.mutate(deleteMessage)}>
+                {localize('com_ui_delete')}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
       <div
         ref={viewport}
         onScroll={scrollMessages}
@@ -1741,6 +1815,7 @@ export default function Conversation({
                   onExpand={readExpandedText}
                   onReply={scope.active ? setReply : undefined}
                   onForward={scope.active ? setForward : undefined}
+                  onDelete={scope.active && deleteEnabled ? setDeleteMessage : undefined}
                 />
               </li>
             );

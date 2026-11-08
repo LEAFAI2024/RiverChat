@@ -46,6 +46,11 @@ export interface WhatsAppSendHttpOptions {
     authorize: (client: PoolClient) => Promise<void>,
     run: (assertReady: () => Promise<void>) => Promise<WhatsAppSendResult>,
   ) => Promise<WhatsAppSendResult>;
+  withDelete?: (
+    binding: WhatsAppBinding,
+    authorize: (client: PoolClient) => Promise<void>,
+    run: (assertReady: () => Promise<void>) => Promise<void>,
+  ) => Promise<void>;
   provider: WhatsAppSendProvider;
   uploads?: WhatsAppUploads;
   /** Server composition only; these values never come from HTTP input. */
@@ -297,6 +302,37 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
       const { binding, authorize, access } = await account(req, false);
       if (access) throw new FoundationError('WHATSAPP_COMPANY_SEND_OPTION_UNSUPPORTED');
       return service.preview(binding, parsed.data, authorize);
+    }),
+  );
+  router.post(
+    '/accounts/:accountId/delete-message',
+    handle(async (req) => {
+      const parsed = z
+        .object({
+          chatId: z.string().regex(/^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/),
+          messageId: z
+            .string()
+            .min(1)
+            .max(256)
+            .refine(
+              (value) =>
+                value === value.trim() &&
+                Array.from(value).every((c) => c.charCodeAt(0) >= 32 && c.charCodeAt(0) !== 127),
+            ),
+        })
+        .strict()
+        .safeParse(req.body);
+      if (!parsed.success) throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
+      const { binding, authorize, access } = await account(req, false);
+      if (access || binding.companyLine)
+        throw new FoundationError('WHATSAPP_COMPANY_SEND_OPTION_UNSUPPORTED');
+      if (!options.withDelete || !options.provider.deleteForEveryone)
+        throw new FoundationError('WHATSAPP_FORWARD_OPERATION_NOT_CONFIGURED');
+      const remove = options.provider.deleteForEveryone;
+      await options.withDelete(binding, authorize, (assertReady) =>
+        remove(binding, parsed.data.chatId, parsed.data.messageId, assertReady),
+      );
+      return { success: true };
     }),
   );
   router.post(

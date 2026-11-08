@@ -541,6 +541,41 @@ describe('pinned official CLI process boundary (external process spy only)', () 
     expect(authorize).toHaveBeenCalledTimes(1);
     expect(calls.filter((args) => args.includes('send'))).toHaveLength(1);
   });
+  test('delete requires authorization and an exact provider receipt without retry', async () => {
+    const provider = createWhatsAppSendProvider({
+      executablePath: executable,
+      executableSha256: digest,
+    });
+    response = JSON.stringify({
+      success: true,
+      error: null,
+      data: {
+        revoked: true,
+        to: input.chatId,
+        target: 'message-1',
+        id: 'revoke-1',
+      },
+    });
+    const authorize = jest.fn(async () => {});
+    await provider.deleteForEveryone!(binding, input.chatId, 'message-1', authorize);
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(calls.filter((args) => args.includes('delete'))).toHaveLength(1);
+    expect(calls.find((args) => args.includes('delete'))).not.toContain('--for-me');
+    response = JSON.stringify({
+      success: true,
+      error: null,
+      data: {
+        revoked: true,
+        to: input.chatId,
+        target: 'other-message',
+        id: 'revoke-2',
+      },
+    });
+    await expect(
+      provider.deleteForEveryone!(binding, input.chatId, 'message-1', authorize),
+    ).rejects.toThrow('WHATSAPP_SEND_UNCERTAIN');
+    expect(calls.filter((args) => args.includes('delete'))).toHaveLength(2);
+  });
   test('only an exact authenticated self text target gets the CLI self-send opt-in', async () => {
     linkedJid = input.chatId;
     const provider = createWhatsAppSendProvider({

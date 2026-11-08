@@ -298,6 +298,19 @@ test('renders original source text safely and attachment metadata without previe
   expect(container.querySelector('img, audio, video, iframe, script')).toBeNull();
 });
 
+test('only outgoing messages expose the delete action', async () => {
+  const remove = jest.fn();
+  const outgoing = { ...message, fromMe: true };
+  const view = mount(<Message message={outgoing} onDelete={remove} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Message actions' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  expect(remove).toHaveBeenCalledWith(outgoing);
+  view.unmount();
+  mount(<Message message={message} onDelete={remove} />);
+  expect(screen.queryByRole('button', { name: 'Message actions' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+});
+
 test('renders outbound audio metadata explicitly without fake playback', () => {
   const { container } = mount(
     <Message
