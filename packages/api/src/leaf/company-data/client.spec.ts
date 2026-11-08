@@ -47,6 +47,25 @@ function createFetch(responses: unknown[]) {
   return { fetchImpl, calls };
 }
 
+function formsEnvelope(forms: unknown[], groupId: string | number = 764, count = forms.length) {
+  return { ok: true, status: 200, group_id: groupId, count, forms };
+}
+
+function submissionsEnvelope(
+  submissions: unknown[],
+  groupId: string | number = 764,
+  count = submissions.length,
+) {
+  return {
+    ok: true,
+    status: 200,
+    group_id: groupId,
+    count,
+    filters: { group_id: groupId },
+    submissions,
+  };
+}
+
 describe('LeafCompanyFormClient', () => {
   test('reads every Group template and only approved submissions, tagging previews', async () => {
     const { fetchImpl, calls } = createFetch([
@@ -107,6 +126,7 @@ describe('LeafCompanyFormClient', () => {
           form_id: 'vendor-form',
           submission_id: 37,
           submitted_at: '2026-10-20T10:00:00Z',
+          status: 'active',
           source: 'staff-entry',
           platform: 'web',
           data: { company_name: 'Example Services' },
@@ -132,12 +152,12 @@ describe('LeafCompanyFormClient', () => {
       'Other Form',
     ]);
     expect(snapshot.catalog[2]).toMatchObject({ submissionCount: 0, formId: 'other' });
-    expect(snapshot.catalog.map(({ formGroupId }) => formGroupId)).toEqual([null, null, null]);
+    expect(snapshot.catalog.map(({ formGroupId }) => formGroupId)).toEqual(['764', '764', '764']);
     expect(snapshot.submissions.map(({ recordStatus }) => recordStatus)).toEqual([
       'preview',
       'submitted',
     ]);
-    expect(snapshot.submissions.map(({ formGroupId }) => formGroupId)).toEqual([null, null]);
+    expect(snapshot.submissions.map(({ formGroupId }) => formGroupId)).toEqual(['764', '764']);
     expect(JSON.parse(snapshot.submissions[0].dataJson)).toEqual({
       opening: '09:00',
       closing: '18:00',
@@ -203,12 +223,17 @@ describe('LeafCompanyFormClient', () => {
 
     const snapshot = await client.readGroup('764');
 
+    expect(snapshot.sourceCompleteness).toBe('not_established');
     expect(snapshot.forms).toHaveLength(2);
     expect(
       snapshot.forms.every((form) => form.groupId === '764' && form.formGroupId === null),
     ).toBe(true);
     expect(snapshot.submissions).toHaveLength(2);
     expect(snapshot.submissions.every((submission) => submission.groupId === '764')).toBe(true);
+    expect(snapshot.submissions.map(({ recordStatus }) => recordStatus)).toEqual([
+      'unverified',
+      'unverified',
+    ]);
     expect(calls[0]).toMatchObject({
       name: 'sop_smartio_list_forms',
       args: { group_id: '764', with_counts: true, limit: 500 },
@@ -311,6 +336,7 @@ describe('LeafCompanyFormClient', () => {
           form_id: 'vendor-form',
           id: 'vendor-submission',
           submitted_at: '2026-10-20T10:00:00Z',
+          status: 'active',
           source: 'staff-entry',
           platform: 'web',
           data: { company_name: 'Example Services' },
@@ -350,7 +376,7 @@ describe('LeafCompanyFormClient', () => {
         },
       ],
       [{ thread_id: 'vendor-thread', form_id: 'vendor-form', fields: [] }],
-      [
+      formsEnvelope([
         {
           group_id: '764',
           form_group_id: '766',
@@ -360,7 +386,7 @@ describe('LeafCompanyFormClient', () => {
           submitted_at: '2026-10-20T10:00:00Z',
           data: { company_name: 'Example Services' },
         },
-      ],
+      ]),
     ]);
     const client = new LeafCompanyFormClient(
       'https://doc.leaf.com.my/api/ai/sop/mcp',
@@ -620,18 +646,19 @@ describe('LeafCompanyFormClient', () => {
     });
   });
 
-  test('does not import a broad company profile as an operating-hours form', async () => {
+  test('recognizes the current company profile form title as the operating-hours source', async () => {
     const { fetchImpl, calls } = createFetch([
-      [
+      formsEnvelope([
         {
           group_id: '764',
           thread_id: 'profile-thread',
           form_id: 'profile-form',
           label: 'Company Profile & Operating Details',
-          submission_count: 1,
+          submission_count: 0,
         },
-      ],
+      ]),
       [{ ok: true, status: 200, thread_id: 'profile-thread', form_id: 'profile-form' }],
+      submissionsEnvelope([]),
     ]);
     const client = new LeafCompanyFormClient(
       'https://doc.leaf.com.my/api/ai/sop/mcp',
@@ -641,12 +668,13 @@ describe('LeafCompanyFormClient', () => {
 
     await expect(client.readGroup('764')).resolves.toMatchObject({
       catalog: [{ title: 'Company Profile & Operating Details' }],
-      forms: [],
+      forms: [{ kind: 'business_operating_hours' }],
       submissions: [],
     });
     expect(calls.map(({ name }) => name)).toEqual([
       'sop_smartio_list_forms',
       'sop_smartio_get_form',
+      'sop_smartio_list_submissions',
     ]);
   });
 

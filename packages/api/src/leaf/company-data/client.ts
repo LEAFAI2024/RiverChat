@@ -406,7 +406,10 @@ export class LeafCompanyFormClient {
         if (sourceStatus === 'archived') recordStatus = 'archived';
         else if (isPreview) recordStatus = 'preview';
         else if (sourceStatus === 'active') recordStatus = 'submitted';
-        else recordStatus = 'unverified';
+        else {
+          recordStatus = 'unverified';
+          complete = false;
+        }
         submissions.push({
           groupId,
           formGroupId: form.formGroupId,
