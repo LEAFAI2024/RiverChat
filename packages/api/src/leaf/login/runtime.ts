@@ -1397,6 +1397,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             serviceUrl: options.env.LEAF_REPORT_GENERATION_URL,
             nodeEnv: options.env.NODE_ENV,
             enabled: options.env.LEAF_REPORT_GENERATION_TEST_HTTP === 'true',
+            localOnly: options.env.LEAF_REPORT_GENERATION_TEST_HTTP_LOCAL_ONLY === 'true',
           });
         if (reportConfigured || useReportTestApi) {
           const authorizeReport = async (groupId: string) => {

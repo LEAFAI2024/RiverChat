@@ -18,8 +18,10 @@ Legacy unauthenticated report endpoints are disabled by default.
 
 For local integration checks only, the test-console adapter can be enabled with
 `LEAF_REPORT_GENERATION_TEST_HTTP=true` and `LEAF_REPORT_GENERATION_URL=http://54.218.143.104:8081`.
-It is accepted only when `NODE_ENV` is `development` or `test`, accepts no token, and is hard-limited
-to that exact origin. The test-console derives the report type from the inclusive date range; the MCP compares
+It is accepted only when `NODE_ENV` is `development` or `test`, or when
+`LEAF_REPORT_GENERATION_TEST_HTTP_LOCAL_ONLY=true` is set for the existing loopback-only local
+Compose runtime. It accepts no token and is hard-limited to that exact origin. The test-console
+derives the report type from the inclusive date range; the MCP compares
 the returned type with the requested type before returning artifacts. This endpoint reads real
 source data and is unauthenticated, so do not enable it for a customer deployment or use it as a
 production data path. Its monthly route produces the complete Hillcrest monthly report only.

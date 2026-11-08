@@ -130,11 +130,13 @@ export function isLeafReportGenerationTestConfigured(config: {
   serviceUrl?: string;
   nodeEnv?: string;
   enabled?: boolean;
+  localOnly?: boolean;
 }): config is { serviceUrl: string; nodeEnv?: string; enabled: true } {
   if (
     !config.serviceUrl ||
     config.enabled !== true ||
-    !['development', 'test'].includes(config.nodeEnv ?? '')
+    (!['development', 'test'].includes(config.nodeEnv ?? '') &&
+      !(config.nodeEnv === 'production' && config.localOnly === true))
   ) {
     return false;
   }

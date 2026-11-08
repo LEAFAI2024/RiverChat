@@ -230,6 +230,7 @@ async function createWorkRuntimeFixture(
     companyRefreshError?: Error;
     workSourceEnabled?: boolean;
     reportTestHttpEnabled?: boolean;
+    reportTestHttpLocalOnly?: boolean;
     nodeEnv?: string;
     hubDiscovery?: {
       workOrderReadAllowed: boolean;
@@ -495,6 +496,9 @@ async function createWorkRuntimeFixture(
       ? {
           LEAF_REPORT_GENERATION_URL: 'http://54.218.143.104:8081',
           LEAF_REPORT_GENERATION_TEST_HTTP: 'true',
+          ...(options.reportTestHttpLocalOnly
+            ? { LEAF_REPORT_GENERATION_TEST_HTTP_LOCAL_ONLY: 'true' }
+            : {}),
           NODE_ENV: options.nodeEnv ?? 'test',
         }
       : {}),
@@ -652,6 +656,21 @@ describe('report generation test-console runtime configuration', () => {
     try {
       const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
       expect(tools.some(({ name }) => name === 'leaf_generate_report')).toBe(false);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('registers the production test-console adapter only with the local-only opt-in', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      workSourceEnabled: false,
+      reportTestHttpEnabled: true,
+      reportTestHttpLocalOnly: true,
+      nodeEnv: 'production',
+    });
+    try {
+      const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
+      expect(tools.some(({ name }) => name === 'leaf_generate_report')).toBe(true);
     } finally {
       await fixture.dispose();
     }

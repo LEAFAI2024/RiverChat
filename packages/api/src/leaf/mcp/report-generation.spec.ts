@@ -45,6 +45,12 @@ test('allows the HTTP test-console adapter only for its exact origin and explici
   expect(isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'development' })).toBe(true);
   expect(isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'test' })).toBe(true);
   expect(isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'production' })).toBe(false);
+  expect(
+    isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'production', localOnly: true }),
+  ).toBe(true);
+  expect(
+    isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'production', localOnly: false }),
+  ).toBe(false);
   expect(isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'staging' })).toBe(false);
   expect(isLeafReportGenerationTestConfigured({ ...enabled, enabled: false })).toBe(false);
   expect(
