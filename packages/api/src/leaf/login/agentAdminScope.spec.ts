@@ -83,7 +83,7 @@ describe('LEAF Agent administration scope', () => {
           permissions: {
             [PermissionTypes.AGENTS]: { [Permissions.USE]: true, [Permissions.CREATE]: true },
           },
-        }) as Promise<IRole>,
+        }) as unknown as IRole,
     );
     const createApp = express();
     createApp.use(express.json());
