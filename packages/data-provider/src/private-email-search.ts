@@ -30,6 +30,7 @@ const results = z.object({
       }),
     ),
     truncated: z.boolean(),
+    uidValidity: z.string().regex(/^[1-9]\d{0,9}$/),
   }),
 });
 
@@ -67,8 +68,27 @@ export async function searchPrivateEmail(
 ) {
   const result: unknown = await request.post(
     `${base()}/read`,
-    { operation: 'search', folder, query },
+    { operation: 'search', folder, query, includeSourceIdentity: true },
     { headers: { 'X-Leaf-Private-Mailbox-Id': mailboxId }, signal, timeout: Time.THIRTY_SECONDS },
   );
   return results.parse(result).data;
+}
+
+const sourceReference = z.strictObject({
+  handle: z.string().min(1),
+  sourceId: z.string().min(1),
+  sourceRevision: z.string().min(1),
+});
+
+export async function issuePrivateEmailSearchReference(
+  mailboxId: string,
+  input: { folder: string; uid: string; uidValidity: string },
+  signal?: AbortSignal,
+) {
+  const response: unknown = await request.post(`${base()}/source-references`, input, {
+    headers: { 'X-Leaf-Private-Mailbox-Id': mailboxId },
+    signal,
+    timeout: Time.THIRTY_SECONDS,
+  });
+  return sourceReference.parse(response);
 }

@@ -45,6 +45,7 @@ const searchResponse = (subject: string) => ({
     data: {
       messages: [{ uid: '42', subject, from: 'sender@example.test', date: '' }],
       truncated: false,
+      uidValidity: '7',
     },
   },
 });
@@ -150,7 +151,12 @@ it('requires a new choice when the selected folder disappears instead of searchi
     expect(await screen.findByText('Archive result')).toBeVisible();
     expect(post).toHaveBeenLastCalledWith(
       expect.any(String),
-      JSON.stringify({ operation: 'search', folder: 'Archive', query: '維修' }),
+      JSON.stringify({
+        operation: 'search',
+        folder: 'Archive',
+        query: '維修',
+        includeSourceIdentity: true,
+      }),
       expect.any(Object),
     );
   } finally {
@@ -205,11 +211,14 @@ it('searches the authorized folder in UTF-8 and retires results when the session
         data: {
           messages: [{ uid: '42', subject: '維修報告', from: 'sender@example.test', date: '' }],
           truncated: false,
+          uidValidity: '7',
         },
       },
     })
     .mockRejectedValueOnce(new Error('EMAIL_ACCESS_DENIED'))
-    .mockResolvedValueOnce({ data: { data: { messages: [], truncated: false } } });
+    .mockResolvedValueOnce({
+      data: { data: { messages: [], truncated: false, uidValidity: '7' } },
+    });
   const content = (query: string) => (
     <QueryClientProvider client={client}>
       <EmailSearch userId="user-1" query={query} />
@@ -225,7 +234,12 @@ it('searches the authorized folder in UTF-8 and retires results when the session
     );
     expect(post).toHaveBeenLastCalledWith(
       expect.stringMatching(/\/email\/private\/read$/),
-      JSON.stringify({ operation: 'search', folder: 'INBOX', query: '維修' }),
+      JSON.stringify({
+        operation: 'search',
+        folder: 'INBOX',
+        query: '維修',
+        includeSourceIdentity: true,
+      }),
       expect.objectContaining({
         headers: expect.objectContaining({ 'X-Leaf-Private-Mailbox-Id': mailboxId }),
       }),
@@ -244,5 +258,212 @@ it('searches the authorized folder in UTF-8 and retires results when the session
     view.unmount();
     client.clear();
     lockActiveLeafSession();
+  }
+});
+
+const referenceResponse = {
+  data: { handle: 'signed-preview', sourceId: 'source:test', sourceRevision: 'revision:test' },
+};
+const detailResponse = (body = '<img src=x onerror=alert(1)>') => ({
+  data: {
+    data: {
+      message: {
+        uid: '42',
+        subject: 'Verified email',
+        from: 'sender@example.test',
+        to: 'owner@example.test',
+        cc: '',
+        date: '',
+        size: null,
+        flags: [],
+      },
+      body,
+      bodyUnavailable: false,
+      bodyTruncated: false,
+      attachments: [{ filename: '<script>.txt', mimeType: 'text/plain', size: 5 }],
+      attachmentsTruncated: false,
+    },
+    source: { sourceId: 'source:test', sourceRevision: 'revision:test' },
+  },
+});
+
+it('previews only a signed version of a search result as text, then returns to the same result', async () => {
+  jest
+    .spyOn(axios, 'get')
+    .mockResolvedValue({ data: { mailboxes: [mailbox(mailboxId, 'owner@example.test')] } });
+  const post = jest
+    .spyOn(axios, 'post')
+    .mockResolvedValueOnce({ data: { data: { folders: ['INBOX'] } } })
+    .mockResolvedValueOnce(searchResponse('Search result'))
+    .mockResolvedValueOnce(referenceResponse)
+    .mockResolvedValueOnce(detailResponse());
+  const { cleanup } = mountSearch();
+  try {
+    const preview = await screen.findByRole('button', {
+      name: 'com_ui_leaf_search_preview_source: Search result',
+    });
+    fireEvent.click(preview);
+    expect(await screen.findByText('<img src=x onerror=alert(1)>')).toBeVisible();
+    expect(screen.getByText('<script>.txt')).toBeVisible();
+    expect(document.querySelector('img')).toBeNull();
+    expect(post).toHaveBeenNthCalledWith(
+      3,
+      expect.stringMatching(/\/source-references$/),
+      JSON.stringify({ folder: 'INBOX', uid: '42', uidValidity: '7' }),
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'X-Leaf-Private-Mailbox-Id': mailboxId }),
+      }),
+    );
+    expect(post).toHaveBeenNthCalledWith(
+      4,
+      expect.stringMatching(/\/source-detail$/),
+      JSON.stringify({ handle: 'signed-preview' }),
+      expect.any(Object),
+    );
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_back' }));
+    expect(screen.getByText('Search result')).toBeVisible();
+    expect(preview).toHaveFocus();
+    expect(post).toHaveBeenCalledTimes(4);
+  } finally {
+    cleanup();
+  }
+});
+
+it('rejects a changed source revision and allows a fresh signed retry without exposing error details', async () => {
+  jest
+    .spyOn(axios, 'get')
+    .mockResolvedValue({ data: { mailboxes: [mailbox(mailboxId, 'owner@example.test')] } });
+  const changed = detailResponse('Do not display changed content');
+  changed.data.source.sourceRevision = 'changed';
+  const post = jest
+    .spyOn(axios, 'post')
+    .mockResolvedValueOnce({ data: { data: { folders: ['INBOX'] } } })
+    .mockResolvedValueOnce(searchResponse('Search result'))
+    .mockResolvedValueOnce(referenceResponse)
+    .mockResolvedValueOnce(changed)
+    .mockResolvedValueOnce(referenceResponse)
+    .mockResolvedValueOnce(detailResponse('Verified retry'));
+  const { cleanup } = mountSearch();
+  try {
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'com_ui_leaf_search_preview_source: Search result',
+      }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_email_preview_failed');
+    expect(screen.queryByText('Do not display changed content')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(await screen.findByText('Verified retry')).toBeVisible();
+    expect(post).toHaveBeenCalledTimes(6);
+  } finally {
+    cleanup();
+  }
+});
+
+it('retires a pending preview on session lock and never displays the late body', async () => {
+  jest
+    .spyOn(axios, 'get')
+    .mockResolvedValue({ data: { mailboxes: [mailbox(mailboxId, 'owner@example.test')] } });
+  let complete!: (response: ReturnType<typeof detailResponse>) => void;
+  jest
+    .spyOn(axios, 'post')
+    .mockResolvedValueOnce({ data: { data: { folders: ['INBOX'] } } })
+    .mockResolvedValueOnce(searchResponse('Search result'))
+    .mockResolvedValueOnce(referenceResponse)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    );
+  const { cleanup, client } = mountSearch();
+  try {
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'com_ui_leaf_search_preview_source: Search result',
+      }),
+    );
+    await waitFor(() => expect(complete).toBeDefined());
+    act(() => lockActiveLeafSession());
+    await act(async () => complete(detailResponse('Late private body')));
+    expect(screen.queryByText('Late private body')).toBeNull();
+    expect(screen.getByText('com_ui_leaf_session_locked')).toBeVisible();
+    expect(client.getQueryCache().getAll()).toHaveLength(0);
+  } finally {
+    cleanup();
+  }
+});
+
+it.each(['reference', 'detail'])(
+  'keeps a %s authorization failure out of the preview and hides server diagnostics',
+  async (stage) => {
+    jest
+      .spyOn(axios, 'get')
+      .mockResolvedValue({ data: { mailboxes: [mailbox(mailboxId, 'owner@example.test')] } });
+    const post = jest
+      .spyOn(axios, 'post')
+      .mockResolvedValueOnce({ data: { data: { folders: ['INBOX'] } } })
+      .mockResolvedValueOnce(searchResponse('Search result'));
+    if (stage === 'detail') post.mockResolvedValueOnce(referenceResponse);
+    post.mockRejectedValueOnce(new Error('PRIVATE upstream credentials and message'));
+    const { cleanup } = mountSearch();
+    try {
+      fireEvent.click(
+        await screen.findByRole('button', {
+          name: 'com_ui_leaf_search_preview_source: Search result',
+        }),
+      );
+      expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_email_preview_failed');
+      expect(screen.queryByText(/PRIVATE upstream/)).toBeNull();
+      expect(post).toHaveBeenCalledTimes(stage === 'reference' ? 3 : 4);
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_back' }));
+      expect(screen.getByText('Search result')).toBeVisible();
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+it('cancels a preview when the selected mailbox changes without rendering its late body', async () => {
+  jest.spyOn(axios, 'get').mockResolvedValue({
+    data: {
+      mailboxes: [
+        mailbox(mailboxId, 'first@example.test'),
+        mailbox(otherMailboxId, 'second@example.test'),
+      ],
+    },
+  });
+  let complete!: (response: ReturnType<typeof detailResponse>) => void;
+  const post = jest
+    .spyOn(axios, 'post')
+    .mockResolvedValueOnce({ data: { data: { folders: ['INBOX'] } } })
+    .mockResolvedValueOnce(searchResponse('First result'))
+    .mockResolvedValueOnce(referenceResponse)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    )
+    .mockResolvedValueOnce({ data: { data: { folders: ['INBOX'] } } })
+    .mockResolvedValueOnce(searchResponse('Second result'));
+  const { cleanup } = mountSearch();
+  try {
+    await chooseMailbox('first@example.test');
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'com_ui_leaf_search_preview_source: First result',
+      }),
+    );
+    await waitFor(() => expect(complete).toBeDefined());
+    const signal = post.mock.calls[3][2]?.signal;
+    await chooseMailbox('second@example.test');
+    expect(await screen.findByText('Second result')).toBeVisible();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => complete(detailResponse('Retired mailbox body')));
+    expect(screen.queryByText('Retired mailbox body')).toBeNull();
+  } finally {
+    cleanup();
   }
 });

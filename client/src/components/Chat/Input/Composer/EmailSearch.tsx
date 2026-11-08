@@ -1,4 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ArrowUpRight } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Button,
@@ -22,6 +23,7 @@ import {
 } from '../../../../data-provider/Leaf/session';
 import useDebounce from '../../../../hooks/Input/useDebounce';
 import useLocalize from '../../../../hooks/useLocalize';
+import EmailPreview from './EmailPreview';
 
 const options = { cacheTime: 0, retry: false, refetchOnWindowFocus: false };
 
@@ -61,7 +63,10 @@ function MailboxSearch({
   const key = [rootKey, userId, generation];
   useEffect(() => {
     const scope = [rootKey, userId, generation];
-    return subscribeLeafSession(() => queryClient.removeQueries(scope));
+    return subscribeLeafSession(() => {
+      queryClient.removeQueries(scope);
+      queryClient.removeQueries([QueryKeys.leafPrivateEmailSourceDetail, userId, generation]);
+    });
   }, [queryClient, rootKey, userId, generation]);
 
   const guarded = async <T,>(read: () => Promise<T>) => {
@@ -171,24 +176,92 @@ function MailboxSearch({
       {!failed && (mailboxes.data?.length === 0 || folders.data?.length === 0) && (
         <p>{localize('com_ui_leaf_search_email_empty_scope')}</p>
       )}
-      {ready && !failed && !results.isFetching && results.data && (
+      {ready && mailbox && folder && !failed && !results.isFetching && results.data && (
         <>
           {results.data.messages.length === 0 && <p>{localize('com_ui_leaf_search_no_results')}</p>}
           {results.data.truncated && <p>{localize('com_ui_leaf_search_email_truncated')}</p>}
-          <ul className="divide-border-light divide-y">
-            {results.data.messages.map((message) => (
-              <li key={message.uid} className="min-w-0 py-2">
-                <p className="font-medium break-words">
-                  {message.subject || localize('com_ui_leaf_search_email_no_subject')}
-                </p>
-                <p className="text-text-secondary break-words">
-                  {[message.from, message.date].filter(Boolean).join(' · ')}
-                </p>
-              </li>
-            ))}
-          </ul>
+          <EmailResults
+            key={JSON.stringify([
+              mailbox.id,
+              mailbox.revision,
+              folder,
+              debounced,
+              results.data.uidValidity,
+            ])}
+            userId={userId}
+            generation={generation}
+            mailboxId={mailbox.id}
+            mailboxRevision={mailbox.revision}
+            folder={folder}
+            results={results.data}
+          />
         </>
       )}
     </div>
+  );
+}
+
+function EmailResults({
+  userId,
+  generation,
+  mailboxId,
+  mailboxRevision,
+  folder,
+  results,
+}: {
+  userId: string;
+  generation: number;
+  mailboxId: string;
+  mailboxRevision: number;
+  folder: string;
+  results: Awaited<ReturnType<typeof searchPrivateEmail>>;
+}) {
+  const localize = useLocalize();
+  const [previewUid, setPreviewUid] = useState<string | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (previewUid === null) trigger.current?.focus();
+  }, [previewUid]);
+  return (
+    <>
+      <ul hidden={previewUid !== null} className="divide-border-light divide-y">
+        {results.messages.map((message) => (
+          <li key={message.uid} className="flex min-w-0 items-center gap-2 py-2">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium break-words">
+                {message.subject || localize('com_ui_leaf_search_email_no_subject')}
+              </p>
+              <p className="text-text-secondary break-words">
+                {[message.from, message.date].filter(Boolean).join(' · ')}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={`${localize('com_ui_leaf_search_preview_source')}: ${message.subject || localize('com_ui_leaf_search_email_no_subject')}`}
+              onClick={(event) => {
+                trigger.current = event.currentTarget;
+                setPreviewUid(message.uid);
+              }}
+            >
+              <ArrowUpRight aria-hidden="true" className="size-4" />
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {previewUid !== null && (
+        <EmailPreview
+          userId={userId}
+          generation={generation}
+          mailboxId={mailboxId}
+          mailboxRevision={mailboxRevision}
+          folder={folder}
+          uid={previewUid}
+          uidValidity={results.uidValidity}
+          onBack={() => setPreviewUid(null)}
+        />
+      )}
+    </>
   );
 }

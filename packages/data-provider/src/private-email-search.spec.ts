@@ -6,6 +6,7 @@ import {
   listPrivateEmailSearchMailboxes,
   listPrivateEmailSearchFolders,
   searchPrivateEmail,
+  issuePrivateEmailSearchReference,
 } from './private-email-search';
 
 const mailboxId = 'a'.repeat(24);
@@ -55,6 +56,7 @@ describe('Email search transport deadlines', () => {
                     { uid: '42', subject: '維修報告', from: 'sender@example.test', date: '' },
                   ],
                   truncated: false,
+                  uidValidity: '7',
                 },
           }),
         );
@@ -99,6 +101,7 @@ describe('Email search transport deadlines', () => {
     expect(messages).toEqual({
       messages: [{ uid: '42', subject: '維修報告', from: 'sender@example.test', date: '' }],
       truncated: false,
+      uidValidity: '7',
     });
   }, 45_000);
 
@@ -113,4 +116,46 @@ describe('Email search transport deadlines', () => {
     controller.abort();
     expect(axios.isCancel(await result)).toBe(true);
   });
+});
+
+it('passes the server UIDVALIDITY and selected mailbox when requesting a signed reference', async () => {
+  const post = jest.spyOn(axios, 'post').mockResolvedValueOnce({
+    data: { handle: 'signed', sourceId: 'source:test', sourceRevision: 'revision:test' },
+  });
+  const signal = new AbortController().signal;
+  try {
+    await expect(
+      issuePrivateEmailSearchReference(
+        mailboxId,
+        { folder: 'INBOX', uid: '42', uidValidity: '7' },
+        signal,
+      ),
+    ).resolves.toEqual({
+      handle: 'signed',
+      sourceId: 'source:test',
+      sourceRevision: 'revision:test',
+    });
+    expect(post).toHaveBeenCalledWith(
+      expect.stringMatching(/\/source-references$/),
+      JSON.stringify({ folder: 'INBOX', uid: '42', uidValidity: '7' }),
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'X-Leaf-Private-Mailbox-Id': mailboxId }),
+        signal,
+        timeout: 30000,
+      }),
+    );
+  } finally {
+    post.mockRestore();
+  }
+});
+
+it('rejects search results without server UIDVALIDITY instead of inventing a reference identity', async () => {
+  const post = jest
+    .spyOn(axios, 'post')
+    .mockResolvedValueOnce({ data: { data: { messages: [], truncated: false } } });
+  try {
+    await expect(searchPrivateEmail(mailboxId, 'INBOX', '中文')).rejects.toThrow();
+  } finally {
+    post.mockRestore();
+  }
 });
