@@ -241,12 +241,12 @@ export function createFilexHandlers(deps: FilexDependencies) {
     }
   }
   return {
-    tenantContext: (req: ActorRequest, res: Response, next: NextFunction) => {
+    tenantContext: (req: ActorRequest, res: Response, next: NextFunction): unknown => {
       if (!req.user?.tenantId)
         return res.status(403).json({ success: false, error_code: 'TENANT_CONTEXT_REQUIRED' });
       return deps.withTenantContext(req.user.tenantId, next);
     },
-    listEntries: (req: ActorRequest, res: Response) => handle(req, res, false),
-    readFile: (req: ActorRequest, res: Response) => handle(req, res, true),
+    listEntries: (req: ActorRequest, res: Response): Promise<unknown> => handle(req, res, false),
+    readFile: (req: ActorRequest, res: Response): Promise<unknown> => handle(req, res, true),
   };
 }
