@@ -1715,6 +1715,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         const assigneeReadAllowed =
           input.sources.includes('work_orders') &&
           (await authorizeWorkOrderSources(owner, input.groupId));
+        if (input.sources.includes('company_data'))
+          await companyForms.authorizeGroup(owner, input.groupId);
         let refreshStatus: 'not_requested' | 'completed' | 'partial' | 'failed' | 'skipped' =
           'not_requested';
         const sourceRefreshStatuses: Record<

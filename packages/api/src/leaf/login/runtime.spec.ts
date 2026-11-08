@@ -2080,6 +2080,25 @@ describe('authenticated Wiki company-data SQL access', () => {
     }
   });
 
+  it('authorizes the selected Group before refreshing Wiki data', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      wikiReadAllowed: true,
+      workSourceEnabled: false,
+    });
+    fixture.authorizeCompanyGroup.mockRejectedValueOnce(
+      new FoundationError('GROUP_NOT_AUTHORIZED'),
+    );
+    try {
+      await expect(invoke(fixture, { ...input, refresh: true })).rejects.toMatchObject({
+        code: 'GROUP_NOT_AUTHORIZED',
+      });
+      expect(fixture.companySyncGroup).not.toHaveBeenCalled();
+      expect(fixture.executeSql).not.toHaveBeenCalled();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('keeps the local company snapshot queryable when an explicit Wiki refresh fails', async () => {
     const fixture = await createWorkRuntimeFixture(() => false, {
       wikiReadAllowed: true,
