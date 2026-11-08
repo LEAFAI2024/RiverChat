@@ -168,6 +168,7 @@ export type {
 } from './notebook/scheduler';
 export { createVoiceBootstrapHandler } from './voice/bootstrap';
 export { createMasterAdminHandlers } from './leaf/login/masterAdmin';
+export { createLeafAgentAdminScope } from './leaf/login/agentAdminScope';
 export { resolveLeafMasterAgent } from './agents/leafMaster';
 export type {
   DailyLogInput,

@@ -5,6 +5,7 @@ const {
   createAgentManagementCreateHandler,
   createAgentManagementReadHandlers,
   createAgentManagementUpdateHandler,
+  createLeafAgentAdminScope,
   createMasterAdminHandlers,
   generateCheckAccess,
   mapMarketplaceListError,
@@ -79,6 +80,19 @@ const listQuery = z.object({
 });
 
 router.use(requireJwtAuth, checkBan, requireCapability(SystemCapabilities.ACCESS_ADMIN));
+router.use(
+  createLeafAgentAdminScope({
+    deploymentTenant: leaf.agentAdminDeploymentTenant,
+    hasPlatformAccess: async (user) => {
+      const options = { platformOnly: true };
+      const [admin, manage] = await Promise.all([
+        hasCapability(user, SystemCapabilities.ACCESS_ADMIN, options),
+        hasCapability(user, SystemCapabilities.MANAGE_AGENTS, options),
+      ]);
+      return admin && manage;
+    },
+  }),
+);
 router.get(
   '/',
   requireCapability(SystemCapabilities.READ_AGENTS),

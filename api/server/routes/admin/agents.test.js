@@ -33,6 +33,7 @@ jest.mock(
       res.status(201).json({ tenant: req.user.tenantId, configured: req.configured }),
     createAgentManagementUpdateHandler: () => (req, res) =>
       res.json({ id: req.params.id, tenant: req.user.tenantId, configured: req.configured }),
+    createLeafAgentAdminScope: jest.fn(() => (_req, _res, next) => next()),
     createMasterAdminHandlers: jest.fn(() => ({
       read: (_req, res) => res.json({ agentId: 'agent_master' }),
       save: (_req, res) => res.json({ agentId: 'agent_master' }),
@@ -76,6 +77,7 @@ jest.mock('~/server/services/leaf', () => ({
   readMasterAgentSetting: jest.fn(),
   saveMasterAgentSetting: jest.fn(),
   matchesMasterAgentTenant: jest.fn(),
+  agentAdminDeploymentTenant: jest.fn(),
 }));
 jest.mock('~/server/middleware/roles/capabilities', () => ({
   hasCapability: jest.fn(),
@@ -94,11 +96,12 @@ jest.mock('~/models', () => ({
 
 const db = require('~/models');
 const leaf = require('~/server/services/leaf');
-const { createMasterAdminHandlers } = require('@librechat/api');
+const { createMasterAdminHandlers, createLeafAgentAdminScope } = require('@librechat/api');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const app = express();
 app.use('/api/admin/agents', require('./agents'));
 const masterAdminDeps = createMasterAdminHandlers.mock.calls[0][0];
+const agentScopeDeps = createLeafAgentAdminScope.mock.calls[0][0];
 
 const path = '/api/admin/agents';
 const call = (method = 'get', target = path, capabilities = 'access:admin,read:agents') =>
@@ -123,6 +126,15 @@ beforeEach(() => {
 });
 
 describe('admin Agent list', () => {
+  it('requires both platform-level admin and Agent management grants for unscoped operators', async () => {
+    const user = { id: 'platform-admin', role: 'ADMIN' };
+    hasCapability.mockImplementation(async (_user, capability) => capability === 'access:admin');
+    await expect(agentScopeDeps.hasPlatformAccess(user)).resolves.toBe(false);
+    expect(hasCapability).toHaveBeenCalledWith(user, 'access:admin', { platformOnly: true });
+    expect(hasCapability).toHaveBeenCalledWith(user, 'manage:agents', { platformOnly: true });
+    hasCapability.mockResolvedValue(true);
+    await expect(agentScopeDeps.hasPlatformAccess(user)).resolves.toBe(true);
+  });
   it('only lets the deployment tenant designate its own Agent as Master', async () => {
     const { canConfigureAgent } = masterAdminDeps;
     leaf.matchesMasterAgentTenant.mockImplementation((tenant) => tenant === 'tenant-a');

@@ -340,6 +340,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   readMasterAgentSetting: () => Promise<string | null>;
   saveMasterAgentSetting: (agentId: string) => Promise<void>;
   matchesMasterAgentTenant: (tenantId: unknown) => boolean;
+  agentAdminDeploymentTenant: () => string | null;
   whatsappCompanyLineAdminRouter: Router;
   listNextcloudProjects: (tenantId: string) => Promise<Array<{ groupId: string; name: string }>>;
   listNextcloudProjectMembers: (
@@ -409,6 +410,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         throw new FoundationError('MASTER_SETTINGS_UNAVAILABLE');
       },
       matchesMasterAgentTenant: () => false,
+      agentAdminDeploymentTenant: () => null,
       whatsappCompanyLineAdminRouter: Router(),
       listNextcloudProjects: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
@@ -2313,6 +2315,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     },
     matchesMasterAgentTenant: (tenantId) =>
       matchesMasterTenant(required('LEAF_TENANT_ID'), tenantId),
+    agentAdminDeploymentTenant: () => required('LEAF_TENANT_ID'),
     voiceAdminRouter: createVoiceAdminRouter({
       ready: voiceReady,
       tenantId: required('LEAF_TENANT_ID'),
