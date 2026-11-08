@@ -137,9 +137,12 @@ export function registerPrivateEmailDraftTool(server: McpServer, deps: Dependenc
   );
 }
 
-/** Host must authorize CREATE and establish durable private protection before registering this tool. */
+/** Establish durable privacy on invocation before creating or modifying a mailbox draft. */
 export function createPrivateEmailAssistantDraftTool(
-  port: Pick<PrivateEmailAssistantPort, 'canUseContext' | 'resolveContext'> &
+  port: Pick<
+    PrivateEmailAssistantPort,
+    'canUseContext' | 'resolveContext' | 'protectConversation'
+  > &
     Pick<PrivateEmailDraftAssistantPort, 'write' | 'resolveOperationId'>,
   projectId: string | null,
   conversationId: string,
@@ -155,6 +158,8 @@ export function createPrivateEmailAssistantDraftTool(
         const check = async () => {
           await authorizeOperation(input.operation);
           if (!(await port.canUseContext(projectId, conversationId)))
+            throw new Error('EMAIL_DRAFT_ACCESS_DENIED');
+          if (!(await port.protectConversation(projectId, conversationId)))
             throw new Error('EMAIL_DRAFT_ACCESS_DENIED');
         };
         await check();

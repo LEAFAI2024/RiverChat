@@ -144,6 +144,7 @@ it('checks the private conversation and permission before and after the draft wr
   const port = {
     resolveOperationId: jest.fn().mockResolvedValue(operationId),
     canUseContext: jest.fn().mockResolvedValue(true),
+    protectConversation: jest.fn().mockResolvedValue(true),
     resolveContext: jest.fn().mockResolvedValue({ actor, mailboxId: 'mailbox' }),
     write: jest.fn().mockResolvedValue({ ok: true as const, draft: { uid: 7, uidValidity: 42 } }),
   };
@@ -168,6 +169,26 @@ it('checks the private conversation and permission before and after the draft wr
   expect(port.write).not.toHaveBeenCalled();
 });
 
+it('denies draft execution before allocating an operation when the privacy barrier fails', async () => {
+  const port = {
+    resolveOperationId: jest.fn(),
+    canUseContext: jest.fn().mockResolvedValue(true),
+    protectConversation: jest.fn().mockResolvedValue(false),
+    resolveContext: jest.fn(),
+    write: jest.fn(),
+  };
+  const assistant = createPrivateEmailAssistantDraftTool(
+    port,
+    null,
+    'conversation',
+    async () => {},
+  );
+  await expect(assistant.invoke(input)).resolves.toBe('EMAIL_DRAFT_ACCESS_DENIED');
+  expect(port.resolveContext).not.toHaveBeenCalled();
+  expect(port.resolveOperationId).not.toHaveBeenCalled();
+  expect(port.write).not.toHaveBeenCalled();
+});
+
 it('binds draft retries to the actual SDK tool call and trusted execution scope', async () => {
   const resolveOperationId = createPrivateDraftContextOperationResolver(
     Buffer.alloc(32, 1),
@@ -176,6 +197,7 @@ it('binds draft retries to the actual SDK tool call and trusted execution scope'
   const port = {
     resolveOperationId,
     canUseContext: jest.fn().mockResolvedValue(true),
+    protectConversation: jest.fn().mockResolvedValue(true),
     resolveContext: jest.fn().mockResolvedValue({ actor, mailboxId: 'mailbox' }),
     write: jest.fn().mockResolvedValue({ ok: true, draft: { uid: 7, uidValidity: 42 } }),
   };
@@ -247,6 +269,7 @@ it('withholds a successful receipt if permission is revoked during writing', asy
   const port = {
     resolveOperationId: jest.fn().mockResolvedValue(operationId),
     canUseContext: jest.fn().mockResolvedValue(true),
+    protectConversation: jest.fn().mockResolvedValue(true),
     resolveContext: jest.fn().mockResolvedValue({ actor, mailboxId: 'mailbox' }),
     write: jest.fn().mockImplementation(async () => {
       port.canUseContext.mockResolvedValue(false);
@@ -276,6 +299,7 @@ it('propagates assistant cancellation through the MCP client to the writer', asy
   const port = {
     resolveOperationId: jest.fn().mockResolvedValue(operationId),
     canUseContext: jest.fn().mockResolvedValue(true),
+    protectConversation: jest.fn().mockResolvedValue(true),
     resolveContext: jest.fn().mockResolvedValue({ actor, mailboxId: 'mailbox' }),
     write: jest.fn(async (_actor, _mailbox, _draft, signal: AbortSignal) => {
       writingStarted();
@@ -343,6 +367,7 @@ it('cancels an assistant draft before the real writer dispatches', async () => {
   const port = {
     resolveOperationId: async () => operationId,
     canUseContext: async () => true,
+    protectConversation: async () => true,
     resolveContext: async () => ({ actor, mailboxId: 'mailbox' }),
     write: async (
       _actor: PrivateEmailActor,

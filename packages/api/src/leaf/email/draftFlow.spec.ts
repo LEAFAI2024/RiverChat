@@ -413,6 +413,7 @@ it('composes the journal, mailbox credentials, session and transport without ret
         const readPort = {
           authorizeRead: async () => {},
           canUseContext: async () => true,
+          protectConversation: async () => true,
           resolveContext: async () => context,
         };
         const port = createPrivateEmailDraftRequestPort({

@@ -4938,19 +4938,21 @@ export function createConversationMethods(
     if (
       !tenantId ||
       !userId ||
+      getNativeTenantId() !== tenantId ||
+      getUserId() !== userId ||
       (projectId !== null && !isValidObjectIdString(projectId)) ||
       !conversationId
     )
       return false;
+    if ((await hasPrivateEmailConversationShare(userId, conversationId)) !== false) return false;
     const result = await mongoose.models.Conversation.updateOne(
       {
         tenantId,
         user: userId,
         conversationId,
         chatProjectId: projectId,
-        // A previously public turn may already be in flight to shared Memory.
-        // Only a conversation protected at creation can admit private Email.
-        privateEmailProtected: true,
+        // The persistent barrier is set before any Email content can be read.
+        // Share and generic Memory delivery re-check this marker before returning.
         isTemporary: { $ne: true },
         subagentThread: null,
         workspaceRole: { $ne: 'master' },
@@ -4959,7 +4961,11 @@ export function createConversationMethods(
       { $set: { privateEmailProtected: true } },
       { timestamps: false },
     );
-    return result.acknowledged && result.matchedCount === 1;
+    return (
+      result.acknowledged &&
+      result.matchedCount === 1 &&
+      (await hasPrivateEmailConversationShare(userId, conversationId)) === false
+    );
   }
 
   return {

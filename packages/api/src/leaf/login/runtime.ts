@@ -901,7 +901,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         bridge,
         conversations,
         foundation,
-        isOwnerPrivateConversation: options.privateEmail.isOwnerPrivateConversation,
+        isOwnerPrivateConversation:
+          options.privateEmail.isOwnerEmailConversation ??
+          options.privateEmail.isOwnerPrivateConversation,
         isEmailGroupAllowed: privateEmailSelectedGroupCheck,
       })
     : undefined;

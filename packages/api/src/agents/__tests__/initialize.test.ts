@@ -302,15 +302,17 @@ function countUrlContextTools(tools: unknown[] | undefined): number {
 
 describe('initializeAgent — scoped LEAF work tool registration', () => {
   test.each([
-    [true, false, true, false],
-    [false, false, true, false],
-    [false, true, true, false],
-    [true, false, false, false],
-    [false, true, false, false],
-    [true, true, false, true],
+    [true, false, true, false, true],
+    [false, false, true, false, true],
+    [false, true, true, false, true],
+    [true, false, false, false, true],
+    [false, true, false, false, true],
+    [true, true, false, true, true],
+    [true, true, true, false, false],
+    [true, true, false, true, false],
   ])(
     'registers private Email draft when CREATE (%s) or UPDATE (%s) is allowed',
-    async (createAllowed, updateAllowed, withFolder, deferred) => {
+    async (createAllowed, updateAllowed, withFolder, deferred, protectedTurn) => {
       const selectedProjectId = withFolder ? 'project-1' : null;
       const { agent, req, res, loadTools, db } = createMocks();
       if (deferred) {
@@ -327,7 +329,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         tenantId: 'tenant-1',
         role: 'EMAIL_USER',
       } as ServerRequest['user'];
-      req.privateEmailContentRead = true;
+      req.privateEmailContentRead = protectedTurn;
       req.chatProjectContext = withFolder
         ? {
             projectId: 'project-1',
@@ -406,6 +408,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         db,
       );
 
+      expect(port.protectConversation).not.toHaveBeenCalled();
       const installed = resolveLeafExecutionTools(res, 'leaf', agent.id, [
         'leaf_private_email_search',
         'leaf_private_email_message_read',
@@ -505,61 +508,66 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
     },
   );
 
-  test('uses the Email host grant when the generic role lacks Email access', async () => {
-    const { agent, req, res, loadTools, db } = createMocks();
-    req.user = {
-      ...req.user,
-      provider: 'leaf',
-      tenantId: 'tenant-1',
-      role: 'USER',
-    } as ServerRequest['user'];
-    req.privateEmailContentRead = true;
-    req.chatProjectContext = {
-      projectId: 'project-1',
-      contextRevision: 1,
-      instructions: '',
-      file_ids: [],
-      resources: [],
-    };
-    const port: PrivateEmailAssistantPort = {
-      maxResponseBytes: 4096,
-      authorizeRead: jest.fn().mockResolvedValue(undefined),
-      canUseContext: jest.fn().mockResolvedValue(true),
-      protectConversation: jest.fn().mockResolvedValue(true),
-      resolveContext: jest.fn(),
-      read: jest.fn(),
-    };
-    res.locals = {
-      leafScope: { type: 'single', groupIds: ['764'] },
-      leafPrivateEmailMcpPort: port,
-    };
-    bindLeafFeatureAuthorizer(res, async () => {
-      throw new Error('role denied');
-    });
-    const result = await initializeAgent(
-      {
-        req,
-        res,
-        agent,
-        loadTools,
-        isInitialAgent: true,
-        memoryAvailable: false,
-        conversationId: 'conversation-1',
-        endpointOption: { endpoint: EModelEndpoint.agents },
-        allowedProviders: new Set([Providers.OPENAI]),
-      },
-      db,
-    );
-    const installed: readonly GenericTool[] = result.tools;
-    expect(installed.some((item) => item.name === 'leaf_private_email_search')).toBe(true);
-    expect(port.authorizeRead).toHaveBeenCalled();
-  });
+  test.each([false, true])(
+    'uses the Email host grant for ordinary owner chat (new: %s)',
+    async (newConversation) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      req.user = {
+        ...req.user,
+        provider: 'leaf',
+        tenantId: 'tenant-1',
+        role: 'USER',
+      } as ServerRequest['user'];
+      req.privateEmailContentRead = false;
+      if (newConversation) req.resolvedConversation = null;
+      req.chatProjectContext = {
+        projectId: 'project-1',
+        contextRevision: 1,
+        instructions: '',
+        file_ids: [],
+        resources: [],
+      };
+      const port: PrivateEmailAssistantPort = {
+        maxResponseBytes: 4096,
+        authorizeRead: jest.fn().mockResolvedValue(undefined),
+        canUseContext: jest.fn().mockResolvedValue(!newConversation),
+        protectConversation: jest.fn().mockResolvedValue(true),
+        resolveContext: jest.fn(),
+        read: jest.fn(),
+      };
+      res.locals = {
+        leafScope: { type: 'single', groupIds: ['764'] },
+        leafPrivateEmailMcpPort: port,
+      };
+      bindLeafFeatureAuthorizer(res, async () => {
+        throw new Error('role denied');
+      });
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          isInitialAgent: true,
+          memoryAvailable: false,
+          conversationId: 'conversation-1',
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+        },
+        db,
+      );
+      const installed: readonly GenericTool[] = result.tools;
+      expect(installed.some((item) => item.name === 'leaf_private_email_search')).toBe(true);
+      expect(port.authorizeRead).toHaveBeenCalled();
+      expect(port.protectConversation).not.toHaveBeenCalled();
+      expect(port.read).not.toHaveBeenCalled();
+    },
+  );
 
   test.each([
     ['conversation is shared', false, true, true, true],
     ['Email READ is denied', true, false, true, true],
     ['Email USE is denied', true, true, false, true],
-    ['protection was not set before startup', true, true, true, false],
   ])(
     'does not register private Email MCP when %s',
     async (_label, privateScope, hasRead, hasUse, protectedTurn) => {
@@ -642,7 +650,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       expect(installed.some((item) => item.name === 'leaf_private_email_message_read')).toBe(false);
       expect(installed.some((item) => item.name === 'leaf_private_email_draft')).toBe(false);
       expect(installed.some((item) => item.name === 'leaf_private_email_send')).toBe(false);
-      expect(port.canUseContext).toHaveBeenCalledTimes(protectedTurn ? 2 : 0);
+      expect(port.canUseContext).toHaveBeenCalledTimes(2);
     },
   );
 

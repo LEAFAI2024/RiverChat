@@ -34,3 +34,5 @@ export type {
 export { createFilexNativeHandlers } from './filex/native';
 export { createFilexUploadHandlers } from './filex/upload';
 export { resolvePrivateEmailAdmissionContext } from './email/preflight';
+
+export { bindPrivateEmailConversationPersistence } from './email/persistence';

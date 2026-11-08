@@ -19,6 +19,7 @@ import {
   createPrivateEmailSelectedGroupCheck,
 } from './aiProject';
 import { sealPrivateEmailBundle, openPrivateEmailBundle } from './credentialBundle';
+import { bindPrivateEmailConversationPersistence } from './persistence';
 import { createPrivateEmailCredentialVault } from './credential';
 import { createPrivateMailboxConnector } from './connect';
 import { createLeafPrivateEmailRuntime } from './runtime';
@@ -158,7 +159,14 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     const isOwnerPrivateConversation = jest.fn(
       async ({ projectId }: { projectId: string | null }) => projectId === 'project',
     );
-    const protectConversation = jest.fn().mockResolvedValue(true);
+    let protectedConversation = false;
+    const isOwnerEmailConversation = jest.fn(
+      async ({ projectId }: { projectId: string | null }) => projectId === 'project',
+    );
+    const protectConversation = jest.fn(async () => {
+      protectedConversation = true;
+      return true;
+    });
     const draftKey = Buffer.alloc(32, 9);
     const consume = jest.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
     const authorizeDraft = jest.fn().mockResolvedValue(undefined);
@@ -206,8 +214,9 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
       canConnect: async () => true,
       canReadEmail: async () => true,
       isProjectAllowed: async () => true,
-      isPrivateContext: async () => true,
+      isPrivateContext: async (actor) => actor.surface !== 'ai' || protectedConversation,
       isOwnerPrivateConversation,
+      isOwnerEmailConversation,
       protectConversation,
       verifyCredentials: async (emailAddress) => ({
         ok: true,
@@ -264,6 +273,16 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     expect(runtime.createAssistantPort(req)).toBeUndefined();
     const port = runtime.createAssistantPort(req, async () => true);
     if (!port) throw new Error('Assistant port unavailable');
+    let finishPersistence!: () => void;
+    const pendingPersistence = new Promise<void>((resolve) => {
+      finishPersistence = resolve;
+    });
+    bindPrivateEmailConversationPersistence(req, 'conversation', pendingPersistence);
+    const pendingAdmission = port.canUseContext('project', 'conversation');
+    await Promise.resolve();
+    expect(isOwnerEmailConversation).not.toHaveBeenCalled();
+    finishPersistence();
+    await expect(pendingAdmission).resolves.toBe(true);
     const draftPort = runtime.createDraftAssistantPort(req, port);
     if (!draftPort) throw new Error('Draft assistant port unavailable');
     await draftPort.authorizeCreate();
@@ -271,10 +290,13 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     await expect(port.authorizeRead()).resolves.toBeUndefined();
     authorizeResponse.mockRejectedValueOnce(new FoundationError('LEAF_FEATURE_DENIED'));
     await expect(port.authorizeRead()).rejects.toMatchObject({ code: 'LEAF_FEATURE_DENIED' });
-    isOwnerPrivateConversation.mockRejectedValueOnce(new Error('store unavailable'));
+    isOwnerEmailConversation.mockRejectedValueOnce(new Error('store unavailable'));
     await expect(port.canUseContext('project', 'conversation')).rejects.toThrow(
       'store unavailable',
     );
+    await expect(port.canUseContext('project', 'conversation')).resolves.toBe(true);
+    expect(protectedConversation).toBe(false);
+    expect(protectConversation).not.toHaveBeenCalled();
     const { actor } = await port.resolveContext('project', 'conversation');
     const input = { operation: 'folders' as const };
     await expect(port.read({ ...actor, userId: 'other' }, mailboxId, input)).resolves.toEqual({
@@ -283,6 +305,13 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     });
     expect(provider).not.toHaveBeenCalled();
     expect((await port.read(actor, mailboxId, input)).ok).toBe(true);
+    expect(protectedConversation).toBe(true);
+    expect((req as Request & { privateEmailContentRead?: boolean }).privateEmailContentRead).toBe(
+      true,
+    );
+    expect(protectConversation.mock.invocationCallOrder[0]).toBeLessThan(
+      provider.mock.invocationCallOrder[0],
+    );
     provider.mockImplementationOnce(async () => {
       authorizeResponse.mockRejectedValueOnce(new FoundationError('LEAF_FEATURE_DENIED'));
       return { folders: ['INBOX'] };
@@ -333,6 +362,7 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     verifyUserGroupAccess.mockResolvedValueOnce(false);
     expect(await scopedPort.canUseContext('project', 'conversation')).toBe(false);
     expect(provider).toHaveBeenCalledTimes(priorProviderCalls);
+    protectConversation.mockClear();
     verifyUserGroupAccess.mockResolvedValueOnce(false);
     expect(await scopedPort.protectConversation('project', 'conversation')).toBe(false);
     expect(protectConversation).not.toHaveBeenCalled();

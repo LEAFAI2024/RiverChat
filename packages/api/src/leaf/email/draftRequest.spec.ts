@@ -58,6 +58,7 @@ function fixture() {
   const readPort = {
     authorizeRead: jest.fn().mockResolvedValue(undefined),
     canUseContext: jest.fn().mockResolvedValue(true),
+    protectConversation: jest.fn().mockResolvedValue(true),
     resolveContext: jest.fn().mockResolvedValue({ actor, mailboxId: scope.mailboxId }),
   };
   const verifyGeneration = jest.fn().mockResolvedValue(true);

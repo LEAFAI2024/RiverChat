@@ -201,6 +201,7 @@ export type PrivateEmailHostOptions = {
   readProvider: ReturnType<typeof createRoundcubePrivateReadProvider>;
   selectMailbox: (request: Request) => Promise<string>;
   isOwnerPrivateConversation?: (scope: OwnerPrivateConversationScope) => Promise<boolean>;
+  isOwnerEmailConversation?: (scope: OwnerPrivateConversationScope) => Promise<boolean>;
   protectConversation?: (scope: OwnerPrivateConversationScope) => Promise<boolean>;
   issueSignInTicket: (
     actor: PrivateEmailActor,
@@ -303,9 +304,9 @@ export function createPrivateEmailHostOptions(
     deps.runAsOwner(owner, operation);
   const getConversation = deps.getConversation;
   const hasConversationShare = deps.hasConversationShare;
-  const isOwnerPrivateConversation =
+  const checkOwnerConversation =
     getConversation && hasConversationShare
-      ? async (scope: OwnerPrivateConversationScope): Promise<boolean> => {
+      ? async (scope: OwnerPrivateConversationScope, protectedOnly: boolean): Promise<boolean> => {
           const [conversation, isShared] = await withOwner(
             { tenantId: scope.tenantId, userId: scope.userId },
             () =>
@@ -322,7 +323,7 @@ export function createPrivateEmailHostOptions(
             conversation.user === scope.userId &&
             conversation.tenantId === scope.tenantId &&
             (conversation.chatProjectId ?? null) === scope.projectId &&
-            conversation.privateEmailProtected === true &&
+            (!protectedOnly || conversation.privateEmailProtected === true) &&
             (conversation.workspaceRole === null ||
               (typeof conversation.workspaceRole === 'string' &&
                 conversation.workspaceRole !== 'master')) &&
@@ -333,11 +334,17 @@ export function createPrivateEmailHostOptions(
           );
         }
       : undefined;
+  const isOwnerPrivateConversation = checkOwnerConversation
+    ? (scope: OwnerPrivateConversationScope) => checkOwnerConversation(scope, true)
+    : undefined;
+  const isOwnerEmailConversation = checkOwnerConversation
+    ? (scope: OwnerPrivateConversationScope) => checkOwnerConversation(scope, false)
+    : undefined;
   const protectPrivateEmailConversation = deps.protectPrivateEmailConversation;
   const protectConversation =
     isOwnerPrivateConversation && protectPrivateEmailConversation
       ? async (scope: OwnerPrivateConversationScope): Promise<boolean> => {
-          if (!(await isOwnerPrivateConversation(scope))) return false;
+          if (!(await isOwnerEmailConversation?.(scope))) return false;
           if (
             !(await withOwner({ tenantId: scope.tenantId, userId: scope.userId }, () =>
               protectPrivateEmailConversation(scope),
@@ -501,6 +508,7 @@ export function createPrivateEmailHostOptions(
     },
     readProvider,
     isOwnerPrivateConversation,
+    isOwnerEmailConversation,
     protectConversation,
     selectMailbox: async (request: Request) => {
       const mailboxId = request.get('X-Leaf-Private-Mailbox-Id');

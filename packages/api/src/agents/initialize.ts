@@ -2409,13 +2409,7 @@ export async function initializeAgent(
     appendAdditionalInstructions(agent, masterWorkspaceInstructions);
   }
 
-  if (
-    isLeafRequest &&
-    isInitialAgent &&
-    req?.user != null &&
-    req.privateEmailContentRead === true &&
-    res != null
-  ) {
+  if (isLeafRequest && isInitialAgent && req?.user != null && res != null) {
     const emailPort = res.locals?.leafPrivateEmailMcpPort as
       | import('../leaf/email/assistantTools').PrivateEmailAssistantPort
       | undefined;
@@ -2443,8 +2437,7 @@ export async function initializeAgent(
         scope.groupId === groupId &&
         scope.projectId === privateProjectId &&
         scope.conversationId === conversationId &&
-        (await emailPort.canUseContext(privateProjectId, conversationId)) === true &&
-        (await emailPort.protectConversation(privateProjectId, conversationId)) === true;
+        (await emailPort.canUseContext(privateProjectId, conversationId)) === true;
       const [readAllowed, privateConversation, groupAllowed] = await Promise.all([
         emailPort.authorizeRead().then(
           () => true,
@@ -2457,7 +2450,10 @@ export async function initializeAgent(
           conversationId,
         }).catch(() => false),
       ]);
-      if (readAllowed && privateConversation && groupAllowed) {
+      // A server-resolved new chat has no persisted row during tool discovery.
+      // Execution still waits for its write and validates the stored owner/PMS binding.
+      const pendingOwnerConversation = req.resolvedConversation === null;
+      if (readAllowed && ((privateConversation && groupAllowed) || pendingOwnerConversation)) {
         const draftPort = res.locals?.leafPrivateEmailDraftMcpPort;
         const validDraftPort =
           draftPort &&

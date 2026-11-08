@@ -317,6 +317,37 @@ it('allows AI reads only in the exact owner private conversation', async () => {
   await expect(runtime.isPrivateContext(actor)).resolves.toBe(true);
 });
 
+it('discovers Email in the existing owner chat and protects it before any private read', async () => {
+  const conversation = {
+    conversationId: 'conversation',
+    user: owner.userId,
+    tenantId: owner.tenantId,
+    chatProjectId: null,
+    privateEmailProtected: false,
+    workspaceRole: null,
+    isTemporary: false,
+    expiredAt: null,
+    subagentThread: null,
+  };
+  const protect = jest.fn(async () => {
+    conversation.privateEmailProtected = true;
+    return true;
+  });
+  const { dependencies } = setup({
+    getConversation: async () => conversation,
+    hasConversationShare: async () => false,
+    protectPrivateEmailConversation: protect,
+  });
+  const host = createPrivateEmailHostOptions(dependencies)!;
+  const scope = { ...owner, projectId: null, conversationId: 'conversation' };
+  await expect(host.isOwnerEmailConversation?.(scope)).resolves.toBe(true);
+  await expect(host.isOwnerPrivateConversation?.(scope)).resolves.toBe(false);
+  expect(protect).not.toHaveBeenCalled();
+  await expect(host.protectConversation?.(scope)).resolves.toBe(true);
+  await expect(host.isOwnerPrivateConversation?.(scope)).resolves.toBe(true);
+  expect(protect).toHaveBeenCalledWith(scope);
+});
+
 it('requires a durable protection provider and rechecks privacy after protecting', async () => {
   const getConversation = jest.fn().mockResolvedValue({
     conversationId: 'conversation',

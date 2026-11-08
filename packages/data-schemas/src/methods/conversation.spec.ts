@@ -493,18 +493,18 @@ describe('Conversation Operations', () => {
         expect(await methods.isUnclassifiedConversation(scope.userId, ordinaryId)).toBe(true);
         await expect(
           methods.protectPrivateEmailConversation({ ...scope, conversationId: ordinaryId }),
-        ).resolves.toBe(false);
+        ).resolves.toBe(true);
         const ordinary = await Conversation.findOne({
           user: scope.userId,
           conversationId: ordinaryId,
         })
           .select('+privateEmailProtected')
           .lean<IConversation>();
-        expect(ordinary?.privateEmailProtected).not.toBe(true);
+        expect(ordinary?.privateEmailProtected).toBe(true);
         expect(
           (await methods.getPrivateEmailConversationSnapshot(scope.userId, ordinaryId))
             ?.privateEmailProtected,
-        ).not.toBe(true);
+        ).toBe(true);
         const orphanMessageId = uuidv4();
         await mongoose.models.Message.create({
           user: scope.userId,

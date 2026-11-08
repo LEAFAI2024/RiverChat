@@ -24,6 +24,7 @@ import {
 } from './leafActor';
 import { createPrivateEmailSignInRedeemRouter, createPrivateEmailSignInRouter } from './signinHttp';
 import { createPrivateEmailFirstTurnAdmission, privateEmailAdmissionId } from './admission';
+import { awaitPrivateEmailConversationPersistence } from './persistence';
 import { createPrivateEmailMailboxesRouter } from './mailboxesHttp';
 import { createPrivateEmailDraftRequestPort } from './draftRequest';
 import { createPrivateEmailAttachmentService } from './attachment';
@@ -95,6 +96,7 @@ type Dependencies = Pick<
     | 'admissionKey'
     | 'createConversation'
     | 'isOwnerPrivateConversation'
+    | 'isOwnerEmailConversation'
     | 'reportConnectFailure'
     | 'issueSignInTicket'
     | 'redeemSignInTicket'
@@ -205,7 +207,14 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
     checkProject?: (actor: PrivateEmailActor) => Promise<boolean>,
   ): PrivateEmailAssistantPort | undefined => {
     const { protectConversation, isOwnerPrivateConversation } = deps;
-    if (!isOwnerPrivateConversation || !protectConversation || !checkProject) return undefined;
+    const isOwnerEmailConversation = deps.isOwnerEmailConversation ?? isOwnerPrivateConversation;
+    if (
+      !isOwnerPrivateConversation ||
+      !isOwnerEmailConversation ||
+      !protectConversation ||
+      !checkProject
+    )
+      return undefined;
     const assistantRead = createPrivateEmailService({
       ...readDependencies,
       canReadEmail: async (actor) => {
@@ -230,10 +239,11 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
       const human = await resolveActor(request);
       return { ...human, surface: 'ai' as const, projectId, conversationId };
     };
-    const isPrivateConversation = async (projectId: string | null, conversationId: string) => {
+    const canUseOwnerConversation = async (projectId: string | null, conversationId: string) => {
       try {
+        await awaitPrivateEmailConversationPersistence(request, conversationId);
         const actor = await resolveAiActor(projectId, conversationId);
-        const privateConversation = await isOwnerPrivateConversation({
+        const privateConversation = await isOwnerEmailConversation({
           tenantId: actor.tenantId,
           userId: actor.userId,
           projectId,
@@ -265,28 +275,30 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
         return ownedActiveMailboxes[0].id;
       }
     };
+    const ensurePrivateConversation = async (projectId: string | null, conversationId: string) => {
+      await awaitPrivateEmailConversationPersistence(request, conversationId);
+      const actor = await resolveAiActor(projectId, conversationId);
+      await deps.authorizeResponse(request);
+      if ((await checkProject(actor)) !== true) return false;
+      const protectedScope = await protectConversation({
+        tenantId: actor.tenantId,
+        userId: actor.userId,
+        projectId,
+        conversationId,
+      });
+      if (protectedScope !== true) return false;
+      captureRequest.privateEmailContentRead = true;
+      return true;
+    };
     return {
       maxResponseBytes: deps.maxResponseBytes,
       authorizeRead: () => deps.authorizeResponse(request),
-      protectConversation: async (projectId, conversationId) => {
-        const actor = await resolveAiActor(projectId, conversationId);
-        await deps.authorizeResponse(request);
-        if ((await checkProject(actor)) !== true) return false;
-        const protectedScope = await protectConversation({
-          tenantId: actor.tenantId,
-          userId: actor.userId,
-          projectId,
-          conversationId,
-        });
-        if (protectedScope !== true) return false;
-        captureRequest.privateEmailContentRead = true;
-        return true;
-      },
-      canUseContext: isPrivateConversation,
+      protectConversation: ensurePrivateConversation,
+      canUseContext: canUseOwnerConversation,
       resolveContext: async (projectId, conversationId) => {
         const actor = await resolveAiActor(projectId, conversationId);
         if (
-          !(await isOwnerPrivateConversation({
+          !(await isOwnerEmailConversation({
             tenantId: actor.tenantId,
             userId: actor.userId,
             projectId,
@@ -317,6 +329,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
           );
         };
         if (!(await matchesRequest())) return denied;
+        if (!(await ensurePrivateConversation(projectId, conversationId))) return denied;
         await deps.authorizeResponse(request);
         const result = await assistantRead(actor, mailboxId, input);
         await deps.authorizeResponse(request);

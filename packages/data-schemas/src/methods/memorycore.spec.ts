@@ -4,6 +4,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { MemoryCoreCaptureRefs, MemoryCoreMethods, MemoryCoreOwner } from '~/types/memorycore';
 import { createMemoryCoreCaptureModel, createMemoryCoreOwnerModel } from '~/models/memorycore';
 import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
+import { createSharedLinkModel } from '~/models/sharedLink';
 import { createConversationMethods } from './conversation';
 import { createConversationModel } from '~/models/convo';
 import { createMemoryCoreMethods } from './memorycore';
@@ -60,6 +61,7 @@ beforeAll(async () => {
   await mongoose.connect(mongo.getUri());
   createConversationModel(mongoose);
   createMessageModel(mongoose);
+  createSharedLinkModel(mongoose);
   createMemoryCoreOwnerModel(mongoose);
   createMemoryCoreCaptureModel(mongoose);
   await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
@@ -547,13 +549,14 @@ it('does not approve a partial source scan, even when the unchecked row belongs 
   ).rejects.toThrow('INVALID_ARGUMENT');
 });
 
-it('rejects persisted private Email sources and never promotes a public conversation', async () => {
+it('rejects generic Memory capture after an existing owner conversation reads private Email', async () => {
   const emailOwner = { ...owner, tenantId: 'email-tenant' };
+  const projectId = new mongoose.Types.ObjectId().toHexString();
   await tenantStorage.run({ tenantId: emailOwner.tenantId, userId: owner.userId }, async () => {
     await seed(emailOwner);
     await mongoose.models.Conversation.updateOne(
       { conversationId: refs.conversationId },
-      { $set: { chatProjectId: 'email-project' } },
+      { $set: { chatProjectId: projectId } },
     );
     const { generation } = await methods.getOrCreateMemoryCoreOwner(emailOwner);
     const input = { owner: emailOwner, generation, ...refs };
@@ -568,7 +571,7 @@ it('rejects persisted private Email sources and never promotes a public conversa
     const scope = {
       tenantId: emailOwner.tenantId,
       userId: emailOwner.userId,
-      projectId: 'email-project',
+      projectId,
       conversationId: refs.conversationId,
     };
     await expect(protectPrivateEmailConversation({ ...scope, userId: 'other' })).resolves.toBe(
@@ -576,13 +579,6 @@ it('rejects persisted private Email sources and never promotes a public conversa
     );
     await expect(protectPrivateEmailConversation({ ...scope, projectId: 'other' })).resolves.toBe(
       false,
-    );
-    await expect(protectPrivateEmailConversation(scope)).resolves.toBe(false);
-    // Legacy persisted sources can have a queued capture. The repository must
-    // still reject them even though normal admission never promotes public turns.
-    await mongoose.models.Conversation.updateOne(
-      { conversationId: refs.conversationId, user: emailOwner.userId },
-      { $set: { privateEmailProtected: true } },
     );
     await expect(protectPrivateEmailConversation(scope)).resolves.toBe(true);
 

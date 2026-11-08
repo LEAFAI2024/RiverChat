@@ -38,6 +38,7 @@ const {
   requirePrivateTextPersistence,
   rejectPrivateTextAdmission,
   bindPrivateTextPersistenceAbort,
+  bindPrivateEmailConversationPersistence,
   persistedReasoningOverrideFields,
 } = require('@librechat/api');
 const {
@@ -947,6 +948,7 @@ class BaseClient {
               'api/app/clients/BaseClient.js - sendMessage #seedConversation',
             ),
           );
+          bindPrivateEmailConversationPersistence(this.options.req, conversationId, seed);
           startPersistence = runAfterSeed(seed, startUserMessagePersistence);
         }
         let resolvePersistence;
@@ -1001,6 +1003,11 @@ class BaseClient {
         userMessagePromise = persistencePromise;
       } else {
         userMessagePromise = startUserMessagePersistence();
+        bindPrivateEmailConversationPersistence(
+          this.options.req,
+          conversationId,
+          userMessagePromise,
+        );
       }
       if (typeof opts?.getReqData === 'function') {
         opts.getReqData({

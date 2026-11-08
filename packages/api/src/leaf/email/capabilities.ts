@@ -189,6 +189,7 @@ export function createPrivateEmailCapabilities(
     const selectedTool = createPrivateEmailAssistantDraftTool(
       {
         canUseContext: options.port.canUseContext,
+        protectConversation: options.port.protectConversation,
         resolveContext: options.port.resolveContext,
         resolveOperationId: draft.resolveOperationId,
         write: draft.write,
