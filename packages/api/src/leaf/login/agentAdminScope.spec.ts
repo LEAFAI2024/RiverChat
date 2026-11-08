@@ -92,7 +92,10 @@ describe('LEAF Agent administration scope', () => {
       next();
     });
     createApp.use(createLeafAgentAdminScope({ deploymentTenant: () => tenant, hasPlatformAccess }));
-    createApp.post('/', createAgentManagementCreateHandler({ getRoleByName, createAgent }));
+    const create = createAgentManagementCreateHandler({ getRoleByName, createAgent });
+    createApp.post('/', (req, res) => {
+      void create(req, res);
+    });
     const body = { name: 'Test', provider: 'openAI', model: 'example' };
     expect((await request(createApp).post('/').send(body)).status).toBe(201);
     expect(createAgent).toHaveBeenCalledTimes(1);
