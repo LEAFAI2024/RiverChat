@@ -1114,6 +1114,7 @@ export class LeafCompanyFormSync {
     if (!groupIdSchema.safeParse(groupId).success) throw new FoundationError('INVALID_WIKI_GROUP');
     const catalogResult = await db.query<{
       group_id: string;
+      form_group_id: string | null;
       thread_id: string;
       form_id: string;
       title: string;
@@ -1122,7 +1123,7 @@ export class LeafCompanyFormSync {
       schema_hash: string;
       source_read_at: Date | string;
     }>(
-      `SELECT group_id,thread_id,form_id,title,submission_count,schema_json,schema_hash,source_read_at
+      `SELECT group_id,form_group_id,thread_id,form_id,title,submission_count,schema_json,schema_hash,source_read_at
        FROM leaf_foundation.application_form_catalog
        WHERE tenant_id=$1 AND group_id=$2 AND active=true
        ORDER BY title,form_id`,
@@ -1146,6 +1147,7 @@ export class LeafCompanyFormSync {
         throw new FoundationError('INVALID_STORED_WIKI_FORM');
       return {
         groupId: row.group_id,
+        formGroupId: row.form_group_id,
         threadId: row.thread_id,
         formId: row.form_id,
         title: row.title,
@@ -1156,6 +1158,7 @@ export class LeafCompanyFormSync {
     });
     const formsResult = await db.query<{
       group_id: string;
+      form_group_id: string | null;
       thread_id: string;
       form_id: string;
       title: string;
@@ -1165,7 +1168,7 @@ export class LeafCompanyFormSync {
       schema_hash: string;
       source_read_at: Date | string;
     }>(
-      `SELECT group_id,thread_id,form_id,title,form_kind,submission_count,
+      `SELECT group_id,form_group_id,thread_id,form_id,title,form_kind,submission_count,
          schema_json,schema_hash,source_read_at
        FROM leaf_foundation.application_forms
        WHERE tenant_id=$1 AND group_id=$2 AND active=true
@@ -1190,6 +1193,7 @@ export class LeafCompanyFormSync {
         throw new FoundationError('INVALID_STORED_WIKI_FORM');
       return {
         groupId: row.group_id,
+        formGroupId: row.form_group_id,
         threadId: row.thread_id,
         formId: row.form_id,
         title: row.title,
@@ -1201,6 +1205,7 @@ export class LeafCompanyFormSync {
     });
     const result = await db.query<{
       group_id: string;
+      form_group_id: string | null;
       thread_id: string;
       form_id: string;
       submission_id: string;
@@ -1215,7 +1220,7 @@ export class LeafCompanyFormSync {
       source_hash: string;
       source_read_at: Date | string;
     }>(
-      `SELECT group_id,thread_id,form_id,submission_id,form_title,form_kind,
+      `SELECT group_id,form_group_id,thread_id,form_id,submission_id,form_title,form_kind,
          submitted_at,source,platform,record_status,archived_at,data_json,source_hash,source_read_at
        FROM leaf_foundation.application_form_submissions
        WHERE tenant_id=$1 AND group_id=$2 AND active=true
@@ -1246,6 +1251,7 @@ export class LeafCompanyFormSync {
           (form) =>
             form.threadId === row.thread_id &&
             form.formId === row.form_id &&
+            form.formGroupId === row.form_group_id &&
             form.kind === row.form_kind &&
             form.title === row.form_title,
         ) ||
@@ -1283,6 +1289,7 @@ export class LeafCompanyFormSync {
         throw new FoundationError('INVALID_STORED_WIKI_FORM');
       return {
         groupId: row.group_id,
+        formGroupId: row.form_group_id,
         threadId: row.thread_id,
         formId: row.form_id,
         submissionId: row.submission_id,

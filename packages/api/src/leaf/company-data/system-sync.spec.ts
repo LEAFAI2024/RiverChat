@@ -235,7 +235,7 @@ describe('system-owned Wiki application form sync', () => {
       queries.some(
         ({ sql, values }) =>
           sql.includes('UPDATE leaf_foundation.vendor_staff_contacts SET form_group_id=$6') &&
-          values?.at(-1) === null,
+          values?.[values.length - 1] === null,
       ),
     ).toBe(true);
     expect(normalizedContact?.values).not.toContain('Unknown');
@@ -435,6 +435,7 @@ describe('system-owned Wiki application form sync', () => {
         rows: [
           {
             group_id: '764',
+            form_group_id: '764',
             thread_id: 'vendor-thread',
             form_id: 'vendor-form',
             title: 'Vendor Staff Registration Form',
@@ -449,6 +450,7 @@ describe('system-owned Wiki application form sync', () => {
         rows: [
           {
             group_id: '764',
+            form_group_id: '764',
             thread_id: 'vendor-thread',
             form_id: 'vendor-form',
             title: 'Vendor Staff Registration Form',
@@ -464,6 +466,7 @@ describe('system-owned Wiki application form sync', () => {
         rows: [
           {
             group_id: '764',
+            form_group_id: '764',
             thread_id: 'vendor-thread',
             form_id: 'vendor-form',
             submission_id: 'vendor-unknown-status',
@@ -525,6 +528,7 @@ describe('system-owned Wiki application form sync', () => {
         rows: [
           {
             group_id: '764',
+            form_group_id: '764',
             thread_id: 'hours-thread',
             form_id: 'hours-form',
             title: 'Business Operating Hours Form',
@@ -539,6 +543,7 @@ describe('system-owned Wiki application form sync', () => {
         rows: [
           {
             group_id: '764',
+            form_group_id: '764',
             thread_id: 'hours-thread',
             form_id: 'hours-form',
             title: 'Business Operating Hours Form',
@@ -554,6 +559,7 @@ describe('system-owned Wiki application form sync', () => {
         rows: [
           {
             group_id: '764',
+            form_group_id: '764',
             thread_id: 'hours-thread',
             form_id: 'hours-form',
             submission_id: 'hours-1',

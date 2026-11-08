@@ -68,6 +68,7 @@ function snapshot(
             source: 'staff-entry',
             platform: 'wiki-form',
             recordStatus: 'submitted' as const,
+            archivedAt: null,
             dataJson: JSON.stringify({ staff_name: 'Original Staff Name' }),
             sourceReadAt: observedAt,
           },
@@ -83,6 +84,7 @@ function snapshot(
             source: 'staff-entry',
             platform: 'wiki-form',
             recordStatus: 'submitted' as const,
+            archivedAt: null,
             dataJson: JSON.stringify({ staff_name: 'Omitted Staff Name' }),
             sourceReadAt: observedAt,
           },
@@ -100,6 +102,7 @@ function snapshot(
             source: 'staff-entry',
             platform: 'wiki-form',
             recordStatus: 'submitted' as const,
+            archivedAt: null,
             dataJson: JSON.stringify({
               staff_name: variant === 'partial' ? 'Updated Staff Name' : 'Uncommitted Name',
             }),

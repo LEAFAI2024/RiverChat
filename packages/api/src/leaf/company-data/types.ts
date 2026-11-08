@@ -34,7 +34,8 @@ export interface CompanyFormSubmission {
   submittedAt: string;
   source: string | null;
   platform: string | null;
-  recordStatus: 'submitted' | 'preview';
+  recordStatus: 'submitted' | 'preview' | 'archived' | 'unverified';
+  archivedAt: string | null;
   dataJson: string;
   sourceReadAt: string;
 }
