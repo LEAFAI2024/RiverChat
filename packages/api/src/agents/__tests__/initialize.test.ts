@@ -205,7 +205,7 @@ function createMocks(overrides?: {
     config: {},
   } as unknown as ServerRequest;
 
-  const res = {} as unknown as import('express').Response;
+  const res = { locals: {} } as unknown as import('express').Response;
 
   const mockGetOptions = jest.fn().mockResolvedValue({
     llmConfig: { model, maxTokens: maxOutputTokens },
