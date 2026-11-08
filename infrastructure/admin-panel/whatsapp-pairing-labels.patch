@@ -31,7 +31,7 @@
 +  "com_whatsapp_phone_enrollment": "Phone and pairing",
 +  "com_whatsapp_phone_verified": "Verified WhatsApp number: {{phone}}",
 +  "com_whatsapp_expected_phone": "Phone number (international format)",
-+  "com_whatsapp_enrollment_help": "Register the phone number here. When pairing is enabled, the assigned user can request a QR code in Settings > Connections.",
++  "com_whatsapp_enrollment_help": "Register the phone number here. An authorized user with access to this number can request a QR code in Settings > Connections. Company numbers also require receiving to be enabled.",
    "com_whatsapp_set_policy_first": "Save this company's policy before registering the phone.",
    "com_whatsapp_enrollment_receive_disabled": "Receiving is off. An authorized user cannot pair until an administrator enables it.",
    "com_whatsapp_phone_register": "Register phone",
