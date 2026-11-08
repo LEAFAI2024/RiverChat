@@ -302,16 +302,25 @@ function countUrlContextTools(tools: unknown[] | undefined): number {
 
 describe('initializeAgent — scoped LEAF work tool registration', () => {
   test.each([
-    [true, false, true],
-    [false, false, true],
-    [false, true, true],
-    [true, false, false],
-    [false, true, false],
+    [true, false, true, false],
+    [false, false, true, false],
+    [false, true, true, false],
+    [true, false, false, false],
+    [false, true, false, false],
+    [true, true, false, true],
   ])(
     'registers private Email draft when CREATE (%s) or UPDATE (%s) is allowed',
-    async (createAllowed, updateAllowed, withFolder) => {
+    async (createAllowed, updateAllowed, withFolder, deferred) => {
       const selectedProjectId = withFolder ? 'project-1' : null;
       const { agent, req, res, loadTools, db } = createMocks();
+      if (deferred) {
+        agent.capabilities = [AgentCapabilities.deferred_tools];
+        req.config = {
+          endpoints: {
+            agents: { leafToolDiscovery: true, capabilities: [AgentCapabilities.deferred_tools] },
+          },
+        } as ServerRequest['config'];
+      }
       req.user = {
         ...req.user,
         provider: 'leaf',
@@ -397,7 +406,58 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         db,
       );
 
-      const installed: readonly GenericTool[] = result.tools;
+      const installed = resolveLeafExecutionTools(res, 'leaf', agent.id, [
+        'leaf_private_email_search',
+        'leaf_private_email_message_read',
+        'leaf_private_email_draft',
+        'leaf_private_email_send',
+      ]);
+      if (deferred) {
+        expect(result.tools.some((item) => item.name === 'tool_search')).toBe(true);
+        expect(result.toolRegistry?.has('leaf_private_email_search')).toBe(true);
+        const discovery = result.tools.find((item) => item.name === 'tool_search');
+        if (!discovery || !('invoke' in discovery)) throw new Error('Missing discovery tool');
+        expect(
+          JSON.stringify(await discovery.invoke({ query: 'private mailbox search' })),
+        ).toContain('leaf_private_email_search');
+        expect(port.read).not.toHaveBeenCalled();
+        const actor = {
+          tenantId: 'tenant-1',
+          userId: req.user.id,
+          sessionId: 'a'.repeat(64),
+          surface: 'ai' as const,
+          projectId: selectedProjectId,
+          conversationId: 'conversation-1',
+        };
+        jest.mocked(port.resolveContext).mockResolvedValue({ actor, mailboxId: 'mailbox-1' });
+        jest.mocked(port.read).mockResolvedValue({
+          ok: true,
+          value: { messages: [], truncated: false },
+          source: {
+            classification: 'private_personal',
+            tenantId: actor.tenantId,
+            ownerUserId: actor.userId,
+            mailboxId: 'mailbox-1',
+            mailboxRevision: 1,
+          },
+        });
+        const search = installed.find((item) => item.name === 'leaf_private_email_search');
+        if (!search) throw new Error('Missing bound Email search executor');
+        expect(await search.invoke({ folder: 'INBOX', query: '中文' })).toContain('messages');
+        expect(port.read).toHaveBeenCalledWith(actor, 'mailbox-1', {
+          operation: 'search',
+          folder: 'INBOX',
+          query: '中文',
+        });
+      }
+      expect(
+        resolveLeafExecutionTools(
+          res,
+          'leaf',
+          'other-agent',
+          installed.map((tool) => tool.name),
+        ),
+      ).toEqual([]);
       expect(installed.some((item) => item.name === 'leaf_private_email_search')).toBe(true);
       expect(installed.some((item) => item.name === 'leaf_private_email_message_read')).toBe(true);
       expect(installed.some((item) => item.name === 'leaf_private_email_draft')).toBe(

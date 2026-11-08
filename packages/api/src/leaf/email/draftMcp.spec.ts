@@ -79,6 +79,22 @@ it('denies a missing private conversation before writing', async () => {
   }
 });
 
+it.each([
+  { ...input, operation: 'update' },
+  { ...input, previous: { uid: 7, uidValidity: 42 } },
+])('rejects invalid operation/previous combinations before writing', async (arguments_) => {
+  const f = await setup();
+  try {
+    const result = await f.client.callTool({ name: 'private_email_draft', arguments: arguments_ });
+    expect(result.isError).toBe(true);
+    expect(f.write).not.toHaveBeenCalled();
+    expect(f.resolveOperationId).not.toHaveBeenCalled();
+  } finally {
+    await f.client.close();
+    await f.server.close();
+  }
+});
+
 it('passes the update identity through the server-owned operation and writer', async () => {
   const f = await setup();
   try {

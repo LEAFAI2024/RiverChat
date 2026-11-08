@@ -2364,6 +2364,7 @@ export async function initializeAgent(
   let toolRegistry = loadedToolRegistry;
   let hasDeferredTools = loadedHasDeferredTools;
   let structuredTools = loadedStructuredTools ?? [];
+  const privateEmailExecutionTools: StructuredToolInterface[] = [];
   const trustedCodeExecutionContext = loadedCodeExecutionContext ?? codeExecutionContext;
   const attachedWorkspaceOperations =
     trustedCodeExecutionContext.environmentType === 'attached'
@@ -2528,7 +2529,7 @@ export async function initializeAgent(
           res.locals.leafCapabilityResolvers = resolvers;
         }
         for (const [id, resolver] of emailCapabilities.resolvers) resolvers.set(id, resolver);
-        structuredTools.push(...emailCapabilities.tools);
+        privateEmailExecutionTools.push(...emailCapabilities.tools);
       }
     }
   }
@@ -2604,7 +2605,7 @@ export async function initializeAgent(
         appendAdditionalInstructions(agent, res.locals.leafWhatsAppCompanyLineContext);
       }
     }
-    workTools.push(...notebookTools, ...workspaceTools);
+    workTools.push(...privateEmailExecutionTools, ...notebookTools, ...workspaceTools);
     if (
       typeof res.locals?.leafWorkToolPort === 'function' &&
       typeof res.locals.leafCommunityToolPort === 'function'

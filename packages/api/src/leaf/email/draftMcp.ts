@@ -37,10 +37,23 @@ export type PrivateEmailDraftAssistantPort = {
   ) => Promise<string>;
   write: Dependencies['write'];
 };
-const assistantDraftSchema = z.discriminatedUnion('operation', [
-  privateEmailDraftSchema.options[0].omit({ operationId: true }),
-  privateEmailDraftSchema.options[1].omit({ operationId: true }),
-]);
+// Providers require an object at the function-schema root. Keep operation
+// invariants in validation rather than a root-level discriminated union.
+const assistantDraftSchema = z
+  .strictObject({
+    ...privateEmailDraftSchema.options[0].omit({ operationId: true }).shape,
+    operation: z.enum(['create', 'update']),
+    previous: privateEmailDraftSchema.options[1].shape.previous.optional(),
+  })
+  .superRefine((input, context) => {
+    if ((input.operation === 'update') !== (input.previous !== undefined)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['previous'],
+        message: 'Previous draft identity is required only for update.',
+      });
+    }
+  });
 const safeCodes = new Set([
   'EMAIL_DRAFT_INVALID',
   'EMAIL_DRAFT_UPDATE_UNSUPPORTED',

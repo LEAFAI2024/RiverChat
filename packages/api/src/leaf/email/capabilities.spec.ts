@@ -1,4 +1,4 @@
-import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
+import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY, toJsonSchema } from '@librechat/agents';
 import type { PrivateEmailAssistantPort } from './assistantTools';
 import {
   createPrivateEmailCapabilities,
@@ -144,6 +144,21 @@ it('discovers draft and send schemas without writing or consuming approval', asy
   });
   expect(draftPort.write).not.toHaveBeenCalled();
   expect(sendPort.send).not.toHaveBeenCalled();
+});
+
+it('exposes every Email tool with an object-shaped provider function schema', () => {
+  const { tools } = writeSetup();
+  expect(tools.map((tool) => tool.name).sort()).toEqual([
+    'leaf_private_email_draft',
+    'leaf_private_email_message_read',
+    'leaf_private_email_search',
+    'leaf_private_email_send',
+  ]);
+  for (const selected of tools) {
+    expect(toJsonSchema(selected.schema)).toMatchObject({
+      definitions: { '': { type: 'object' } },
+    });
+  }
 });
 
 it('executes send through the existing MCP tool with actual SDK invocation coordinates', async () => {
