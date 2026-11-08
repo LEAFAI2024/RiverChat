@@ -10,6 +10,13 @@ interface Dependencies extends ActiveRcDependencies {
 
 type Result = { ok: true; binding: RcConversationBinding } | Extract<ActiveRcResult, { ok: false }>;
 
+/** Existing server bindings, rather than a tab's current selection, determine chat ownership. */
+export function rcAdmission(isNew: boolean, hasBinding: boolean, hasSelection: boolean) {
+  if (!isNew) return hasBinding ? 'verify' : 'ordinary';
+  if (hasBinding) return 'conflict';
+  return hasSelection ? 'create' : 'ordinary';
+}
+
 /** RC authorization belongs to the current actor; native writes remain with their stored owner. */
 export function isRcNativeStorageOwner(
   storageOwnerId: string | null,
@@ -53,7 +60,7 @@ export function createRcConversationVerifier(deps: Dependencies) {
       request.get('X-LEAF-RC-ID') !== undefined ||
       request.get('X-LEAF-RC-VERSION') !== undefined ||
       bodySelection !== undefined;
-    let selection = hasCandidate
+    const selection = hasCandidate
       ? await resolve(request)
       : await (async () => {
           const assigned = await deps.getById(before.tenantId, binding.rcId);

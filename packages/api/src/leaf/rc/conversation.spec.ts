@@ -3,6 +3,7 @@ import {
   createRcConversationVerifier,
   isRcNativeStorageOwner,
   matchesRcProjectScope,
+  rcAdmission,
 } from './conversation';
 
 const actor = {
@@ -28,6 +29,15 @@ const binding = {
 };
 const request = { get: (name: string) => (name === 'X-LEAF-RC-ID' ? 'rc-a' : '1') } as Request;
 const requestWithoutSelection = { get: () => undefined } as unknown as Request;
+
+it('uses persisted RC bindings for existing chats and selection only for new chats', () => {
+  expect(rcAdmission(false, false, true)).toBe('ordinary');
+  expect(rcAdmission(false, true, true)).toBe('verify');
+  expect(rcAdmission(false, true, false)).toBe('verify');
+  expect(rcAdmission(true, false, true)).toBe('create');
+  expect(rcAdmission(true, true, true)).toBe('conflict');
+  expect(rcAdmission(true, true, false)).toBe('conflict');
+});
 
 it('allows native writes only when the authenticated native owner matches the bound owner', () => {
   expect(isRcNativeStorageOwner('native-owner-a', 'native-owner-a')).toBe(true);

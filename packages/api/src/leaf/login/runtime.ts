@@ -97,6 +97,7 @@ import {
   createRcConversationVerifier,
   isRcNativeStorageOwner,
   matchesRcProjectScope,
+  rcAdmission,
 } from '../rc/conversation';
 import {
   createAdministrativeHandoffControls,
@@ -1172,45 +1173,39 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       const hasBodyRcSelection = req.body?.leafRoom?.rcSelection !== undefined;
       const hasRcSelection = rcId !== undefined || rcVersion !== undefined || hasBodyRcSelection;
       const binding = await rcConversations.findBinding(owner.tenantId, conversationId);
-      if (!hasRcSelection) {
-        if (isNew && binding) throw new FoundationError('CONVERSATION_SCOPE_CONFLICT');
-        if (!isNew && binding) {
-          const verified = await verifyRcConversation(req, conversationId);
-          if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-          rcStorageOwnerId = verified.binding.storageOwnerId;
-        }
-      } else {
+      const admission = rcAdmission(isNew, !!binding, hasRcSelection);
+      if (admission === 'verify') {
+        const verified = await verifyRcConversation(req, conversationId);
+        if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        rcStorageOwnerId = verified.binding.storageOwnerId;
+      } else if (admission === 'create') {
         if (!hasBodyRcSelection && (rcId === undefined || rcVersion === undefined))
           throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
         const selection = await resolveActiveRc(req);
         if (!selection.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-        if (isNew) {
-          if (binding) throw new FoundationError('CONVERSATION_SCOPE_CONFLICT');
-          if (!matchesRcProjectScope(req.body?.leafRoom, selection.value.projectId))
-            throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-          rcCreationAttempted = true;
-          rcCreationToken = randomUUID();
-          let requestTokens = rcCreationTokens.get(req);
-          if (!requestTokens) {
-            requestTokens = new Map();
-            rcCreationTokens.set(req, requestTokens);
-          }
-          requestTokens.set(conversationId, rcCreationToken);
-          const created = await rcConversations.createNew(
-            owner,
-            selection.value.id,
-            selection.value.version,
-            conversationId,
-            rcCreationToken,
-            options.getNativeUserId(req),
-          );
-          if (!created) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-          rcStorageOwnerId = created.storageOwnerId;
-        } else {
-          const verified = await verifyRcConversation(req, conversationId);
-          if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-          rcStorageOwnerId = verified.binding.storageOwnerId;
+        if (binding) throw new FoundationError('CONVERSATION_SCOPE_CONFLICT');
+        if (!matchesRcProjectScope(req.body?.leafRoom, selection.value.projectId))
+          throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        rcCreationAttempted = true;
+        rcCreationToken = randomUUID();
+        let requestTokens = rcCreationTokens.get(req);
+        if (!requestTokens) {
+          requestTokens = new Map();
+          rcCreationTokens.set(req, requestTokens);
         }
+        requestTokens.set(conversationId, rcCreationToken);
+        const created = await rcConversations.createNew(
+          owner,
+          selection.value.id,
+          selection.value.version,
+          conversationId,
+          rcCreationToken,
+          options.getNativeUserId(req),
+        );
+        if (!created) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        rcStorageOwnerId = created.storageOwnerId;
+      } else if (admission === 'conflict') {
+        throw new FoundationError('CONVERSATION_SCOPE_CONFLICT');
       }
       if (
         rcStorageOwnerId !== undefined &&
