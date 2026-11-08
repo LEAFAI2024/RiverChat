@@ -329,7 +329,7 @@ test('keeps the task page when returning from preview', async () => {
   );
   fireEvent.click(screen.getByTestId('source-preview'));
   expect(await screen.findByText('Second task')).toBeInTheDocument();
-  expect(mockTasks).toHaveBeenLastCalledWith('leaf-account-1', '764', 'task', 25);
+  expect(mockTasks).toHaveBeenLastCalledWith('leaf-account-1', '764', 'task', 25, undefined, 'all');
 });
 
 test('can return from an empty task page after results shrink', async () => {
@@ -345,7 +345,7 @@ test('can return from an empty task page after results shrink', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'com_ui_next' }));
   fireEvent.click(await screen.findByRole('button', { name: 'com_ui_previous' }));
   expect(await screen.findByText('First task')).toBeInTheDocument();
-  expect(mockTasks).toHaveBeenLastCalledWith('leaf-account-1', '764', 'task', 0);
+  expect(mockTasks).toHaveBeenLastCalledWith('leaf-account-1', '764', 'task', 0, undefined, 'all');
 });
 
 test('searches a single-digit work order ID', async () => {
@@ -452,7 +452,7 @@ test('searches shared Group Tasks and attaches their system reference', async ()
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'lift' } });
   fireEvent.click(await screen.findByText('Inspect lift'));
 
-  expect(mockTasks).toHaveBeenCalledWith('leaf-account-1', '764', 'lift', 0);
+  expect(mockTasks).toHaveBeenCalledWith('leaf-account-1', '764', 'lift', 0, undefined, 'all');
   expect(screen.getByTestId('selected-references')).toHaveTextContent(
     '"kind":"task","groupId":"764","id":2032,"sourceId":"system:task:2032","scope":"authorized_group_system_captures"',
   );
@@ -859,3 +859,31 @@ test('retries only the failed WhatsApp source while preserving successful contac
   );
   expect(screen.getByText('Available contact')).toBeVisible();
 });
+
+test.each(['com_ui_leaf_search_all', 'com_ui_leaf_search_tasks'])(
+  'includes authorized tasks assigned to others in %s',
+  async (tab) => {
+    mockTasks.mockImplementation((_user, _group, _query, _offset, _status, assignment) => ({
+      isLoading: false,
+      data: {
+        tasks:
+          assignment === 'all'
+            ? [{ group_id: '764', task_id: 2032, name: 'Other assignee repair' }]
+            : [],
+        page: { hasMore: false },
+      },
+    }));
+    const { onReferencesSelected } = setup();
+    if (tab === 'com_ui_leaf_search_tasks') fireEvent.click(screen.getByRole('tab', { name: tab }));
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'repair' } });
+    fireEvent.click(await screen.findByText('Other assignee repair'));
+    expect(onReferencesSelected).toHaveBeenCalledWith([
+      expect.objectContaining({
+        kind: 'task',
+        groupId: '764',
+        id: 2032,
+        sourceId: 'system:task:2032',
+      }),
+    ]);
+  },
+);

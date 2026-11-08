@@ -113,7 +113,7 @@ test('lists and maps shared Group Tasks without querying personal captures', asy
     { wrapper },
   );
   await waitFor(() => expect(hook.result.current.isSuccess).toBe(true));
-  expect(shared).toHaveBeenCalledWith('764', 'inspect', 'pending', 25, 0);
+  expect(shared).toHaveBeenCalledWith('764', 'inspect', 'pending', 25, 0, 'mine');
   expect(privateTasks).not.toHaveBeenCalled();
   expect(hook.result.current.data).toMatchObject({
     sourceCompleteness: 'complete',
@@ -177,4 +177,26 @@ test('does not read while the authenticated session is locked', () => {
   expect(shared).not.toHaveBeenCalled();
   hook.unmount();
   client.clear();
+});
+
+test('keeps all-assignment search separate from the personal task filter', async () => {
+  const read = jest.spyOn(dataService, 'getLeafSystemWorkTasks').mockResolvedValue({
+    scope: 'authorized_group_system_captures',
+    sourceCompleteness: 'complete',
+    tasks: [snapshot],
+    page: { unit: 'tasks', limit: 25, offset: 0, total: 1, hasMore: false },
+  });
+  const { wrapper, client } = setup();
+  const hook = renderHook(
+    () => useLeafSystemWorkTasks('account-1', '764', 'repair', 0, undefined, 'all'),
+    { wrapper },
+  );
+  try {
+    await waitFor(() => expect(hook.result.current.isSuccess).toBe(true));
+    expect(read).toHaveBeenCalledWith('764', 'repair', undefined, 25, 0, 'all');
+    expect(hook.result.current.data?.tasks).toHaveLength(1);
+  } finally {
+    hook.unmount();
+    client.clear();
+  }
 });

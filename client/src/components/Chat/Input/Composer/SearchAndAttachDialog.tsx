@@ -834,7 +834,7 @@ function TaskResults({
   ]);
   const offset = page.scope === scope ? page.offset : 0;
   const setOffset = (value: number) => onPageChange({ scope, offset: value });
-  const tasks = useLeafSystemWorkTasks(userId, groupId, query.trim(), offset);
+  const tasks = useLeafSystemWorkTasks(userId, groupId, query.trim(), offset, undefined, 'all');
   if (!groupId)
     return (
       <p className="text-text-secondary p-4 text-sm">
