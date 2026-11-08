@@ -1268,7 +1268,9 @@ function WorkOrderEditorForm({
                     setEditContent(true);
                     change('content', fields.content);
                   }
-                  if (fields.comment !== undefined) updateFinding(0, 'comment', fields.comment);
+                  if (fields.comment !== undefined && findingDrafts[0]) {
+                    updateFinding(findingDrafts[0].id, 'comment', fields.comment);
+                  }
                   if (fields.status !== undefined) change('status', fields.status);
                   if (fields.priority !== undefined) change('priority', fields.priority);
                   if (fields.date !== undefined) {

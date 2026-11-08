@@ -350,6 +350,22 @@ it('applies an AI progress remark to the PMS Remark field without claiming it wa
   expect(update).not.toHaveBeenCalled();
 });
 
+it('applies an AI Remark to the remaining Finding after the original first Finding is removed', () => {
+  const comment = 'Checked the access panel; follow-up is required.';
+  const messages = [
+    workDraftMessage({ kind: 'work_order', groupId: '764', id: order.id }, { comment }),
+  ];
+  setup(order, false, false, false, false, messages);
+
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_add_finding' }));
+  fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_wo_remove_finding' })[0]);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_draft_apply' }));
+
+  expect(screen.getByLabelText('com_ui_wo_comment')).toHaveValue(comment);
+  expect(screen.getByText('com_ui_wo_remark_not_submitted')).toBeVisible();
+  expect(update).not.toHaveBeenCalled();
+});
+
 it('groups work order fields into a details column and a classification sidebar', () => {
   setup(order);
 
