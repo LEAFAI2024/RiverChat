@@ -1,0 +1,126 @@
+import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
+import { resolveModelSpecEndpoint } from 'librechat-data-provider';
+import type { Request, RequestHandler, Response } from 'express';
+import type { TSpecsConfig } from 'librechat-data-provider';
+import type { LeafConversationStore } from './conversations';
+import type { AuthContext } from '../foundation/types';
+import { leafModelSelectionError } from './models';
+
+const input = z
+  .object({
+    agentId: z.string().trim().min(1).max(256),
+    room: z
+      .object({
+        type: z.enum(['single', 'all-group']),
+        groupIds: z.array(z.string().min(1)).min(1),
+      })
+      .strict(),
+  })
+  .strict();
+
+export interface SpecialConversationDependencies {
+  publicOrigin: string;
+  store: Pick<LeafConversationStore, 'agentConversation' | 'claimAgentConversation' | 'releaseNew'>;
+  context: (req: Request) => Promise<AuthContext>;
+  authorize: (req: Request, agentId: string) => Promise<boolean>;
+  isMaster: (agentId: string) => Promise<boolean>;
+  modelSpecs: (req: Request) => TSpecsConfig | undefined;
+  capture: (
+    req: Request,
+    res: Response,
+    id: string,
+    isNew: boolean,
+    protocol: number,
+  ) => Promise<boolean>;
+  save: (req: Request, conversation: Record<string, unknown>) => Promise<unknown>;
+  owns: (userId: string, id: string) => Promise<boolean>;
+  removeNew: (req: Request, id: string) => Promise<void>;
+}
+
+/** Create or reopen a server-authorized specialist's fixed conversation. */
+export function createSpecialConversationHandler(
+  deps: SpecialConversationDependencies,
+): RequestHandler {
+  return async (req, res) => {
+    if (req.get('Origin') !== deps.publicOrigin) {
+      res.status(403).json({ error_code: 'CSRF_REQUIRED' });
+      return;
+    }
+    const parsed = input.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error_code: 'INVALID_SCOPE' });
+      return;
+    }
+    const { agentId, room } = parsed.data;
+    let created: string | undefined;
+    let owner: AuthContext | undefined;
+    try {
+      owner = await deps.context(req);
+      if (!(await deps.authorize(req, agentId))) {
+        res.status(403).json({ error_code: 'SPECIAL_AGENT_ACCESS_DENIED' });
+        return;
+      }
+      if (await deps.isMaster(agentId)) {
+        res.json({ kind: 'master' });
+        return;
+      }
+      let id = await deps.store.agentConversation(owner, agentId, room);
+      if (!id) {
+        const specs = deps.modelSpecs(req);
+        const spec = specs?.list?.[0];
+        const endpoint = spec && resolveModelSpecEndpoint(spec);
+        if (!spec || leafModelSelectionError('leaf', specs, { endpoint }) || !spec.preset.model)
+          throw new Error('SPECIAL_AGENT_MODEL_UNAVAILABLE');
+        created = randomUUID();
+        req.body.leafRoom = room;
+        if (!(await deps.capture(req, res, created, true, 2))) return;
+        const saved = await deps.save(req, {
+          conversationId: created,
+          endpoint,
+          model: spec.preset.model,
+          spec: spec.name,
+          agent_id: agentId,
+          title: 'Special Agent',
+        });
+        const persisted = z.object({ conversationId: z.string().uuid() }).safeParse(saved);
+        if (
+          !persisted.success ||
+          persisted.data.conversationId !== created ||
+          !(await deps.owns(owner.riverUserId, created))
+        )
+          throw new Error('SPECIAL_AGENT_SAVE_FAILED');
+        const candidate = created;
+        // Once publication starts, an ambiguous database failure must never delete a
+        // conversation another request may already have reopened.
+        created = undefined;
+        id = await deps.store.claimAgentConversation(owner, agentId, candidate, room);
+        if (id !== candidate) {
+          await deps.removeNew(req, candidate);
+          await deps.store.releaseNew(owner, candidate);
+        }
+        created = undefined;
+      }
+      if (
+        !(await deps.owns(owner.riverUserId, id)) ||
+        !(await deps.authorize(req, agentId)) ||
+        (await deps.store.agentConversation(owner, agentId, room)) !== id
+      ) {
+        res.status(403).json({ error_code: 'CONVERSATION_SCOPE_NOT_USABLE' });
+        return;
+      }
+      res.json({ conversationId: id });
+    } catch {
+      if (created && owner) {
+        try {
+          await deps.removeNew(req, created);
+          await deps.store.releaseNew(owner, created);
+        } catch {
+          res.status(503).json({ error_code: 'SPECIAL_AGENT_COMPENSATION_FAILED' });
+          return;
+        }
+      }
+      res.status(503).json({ error_code: 'SPECIAL_AGENT_CONVERSATION_UNAVAILABLE' });
+    }
+  };
+}

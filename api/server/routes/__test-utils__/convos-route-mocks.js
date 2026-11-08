@@ -129,6 +129,7 @@ module.exports = {
         .resolveConversationListFilters,
     ),
     resolveImportMaxFileSize: jest.fn(() => 262144000),
+    protectLeafAssistantFromDeletion: jest.fn((req, res, next) => next()),
     createAxiosInstance: jest.fn(() => ({
       get: jest.fn(),
       post: jest.fn(),
@@ -137,6 +138,7 @@ module.exports = {
     })),
     logAxiosError: jest.fn(),
     restoreTenantContextFromReq: jest.fn((req, res, next) => next()),
+    protectLeafMasterFromArchive: jest.fn((req, res, next) => next()),
     createArchiveAllHandler: jest.fn(({ archiveAllConvos }) => {
       archiveAllHandler.mockImplementation(async (req, res) => {
         const result = await archiveAllConvos(req.user.id);

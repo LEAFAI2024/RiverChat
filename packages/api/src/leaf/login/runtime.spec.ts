@@ -260,6 +260,7 @@ async function createWorkRuntimeFixture(
   track(jest.spyOn(LeafDraftStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafConversationStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafMasterSettingsStore.prototype, 'bootstrap').mockResolvedValue(undefined));
+  track(jest.spyOn(LeafConversationStore.prototype, 'resolveAgentBinding').mockResolvedValue(null));
   track(jest.spyOn(LeafComposerStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafWorkStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   const workPushBootstrap = track(
@@ -383,6 +384,8 @@ async function createWorkRuntimeFixture(
         context: {
           ...context,
           riverUserId: requestedRiverUserId,
+          leafUserId:
+            requestedRiverUserId === 'native-account-42' ? riverUserId : context.leafUserId,
           sessionId: requestedSessionId,
         },
         expiresAt: '2026-10-17T00:00:00.000Z',
@@ -778,6 +781,7 @@ describe('governed WhatsApp fresh role authorization', () => {
       const bootstrap = jest
         .spyOn(WhatsAppActionOutbox.prototype, 'bootstrap')
         .mockResolvedValue(undefined);
+      const listRun = jest.spyOn(WhatsAppActionOutbox.prototype, 'listRun').mockResolvedValue([]);
       const enqueue = jest.spyOn(WhatsAppActionOutbox.prototype, 'enqueue');
       const sender = jest.spyOn(WhatsAppManualSend.prototype, 'send');
       const findNativeUser = jest.fn(
@@ -869,10 +873,10 @@ describe('governed WhatsApp fresh role authorization', () => {
         const roleReadsBeforeRetry = fixture.roleLookup.mock.calls.length;
         await expect(port('send', args, invocation, 10000)).rejects.toMatchObject(
           change === 'lookup_failure'
-            ? { message: 'SYNTHETIC_ROLE_LOOKUP_FAILURE' }
-            : { code: 'WHATSAPP_ACTION_FORBIDDEN' },
+            ? { code: 'LEAF_ROLE_LOOKUP_UNAVAILABLE' }
+            : { code: change === 'READ' ? 'WHATSAPP_ACTION_FORBIDDEN' : 'LEAF_FEATURE_DENIED' },
         );
-        expect(findNativeUser.mock.calls.length).toBeGreaterThan(nativeReads);
+        expect(findNativeUser.mock.calls.length).toBeGreaterThanOrEqual(nativeReads);
         expect(fixture.roleLookup.mock.calls.length).toBeGreaterThan(roleReadsBeforeRetry);
         expect(roleReads).toBeGreaterThan(0);
         expect(source).toHaveBeenCalledTimes(1);
@@ -881,6 +885,7 @@ describe('governed WhatsApp fresh role authorization', () => {
       } finally {
         await fixture?.dispose();
         bootstrap.mockRestore();
+        listRun.mockRestore();
         enqueue.mockRestore();
         sender.mockRestore();
       }

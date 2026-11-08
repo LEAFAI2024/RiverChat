@@ -10,6 +10,8 @@ const {
   resolveInitializationProjectContext,
   initializeAgent,
   resolveLeafMasterAgent,
+  resolveLeafSpecialAgent,
+  resolveLeafSpecialEndpoint,
   leafMasterAgentFilter,
   resolveLeafMasterEndpoint,
   primeInvokedSkillsForProfiles,
@@ -402,7 +404,7 @@ const initializeClientWithProvider = async ({
         throw new Error('Agent not found');
       }
 
-      const primaryAgent = await resolveLeafMasterAgent(loadedAgent, {
+      const masterAgent = await resolveLeafMasterAgent(loadedAgent, {
         isMaster: req.user?.provider === 'leaf' && res.locals?.leafMasterConversation === true,
         configuredAgentId: res.locals?.leafMasterAgentId,
         authorize: (id) =>
@@ -416,6 +418,23 @@ const initializeClientWithProvider = async ({
         load: (id) =>
           db.getAgentWithVersionCount(leafMasterAgentFilter(id, res.locals.leafMasterTenantId)),
       });
+
+      const specialAgentId = req.user?.provider === 'leaf' ? res.locals?.leafSpecialAgentId : null;
+      const primaryAgent = specialAgentId
+        ? await resolveLeafSpecialAgent(masterAgent, {
+            agentId: specialAgentId,
+            authorize: (id) =>
+              createAgentAccessCheck(
+                req,
+                res.locals.leafReadRoleForMaster,
+              )({
+                agentId: id,
+                endpoint: 'agents',
+              }),
+            load: (id) =>
+              db.getAgentWithVersionCount(leafMasterAgentFilter(id, res.locals.leafMasterTenantId)),
+          })
+        : masterAgent;
 
       const validationResult = await validateAgentModel({
         req,
@@ -2121,15 +2140,21 @@ const initializeClientWithProvider = async ({
     resendFiles: primaryConfig.resendFiles ?? true,
     imageDetail: primaryConfig.imageDetail,
     maxContextTokens: primaryConfig.maxContextTokens,
-    endpoint: resolveLeafMasterEndpoint({
-      isMaster: req.user?.provider === 'leaf' && res.locals?.leafMasterConversation === true,
-      configuredAgentId: res.locals?.leafMasterAgentId,
-      agentId: primaryConfig.id,
-      modelEndpoint: endpointOption.endpoint,
-      defaultEndpoint: isEphemeralAgentId(primaryConfig.id)
-        ? primaryConfig.endpoint
-        : EModelEndpoint.agents,
-    }),
+    endpoint: res.locals?.leafSpecialAgentId
+      ? resolveLeafSpecialEndpoint(
+          res.locals.leafSpecialAgentId,
+          primaryConfig.id,
+          endpointOption.endpoint,
+        )
+      : resolveLeafMasterEndpoint({
+          isMaster: req.user?.provider === 'leaf' && res.locals?.leafMasterConversation === true,
+          configuredAgentId: res.locals?.leafMasterAgentId,
+          agentId: primaryConfig.id,
+          modelEndpoint: endpointOption.endpoint,
+          defaultEndpoint: isEphemeralAgentId(primaryConfig.id)
+            ? primaryConfig.endpoint
+            : EModelEndpoint.agents,
+        }),
     subagentAggregatorsByToolCallId,
     subagentTasks,
     runFiles: runFileBindings.session,

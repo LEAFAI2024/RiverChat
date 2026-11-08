@@ -3,6 +3,13 @@ import { Feather } from 'lucide-react';
 import { Skeleton } from '@librechat/client';
 import { isEphemeralAgentId, parseEphemeralAgentId } from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
+import type { AssistantFaceMood } from '~/components/UnifiedSidebar/AssistantFaceIcon';
+import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
+
+const defaultAgentFaces: Record<string, AssistantFaceMood> = {
+  'Staff Agent': 'happy',
+  'Operating Agent': 'playful',
+};
 
 /**
  * Extracts the avatar URL from an agent's avatar property
@@ -115,7 +122,10 @@ export const renderAgentAvatar = (
 
   return (
     <div className={`relative flex items-center justify-center ${sizeClasses[size]} ${className}`}>
-      <Feather className={`text-text-primary ${iconSizeClasses[size]}`} strokeWidth={1.5} />
+      <AssistantFaceIcon
+        className={sizeClasses[size]}
+        mood={defaultAgentFaces[agent?.name ?? ''] ?? 'neutral'}
+      />
     </div>
   );
 };

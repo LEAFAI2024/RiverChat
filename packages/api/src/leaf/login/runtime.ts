@@ -5,6 +5,7 @@ import { toJsonSchema } from '@librechat/agents';
 import {
   Permissions,
   PermissionTypes,
+  specsConfigSchema,
   leafFeaturePermissionsSchema,
   actionGovernanceConfigSchema,
 } from 'librechat-data-provider';
@@ -79,6 +80,12 @@ import {
   isLeafReportSourceApiConfigured,
 } from '../mcp/report-generation';
 import {
+  createRcConversationVerifier,
+  isRcNativeStorageOwner,
+  matchesRcProjectScope,
+  rcAdmission,
+} from '../rc/conversation';
+import {
   createCapabilityHub,
   reportGenerationCapabilityId,
   workOrderQueryCapabilityId,
@@ -98,12 +105,6 @@ import {
   LeafRemoteClient,
   remoteDefinitions,
 } from '../mcp/tools';
-import {
-  createRcConversationVerifier,
-  isRcNativeStorageOwner,
-  matchesRcProjectScope,
-  rcAdmission,
-} from '../rc/conversation';
 import {
   createAdministrativeHandoffControls,
   createAdministrativeHandoffListControls,
@@ -148,6 +149,7 @@ import { VoiceAdmissionsStore } from '../../voice/admissions';
 import { WorkOrderSearchService } from '../workorders/search';
 import { describeWorkOrderCapability } from '../work/catalog';
 import { createRcAdminWriteRouter } from '../rc/writeRouter';
+import { createSpecialConversationHandler } from './special';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import { withFreshCapability } from '../rc/freshCapability';
 import { createVoiceAdminRouter } from '../../voice/admin';
@@ -291,6 +293,17 @@ export interface LeafRuntimeOptions
     conversationId: string,
   ) => Promise<VoiceConversationIdentity | null>;
   canUseVoiceAgent?: (request: Request, agentId: string) => Promise<boolean>;
+  configureSpecialConversation?: RequestHandler;
+  canUseSpecialAgent?: (
+    request: Request,
+    agentId: string,
+    readRole: (name: string) => Promise<IRole | null>,
+  ) => Promise<boolean>;
+  saveSpecialConversation?: (
+    request: Request,
+    conversation: Record<string, unknown>,
+  ) => Promise<unknown>;
+  removeNewSpecialConversation?: (request: Request, id: string) => Promise<void>;
   resolveWorkspaceSession?: WorkspaceSessionResolver;
   canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
@@ -1226,6 +1239,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       res.locals.leafMasterConversation = masterBinding.isMaster;
       res.locals.leafMasterAgentId = masterBinding.agentId;
       res.locals.leafMasterTenantId = owner.tenantId;
+      const specialAgentId = await conversations.resolveAgentBinding(owner, conversationId, {
+        type: res.locals.leafScope.type,
+        groupIds: res.locals.leafScope.groupIds,
+      });
+      if (masterBinding.isMaster && specialAgentId)
+        throw new FoundationError('CONVERSATION_SCOPE_CONFLICT');
+      res.locals.leafSpecialAgentId = specialAgentId;
       bindLeafGroupIds(res.locals.leafScope.groupIds);
       return true;
     } catch (error) {
@@ -2201,6 +2221,44 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           audit: options.handoffAdmin.audit,
         })
       : undefined;
+  router.post(
+    '/agents/conversation/resolve',
+    requireAuth,
+    options.configureSpecialConversation ?? ((_req, _res, next) => next()),
+    createSpecialConversationHandler({
+      publicOrigin: publicOrigin.origin,
+      store: conversations,
+      context: async (req) => {
+        await ready;
+        if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
+        const sessionId = getLeafRequestSessionId(req);
+        if (!sessionId) throw new FoundationError('SESSION_INVALID');
+        return bridge.context(options.getNativeUserId(req), sessionId);
+      },
+      authorize: async (req, id) => {
+        return (
+          options.canUseSpecialAgent?.(req, id, (name) => readRoleForRequest(req, name)) ?? false
+        );
+      },
+      isMaster: async (id) => (await masterSettings.read(required('LEAF_TENANT_ID'))) === id,
+      modelSpecs: (req) => {
+        const parsed = specsConfigSchema.safeParse((req as ServerRequest).config?.modelSpecs);
+        return parsed.success ? parsed.data : undefined;
+      },
+      capture: captureConversation,
+      owns: (userId, id) => options.getOwnedConversation?.(userId, id) ?? Promise.resolve(false),
+      save: async (req, conversation) => {
+        if (!options.saveSpecialConversation)
+          throw new FoundationError('CONVERSATION_STORE_UNAVAILABLE');
+        return options.saveSpecialConversation(req, conversation);
+      },
+      removeNew: async (req, id) => {
+        if (!options.removeNewSpecialConversation)
+          throw new FoundationError('CONVERSATION_STORE_UNAVAILABLE');
+        await options.removeNewSpecialConversation(req, id);
+      },
+    }),
+  );
   router.use(
     createLeafRouter({
       ...options,

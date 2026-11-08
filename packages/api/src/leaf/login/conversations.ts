@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import type { LeafRoom } from 'librechat-data-provider';
 import type { Pool } from 'pg';
 import type { AuthContext } from '../foundation/types';
-import type { LeafRoom } from 'librechat-data-provider';
-import { FoundationError } from '../foundation/types';
 import { LeafFoundation } from '../foundation/service';
+import { FoundationError } from '../foundation/types';
 
 const definition = z
   .object({
@@ -37,6 +37,16 @@ export class LeafConversationStore {
         tenant_id text NOT NULL, river_user_id text NOT NULL, scope_key text NOT NULL,
         conversation_id uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
         PRIMARY KEY (tenant_id, river_user_id, scope_key),
+        FOREIGN KEY (tenant_id, river_user_id, conversation_id)
+          REFERENCES leaf_foundation.conversations (tenant_id, river_user_id, conversation_id)
+          ON DELETE CASCADE
+      )`);
+      await connection.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.personal_agent_chats (
+        tenant_id text NOT NULL, river_user_id text NOT NULL, agent_id text NOT NULL,
+        scope_key text NOT NULL, conversation_id uuid NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY (tenant_id, river_user_id, agent_id, scope_key),
+        UNIQUE (tenant_id, river_user_id, conversation_id),
         FOREIGN KEY (tenant_id, river_user_id, conversation_id)
           REFERENCES leaf_foundation.conversations (tenant_id, river_user_id, conversation_id)
           ON DELETE CASCADE
@@ -117,6 +127,86 @@ export class LeafConversationStore {
     });
     if (!claimed) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
     return claimed;
+  }
+
+  /** Callers must authorize the agent before reading or claiming its conversation. */
+  async agentConversation(
+    context: AuthContext,
+    agentId: string,
+    requestedRoom: unknown,
+  ): Promise<string | null> {
+    if (!agentId.trim()) throw new FoundationError('INVALID_AGENT_ID');
+    const scope = this.masterScope(requestedRoom);
+    const groups = await this.foundation.listGroupsForHistory(context);
+    if (
+      scope.groupIds.some((id) => {
+        const group = groups.find((entry) => entry.groupId === id);
+        return !group?.snapshot || !['FRESH', 'CACHED'].includes(group.state);
+      })
+    )
+      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    const result = await this.pool.query<{ conversation_id: string }>(
+      `SELECT conversation_id FROM leaf_foundation.personal_agent_chats
+       WHERE tenant_id=$1 AND river_user_id=$2 AND agent_id=$3 AND scope_key=$4`,
+      [context.tenantId, context.riverUserId, agentId, scope.key],
+    );
+    const conversationId = result.rows[0]?.conversation_id;
+    if (!conversationId) return null;
+    const bound = await this.get(context, conversationId);
+    if (
+      !bound ||
+      bound.state !== 'READY' ||
+      this.masterScope({ type: bound.type, groupIds: bound.groupIds }).key !== scope.key
+    )
+      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    return conversationId;
+  }
+
+  /** The first authorized claim wins; a later claim cannot replace its history. */
+  async claimAgentConversation(
+    context: AuthContext,
+    agentId: string,
+    conversationId: string,
+    requestedRoom: unknown,
+  ): Promise<string> {
+    if (!agentId.trim()) throw new FoundationError('INVALID_AGENT_ID');
+    const room = await this.get(context, conversationId);
+    if (!room || room.state !== 'READY') throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    const scope = this.masterScope({ type: room.type, groupIds: room.groupIds });
+    if (this.masterScope(requestedRoom).key !== scope.key)
+      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    const result = await this.pool.query<{ conversation_id: string }>(
+      `INSERT INTO leaf_foundation.personal_agent_chats
+        (tenant_id,river_user_id,agent_id,scope_key,conversation_id)
+       VALUES ($1,$2,$3,$4,$5) ON CONFLICT (tenant_id,river_user_id,agent_id,scope_key)
+       DO UPDATE SET conversation_id=personal_agent_chats.conversation_id
+       RETURNING conversation_id`,
+      [context.tenantId, context.riverUserId, agentId, scope.key, conversationId],
+    );
+    const claimed = result.rows[0]?.conversation_id;
+    if (!claimed) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    return claimed;
+  }
+
+  /** Resolve a persisted agent binding only within the request's admitted Group scope. */
+  async resolveAgentBinding(
+    context: AuthContext,
+    conversationId: string,
+    admittedRoom: unknown,
+  ): Promise<string | null> {
+    if (!z.string().uuid().safeParse(conversationId).success)
+      throw new FoundationError('INVALID_CONVERSATION_ID');
+    const scope = this.masterScope(admittedRoom);
+    const result = await this.pool.query<{ agent_id: string; scope_key: string }>(
+      `SELECT agent_id,scope_key FROM leaf_foundation.personal_agent_chats
+       WHERE tenant_id=$1 AND river_user_id=$2 AND conversation_id=$3`,
+      [context.tenantId, context.riverUserId, conversationId],
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    if (!row.agent_id || row.scope_key !== scope.key)
+      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    return row.agent_id;
   }
 
   async get(context: AuthContext, conversationId: string): Promise<LeafRoom | null> {

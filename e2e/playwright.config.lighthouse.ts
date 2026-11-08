@@ -20,6 +20,7 @@ export default defineConfig({
   reporter: [['line']],
   webServer: servers.map((server) => ({
     ...server,
+    command: `node ${JSON.stringify(path.resolve(__dirname, 'setup/start-server.js'))}`,
     env: {
       ...server.env,
       CONFIG_PATH: path.resolve(__dirname, 'lighthouse/librechat.yaml'),
@@ -30,9 +31,9 @@ export default defineConfig({
       E2E_LATENCY_MONGO_DELAY_MS: '250',
       NODE_OPTIONS: [
         server.env.NODE_OPTIONS,
-        `--require=${latencyHook}`,
+        `--require=${JSON.stringify(latencyHook)}`,
         ...(process.env.LIGHTHOUSE_REGRESSION === 'serial-reads'
-          ? [`--require=${regressionHook}`]
+          ? [`--require=${JSON.stringify(regressionHook)}`]
           : []),
       ].join(' '),
     },

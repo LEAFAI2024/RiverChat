@@ -5,6 +5,7 @@ import { Constants, EModelEndpoint } from 'librechat-data-provider';
 import { ArrowUpRight, MessageSquarePlus, Pin, PinOff, X } from 'lucide-react';
 import {
   Button,
+  useToastContext,
   Spinner,
   OGDialogClose,
   OGDialogContent,
@@ -25,10 +26,12 @@ import {
 } from './morph';
 import Description, { getPlainDescription, isHtmlDescription } from '~/components/ui/Description';
 import AgentContact, { resolveAgentContact } from './AgentContact';
+import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import { useMarketplaceHost } from './MarketplaceContext';
 import { useFavorites, useLocalize } from '~/hooks';
 import DescriptionWords from './DescriptionWords';
 import { cn, renderAgentAvatar } from '~/utils';
+import { NotificationSeverity } from '~/common';
 import ResetApprovals from './ResetApprovals';
 import AgentCategoryBadge from './Category';
 import CopyLink from './CopyLink';
@@ -70,6 +73,8 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
   actionsDisabled = false,
 }) => {
   const localize = useLocalize();
+  const openSpecialAgent = useSpecialAgent();
+  const { showToast } = useToastContext();
   const navigate = useNavigate();
   const reducedMotion = useReducedMotion();
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -106,7 +111,13 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
   const { resetNewConversation } = useMarketplaceHost();
   const chatHref = useHref({ pathname: '/c/new', search: `?${chatSearch}` });
 
-  const handleStartChat = (prompt?: string) => {
+  const handleStartChat = async (prompt?: string) => {
+    try {
+      if (await openSpecialAgent(agent.id)) return;
+    } catch {
+      showToast({ message: localize('com_ui_error'), severity: NotificationSeverity.ERROR });
+      return;
+    }
     const params = new URLSearchParams(chatSearch);
     if (prompt) {
       params.set('prompt', prompt);

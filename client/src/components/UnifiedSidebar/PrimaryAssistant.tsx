@@ -1,10 +1,11 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
-import { useAtom } from 'jotai';
+import { flushSync } from 'react-dom';
 import * as Ariakit from '@ariakit/react';
+import { useAtom, useSetAtom } from 'jotai';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DropdownPopup, useToastContext } from '@librechat/client';
-import { Archive, ArchiveRestore, Check, Ellipsis, Mail, Pencil, X } from 'lucide-react';
+import { ArchiveRestore, Check, Ellipsis, Mail, Pencil, X } from 'lucide-react';
 import { dataService, QueryKeys, resolveModelSpecEndpoint } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
 import type { AssistantFaceMood } from '~/components/UnifiedSidebar/AssistantFaceIcon';
@@ -17,6 +18,10 @@ import {
   bootstrapMasterConversation,
   masterConversationKey,
 } from '~/data-provider/Leaf/masterBootstrap';
+import {
+  activeSpecialAgentAtom,
+  cancelSpecialAgentOpening,
+} from '~/data-provider/Leaf/useSpecialAgent';
 import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
 import { assistantNameAtom } from '~/components/UnifiedSidebar/assistantState';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
@@ -44,6 +49,7 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     ref,
   ) {
     const localize = useLocalize();
+    const setSpecial = useSetAtom(activeSpecialAgentAtom);
     const { handleNewChatClick } = useNewChat({ onNewChat: onNavigate });
     const { data: startupConfig } = useGetStartupConfig();
     const { navigateToConvo } = useNavigateToConvo();
@@ -105,6 +111,8 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     };
 
     const openMaster = async () => {
+      cancelSpecialAgentOpening();
+      setSpecial(null);
       if (!user || user.provider !== 'leaf') return;
       const generation = ++openGeneration.current;
       const initialLocation = window.location.href;
@@ -190,6 +198,11 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     };
 
     useImperativeHandle(ref, () => ({ open: () => void openMaster() }));
+    useEffect(() => {
+      const open = () => void openMaster();
+      window.addEventListener('leaf:open-master', open);
+      return () => window.removeEventListener('leaf:open-master', open);
+    });
 
     const openAssistant = (event: React.MouseEvent<HTMLAnchorElement>) => {
       if (user?.provider !== 'leaf') {
@@ -303,11 +316,13 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
               items={[
                 {
                   label: localize('com_ui_mark_unread'),
-                  show:
-                    !!masterId && activeId !== masterId && !isConversationUnseen(masterQuery.data),
+                  show: !!masterId && !isConversationUnseen(masterQuery.data),
                   disabled: !masterQuery.data || unreadMutation.isLoading,
                   onClick: () => {
                     if (!masterId) return;
+                    if (activeId === masterId) {
+                      flushSync(() => navigate('/c/new'));
+                    }
                     unreadMutation.mutate(
                       { conversationId: masterId },
                       {
@@ -328,40 +343,24 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
                   icon: <Pencil className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
                 },
                 {
-                  label: localize(
-                    masterQuery.data?.isArchived ? 'com_ui_unarchive' : 'com_ui_archive',
-                  ),
-                  show: !!masterId,
-                  disabled: !masterQuery.data || archiveMutation.isLoading,
+                  label: localize('com_ui_unarchive'),
+                  show: !!masterId && masterQuery.data?.isArchived === true,
+                  disabled: archiveMutation.isLoading,
                   onClick: () => {
-                    if (!masterId || !masterQuery.data) return;
-                    const isArchived = !masterQuery.data.isArchived;
+                    if (!masterId) return;
                     archiveMutation.mutate(
-                      { conversationId: masterId, isArchived },
+                      { conversationId: masterId, isArchived: false },
                       {
-                        onSuccess: (conversation) => {
-                          queryClient.setQueryData(
-                            [QueryKeys.conversation, masterId],
-                            conversation,
-                          );
-                          if (isArchived && activeId === masterId) navigate('/c/new');
-                        },
                         onError: () =>
                           showToast({
-                            message: localize(
-                              isArchived ? 'com_ui_archive_error' : 'com_ui_unarchive_error',
-                            ),
+                            message: localize('com_ui_unarchive_error'),
                             severity: NotificationSeverity.ERROR,
                             showIcon: true,
                           }),
                       },
                     );
                   },
-                  icon: masterQuery.data?.isArchived ? (
-                    <ArchiveRestore className="icon-sm mr-2" aria-hidden="true" />
-                  ) : (
-                    <Archive className="icon-sm mr-2" aria-hidden="true" />
-                  ),
+                  icon: <ArchiveRestore className="icon-sm mr-2" aria-hidden="true" />,
                 },
               ]}
             />

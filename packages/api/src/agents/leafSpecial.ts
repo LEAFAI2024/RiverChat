@@ -1,0 +1,42 @@
+import type { Agent } from 'librechat-data-provider';
+
+export function resolveLeafSpecialEndpoint(
+  agentId: string,
+  resolvedId: string,
+  endpoint?: string,
+): string {
+  if (!agentId || agentId !== resolvedId || !endpoint || endpoint === 'agents')
+    throw new Error('SPECIAL_AGENT_MODEL_ENDPOINT_INVALID');
+  return endpoint;
+}
+
+/** Resolve only a server-bound specialist and retain the platform's model and tools. */
+export async function resolveLeafSpecialAgent(
+  base: Agent,
+  binding: {
+    agentId: string;
+    authorize: (id: string) => Promise<boolean>;
+    load: (id: string) => Promise<Agent | null>;
+  },
+): Promise<Agent> {
+  if (!binding.agentId) throw new Error('SPECIAL_AGENT_BINDING_REQUIRED');
+  if (!(await binding.authorize(binding.agentId))) throw new Error('SPECIAL_AGENT_ACCESS_DENIED');
+  const agent = await binding.load(binding.agentId);
+  if (!agent || agent.id !== binding.agentId) throw new Error('SPECIAL_AGENT_UNAVAILABLE');
+  if (agent.instructionsPrompt) throw new Error('SPECIAL_AGENT_LINKED_PROMPT_UNSUPPORTED');
+  if (agent.edges?.length || agent.agent_ids?.length || agent.subagents)
+    throw new Error('SPECIAL_AGENT_DELEGATION_UNSUPPORTED');
+  return {
+    ...base,
+    id: agent.id,
+    name: agent.name,
+    description: agent.description,
+    avatar: agent.avatar,
+    provider: base.provider,
+    model: base.model,
+    model_parameters: base.model_parameters,
+    instructions: [base.instructions, agent.instructions].filter(Boolean).join('\n\n'),
+    tools: base.tools,
+    tool_resources: base.tool_resources,
+  };
+}

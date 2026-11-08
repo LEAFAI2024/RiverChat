@@ -1,5 +1,5 @@
-import { leafModelSelectionError } from './models';
 import type { TSpecsConfig } from 'librechat-data-provider';
+import { leafModelSelectionError } from './models';
 
 const specs: TSpecsConfig = {
   enforce: true,
@@ -38,6 +38,7 @@ describe('server-owned LEAF model selection; synthetic config values only', () =
   test.each([
     { ...selection, endpoint: 'anthropic' },
     { ...selection, agent_id: 'unapproved-agent' },
+    { ...selection, endpoint: 'agents', agent_id: 'marketplace-agent' },
   ])('request selection cannot override server policy', (input) => {
     expect(leafModelSelectionError('leaf', specs, input)).toBe('LEAF_MODEL_SELECTION_DENIED');
   });

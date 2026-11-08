@@ -1,8 +1,8 @@
 import { Pool } from 'pg';
 import type { AuthContext, SqlValue } from '../foundation/types';
 import { LeafFoundation, hash, payloadHash } from '../foundation/service';
-import { accessFixture } from '../foundation/fixtures';
 import { LeafConversationStore } from './conversations';
+import { accessFixture } from '../foundation/fixtures';
 
 const owner: AuthContext = {
   tenantId: 'synthetic-tenant',
@@ -17,8 +17,26 @@ let mockSession = 'active';
 let mockBinding = true;
 let mockMasterAgentId: string | null = null;
 const mockMasterChats = new Map<string, string>();
+const mockAgentChats = new Map<string, string>();
 const mockRelease = jest.fn();
 const mockQuery = jest.fn(async (sql: string, _values?: SqlValue[]) => {
+  if (sql.includes('leaf_foundation.personal_agent_chats')) {
+    if (sql.includes('SELECT agent_id,scope_key')) {
+      const match = [...mockAgentChats.entries()].find(([key, value]) => {
+        const parts = JSON.parse(key) as string[];
+        return parts[0] === _values?.[0] && parts[1] === _values?.[1] && value === _values?.[2];
+      });
+      if (!match) return { rows: [], rowCount: null };
+      const parts = JSON.parse(match[0]) as string[];
+      return { rows: [{ agent_id: parts[2], scope_key: parts[3] }], rowCount: null };
+    }
+    const key = JSON.stringify(_values?.slice(0, 4));
+    if (sql.includes('INSERT INTO') && !mockAgentChats.has(key)) {
+      mockAgentChats.set(key, String(_values?.[4]));
+    }
+    const conversation = mockAgentChats.get(key);
+    return { rows: conversation ? [{ conversation_id: conversation }] : [], rowCount: null };
+  }
   if (sql.includes('leaf_foundation.personal_master_chats')) {
     if (sql.includes('SELECT conversation_id') && !sql.includes('scope_key=$3')) {
       return {
@@ -107,6 +125,35 @@ jest.mock('pg', () => ({
 describe('conversation GET authenticating committed Group read', () => {
   let foundation: LeafFoundation;
   let store: LeafConversationStore;
+
+  test('special agent bindings are scoped by agent, user and group and cannot be replaced', async () => {
+    const scope = { type: 'single', groupIds: ['1'] };
+    expect(await store.claimAgentConversation(owner, 'staff', id, scope)).toBe(id);
+    expect(await store.agentConversation(owner, 'staff', scope)).toBe(id);
+    expect(await store.resolveAgentBinding(owner, id, scope)).toBe('staff');
+    await expect(
+      store.resolveAgentBinding(owner, id, { type: 'single', groupIds: ['2'] }),
+    ).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
+    expect(await store.agentConversation(owner, 'operations', scope)).toBeNull();
+    expect(
+      await store.agentConversation({ ...owner, riverUserId: 'other' }, 'staff', scope),
+    ).toBeNull();
+    expect(
+      await store.claimAgentConversation(
+        owner,
+        'staff',
+        'a0000000-0000-4000-8000-000000000002',
+        scope,
+      ),
+    ).toBe(id);
+    await expect(
+      store.claimAgentConversation(owner, 'staff', id, { type: 'single', groupIds: ['2'] }),
+    ).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
+    mockState = 'revoked';
+    await expect(store.agentConversation(owner, 'staff', scope)).rejects.toThrow(
+      'CONVERSATION_SCOPE_NOT_USABLE',
+    );
+  });
   const remote = jest.fn();
 
   beforeEach(() => {
@@ -116,6 +163,7 @@ describe('conversation GET authenticating committed Group read', () => {
     mockBinding = true;
     mockMasterAgentId = null;
     mockMasterChats.clear();
+    mockAgentChats.clear();
     const pool = new Pool();
     foundation = new LeafFoundation({
       pool,

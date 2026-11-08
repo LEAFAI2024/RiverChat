@@ -77,17 +77,25 @@ describe('Agent Utilities', () => {
       expect(img).toHaveClass('rounded-full', 'object-cover', 'shadow-lg');
     });
 
-    it('should render Feather icon fallback when no avatar', () => {
+    it('renders the default assistant face when no avatar is configured', () => {
       const agent = {
         id: '1',
         name: 'Test Agent',
       } as t.Agent;
 
-      render(<div>{renderAgentAvatar(agent)}</div>);
+      const { container } = render(<div>{renderAgentAvatar(agent)}</div>);
+      expect(container.querySelector('svg[data-mood="neutral"]')).toBeInTheDocument();
+    });
 
-      const featherIcon = screen.getByTestId('feather-icon');
-      expect(featherIcon).toBeInTheDocument();
-      expect(featherIcon).toHaveAttribute('data-stroke-width', '1.5');
+    it('provides distinct default faces for Staff and Operating agents', () => {
+      const { container } = render(
+        <>
+          {renderAgentAvatar({ id: 'staff', name: 'Staff Agent' } as t.Agent)}
+          {renderAgentAvatar({ id: 'operations', name: 'Operating Agent' } as t.Agent)}
+        </>,
+      );
+      expect(container.querySelector('svg[data-mood="happy"]')).toBeInTheDocument();
+      expect(container.querySelector('svg[data-mood="playful"]')).toBeInTheDocument();
     });
 
     it('should apply different size classes', () => {

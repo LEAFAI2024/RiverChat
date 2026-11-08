@@ -1,4 +1,8 @@
 jest.mock('../ResetApprovals', () => () => null);
+jest.mock('~/data-provider/Leaf/useSpecialAgent', () => ({
+  __esModule: true,
+  default: () => async () => false,
+}));
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
@@ -326,7 +330,7 @@ describe('AgentDetailContent', () => {
     expect(screen.queryByRole('button', { name: /^\s*$/ })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Ask about & pricing\?/ }));
-
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('/c/new'));
     const location = new URL(
       screen.getByTestId('location').textContent ?? '',
       window.location.origin,

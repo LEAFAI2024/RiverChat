@@ -270,6 +270,8 @@ export const leafMasterConversationResolve = () =>
   `${BASE_URL}/api/auth/leaf/master/conversation/resolve`;
 export const leafMasterConversationClaim = () =>
   `${BASE_URL}/api/auth/leaf/master/conversation/claim`;
+export const leafSpecialConversationResolve = () =>
+  `${BASE_URL}/api/auth/leaf/agents/conversation/resolve`;
 export const leafRefresh = () => `${BASE_URL}/api/auth/leaf/sync`;
 export const leafDrafts = () => `${BASE_URL}/api/auth/leaf/drafts`;
 export const leafWorkTasks = (

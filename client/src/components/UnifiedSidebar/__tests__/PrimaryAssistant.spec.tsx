@@ -1,7 +1,7 @@
 import { Provider, createStore } from 'jotai';
-import { MemoryRouter } from 'react-router-dom';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import PrimaryAssistant from '../PrimaryAssistant';
 
@@ -12,6 +12,9 @@ const mockRoom = { type: 'single', groupIds: ['1'] };
 const mockBootstrap = jest.fn();
 const mockArchive = jest.fn();
 const mockUnread = jest.fn();
+function CurrentPath() {
+  return <span data-testid="current-path">{useLocation().pathname}</span>;
+}
 jest.mock('~/data-provider/Leaf/masterBootstrap', () => ({
   bootstrapMasterConversation: (...args: unknown[]) => mockBootstrap(...args),
   masterConversationKey: (accountId: string, room: { type: string; groupIds: string[] }) => [
@@ -78,6 +81,7 @@ function renderAssistant(
   compact = false,
   ref?: React.Ref<{ open: () => void }>,
   masterId?: string,
+  path = '/',
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -86,14 +90,34 @@ function renderAssistant(
   return render(
     <Provider store={createStore()}>
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter>
-          <PrimaryAssistant
-            ref={ref}
-            onNavigate={onNavigate}
-            mood={mood}
-            compact={compact}
-            masterId={masterId}
-          />
+        <MemoryRouter initialEntries={[path]}>
+          <CurrentPath />
+          <Routes>
+            <Route
+              path="/c/:conversationId"
+              element={
+                <PrimaryAssistant
+                  ref={ref}
+                  onNavigate={onNavigate}
+                  mood={mood}
+                  compact={compact}
+                  masterId={masterId}
+                />
+              }
+            />
+            <Route
+              path="/"
+              element={
+                <PrimaryAssistant
+                  ref={ref}
+                  onNavigate={onNavigate}
+                  mood={mood}
+                  compact={compact}
+                  masterId={masterId}
+                />
+              }
+            />
+          </Routes>
         </MemoryRouter>
       </QueryClientProvider>
     </Provider>,
@@ -114,7 +138,7 @@ describe('PrimaryAssistant', () => {
     });
   });
 
-  it('offers unread and archive for the resolved Master without offering delete', async () => {
+  it('offers unread and rename for Master without offering archive or delete', async () => {
     jest
       .spyOn(dataService, 'getConversationById')
       .mockResolvedValueOnce({ conversationId: 'master-id', isArchived: false } as never);
@@ -128,15 +152,12 @@ describe('PrimaryAssistant', () => {
     fireEvent.click(unread);
     expect(mockUnread).toHaveBeenCalledWith({ conversationId: 'master-id' }, expect.any(Object));
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
-    fireEvent.click(await screen.findByText('com_ui_archive'));
-    expect(mockArchive).toHaveBeenCalledWith(
-      { conversationId: 'master-id', isArchived: true },
-      expect.any(Object),
-    );
+    expect(screen.getByText('com_ui_rename')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_archive')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_delete')).not.toBeInTheDocument();
   });
 
-  it('offers to restore an archived Master without changing the fixed identifier', async () => {
+  it('allows restoring an already archived Master without offering archive', async () => {
     mockArchive.mockClear();
     jest.spyOn(dataService, 'getConversationById').mockResolvedValueOnce({
       conversationId: 'master-id',
@@ -150,6 +171,21 @@ describe('PrimaryAssistant', () => {
       { conversationId: 'master-id', isArchived: false },
       expect.any(Object),
     );
+    expect(screen.queryByText('com_ui_archive')).not.toBeInTheDocument();
+  });
+
+  it('leaves the active Master before marking it unread', async () => {
+    mockUnread.mockClear();
+    jest.spyOn(dataService, 'getConversationById').mockResolvedValueOnce({
+      conversationId: 'master-id',
+      isArchived: false,
+    } as never);
+    renderAssistant(jest.fn(), undefined, false, undefined, 'master-id', '/c/master-id');
+    await waitFor(() => expect(dataService.getConversationById).toHaveBeenCalledWith('master-id'));
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
+    fireEvent.click(await screen.findByText('com_ui_mark_unread'));
+    expect(mockUnread).toHaveBeenCalledWith({ conversationId: 'master-id' }, expect.any(Object));
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/c/new');
   });
 
   it('shows the existing branded new-chat entry through regular chat', () => {

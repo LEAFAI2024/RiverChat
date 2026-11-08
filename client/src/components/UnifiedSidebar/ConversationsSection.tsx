@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, useMemo, memo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
+import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { dataService } from 'librechat-data-provider';
+import { QueryKeys, dataService } from 'librechat-data-provider';
 import type { InfiniteQueryObserverResult } from '@tanstack/react-query';
 import type { ConversationListResponse } from 'librechat-data-provider';
 import type { List } from 'react-virtualized';
@@ -26,6 +27,7 @@ import {
   useScrollFade,
 } from '~/hooks';
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
+import { resolveAssistantScopeTarget } from '~/data-provider/Leaf/assistantScope';
 import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { masterConversationKey } from '~/data-provider/Leaf/masterBootstrap';
 import PrimaryAssistant from '~/components/UnifiedSidebar/PrimaryAssistant';
@@ -34,6 +36,7 @@ import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import SidebarGroupSwitch from '~/components/Leaf/SidebarGroupSwitch';
 import PinnedSection from '~/components/Conversations/PinnedSection';
+import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import ProjectNamesProvider from '~/Providers/ProjectNamesContext';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
@@ -48,7 +51,17 @@ const ConversationsSection = memo(() => {
   const localize = useLocalize();
   const isSmallScreen = useDrawerViewport();
   const { setSidebarOpen } = useSidebarToggle();
-  const { isAuthenticated } = useAuthContext();
+  const { isAuthenticated, user } = useAuthContext();
+  const { conversationId } = useParams();
+  const currentConversation = useQuery(
+    [QueryKeys.conversation, conversationId],
+    () => dataService.getConversationById(conversationId!),
+    {
+      enabled: user?.provider === 'leaf' && !!conversationId && conversationId !== 'new',
+      staleTime: 30000,
+    },
+  );
+  const openSpecialAgent = useSpecialAgent();
   const lifecycle = useOptionalLeafLifecycle();
   const leafGroupId = lifecycle?.context.data?.room?.groupIds;
   const scopeReady = !lifecycle || !!leafGroupId?.length;
@@ -259,7 +272,28 @@ const ConversationsSection = memo(() => {
         role="region"
         aria-label={localize('com_ui_chat_history')}
       >
-        <SidebarGroupSwitch onRoomSelected={() => masterEntryRef.current?.open()} />
+        <SidebarGroupSwitch
+          onRoomSelected={() => {
+            const route = window.location.href;
+            const open = async () => {
+              const agentId = await resolveAssistantScopeTarget(
+                conversationId,
+                masterId,
+                currentConversation.data,
+                async () => {
+                  const result = await currentConversation.refetch();
+                  if (result.isError)
+                    throw new Error('ASSISTANT_CONVERSATION_IDENTITY_UNAVAILABLE');
+                  return result.data;
+                },
+              );
+              if (window.location.href !== route) return;
+              if (agentId) await openSpecialAgent(agentId);
+              else masterEntryRef.current?.open();
+            };
+            void open().catch(() => window.dispatchEvent(new Event('leaf:master-claim-failed')));
+          }}
+        />
         <div className="flex items-center pr-3">
           <div className="min-w-0 flex-1">
             <PrimaryAssistant ref={masterEntryRef} onNavigate={toggleNav} masterId={masterId} />
@@ -283,9 +317,6 @@ const ConversationsSection = memo(() => {
             list still claims the space below them when there is little to show. */}
             <div ref={setScrollContent} className="flex min-h-full flex-col">
               {!search.query && (
-                <ProjectsSection toggleNav={toggleNav} isAuthenticated={isAuthenticated} />
-              )}
-              {!search.query && (
                 <PinnedSection
                   conversations={pinnedConversations}
                   toggleNav={toggleNav}
@@ -298,6 +329,9 @@ const ConversationsSection = memo(() => {
                  enough to prune the stored order against. */
                   membershipUpdatedAt={pinnedUpdatedAt}
                 />
+              )}
+              {!search.query && (
+                <ProjectsSection toggleNav={toggleNav} isAuthenticated={isAuthenticated} />
               )}
               <Conversations
                 conversations={conversations}

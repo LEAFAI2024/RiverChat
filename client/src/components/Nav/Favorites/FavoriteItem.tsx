@@ -1,10 +1,13 @@
 import React from 'react';
+import { useToastContext } from '@librechat/client';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { Agent, TModelSpec, TEndpointsConfig } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
 import SpecIcon from '~/components/Chat/Menus/Endpoints/components/SpecIcon';
+import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import UnpinButton from '~/components/Conversations/UnpinButton';
 import { useFavorites, useLocalize } from '~/hooks';
+import { NotificationSeverity } from '~/common';
 import LeafIcon from '~/components/LeafIcon';
 import { renderAgentAvatar } from '~/utils';
 
@@ -49,10 +52,18 @@ type FavoriteItemProps = AgentFavoriteProps | ModelFavoriteProps | SpecFavoriteP
 export default function FavoriteItem(props: FavoriteItemProps) {
   const { onRemoveFocus, keyShortcuts } = props;
   const localize = useLocalize();
+  const openSpecialAgent = useSpecialAgent();
+  const { showToast } = useToastContext();
   const { removeFavoriteAgent, removeFavoriteModel, removeFavoriteSpec } = useFavorites();
 
-  const handleSelect = () => {
+  const handleSelect = async () => {
     if (props.type === 'agent') {
+      try {
+        if (await openSpecialAgent(props.item.id)) return;
+      } catch {
+        showToast({ message: localize('com_ui_error'), severity: NotificationSeverity.ERROR });
+        return;
+      }
       props.onSelectEndpoint?.(EModelEndpoint.agents, { agent_id: props.item.id });
     } else if (props.type === 'spec') {
       props.onSelectSpec?.(props.item);
@@ -131,7 +142,7 @@ export default function FavoriteItem(props: FavoriteItemProps) {
       tabIndex={0}
       aria-label={ariaLabel}
       aria-keyshortcuts={keyShortcuts}
-      className="text-text-primary hover:bg-surface-nav-hover focus-visible:ring-text-primary outline-hidden focus-visible:outline-hidden group relative flex w-full cursor-pointer items-center justify-between rounded-lg p-2 text-sm focus-visible:ring-2 focus-visible:ring-inset"
+      className="text-text-primary hover:bg-surface-nav-hover focus-visible:ring-text-primary group relative flex w-full cursor-pointer items-center justify-between rounded-lg p-2 text-sm outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       data-testid="favorite-item"

@@ -556,6 +556,11 @@ export const resolveLeafMasterConversation = (
   room: LeafRoomRequest,
 ): Promise<{ conversationId: string | null }> =>
   request.post(endpoints.leafMasterConversationResolve(), { room });
+export const resolveLeafSpecialConversation = (payload: {
+  agentId: string;
+  room: LeafRoomRequest;
+}): Promise<{ kind: 'master' } | { conversationId: string }> =>
+  request.post(endpoints.leafSpecialConversationResolve(), payload);
 export const claimLeafMasterConversation = (
   room: LeafRoomRequest,
   conversationId: string,

@@ -34,6 +34,8 @@ const {
   updateUser,
   getFiles,
   getConvo,
+  saveConvo,
+  deleteConvos,
   getAgent,
   getRoleByName,
   findRolesByNames,
@@ -59,10 +61,10 @@ const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { checkPermission } = require('~/server/services/PermissionService');
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 const { getAppConfig } = require('~/server/services/Config');
+const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
 const { loginController } = require('~/server/controllers/auth/LoginController');
 const getLogStores = require('~/cache/getLogStores');
 const middleware = require('~/server/middleware');
-const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 
 const privateEmail = createPrivateEmailHostOptions({
@@ -155,6 +157,16 @@ module.exports = createLeafRuntime({
   isLeafUser: (req) => req.user?.provider === 'leaf',
   getOwnedConversation: async (userId, conversationId) =>
     (await getConvo(userId, conversationId)) !== null,
+  saveSpecialConversation: (req, conversation) =>
+    saveConvo(
+      { userId: req.user.id, isTemporary: false, interfaceConfig: req.config?.interfaceConfig },
+      conversation,
+    ),
+  removeNewSpecialConversation: (req, conversationId) =>
+    deleteConvos(req.user.id, { conversationId }),
+  canUseSpecialAgent: (req, agentId, readRole) =>
+    createAgentAccessCheck(req, readRole)({ agentId, endpoint: 'agents' }),
+  configureSpecialConversation: middleware.configMiddleware,
   getVoiceConversation: async (userId, conversationId) => {
     const conversation = await getConvo(userId, conversationId);
     if (!conversation) return null;

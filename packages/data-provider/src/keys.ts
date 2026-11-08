@@ -187,6 +187,7 @@ export const DynamicQueryKeys = {
 export enum MutationKeys {
   whatsappDeleteMessage = 'whatsappDeleteMessage',
   whatsappDismissFailedSend = 'whatsappDismissFailedSend',
+  resolveLeafSpecialConversation = 'resolveLeafSpecialConversation',
   leafEmailSignInTicket = 'leafEmailSignInTicket',
   submitWorkOrder = 'submitWorkOrder',
   createTodo = 'createTodo',

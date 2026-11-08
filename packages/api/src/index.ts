@@ -179,6 +179,7 @@ export {
   resolveLeafMasterEndpoint,
   leafMasterAgentFilter,
 } from './agents/leafMaster';
+export { resolveLeafSpecialAgent, resolveLeafSpecialEndpoint } from './agents/leafSpecial';
 export type {
   DailyLogInput,
   DailyLogResult,

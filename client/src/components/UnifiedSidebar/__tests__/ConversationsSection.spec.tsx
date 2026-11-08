@@ -319,9 +319,9 @@ describe('ConversationsSection section order', () => {
       assistant.compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      projects.compareDocumentPosition(pinned) & Node.DOCUMENT_POSITION_FOLLOWING,
+      pinned.compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(pinned.compareDocumentPosition(chats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(projects.compareDocumentPosition(chats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 
@@ -677,3 +677,8 @@ describe('ConversationsSection shared scroll surface', () => {
     expect(surface!.scrollTop).toBe(0);
   });
 });
+jest.mock('~/data-provider/Leaf/useSpecialAgent', () => ({
+  __esModule: true,
+  default: () => async () => false,
+  activeSpecialAgentAtom: jest.requireActual('jotai').atom(null),
+}));
