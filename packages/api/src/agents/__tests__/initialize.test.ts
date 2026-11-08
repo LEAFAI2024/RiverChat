@@ -708,7 +708,7 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
       if (registered) {
         const catalog = installed.find((entry) => entry.name === catalogName)!;
         expect(await catalog.invoke({ groupId: '764' })).toContain('rc.work.work-order.query');
-        expect(catalogPort).toHaveBeenCalledWith('764');
+        expect(catalogPort).toHaveBeenCalledWith('764', undefined);
       }
     },
   );
