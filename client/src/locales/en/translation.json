@@ -3919,6 +3919,8 @@
   "com_ui_email_preview_body_unavailable": "The email body is unavailable.",
   "com_ui_email_preview_partial": "Only part of this email is shown.",
   "com_ui_email_title": "Email",
+  "com_ui_email_project_required": "Choose a chat project for this private Email conversation.",
+  "com_ui_email_project_empty": "No accessible chat projects are available. Create a project from Chat History, then return to Email.",
   "com_ui_email_ai_chat": "AI assistance",
   "com_ui_email_ai_chat_unavailable": "Select an agent in chat and sign in again if your session has expired, then try AI assistance again.",
   "com_ui_email_switch_account": "Switch account",

@@ -8,6 +8,7 @@ import {
   resolveModelSpecEndpoint,
   isPrivateEmailOpenAISelection,
 } from 'librechat-data-provider';
+import type { LeafSessionLifetime } from '~/data-provider/Leaf/session';
 import type { TranslationKeys } from '~/hooks';
 import {
   usePrivateEmailMailboxes,
@@ -20,6 +21,7 @@ import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
 import useNewConvo from '~/hooks/useNewConvo';
 import { getResponseStatus } from '~/utils';
+import EmailProjects from './Projects';
 
 type RoundcubeFrameState =
   | { status: 'loading' }
@@ -157,6 +159,59 @@ function EmailWorkspaceContent() {
   const [frameState, setFrameState] = useState<RoundcubeFrameState>({ status: 'loading' });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aiEntryError, setAiEntryError] = useState(false);
+  const [projectSession, setProjectSession] = useState<LeafSessionLifetime | null>(null);
+
+  const startEmailAI = (selectedProjectId?: string, selectedSession?: LeafSessionLifetime) => {
+    if (!userId || !isAuthenticated) {
+      setAiEntryError(true);
+      return;
+    }
+    const session = selectedSession ?? captureLeafSession(userId);
+    if (
+      !isLeafSessionCurrent(session) ||
+      session.accountId !== userId ||
+      !isAuthenticated ||
+      mailboxes.isLoading ||
+      mailboxes.isError ||
+      !mailbox ||
+      mailboxes.data?.mailboxes.length !== 1
+    ) {
+      setAiEntryError(true);
+      return;
+    }
+    const current = getConversation();
+    const spec = startupConfig.data?.modelSpecs?.list?.find(
+      (entry) => entry.name === current?.spec,
+    );
+    if (
+      user?.provider !== 'leaf' ||
+      ((resolveModelSpecEndpoint(spec) ?? current?.endpoint) !== EModelEndpoint.agents &&
+        !isPrivateEmailOpenAISelection(user.provider, startupConfig.data?.modelSpecs, current))
+    ) {
+      setAiEntryError(true);
+      return;
+    }
+    const chatProjectId = current?.chatProjectId ?? selectedProjectId;
+    if (!chatProjectId) {
+      setProjectSession(session);
+      return;
+    }
+    setProjectSession(null);
+    setAiEntryError(false);
+    newConversation({
+      privateEmailIntent: session,
+      buildDefault: false,
+      template: {
+        conversationId: String(Constants.NEW_CONVO),
+        endpoint: current?.endpoint,
+        endpointType: current?.endpointType,
+        model: current?.model,
+        agent_id: current?.agent_id,
+        spec: current?.spec,
+        chatProjectId,
+      },
+    });
+  };
 
   useEffect(() => {
     setFrameState({ status: 'loading' });
@@ -404,41 +459,7 @@ function EmailWorkspaceContent() {
             mailboxes.data?.mailboxes.length !== 1
           }
           onClick={() => {
-            const session = captureLeafSession(userId);
-            if (!isLeafSessionCurrent(session)) {
-              setAiEntryError(true);
-              return;
-            }
-            const current = getConversation();
-            const spec = startupConfig.data?.modelSpecs?.list?.find(
-              (entry) => entry.name === current?.spec,
-            );
-            if (
-              user?.provider !== 'leaf' ||
-              ((resolveModelSpecEndpoint(spec) ?? current?.endpoint) !== EModelEndpoint.agents &&
-                !isPrivateEmailOpenAISelection(
-                  user.provider,
-                  startupConfig.data?.modelSpecs,
-                  current,
-                ))
-            ) {
-              setAiEntryError(true);
-              return;
-            }
-            setAiEntryError(false);
-            newConversation({
-              privateEmailIntent: session,
-              buildDefault: false,
-              template: {
-                conversationId: String(Constants.NEW_CONVO),
-                endpoint: current?.endpoint,
-                endpointType: current?.endpointType,
-                model: current?.model,
-                agent_id: current?.agent_id,
-                spec: current?.spec,
-                chatProjectId: current?.chatProjectId,
-              },
-            });
+            startEmailAI();
           }}
         >
           {localize('com_ui_email_ai_chat')}
@@ -450,6 +471,14 @@ function EmailWorkspaceContent() {
         </p>
       )}
       {content}
+      {projectSession && projectSession.accountId === userId && isAuthenticated && (
+        <EmailProjects
+          key={`${projectSession.accountId}:${projectSession.generation}`}
+          session={projectSession}
+          onClose={() => setProjectSession(null)}
+          onSelect={(projectId) => startEmailAI(projectId, projectSession)}
+        />
+      )}
       {settingsOpen && (
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} initialTab="email" />
       )}

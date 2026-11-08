@@ -1305,3 +1305,9 @@ describe('Error — agent handoffs within a row', () => {
     expect(document.body.textContent).not.toContain('Google');
   });
 });
+
+it('localizes the missing private Email project without showing backend details', () => {
+  renderError({ code: 'EMAIL_PROJECT_REQUIRED', error: 'internal diagnostic' });
+  expect(screen.getByText(catalog.com_ui_email_project_required)).toBeInTheDocument();
+  expect(screen.queryByText('internal diagnostic')).not.toBeInTheDocument();
+});
