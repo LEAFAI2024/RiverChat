@@ -150,8 +150,8 @@ describe('system-owned Wiki application form sync', () => {
     const { sync, queries } = createFixture();
 
     await expect(sync.dueGroups(['764'])).resolves.toEqual([]);
-    expect(queries.at(-1)?.sql).toContain('m.group_id=ANY($4::text[])');
-    expect(queries.at(-1)?.values).toEqual([
+    expect(queries[queries.length - 1]?.sql).toContain('m.group_id=ANY($4::text[])');
+    expect(queries[queries.length - 1]?.values).toEqual([
       'tenant-1',
       expect.any(Number),
       expect.any(Number),
@@ -159,7 +159,7 @@ describe('system-owned Wiki application form sync', () => {
     ]);
 
     await expect(sync.dueGroups([])).resolves.toEqual([]);
-    expect(queries.at(-1)?.values?.[3]).toEqual([]);
+    expect(queries[queries.length - 1]?.values?.[3]).toEqual([]);
     await expect(sync.dueGroups(['0'])).rejects.toMatchObject({ code: 'INVALID_WIKI_GROUP' });
   });
 
