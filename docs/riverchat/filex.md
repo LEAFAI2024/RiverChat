@@ -1,9 +1,9 @@
-# FileX read integration
+# FileX integration
 
 Status: the native Explorer list and assistant search/text/PDF reads have been deployed
-and verified in visible Chrome for the first Hillcrest employee binding. Host preview
-integration is being corrected against the published custom-event envelope; it requires
-a new deployed Chrome acceptance check. Other employees/companies are not yet verified.
+and verified in visible Chrome for the first Hillcrest employee binding. Default Open,
+host PDF preview, mobile return, repeated Refresh and split panes have also been verified.
+Other employees/companies and the upload candidate below are not yet browser-accepted.
 
 ## Entry and authority
 
@@ -15,8 +15,8 @@ policy, and current LEAF project membership. The existing persisted `NEXTCLOUD_F
 permission identifier remains in use for FileX so saved user permissions are preserved;
 it does not activate a Nextcloud provider. Company Email configuration is not involved.
 
-These endpoints are read-only. They do not implement FileX account administration, upload,
-write, sharing or sync. Those operations are not implied by a successful file read.
+The entries/content/native endpoints remain read-only. Upload is a separate host action;
+account administration, sharing and sync are not implied by a successful file read.
 
 ## Native Explorer candidate
 
@@ -58,7 +58,7 @@ verification before provisioning.
 ## Server configuration
 
 The top-level `filex` configuration has `requestTimeoutMs`, `maxDirectoryResponseBytes`,
-`maxFileBytes`, `allowedAddresses`, and `resources`. Each resource requires:
+`maxFileBytes`, `maxUploadRequestBytes`, `allowedAddresses`, and `resources`. Each resource requires:
 
 | Field         | Source                                                              |
 | ------------- | ------------------------------------------------------------------- |
@@ -98,3 +98,42 @@ The XML parser remains required by DOCX extraction and SAML; it is not an obsole
 
 Versioned provider source: [FileX v0.59 integration guide](https://github.com/BRF-Tech/filex/blob/v0.59.0/docs/INTEGRATION.md)
 and [HTTP contract](https://github.com/BRF-Tech/filex/blob/v0.59.0/docs/BACKEND.md).
+
+## Host upload candidate
+
+The native file table stays in place. A host Upload file dialog is offered only after an
+independent `GET /api/filex/upload-capability?projectId=&resourceId=` verifies the employee's
+upload identity and `files.create` at the configured company documents root. This query does
+not hold up read-session loading. Disabled configuration/permission returns `status:disabled`;
+operational failure is a non-success response and a separate visible upload error.
+
+Provision an optional per-employee `identities[].uploadTokenEnv` only after verifying a
+FileX user role, editor grant at that root and a distinct root-confined read/write token.
+Never use the read credential for writes, share a credential between employee bindings, or
+grant admin/delete privileges for upload. Native browsing and assistant tools keep `tokenEnv`.
+Missing/invalid upload credentials never silently acquire read credentials instead.
+
+`POST /api/filex/upload?projectId=&resourceId=` accepts one multipart `file[]` and `name[]`.
+The destination is the bound project documents root, not a caller-supplied path or the
+Explorer's currently navigated subfolder. The dialog states that destination. Identity,
+membership, binding revision and folder permission are checked before body buffering;
+authority is checked again before forwarding the write. File bytes are bounded by
+`maxFileBytes` (default10MiB); the full multipart request is separately bounded by
+`maxUploadRequestBytes` (default16MiB). Keep request limits above the file limit plus form
+overhead and align proxy limits/timeouts with these settings.
+
+The supported provider operation is synchronous `manager?action=upload` with `expect=none`.
+Only HTTP200, a validated listing containing the exact destination, and a byte-for-byte
+SHA256/size readback produce the host receipt `{name,path,size,sha256}`. Raw provider response
+fields/diagnostics are not forwarded. An accepted/pending202 is not completion.
+
+No automatic write retry or overwrite is performed. Stop/leave aborts the HTTP transfer and
+upstream request, but cancellation or failed verification can occur after storage accepted
+the file. The UI explicitly marks the result unconfirmed, refreshes with a fresh request,
+and asks the user to check before retrying. It never claims cancellation removed a stored file.
+
+FileX0.59 native staged-upload polling can finish after repeated polling failures and its
+small-upload cancellation does not abort. The host therefore narrows the Explorer through
+official `permissions`/`permissionsByFolder`, and exposes no native write/staged/ops proxy.
+There is no vendor fork. Native Space/context Preview and live-update tickets remain separate
+unverified/unsupported paths; deploying FileX remotely does not itself add those proxy routes.

@@ -846,5 +846,9 @@ export const filexNativeSession = (projectId: string) =>
   `${BASE_URL}/api/filex/native-session?projectId=${encodeURIComponent(projectId)}`;
 export const filexNativeBase = (projectId: string) =>
   `${BASE_URL}/api/filex/native/${encodeURIComponent(projectId)}`;
+export const filexUpload = (projectId: string, resourceId: string) =>
+  `${BASE_URL}/api/filex/upload?projectId=${encodeURIComponent(projectId)}&resourceId=${encodeURIComponent(resourceId)}`;
+export const filexUploadCapability = (projectId: string, resourceId: string) =>
+  `${BASE_URL}/api/filex/upload-capability?projectId=${encodeURIComponent(projectId)}&resourceId=${encodeURIComponent(resourceId)}`;
 export const filexContent = (projectId: string, path: string, resourceId: string) =>
   `${BASE_URL}/api/filex/content?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}&resourceId=${encodeURIComponent(resourceId)}`;

@@ -1,5 +1,5 @@
 import type { AxiosResponse } from 'axios';
-import type { FilexNativeSession } from './filex';
+import type { FilexNativeSession, FilexUploadReceipt, FilexUploadCapability } from './filex';
 export { getActionLog } from './actionLog';
 
 import type {
@@ -2519,6 +2519,24 @@ export function listFilexFiles(projectId: string, path = ''): Promise<FilexFiles
 }
 export function getFilexNativeSession(projectId: string): Promise<FilexNativeSession> {
   return request.get(endpoints.filexNativeSession(projectId));
+}
+export function getFilexUploadCapability(
+  projectId: string,
+  resourceId: string,
+  signal?: AbortSignal,
+): Promise<FilexUploadCapability> {
+  return request.get(endpoints.filexUploadCapability(projectId, resourceId), { signal });
+}
+export function uploadFilexFile(
+  projectId: string,
+  resourceId: string,
+  file: File,
+  signal: AbortSignal,
+): Promise<FilexUploadReceipt> {
+  const form = new FormData();
+  form.append('file[]', file);
+  form.append('name[]', file.name);
+  return request.postMultiPart(endpoints.filexUpload(projectId, resourceId), form, { signal });
 }
 export function getFilexFileContent(
   projectId: string,

@@ -4336,12 +4336,13 @@ export const configSchema = z.object({
     })),
   notebook: notebookConfigSchema,
   workspace: workspaceConfigSchema.default(() => workspaceConfigSchema.parse({})),
-  /** Read-only FileX folder bindings; credentials remain on the server. */
+  /** FileX folder bindings; credentials remain on the server. */
   filex: z
     .object({
       requestTimeoutMs: z.number().int().min(1_000).max(60_000).default(15_000),
       maxDirectoryResponseBytes: z.number().int().min(65_536).max(8_388_608).default(2_097_152),
       maxFileBytes: z.number().int().min(65_536).max(52_428_800).default(10_485_760),
+      maxUploadRequestBytes: z.number().int().min(65_536).max(67_108_864).default(16_777_216),
       maxToolResultChars: z.number().int().min(256).max(262_144).default(64_000),
       allowedAddresses: z.array(z.string()).default([]),
       resources: z
@@ -4363,18 +4364,26 @@ export const configSchema = z.object({
                       riverUserId: z.string().min(1),
                       filexUserId: z.number().int().positive().safe(),
                       tokenEnv: z.string().regex(/^FILEX_[A-Z0-9_]+$/),
+                      uploadTokenEnv: z
+                        .string()
+                        .regex(/^FILEX_[A-Z0-9_]+$/)
+                        .optional(),
                     })
                     .strict(),
                 )
                 .min(1)
                 .superRefine((identities, ctx) => {
+                  const credentials = identities.flatMap((identity) =>
+                    identity.uploadTokenEnv
+                      ? [identity.tokenEnv, identity.uploadTokenEnv]
+                      : [identity.tokenEnv],
+                  );
                   if (
                     new Set(identities.map((identity) => identity.riverUserId)).size !==
                       identities.length ||
                     new Set(identities.map((identity) => identity.filexUserId)).size !==
                       identities.length ||
-                    new Set(identities.map((identity) => identity.tokenEnv)).size !==
-                      identities.length
+                    new Set(credentials).size !== credentials.length
                   )
                     ctx.addIssue({
                       code: z.ZodIssueCode.custom,

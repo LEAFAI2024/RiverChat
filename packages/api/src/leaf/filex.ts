@@ -106,7 +106,16 @@ export class FilexAccessError extends Error {
 export interface FilexSession {
   resource: FilexConfig['resources'][number];
   config: FilexConfig;
-  request: (endpoint: string, params?: Record<string, string>) => Promise<globalThis.Response>;
+  request: (
+    endpoint: string,
+    params?: Record<string, string>,
+    upload?: {
+      method: 'GET' | 'POST';
+      body?: BodyInit;
+      contentType?: string;
+      signal?: AbortSignal;
+    },
+  ) => Promise<globalThis.Response>;
   revalidate: () => Promise<void>;
 }
 
@@ -118,7 +127,10 @@ export type FilexAccess = <T>(
 ) => Promise<T>;
 
 /** The caller supplies the authenticated request; model inputs never supply identity or credentials. */
-export function createFilexAccess(deps: FilexDependencies): FilexAccess {
+export function createFilexAccess(
+  deps: FilexDependencies,
+  purpose: 'read' | 'upload' = 'read',
+): FilexAccess {
   async function authorized(req: FilexActorRequest, groupId: string) {
     const actorId = req.user?._id?.toString();
     const tenantId = req.user?.tenantId;
@@ -158,7 +170,9 @@ export function createFilexAccess(deps: FilexDependencies): FilexAccess {
       );
       if (!binding) throw new FilexAccessError('FILEX_IDENTITY_UNASSIGNED', 403);
       rootParts(resource.rootPath);
-      const token = deps.getSecret(binding.tokenEnv);
+      const tokenEnv = purpose === 'upload' ? binding.uploadTokenEnv : binding.tokenEnv;
+      if (!tokenEnv) throw new FilexAccessError('FILEX_UPLOAD_DISABLED', 403);
+      const token = deps.getSecret(tokenEnv);
       if (!token || hasControlCharacters(token)) throw new Error('FILEX_CREDENTIAL_MISSING');
       const base = new URL(resource.serverUrl);
       if (base.username || base.password || base.search || base.hash)
@@ -172,14 +186,24 @@ export function createFilexAccess(deps: FilexDependencies): FilexAccess {
       dispatcher = new Agent({
         connect: createSSRFSafeUndiciConnect(config.allowedAddresses, port),
       });
-      const request = async (endpoint: string, params?: Record<string, string>) => {
+      const request: FilexSession['request'] = async (endpoint, params, upload) => {
+        if (upload && upload.method !== 'GET' && purpose !== 'upload')
+          throw new FilexAccessError('FILEX_OPERATION_NOT_ALLOWED', 403);
+        if (upload) await revalidate();
         const url = new URL(`${base.pathname.replace(/\/$/, '')}${endpoint}`, base.origin);
         for (const [key, value] of Object.entries(params ?? {})) url.searchParams.set(key, value);
         return (deps.fetcher ?? fetch)(url, {
-          method: 'GET',
+          method: upload?.method ?? 'GET',
+          body: upload?.body,
           redirect: 'error',
-          signal: AbortSignal.timeout(config.requestTimeoutMs),
-          headers: { Authorization: `Bearer ${token}`, 'X-Filex-Root': resource.rootPath },
+          signal: upload?.signal
+            ? AbortSignal.any([upload.signal, AbortSignal.timeout(config.requestTimeoutMs)])
+            : AbortSignal.timeout(config.requestTimeoutMs),
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'X-Filex-Root': resource.rootPath,
+            ...(upload?.contentType ? { 'Content-Type': upload.contentType } : {}),
+          },
           dispatcher,
         } as RequestInit & { dispatcher: Agent });
       };
@@ -194,6 +218,8 @@ export function createFilexAccess(deps: FilexDependencies): FilexAccess {
       );
       if (identity.realm !== resource.realm || identity.user.id !== binding.filexUserId)
         throw new Error('FILEX_REALM_MISMATCH');
+      if (purpose === 'upload' && identity.user.role !== 'user')
+        throw new FilexAccessError('FILEX_UPLOAD_DENIED', 403);
 
       const revalidate = async (): Promise<void> => {
         if (!(await authorized(req, groupId)))
@@ -202,7 +228,7 @@ export function createFilexAccess(deps: FilexDependencies): FilexAccess {
         if (
           !latest ||
           JSON.stringify(latest) !== JSON.stringify(resource) ||
-          deps.getSecret(binding.tokenEnv) !== token
+          deps.getSecret(tokenEnv) !== token
         )
           throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
       };

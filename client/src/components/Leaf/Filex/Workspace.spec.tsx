@@ -88,6 +88,7 @@ beforeEach(() => {
     rootPath: 'Documents://764',
     displayName: 'Documents',
   });
+  jest.spyOn(dataService, 'getFilexUploadCapability').mockResolvedValue({ status: 'disabled' });
 });
 afterEach(() => jest.restoreAllMocks());
 
@@ -109,10 +110,49 @@ it('keeps the captured native token getter current after host JWT refresh and le
   expect(capturedGetter()).toBe('refreshed-host-jwt');
   expect(config.apiBase).toBeUndefined();
   expect(config.opsList).toBeUndefined();
+  expect(config.uploadBegin).toBeUndefined();
+  expect(config.opsShow).toBeUndefined();
   expect(config.pathPersist).toBe('none');
   expect(config.multiStorageRoot).toBe(true);
   expect(config.openInHost).toBe(true);
   expect(config.endpoint).toContain('/api/filex/native/764/api/files/manager');
+});
+
+it('offers the verified host upload action without enabling native staged upload', async () => {
+  jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
+    status: 'ready',
+    resourceId: 'company:1',
+    maxUploadBytes: 10485760,
+  });
+  mount();
+  await screen.findByTestId('native-filex');
+  expect(configuration().uploadBegin).toBeUndefined();
+  expect(configuration().opsShow).toBeUndefined();
+  expect(configuration().permissions).toEqual(['files.download']);
+  expect(await screen.findByRole('button', { name: 'com_ui_filex_upload' })).toBeInTheDocument();
+});
+
+it('does not delay the native file view while the separate upload permission check is pending', async () => {
+  jest
+    .mocked(dataService.getFilexUploadCapability)
+    .mockImplementation(
+      (_group, _resource, signal) =>
+        new Promise((_resolve, reject) =>
+          signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }),
+        ),
+    );
+  mount();
+  await screen.findByTestId('native-filex');
+  expect(screen.queryByRole('button', { name: 'com_ui_filex_upload' })).not.toBeInTheDocument();
+});
+
+it('shows a separate upload failure while preserving the readable file view', async () => {
+  jest
+    .mocked(dataService.getFilexUploadCapability)
+    .mockRejectedValue(new Error('write unavailable'));
+  mount();
+  await screen.findByText('com_ui_filex_upload_unavailable');
+  expect(screen.getByTestId('native-filex')).toBeInTheDocument();
 });
 
 it('uses the authenticated host preview for a file in the bound root', async () => {

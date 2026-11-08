@@ -9,6 +9,7 @@ import type { FileSelection } from './Preview';
 import { useLeafContext, useLeafConversationRoom } from '~/data-provider/Leaf/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
 import Preview from './Preview';
+import Upload from './Upload';
 
 /** Native FileX UI, backed by RiverChat authentication and the employee's confined credential. */
 export default function FilexWorkspace() {
@@ -57,6 +58,18 @@ export default function FilexWorkspace() {
       refetchOnWindowFocus: true,
     },
   );
+  const uploadCapability = useQuery(
+    [QueryKeys.filexUploadCapability, user?.id, groupId, session.data?.resourceId],
+    ({ signal }) => {
+      if (!groupId || !session.data) throw new Error('FILEX_GROUP_REQUIRED');
+      return dataService.getFilexUploadCapability(groupId, session.data.resourceId, signal);
+    },
+    {
+      enabled: !!session.data && ready && !context.locked && !context.isError,
+      retry: false,
+      cacheTime: 0,
+    },
+  );
   const config = useMemo<ExplorerConfig | undefined>(() => {
     if (!session.data || !groupId || !token || !user) return undefined;
     const base = filexNativeBase(groupId);
@@ -67,6 +80,9 @@ export default function FilexWorkspace() {
       limits: `${base}/api/files/limits`,
       me: `${base}/api/auth/me`,
       pdfPreview: `${base}/api/files/pdf`,
+      // Native 0.59 upload polling/cancellation is not reliable; the host verifies writes.
+      permissions: ['files.download'],
+      permissionsByFolder: [],
       // This is the host's first-party JWT. FileX credentials stay behind the proxy.
       auth: {
         kind: 'bearer',
@@ -151,17 +167,34 @@ export default function FilexWorkspace() {
         </Button>
       </Alert>
     );
-  if (!config)
+  if (!config || !user)
     return (
       <p role="status" className="p-4">
         {localize('com_ui_loading')}
       </p>
     );
   return (
-    <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {uploadCapability.isError && (
+        <Alert variant="error" className="m-4">
+          {localize('com_ui_filex_upload_unavailable')}
+        </Alert>
+      )}
+      {session.data &&
+        uploadCapability.data?.status === 'ready' &&
+        uploadCapability.data.resourceId === session.data.resourceId && (
+          <Upload
+            key={`${user.id}:${groupId}:${session.data.resourceId}`}
+            userId={user.id}
+            projectId={groupId}
+            session={session.data}
+            maxUploadBytes={uploadCapability.data.maxUploadBytes}
+            onRefresh={() => setMount((value) => value + 1)}
+          />
+        )}
       <FileManager
         key={`${user?.id}:${groupId}:${session.data?.resourceId}:${mount}`}
-        className="block h-full w-full"
+        className="block min-h-0 w-full flex-1"
         ref={(element) => {
           if (element) Object.assign(element, { config });
         }}

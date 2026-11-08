@@ -118,6 +118,7 @@ export enum QueryKeys {
   adminCompanyMailboxes = 'adminCompanyMailboxes',
   filexFiles = 'filexFiles',
   filexNativeSession = 'filexNativeSession',
+  filexUploadCapability = 'filexUploadCapability',
   conversationTags = 'conversationTags',
   health = 'health',
   userTerms = 'userTerms',
@@ -179,6 +180,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  filexUpload = 'filexUpload',
   whatsappDeleteMessage = 'whatsappDeleteMessage',
   whatsappDismissFailedSend = 'whatsappDismissFailedSend',
   resolveLeafSpecialConversation = 'resolveLeafSpecialConversation',

@@ -5,6 +5,21 @@ export interface FilexNativeSession {
   displayName: string;
 }
 
+export type FilexUploadCapability =
+  | { status: 'disabled' }
+  | {
+      status: 'ready';
+      resourceId: string;
+      maxUploadBytes: number;
+    };
+
+export interface FilexUploadReceipt {
+  name: string;
+  path: string;
+  size: number;
+  sha256: string;
+}
+
 export interface FilexFileEntry {
   name: string;
   path: string;
