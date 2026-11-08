@@ -376,6 +376,12 @@ test('reports incomplete captured work orders when there are no matches', async 
 test.each([
   ['Aaron Tan', 'aaron'],
   ['林小明', '林'],
+  ['賴珍慧', '賴'],
+  ['Ａａｒｏｎ Tan', 'Aaron'],
+  ['Aaron Tan', 'Ａａｒｏｎ'],
+  ['Aaron Tan', '60123456789'],
+  ['Aaron Tan', '+60 (12) 345-6789'],
+  ['Aaron Tan', '６０１２３４５６７８９'],
 ])('finds contact %s by %s and attaches its exact group reference', async (legalName, query) => {
   mockContacts.mockReturnValue({
     data: {
@@ -386,7 +392,7 @@ test.each([
           leafUserId: '162088',
           legalName,
           email: 'aaron@example.test',
-          phone: '+60123456789',
+          phone: '+60 (12) 345-6789',
           roles: [{ name: 'Leaf Staff' }],
         },
       ],
@@ -405,7 +411,8 @@ test.each([
   );
 });
 
-test('shows loading, empty, and error states for contact search', () => {
+test('shows loading, empty, and retryable error states for contact search', () => {
+  const retry = jest.fn();
   mockContacts.mockReturnValue({ isLoading: true });
   setup();
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_contacts' }));
@@ -418,10 +425,17 @@ test('shows loading, empty, and error states for contact search', () => {
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_search_no_results');
   expect(screen.getByText('com_ui_contacts_community_bounded 100')).toBeVisible();
 
-  mockContacts.mockReturnValue({ error: new Error('contact read failed'), isLoading: false });
+  mockContacts.mockReturnValue({
+    error: new Error('contact read failed'),
+    isLoading: false,
+    retry,
+  });
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_tasks' }));
   fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_contacts' }));
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_search_failed');
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  expect(retry).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('searchbox')).toHaveValue('aaron');
 });
 
 test('requires an explicit action before syncing a missing contact snapshot', () => {

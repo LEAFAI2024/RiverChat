@@ -677,18 +677,22 @@ function ContactResults({
 }) {
   const localize = useLocalize();
   const contacts = useCommunityContacts(userId, groupId ?? '');
-  const term = query.trim().toLocaleLowerCase();
+  const term = query.trim().normalize('NFKC').toLocaleLowerCase();
+  const phoneTerm = /^[+\d\s().-]+$/.test(term) ? term.replace(/\D/g, '') : '';
   const matches = useMemo(
     () =>
-      (contacts.data?.items ?? []).filter((contact) =>
-        [
-          contact.legalName,
-          contact.email,
-          contact.phone,
-          ...contact.roles.map((role) => role.name),
-        ].some((value) => value?.toLocaleLowerCase().includes(term)),
+      (contacts.data?.items ?? []).filter(
+        (contact) =>
+          [
+            contact.legalName,
+            contact.email,
+            contact.phone,
+            ...contact.roles.map((role) => role.name),
+          ].some((value) => value?.normalize('NFKC').toLocaleLowerCase().includes(term)) ||
+          (phoneTerm.length > 0 &&
+            contact.phone?.normalize('NFKC').replace(/\D/g, '').includes(phoneTerm) === true),
       ),
-    [contacts.data?.items, term],
+    [contacts.data?.items, term, phoneTerm],
   );
   if (!groupId)
     return (
@@ -746,9 +750,14 @@ function ContactResults({
     );
   if (contacts.error)
     return (
-      <p role="alert" className="p-4 text-sm">
-        {localize('com_ui_leaf_search_failed')}
-      </p>
+      <div className="space-y-2 p-4">
+        <p role="alert" className="text-sm">
+          {localize('com_ui_leaf_search_failed')}
+        </p>
+        <Button variant="outline" size="sm" onClick={() => void contacts.retry()}>
+          {localize('com_ui_retry')}
+        </Button>
+      </div>
     );
   const snapshotScope = contacts.data && (
     <p className="text-text-secondary px-3 py-2 text-xs">
