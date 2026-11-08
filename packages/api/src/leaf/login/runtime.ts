@@ -1391,7 +1391,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           !reportConfigured &&
           isLeafReportSourceApiConfigured({
             serviceUrl: reportConfig.serviceUrl,
-            enabled: options.env.LEAF_REPORT_GENERATION_SOURCE_API !== 'false',
+            nodeEnv: options.env.NODE_ENV,
+            enabled: options.env.LEAF_REPORT_GENERATION_SOURCE_API === 'true',
+            localOnly: options.env.LEAF_REPORT_GENERATION_SOURCE_API_LOCAL_ONLY === 'true',
+            publicOrigin: options.env.LEAF_PUBLIC_ORIGIN,
           });
         if (reportConfigured || useReportSourceApi) {
           const authorizeReport = async (groupId: string) => {

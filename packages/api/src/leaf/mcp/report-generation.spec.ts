@@ -41,9 +41,27 @@ test('enables the company date-range API only at its exact source origin', () =>
   const enabled = {
     serviceUrl: 'http://54.218.143.104:8081',
     enabled: true,
+    nodeEnv: 'test',
   };
   expect(isLeafReportSourceApiConfigured(enabled)).toBe(true);
   expect(isLeafReportSourceApiConfigured({ ...enabled, enabled: false })).toBe(false);
+  expect(isLeafReportSourceApiConfigured({ ...enabled, nodeEnv: 'production' })).toBe(false);
+  expect(
+    isLeafReportSourceApiConfigured({
+      ...enabled,
+      nodeEnv: 'production',
+      localOnly: true,
+      publicOrigin: 'http://127.0.0.1',
+    }),
+  ).toBe(true);
+  expect(
+    isLeafReportSourceApiConfigured({
+      ...enabled,
+      nodeEnv: 'production',
+      localOnly: true,
+      publicOrigin: 'https://reports.example.com',
+    }),
+  ).toBe(false);
   expect(
     isLeafReportSourceApiConfigured({
       ...enabled,

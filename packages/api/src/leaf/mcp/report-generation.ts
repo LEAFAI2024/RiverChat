@@ -157,9 +157,33 @@ export function isLeafReportGenerationConfigured(config: {
 
 export function isLeafReportSourceApiConfigured(config: {
   serviceUrl?: string;
+  nodeEnv?: string;
   enabled?: boolean;
+  localOnly?: boolean;
+  publicOrigin?: string;
 }): config is { serviceUrl: string; enabled: true } {
   if (!config.serviceUrl || config.enabled !== true) {
+    return false;
+  }
+  if (config.nodeEnv === 'development' || config.nodeEnv === 'test') {
+    // Explicitly enabled local/test runs may use the pinned company source API.
+  } else if (config.nodeEnv === 'production' && config.localOnly === true) {
+    try {
+      const publicOrigin = new URL(config.publicOrigin ?? '');
+      if (
+        !['localhost', '127.0.0.1', '[::1]'].includes(publicOrigin.hostname) ||
+        publicOrigin.username ||
+        publicOrigin.password ||
+        publicOrigin.pathname !== '/' ||
+        publicOrigin.search ||
+        publicOrigin.hash
+      ) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  } else {
     return false;
   }
   try {

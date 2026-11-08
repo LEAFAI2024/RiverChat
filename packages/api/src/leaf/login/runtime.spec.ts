@@ -231,6 +231,7 @@ async function createWorkRuntimeFixture(
     companyRefreshError?: Error;
     workSourceEnabled?: boolean;
     reportSourceApiEnabled?: boolean;
+    reportSourceApiLocalOnly?: boolean;
     reportSourceApiUrl?: string;
     nodeEnv?: string;
     hubDiscovery?: {
@@ -497,6 +498,9 @@ async function createWorkRuntimeFixture(
     ...(options.reportSourceApiEnabled
       ? {
           LEAF_REPORT_GENERATION_SOURCE_API: 'true',
+          ...(options.reportSourceApiLocalOnly
+            ? { LEAF_REPORT_GENERATION_SOURCE_API_LOCAL_ONLY: 'true' }
+            : {}),
           ...(options.reportSourceApiUrl
             ? { LEAF_REPORT_GENERATION_URL: options.reportSourceApiUrl }
             : {}),
@@ -653,6 +657,7 @@ describe('report generation source API runtime configuration', () => {
       hubDiscovery: { workOrderReadAllowed: true },
       reportSourceApiEnabled: true,
       reportSourceApiUrl: 'http://54.218.143.104:8081',
+      reportSourceApiLocalOnly: true,
       nodeEnv: 'production',
     });
     try {
@@ -667,10 +672,24 @@ describe('report generation source API runtime configuration', () => {
     const fixture = await createWorkRuntimeFixture(() => true, {
       hubDiscovery: { workOrderReadAllowed: true },
       reportSourceApiEnabled: true,
+      reportSourceApiLocalOnly: true,
     });
     try {
       const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
       expect(tools.some(({ name }) => name === 'leaf_generate_report')).toBe(true);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('does not register the source API in production without local-only configuration', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      hubDiscovery: { workOrderReadAllowed: true },
+      reportSourceApiEnabled: true,
+    });
+    try {
+      const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
+      expect(tools.some(({ name }) => name === 'leaf_generate_report')).toBe(false);
     } finally {
       await fixture.dispose();
     }
