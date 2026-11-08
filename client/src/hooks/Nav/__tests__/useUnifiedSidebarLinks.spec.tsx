@@ -105,7 +105,8 @@ it('shows email and file links from their separate role access', () => {
 
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
   expect(result.current.map(({ id }) => id)).toContain('leaf-email');
-  expect(result.current.map(({ id }) => id)).toContain('nextcloud-files');
+  expect(result.current.map(({ id }) => id)).toContain('filex-files');
+  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-files');
   expect(result.current.map(({ id }) => id)).toContain('nextcloud-calendar');
   expect(result.current.find(({ id }) => id === 'leaf-email')?.title).toBe('com_ui_email_title');
   result.current.find(({ id }) => id === 'leaf-email')?.onClick?.();
@@ -123,7 +124,8 @@ it('shows email and file links from their separate role access', () => {
   mockAuthContext.mockReturnValue(updatedAuth);
   rerender();
   expect(result.current.map(({ id }) => id)).not.toContain('leaf-email');
-  expect(result.current.map(({ id }) => id)).toContain('nextcloud-files');
+  expect(result.current.map(({ id }) => id)).toContain('filex-files');
+  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-files');
 });
 
 it('shows Email to authenticated customers when Roundcube is configured, independent of role access', () => {

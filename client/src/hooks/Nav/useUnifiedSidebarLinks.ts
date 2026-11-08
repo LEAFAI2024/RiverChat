@@ -151,13 +151,6 @@ export default function useUnifiedSidebarLinks() {
               id: 'filex-files',
               onClick: () => navigate('/files'),
             } satisfies NavLink,
-            {
-              title: 'com_ui_nextcloud_files',
-              label: '',
-              icon: Files,
-              id: 'nextcloud-files',
-              onClick: () => navigate('/nextcloud/files'),
-            } satisfies NavLink,
           ]
         : []),
       ...(hasNextcloudCalendarAccess && canReadNextcloudCalendar
