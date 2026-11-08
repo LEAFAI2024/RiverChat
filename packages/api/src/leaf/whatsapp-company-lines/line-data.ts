@@ -462,6 +462,23 @@ export class WhatsAppCompanyLineDataStore {
          RETURNING stored.chat_id,stored.message_id,stored.source_cursor`,
         [...values, source.sourceCursor, JSON.stringify(source.removals)],
       );
+      const removedAliases = source.aliasRemovals?.length
+        ? await client.query<{
+            chat_id: string;
+            message_id: string;
+            source_cursor: string | number;
+          }>(
+            `UPDATE leaf_whatsapp_company.messages AS stored
+             SET removed=true,payload=NULL,source_timestamp=NULL,
+               source_cursor=$4,updated_at=clock_timestamp()
+             FROM jsonb_to_recordset($5::jsonb) AS r("chatId" text,"messageId" text)
+             WHERE stored.tenant_id=$1 AND stored.line_id=$2 AND stored.identity_generation=$3
+               AND stored.chat_id=r."chatId" AND stored.message_id=r."messageId"
+               AND (NOT stored.removed OR stored.payload IS NOT NULL OR stored.source_timestamp IS NOT NULL)
+             RETURNING stored.chat_id,stored.message_id,stored.source_cursor`,
+            [...values, source.sourceCursor, JSON.stringify(source.aliasRemovals)],
+          )
+        : undefined;
       const changedMessages = await client.query<{
         chat_id: string;
         message_id: string;
@@ -484,7 +501,7 @@ export class WhatsAppCompanyLineDataStore {
       );
 
       const removalObservedAt = new Date().toISOString();
-      for (const removed of removedMessages.rows) {
+      for (const removed of [...removedMessages.rows, ...(removedAliases?.rows ?? [])]) {
         const sourceId = JSON.stringify([removed.chat_id, removed.message_id]);
         await enqueueCapturedWork(
           client,
@@ -568,7 +585,7 @@ export class WhatsAppCompanyLineDataStore {
         [...values, JSON.stringify(source.messages)],
       );
 
-      if (source.removals.length > 0) {
+      if (source.removals.length > 0 || removedAliases?.rows.length) {
         await client.query(
           `DELETE FROM leaf_whatsapp_company.contacts AS contact
            USING (
@@ -587,7 +604,16 @@ export class WhatsAppCompanyLineDataStore {
                    THEN NULLIF(active.payload->>'senderId','')
                    ELSE active.payload->>'chatId' END = contact.contact_id
              )`,
-          [...values, JSON.stringify(source.removals)],
+          [
+            ...values,
+            JSON.stringify([
+              ...source.removals,
+              ...(removedAliases?.rows ?? []).map((row) => ({
+                chatId: row.chat_id,
+                messageId: row.message_id,
+              })),
+            ]),
+          ],
         );
       }
 

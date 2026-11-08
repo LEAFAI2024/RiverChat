@@ -10,10 +10,12 @@ ENV GOMAXPROCS=2
 RUN go mod download
 COPY wacli-protocol.patch /tmp/wacli-protocol.patch
 COPY wacli-protocol_test.go /src/internal/wa/riverchat_protocol_test.go
-RUN git apply --check /tmp/wacli-protocol.patch && git apply /tmp/wacli-protocol.patch
+RUN git apply --check --unidiff-zero /tmp/wacli-protocol.patch && git apply --unidiff-zero /tmp/wacli-protocol.patch
 RUN CGO_ENABLED=1 CGO_CFLAGS="-Wno-error=missing-braces" go test -tags sqlite_fts5 ./internal/wa -count=1
 COPY wacli-revoke-integration_test.go /src/internal/app/riverchat_revoke_integration_test.go
 RUN CGO_ENABLED=1 CGO_CFLAGS="-Wno-error=missing-braces" go test -tags sqlite_fts5 ./internal/app -run '^TestRiverChatIncomingRevokeStoredInReceiverChat$' -count=1
+COPY wacli-identity_test.go /src/internal/store/riverchat_identity_test.go
+RUN CGO_ENABLED=1 CGO_CFLAGS="-Wno-error=missing-braces" go test -tags sqlite_fts5 ./internal/store -run '^TestRiverChatMigration' -count=1
 RUN CGO_ENABLED=1 CGO_CFLAGS="-Wno-error=missing-braces" GOOS=linux \
     go build -p 2 -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o /out/wacli ./cmd/wacli
 

@@ -21,6 +21,33 @@ function sourceBatch(message: WhatsAppMessage): WhatsAppSourceBatch {
 }
 
 describe('WhatsApp source ownership and batch validation', () => {
+  test('accepts aliases only for a matching PN/LID source removal', () => {
+    const phone = '12025550123@s.whatsapp.net';
+    const lid = '123456789@lid';
+    const entry = { messages: [], removals: [{ chatId: phone, messageId: 'm1' }], sourceCursor: 0 };
+    expect(
+      validateWhatsAppSourceBatch({
+        ...entry,
+        aliasRemovals: [{ chatId: lid, messageId: 'm1' }],
+      }).aliasRemovals,
+    ).toEqual([{ chatId: lid, messageId: 'm1' }]);
+    for (const alias of [
+      { chatId: lid, messageId: 'other' },
+      { chatId: phone, messageId: 'm1' },
+      { chatId: '120363000000001@g.us', messageId: 'm1' },
+    ]) {
+      expect(() => validateWhatsAppSourceBatch({ ...entry, aliasRemovals: [alias] })).toThrow(
+        'WHATSAPP_INVALID_SOURCE_BATCH',
+      );
+    }
+    expect(
+      validateWhatsAppSourceBatch({
+        ...entry,
+        removals: [{ chatId: lid, messageId: 'm1' }],
+        aliasRemovals: [{ chatId: phone, messageId: 'm1' }],
+      }).aliasRemovals,
+    ).toEqual([{ chatId: phone, messageId: 'm1' }]);
+  });
   test('preserves an optional provider reply body without changing the original display text', () => {
     const message: WhatsAppMessage = {
       id: 'reply',

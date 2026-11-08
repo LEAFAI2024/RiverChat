@@ -54,6 +54,151 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
     await bootstrapWhatsAppCompanyLineSchema(pool);
   });
 
+  test('alias removal clears only existing company projections and emits a remove event', async () => {
+    const testTenant = `alias-removal-${randomUUID()}`;
+    const testLine = randomUUID();
+    const testAccount = randomUUID();
+    const testScope = {
+      tenantId: testTenant,
+      lineId: testLine,
+      identityGeneration: 1,
+      providerAccountReference: testAccount,
+    };
+    const phone = '12025550001@s.whatsapp.net';
+    const alias = '123456789@lid';
+    const missing = '987654321@lid';
+    const lockKey = JSON.stringify([testTenant, testLine, 1]);
+    const client = await pool.connect();
+    try {
+      await client.query(
+        `INSERT INTO leaf_whatsapp_company.lines (tenant_id,line_id,created_by_user_id,number_type) VALUES ($1,$2,'test','company')`,
+        [testTenant, testLine],
+      );
+      await client.query(
+        `INSERT INTO leaf_whatsapp_company.identity_generations
+        (tenant_id,line_id,generation,lifecycle,e164_phone_number,provider_account_reference,
+         evidence_source_kind,evidence_source_reference,identity_observed_at,verified_at,verified_by_user_id,verification_reference)
+        VALUES ($1,$2,1,'active','+12025550001',$3,'isolated-provider-observation','synthetic:test',now(),now(),'test','synthetic:test')`,
+        [testTenant, testLine, testAccount],
+      );
+      await client.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [lockKey]);
+      const initial = randomUUID();
+      await data.beginSourceScan(testScope, initial, undefined, client);
+      await data.capture(
+        testScope,
+        {
+          messages: [
+            {
+              id: 'image',
+              chatId: alias,
+              timestamp: '2026-11-08T01:00:00Z',
+              fromMe: false,
+              text: 'synthetic',
+            },
+          ],
+          removals: [],
+          sourceCursor: 1,
+        },
+        initial,
+        undefined,
+        client,
+      );
+      const next = randomUUID();
+      await data.beginSourceScan(testScope, next, undefined, client);
+      await data.capture(
+        testScope,
+        {
+          messages: [],
+          removals: [{ chatId: phone, messageId: 'image' }],
+          aliasRemovals: [
+            { chatId: alias, messageId: 'image' },
+            { chatId: missing, messageId: 'image' },
+          ],
+          sourceCursor: 0,
+        },
+        next,
+        undefined,
+        client,
+      );
+      const rows = await client.query(
+        `SELECT chat_id,removed,payload FROM leaf_whatsapp_company.messages WHERE tenant_id=$1 AND line_id=$2 ORDER BY chat_id`,
+        [testTenant, testLine],
+      );
+      expect(rows.rows).toEqual([
+        { chat_id: phone, removed: true, payload: null },
+        { chat_id: alias, removed: true, payload: null },
+      ]);
+      const events = await client.query(
+        `SELECT source_id,operation FROM leaf_whatsapp_company.analysis_work_items WHERE tenant_id=$1 AND line_id=$2 AND operation='remove'`,
+        [testTenant, testLine],
+      );
+      expect(events.rows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source_id: JSON.stringify([alias, 'image']),
+            operation: 'remove',
+          }),
+        ]),
+      );
+      expect(events.rows).toHaveLength(2);
+      const contacts = await client.query(
+        'SELECT chat_id FROM leaf_whatsapp_company.contacts WHERE tenant_id=$1 AND line_id=$2',
+        [testTenant, testLine],
+      );
+      expect(contacts.rows).toEqual([]);
+      const missingChat = await client.query(
+        'SELECT chat_id FROM leaf_whatsapp_company.chats WHERE tenant_id=$1 AND line_id=$2 AND chat_id=$3',
+        [testTenant, testLine, missing],
+      );
+      expect(missingChat.rows).toEqual([]);
+      const after = randomUUID();
+      await data.beginSourceScan(testScope, after, undefined, client);
+      await data.capture(
+        testScope,
+        {
+          messages: [
+            {
+              id: 'image',
+              chatId: missing,
+              timestamp: '2026-11-08T01:01:00Z',
+              fromMe: false,
+              text: 'independent',
+            },
+          ],
+          removals: [],
+          sourceCursor: 2,
+        },
+        after,
+        undefined,
+        client,
+      );
+      const newMessage = await client.query(
+        'SELECT removed,payload FROM leaf_whatsapp_company.messages WHERE tenant_id=$1 AND line_id=$2 AND chat_id=$3',
+        [testTenant, testLine, missing],
+      );
+      expect(newMessage.rows).toEqual([
+        { removed: false, payload: expect.objectContaining({ text: 'independent' }) },
+      ]);
+    } finally {
+      await client.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [lockKey]);
+      for (const table of [
+        'analysis_work_items',
+        'contacts',
+        'messages',
+        'chats',
+        'source_state',
+        'source_scan_state',
+        'identity_generations',
+        'lines',
+      ])
+        await client.query(
+          `DELETE FROM leaf_whatsapp_company.${table} WHERE tenant_id=$1 AND line_id=$2`,
+          [testTenant, testLine],
+        );
+      client.release();
+    }
+  });
+
   afterAll(async () => {
     await pool.end();
     try {

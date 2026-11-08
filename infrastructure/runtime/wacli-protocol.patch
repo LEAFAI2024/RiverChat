@@ -23,3 +23,56 @@
  		pm.FromMe = key.GetFromMe()
  	}
  }
+--- a/internal/store/migrations.go
++++ b/internal/store/migrations.go
+@@ -44,0 +45,21 @@
++	{version: 29, name: "message identity migrations", up: migrateMessageIdentityMigrations},
++}
++
++func migrateMessageIdentityMigrations(d *DB) error {
++	_, err := d.sql.Exec(`
++		CREATE TABLE IF NOT EXISTS message_identity_migrations (
++			original_chat_jid TEXT NOT NULL,
++			canonical_chat_jid TEXT NOT NULL,
++			msg_id TEXT NOT NULL,
++			ambiguous INTEGER NOT NULL DEFAULT 0,
++			PRIMARY KEY (original_chat_jid, canonical_chat_jid, msg_id)
++		);
++		CREATE INDEX IF NOT EXISTS idx_message_identity_migrations_canonical
++			ON message_identity_migrations(canonical_chat_jid, msg_id);
++		CREATE INDEX IF NOT EXISTS idx_message_identity_migrations_original
++			ON message_identity_migrations(original_chat_jid, msg_id);
++	`)
++	if err != nil {
++		return fmt.Errorf("create message identity migrations: %w", err)
++	}
++	return nil
+--- a/internal/store/lid_migration.go
++++ b/internal/store/lid_migration.go
+@@ -236,0 +237,26 @@
++	// A reused original key makes earlier evidence ambiguous, even if it is
++	// migrated to the same phone identity again.
++	if _, err := tx.Exec(`
++		UPDATE message_identity_migrations SET ambiguous=1
++		WHERE original_chat_jid=? AND msg_id IN (
++			SELECT msg_id FROM messages WHERE chat_jid=?
++			UNION SELECT msg_id FROM message_payload_purges WHERE chat_jid=?
++		)
++	`, lidJID, lidJID, lidJID); err != nil {
++		return fmt.Errorf("mark reused message identities: %w", err)
++	}
++	// Record only uncontested keys; provider merges duplicate destination rows,
++	// but equal message IDs alone cannot establish that their contents match.
++	if _, err := tx.Exec(`
++		INSERT INTO message_identity_migrations(original_chat_jid, canonical_chat_jid, msg_id)
++		SELECT ?, ?, source.msg_id FROM (
++			SELECT msg_id FROM messages WHERE chat_jid=?
++			UNION SELECT msg_id FROM message_payload_purges WHERE chat_jid=?
++		) source
++		WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_jid=? AND m.msg_id=source.msg_id)
++		  AND NOT EXISTS (SELECT 1 FROM message_payload_purges p WHERE p.chat_jid=? AND p.msg_id=source.msg_id)
++		  AND NOT EXISTS (SELECT 1 FROM message_identity_migrations i WHERE i.original_chat_jid=? AND i.msg_id=source.msg_id)
++	`, lidJID, pnJID, lidJID, lidJID, pnJID, pnJID, lidJID); err != nil {
++		return fmt.Errorf("preserve migrated message identities: %w", err)
++	}
++

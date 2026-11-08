@@ -557,6 +557,52 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
     expect(JSON.stringify(first)).not.toContain(account.storePath);
   });
 
+  test('alias removals only clear existing records within the same account', async () => {
+    const account = await createAccount();
+    const other = await createAccount();
+    const phone = '12025550001@s.whatsapp.net';
+    const alias = '123456789@lid';
+    const missing = '987654321@lid';
+    const entry = message('alias-revoke', alias);
+    await store.capture(account, account.accountId, {
+      messages: [entry],
+      removals: [],
+      sourceCursor: 1,
+    });
+    await store.capture(other, other.accountId, {
+      messages: [entry],
+      removals: [],
+      sourceCursor: 1,
+    });
+    await store.capture(account, account.accountId, {
+      messages: [],
+      removals: [{ chatId: phone, messageId: entry.id }],
+      aliasRemovals: [
+        { chatId: alias, messageId: entry.id },
+        { chatId: missing, messageId: entry.id },
+      ],
+      sourceCursor: 0,
+    });
+    const result = await pool.query<{ chat_id: string; removed: boolean; payload: unknown }>(
+      `SELECT chat_id,removed,payload FROM leaf_whatsapp.messages
+       WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 ORDER BY chat_id`,
+      [account.tenantId, account.riverUserId, account.accountId],
+    );
+    expect(result.rows).toEqual([
+      { chat_id: phone, removed: true, payload: null },
+      { chat_id: alias, removed: true, payload: null },
+    ]);
+    expect((await rowsFor(other)).rows[0]).toMatchObject({ removed: false, payload: entry });
+    await store.capture(account, account.accountId, {
+      messages: [message(entry.id, missing)],
+      removals: [],
+      sourceCursor: 2,
+    });
+    expect(
+      (await rowsFor(account)).rows.find((row) => row.payload?.chatId === missing),
+    ).toBeDefined();
+  });
+
   test('removals wipe content, hide empty chats, and permanently suppress later and same-batch resurrection', async () => {
     const account = await createAccount();
     await store.capture(account, account.accountId, {

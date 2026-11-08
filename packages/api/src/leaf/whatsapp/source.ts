@@ -275,25 +275,68 @@ export async function readWhatsAppSource(
     if (!ledgerNames.has('chat_jid') || !ledgerNames.has('msg_id'))
       throw new FoundationError('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED');
 
+    const identityColumns = z
+      .array(z.object({ name: z.string() }))
+      .parse(database.prepare('PRAGMA table_info(message_identity_migrations)').all());
+    const identityNames = new Set(identityColumns.map((column) => column.name));
+    if (
+      identityNames.size > 0 &&
+      ['original_chat_jid', 'canonical_chat_jid', 'msg_id', 'ambiguous'].some(
+        (name) => !identityNames.has(name),
+      )
+    )
+      throw new FoundationError('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED');
+
     database.exec('BEGIN');
     const removals = database.prepare(
       `SELECT chat_jid,msg_id FROM messages WHERE deleted_at IS NOT NULL
        UNION SELECT chat_jid,msg_id FROM message_payload_purges`,
     );
+    const aliases = identityNames.size
+      ? database.prepare(
+          `SELECT i.original_chat_jid AS chat_jid,i.msg_id FROM message_identity_migrations i
+           JOIN json_each(?) r ON i.canonical_chat_jid=json_extract(r.value,'$.chatId')
+             AND i.msg_id=json_extract(r.value,'$.messageId')
+           WHERE i.ambiguous=0
+             AND NOT EXISTS (SELECT 1 FROM message_identity_migrations other
+               WHERE other.original_chat_jid=i.original_chat_jid AND other.msg_id=i.msg_id
+                 AND other.canonical_chat_jid<>i.canonical_chat_jid)
+             AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_jid=i.original_chat_jid
+               AND m.msg_id=i.msg_id)
+             AND NOT EXISTS (SELECT 1 FROM message_payload_purges p
+               WHERE p.chat_jid=i.original_chat_jid AND p.msg_id=i.msg_id)`,
+        )
+      : undefined;
     let removalBatch: WhatsAppSourceBatch['removals'] = [];
+    const consumeRemovals = async (batch: WhatsAppSourceBatch['removals']) => {
+      const aliasBatch: NonNullable<WhatsAppSourceBatch['aliasRemovals']> = [];
+      if (aliases) {
+        for (const rawAlias of aliases.iterate(JSON.stringify(batch))) {
+          const alias = removalRow.safeParse(rawAlias);
+          if (!alias.success) throw new FoundationError('WHATSAPP_SOURCE_ROW_INVALID');
+          aliasBatch.push({ chatId: alias.data.chat_jid, messageId: alias.data.msg_id });
+        }
+      }
+      await consume({
+        messages: [],
+        removals: batch,
+        ...(aliasBatch.length ? { aliasRemovals: aliasBatch } : {}),
+        sourceCursor: 0,
+      });
+    };
     let reconciled = 0;
     for (const raw of removals.iterate()) {
       const row = removalRow.safeParse(raw);
       if (!row.success) throw new FoundationError('WHATSAPP_SOURCE_ROW_INVALID');
       removalBatch.push({ chatId: row.data.chat_jid, messageId: row.data.msg_id });
       if (removalBatch.length === 250) {
-        await consume({ messages: [], removals: removalBatch, sourceCursor: 0 });
+        await consumeRemovals(removalBatch);
         reconciled += removalBatch.length;
         removalBatch = [];
       }
     }
     if (removalBatch.length > 0) {
-      await consume({ messages: [], removals: removalBatch, sourceCursor: 0 });
+      await consumeRemovals(removalBatch);
       reconciled += removalBatch.length;
     }
     const optionalColumns = [

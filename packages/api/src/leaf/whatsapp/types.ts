@@ -29,5 +29,7 @@ export interface WhatsAppSourceRemoval {
 export interface WhatsAppSourceBatch {
   messages: WhatsAppMessage[];
   removals: WhatsAppSourceRemoval[];
+  /** Derived aliases may only remove existing projections, never create tombstones. */
+  aliasRemovals?: WhatsAppSourceRemoval[];
   sourceCursor: number;
 }

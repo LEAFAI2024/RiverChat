@@ -1143,4 +1143,143 @@ describe('read-only wacli companion source', () => {
       code: 'WHATSAPP_SOURCE_ROW_INVALID',
     });
   });
+
+  it('reconciles a revoked phone message using migration evidence from the source snapshot', async () => {
+    insert(1, 'Synthetic message');
+    database.exec("UPDATE messages SET chat_jid='60123456789@s.whatsapp.net', deleted_at=1");
+    database.exec(`CREATE TABLE message_identity_migrations (original_chat_jid TEXT, canonical_chat_jid TEXT, msg_id TEXT, ambiguous INTEGER NOT NULL DEFAULT 0);
+      INSERT INTO message_identity_migrations (original_chat_jid,canonical_chat_jid,msg_id) VALUES ('10001@lid','60123456789@s.whatsapp.net','test-message-1')`);
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches).toContainEqual(
+      expect.objectContaining({
+        aliasRemovals: [{ chatId: '10001@lid', messageId: 'test-message-1' }],
+      }),
+    );
+  });
+
+  it('revisits revoked messages when migration evidence arrives after an unchanged source scan', async () => {
+    insert(1, 'Synthetic message');
+    database.exec("UPDATE messages SET chat_jid='60123456789@s.whatsapp.net', deleted_at=1");
+    database.exec(
+      'CREATE TABLE message_identity_migrations (original_chat_jid TEXT, canonical_chat_jid TEXT, msg_id TEXT, ambiguous INTEGER NOT NULL DEFAULT 0)',
+    );
+    const readGate = gate();
+    await readWhatsAppSource(directory, async () => {}, readGate);
+    database.exec(
+      "INSERT INTO message_identity_migrations (original_chat_jid,canonical_chat_jid,msg_id) VALUES ('10001@lid','60123456789@s.whatsapp.net','test-message-1')",
+    );
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(
+      directory,
+      async (batch) => {
+        batches.push(batch);
+      },
+      readGate,
+    );
+    expect(batches).toContainEqual(
+      expect.objectContaining({
+        aliasRemovals: [{ chatId: '10001@lid', messageId: 'test-message-1' }],
+      }),
+    );
+  });
+
+  it('does not infer a deletion from a mutable session mapping without migration evidence', async () => {
+    insert(1, 'Synthetic message');
+    database.exec("UPDATE messages SET chat_jid='60123456789@s.whatsapp.net', deleted_at=1");
+    const session = new DatabaseSync(join(directory, 'session.db'));
+    session.exec(
+      "CREATE TABLE whatsmeow_lid_map (pn TEXT UNIQUE, lid TEXT UNIQUE); INSERT INTO whatsmeow_lid_map VALUES ('60123456789','10001')",
+    );
+    session.close();
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches.some((batch) => batch.aliasRemovals?.length)).toBe(false);
+  });
+
+  it('does not remove an unrelated active alias, or match a different canonical conversation', async () => {
+    insert(1, 'Revoked');
+    insert(2, 'Live alias');
+    database.exec(`UPDATE messages SET chat_jid='60123456789@s.whatsapp.net', deleted_at=1 WHERE rowid=1;
+      UPDATE messages SET chat_jid='10001@lid', msg_id='test-message-1' WHERE rowid=2;
+      CREATE TABLE message_identity_migrations (original_chat_jid TEXT, canonical_chat_jid TEXT, msg_id TEXT, ambiguous INTEGER NOT NULL DEFAULT 0);
+      INSERT INTO message_identity_migrations (original_chat_jid,canonical_chat_jid,msg_id) VALUES ('10001@lid','60123456789@s.whatsapp.net','test-message-1');
+      INSERT INTO message_identity_migrations (original_chat_jid,canonical_chat_jid,msg_id) VALUES ('10002@lid','60123456780@s.whatsapp.net','test-message-1')`);
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches.some((batch) => batch.aliasRemovals?.length)).toBe(false);
+  });
+
+  it('does not remove an active canonical message when the original LID is deleted', async () => {
+    insert(1, 'Deleted LID');
+    insert(2, 'Active phone message');
+    database.exec(`UPDATE messages SET chat_jid='10001@lid', deleted_at=1 WHERE rowid=1;
+      UPDATE messages SET chat_jid='60123456789@s.whatsapp.net', msg_id='test-message-1' WHERE rowid=2;
+      CREATE TABLE message_identity_migrations (original_chat_jid TEXT, canonical_chat_jid TEXT, msg_id TEXT, ambiguous INTEGER NOT NULL DEFAULT 0);
+      INSERT INTO message_identity_migrations (original_chat_jid,canonical_chat_jid,msg_id) VALUES ('10001@lid','60123456789@s.whatsapp.net','test-message-1')`);
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches.some((batch) => batch.aliasRemovals?.length)).toBe(false);
+  });
+
+  it('does not reconcile an ambiguous or multiply mapped migration', async () => {
+    insert(1, 'Revoked');
+    database.exec(`UPDATE messages SET chat_jid='60123456789@s.whatsapp.net', deleted_at=1;
+      CREATE TABLE message_identity_migrations (original_chat_jid TEXT, canonical_chat_jid TEXT, msg_id TEXT, ambiguous INTEGER NOT NULL DEFAULT 0);
+      INSERT INTO message_identity_migrations VALUES ('10001@lid','60123456789@s.whatsapp.net','test-message-1',1);
+      INSERT INTO message_identity_migrations VALUES ('10002@lid','60123456789@s.whatsapp.net','test-message-1',0);
+      INSERT INTO message_identity_migrations VALUES ('10002@lid','60123456780@s.whatsapp.net','test-message-1',0)`);
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches.some((batch) => batch.aliasRemovals?.length)).toBe(false);
+  });
+
+  it('does not apply stale migration evidence to a reused deleted original key', async () => {
+    insert(1, 'Canonical tombstone');
+    insert(2, 'Reused original tombstone');
+    database.exec(`UPDATE messages SET chat_jid='60123456789@s.whatsapp.net', deleted_at=1 WHERE rowid=1;
+      UPDATE messages SET chat_jid='10001@lid', msg_id='test-message-1', deleted_at=1 WHERE rowid=2;
+      CREATE TABLE message_identity_migrations (original_chat_jid TEXT, canonical_chat_jid TEXT, msg_id TEXT, ambiguous INTEGER NOT NULL DEFAULT 0);
+      INSERT INTO message_identity_migrations (original_chat_jid,canonical_chat_jid,msg_id) VALUES ('10001@lid','60123456789@s.whatsapp.net','test-message-1')`);
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches.some((batch) => batch.aliasRemovals?.length)).toBe(false);
+  });
+
+  it('reconciles migration evidence for a canonical purge without a message row', async () => {
+    database.exec(`CREATE TABLE message_identity_migrations (original_chat_jid TEXT, canonical_chat_jid TEXT, msg_id TEXT, ambiguous INTEGER NOT NULL DEFAULT 0);
+      INSERT INTO message_identity_migrations (original_chat_jid,canonical_chat_jid,msg_id) VALUES ('10001@lid','60123456789@s.whatsapp.net','purged-id');
+      INSERT INTO message_payload_purges VALUES ('60123456789@s.whatsapp.net','purged-id')`);
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches).toContainEqual(
+      expect.objectContaining({
+        removals: [{ chatId: '60123456789@s.whatsapp.net', messageId: 'purged-id' }],
+        aliasRemovals: [{ chatId: '10001@lid', messageId: 'purged-id' }],
+      }),
+    );
+  });
+
+  it('rejects an incomplete migration ledger rather than ignoring it', async () => {
+    database.exec('CREATE TABLE message_identity_migrations (original_chat_jid TEXT)');
+    const consume = jest.fn();
+    await expect(readWhatsAppSource(directory, consume)).rejects.toMatchObject({
+      code: 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED',
+    });
+    expect(consume).not.toHaveBeenCalled();
+  });
 });

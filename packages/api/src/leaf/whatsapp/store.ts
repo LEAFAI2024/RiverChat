@@ -259,12 +259,28 @@ const batchSchema = z
   .object({
     messages: z.array(sourceMessageSchema),
     removals: z.array(z.object({ chatId: chatJidSchema, messageId: idSchema }).strict()),
+    aliasRemovals: z
+      .array(z.object({ chatId: chatJidSchema, messageId: idSchema }).strict())
+      .optional(),
     sourceCursor: z.number().int().nonnegative().safe(),
   })
   .strict()
   .refine(({ messages }) => {
     const keys = new Set(messages.map(({ chatId, id }) => JSON.stringify([chatId, id])));
     return keys.size === messages.length;
+  })
+  .refine(({ removals, aliasRemovals }) => {
+    const phone = /^\d+@s\.whatsapp\.net$/;
+    const lid = /^\d+@lid$/;
+    const phoneIds = new Set<string>();
+    const lidIds = new Set<string>();
+    for (const { chatId, messageId } of removals) {
+      if (phone.test(chatId)) phoneIds.add(messageId);
+      if (lid.test(chatId)) lidIds.add(messageId);
+    }
+    return (aliasRemovals ?? []).every(({ chatId, messageId }) =>
+      phone.test(chatId) ? lidIds.has(messageId) : lid.test(chatId) && phoneIds.has(messageId),
+    );
   });
 
 export type WhatsAppSourceBatchValidationField =
@@ -291,6 +307,10 @@ export type WhatsAppSourceBatchValidationField =
   | 'removals[]'
   | 'removals[].chatId'
   | 'removals[].messageId'
+  | 'aliasRemovals'
+  | 'aliasRemovals[]'
+  | 'aliasRemovals[].chatId'
+  | 'aliasRemovals[].messageId'
   | 'sourceCursor';
 
 export type WhatsAppSourceBatchValidationIssueCode =
@@ -373,6 +393,11 @@ function safeBatchIssue(issue: z.ZodIssue): WhatsAppSourceBatchValidationIssue {
       const candidate = `removals[].${fieldPath}`;
       field = removalValidationFields.find((allowed) => allowed === candidate) ?? 'removals[]';
     }
+  } else if (section === 'aliasRemovals') {
+    if (recordIndex === undefined) field = 'aliasRemovals';
+    else if (fieldPath === 'chatId') field = 'aliasRemovals[].chatId';
+    else if (fieldPath === 'messageId') field = 'aliasRemovals[].messageId';
+    else field = 'aliasRemovals[]';
   } else if (section === 'sourceCursor' && issue.path.length === 1) {
     field = 'sourceCursor';
   }
@@ -1359,6 +1384,17 @@ export class WhatsAppStore {
           AND (NOT stored.removed OR stored.payload IS NOT NULL OR stored.source_timestamp IS NOT NULL)`,
         [...values, JSON.stringify(source.removals)],
       );
+      if (source.aliasRemovals?.length) {
+        await client.query(
+          `UPDATE leaf_whatsapp.messages AS stored
+           SET removed=true,payload=NULL,source_timestamp=NULL
+           FROM jsonb_to_recordset($4::jsonb) AS r("chatId" text,"messageId" text)
+           WHERE stored.tenant_id=$1 AND stored.river_user_id=$2 AND stored.account_id=$3
+             AND stored.chat_id=r."chatId" AND stored.message_id=r."messageId"
+             AND (NOT stored.removed OR stored.payload IS NOT NULL OR stored.source_timestamp IS NOT NULL)`,
+          [...values, JSON.stringify(source.aliasRemovals)],
+        );
+      }
       await client.query(
         `INSERT INTO leaf_whatsapp.chats
         (tenant_id,river_user_id,account_id,chat_id)
