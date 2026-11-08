@@ -9,6 +9,7 @@ jest.mock(
       ACCESS_ADMIN: 'access:admin',
       READ_AGENTS: 'read:agents',
       MANAGE_AGENTS: 'manage:agents',
+      READ_ROLES: 'read:roles',
     },
   }),
   { virtual: true },
@@ -34,6 +35,7 @@ jest.mock(
     createAgentManagementUpdateHandler: () => (req, res) =>
       res.json({ id: req.params.id, tenant: req.user.tenantId, configured: req.configured }),
     createLeafAgentAdminScope: jest.fn(() => (_req, _res, next) => next()),
+    createLeafAgentRolesHandler: () => (_req, res) => res.json({ roles: [], total: 0, offset: 0 }),
     createMasterAdminHandlers: jest.fn(() => ({
       read: (_req, res) => res.json({ agentId: 'agent_master' }),
       save: (_req, res) => res.json({ agentId: 'agent_master' }),
@@ -110,6 +112,17 @@ const call = (method = 'get', target = path, capabilities = 'access:admin,read:a
     .set('x-test-user', 'yes')
     .set('x-test-capabilities', capabilities)
     .set('x-use', 'yes');
+
+it('requires both Agent management and role-read access for the role list', async () => {
+  await call('get', `${path}/roles`, 'access:admin,manage:agents').expect(403);
+  await call('get', `${path}/roles`, 'access:admin,read:roles').expect(403);
+  const response = await call(
+    'get',
+    `${path}/roles`,
+    'access:admin,manage:agents,read:roles',
+  ).expect(200);
+  expect(response.body).toEqual({ roles: [], total: 0, offset: 0 });
+});
 
 beforeEach(() => {
   jest.resetAllMocks();

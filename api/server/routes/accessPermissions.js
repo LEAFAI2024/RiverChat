@@ -149,7 +149,10 @@ const scopeLeafAgentAdmin = (req, res, next) => {
   }
   return leafAgentAdminScope(req, res, next);
 };
-const leafAgentViewerGuard = createLeafAgentViewerGuard({ findUser: db.findUser });
+const leafAgentViewerGuard = createLeafAgentViewerGuard({
+  findUser: db.findUser,
+  findRolesByNames: db.findRolesByNames,
+});
 
 const checkShareAccessUnlessAgentAdmin = (req, res, next) => {
   if (isAgentPermissionsAdmin(req)) {

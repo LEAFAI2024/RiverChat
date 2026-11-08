@@ -1,0 +1,308 @@
+--- a/src/server/agents.ts
++++ b/src/server/agents.ts
+@@ -198,5 +198,31 @@
+   });
+
+-async function readOrdinaryRoleViewer(resourceId: string, userAgent: string | undefined) {
++const roleNameSchema = z
++  .string()
++  .min(1)
++  .max(500)
++  .refine((name) => name.trim() === name && !/\p{Cc}/u.test(name));
++const rolePage = z.object({
++  roles: z.array(z.object({ name: roleNameSchema })),
++  total: z.number().int().nonnegative(),
++  offset: z.number().int().nonnegative(),
++});
++
++export const getAgentRolesFn = createServerFn({ method: 'GET' }).handler(async () => {
++  const names: string[] = [];
++  let total: number;
++  do {
++    const response = await apiFetch(`/api/admin/agents/roles?offset=${names.length}`);
++    if (!response.ok) throw new Error('AGENT_ROLES_UNAVAILABLE');
++    const page = rolePage.parse(await response.json());
++    if (page.offset !== names.length || (!page.roles.length && names.length < page.total))
++      throw new Error('AGENT_ROLES_INVALID_PAGE');
++    names.push(...page.roles.map((item) => item.name));
++    total = page.total;
++  } while (names.length < total);
++  return names;
++});
++
++async function readRoleViewer(resourceId: string, role: string, userAgent: string | undefined) {
+   const response = await apiFetch(`/api/permissions/agent/${encodeURIComponent(resourceId)}`, {
+     headers: viewerRequestHeaders(userAgent),
+@@ -205,5 +231,5 @@
+   const principal = viewerList
+     .parse(await response.json())
+-    .principals.find((item) => item.type === 'role' && item.id === 'USER');
++    .principals.find((item) => item.type === 'role' && item.id === role);
+   if (principal && principal.accessRoleId !== 'agent_viewer')
+     throw new Error('AGENT_ROLE_ACCESS_UNSUPPORTED');
+@@ -211,18 +237,19 @@
+ }
+
+-export const getAgentOrdinaryRoleFn = createServerFn({ method: 'GET' })
+-  .inputValidator(z.object({ resourceId: viewerInput.shape.resourceId }).strict())
+-  .handler(async ({ data }) =>
+-    readOrdinaryRoleViewer(data.resourceId, getRequestHeader('user-agent')),
+-  );
+-
+-export const setAgentOrdinaryRoleFn = createServerFn({ method: 'POST' })
+-  .inputValidator(
+-    z.object({ resourceId: viewerInput.shape.resourceId, enabled: z.boolean() }).strict(),
+-  )
++const roleInput = z
++  .object({ resourceId: viewerInput.shape.resourceId, role: roleNameSchema })
++  .strict();
++export const getAgentRoleFn = createServerFn({ method: 'GET' })
++  .inputValidator(roleInput)
++  .handler(async ({ data }) =>
++    readRoleViewer(data.resourceId, data.role, getRequestHeader('user-agent')),
++  );
++
++export const setAgentRoleFn = createServerFn({ method: 'POST' })
++  .inputValidator(roleInput.extend({ enabled: z.boolean() }).strict())
+   .handler(async ({ data }) => {
+     const userAgent = getRequestHeader('user-agent');
+     const headers = viewerRequestHeaders(userAgent);
+-    const principal = { type: 'role', id: 'USER' };
++    const principal = { type: 'role', id: data.role };
+     const response = await apiFetch(
+       `/api/permissions/agent/${encodeURIComponent(data.resourceId)}`,
+@@ -238,5 +265,5 @@
+     );
+     if (!response.ok) throw new Error('AGENT_VIEWER_UPDATE_FAILED');
+-    const enabled = await readOrdinaryRoleViewer(data.resourceId, userAgent);
++    const enabled = await readRoleViewer(data.resourceId, data.role, userAgent);
+     if (enabled !== data.enabled) throw new Error('AGENT_VIEWER_UPDATE_UNCONFIRMED');
+     return enabled;
+--- a/src/server/agent-viewer.test.ts
++++ b/src/server/agent-viewer.test.ts
+@@ -20,6 +20,7 @@
+   readViewers,
+   updateAgentViewerFn,
+-  getAgentOrdinaryRoleFn,
+-  setAgentOrdinaryRoleFn,
++  getAgentRoleFn,
++  getAgentRolesFn,
++  setAgentRoleFn,
+   viewerRequestHeaders,
+ } from './agents';
+@@ -29,4 +30,23 @@
+     apiFetch.mockReset();
+     getRequestHeader.mockReset();
++  });
++  it('retrieves all role pages without a total record cap', async () => {
++    const names = Array.from({ length: 75 }, (_, i) => ({ name: `role-${i}` }));
++    apiFetch
++      .mockResolvedValueOnce(
++        new Response(JSON.stringify({ roles: names.slice(0, 50), total: 75, offset: 0 }), {
++          status: 200,
++        }),
++      )
++      .mockResolvedValueOnce(
++        new Response(JSON.stringify({ roles: names.slice(50), total: 75, offset: 50 }), {
++          status: 200,
++        }),
++      );
++    await expect(getAgentRolesFn()).resolves.toEqual(names.map((item) => item.name));
++    expect(apiFetch.mock.calls.map((call) => call[0])).toEqual([
++      '/api/admin/agents/roles?offset=0',
++      '/api/admin/agents/roles?offset=50',
++    ]);
+   });
+   it('does not represent an existing higher role as an absent viewer', async () => {
+@@ -41,5 +61,5 @@
+     );
+     await expect(
+-      getAgentOrdinaryRoleFn({ data: { resourceId: '507f1f77bcf86cd799439011' } }),
++      getAgentRoleFn({ data: { resourceId: '507f1f77bcf86cd799439011', role: 'USER' } }),
+     ).rejects.toThrow('AGENT_ROLE_ACCESS_UNSUPPORTED');
+   });
+@@ -56,7 +76,7 @@
+       ),
+     );
+-    await expect(setAgentOrdinaryRoleFn({ data: { resourceId, enabled: true } })).resolves.toBe(
+-      true,
+-    );
++    await expect(
++      setAgentRoleFn({ data: { resourceId, role: 'USER', enabled: true } }),
++    ).resolves.toBe(true);
+     expect(apiFetch.mock.calls[0][1]).toMatchObject({
+       method: 'PUT',
+@@ -74,7 +94,7 @@
+       .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+       .mockResolvedValueOnce(new Response(JSON.stringify({ principals: [] }), { status: 200 }));
+-    await expect(setAgentOrdinaryRoleFn({ data: { resourceId, enabled: false } })).resolves.toBe(
+-      false,
+-    );
++    await expect(
++      setAgentRoleFn({ data: { resourceId, role: 'USER', enabled: false } }),
++    ).resolves.toBe(false);
+     expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({
+       updated: [],
+@@ -84,7 +104,7 @@
+       .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+       .mockResolvedValueOnce(new Response(JSON.stringify({ principals: [] }), { status: 200 }));
+-    await expect(setAgentOrdinaryRoleFn({ data: { resourceId, enabled: true } })).rejects.toThrow(
+-      'AGENT_VIEWER_UPDATE_UNCONFIRMED',
+-    );
++    await expect(
++      setAgentRoleFn({ data: { resourceId, role: 'USER', enabled: true } }),
++    ).rejects.toThrow('AGENT_VIEWER_UPDATE_UNCONFIRMED');
+   });
+   it('passes the actual browser agent to the permissions endpoint', async () => {
+--- a/src/routes/_app/agents.tsx
++++ b/src/routes/_app/agents.tsx
+@@ -12,6 +12,7 @@
+   listAgentsFn,
+   listAgentViewersFn,
+-  getAgentOrdinaryRoleFn,
+-  setAgentOrdinaryRoleFn,
++  getAgentRolesFn,
++  getAgentRoleFn,
++  setAgentRoleFn,
+   updateAgentViewerFn,
+   parseAdvancedAgentSettings,
+@@ -380,4 +381,5 @@
+   const [search, setSearch] = useState('');
+   const [query, setQuery] = useState('');
++  const [role, setRole] = useState('');
+   const viewers = useQuery({
+     queryKey: ['agent-viewers', resourceId],
+@@ -385,12 +387,20 @@
+     retry: false,
+   });
++  const roles = useQuery({
++    queryKey: ['agent-roles'],
++    queryFn: () => getAgentRolesFn(),
++    retry: false,
++  });
+   const roleViewer = useQuery({
+-    queryKey: ['agent-role-viewer', resourceId],
+-    queryFn: () => getAgentOrdinaryRoleFn({ data: { resourceId } }),
++    queryKey: ['agent-role-viewer', resourceId, role],
++    queryFn: () => getAgentRoleFn({ data: { resourceId, role } }),
++    enabled: role.length > 0,
+     retry: false,
+   });
+   const updateRole = useMutation({
+-    mutationFn: (enabled: boolean) => setAgentOrdinaryRoleFn({ data: { resourceId, enabled } }),
+-    onSuccess: (enabled) => queryClient.setQueryData(['agent-role-viewer', resourceId], enabled),
++    mutationFn: (data: { role: string; enabled: boolean }) =>
++      setAgentRoleFn({ data: { resourceId, ...data } }),
++    onSuccess: (enabled, data) =>
++      queryClient.setQueryData(['agent-role-viewer', resourceId, data.role], enabled),
+   });
+   const users = useQuery({
+@@ -416,9 +426,25 @@
+         </button>
+       </div>
+-      <div className="flex flex-wrap items-center justify-between gap-2">
+-        <span>{localize('com_agents_tenant_viewers')}</span>
+-        {roleViewer.isPending && <span role="status">{localize('com_agents_loading')}</span>}
+-        {roleViewer.isError && <span role="alert">{localize('com_agents_viewers_error')}</span>}
+-        {roleViewer.data !== undefined && (
++      <div className="flex flex-wrap items-center gap-2">
++        <label htmlFor="agent-viewer-role">{localize('com_agents_role_viewers')}</label>
++        <select
++          id="agent-viewer-role"
++          className={fieldClass}
++          value={role}
++          disabled={updateRole.isPending}
++          onChange={(event) => setRole(event.target.value)}
++        >
++          <option value="">{localize('com_agents_choose_role')}</option>
++          {roles.data?.map((name) => (
++            <option key={name} value={name}>
++              {name}
++            </option>
++          ))}
++        </select>
++        {roles.isPending && <span role="status">{localize('com_agents_loading')}</span>}
++        {(roles.isError || roleViewer.isError) && (
++          <span role="alert">{localize('com_agents_viewers_error')}</span>
++        )}
++        {role && roleViewer.data !== undefined && (
+           <button
+             type="button"
+@@ -430,5 +456,5 @@
+                 : 'com_agents_grant_tenant_viewers',
+             )}
+-            onClick={() => updateRole.mutate(!roleViewer.data)}
++            onClick={() => updateRole.mutate({ role, enabled: !roleViewer.data })}
+           >
+             {localize(roleViewer.data ? 'com_agents_revoke_viewer' : 'com_agents_grant_viewer')}
+--- a/src/routes/_app/-agents.test.tsx
++++ b/src/routes/_app/-agents.test.tsx
+@@ -7,6 +7,7 @@
+   listAgentViewersFn,
+   updateAgentViewerFn,
+-  getAgentOrdinaryRoleFn,
+-  setAgentOrdinaryRoleFn,
++  getAgentRolesFn,
++  getAgentRoleFn,
++  setAgentRoleFn,
+   createAgentFn,
+   getAgentFn,
+@@ -49,6 +50,7 @@
+   listAgentViewersFn: vi.fn(),
+   updateAgentViewerFn: vi.fn(),
+-  getAgentOrdinaryRoleFn: vi.fn(),
+-  setAgentOrdinaryRoleFn: vi.fn(),
++  getAgentRolesFn: vi.fn(),
++  getAgentRoleFn: vi.fn(),
++  setAgentRoleFn: vi.fn(),
+   getAgentFn: vi.fn(),
+   getMasterAgentFn: vi.fn(),
+@@ -75,5 +77,6 @@
+   state.permissionsError = false;
+   vi.mocked(getMasterAgentFn).mockResolvedValue({ agentId: null });
+-  vi.mocked(getAgentOrdinaryRoleFn).mockResolvedValue(false);
++  vi.mocked(getAgentRolesFn).mockResolvedValue(['Maintenance']);
++  vi.mocked(getAgentRoleFn).mockResolvedValue(false);
+ });
+ afterEach(() => {
+@@ -92,10 +95,16 @@
+     });
+     vi.mocked(listAgentViewersFn).mockResolvedValue([]);
+-    vi.mocked(setAgentOrdinaryRoleFn).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
++    vi.mocked(setAgentRoleFn).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+     renderPage();
+     fireEvent.click(await screen.findByRole('button', { name: 'com_agents_manage_viewers' }));
++    await screen.findByRole('option', { name: 'Maintenance' });
++    fireEvent.change(await screen.findByRole('combobox', { name: 'com_agents_role_viewers' }), {
++      target: { value: 'Maintenance' },
++    });
+     fireEvent.click(await screen.findByRole('button', { name: 'com_agents_grant_tenant_viewers' }));
+     await waitFor(() =>
+-      expect(setAgentOrdinaryRoleFn).toHaveBeenCalledWith({ data: { resourceId, enabled: true } }),
++      expect(setAgentRoleFn).toHaveBeenCalledWith({
++        data: { resourceId, role: 'Maintenance', enabled: true },
++      }),
+     );
+     fireEvent.click(
+@@ -103,5 +112,7 @@
+     );
+     await waitFor(() =>
+-      expect(setAgentOrdinaryRoleFn).toHaveBeenCalledWith({ data: { resourceId, enabled: false } }),
++      expect(setAgentRoleFn).toHaveBeenCalledWith({
++        data: { resourceId, role: 'Maintenance', enabled: false },
++      }),
+     );
+   });
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -1682,6 +1682,8 @@
+   "com_agents_current_viewers": "Users with viewer access",
+   "com_agents_tenant_viewers": "All ordinary users in this company",
+-  "com_agents_grant_tenant_viewers": "Give all ordinary company users access",
+-  "com_agents_revoke_tenant_viewers": "Remove access for all ordinary company users",
++  "com_agents_role_viewers": "RiverChat role",
++  "com_agents_choose_role": "Select a role",
++  "com_agents_grant_tenant_viewers": "Give this role access",
++  "com_agents_revoke_tenant_viewers": "Remove this role's access",
+   "com_agents_viewers_error": "Unable to load user access.",
+   "com_agents_no_viewers": "No users have viewer access.",

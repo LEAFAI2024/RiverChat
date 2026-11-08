@@ -73,6 +73,78 @@ function updateRole(accessRoleId = AccessRoleIds.AGENT_EDITOR) {
 }
 
 describe('role-only ACL writes', () => {
+  test('a single-user Agent viewer grant is isolated by user and tenant and can be revoked', async () => {
+    const otherUser = new Types.ObjectId();
+    const check = (tenantId: string, id: Types.ObjectId) =>
+      tenantStorage.run({ tenantId }, () =>
+        methods.hasPermission(
+          [{ principalType: PrincipalType.USER, principalId: id }],
+          ResourceType.AGENT,
+          resourceId,
+          PermissionBits.VIEW,
+        ),
+      );
+    await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+      service.bulkUpdateResourcePermissions({
+        resourceType: ResourceType.AGENT,
+        resourceId,
+        updatedPrincipals: [
+          {
+            type: PrincipalType.USER,
+            id: userId.toString(),
+            accessRoleId: AccessRoleIds.AGENT_VIEWER,
+          },
+        ],
+        grantedBy,
+      }),
+    );
+    await expect(check('tenant-a', userId)).resolves.toBe(true);
+    await expect(check('tenant-a', otherUser)).resolves.toBe(false);
+    await expect(check('tenant-b', userId)).resolves.toBe(false);
+    await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+      service.bulkUpdateResourcePermissions({
+        resourceType: ResourceType.AGENT,
+        resourceId,
+        revokedPrincipals: [{ type: PrincipalType.USER, id: userId.toString() }],
+        grantedBy,
+      }),
+    );
+    await expect(check('tenant-a', userId)).resolves.toBe(false);
+  });
+  test.each(['USER', 'Maintenance'])(
+    'tenant-scoped Agent role sharing for %s does not authorize another tenant and revocation takes effect',
+    async (roleName) => {
+      const principal = {
+        type: PrincipalType.ROLE,
+        id: roleName,
+        accessRoleId: AccessRoleIds.AGENT_VIEWER,
+      };
+      const principals = [{ principalType: PrincipalType.ROLE, principalId: roleName }];
+      await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+        service.bulkUpdateResourcePermissions({
+          resourceType: ResourceType.AGENT,
+          resourceId,
+          updatedPrincipals: [principal],
+          grantedBy,
+        }),
+      );
+      const check = (tenantId: string) =>
+        tenantStorage.run({ tenantId }, () =>
+          methods.hasPermission(principals, ResourceType.AGENT, resourceId, PermissionBits.VIEW),
+        );
+      await expect(check('tenant-a')).resolves.toBe(true);
+      await expect(check('tenant-b')).resolves.toBe(false);
+      await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+        service.bulkUpdateResourcePermissions({
+          resourceType: ResourceType.AGENT,
+          resourceId,
+          revokedPrincipals: [{ type: PrincipalType.ROLE, id: roleName }],
+          grantedBy,
+        }),
+      );
+      await expect(check('tenant-a')).resolves.toBe(false);
+    },
+  );
   test.each([
     [AccessRoleIds.AGENT_VIEWER, RoleBits.VIEWER],
     [AccessRoleIds.AGENT_EDITOR, RoleBits.EDITOR],

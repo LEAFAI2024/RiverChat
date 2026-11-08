@@ -4,6 +4,7 @@ jest.mock('~/models', () => ({
   getSkillById: jest.fn(),
   getAgent: jest.fn(),
   findUser: jest.fn(),
+  findRolesByNames: jest.fn(),
 }));
 
 jest.mock('~/server/services/leaf', () => ({
@@ -58,6 +59,7 @@ const accessPermissionsRouter = require('./accessPermissions');
 const { getRoleByName } = require('~/models');
 const { getAgent } = require('~/models');
 const { findUser } = require('~/models');
+const { findRolesByNames } = require('~/models');
 const leaf = require('~/server/services/leaf');
 const { tenantStorage } = require('@librechat/data-schemas');
 
@@ -218,6 +220,7 @@ describe('Access permissions share policy', () => {
   it('scopes ordinary-user role sharing to the deployment and rejects a foreign Agent', async () => {
     leaf.agentAdminDeploymentTenant.mockReturnValue('tenant-a');
     hasCapability.mockResolvedValue(true);
+    findRolesByNames.mockResolvedValue([{ name: 'USER' }]);
     getAgent.mockResolvedValueOnce({ _id: resourceId }).mockResolvedValueOnce(null);
     updateResourcePermissions.mockImplementationOnce((req, res) =>
       res.json({ tenant: tenantStorage.getStore()?.tenantId, principal: req.body.updated[0] }),

@@ -6,6 +6,7 @@ const {
   createAgentManagementReadHandlers,
   createAgentManagementUpdateHandler,
   createLeafAgentAdminScope,
+  createLeafAgentRolesHandler,
   createMasterAdminHandlers,
   generateCheckAccess,
   mapMarketplaceListError,
@@ -138,6 +139,13 @@ router.get(
       return res.status(500).json({ error: 'AGENT_LIST_UNAVAILABLE' });
     }
   },
+);
+router.get(
+  '/roles',
+  manageAgents,
+  requireCapability(SystemCapabilities.READ_ROLES),
+  preventCaching,
+  createLeafAgentRolesHandler({ listRoles: db.listRoles, countRoles: db.countRoles }),
 );
 router.get('/master', manageAgents, preventCaching, masterSettings.read);
 router.put(
