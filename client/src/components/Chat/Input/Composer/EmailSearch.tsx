@@ -93,10 +93,11 @@ function MailboxSearch({
     },
     { ...options, enabled: !!mailbox },
   );
-  const folder = folders.isError
-    ? undefined
-    : (folders.data?.find((entry) => entry === folderChoice) ??
-      (folders.data?.length === 1 ? folders.data[0] : undefined));
+  const soleFolder = folders.data?.length === 1 ? folders.data[0] : undefined;
+  const selectedFolder = folderChoice
+    ? folders.data?.find((entry) => entry === folderChoice)
+    : soleFolder;
+  const folder = folders.isError ? undefined : selectedFolder;
   const term = query.trim();
   const debounced = useDebounce(term, 300);
   const validTerm = canSearchPrivateEmail(term);

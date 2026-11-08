@@ -116,6 +116,48 @@ it('requires an explicit choice when a selected mailbox disappears instead of se
   }
 });
 
+it('requires a new choice when the selected folder disappears instead of searching the remaining folder', async () => {
+  jest.spyOn(axios, 'get').mockResolvedValue({
+    data: { mailboxes: [mailbox(mailboxId, 'owner@example.test')] },
+  });
+  const post = jest
+    .spyOn(axios, 'post')
+    .mockResolvedValueOnce({ data: { data: { folders: ['INBOX', 'Archive'] } } })
+    .mockResolvedValueOnce(searchResponse('Inbox result'))
+    .mockResolvedValueOnce(searchResponse('Archive result'));
+  const user = userEvent.setup();
+  const { client, cleanup } = mountSearch();
+  try {
+    const picker = await screen.findByRole('combobox', {
+      name: 'com_ui_leaf_search_email_folder',
+    });
+    await waitFor(() => expect(picker).toBeEnabled());
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    await user.click(await screen.findByRole('option', { name: 'INBOX' }));
+    expect(await screen.findByText('Inbox result')).toBeVisible();
+    const { generation } = captureLeafSession('user-1');
+    await act(async () => {
+      client.setQueryData(
+        [QueryKeys.leafPrivateEmailSearch, 'user-1', generation, 'folders', mailboxId, 1],
+        ['Archive'],
+      );
+    });
+    await waitFor(() => expect(screen.queryByText('Inbox result')).not.toBeInTheDocument());
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(picker).toHaveTextContent('com_ui_leaf_search_email_folder');
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    await user.click(await screen.findByRole('option', { name: 'Archive' }));
+    expect(await screen.findByText('Archive result')).toBeVisible();
+    expect(post).toHaveBeenLastCalledWith(
+      expect.any(String),
+      JSON.stringify({ operation: 'search', folder: 'Archive', query: '維修' }),
+      expect.any(Object),
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 it('does not display a late result from the previous mailbox after switching accounts', async () => {
   const a = mailbox(mailboxId, 'first@example.test');
   const b = mailbox(otherMailboxId, 'second@example.test');
