@@ -40,6 +40,14 @@ import {
   MAX_AGENT_EVENT_ACTOR_TOOL_NAME_LENGTH,
 } from '~/types/convo';
 import {
+  SYSTEM_TENANT_ID,
+  getNativeDataScope,
+  getNativeTenantId,
+  getTenantId,
+  getUserId,
+  runAsSystem,
+} from '~/config/tenantContext';
+import {
   activeExpirationFilter,
   buildRetentionVisibilityFilter,
   createFallbackRetentionDate,
@@ -48,12 +56,6 @@ import {
   refreshChatProjectStatsForUser,
   updateChatProjectLastConversationForUser,
 } from './chatProject';
-import {
-  SYSTEM_TENANT_ID,
-  getNativeTenantId,
-  getUserId,
-  runAsSystem,
-} from '~/config/tenantContext';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { normalizeWorkspaceUserId, workspaceMasterConversationId } from './workspace';
 import { isAgentFadingTier, isAgentFadingTierEntries } from '~/utils/fading';
@@ -332,7 +334,7 @@ type PrivateEmailConversationSnapshot = Pick<
   | 'isTemporary'
   | 'expiredAt'
   | 'subagentThread'
-> & { workspaceRole: IConversation['workspaceRole'] | null };
+> & { workspaceRole: IConversation['workspaceRole'] | null; ownerScopeTenantId: string };
 
 export interface ConversationMethods {
   getConvoFiles(conversationId: string): Promise<string[]>;
@@ -4739,7 +4741,16 @@ export function createConversationMethods(
   /** Legacy shares can lack tenantId; conservatively treat them as belonging to this tenant. */
   async function hasPrivateEmailConversationShare(userId: string, conversationId: string) {
     const tenantId = getNativeTenantId();
-    if (!tenantId || tenantId === SYSTEM_TENANT_ID || getUserId() !== userId || !conversationId)
+    const ownerScopeTenantId = getTenantId();
+    if (
+      !ownerScopeTenantId ||
+      ownerScopeTenantId === SYSTEM_TENANT_ID ||
+      (tenantId === undefined && getNativeDataScope()?.kind !== 'absent') ||
+      (tenantId !== undefined && tenantId !== ownerScopeTenantId) ||
+      tenantId === SYSTEM_TENANT_ID ||
+      getUserId() !== userId ||
+      !conversationId
+    )
       return null;
     const SharedLink = mongoose.models.SharedLink as Model<ISharedLink> | undefined;
     if (!SharedLink) throw new Error('PRIVATE_EMAIL_SHARE_CHECK_UNAVAILABLE');
@@ -4748,7 +4759,11 @@ export function createConversationMethods(
         SharedLink.exists({
           user: userId,
           conversationId,
-          $or: [{ tenantId }, { tenantId: null }, { tenantId: { $exists: false } }],
+          $or: [
+            { tenantId: tenantId ?? ownerScopeTenantId },
+            { tenantId: null },
+            { tenantId: { $exists: false } },
+          ],
         }),
       )) !== null
     );
@@ -4757,42 +4772,45 @@ export function createConversationMethods(
   /** Internal privacy check; unlike ordinary getConvo this explicitly selects the hidden marker. */
   async function getPrivateEmailConversationSnapshot(userId: string, conversationId: string) {
     const tenantId = getNativeTenantId();
-    if (!tenantId || tenantId === SYSTEM_TENANT_ID || getUserId() !== userId || !conversationId)
+    const ownerScopeTenantId = getTenantId();
+    if (
+      !ownerScopeTenantId ||
+      ownerScopeTenantId === SYSTEM_TENANT_ID ||
+      (tenantId === undefined && getNativeDataScope()?.kind !== 'absent') ||
+      (tenantId !== undefined && tenantId !== ownerScopeTenantId) ||
+      tenantId === SYSTEM_TENANT_ID ||
+      getUserId() !== userId ||
+      !conversationId
+    )
       return null;
-    const conversation = await mongoose.models.Conversation.findOne({
-      user: userId,
-      tenantId,
-      conversationId,
-    })
-      .select({
-        _id: 0,
-        conversationId: 1,
-        user: 1,
-        tenantId: 1,
-        chatProjectId: 1,
-        isTemporary: 1,
-        expiredAt: 1,
-        subagentThread: 1,
-        privateEmailProtected: 1,
-        workspaceRole: 1,
+    const lookup = async () =>
+      mongoose.models.Conversation.find({
+        user: userId,
+        conversationId,
+        ...(tenantId === undefined ? {} : { tenantId }),
       })
-      .lean<
-        Pick<
-          IConversation,
-          | 'conversationId'
-          | 'user'
-          | 'tenantId'
-          | 'chatProjectId'
-          | 'privateEmailProtected'
-          | 'workspaceRole'
-          | 'isTemporary'
-          | 'expiredAt'
-          | 'subagentThread'
-        >
-      >();
-    return conversation
-      ? { ...conversation, workspaceRole: conversation.workspaceRole ?? null }
-      : null;
+        .select({
+          _id: 0,
+          conversationId: 1,
+          user: 1,
+          tenantId: 1,
+          chatProjectId: 1,
+          isTemporary: 1,
+          expiredAt: 1,
+          subagentThread: 1,
+          privateEmailProtected: 1,
+          workspaceRole: 1,
+        })
+        .limit(2)
+        .lean<Omit<PrivateEmailConversationSnapshot, 'ownerScopeTenantId'>[]>();
+    const rows = tenantId === undefined ? await runAsSystem(lookup) : await lookup();
+    if (rows.length !== 1 || rows[0].tenantId !== tenantId) return null;
+    const conversation = rows[0];
+    return {
+      ...conversation,
+      ownerScopeTenantId,
+      workspaceRole: conversation.workspaceRole ?? null,
+    };
   }
 
   /**
@@ -4938,16 +4956,23 @@ export function createConversationMethods(
     if (
       !tenantId ||
       !userId ||
-      getNativeTenantId() !== tenantId ||
+      getTenantId() !== tenantId ||
+      (getNativeTenantId() === undefined && getNativeDataScope()?.kind !== 'absent') ||
+      (getNativeTenantId() !== undefined && getNativeTenantId() !== tenantId) ||
       getUserId() !== userId ||
       (projectId !== null && !isValidObjectIdString(projectId)) ||
       !conversationId
     )
       return false;
+    if (
+      getNativeTenantId() === undefined &&
+      !(await getPrivateEmailConversationSnapshot(userId, conversationId))
+    )
+      return false;
     if ((await hasPrivateEmailConversationShare(userId, conversationId)) !== false) return false;
     const result = await mongoose.models.Conversation.updateOne(
       {
-        tenantId,
+        tenantId: getNativeTenantId() === undefined ? { $exists: false } : getNativeTenantId(),
         user: userId,
         conversationId,
         chatProjectId: projectId,
@@ -4964,7 +4989,9 @@ export function createConversationMethods(
     return (
       result.acknowledged &&
       result.matchedCount === 1 &&
-      (await hasPrivateEmailConversationShare(userId, conversationId)) === false
+      (await hasPrivateEmailConversationShare(userId, conversationId)) === false &&
+      (getNativeTenantId() !== undefined ||
+        (await getPrivateEmailConversationSnapshot(userId, conversationId)) !== null)
     );
   }
 

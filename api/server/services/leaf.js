@@ -23,6 +23,7 @@ const {
   createLeafFeatureAuthorizer,
   createNativeInstructionImageOpener,
   createPrivateEmailHostOptions,
+  createPrivateEmailOwnerRunner,
 } = require('@librechat/api');
 const {
   CacheKeys,
@@ -79,8 +80,7 @@ const privateEmail = createPrivateEmailHostOptions({
   roundcubeUrl: process.env.LEAF_EMAIL_ROUNDCUBE_URL,
   credentialKey: process.env.LEAF_EMAIL_CREDENTIAL_KEY,
   signInBridgeKey: process.env.LEAF_EMAIL_SIGNIN_BRIDGE_KEY,
-  runAsOwner: (owner, operation) =>
-    tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, operation),
+  runAsOwner: createPrivateEmailOwnerRunner(tenantStorage),
   privateMailboxes,
   createConversation: createPrivateEmailConversation,
   getConversation: getPrivateEmailConversationSnapshot,

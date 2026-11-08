@@ -1,5 +1,5 @@
 import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { ConversationMethods } from '@librechat/data-schemas';
+import type { ConversationMethods, TenantContext } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { PrivateEmailDraftHost, PrivateEmailSendHost } from './hostTypes';
 import type { createPrivateEmailSendGrantService } from './sendGrant';
@@ -14,6 +14,18 @@ import { createRoundcubeReadTransport } from './readTransport';
 import { openPrivateEmailBundle } from './credentialBundle';
 
 type Owner = { tenantId: string; userId: string };
+
+/** Keep verified native content authority while selecting the Email identity tenant. */
+export function createPrivateEmailOwnerRunner(storage: {
+  getStore: () => TenantContext | undefined;
+  run: <T>(context: TenantContext, operation: () => Promise<T>) => Promise<T>;
+}) {
+  return <T>(owner: Owner, operation: () => Promise<T>): Promise<T> =>
+    storage.run(
+      { ...storage.getStore(), tenantId: owner.tenantId, userId: owner.userId },
+      operation,
+    );
+}
 type Mailbox = {
   id: string;
   tenantId: string;
@@ -47,6 +59,8 @@ type ConversationPrivacySnapshot = {
   conversationId?: string;
   user?: string;
   tenantId?: string | null;
+  /** Verified identity tenant of the scoped repository read, distinct from native storage. */
+  ownerScopeTenantId?: string;
   chatProjectId?: string | null;
   privateEmailProtected?: boolean;
   workspaceRole?: string | null;
@@ -321,7 +335,9 @@ export function createPrivateEmailHostOptions(
           return (
             conversation.conversationId === scope.conversationId &&
             conversation.user === scope.userId &&
-            conversation.tenantId === scope.tenantId &&
+            (conversation.tenantId === scope.tenantId ||
+              (conversation.tenantId === undefined &&
+                conversation.ownerScopeTenantId === scope.tenantId)) &&
             (conversation.chatProjectId ?? null) === scope.projectId &&
             (!protectedOnly || conversation.privateEmailProtected === true) &&
             (conversation.workspaceRole === null ||

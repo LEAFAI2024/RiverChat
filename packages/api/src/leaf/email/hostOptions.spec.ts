@@ -1,7 +1,12 @@
 import { createHmac, hkdfSync } from 'node:crypto';
+import { tenantStorage } from '@librechat/data-schemas';
 import type { PrivateEmailHostDependencies } from './hostOptions';
 import type { PrivateEmailActor } from './private';
-import { createPrivateEmailHostOptions, createRoundcubeDeadlineFetch } from './hostOptions';
+import {
+  createPrivateEmailHostOptions,
+  createPrivateEmailOwnerRunner,
+  createRoundcubeDeadlineFetch,
+} from './hostOptions';
 import { createPrivateEmailCredentialVault } from './credential';
 import { sealPrivateEmailBundle } from './credentialBundle';
 import { createPrivateEmailReader } from './private';
@@ -10,6 +15,46 @@ const owner = { tenantId: 'tenant', userId: 'owner' };
 const mailboxId = '0123456789abcdef01234567';
 const credentialKey = Buffer.alloc(32, 7).toString('base64url');
 const signInBridgeKey = Buffer.alloc(32, 8).toString('base64url');
+
+it('keeps the verified native absent scope while selecting the Email identity tenant', async () => {
+  await tenantStorage.run(
+    { userId: owner.userId, nativeDataScope: { kind: 'absent' } },
+    async () => {
+      const run = createPrivateEmailOwnerRunner(tenantStorage);
+      await run(owner, async () => {
+        expect(tenantStorage.getStore()).toMatchObject({
+          ...owner,
+          nativeDataScope: { kind: 'absent' },
+        });
+      });
+      expect(tenantStorage.getStore()?.tenantId).toBeUndefined();
+    },
+  );
+});
+
+it.each([undefined, 'tenant', 'other-tenant'])(
+  'requires repository owner-scope evidence for a tenantless conversation: %s',
+  async (ownerScopeTenantId) => {
+    const { dependencies } = setup({
+      getConversation: async () => ({
+        conversationId: 'conversation',
+        user: owner.userId,
+        ownerScopeTenantId,
+        chatProjectId: null,
+        workspaceRole: null,
+      }),
+      hasConversationShare: async () => false,
+    });
+    const host = createPrivateEmailHostOptions(dependencies)!;
+    expect(
+      await host.isOwnerEmailConversation?.({
+        ...owner,
+        projectId: null,
+        conversationId: 'conversation',
+      }),
+    ).toBe(ownerScopeTenantId === owner.tenantId);
+  },
+);
 
 it('preserves caller cancellation while applying the Roundcube deadline', async () => {
   const controller = new AbortController();

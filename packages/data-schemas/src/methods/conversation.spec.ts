@@ -224,6 +224,102 @@ describe('Conversation Operations', () => {
       },
     );
 
+    it.each([undefined, null, 'email-tenant'])(
+      'protects a legacy owner conversation without migrating it and blocks share scope %s',
+      async (shareTenant) => {
+        const userId = mockCtx.userId;
+        const conversationId = uuidv4();
+        const otherId = uuidv4();
+        await Conversation.collection.insertMany([
+          { conversationId, user: userId, chatProjectId: null, isTemporary: false },
+          { conversationId: otherId, user: userId, tenantId: 'other-tenant', chatProjectId: null },
+        ]);
+        await tenantStorage.run(
+          { tenantId: 'email-tenant', userId, nativeDataScope: { kind: 'absent' } },
+          async () => {
+            const snapshot = await methods.getPrivateEmailConversationSnapshot(
+              userId,
+              conversationId,
+            );
+            expect(snapshot).toMatchObject({
+              conversationId,
+              user: userId,
+              ownerScopeTenantId: 'email-tenant',
+              workspaceRole: null,
+            });
+            expect(snapshot).not.toHaveProperty('tenantId');
+            expect(
+              await methods.getPrivateEmailConversationSnapshot('other-user', conversationId),
+            ).toBeNull();
+            expect(await methods.getPrivateEmailConversationSnapshot(userId, otherId)).toBeNull();
+            const shareId = uuidv4();
+            await mongoose.models.SharedLink.collection.insertOne({
+              user: userId,
+              conversationId,
+              shareId,
+              ...(shareTenant === undefined ? {} : { tenantId: shareTenant }),
+            });
+            expect(await methods.hasPrivateEmailConversationShare(userId, conversationId)).toBe(
+              true,
+            );
+            expect(
+              await methods.protectPrivateEmailConversation({
+                tenantId: 'email-tenant',
+                userId,
+                conversationId,
+                projectId: null,
+              }),
+            ).toBe(false);
+            await mongoose.models.SharedLink.collection.deleteOne({ shareId });
+            expect(
+              await methods.protectPrivateEmailConversation({
+                tenantId: 'email-tenant',
+                userId,
+                conversationId,
+                projectId: null,
+              }),
+            ).toBe(true);
+            expect(
+              (await methods.getPrivateEmailConversationSnapshot(userId, conversationId))
+                ?.privateEmailProtected,
+            ).toBe(true);
+            await expect(
+              createShareMethods(mongoose).createSharedLink(userId, conversationId),
+            ).rejects.toMatchObject({ code: 'PRIVATE_EMAIL_CONVERSATION' });
+          },
+        );
+        const persisted = await Conversation.collection.findOne({ conversationId });
+        expect(persisted).not.toHaveProperty('tenantId');
+        expect(persisted?.privateEmailProtected).toBe(true);
+        await Conversation.collection.insertOne({
+          conversationId,
+          user: userId,
+          tenantId: 'other-tenant',
+        });
+        await tenantStorage.run(
+          { tenantId: 'email-tenant', userId, nativeDataScope: { kind: 'absent' } },
+          async () => {
+            expect(
+              await methods.getPrivateEmailConversationSnapshot(userId, conversationId),
+            ).toBeNull();
+            expect(
+              await methods.protectPrivateEmailConversation({
+                tenantId: 'email-tenant',
+                userId,
+                conversationId,
+                projectId: null,
+              }),
+            ).toBe(false);
+          },
+        );
+        await tenantStorage.run({ tenantId: 'email-tenant', userId }, async () => {
+          expect(
+            await methods.getPrivateEmailConversationSnapshot(userId, conversationId),
+          ).toBeNull();
+        });
+      },
+    );
+
     it('creates a private Email conversation through the standard project and retention path', async () => {
       const tenantId = 'email-tenant';
       await tenantStorage.run({ tenantId, userId: mockCtx.userId }, async () => {
