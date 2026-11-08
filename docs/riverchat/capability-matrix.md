@@ -19,7 +19,7 @@
 | M11 Skills | 创建/上传/编辑/分享/启用 | 加载工作指令及关联文件 | Skill 不赋予工具、权限或排程 | 本地文件/数据库 Skill 分开 |
 | M12 Memory | 读写删除记忆、Opt-out | 按配置与 Agent 分区使用记忆 | 使用已授权记忆工具 | 不等于 Notebook 或业务原始事实 |
 | M13 PMS | 专用业务页与批准入口 | 获授权远端工具 | 通用 mutation 需批准与在线 execute 检查 | 定义≠注册≠授权≠调用通过 |
-| M14 SOP/表单 | 23定义支持SOP/表单操作 | LEAF_WIKI READ与Group/资源校验后可进入RPC | 对应CREATE/UPDATE/DELETE、mutation批准及资源归属；错误日志/裁图生成仍阻挡 | 条件接线已实现；Token/开关/真实调用待验收 |
+| M14 SOP/表單 | 23定义支持SOP/表單操作 | SOP Wiki MCP 已有工具契約；未核實文件級 ACL 前，不向 Capability Hub 宣告 SOP 搜尋／讀取能力 | 对应CREATE/UPDATE/DELETE、mutation批准及资源归属；错误日志/裁图生成仍阻挡 | 現有 MCP 的 LEAF_WIKI READ 與 Group 檢查不等於文件級角色 ACL；需先確認 Wiki 對文件的可見性契約 |
 | M15 MCP | 配置服务器/Actions/OAuth | 加载可用工具 | 依据对应服务器与授权 | 任意配置工具不能宣称全部受 LEAF feature gate 分类 |
 | M16 管理 | 用户/角色/Group/功能、公司号码基础 | 不从聊天获得管理权限 | 按管理 capability 与审计 | 公司号码开关、迁移及分析运行闭合待核对 |
 | M17 Runtime | 有启停/备份/部署脚本 | 支撑执行，不是业务知识来源 | 本轮未运行 | 服务在线、恢复能力与版本匹配待验收 |

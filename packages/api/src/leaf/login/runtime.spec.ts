@@ -1439,6 +1439,25 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     }
   });
 
+  it('does not advertise Wiki SOP reads without a verified document ACL contract', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      wikiReadAllowed: true,
+      wikiSyncEnabled: true,
+      hubDiscovery: { workOrderReadAllowed: false },
+    });
+    try {
+      const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+      await expect(port('901', 'rc.wiki.sop.read')).rejects.toMatchObject({
+        code: 'CAPABILITY_HUB_NOT_AVAILABLE',
+      });
+      await expect(port('901', 'list')).resolves.not.toMatchObject({
+        capabilities: expect.arrayContaining([{ id: 'rc.wiki.sop.read', revision: 1 }]),
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('denies capability discovery without Work Order READ permission', async () => {
     const fixture = await createWorkRuntimeFixture(() => true, {
       hubDiscovery: { workOrderReadAllowed: false },
