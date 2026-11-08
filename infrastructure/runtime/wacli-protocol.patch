@@ -23,14 +23,12 @@
  		pm.FromMe = key.GetFromMe()
  	}
  }
---- a/internal/store/migrations.go
-+++ b/internal/store/migrations.go
-@@ -44,0 +45,21 @@
-+	{version: 29, name: "message identity migrations", up: migrateMessageIdentityMigrations},
-+}
-+
-+func migrateMessageIdentityMigrations(d *DB) error {
-+	_, err := d.sql.Exec(`
+--- a/internal/store/lid_migration.go
++++ b/internal/store/lid_migration.go
+@@ -236,0 +237,43 @@
++	// Use an independent table in the same transaction; do not consume an
++	// upstream schema_migrations version, which future wacli releases own.
++	if _, err := tx.Exec(`
 +		CREATE TABLE IF NOT EXISTS message_identity_migrations (
 +			original_chat_jid TEXT NOT NULL,
 +			canonical_chat_jid TEXT NOT NULL,
@@ -42,14 +40,9 @@
 +			ON message_identity_migrations(canonical_chat_jid, msg_id);
 +		CREATE INDEX IF NOT EXISTS idx_message_identity_migrations_original
 +			ON message_identity_migrations(original_chat_jid, msg_id);
-+	`)
-+	if err != nil {
++	`); err != nil {
 +		return fmt.Errorf("create message identity migrations: %w", err)
 +	}
-+	return nil
---- a/internal/store/lid_migration.go
-+++ b/internal/store/lid_migration.go
-@@ -236,0 +237,26 @@
 +	// A reused original key makes earlier evidence ambiguous, even if it is
 +	// migrated to the same phone identity again.
 +	if _, err := tx.Exec(`

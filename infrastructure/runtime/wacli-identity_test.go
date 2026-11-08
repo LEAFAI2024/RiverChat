@@ -52,7 +52,7 @@ func TestRiverChatMigrationFailsClosedWhenEvidenceCannotBeSaved(t *testing.T) {
 	if err := db.UpsertMessage(UpsertMessageParams{ChatJID: lid, MsgID: "id", Timestamp: now, Text: "test"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.sql.Exec("DROP TABLE message_identity_migrations"); err != nil {
+	if _, err := db.sql.Exec("CREATE TABLE message_identity_migrations (msg_id TEXT)"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.MigrateLIDToPN(lid, pn); err == nil {
@@ -60,6 +60,88 @@ func TestRiverChatMigrationFailsClosedWhenEvidenceCannotBeSaved(t *testing.T) {
 	}
 	if got := countRows(t, db.sql, `SELECT count(*) FROM messages WHERE chat_jid=? AND msg_id='id'`, lid); got != 1 {
 		t.Fatalf("original message count = %d; want 1", got)
+	}
+}
+
+func TestRiverChatMigrationCreatesEvidenceWithoutClaimingUpstreamVersion(t *testing.T) {
+	db := openTestDB(t)
+	if got := countRows(t, db.sql, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='message_identity_migrations'`); got != 0 {
+		t.Fatalf("unexpected evidence table before migration: %d", got)
+	}
+	now := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	lid, pn := "999123456789@lid", "15551234567@s.whatsapp.net"
+	if err := db.UpsertChat(lid, "dm", lid, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertMessage(UpsertMessageParams{ChatJID: lid, MsgID: "new-id", Timestamp: now, Text: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MigrateLIDToPN(lid, pn); err != nil {
+		t.Fatal(err)
+	}
+	if got := countRows(t, db.sql, `SELECT count(*) FROM message_identity_migrations WHERE original_chat_jid=? AND canonical_chat_jid=? AND msg_id='new-id'`, lid, pn); got != 1 {
+		t.Fatalf("evidence rows = %d; want 1", got)
+	}
+	if got := countRows(t, db.sql, `SELECT count(*) FROM schema_migrations WHERE version >= 29`); got != 0 {
+		t.Fatalf("upstream migration slots claimed = %d; want 0", got)
+	}
+}
+
+func TestRiverChatMigrationWithExistingUpstreamVersion29(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.sql.Exec(`INSERT INTO schema_migrations(version,name,applied_at) VALUES (29,'upstream 29',1)`); err != nil {
+		t.Fatal(err)
+	}
+	path := db.path
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	now := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	lid, pn := "999123456789@lid", "15551234567@s.whatsapp.net"
+	if err := reopened.UpsertChat(lid, "dm", lid, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.UpsertMessage(UpsertMessageParams{ChatJID: lid, MsgID: "old-db-id", Timestamp: now, Text: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.MigrateLIDToPN(lid, pn); err != nil {
+		t.Fatal(err)
+	}
+	if got := countRows(t, reopened.sql, `SELECT count(*) FROM schema_migrations WHERE version=29 AND name='upstream 29'`); got != 1 {
+		t.Fatalf("upstream version 29 rows = %d; want 1", got)
+	}
+	if got := countRows(t, reopened.sql, `SELECT count(*) FROM message_identity_migrations WHERE original_chat_jid=? AND msg_id='old-db-id'`, lid); got != 1 {
+		t.Fatalf("evidence rows = %d; want 1", got)
+	}
+}
+
+func TestRiverChatMigrationRollsBackEvidenceTableWithMessageFailure(t *testing.T) {
+	db := openTestDB(t)
+	now := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	lid, pn := "999123456789@lid", "15551234567@s.whatsapp.net"
+	if err := db.UpsertChat(lid, "dm", lid, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertMessage(UpsertMessageParams{ChatJID: lid, MsgID: "id", Timestamp: now, Text: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(`CREATE TRIGGER refuse_identity_delete BEFORE DELETE ON messages
+		BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MigrateLIDToPN(lid, pn); err == nil {
+		t.Fatal("expected message migration failure")
+	}
+	if got := countRows(t, db.sql, `SELECT count(*) FROM messages WHERE chat_jid=? AND msg_id='id'`, lid); got != 1 {
+		t.Fatalf("original messages = %d; want 1", got)
+	}
+	if got := countRows(t, db.sql, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='message_identity_migrations'`); got != 0 {
+		t.Fatalf("evidence table after rollback = %d; want 0", got)
 	}
 }
 
