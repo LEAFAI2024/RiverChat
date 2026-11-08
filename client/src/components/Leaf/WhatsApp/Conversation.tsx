@@ -1096,8 +1096,13 @@ export default function Conversation({
   const [reply, setReply] = useState<WhatsAppMessage>();
   const [forward, setForward] = useState<WhatsAppMessage>();
   const [deleteMessage, setDeleteMessage] = useState<WhatsAppMessage>();
+  const deletionScope = JSON.stringify([userId, accountId, chat.id, scope.session.generation]);
+  const [deleted, setDeleted] = useState<{ scope: string; ids: Set<string> }>({
+    scope: deletionScope,
+    ids: new Set(),
+  });
   const deletion = useMutation(
-    async (message: WhatsAppMessage) => {
+    async ({ message }: { message: WhatsAppMessage; identity: string }) => {
       scope.check();
       const response = await request.post(`${whatsappAccountUrl(accountId)}/delete-message`, {
         chatId: chat.id,
@@ -1110,7 +1115,12 @@ export default function Conversation({
     {
       mutationKey: [MutationKeys.whatsappDeleteMessage, userId, accountId, chat.id],
       retry: false,
-      onSuccess: () => {
+      onSuccess: (_result, { message, identity }) => {
+        if (identity !== deletionScope || message.chatId !== chat.id) return;
+        setDeleted((current) => ({
+          scope: deletionScope,
+          ids: new Set([...(current.scope === deletionScope ? current.ids : []), message.id]),
+        }));
         setDeleteMessage(undefined);
         void scope.queryClient.invalidateQueries(scope.key);
       },
@@ -1194,20 +1204,22 @@ export default function Conversation({
     for (const message of acknowledgedMessages.data) {
       if (!byId.has(message.id)) byId.set(message.id, message);
     }
-    return [...byId.values()].sort((a, b) => {
-      const timestampOrder = Date.parse(a.timestamp) - Date.parse(b.timestamp);
-      if (timestampOrder !== 0) {
-        return timestampOrder;
-      }
-      if (a.id < b.id) {
-        return -1;
-      }
-      if (a.id > b.id) {
-        return 1;
-      }
-      return 0;
-    });
-  }, [acknowledgedMessages.data, archivedItems]);
+    return [...byId.values()]
+      .filter((message) => deleted.scope !== deletionScope || !deleted.ids.has(message.id))
+      .sort((a, b) => {
+        const timestampOrder = Date.parse(a.timestamp) - Date.parse(b.timestamp);
+        if (timestampOrder !== 0) {
+          return timestampOrder;
+        }
+        if (a.id < b.id) {
+          return -1;
+        }
+        if (a.id > b.id) {
+          return 1;
+        }
+        return 0;
+      });
+  }, [acknowledgedMessages.data, archivedItems, deleted, deletionScope]);
   const savedFailures = useMemo(
     () => failures.pages.data?.pages.flatMap((page) => page.items) ?? [],
     [failures.pages.data],
@@ -1580,7 +1592,10 @@ export default function Conversation({
               >
                 {localize('com_ui_cancel')}
               </Button>
-              <Button disabled={deletion.isLoading} onClick={() => deletion.mutate(deleteMessage)}>
+              <Button
+                disabled={deletion.isLoading}
+                onClick={() => deletion.mutate({ message: deleteMessage, identity: deletionScope })}
+              >
                 {localize('com_ui_delete')}
               </Button>
             </div>
