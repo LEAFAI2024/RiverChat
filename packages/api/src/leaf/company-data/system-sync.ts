@@ -1,5 +1,9 @@
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
+import type {
+  ApplicationFormContact,
+  ApplicationFormContactsSnapshot,
+} from 'librechat-data-provider';
 import type { Pool, PoolClient } from 'pg';
 import type {
   CompanyFormCatalogEntry,
@@ -9,7 +13,6 @@ import type {
 } from './types';
 import type { AuthContext } from '../foundation/types';
 import { FoundationError, validateContext } from '../foundation/types';
-import { submissionHash } from './submission-hash';
 import { LeafCompanyFormClient } from './client';
 
 const groupIdSchema = z
@@ -82,19 +85,15 @@ export class LeafCompanyFormSync {
       ON leaf_foundation.application_form_sync_runs (tenant_id,group_id,started_at DESC)`);
     await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.application_form_catalog (
       tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
-      form_group_id text,
       title text NOT NULL, submission_count integer NOT NULL CHECK (submission_count >= 0),
       schema_json text NOT NULL, schema_hash text NOT NULL, source_read_at timestamptz NOT NULL,
       active boolean NOT NULL DEFAULT true, last_seen_run uuid NOT NULL,
       PRIMARY KEY (tenant_id,group_id,thread_id,form_id)
     )`);
-    await this.pool.query(`ALTER TABLE leaf_foundation.application_form_catalog
-      ADD COLUMN IF NOT EXISTS form_group_id text`);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS application_form_catalog_group_lookup
       ON leaf_foundation.application_form_catalog (tenant_id,group_id,active,title)`);
     await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.application_forms (
       tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
-      form_group_id text,
       title text NOT NULL,
       form_kind text NOT NULL CHECK (form_kind IN ('business_operating_hours','vendor_registration')),
       submission_count integer NOT NULL CHECK (submission_count >= 0),
@@ -103,17 +102,15 @@ export class LeafCompanyFormSync {
       last_seen_run uuid NOT NULL,
       PRIMARY KEY (tenant_id,group_id,thread_id,form_id)
     )`);
-    await this.pool.query(`ALTER TABLE leaf_foundation.application_forms
-      ADD COLUMN IF NOT EXISTS form_group_id text`);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS application_forms_group_lookup
       ON leaf_foundation.application_forms (tenant_id,group_id,form_kind,active)`);
     await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.application_form_submissions (
       tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
-      form_group_id text,
       submission_id text NOT NULL, form_title text NOT NULL,
       form_kind text NOT NULL CHECK (form_kind IN ('business_operating_hours','vendor_registration')),
       submitted_at timestamptz NOT NULL, source text, platform text,
-      record_status text NOT NULL CHECK (record_status IN ('submitted','preview')),
+      record_status text NOT NULL CHECK (record_status IN ('submitted','preview','archived','unverified')),
+      archived_at timestamptz,
       data_json text NOT NULL, source_hash text NOT NULL,
       source_read_at timestamptz NOT NULL, active boolean NOT NULL DEFAULT true,
       last_seen_run uuid NOT NULL,
@@ -121,11 +118,270 @@ export class LeafCompanyFormSync {
       FOREIGN KEY (tenant_id,group_id,thread_id,form_id)
         REFERENCES leaf_foundation.application_forms (tenant_id,group_id,thread_id,form_id)
     )`);
-    await this.pool.query(`ALTER TABLE leaf_foundation.application_form_submissions
-      ADD COLUMN IF NOT EXISTS form_group_id text`);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS application_form_submissions_query
       ON leaf_foundation.application_form_submissions
         (tenant_id,group_id,form_kind,record_status,submitted_at DESC)`);
+    await this.pool.query(`ALTER TABLE leaf_foundation.application_form_submissions
+      ADD COLUMN IF NOT EXISTS archived_at timestamptz`);
+    await this.pool.query(`ALTER TABLE leaf_foundation.application_form_submissions
+      DROP CONSTRAINT IF EXISTS application_form_submissions_record_status_check`);
+    await this.pool.query(`ALTER TABLE leaf_foundation.application_form_submissions
+      ADD CONSTRAINT application_form_submissions_record_status_check
+      CHECK (record_status IN ('submitted','preview','archived','unverified'))`);
+    await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.company_profiles (
+      tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
+      submission_id text NOT NULL, registered_company_name text, trading_brand_name text,
+      contact_person text, designation_position text, contact_number text, email_address text,
+      alternative_contact text, alternative_contact_no text,
+      company_type text, company_type_other_specify text, website text, ssm_registration_no text,
+      business_registration_no text, tax_identification_no_tin text, sst_registered text,
+      sst_registration_no text, registered_address text, business_office_address text,
+      business_address text, record_status text NOT NULL CHECK (record_status IN ('submitted','preview','archived','unverified')),
+      submitted_at timestamptz NOT NULL, source_read_at timestamptz NOT NULL, source_hash text NOT NULL,
+      active boolean NOT NULL DEFAULT true, last_seen_run uuid NOT NULL,
+      PRIMARY KEY (tenant_id,group_id,thread_id,form_id,submission_id),
+      FOREIGN KEY (tenant_id,group_id,thread_id,form_id,submission_id)
+        REFERENCES leaf_foundation.application_form_submissions (tenant_id,group_id,thread_id,form_id,submission_id)
+    )`);
+    await this.pool.query(`CREATE INDEX IF NOT EXISTS company_profiles_group_lookup
+      ON leaf_foundation.company_profiles (tenant_id,group_id,record_status,active)`);
+    await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.vendor_company_registrations (
+      tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
+      submission_id text NOT NULL, company_name text, company_type text, company_type_other_specify text,
+      business_registration_no text, record_status text NOT NULL CHECK (record_status IN ('submitted','preview','archived','unverified')),
+      submitted_at timestamptz NOT NULL, source_read_at timestamptz NOT NULL, source_hash text NOT NULL,
+      active boolean NOT NULL DEFAULT true, last_seen_run uuid NOT NULL,
+      PRIMARY KEY (tenant_id,group_id,thread_id,form_id,submission_id),
+      FOREIGN KEY (tenant_id,group_id,thread_id,form_id,submission_id)
+        REFERENCES leaf_foundation.application_form_submissions (tenant_id,group_id,thread_id,form_id,submission_id)
+    )`);
+    await this.pool.query(`CREATE INDEX IF NOT EXISTS vendor_company_registrations_group_lookup
+      ON leaf_foundation.vendor_company_registrations (tenant_id,group_id,record_status,active)`);
+    await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.vendor_staff_contacts (
+      tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
+      submission_id text NOT NULL, company_name text, contact_name text, role text, position text,
+      phone text, email text, job_scope text, register_date text, record_status text NOT NULL
+        CHECK (record_status IN ('submitted','preview','archived','unverified')),
+      submitted_at timestamptz NOT NULL, source_read_at timestamptz NOT NULL, source_hash text NOT NULL,
+      active boolean NOT NULL DEFAULT true, last_seen_run uuid NOT NULL,
+      PRIMARY KEY (tenant_id,group_id,thread_id,form_id,submission_id),
+      FOREIGN KEY (tenant_id,group_id,thread_id,form_id,submission_id)
+        REFERENCES leaf_foundation.application_form_submissions (tenant_id,group_id,thread_id,form_id,submission_id)
+    )`);
+    await this.pool.query(`CREATE INDEX IF NOT EXISTS vendor_staff_contacts_group_lookup
+      ON leaf_foundation.vendor_staff_contacts (tenant_id,group_id,record_status,active)`);
+    await this.pool
+      .query(`CREATE TABLE IF NOT EXISTS leaf_foundation.company_operating_hour_records (
+      tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
+      submission_id text NOT NULL, day_of_week text NOT NULL CHECK (day_of_week IN
+        ('Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday')),
+      opening_time text, closing_time text, operating_status text,
+      record_status text NOT NULL CHECK (record_status IN ('submitted','preview','archived','unverified')),
+      submitted_at timestamptz NOT NULL, source_read_at timestamptz NOT NULL, source_hash text NOT NULL,
+      active boolean NOT NULL DEFAULT true, last_seen_run uuid NOT NULL,
+      PRIMARY KEY (tenant_id,group_id,thread_id,form_id,submission_id,day_of_week),
+      FOREIGN KEY (tenant_id,group_id,thread_id,form_id,submission_id)
+        REFERENCES leaf_foundation.application_form_submissions (tenant_id,group_id,thread_id,form_id,submission_id)
+    )`);
+    await this.pool.query(`CREATE INDEX IF NOT EXISTS company_operating_hour_records_group_lookup
+      ON leaf_foundation.company_operating_hour_records (tenant_id,group_id,record_status,active,day_of_week)`);
+    await this.pool.query(`CREATE OR REPLACE VIEW leaf_foundation.company_profile_details AS
+      SELECT tenant_id,group_id,thread_id,form_id,submission_id,form_title,submitted_at,
+        source_read_at,
+        NULLIF(data_json::jsonb->>'registered_company_name','') AS registered_company_name,
+        NULLIF(data_json::jsonb->>'trading_brand_name','') AS trading_brand_name,
+        NULLIF(data_json::jsonb->>'company_type','') AS company_type,
+        NULLIF(data_json::jsonb->>'company_type_other_specify','') AS company_type_other_specify,
+        NULLIF(data_json::jsonb->>'website_if_applicable','') AS website,
+        NULLIF(data_json::jsonb->>'ssm_registration_no','') AS ssm_registration_no,
+        NULLIF(data_json::jsonb->>'business_registration_no','') AS business_registration_no,
+        NULLIF(data_json::jsonb->>'tax_identification_no_tin','') AS tax_identification_no_tin,
+        NULLIF(data_json::jsonb->>'sst_registered','') AS sst_registered,
+        NULLIF(data_json::jsonb->>'sst_registration_no','') AS sst_registration_no,
+        NULLIF(data_json::jsonb->>'registered_address','') AS registered_address,
+        NULLIF(data_json::jsonb->>'business_office_address_if_different','') AS business_office_address,
+        NULLIF(data_json::jsonb->>'business_address','') AS business_address,
+        record_status,
+        NULLIF(data_json::jsonb->>'project_1_site_name','') AS project_site_name,
+        NULLIF(data_json::jsonb->>'project_1_site_id','') AS project_site_id,
+        NULLIF(data_json::jsonb->>'project_1_address','') AS project_address,
+        NULLIF(data_json::jsonb->>'project_1_site_contact_number','') AS project_site_contact_number,
+        NULLIF(data_json::jsonb->>'project_1_project_email','') AS project_email,
+        NULLIF(data_json::jsonb->>'project_1_management_office_contact','') AS project_management_office_contact,
+        NULLIF(data_json::jsonb->>'project_1_emergency_contact','') AS project_emergency_contact,
+        NULLIF(data_json::jsonb->>'lunch_break_start','') AS lunch_break_start,
+        NULLIF(data_json::jsonb->>'lunch_break_end','') AS lunch_break_end,
+        NULLIF(data_json::jsonb->>'public_holiday_arrangement','') AS public_holiday_arrangement,
+        NULLIF(data_json::jsonb->>'special_operating_notes','') AS special_operating_notes,
+        NULLIF(data_json::jsonb->>'remarks_special_instructions','') AS remarks_special_instructions
+      FROM leaf_foundation.application_form_submissions
+      WHERE form_kind='business_operating_hours' AND record_status IN ('submitted','preview') AND active=true`);
+    await this.pool.query(`CREATE OR REPLACE VIEW leaf_foundation.application_form_contacts AS
+      SELECT tenant_id,group_id,thread_id,form_id,submission_id,submitted_at,source_read_at,
+        'company_profile_primary'::text AS source_kind,
+        registered_company_name AS company_name,
+        contact_person AS contact_name,
+        designation_position AS role,
+        contact_number AS phone,
+        email_address AS email,
+        NULL::text AS job_scope, NULL::text AS register_date, record_status,
+        NULL::text AS position, NULL::text AS special_pass
+      FROM leaf_foundation.company_profiles
+      WHERE record_status IN ('submitted','preview') AND active=true
+      UNION ALL
+      SELECT tenant_id,group_id,thread_id,form_id,submission_id,submitted_at,source_read_at,
+        'company_profile_alternate'::text,
+        registered_company_name,
+        alternative_contact,
+        NULL::text,
+        alternative_contact_no,
+        NULL::text, NULL::text, NULL::text, record_status, NULL::text, NULL::text
+      FROM leaf_foundation.company_profiles
+      WHERE record_status IN ('submitted','preview') AND active=true
+      UNION ALL
+      SELECT tenant_id,group_id,thread_id,form_id,submission_id,submitted_at,source_read_at,
+        'vendor_staff_registration'::text,
+        company_name,contact_name,role,phone,email,job_scope,register_date,record_status,
+        position,NULL::text AS special_pass
+      FROM leaf_foundation.vendor_staff_contacts
+      WHERE record_status IN ('submitted','preview') AND active=true`);
+    await this.pool.query(`CREATE OR REPLACE VIEW leaf_foundation.company_operating_hours AS
+      SELECT s.tenant_id,s.group_id,s.thread_id,s.form_id,s.submission_id,s.submitted_at,
+        s.source_read_at,h.day_of_week,h.opening_time,h.closing_time,h.operating_status,s.record_status
+      FROM leaf_foundation.application_form_submissions s
+      CROSS JOIN LATERAL (VALUES
+        ('Monday',NULLIF(s.data_json::jsonb->>'monday_opening_time',''),NULLIF(s.data_json::jsonb->>'monday_closing_time',''),NULLIF(s.data_json::jsonb->>'monday_operating_status','')),
+        ('Tuesday',NULLIF(s.data_json::jsonb->>'tuesday_opening_time',''),NULLIF(s.data_json::jsonb->>'tuesday_closing_time',''),NULLIF(s.data_json::jsonb->>'tuesday_operating_status','')),
+        ('Wednesday',NULLIF(s.data_json::jsonb->>'wednesday_opening_time',''),NULLIF(s.data_json::jsonb->>'wednesday_closing_time',''),NULLIF(s.data_json::jsonb->>'wednesday_operating_status','')),
+        ('Thursday',NULLIF(s.data_json::jsonb->>'thursday_opening_time',''),NULLIF(s.data_json::jsonb->>'thursday_closing_time',''),NULLIF(s.data_json::jsonb->>'thursday_operating_status','')),
+        ('Friday',NULLIF(s.data_json::jsonb->>'friday_opening_time',''),NULLIF(s.data_json::jsonb->>'friday_closing_time',''),NULLIF(s.data_json::jsonb->>'friday_operating_status','')),
+        ('Saturday',NULLIF(s.data_json::jsonb->>'saturday_opening_time',''),NULLIF(s.data_json::jsonb->>'saturday_closing_time',''),NULLIF(s.data_json::jsonb->>'saturday_operating_status','')),
+        ('Sunday',NULLIF(s.data_json::jsonb->>'sunday_opening_time',''),NULLIF(s.data_json::jsonb->>'sunday_closing_time',''),NULLIF(s.data_json::jsonb->>'sunday_operating_status',''))
+      ) AS h(day_of_week,opening_time,closing_time,operating_status)
+      WHERE s.form_kind='business_operating_hours' AND s.record_status IN ('submitted','preview') AND s.active=true`);
+    await this.backfillNormalizedRecords();
+  }
+
+  private async backfillNormalizedRecords(): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO leaf_foundation.company_profiles
+      (tenant_id,group_id,thread_id,form_id,submission_id,registered_company_name,
+       trading_brand_name,contact_person,designation_position,contact_number,email_address,
+       alternative_contact,alternative_contact_no,company_type,company_type_other_specify,website,ssm_registration_no,
+       business_registration_no,tax_identification_no_tin,sst_registered,sst_registration_no,
+       registered_address,business_office_address,business_address,record_status,submitted_at,
+       source_read_at,source_hash,active,last_seen_run)
+      SELECT tenant_id,group_id,thread_id,form_id,submission_id,
+       NULLIF(data_json::jsonb->>'registered_company_name',''),
+       NULLIF(data_json::jsonb->>'trading_brand_name',''),
+       NULLIF(data_json::jsonb->>'contact_person',''),
+       NULLIF(data_json::jsonb->>'designation_position',''),
+       NULLIF(data_json::jsonb->>'contact_number',''),
+       NULLIF(data_json::jsonb->>'email_address',''),
+       NULLIF(data_json::jsonb->>'alternative_contact',''),
+       NULLIF(data_json::jsonb->>'alternative_contact_no',''),
+       NULLIF(data_json::jsonb->>'company_type',''),
+       NULLIF(data_json::jsonb->>'company_type_other_specify',''),
+       NULLIF(data_json::jsonb->>'website_if_applicable',''),
+       NULLIF(data_json::jsonb->>'ssm_registration_no',''),
+       NULLIF(data_json::jsonb->>'business_registration_no',''),
+       NULLIF(data_json::jsonb->>'tax_identification_no_tin',''),
+       NULLIF(data_json::jsonb->>'sst_registered',''),
+       NULLIF(data_json::jsonb->>'sst_registration_no',''),
+       NULLIF(data_json::jsonb->>'registered_address',''),
+       NULLIF(data_json::jsonb->>'business_office_address_if_different',''),
+       NULLIF(data_json::jsonb->>'business_address',''),
+       record_status,submitted_at,source_read_at,source_hash,active,last_seen_run
+      FROM leaf_foundation.application_form_submissions
+      WHERE tenant_id=$1 AND form_kind='business_operating_hours'
+      ON CONFLICT (tenant_id,group_id,thread_id,form_id,submission_id) DO UPDATE SET
+       registered_company_name=EXCLUDED.registered_company_name,
+       trading_brand_name=EXCLUDED.trading_brand_name,company_type=EXCLUDED.company_type,
+       contact_person=EXCLUDED.contact_person,designation_position=EXCLUDED.designation_position,
+       contact_number=EXCLUDED.contact_number,email_address=EXCLUDED.email_address,
+       alternative_contact=EXCLUDED.alternative_contact,
+       alternative_contact_no=EXCLUDED.alternative_contact_no,
+       company_type_other_specify=EXCLUDED.company_type_other_specify,website=EXCLUDED.website,
+       ssm_registration_no=EXCLUDED.ssm_registration_no,
+       business_registration_no=EXCLUDED.business_registration_no,
+       tax_identification_no_tin=EXCLUDED.tax_identification_no_tin,
+       sst_registered=EXCLUDED.sst_registered,sst_registration_no=EXCLUDED.sst_registration_no,
+       registered_address=EXCLUDED.registered_address,
+       business_office_address=EXCLUDED.business_office_address,
+       business_address=EXCLUDED.business_address,record_status=EXCLUDED.record_status,
+       submitted_at=EXCLUDED.submitted_at,source_read_at=EXCLUDED.source_read_at,
+       source_hash=EXCLUDED.source_hash,active=EXCLUDED.active,last_seen_run=EXCLUDED.last_seen_run`,
+      [this.tenantId],
+    );
+    await this.pool.query(
+      `INSERT INTO leaf_foundation.vendor_company_registrations
+      (tenant_id,group_id,thread_id,form_id,submission_id,company_name,company_type,
+       company_type_other_specify,business_registration_no,record_status,submitted_at,
+       source_read_at,source_hash,active,last_seen_run)
+      SELECT tenant_id,group_id,thread_id,form_id,submission_id,
+       NULLIF(data_json::jsonb->>'company_name',''),NULLIF(data_json::jsonb->>'company_type',''),
+       NULLIF(data_json::jsonb->>'company_type_other_specify',''),
+       NULLIF(data_json::jsonb->>'business_registration_no',''),record_status,submitted_at,
+       source_read_at,source_hash,active,last_seen_run
+      FROM leaf_foundation.application_form_submissions
+      WHERE tenant_id=$1 AND form_kind='vendor_registration'
+      ON CONFLICT (tenant_id,group_id,thread_id,form_id,submission_id) DO UPDATE SET
+       company_name=EXCLUDED.company_name,company_type=EXCLUDED.company_type,
+       company_type_other_specify=EXCLUDED.company_type_other_specify,
+       business_registration_no=EXCLUDED.business_registration_no,
+       record_status=EXCLUDED.record_status,submitted_at=EXCLUDED.submitted_at,
+       source_read_at=EXCLUDED.source_read_at,source_hash=EXCLUDED.source_hash,
+       active=EXCLUDED.active,last_seen_run=EXCLUDED.last_seen_run`,
+      [this.tenantId],
+    );
+    await this.pool.query(
+      `INSERT INTO leaf_foundation.vendor_staff_contacts
+      (tenant_id,group_id,thread_id,form_id,submission_id,company_name,contact_name,role,
+       position,phone,email,job_scope,register_date,record_status,submitted_at,source_read_at,
+       source_hash,active,last_seen_run)
+      SELECT tenant_id,group_id,thread_id,form_id,submission_id,
+       NULLIF(data_json::jsonb->>'company_name',''),NULLIF(data_json::jsonb->>'staff_name',''),
+       NULLIF(data_json::jsonb->>'staff_role',''),NULLIF(data_json::jsonb->>'position',''),
+       NULLIF(data_json::jsonb->>'tel_no',''),NULLIF(data_json::jsonb->>'email_address',''),
+       NULLIF(data_json::jsonb->>'job_scope',''),NULLIF(data_json::jsonb->>'register_date',''),
+       record_status,submitted_at,source_read_at,source_hash,active,last_seen_run
+      FROM leaf_foundation.application_form_submissions
+      WHERE tenant_id=$1 AND form_kind='vendor_registration'
+      ON CONFLICT (tenant_id,group_id,thread_id,form_id,submission_id) DO UPDATE SET
+       company_name=EXCLUDED.company_name,contact_name=EXCLUDED.contact_name,role=EXCLUDED.role,
+       position=EXCLUDED.position,phone=EXCLUDED.phone,email=EXCLUDED.email,
+       job_scope=EXCLUDED.job_scope,register_date=EXCLUDED.register_date,
+       record_status=EXCLUDED.record_status,submitted_at=EXCLUDED.submitted_at,
+       source_read_at=EXCLUDED.source_read_at,source_hash=EXCLUDED.source_hash,
+       active=EXCLUDED.active,last_seen_run=EXCLUDED.last_seen_run`,
+      [this.tenantId],
+    );
+    await this.pool.query(
+      `INSERT INTO leaf_foundation.company_operating_hour_records
+      (tenant_id,group_id,thread_id,form_id,submission_id,day_of_week,opening_time,
+       closing_time,operating_status,record_status,submitted_at,source_read_at,source_hash,
+       active,last_seen_run)
+      SELECT s.tenant_id,s.group_id,s.thread_id,s.form_id,s.submission_id,h.day_of_week,
+       h.opening_time,h.closing_time,h.operating_status,s.record_status,s.submitted_at,
+       s.source_read_at,s.source_hash,s.active,s.last_seen_run
+      FROM leaf_foundation.application_form_submissions s
+      CROSS JOIN LATERAL (VALUES
+       ('Monday',NULLIF(s.data_json::jsonb->>'monday_opening_time',''),NULLIF(s.data_json::jsonb->>'monday_closing_time',''),NULLIF(s.data_json::jsonb->>'monday_operating_status','')),
+       ('Tuesday',NULLIF(s.data_json::jsonb->>'tuesday_opening_time',''),NULLIF(s.data_json::jsonb->>'tuesday_closing_time',''),NULLIF(s.data_json::jsonb->>'tuesday_operating_status','')),
+       ('Wednesday',NULLIF(s.data_json::jsonb->>'wednesday_opening_time',''),NULLIF(s.data_json::jsonb->>'wednesday_closing_time',''),NULLIF(s.data_json::jsonb->>'wednesday_operating_status','')),
+       ('Thursday',NULLIF(s.data_json::jsonb->>'thursday_opening_time',''),NULLIF(s.data_json::jsonb->>'thursday_closing_time',''),NULLIF(s.data_json::jsonb->>'thursday_operating_status','')),
+       ('Friday',NULLIF(s.data_json::jsonb->>'friday_opening_time',''),NULLIF(s.data_json::jsonb->>'friday_closing_time',''),NULLIF(s.data_json::jsonb->>'friday_operating_status','')),
+       ('Saturday',NULLIF(s.data_json::jsonb->>'saturday_opening_time',''),NULLIF(s.data_json::jsonb->>'saturday_closing_time',''),NULLIF(s.data_json::jsonb->>'saturday_operating_status','')),
+       ('Sunday',NULLIF(s.data_json::jsonb->>'sunday_opening_time',''),NULLIF(s.data_json::jsonb->>'sunday_closing_time',''),NULLIF(s.data_json::jsonb->>'sunday_operating_status',''))
+      ) AS h(day_of_week,opening_time,closing_time,operating_status)
+      WHERE s.tenant_id=$1 AND s.form_kind='business_operating_hours'
+      ON CONFLICT (tenant_id,group_id,thread_id,form_id,submission_id,day_of_week) DO UPDATE SET
+       opening_time=EXCLUDED.opening_time,closing_time=EXCLUDED.closing_time,
+       operating_status=EXCLUDED.operating_status,record_status=EXCLUDED.record_status,
+       submitted_at=EXCLUDED.submitted_at,source_read_at=EXCLUDED.source_read_at,
+       source_hash=EXCLUDED.source_hash,active=EXCLUDED.active,last_seen_run=EXCLUDED.last_seen_run`,
+      [this.tenantId],
+    );
   }
 
   async dueGroups(): Promise<string[]> {
@@ -287,7 +543,6 @@ export class LeafCompanyFormSync {
       if (
         entry.groupId !== snapshot.groupId ||
         !groupIdSchema.safeParse(entry.groupId).success ||
-        (entry.formGroupId !== null && !groupIdSchema.safeParse(entry.formGroupId).success) ||
         !entry.threadId.trim() ||
         !entry.formId.trim() ||
         !entry.title.trim() ||
@@ -301,11 +556,10 @@ export class LeafCompanyFormSync {
       catalogKeys.add(key);
       await db.query(
         `INSERT INTO leaf_foundation.application_form_catalog
-         (tenant_id,group_id,thread_id,form_id,form_group_id,title,submission_count,schema_json,schema_hash,
+         (tenant_id,group_id,thread_id,form_id,title,submission_count,schema_json,schema_hash,
           source_read_at,active,last_seen_run)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10)
          ON CONFLICT (tenant_id,group_id,thread_id,form_id) DO UPDATE SET
-          form_group_id=EXCLUDED.form_group_id,
           title=EXCLUDED.title,submission_count=EXCLUDED.submission_count,
           schema_json=EXCLUDED.schema_json,schema_hash=EXCLUDED.schema_hash,
           source_read_at=EXCLUDED.source_read_at,active=true,last_seen_run=EXCLUDED.last_seen_run`,
@@ -314,7 +568,6 @@ export class LeafCompanyFormSync {
           entry.groupId,
           entry.threadId,
           entry.formId,
-          entry.formGroupId,
           entry.title,
           entry.submissionCount,
           entry.schemaJson,
@@ -340,7 +593,6 @@ export class LeafCompanyFormSync {
       if (
         form.groupId !== snapshot.groupId ||
         !groupIdSchema.safeParse(form.groupId).success ||
-        (form.formGroupId !== null && !groupIdSchema.safeParse(form.formGroupId).success) ||
         !form.threadId.trim() ||
         !form.formId.trim() ||
         !form.title.trim() ||
@@ -348,7 +600,6 @@ export class LeafCompanyFormSync {
         !catalogKeys.has(formKey) ||
         !catalogEntry ||
         catalogEntry.title !== form.title ||
-        catalogEntry.formGroupId !== form.formGroupId ||
         catalogEntry.submissionCount !== form.submissionCount ||
         catalogEntry.schemaJson !== form.schemaJson ||
         !Number.isSafeInteger(form.submissionCount) ||
@@ -362,11 +613,10 @@ export class LeafCompanyFormSync {
       submissionCounts.set(formKey, 0);
       await db.query(
         `INSERT INTO leaf_foundation.application_forms
-         (tenant_id,group_id,thread_id,form_id,form_group_id,title,form_kind,submission_count,
+         (tenant_id,group_id,thread_id,form_id,title,form_kind,submission_count,
           schema_json,schema_hash,source_read_at,active,last_seen_run)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true,$12)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11)
          ON CONFLICT (tenant_id,group_id,thread_id,form_id) DO UPDATE SET
-          form_group_id=EXCLUDED.form_group_id,
           title=EXCLUDED.title,form_kind=EXCLUDED.form_kind,
           submission_count=EXCLUDED.submission_count,schema_json=EXCLUDED.schema_json,
           schema_hash=EXCLUDED.schema_hash,source_read_at=EXCLUDED.source_read_at,
@@ -376,7 +626,6 @@ export class LeafCompanyFormSync {
           snapshot.groupId,
           form.threadId,
           form.formId,
-          form.formGroupId,
           form.title,
           form.kind,
           form.submissionCount,
@@ -403,46 +652,49 @@ export class LeafCompanyFormSync {
       if (
         submission.groupId !== snapshot.groupId ||
         !groupIdSchema.safeParse(submission.groupId).success ||
-        (submission.formGroupId !== null &&
-          !groupIdSchema.safeParse(submission.formGroupId).success) ||
         !form ||
-        form.formGroupId !== submission.formGroupId ||
         form.kind !== submission.kind ||
         form.title !== submission.title ||
         !submission.submissionId.trim() ||
         !Number.isFinite(Date.parse(submission.submittedAt)) ||
         !Number.isFinite(Date.parse(submission.sourceReadAt)) ||
-        !['submitted', 'preview'].includes(submission.recordStatus) ||
+        !['submitted', 'preview', 'archived', 'unverified'].includes(submission.recordStatus) ||
         !isObject(data) ||
         (submission.source !== null && typeof submission.source !== 'string') ||
         (submission.platform !== null && typeof submission.platform !== 'string') ||
-        isPreview(submission.source, submission.platform) !==
-          (submission.recordStatus === 'preview') ||
+        (submission.recordStatus === 'preview' &&
+          !isPreview(submission.source, submission.platform)) ||
+        (submission.recordStatus !== 'preview' &&
+          isPreview(submission.source, submission.platform)) ||
+        (submission.recordStatus !== 'archived' &&
+          submission.recordStatus !== 'unverified' &&
+          submission.archivedAt !== null) ||
+        (submission.archivedAt !== null && !Number.isFinite(Date.parse(submission.archivedAt))) ||
         submissionKeys.has(submissionKey)
       )
         throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
       submissionKeys.add(submissionKey);
       submissionCounts.set(formKey, (submissionCounts.get(formKey) ?? 0) + 1);
       const submittedAt = new Date(submission.submittedAt).toISOString();
-      const sourceHash = submissionHash({
-        formGroupId: submission.formGroupId,
+      const payload = JSON.stringify({
         submittedAt,
         source: submission.source,
         platform: submission.platform,
         recordStatus: submission.recordStatus,
+        archivedAt: submission.archivedAt,
         data,
       });
       await db.query(
         `INSERT INTO leaf_foundation.application_form_submissions
-         (tenant_id,group_id,thread_id,form_id,form_group_id,submission_id,form_title,form_kind,
-          submitted_at,source,platform,record_status,data_json,source_hash,
+         (tenant_id,group_id,thread_id,form_id,submission_id,form_title,form_kind,
+          submitted_at,source,platform,record_status,archived_at,data_json,source_hash,
           source_read_at,active,last_seen_run)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,true,$16)
          ON CONFLICT (tenant_id,group_id,thread_id,form_id,submission_id) DO UPDATE SET
-          form_group_id=EXCLUDED.form_group_id,
           form_title=EXCLUDED.form_title,form_kind=EXCLUDED.form_kind,
           submitted_at=EXCLUDED.submitted_at,source=EXCLUDED.source,
           platform=EXCLUDED.platform,record_status=EXCLUDED.record_status,
+          archived_at=EXCLUDED.archived_at,
           data_json=EXCLUDED.data_json,source_hash=EXCLUDED.source_hash,
           source_read_at=EXCLUDED.source_read_at,active=true,last_seen_run=EXCLUDED.last_seen_run`,
         [
@@ -450,7 +702,6 @@ export class LeafCompanyFormSync {
           snapshot.groupId,
           submission.threadId,
           submission.formId,
-          submission.formGroupId,
           submission.submissionId,
           submission.title,
           submission.kind,
@@ -458,11 +709,20 @@ export class LeafCompanyFormSync {
           submission.source,
           submission.platform,
           submission.recordStatus,
+          submission.archivedAt,
           submission.dataJson,
-          sourceHash,
+          digest(payload),
           isoTimestamp(submission.sourceReadAt),
           runId,
         ],
+      );
+      await this.persistNormalizedSubmission(
+        db,
+        runId,
+        submission,
+        digest(payload),
+        submittedAt,
+        data,
       );
     }
 
@@ -489,7 +749,182 @@ export class LeafCompanyFormSync {
          WHERE tenant_id=$1 AND group_id=$2 AND last_seen_run<>$3`,
         [this.tenantId, snapshot.groupId, runId],
       );
+      for (const table of [
+        'company_profiles',
+        'vendor_company_registrations',
+        'vendor_staff_contacts',
+        'company_operating_hour_records',
+      ]) {
+        await db.query(
+          `UPDATE leaf_foundation.${table} SET active=false
+           WHERE tenant_id=$1 AND group_id=$2 AND last_seen_run<>$3`,
+          [this.tenantId, snapshot.groupId, runId],
+        );
+      }
     }
+  }
+
+  private async persistNormalizedSubmission(
+    db: PoolClient,
+    runId: string,
+    submission: CompanyFormSnapshot['submissions'][number],
+    sourceHash: string,
+    submittedAt: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    const value = (key: string): string | null => {
+      const raw = data[key];
+      if (raw == null) return null;
+      if (typeof raw !== 'string') throw new FoundationError('WIKI_FORM_RESPONSE_INVALID');
+      return raw.trim() || null;
+    };
+    const key = [
+      this.tenantId,
+      submission.groupId,
+      submission.threadId,
+      submission.formId,
+      submission.submissionId,
+    ];
+    const common = [
+      ...key,
+      submission.recordStatus,
+      submittedAt,
+      isoTimestamp(submission.sourceReadAt),
+      sourceHash,
+      runId,
+    ];
+    if (submission.kind === 'business_operating_hours') {
+      await db.query(
+        `INSERT INTO leaf_foundation.company_profiles
+         (tenant_id,group_id,thread_id,form_id,submission_id,registered_company_name,
+          trading_brand_name,contact_person,designation_position,contact_number,email_address,
+          alternative_contact,alternative_contact_no,company_type,company_type_other_specify,website,ssm_registration_no,
+          business_registration_no,tax_identification_no_tin,sst_registered,sst_registration_no,
+          registered_address,business_office_address,business_address,record_status,submitted_at,
+          source_read_at,source_hash,active,last_seen_run)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,true,$29)
+         ON CONFLICT (tenant_id,group_id,thread_id,form_id,submission_id) DO UPDATE SET
+          registered_company_name=EXCLUDED.registered_company_name,
+          trading_brand_name=EXCLUDED.trading_brand_name,company_type=EXCLUDED.company_type,
+          contact_person=EXCLUDED.contact_person,designation_position=EXCLUDED.designation_position,
+          contact_number=EXCLUDED.contact_number,email_address=EXCLUDED.email_address,
+          alternative_contact=EXCLUDED.alternative_contact,
+          alternative_contact_no=EXCLUDED.alternative_contact_no,
+          company_type_other_specify=EXCLUDED.company_type_other_specify,website=EXCLUDED.website,
+          ssm_registration_no=EXCLUDED.ssm_registration_no,
+          business_registration_no=EXCLUDED.business_registration_no,
+          tax_identification_no_tin=EXCLUDED.tax_identification_no_tin,
+          sst_registered=EXCLUDED.sst_registered,sst_registration_no=EXCLUDED.sst_registration_no,
+          registered_address=EXCLUDED.registered_address,
+          business_office_address=EXCLUDED.business_office_address,
+          business_address=EXCLUDED.business_address,record_status=EXCLUDED.record_status,
+          submitted_at=EXCLUDED.submitted_at,source_read_at=EXCLUDED.source_read_at,
+          source_hash=EXCLUDED.source_hash,active=true,last_seen_run=EXCLUDED.last_seen_run`,
+        [
+          ...key,
+          value('registered_company_name'),
+          value('trading_brand_name'),
+          value('contact_person'),
+          value('designation_position'),
+          value('contact_number'),
+          value('email_address'),
+          value('alternative_contact'),
+          value('alternative_contact_no'),
+          value('company_type'),
+          value('company_type_other_specify'),
+          value('website_if_applicable'),
+          value('ssm_registration_no'),
+          value('business_registration_no'),
+          value('tax_identification_no_tin'),
+          value('sst_registered'),
+          value('sst_registration_no'),
+          value('registered_address'),
+          value('business_office_address_if_different'),
+          value('business_address'),
+          ...common.slice(5),
+        ],
+      );
+      const days = [
+        ['Monday', 'monday'],
+        ['Tuesday', 'tuesday'],
+        ['Wednesday', 'wednesday'],
+        ['Thursday', 'thursday'],
+        ['Friday', 'friday'],
+        ['Saturday', 'saturday'],
+        ['Sunday', 'sunday'],
+      ] as const;
+      for (const [day, sourceKey] of days) {
+        await db.query(
+          `INSERT INTO leaf_foundation.company_operating_hour_records
+           (tenant_id,group_id,thread_id,form_id,submission_id,day_of_week,opening_time,
+            closing_time,operating_status,record_status,submitted_at,source_read_at,source_hash,
+            active,last_seen_run)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,true,$14)
+           ON CONFLICT (tenant_id,group_id,thread_id,form_id,submission_id,day_of_week) DO UPDATE SET
+            opening_time=EXCLUDED.opening_time,closing_time=EXCLUDED.closing_time,
+            operating_status=EXCLUDED.operating_status,record_status=EXCLUDED.record_status,
+            submitted_at=EXCLUDED.submitted_at,source_read_at=EXCLUDED.source_read_at,
+            source_hash=EXCLUDED.source_hash,active=true,last_seen_run=EXCLUDED.last_seen_run`,
+          [
+            ...key,
+            day,
+            value(`${sourceKey}_opening_time`),
+            value(`${sourceKey}_closing_time`),
+            value(`${sourceKey}_operating_status`),
+            ...common.slice(5),
+          ],
+        );
+      }
+      return;
+    }
+    await db.query(
+      `INSERT INTO leaf_foundation.vendor_company_registrations
+       (tenant_id,group_id,thread_id,form_id,submission_id,company_name,company_type,
+        company_type_other_specify,business_registration_no,record_status,submitted_at,
+        source_read_at,source_hash,active,last_seen_run)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,true,$14)
+       ON CONFLICT (tenant_id,group_id,thread_id,form_id,submission_id) DO UPDATE SET
+        company_name=EXCLUDED.company_name,company_type=EXCLUDED.company_type,
+        company_type_other_specify=EXCLUDED.company_type_other_specify,
+        business_registration_no=EXCLUDED.business_registration_no,
+        record_status=EXCLUDED.record_status,submitted_at=EXCLUDED.submitted_at,
+        source_read_at=EXCLUDED.source_read_at,source_hash=EXCLUDED.source_hash,
+        active=true,last_seen_run=EXCLUDED.last_seen_run`,
+      [
+        ...key,
+        value('company_name'),
+        value('company_type'),
+        value('company_type_other_specify'),
+        value('business_registration_no'),
+        ...common.slice(5),
+      ],
+    );
+    await db.query(
+      `INSERT INTO leaf_foundation.vendor_staff_contacts
+       (tenant_id,group_id,thread_id,form_id,submission_id,company_name,contact_name,role,
+        position,phone,email,job_scope,register_date,record_status,submitted_at,source_read_at,
+        source_hash,active,last_seen_run)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,true,$18)
+       ON CONFLICT (tenant_id,group_id,thread_id,form_id,submission_id) DO UPDATE SET
+        company_name=EXCLUDED.company_name,contact_name=EXCLUDED.contact_name,
+        role=EXCLUDED.role,position=EXCLUDED.position,phone=EXCLUDED.phone,email=EXCLUDED.email,
+        job_scope=EXCLUDED.job_scope,register_date=EXCLUDED.register_date,
+        record_status=EXCLUDED.record_status,submitted_at=EXCLUDED.submitted_at,
+        source_read_at=EXCLUDED.source_read_at,source_hash=EXCLUDED.source_hash,
+        active=true,last_seen_run=EXCLUDED.last_seen_run`,
+      [
+        ...key,
+        value('company_name'),
+        value('staff_name'),
+        value('staff_role'),
+        value('position'),
+        value('tel_no'),
+        value('email_address'),
+        value('job_scope'),
+        value('register_date'),
+        ...common.slice(5),
+      ],
+    );
   }
 
   async authorizeGroup(context: AuthContext, groupId: string): Promise<void> {
@@ -530,6 +965,68 @@ export class LeafCompanyFormSync {
     }
   }
 
+  async exportContacts(groupId: string, db: PoolClient): Promise<ApplicationFormContactsSnapshot> {
+    if (!groupIdSchema.safeParse(groupId).success) throw new FoundationError('INVALID_WIKI_GROUP');
+    const result = await db.query<{
+      group_id: string;
+      submission_id: string;
+      source_kind: ApplicationFormContact['sourceKind'];
+      record_status: NonNullable<ApplicationFormContact['recordStatus']>;
+      company_name: string | null;
+      contact_name: string | null;
+      role: string | null;
+      position: string | null;
+      phone: string | null;
+      email: string | null;
+      job_scope: string | null;
+      register_date: string | null;
+      submitted_at: Date | string;
+      source_read_at: Date | string;
+    }>(
+      `SELECT group_id,submission_id,source_kind,record_status,company_name,contact_name,role,position,phone,email,
+         job_scope,register_date,submitted_at,source_read_at
+       FROM leaf_foundation.application_form_contacts
+       WHERE tenant_id=$1 AND group_id=$2
+       ORDER BY submitted_at DESC,submission_id,source_kind
+       LIMIT 501`,
+      [this.tenantId, groupId],
+    );
+    if (result.rows.length > 500) throw new FoundationError('COMPANY_FORM_CONTACTS_TOO_MANY');
+    const items: ApplicationFormContact[] = result.rows.map((row) => {
+      const submittedAt = isoTimestamp(row.submitted_at);
+      const sourceReadAt = isoTimestamp(row.source_read_at);
+      if (
+        row.group_id !== groupId ||
+        !row.submission_id.trim() ||
+        !['submitted', 'preview'].includes(row.record_status)
+      )
+        throw new FoundationError('INVALID_STORED_WIKI_FORM');
+      return {
+        groupId,
+        submissionId: row.submission_id,
+        sourceKind: row.source_kind,
+        recordStatus: row.record_status,
+        ...(row.company_name ? { companyName: row.company_name } : {}),
+        ...(row.contact_name ? { contactName: row.contact_name } : {}),
+        ...(row.role ? { role: row.role } : {}),
+        ...(row.position ? { position: row.position } : {}),
+        ...(row.phone ? { phone: row.phone } : {}),
+        ...(row.email ? { email: row.email } : {}),
+        ...(row.job_scope ? { jobScope: row.job_scope } : {}),
+        ...(row.register_date ? { registerDate: row.register_date } : {}),
+        submittedAt,
+        sourceReadAt,
+      };
+    });
+    const status = await this.syncStatus(groupId, db);
+    return {
+      groupId,
+      sourceCompleteness: status.sourceCompleteness,
+      sourceReadAt: status.lastCompletedAt,
+      items,
+    };
+  }
+
   async exportForSql(
     groupId: string,
     db: Pool | PoolClient = this.pool,
@@ -542,7 +1039,6 @@ export class LeafCompanyFormSync {
     if (!groupIdSchema.safeParse(groupId).success) throw new FoundationError('INVALID_WIKI_GROUP');
     const catalogResult = await db.query<{
       group_id: string;
-      form_group_id: string | null;
       thread_id: string;
       form_id: string;
       title: string;
@@ -551,15 +1047,12 @@ export class LeafCompanyFormSync {
       schema_hash: string;
       source_read_at: Date | string;
     }>(
-      `SELECT group_id,form_group_id,thread_id,form_id,title,submission_count,schema_json,schema_hash,source_read_at
+      `SELECT group_id,thread_id,form_id,title,submission_count,schema_json,schema_hash,source_read_at
        FROM leaf_foundation.application_form_catalog
        WHERE tenant_id=$1 AND group_id=$2 AND active=true
        ORDER BY title,form_id`,
       [this.tenantId, groupId],
     );
-    // Unknown source ownership cannot establish a user's per-form visibility.
-    if (catalogResult.rows.some((row) => row.form_group_id === null))
-      throw new FoundationError('WIKI_FORM_VISIBILITY_NOT_VERIFIED');
     const catalog: CompanyFormCatalogEntry[] = catalogResult.rows.map((row) => {
       const sourceReadAt = isoTimestamp(row.source_read_at);
       let schema: unknown;
@@ -578,7 +1071,6 @@ export class LeafCompanyFormSync {
         throw new FoundationError('INVALID_STORED_WIKI_FORM');
       return {
         groupId: row.group_id,
-        formGroupId: row.form_group_id,
         threadId: row.thread_id,
         formId: row.form_id,
         title: row.title,
@@ -589,7 +1081,6 @@ export class LeafCompanyFormSync {
     });
     const formsResult = await db.query<{
       group_id: string;
-      form_group_id: string | null;
       thread_id: string;
       form_id: string;
       title: string;
@@ -599,7 +1090,7 @@ export class LeafCompanyFormSync {
       schema_hash: string;
       source_read_at: Date | string;
     }>(
-      `SELECT group_id,form_group_id,thread_id,form_id,title,form_kind,submission_count,
+      `SELECT group_id,thread_id,form_id,title,form_kind,submission_count,
          schema_json,schema_hash,source_read_at
        FROM leaf_foundation.application_forms
        WHERE tenant_id=$1 AND group_id=$2 AND active=true
@@ -624,7 +1115,6 @@ export class LeafCompanyFormSync {
         throw new FoundationError('INVALID_STORED_WIKI_FORM');
       return {
         groupId: row.group_id,
-        formGroupId: row.form_group_id,
         threadId: row.thread_id,
         formId: row.form_id,
         title: row.title,
@@ -636,7 +1126,6 @@ export class LeafCompanyFormSync {
     });
     const result = await db.query<{
       group_id: string;
-      form_group_id: string | null;
       thread_id: string;
       form_id: string;
       submission_id: string;
@@ -646,12 +1135,13 @@ export class LeafCompanyFormSync {
       source: string | null;
       platform: string | null;
       record_status: string;
+      archived_at: Date | string | null;
       data_json: string;
       source_hash: string;
       source_read_at: Date | string;
     }>(
-      `SELECT group_id,form_group_id,thread_id,form_id,submission_id,form_title,form_kind,
-         submitted_at,source,platform,record_status,data_json,source_hash,source_read_at
+      `SELECT group_id,thread_id,form_id,submission_id,form_title,form_kind,
+         submitted_at,source,platform,record_status,archived_at,data_json,source_hash,source_read_at
        FROM leaf_foundation.application_form_submissions
        WHERE tenant_id=$1 AND group_id=$2 AND active=true
        ORDER BY submitted_at DESC,form_title,submission_id`,
@@ -659,9 +1149,12 @@ export class LeafCompanyFormSync {
     );
     const rows: CompanyFormSqlRow[] = result.rows.map((row) => {
       const kind = formKindSchema.safeParse(row.form_kind);
-      const recordStatus = z.enum(['submitted', 'preview']).safeParse(row.record_status);
+      const recordStatus = z
+        .enum(['submitted', 'preview', 'archived', 'unverified'])
+        .safeParse(row.record_status);
       const submittedAt = isoTimestamp(row.submitted_at);
       const sourceReadAt = isoTimestamp(row.source_read_at);
+      const archivedAt = row.archived_at === null ? null : isoTimestamp(row.archived_at);
       let data: unknown;
       try {
         data = JSON.parse(row.data_json) as unknown;
@@ -672,29 +1165,49 @@ export class LeafCompanyFormSync {
         !kind.success ||
         !recordStatus.success ||
         row.group_id !== groupId ||
+        (row.archived_at !== null && !archivedAt) ||
         !isObject(data) ||
         !forms.some(
           (form) =>
             form.threadId === row.thread_id &&
             form.formId === row.form_id &&
-            form.formGroupId === row.form_group_id &&
             form.kind === row.form_kind &&
             form.title === row.form_title,
         ) ||
-        isPreview(row.source, row.platform) !== (row.record_status === 'preview') ||
-        submissionHash({
-          formGroupId: row.form_group_id,
-          submittedAt,
-          source: row.source,
-          platform: row.platform,
-          recordStatus: recordStatus.data,
-          data,
-        }) !== row.source_hash
+        (row.record_status === 'preview' && !isPreview(row.source, row.platform)) ||
+        (row.record_status !== 'preview' && isPreview(row.source, row.platform)) ||
+        (row.record_status !== 'archived' &&
+          row.record_status !== 'unverified' &&
+          archivedAt !== null) ||
+        ![
+          digest(
+            JSON.stringify({
+              submittedAt,
+              source: row.source,
+              platform: row.platform,
+              recordStatus: row.record_status,
+              archivedAt,
+              data,
+            }),
+          ),
+          ...(archivedAt === null && row.record_status !== 'archived'
+            ? [
+                digest(
+                  JSON.stringify({
+                    submittedAt,
+                    source: row.source,
+                    platform: row.platform,
+                    recordStatus: row.record_status,
+                    data,
+                  }),
+                ),
+              ]
+            : []),
+        ].includes(row.source_hash)
       )
         throw new FoundationError('INVALID_STORED_WIKI_FORM');
       return {
         groupId: row.group_id,
-        formGroupId: row.form_group_id,
         threadId: row.thread_id,
         formId: row.form_id,
         submissionId: row.submission_id,
@@ -704,6 +1217,7 @@ export class LeafCompanyFormSync {
         source: row.source,
         platform: row.platform,
         recordStatus: recordStatus.data,
+        archivedAt,
         dataJson: row.data_json,
         sourceReadAt,
       };
@@ -718,7 +1232,16 @@ export class LeafCompanyFormSync {
       )
     )
       throw new FoundationError('INVALID_STORED_WIKI_FORM');
-    return { catalog, forms, rows, sourceCompleteness: sync.sourceCompleteness };
+    const hasUnverifiedRows = rows.some((row) => row.recordStatus === 'unverified');
+    return {
+      catalog,
+      forms,
+      rows: hasUnverifiedRows ? rows.filter((row) => row.recordStatus !== 'unverified') : rows,
+      sourceCompleteness:
+        hasUnverifiedRows && sync.sourceCompleteness === 'complete'
+          ? 'not_established'
+          : sync.sourceCompleteness,
+    };
   }
 
   async syncStatus(

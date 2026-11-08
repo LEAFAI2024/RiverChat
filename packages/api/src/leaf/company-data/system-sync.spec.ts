@@ -16,7 +16,6 @@ function snapshot(
     catalog: [
       {
         groupId: '764',
-        formGroupId: '764',
         threadId: 'hours-thread',
         formId: 'hours-form',
         title: 'Business Operating Hours Form',
@@ -26,7 +25,6 @@ function snapshot(
       },
       {
         groupId: '764',
-        formGroupId: '764',
         threadId: 'vendor-thread',
         formId: 'vendor-form',
         title: 'Vendor Staff Registration Form',
@@ -36,7 +34,6 @@ function snapshot(
       },
       {
         groupId: '764',
-        formGroupId: '764',
         threadId: 'blank-thread',
         formId: 'blank-form',
         title: 'Blank Form',
@@ -48,7 +45,6 @@ function snapshot(
     forms: [
       {
         groupId: '764',
-        formGroupId: '764',
         threadId: 'hours-thread',
         formId: 'hours-form',
         title: 'Business Operating Hours Form',
@@ -59,7 +55,6 @@ function snapshot(
       },
       {
         groupId: '764',
-        formGroupId: '764',
         threadId: 'vendor-thread',
         formId: 'vendor-form',
         title: 'Vendor Staff Registration Form',
@@ -72,7 +67,6 @@ function snapshot(
     submissions: [
       {
         groupId: '764',
-        formGroupId: '764',
         threadId: 'hours-thread',
         formId: 'hours-form',
         submissionId: 'hours-1',
@@ -82,12 +76,22 @@ function snapshot(
         source: 'staff-entry',
         platform: 'web',
         recordStatus: 'submitted',
-        dataJson: JSON.stringify({ opening: '09:00', closing: '18:00' }),
+        archivedAt: null,
+        dataJson: JSON.stringify({
+          registered_company_name: 'Hillcrest Management Sdn. Bhd.',
+          company_type: 'Property Management',
+          ssm_registration_no: 'SSM-764',
+          sst_registered: 'Yes',
+          sst_registration_no: 'SST-764',
+          registered_address: '1 Hillcrest Road',
+          monday_opening_time: '09:00',
+          monday_closing_time: '18:00',
+          monday_operating_status: 'Open',
+        }),
         sourceReadAt: observedAt,
       },
       {
         groupId: '764',
-        formGroupId: '764',
         threadId: 'vendor-thread',
         formId: 'vendor-form',
         submissionId: 'vendor-preview',
@@ -97,7 +101,16 @@ function snapshot(
         source: 'form-preview',
         platform: 'web',
         recordStatus: 'preview',
-        dataJson: JSON.stringify({ company_name: 'Preview vendor' }),
+        archivedAt: null,
+        dataJson: JSON.stringify({
+          company_name: 'Preview vendor',
+          company_type: 'Guarding',
+          staff_name: 'Preview Contact',
+          staff_role: 'Security',
+          position: 'Supervisor',
+          tel_no: '+60112223333',
+          email_address: 'preview@example.test',
+        }),
         sourceReadAt: observedAt,
       },
     ],
@@ -125,39 +138,25 @@ function createFixture(sourceSnapshot = snapshot()) {
 }
 
 describe('system-owned Wiki application form sync', () => {
-  test('stores an unknown source owner without replacing it with the query Group', async () => {
-    const data = snapshot();
-    data.catalog.forEach((row) => {
-      row.formGroupId = null;
-    });
-    data.forms.forEach((row) => {
-      row.formGroupId = null;
-    });
-    data.submissions.forEach((row) => {
-      row.formGroupId = null;
-    });
-    const { sync, queries } = createFixture(data);
-
-    await expect(sync.syncGroup('764')).resolves.toBe('completed');
-    const inserts = queries.filter(({ sql }) =>
-      /INSERT INTO leaf_foundation\.application_form(?:_catalog|_submissions|s)/.test(sql),
-    );
-    expect(inserts.length).toBeGreaterThan(0);
-    expect(inserts.every(({ values }) => values?.[1] === '764' && values?.[4] === null)).toBe(true);
-  });
-
-  test('does not export a catalog with an unknown source owner before visibility is verified', async () => {
-    const query = jest.fn().mockResolvedValue({ rows: [{ form_group_id: null }] });
-    const sync = new LeafCompanyFormSync({ query } as unknown as Pool, 'tenant-1', {} as never);
-    await expect(sync.exportForSql('764')).rejects.toMatchObject({
-      code: 'WIKI_FORM_VISIBILITY_NOT_VERIFIED',
-    });
-  });
-
   test('persists verified Group forms and submissions, including explicitly tagged previews', async () => {
     const { sync, queries } = createFixture();
 
+    await sync.bootstrap();
     await expect(sync.syncGroup('764')).resolves.toBe('completed');
+
+    const profileView = queries.find(({ sql }) =>
+      sql.includes('CREATE OR REPLACE VIEW leaf_foundation.company_profile_details AS'),
+    );
+    expect(profileView?.sql).toContain("data_json::jsonb->>'project_1_site_name'");
+    expect(profileView?.sql).toContain("data_json::jsonb->>'project_1_emergency_contact'");
+    expect(profileView?.sql).toContain("data_json::jsonb->>'lunch_break_start'");
+    expect(profileView?.sql).toContain("data_json::jsonb->>'public_holiday_arrangement'");
+    const contactsView = queries.find(({ sql }) =>
+      sql.includes('CREATE OR REPLACE VIEW leaf_foundation.application_form_contacts AS'),
+    );
+    expect(contactsView?.sql).toContain('FROM leaf_foundation.company_profiles');
+    expect(contactsView?.sql).toContain('FROM leaf_foundation.vendor_staff_contacts');
+    expect(contactsView?.sql).not.toContain('data_json');
 
     const insertForms = queries.filter(({ sql }) =>
       sql.includes('INSERT INTO leaf_foundation.application_forms'),
@@ -174,8 +173,165 @@ describe('system-owned Wiki application form sync', () => {
     expect(insertSubmissions).toHaveLength(2);
     expect(insertSubmissions[0]?.values).toContain('submitted');
     expect(insertSubmissions[1]?.values).toContain('preview');
+    const normalizedProfile = queries.find(
+      ({ sql }) =>
+        sql.includes('INSERT INTO leaf_foundation.company_profiles') && sql.includes('VALUES ($1'),
+    );
+    expect(normalizedProfile?.values).toEqual(
+      expect.arrayContaining([
+        'Hillcrest Management Sdn. Bhd.',
+        'Property Management',
+        'SSM-764',
+        'SST-764',
+        '1 Hillcrest Road',
+        'submitted',
+      ]),
+    );
+    expect(normalizedProfile?.values).toHaveLength(29);
+    const normalizedHours = queries.filter(
+      ({ sql }) =>
+        sql.includes('INSERT INTO leaf_foundation.company_operating_hour_records') &&
+        sql.includes('VALUES ($1'),
+    );
+    expect(normalizedHours).toHaveLength(7);
+    expect(normalizedHours[0]?.values).toEqual(
+      expect.arrayContaining(['Monday', '09:00', '18:00', 'Open', 'submitted']),
+    );
+    expect(normalizedHours[0]?.values).toHaveLength(14);
+    const normalizedVendor = queries.find(
+      ({ sql }) =>
+        sql.includes('INSERT INTO leaf_foundation.vendor_company_registrations') &&
+        sql.includes('VALUES ($1'),
+    );
+    expect(normalizedVendor?.values).toEqual(
+      expect.arrayContaining(['Preview vendor', 'Guarding', 'preview']),
+    );
+    expect(normalizedVendor?.values).toHaveLength(14);
+    const normalizedContact = queries.find(
+      ({ sql }) =>
+        sql.includes('INSERT INTO leaf_foundation.vendor_staff_contacts') &&
+        sql.includes('VALUES ($1'),
+    );
+    expect(normalizedContact?.values).toEqual(
+      expect.arrayContaining([
+        'Preview Contact',
+        'Security',
+        'Supervisor',
+        '+60112223333',
+        'preview@example.test',
+        'preview',
+      ]),
+    );
+    expect(normalizedContact?.values).toHaveLength(18);
+    expect(normalizedContact?.values).not.toContain('Unknown');
+    expect(
+      queries.some(
+        ({ sql }) =>
+          sql.includes('INSERT INTO leaf_foundation.company_profiles') &&
+          sql.includes('SELECT tenant_id'),
+      ),
+    ).toBe(true);
     expect(queries.some(({ sql }) => sql.includes('SET active=false'))).toBe(true);
     expect(queries[queries.length - 2]?.sql).toBe('COMMIT');
+  });
+
+  test('exports vendor position separately from role and omits pass data from Contacts', async () => {
+    const db = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              group_id: '764',
+              submission_id: 'vendor-1',
+              source_kind: 'vendor_staff_registration',
+              record_status: 'submitted',
+              company_name: 'Example Services',
+              contact_name: 'Vendor Staff',
+              role: 'Maintenance',
+              position: 'Site Supervisor',
+              phone: '+60112223333',
+              email: 'vendor@example.test',
+              job_scope: 'Lift maintenance',
+              register_date: '2026-10-20',
+              submitted_at: '2026-10-20T10:00:00.000Z',
+              source_read_at: observedAt,
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              status: 'completed',
+              source_completeness: 'complete',
+              form_count: 1,
+              submission_count: 1,
+              started_at: new Date(observedAt),
+              finished_at: new Date(observedAt),
+              last_completed_at: new Date(observedAt),
+            },
+          ],
+        }),
+    };
+    const sync = new LeafCompanyFormSync(
+      { query: jest.fn() } as unknown as Pool,
+      'tenant-1',
+      {} as never,
+    );
+
+    await expect(sync.exportContacts('764', db as never)).resolves.toMatchObject({
+      items: [
+        {
+          sourceKind: 'vendor_staff_registration',
+          role: 'Maintenance',
+          position: 'Site Supervisor',
+        },
+      ],
+    });
+    expect(db.query).toHaveBeenCalledWith(expect.stringContaining('position'), ['tenant-1', '764']);
+    expect(db.query.mock.calls[0]?.[0]).not.toContain('special_pass');
+  });
+
+  test('persists unknown-status submissions as unverified without treating them as current', async () => {
+    const source = snapshot();
+    source.catalog[1]!.submissionCount = 2;
+    source.forms[1]!.submissionCount = 2;
+    source.submissions.push({
+      ...source.submissions[1]!,
+      submissionId: 'vendor-unverified',
+      source: 'staff-entry',
+      platform: 'web',
+      recordStatus: 'unverified',
+      dataJson: JSON.stringify({ company_name: 'Unverified vendor' }),
+    });
+    const { sync, queries } = createFixture(source);
+
+    await sync.bootstrap();
+    await expect(sync.syncGroup('764')).resolves.toBe('completed');
+
+    const inserts = queries.filter(({ sql }) =>
+      sql.includes('INSERT INTO leaf_foundation.application_form_submissions'),
+    );
+    expect(inserts).toHaveLength(3);
+    expect(inserts[2]?.values).toContain('unverified');
+    expect(
+      queries.some(({ sql }) =>
+        sql.includes("CHECK (record_status IN ('submitted','preview','archived','unverified'))"),
+      ),
+    ).toBe(true);
+  });
+
+  test('accepts archived source records without an archive timestamp', async () => {
+    const source = snapshot();
+    source.submissions[0]!.recordStatus = 'archived';
+    const { sync, queries } = createFixture(source);
+
+    await expect(sync.syncGroup('764')).resolves.toBe('completed');
+    expect(
+      queries.find(({ sql }) =>
+        sql.includes('INSERT INTO leaf_foundation.application_form_submissions'),
+      )?.values,
+    ).toContain('archived');
   });
 
   test('keeps prior active records when source completeness is not established', async () => {
@@ -240,6 +396,97 @@ describe('system-owned Wiki application form sync', () => {
     expect(query).toHaveBeenCalledWith('ROLLBACK');
   });
 
+  test('withholds unverified answers from SQL and marks source completeness unestablished', async () => {
+    const formJson = JSON.stringify({ fields: [{ key: 'company_name' }] });
+    const formHash = createHash('sha256').update(formJson).digest('hex');
+    const submittedAt = '2026-10-20T01:00:00.000Z';
+    const dataJson = JSON.stringify({ company_name: 'Unverified company answer' });
+    const sourceHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          submittedAt,
+          source: 'staff-entry',
+          platform: 'web',
+          recordStatus: 'unverified',
+          archivedAt: null,
+          data: JSON.parse(dataJson) as unknown,
+        }),
+      )
+      .digest('hex');
+    const sourceTime = new Date(observedAt);
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            group_id: '764',
+            thread_id: 'vendor-thread',
+            form_id: 'vendor-form',
+            title: 'Vendor Staff Registration Form',
+            submission_count: 1,
+            schema_json: formJson,
+            schema_hash: formHash,
+            source_read_at: sourceTime,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            group_id: '764',
+            thread_id: 'vendor-thread',
+            form_id: 'vendor-form',
+            title: 'Vendor Staff Registration Form',
+            form_kind: 'vendor_registration',
+            submission_count: 1,
+            schema_json: formJson,
+            schema_hash: formHash,
+            source_read_at: sourceTime,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            group_id: '764',
+            thread_id: 'vendor-thread',
+            form_id: 'vendor-form',
+            submission_id: 'vendor-unknown-status',
+            form_title: 'Vendor Staff Registration Form',
+            form_kind: 'vendor_registration',
+            submitted_at: new Date(submittedAt),
+            source: 'staff-entry',
+            platform: 'web',
+            record_status: 'unverified',
+            archived_at: null,
+            data_json: dataJson,
+            source_hash: sourceHash,
+            source_read_at: sourceTime,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            status: 'completed',
+            source_completeness: 'complete',
+            form_count: 1,
+            submission_count: 1,
+            started_at: sourceTime,
+            finished_at: sourceTime,
+            last_completed_at: sourceTime,
+          },
+        ],
+      });
+    const sync = new LeafCompanyFormSync({ query } as unknown as Pool, 'tenant-1', {} as never);
+
+    await expect(sync.exportForSql('764')).resolves.toMatchObject({
+      rows: [],
+      sourceCompleteness: 'not_established',
+    });
+    expect(query).toHaveBeenCalledTimes(4);
+  });
+
   test('detects tampered persisted form schema and submission answers before SQL export', async () => {
     const formJson = JSON.stringify({ fields: [{ key: 'opening' }] });
     const formHash = createHash('sha256').update(formJson).digest('hex');
@@ -252,6 +499,7 @@ describe('system-owned Wiki application form sync', () => {
           source: 'staff-entry',
           platform: 'web',
           recordStatus: 'submitted',
+          archivedAt: null,
           data: JSON.parse(dataJson) as unknown,
         }),
       )
@@ -300,6 +548,7 @@ describe('system-owned Wiki application form sync', () => {
             source: 'staff-entry',
             platform: 'web',
             record_status: 'submitted',
+            archived_at: null,
             data_json: dataJson,
             source_hash: 'incorrect-hash',
             source_read_at: new Date(observedAt),
