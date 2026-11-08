@@ -580,7 +580,8 @@ describe('system-owned work sync', () => {
       source_hash: createHash('sha256').update(source).digest('hex'),
       source_read_at: new Date('2026-10-15T09:00:00Z'),
     };
-    const query = jest.fn(async (sql: string) => {
+    const query = jest.fn(async (sql: string, values?: unknown[]) => {
+      void values;
       if (sql.includes('COUNT(*)::text AS total')) return { rows: [{ total: '1' }] };
       if (
         sql.includes('SELECT task_id::text AS task_id') &&
