@@ -46,6 +46,7 @@ const order: WorkSqlRow = {
 const companyForms: CompanyFormDefinition[] = [
   {
     groupId: '764',
+    formGroupId: null,
     threadId: 'hours-thread',
     formId: 'hours-form',
     title: 'Business Operating Hours Form',
@@ -56,6 +57,7 @@ const companyForms: CompanyFormDefinition[] = [
   },
   {
     groupId: '764',
+    formGroupId: '765',
     threadId: 'vendor-thread',
     formId: 'vendor-form',
     title: 'Vendor Staff Registration Form',
@@ -68,6 +70,7 @@ const companyForms: CompanyFormDefinition[] = [
 const companyRows: CompanyFormSqlRow[] = [
   {
     groupId: '764',
+    formGroupId: null,
     threadId: 'hours-thread',
     formId: 'hours-form',
     submissionId: 'hours-real',
@@ -82,6 +85,7 @@ const companyRows: CompanyFormSqlRow[] = [
   },
   {
     groupId: '764',
+    formGroupId: null,
     threadId: 'hours-thread',
     formId: 'hours-form',
     submissionId: 'hours-preview',
@@ -96,6 +100,7 @@ const companyRows: CompanyFormSqlRow[] = [
   },
   {
     groupId: '764',
+    formGroupId: '765',
     threadId: 'vendor-thread',
     formId: 'vendor-form',
     submissionId: 'vendor-real',
@@ -112,6 +117,7 @@ const companyRows: CompanyFormSqlRow[] = [
 const companyCatalog: CompanyFormCatalogEntry[] = [
   ...companyForms.map((form) => ({
     groupId: form.groupId,
+    formGroupId: form.formGroupId,
     threadId: form.threadId,
     formId: form.formId,
     title: form.title,
@@ -121,6 +127,7 @@ const companyCatalog: CompanyFormCatalogEntry[] = [
   })),
   {
     groupId: '764',
+    formGroupId: null,
     threadId: 'blank-thread',
     formId: 'blank-form',
     title: 'Blank Form',
@@ -475,6 +482,36 @@ describe('isolated LEAF work SQL sandbox', () => {
     ]);
     expect(
       executeLocalWorkSql({
+        sql: `SELECT form_id,group_id,form_group_id FROM application_form_catalog ORDER BY form_id`,
+        sources: ['company_data'],
+        rows: [],
+        companyForms,
+        companyRows,
+        companyCatalog,
+        groupId: '764',
+        currentUserId: '27',
+        assigneeReadAllowed: false,
+      }).rows,
+    ).toEqual([
+      { form_id: 'blank-form', group_id: '764', form_group_id: null },
+      { form_id: 'hours-form', group_id: '764', form_group_id: null },
+      { form_id: 'vendor-form', group_id: '764', form_group_id: '765' },
+    ]);
+    expect(
+      executeLocalWorkSql({
+        sql: `SELECT form_id,group_id,form_group_id FROM vendor_contacts`,
+        sources: ['company_data'],
+        rows: [],
+        companyForms,
+        companyRows,
+        companyCatalog,
+        groupId: '764',
+        currentUserId: '27',
+        assigneeReadAllowed: false,
+      }).rows,
+    ).toEqual([{ form_id: 'vendor-form', group_id: '764', form_group_id: '765' }]);
+    expect(
+      executeLocalWorkSql({
         sql: `SELECT record_status,platform FROM application_form_submissions
           WHERE record_status='preview'`,
         sources: ['company_data'],
@@ -534,6 +571,32 @@ describe('isolated LEAF work SQL sandbox', () => {
         rows: [],
         companyForms: [{ ...companyForms[0], groupId: '765' }],
         companyRows: [],
+        companyCatalog,
+        groupId: '764',
+        currentUserId: '27',
+        assigneeReadAllowed: false,
+      }),
+    ).toThrow('invalid company snapshot');
+    expect(() =>
+      executeLocalWorkSql({
+        sql: 'SELECT * FROM application_form_catalog',
+        sources: ['company_data'],
+        rows: [],
+        companyForms,
+        companyRows,
+        companyCatalog: [{ ...companyCatalog[0]!, formGroupId: '0' }, ...companyCatalog.slice(1)],
+        groupId: '764',
+        currentUserId: '27',
+        assigneeReadAllowed: false,
+      }),
+    ).toThrow('invalid company snapshot');
+    expect(() =>
+      executeLocalWorkSql({
+        sql: 'SELECT * FROM vendor_contacts',
+        sources: ['company_data'],
+        rows: [],
+        companyForms,
+        companyRows: [{ ...companyRows[2]!, formGroupId: '764' }],
         companyCatalog,
         groupId: '764',
         currentUserId: '27',

@@ -20,6 +20,13 @@ interface WorkSqlRequest {
   assigneeReadAllowed: boolean;
 }
 
+function isValidFormGroupId(value: unknown): value is string | null {
+  return (
+    value === null ||
+    (typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)))
+  );
+}
+
 const allowedFunctions = new Set([
   'abs',
   'avg',
@@ -92,29 +99,29 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
       )
         throw new Error('invalid company snapshot');
       db.exec(`CREATE TABLE application_form_definitions (
-        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        group_id TEXT NOT NULL, form_group_id TEXT, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
         title TEXT NOT NULL, form_kind TEXT NOT NULL, submission_count INTEGER NOT NULL,
         source_read_at TEXT NOT NULL, schema_json TEXT NOT NULL
       )`);
       db.exec(`CREATE TABLE application_form_catalog (
-        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        group_id TEXT NOT NULL, form_group_id TEXT, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
         title TEXT NOT NULL, submission_count INTEGER NOT NULL,
         source_read_at TEXT NOT NULL, schema_json TEXT NOT NULL
       )`);
       db.exec(`CREATE TABLE application_form_submissions (
-        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        group_id TEXT NOT NULL, form_group_id TEXT, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
         submission_id TEXT NOT NULL, form_title TEXT NOT NULL, form_kind TEXT NOT NULL,
         submitted_at TEXT NOT NULL, source TEXT, platform TEXT,
         record_status TEXT NOT NULL, source_read_at TEXT NOT NULL, data_json TEXT NOT NULL
       )`);
       db.exec(`CREATE TABLE company_profiles (
-        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        group_id TEXT NOT NULL, form_group_id TEXT, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
         submission_id TEXT NOT NULL, form_title TEXT NOT NULL,
         submitted_at TEXT NOT NULL, source TEXT, platform TEXT,
         source_read_at TEXT NOT NULL, profile_json TEXT NOT NULL
       )`);
       db.exec(`CREATE TABLE vendor_contacts (
-        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        group_id TEXT NOT NULL, form_group_id TEXT, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
         submission_id TEXT NOT NULL, form_title TEXT NOT NULL,
         submitted_at TEXT NOT NULL, source TEXT, platform TEXT,
         source_read_at TEXT NOT NULL, contact_json TEXT NOT NULL
@@ -141,23 +148,23 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
       : null;
     if (request.sources.includes('company_data')) {
       const definitions = db.prepare(`INSERT INTO application_form_definitions
-        (group_id,thread_id,form_id,title,form_kind,submission_count,source_read_at,schema_json)
-        VALUES (?,?,?,?,?,?,?,?)`);
+        (group_id,form_group_id,thread_id,form_id,title,form_kind,submission_count,source_read_at,schema_json)
+        VALUES (?,?,?,?,?,?,?,?,?)`);
       const catalog = db.prepare(`INSERT INTO application_form_catalog
-        (group_id,thread_id,form_id,title,submission_count,source_read_at,schema_json)
-        VALUES (?,?,?,?,?,?,?)`);
+        (group_id,form_group_id,thread_id,form_id,title,submission_count,source_read_at,schema_json)
+        VALUES (?,?,?,?,?,?,?,?)`);
       const submissions = db.prepare(`INSERT INTO application_form_submissions
-        (group_id,thread_id,form_id,submission_id,form_title,form_kind,submitted_at,
+        (group_id,form_group_id,thread_id,form_id,submission_id,form_title,form_kind,submitted_at,
          source,platform,record_status,source_read_at,data_json)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
       const profiles = db.prepare(`INSERT INTO company_profiles
-        (group_id,thread_id,form_id,submission_id,form_title,submitted_at,source,platform,
+        (group_id,form_group_id,thread_id,form_id,submission_id,form_title,submitted_at,source,platform,
          source_read_at,profile_json)
-        VALUES (?,?,?,?,?,?,?,?,?,?)`);
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
       const contacts = db.prepare(`INSERT INTO vendor_contacts
-        (group_id,thread_id,form_id,submission_id,form_title,submitted_at,source,platform,
+        (group_id,form_group_id,thread_id,form_id,submission_id,form_title,submitted_at,source,platform,
          source_read_at,contact_json)
-        VALUES (?,?,?,?,?,?,?,?,?,?)`);
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
       const formByKey = new Map<string, CompanyFormDefinition>();
       const catalogByKey = new Map<string, CompanyFormCatalogEntry>();
       for (const entry of request.companyCatalog ?? []) {
@@ -170,6 +177,7 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         }
         if (
           entry.groupId !== request.groupId ||
+          !isValidFormGroupId(entry.formGroupId) ||
           !entry.threadId.trim() ||
           !entry.formId.trim() ||
           !entry.title.trim() ||
@@ -185,6 +193,7 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         catalogByKey.set(formKey, entry);
         catalog.run(
           entry.groupId,
+          entry.formGroupId,
           entry.threadId,
           entry.formId,
           entry.title,
@@ -204,12 +213,14 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         }
         if (
           form.groupId !== request.groupId ||
+          !isValidFormGroupId(form.formGroupId) ||
           !form.threadId.trim() ||
           !form.formId.trim() ||
           !form.title.trim() ||
           !['business_operating_hours', 'vendor_registration'].includes(form.kind) ||
           !catalogEntry ||
           catalogEntry.title !== form.title ||
+          catalogEntry.formGroupId !== form.formGroupId ||
           catalogEntry.submissionCount !== form.submissionCount ||
           catalogEntry.schemaJson !== form.schemaJson ||
           !Number.isSafeInteger(form.submissionCount) ||
@@ -224,6 +235,7 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         formByKey.set(formKey, form);
         definitions.run(
           form.groupId,
+          form.formGroupId,
           form.threadId,
           form.formId,
           form.title,
@@ -247,6 +259,8 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         if (
           !form ||
           row.groupId !== request.groupId ||
+          !isValidFormGroupId(row.formGroupId) ||
+          row.formGroupId !== form.formGroupId ||
           form.kind !== row.kind ||
           form.title !== row.title ||
           !row.submissionId.trim() ||
@@ -266,6 +280,7 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         submissionKeys.add(submissionKey);
         submissions.run(
           row.groupId,
+          row.formGroupId,
           row.threadId,
           row.formId,
           row.submissionId,
@@ -282,6 +297,7 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
           const target = row.kind === 'business_operating_hours' ? profiles : contacts;
           target.run(
             row.groupId,
+            row.formGroupId,
             row.threadId,
             row.formId,
             row.submissionId,
