@@ -29,7 +29,7 @@ const metadataSchema: z.ZodType<Metadata> = z.strictObject({
     storageRegion: z.string().optional(),
   }),
 });
-type Scope = { tenantId: string; userId: string; projectId: string; conversationId: string };
+type Scope = { tenantId: string; userId: string; projectId: string | null; conversationId: string };
 type Reference = { fileId: string; version: string };
 
 /** The host supplies owner-scoped metadata, Project authorization, and a storage strategy. */

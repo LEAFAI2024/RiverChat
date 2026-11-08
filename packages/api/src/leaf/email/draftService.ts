@@ -11,7 +11,7 @@ type Scope = {
   tenantId: string;
   userId: string;
   sessionId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   mailboxId: string;
   mailboxRevision: number;

@@ -148,7 +148,7 @@ it('does not admit a normal openAI request without explicit private Email intent
   expect(req.privateEmailContentRead).not.toBe(true);
 });
 
-it('returns actionable 409 for the real no-project first-turn path and releases its generation claim', async () => {
+it('passes a confirmed absent chat folder to private admission without guessing a project', async () => {
   mockProject.mockImplementationOnce((input) =>
     jest.requireActual('@librechat/api').startAgentProjectContextResolution(input),
   );
@@ -168,11 +168,8 @@ it('returns actionable 409 for the real no-project first-turn path and releases 
     json: jest.fn(),
   };
   await controller(req, res, jest.fn(), mockInitialize, null);
-  expect(res.status).toHaveBeenCalledWith(409);
-  expect(res.json).toHaveBeenCalledWith(
-    expect.objectContaining({ code: 'EMAIL_PROJECT_REQUIRED' }),
-  );
-  expect(mockAdmit).not.toHaveBeenCalled();
+  expect(res.status).not.toHaveBeenCalledWith(409);
+  expect(mockAdmit).toHaveBeenCalledWith(req, expect.objectContaining({ projectId: null }));
   expect(mockInitialize).not.toHaveBeenCalled();
   expect(mockRelease).toHaveBeenCalledTimes(1);
   expect(req.privateEmailContentRead).not.toBe(true);

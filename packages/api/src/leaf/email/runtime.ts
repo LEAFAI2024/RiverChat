@@ -88,6 +88,7 @@ type Dependencies = Pick<
       request: Request,
       actor: PrivateEmailActor,
       groupId: string,
+      conversationId: string,
     ) => Promise<boolean>;
   } & Pick<
     PrivateEmailHostOptions,
@@ -131,7 +132,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   admitFirstTurn: (
     request: Request,
     input: PrivateEmailInitialAssistant & {
-      projectId: string;
+      projectId: string | null;
       conversationId: string;
       clientRequestId: string;
       claimToken: string;
@@ -215,11 +216,12 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
       isProjectAllowed: checkProject,
     });
     const captureRequest = request as Request & { privateEmailContentRead?: boolean };
-    const resolveAiActor = async (projectId: string, conversationId: string) => {
+    const resolveAiActor = async (projectId: string | null, conversationId: string) => {
       if (
-        typeof projectId !== 'string' ||
-        projectId.trim() !== projectId ||
-        projectId.length === 0 ||
+        (projectId !== null &&
+          (typeof projectId !== 'string' ||
+            projectId.trim() !== projectId ||
+            projectId.length === 0)) ||
         typeof conversationId !== 'string' ||
         conversationId.trim() !== conversationId ||
         conversationId.length === 0
@@ -228,7 +230,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
       const human = await resolveActor(request);
       return { ...human, surface: 'ai' as const, projectId, conversationId };
     };
-    const isPrivateConversation = async (projectId: string, conversationId: string) => {
+    const isPrivateConversation = async (projectId: string | null, conversationId: string) => {
       try {
         const actor = await resolveAiActor(projectId, conversationId);
         const privateConversation = await isOwnerPrivateConversation({
@@ -296,7 +298,15 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
       },
       read: async (actor, mailboxId, input) => {
         const denied = { ok: false as const, error: { code: 'EMAIL_ACCESS_DENIED' as const } };
-        if (actor.surface !== 'ai' || !actor.projectId || !actor.conversationId) return denied;
+        if (
+          actor.surface !== 'ai' ||
+          (actor.projectId !== null &&
+            (typeof actor.projectId !== 'string' ||
+              !actor.projectId.trim() ||
+              actor.projectId.trim() !== actor.projectId)) ||
+          !actor.conversationId
+        )
+          return denied;
         const { projectId, conversationId } = actor;
         const matchesRequest = async () => {
           const current = await resolveAiActor(projectId, conversationId);
@@ -318,7 +328,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   const admitFirstTurn = async (
     request: Request,
     input: PrivateEmailInitialAssistant & {
-      projectId: string;
+      projectId: string | null;
       conversationId: string;
       clientRequestId: string;
       claimToken: string;
@@ -376,6 +386,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
               request,
               { ...current, surface: 'ai' },
               candidate.groupId,
+              candidate.conversationId,
             )) === true
           );
         },

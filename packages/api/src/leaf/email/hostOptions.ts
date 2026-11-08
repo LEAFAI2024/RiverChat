@@ -57,7 +57,7 @@ type ConversationPrivacySnapshot = {
 type OwnerPrivateConversationScope = {
   tenantId: string;
   userId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
 };
 
@@ -321,7 +321,7 @@ export function createPrivateEmailHostOptions(
             conversation.conversationId === scope.conversationId &&
             conversation.user === scope.userId &&
             conversation.tenantId === scope.tenantId &&
-            conversation.chatProjectId === scope.projectId &&
+            (conversation.chatProjectId ?? null) === scope.projectId &&
             conversation.privateEmailProtected === true &&
             (conversation.workspaceRole === null ||
               (typeof conversation.workspaceRole === 'string' &&
@@ -378,14 +378,14 @@ export function createPrivateEmailHostOptions(
     canReadEmail: async (actor: PrivateEmailActor) =>
       actor.surface === 'human' ||
       (actor.surface === 'ai' &&
-        typeof actor.projectId === 'string' &&
+        (actor.projectId === null || typeof actor.projectId === 'string') &&
         typeof actor.conversationId === 'string' &&
         (await deps.canReadAiEmail?.(actor)) === true),
     isProjectAllowed: async (actor: PrivateEmailActor) =>
       (actor.surface === 'human' && actor.projectId === null) ||
       (actor.surface === 'ai' &&
-        typeof actor.projectId === 'string' &&
-        actor.projectId.trim() !== '' &&
+        (actor.projectId === null ||
+          (typeof actor.projectId === 'string' && actor.projectId.trim() !== '')) &&
         typeof actor.conversationId === 'string' &&
         actor.conversationId.trim() !== '' &&
         (await deps.isAiProjectAllowed?.(actor)) === true),
@@ -393,7 +393,7 @@ export function createPrivateEmailHostOptions(
       if (actor.surface === 'human') return actor.projectId === null;
       if (
         actor.surface !== 'ai' ||
-        typeof actor.projectId !== 'string' ||
+        (actor.projectId !== null && typeof actor.projectId !== 'string') ||
         typeof actor.conversationId !== 'string' ||
         !isOwnerPrivateConversation
       )

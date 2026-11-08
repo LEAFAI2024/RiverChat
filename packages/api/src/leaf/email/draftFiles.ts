@@ -9,13 +9,18 @@ const id = z
   .max(256)
   .refine((value) => value === value.trim() && !/\p{Cc}/u.test(value));
 const reference = z.strictObject({ fileId: id, version: id });
-const scopeSchema = z.strictObject({ tenantId: id, userId: id, projectId: id, conversationId: id });
+const scopeSchema = z.strictObject({
+  tenantId: id,
+  userId: id,
+  projectId: id.nullable(),
+  conversationId: id,
+});
 export const draftFileReferences: z.ZodType<Reference[]> = z
   .array(reference)
   .max(10)
   .refine((items) => new Set(items.map((item) => item.fileId)).size === items.length);
 
-type Scope = { tenantId: string; userId: string; projectId: string; conversationId: string };
+type Scope = { tenantId: string; userId: string; projectId: string | null; conversationId: string };
 type Reference = { fileId: string; version: string };
 export type FileSnapshot = Reference & {
   filename: string;

@@ -13,7 +13,7 @@ type Dependencies = {
   isOwnerPrivateConversation: (scope: {
     tenantId: string;
     userId: string;
-    projectId: string;
+    projectId: string | null;
     conversationId: string;
   }) => Promise<boolean>;
 };
@@ -55,7 +55,10 @@ export function createPrivateEmailAiProjectCheck(deps: Dependencies) {
       actor.surface !== 'ai' ||
       !actor.tenantId ||
       !actor.userId ||
-      !actor.projectId ||
+      (actor.projectId !== null &&
+        (typeof actor.projectId !== 'string' ||
+          !actor.projectId.trim() ||
+          actor.projectId.trim() !== actor.projectId)) ||
       !actor.conversationId ||
       !/^[a-f0-9]{64}$/.test(actor.sessionId)
     )
@@ -109,5 +112,30 @@ export function createPrivateEmailAiProjectCheck(deps: Dependencies) {
         return false;
       throw error;
     }
+  };
+}
+
+/** First-turn admission uses the conversation's captured PMS binding, never a chat-folder ID. */
+export function createPrivateEmailConversationGroupCheck(
+  deps: Pick<Dependencies, 'conversations' | 'foundation' | 'isEmailGroupAllowed'>,
+): (context: AuthContext, conversationId: string, groupId: string) => Promise<boolean> {
+  return async (context, conversationId, groupId) => {
+    const [room, selected] = await Promise.all([
+      deps.conversations.get(context, conversationId),
+      deps.isEmailGroupAllowed(context, groupId),
+    ]);
+    if (
+      !selected ||
+      !room ||
+      room.state !== 'READY' ||
+      room.type !== 'single' ||
+      room.groupIds.length !== 1 ||
+      room.groupIds[0] !== groupId
+    )
+      return false;
+    return deps.foundation.verifyUserGroupAccess(
+      { tenantId: context.tenantId, userId: context.riverUserId, leafUserId: context.leafUserId },
+      groupId,
+    );
   };
 }

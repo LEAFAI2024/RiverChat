@@ -155,7 +155,11 @@ afterAll(async () => {
   await mongo.stop();
 });
 
-async function setup(revokeBeforeRedeem = false, sharedConversation = false) {
+async function setup(
+  revokeBeforeRedeem = false,
+  sharedConversation = false,
+  projectId: string | null = 'project',
+) {
   let delivered = 0;
   let drafted = 0;
   let groupAllowed = true;
@@ -244,7 +248,7 @@ async function setup(revokeBeforeRedeem = false, sharedConversation = false) {
       ...owner,
       user: owner.userId,
       conversationId: 'conversation',
-      chatProjectId: 'project',
+      chatProjectId: projectId,
       privateEmailProtected: true,
       workspaceRole: null,
     }),
@@ -311,7 +315,7 @@ async function setup(revokeBeforeRedeem = false, sharedConversation = false) {
         userId,
         sessionId,
         surface: 'ai' as const,
-        projectId: 'project',
+        projectId,
         conversationId: 'conversation',
       };
       const allowed = async () => userId === owner.userId && tenantId === owner.tenantId;
@@ -340,7 +344,7 @@ async function setup(revokeBeforeRedeem = false, sharedConversation = false) {
         const capabilities = createPrivateEmailCapabilities({
           port: readPort,
           draftPort,
-          projectId: 'project',
+          projectId,
           conversationId: 'conversation',
           groupId: '764',
           maxResultChars: 4096,
@@ -393,7 +397,7 @@ async function setup(revokeBeforeRedeem = false, sharedConversation = false) {
         }),
       );
       const port = sender.sendRequest(req, readPort, {
-        projectId: 'project',
+        projectId,
         conversationId: 'conversation',
         response: res,
         assessContent: async () => ({
@@ -509,7 +513,7 @@ async function setup(revokeBeforeRedeem = false, sharedConversation = false) {
         const capabilities = createPrivateEmailCapabilities({
           port: readPort,
           sendPort: port,
-          projectId: 'project',
+          projectId,
           conversationId: 'conversation',
           groupId: '123',
           maxResultChars: 4096,
@@ -740,4 +744,49 @@ it('keeps native quotation approval and durable no-resend through Hub-discovered
   expect(f.count()).toBe(1);
   const receipt = await db.connection.db?.collection('private_email_send_approvals').findOne({});
   expect(receipt?.consumed).toBe(true);
+});
+
+it('supports no-chat-folder draft create/update and approved send with durable single dispatch', async () => {
+  const f = await setup(false, false, null);
+  const first = await request(f.app)
+    .post('/draft')
+    .send({ callId: 'no-folder-create' })
+    .expect(200);
+  expect(JSON.stringify(first.body)).toContain('41');
+  await request(f.app)
+    .post('/draft')
+    .send({
+      callId: 'no-folder-update',
+      operation: 'update',
+      previous: { uid: 41, uidValidity: 20 },
+      text: 'Updated synthetic private draft.',
+    })
+    .expect(200);
+  expect(f.draftCount()).toBe(2);
+  const unapproved = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Quotation', callId: 'no-folder-quote' });
+  if (f.error()) throw f.error();
+  expect(unapproved.body).toEqual({ ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' });
+  expect(f.count()).toBe(0);
+  const approved = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Quotation', callId: 'no-folder-approved', approve: true });
+  if (f.error()) throw f.error();
+  expect(approved.body).toEqual({ ok: true, status: 'sent' });
+  const retry = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Quotation', callId: 'no-folder-retry' });
+  expect(retry.body).toEqual({ ok: true, status: 'sent' });
+  expect(f.count()).toBe(1);
+});
+
+it('denies no-chat-folder sends when the separately authorized Group is revoked before grant consumption', async () => {
+  const f = await setup(true, false, null);
+  const result = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Merry Christmas', callId: 'no-folder-revoke' });
+  if (f.error()) throw f.error();
+  expect(result.body.ok).toBe(false);
+  expect(f.count()).toBe(0);
 });

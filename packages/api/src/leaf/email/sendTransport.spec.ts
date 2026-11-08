@@ -1,3 +1,4 @@
+import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
 import { createRoundcubeEmailSendTransport } from './sendTransport';
 
 const cookie = 'roundcube_sess=synthetic';
@@ -32,11 +33,14 @@ const content = {
   attachments: [],
 };
 const mime = Buffer.from('From: owner@example.test\r\nTo: to@example.test\r\n\r\nSynthetic body');
-const json = (value: unknown, status = 200, headers = new Headers()) =>
-  new Response(JSON.stringify(value), {
+const json = (value: unknown, status = 200, headers = new Headers()) => {
+  const responseHeaders = new Headers({ 'content-type': 'application/json' });
+  headers.forEach((value, key) => responseHeaders.set(key, value));
+  return new Response(JSON.stringify(value), {
     status,
-    headers: new Headers({ 'content-type': 'application/json', ...Object.fromEntries(headers) }),
+    headers: responseHeaders,
   });
+};
 
 function fixture(
   options: {
@@ -65,7 +69,7 @@ function fixture(
       {
         mime: Buffer;
         cookie: string;
-        reservation: Readonly<typeof reservation>;
+        reservation: Readonly<PrivateEmailSendReservation>;
         envelope: { from: string; recipients: readonly string[] };
       },
     ]

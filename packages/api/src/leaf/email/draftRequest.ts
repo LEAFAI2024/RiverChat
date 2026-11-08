@@ -54,7 +54,15 @@ export function createPrivateEmailDraftRequestPort(deps: {
     operation: 'create' | 'update',
   ): Promise<Scope | null> {
     const { actor, mailboxId } = context;
-    if (actor.surface !== 'ai' || !actor.projectId || !actor.conversationId) return null;
+    if (
+      actor.surface !== 'ai' ||
+      (actor.projectId !== null &&
+        (typeof actor.projectId !== 'string' ||
+          !actor.projectId.trim() ||
+          actor.projectId.trim() !== actor.projectId)) ||
+      !actor.conversationId
+    )
+      return null;
     const ownerScope = await authorizeOwner(actor, mailboxId);
     if (!ownerScope) return null;
     if (operation === 'create') await deps.authorizeCreate();

@@ -27,7 +27,7 @@ const attachment = z.strictObject({
 export type PrivateEmailSendContent = Omit<PrivateEmailSendToolInput, 'attachments'> & {
   tenantId: string;
   userId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   mailboxId: string;
   mailboxRevision: number;
@@ -40,7 +40,7 @@ const approvalContent: z.ZodType<PrivateEmailSendContent> = z
   .strictObject({
     tenantId: id,
     userId: id,
-    projectId: id,
+    projectId: id.nullable(),
     conversationId: id,
     mailboxId: id,
     mailboxRevision: z.number().int().positive().safe(),

@@ -313,7 +313,7 @@ export type ConversationTitleState = Pick<
 type PrivateEmailConversationScope = {
   tenantId: string;
   userId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
 };
 
@@ -2606,7 +2606,7 @@ export function createConversationMethods(
           ...MASTER_BOUND_FIELDS,
         ]);
       }
-      let chatProjectIdOnInsert: string | undefined;
+      let chatProjectIdOnInsert: string | null | undefined;
       // Turn saves may seed a new conversation, never move or detach an existing one.
       const candidate = update.chatProjectId;
       delete update.chatProjectId;
@@ -2623,7 +2623,9 @@ export function createConversationMethods(
           }
         }
       }
-      if (metadata?.[privateEmailCreate] != null && !chatProjectIdOnInsert) {
+      if (metadata?.[privateEmailCreate] != null && candidate === null)
+        chatProjectIdOnInsert = null;
+      if (metadata?.[privateEmailCreate] != null && chatProjectIdOnInsert === undefined) {
         throw new Error('PRIVATE_EMAIL_PROJECT_UNAVAILABLE');
       }
 
@@ -2766,7 +2768,7 @@ export function createConversationMethods(
           }),
           ...decisionOnInsert,
           ...retentionOnInsert,
-          ...(chatProjectIdOnInsert ? { chatProjectId: chatProjectIdOnInsert } : {}),
+          ...(chatProjectIdOnInsert !== undefined ? { chatProjectId: chatProjectIdOnInsert } : {}),
           ...(createdAtForInsert ? { createdAt: createdAtForInsert } : {}),
         };
         return operation;
@@ -4820,7 +4822,7 @@ export function createConversationMethods(
       !userId ||
       !conversationId ||
       conversationId.trim() !== conversationId ||
-      !isValidObjectIdString(projectId) ||
+      (projectId !== null && !isValidObjectIdString(projectId)) ||
       (endpoint !== 'agents' && endpoint !== 'openAI') ||
       (endpoint === 'openAI' && initialAgentId !== null) ||
       !interfaceConfig ||
@@ -4832,6 +4834,7 @@ export function createConversationMethods(
       return { ok: false, code: 'DENIED' };
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
     if (
+      projectId !== null &&
       !(await ChatProject.exists({ _id: new mongoose.Types.ObjectId(projectId), user: userId }))
     ) {
       return { ok: false, code: 'DENIED' };
@@ -4869,7 +4872,7 @@ export function createConversationMethods(
         !existing ||
         existing.privateEmailProtected !== true ||
         existing.privateEmailAdmissionId !== admissionId ||
-        existing.chatProjectId !== projectId ||
+        (existing.chatProjectId ?? null) !== projectId ||
         existing.endpoint !== endpoint ||
         (existing.initial_agent_id ?? null) !== initialAgentId ||
         existing.isArchived === true ||
@@ -4899,7 +4902,7 @@ export function createConversationMethods(
         created.user === userId &&
         created.tenantId === tenantId &&
         created.conversationId === conversationId &&
-        created.chatProjectId === projectId &&
+        (created.chatProjectId ?? null) === projectId &&
         created.endpoint === endpoint &&
         created.privateEmailProtected === true &&
         created.privateEmailAdmissionId === admissionId &&
@@ -4932,7 +4935,13 @@ export function createConversationMethods(
     projectId,
     conversationId,
   }: PrivateEmailConversationScope): Promise<boolean> {
-    if (!tenantId || !userId || !projectId || !conversationId) return false;
+    if (
+      !tenantId ||
+      !userId ||
+      (projectId !== null && !isValidObjectIdString(projectId)) ||
+      !conversationId
+    )
+      return false;
     const result = await mongoose.models.Conversation.updateOne(
       {
         tenantId,

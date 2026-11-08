@@ -34,14 +34,14 @@ type CapabilityResolver = (groupId: string) => Promise<CapabilityDescriptor>;
 /** Request-owned capability descriptors; actual reads use the same reauthorizing MCP tool. */
 export function createPrivateEmailReadCapabilities(options: {
   port: PrivateEmailAssistantPort;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   groupId: string;
   maxResultChars: number;
   /** Rechecks the separately stored PMS group binding for this conversation. */
   isGroupAllowed: (scope: {
     groupId: string;
-    projectId: string;
+    projectId: string | null;
     conversationId: string;
   }) => Promise<boolean>;
 }): {

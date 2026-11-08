@@ -11,7 +11,7 @@ const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const expectation = z.strictObject({
   tenantId: id,
   userId: id,
-  projectId: id,
+  projectId: id.nullable(),
   conversationId: id,
   mailboxId: id,
   approvalDigest: hash,
@@ -33,7 +33,7 @@ const reviewIdentitySchema = expectation
 export type PrivateEmailApprovalScope = {
   tenantId: string;
   userId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   mailboxId: string;
   approvalDigest: string;

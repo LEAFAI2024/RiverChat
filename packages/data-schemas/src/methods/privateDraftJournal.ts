@@ -6,7 +6,7 @@ export type PrivateDraftReservation = {
   tenantId: string;
   userId: string;
   sessionId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   mailboxId: string;
   mailboxRevision: number;

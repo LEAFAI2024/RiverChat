@@ -12,7 +12,7 @@ const reservationSchema = z.strictObject({
   tenantId: id,
   userId: id,
   sessionId: hash,
-  projectId: id,
+  projectId: id.nullable(),
   conversationId: id,
   mailboxId: id,
   mailboxRevision: z.number().int().positive().safe(),

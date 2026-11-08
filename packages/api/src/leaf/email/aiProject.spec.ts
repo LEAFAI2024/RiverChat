@@ -1,5 +1,6 @@
 import {
   createPrivateEmailAiProjectCheck,
+  createPrivateEmailConversationGroupCheck,
   createPrivateEmailSelectedGroupCheck,
 } from './aiProject';
 import { FoundationError } from '../foundation/types';
@@ -155,3 +156,41 @@ describe('selected PMS Project', () => {
     expect(authorizeProject).toHaveBeenCalledWith(context, '764');
   });
 });
+
+it('authorizes a no-chat-folder private conversation only through its unchanged PMS Group binding', async () => {
+  const f = setup();
+  const privateActor = { ...actor, projectId: null };
+  await expect(f.check(privateActor)).resolves.toBe(true);
+  expect(f.verifyUserGroupAccess).toHaveBeenCalledWith(
+    expect.objectContaining({ userId: actor.userId }),
+    '764',
+  );
+  f.verifyUserGroupAccess.mockResolvedValue(false);
+  await expect(f.check(privateActor)).resolves.toBe(false);
+});
+
+it.each(['same', 'different', 'missing', 'revoked', 'selection-changed'])(
+  'admits first-turn only against its captured PMS conversation Group: %s',
+  async (state) => {
+    const room =
+      state === 'missing'
+        ? null
+        : { type: 'single', state: 'READY', groupIds: [state === 'different' ? '999' : '764'] };
+    const get = jest.fn().mockResolvedValue(room);
+    const membership = jest.fn().mockResolvedValue(state !== 'revoked');
+    const check = createPrivateEmailConversationGroupCheck({
+      conversations: { get },
+      foundation: { verifyUserGroupAccess: membership },
+      isEmailGroupAllowed: async () => state !== 'selection-changed',
+    });
+    const context = {
+      tenantId: actor.tenantId,
+      riverUserId: actor.userId,
+      leafUserId: 'leaf-user',
+      sessionId: actor.sessionId,
+    };
+    await expect(check(context, actor.conversationId, '764')).resolves.toBe(state === 'same');
+    if (['different', 'missing', 'selection-changed'].includes(state))
+      expect(membership).not.toHaveBeenCalled();
+  },
+);

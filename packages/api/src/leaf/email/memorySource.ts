@@ -10,7 +10,7 @@ export type PrivateEmailMemoryContext = {
   tenantId: string;
   ownerUserId: string;
   sessionId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   mailboxId: string;
   requestSurface: 'memory';
@@ -22,7 +22,7 @@ const contextSchema: z.ZodType<PrivateEmailMemoryContext> = z
     tenantId: z.string().min(1).max(128),
     ownerUserId: z.string().min(1).max(128),
     sessionId: z.string().min(1).max(128),
-    projectId: z.string().min(1).max(128),
+    projectId: z.string().min(1).max(128).nullable(),
     conversationId: z.string().min(1).max(128),
     mailboxId: z.string().min(1).max(128),
     requestSurface: z.literal('memory'),
@@ -76,14 +76,16 @@ function parseContext(candidate: unknown): PrivateEmailMemoryContext | null {
     tenantId.trim() !== tenantId ||
     ownerUserId.trim() !== ownerUserId ||
     sessionId.trim() !== sessionId ||
-    projectId.trim() !== projectId ||
+    (projectId !== null && projectId.trim() !== projectId) ||
     conversationId.trim() !== conversationId ||
     mailboxId.trim() !== mailboxId ||
-    [tenantId, ownerUserId, sessionId, projectId, conversationId, mailboxId].some((value) =>
-      [...value].some((char) => {
-        const code = char.codePointAt(0);
-        return code === undefined || code < 32 || code === 127;
-      }),
+    [tenantId, ownerUserId, sessionId, projectId, conversationId, mailboxId].some(
+      (value) =>
+        value !== null &&
+        [...value].some((char) => {
+          const code = char.codePointAt(0);
+          return code === undefined || code < 32 || code === 127;
+        }),
     )
   ) {
     return null;
@@ -230,7 +232,7 @@ export function createPrivateEmailMemorySourceAdapter(deps: Dependencies) {
             classification: 'private_personal';
             tenantId: string;
             ownerUserId: string;
-            projectId: string;
+            projectId: string | null;
             mailboxId: string;
             folder: string;
             uidValidity: string;

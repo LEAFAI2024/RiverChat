@@ -8,7 +8,7 @@ import type { CrsFactors } from '../../actionGovernance/crs';
 type DraftRequestDeps = Parameters<typeof createPrivateEmailDraftRequestPort>[0];
 
 export type PrivateEmailSendContext = {
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   /** Host-owned response identity used by the native approval registry. */
   response: object;

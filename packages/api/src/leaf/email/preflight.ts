@@ -2,18 +2,15 @@ import type { AppConfig } from '@librechat/data-schemas';
 
 type InterfaceConfig = NonNullable<AppConfig['interfaceConfig']>;
 type Result =
-  | { ok: true; projectId: string; interfaceConfig: InterfaceConfig }
+  | { ok: true; projectId: string | null; interfaceConfig: InterfaceConfig }
   | {
       ok: false;
-      status: 409 | 503;
-      code:
-        | 'EMAIL_PROJECT_REQUIRED'
-        | 'EMAIL_PROJECT_CONTEXT_UNAVAILABLE'
-        | 'EMAIL_ADMISSION_UNAVAILABLE';
+      status: 503;
+      code: 'EMAIL_PROJECT_CONTEXT_UNAVAILABLE' | 'EMAIL_ADMISSION_UNAVAILABLE';
       error: string;
     };
 
-/** Distinguish an absent owner-selected chat project from an unavailable host or failed lookup. */
+/** A chat folder is optional; failed or invalid project lookups must still deny the turn. */
 export async function resolvePrivateEmailAdmissionContext(input: {
   hostAvailable: boolean;
   claimToken: string | undefined;
@@ -39,12 +36,16 @@ export async function resolvePrivateEmailAdmissionContext(input: {
       code: 'EMAIL_ADMISSION_UNAVAILABLE',
       error: 'Private Email admission is unavailable. Please retry shortly.',
     };
-  if (!project?.projectId || project.projectId.trim() !== project.projectId)
+  if (project !== null && (!project.projectId || project.projectId.trim() !== project.projectId))
     return {
       ok: false,
-      status: 409,
-      code: 'EMAIL_PROJECT_REQUIRED',
-      error: 'Select a chat project before asking the Email assistant.',
+      status: 503,
+      code: 'EMAIL_PROJECT_CONTEXT_UNAVAILABLE',
+      error: 'The selected chat project could not be verified. Please retry shortly.',
     };
-  return { ok: true, projectId: project.projectId, interfaceConfig: input.interfaceConfig };
+  return {
+    ok: true,
+    projectId: project === null ? null : project.projectId,
+    interfaceConfig: input.interfaceConfig,
+  };
 }

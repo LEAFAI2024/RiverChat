@@ -142,7 +142,7 @@ it('hides a final authorization service failure and drops provider content', asy
 
 it('drops provider content when private scope changes before the final response', async () => {
   const canUseContext = jest
-    .fn<Promise<boolean>, [string, string]>()
+    .fn<Promise<boolean>, [string | null, string]>()
     .mockResolvedValueOnce(true)
     .mockResolvedValueOnce(true)
     .mockResolvedValueOnce(true)
@@ -180,7 +180,7 @@ it('hides private conversation lookup errors and does not read mail', async () =
 
 it('drops provider content when the conversation becomes shared during a read', async () => {
   const canUseContext = jest
-    .fn<Promise<boolean>, [string, string]>()
+    .fn<Promise<boolean>, [string | null, string]>()
     .mockResolvedValueOnce(true)
     .mockResolvedValueOnce(true)
     .mockResolvedValueOnce(true)

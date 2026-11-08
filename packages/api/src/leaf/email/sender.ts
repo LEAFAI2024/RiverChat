@@ -261,7 +261,10 @@ export function createPrivateEmailSender(
         actor.surface !== 'ai' ||
         parsed.data.user.id !== actor.userId ||
         parsed.data.user.tenantId !== actor.tenantId ||
-        !actor.projectId ||
+        (actor.projectId !== null &&
+          (typeof actor.projectId !== 'string' ||
+            !actor.projectId.trim() ||
+            actor.projectId.trim() !== actor.projectId)) ||
         !actor.conversationId
       )
         return null;

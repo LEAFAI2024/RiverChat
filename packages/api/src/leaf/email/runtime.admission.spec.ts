@@ -101,6 +101,7 @@ it('creates a private first-turn shell only after request and Group authorizatio
     request,
     expect.objectContaining({ userId: owner.userId, tenantId: owner.tenantId, surface: 'ai' }),
     '772',
+    input.conversationId,
   );
   expect(createConversation).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -278,3 +279,20 @@ it.each(['other-user', 'other-tenant', 'missing-mailbox', 'mailbox-changed', 'gr
     expect(request.privateEmailContentRead).not.toBe(true);
   },
 );
+
+it('creates a private native first-turn shell without a chat folder while retaining Group and mailbox authorization', async () => {
+  const { runtime, request, createConversation, authorizeAdmission } = makeRuntime();
+  await expect(
+    runtime.admitFirstTurn(request, { ...defaultAssistant, projectId: null }),
+  ).resolves.toEqual({ ok: true });
+  expect(createConversation).toHaveBeenCalledWith(
+    expect.objectContaining({ projectId: null, userId: owner.userId, tenantId: owner.tenantId }),
+  );
+  expect(authorizeAdmission).toHaveBeenCalledWith(
+    request,
+    expect.objectContaining({ userId: owner.userId }),
+    '772',
+    input.conversationId,
+  );
+  expect(request.privateEmailContentRead).toBe(true);
+});

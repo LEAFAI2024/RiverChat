@@ -302,12 +302,15 @@ function countUrlContextTools(tools: unknown[] | undefined): number {
 
 describe('initializeAgent — scoped LEAF work tool registration', () => {
   test.each([
-    [true, false],
-    [false, false],
-    [false, true],
+    [true, false, true],
+    [false, false, true],
+    [false, true, true],
+    [true, false, false],
+    [false, true, false],
   ])(
     'registers private Email draft when CREATE (%s) or UPDATE (%s) is allowed',
-    async (createAllowed, updateAllowed) => {
+    async (createAllowed, updateAllowed, withFolder) => {
+      const selectedProjectId = withFolder ? 'project-1' : null;
       const { agent, req, res, loadTools, db } = createMocks();
       req.user = {
         ...req.user,
@@ -316,13 +319,15 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         role: 'EMAIL_USER',
       } as ServerRequest['user'];
       req.privateEmailContentRead = true;
-      req.chatProjectContext = {
-        projectId: 'project-1',
-        contextRevision: 1,
-        instructions: '',
-        file_ids: [],
-        resources: [],
-      };
+      req.chatProjectContext = withFolder
+        ? {
+            projectId: 'project-1',
+            contextRevision: 1,
+            instructions: '',
+            file_ids: [],
+            resources: [],
+          }
+        : null;
       const port: PrivateEmailAssistantPort = {
         maxResponseBytes: 4096,
         authorizeRead: () => getLeafFeatureAuthorizer(res)(PermissionTypes.LEAF_EMAIL, 'READ'),
@@ -401,13 +406,13 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       expect(installed.some((item) => item.name === 'leaf_private_email_send')).toBe(createAllowed);
       expect(sendPort.authorize).toHaveBeenCalled();
       expect(sendFactory).toHaveBeenCalledWith({
-        projectId: 'project-1',
+        projectId: selectedProjectId,
         conversationId: 'conversation-1',
         response: res,
         assessContent: expect.any(Function),
       });
       expect(draftPort.authorizeCreate).toHaveBeenCalled();
-      expect(port.canUseContext).toHaveBeenCalledWith('project-1', 'conversation-1');
+      expect(port.canUseContext).toHaveBeenCalledWith(selectedProjectId, 'conversation-1');
       expect(getRoleByName).toHaveBeenCalledWith('EMAIL_USER');
       expect(res.locals.leafCapabilityResolvers).toBeInstanceOf(Map);
       expect(res.locals.leafCapabilityResolvers.has('rc.email.message.search')).toBe(true);

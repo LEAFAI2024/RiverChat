@@ -14,11 +14,11 @@ export type PrivateEmailAssistantPort = {
   /** Revalidate Email USE+READ using the host's authenticated request policy. */
   authorizeRead: () => Promise<void>;
   /** These values are supplied by the host from the authenticated request and resolved chat. */
-  canUseContext: (projectId: string, conversationId: string) => Promise<boolean>;
+  canUseContext: (projectId: string | null, conversationId: string) => Promise<boolean>;
   /** Persist protection against sharing and unclassified Memory before reading mail. */
-  protectConversation: (projectId: string, conversationId: string) => Promise<boolean>;
+  protectConversation: (projectId: string | null, conversationId: string) => Promise<boolean>;
   resolveContext: (
-    projectId: string,
+    projectId: string | null,
     conversationId: string,
   ) => Promise<{ actor: PrivateEmailActor; mailboxId: string }>;
   read: (
@@ -32,7 +32,7 @@ export type PrivateEmailAssistantPort = {
 /** Request-scoped, read-only Email tool. The MCP server is never shared between users or turns. */
 export function createPrivateEmailAssistantReadTool(
   port: PrivateEmailAssistantPort,
-  projectId: string,
+  projectId: string | null,
   conversationId: string,
   maxResultChars: number,
 ): StructuredToolInterface {

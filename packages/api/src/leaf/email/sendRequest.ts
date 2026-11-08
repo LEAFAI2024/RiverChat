@@ -35,7 +35,10 @@ export function createPrivateEmailSendRequestPort(deps: {
     assessContent: PrivateEmailSendContext['assessContent'],
   ) => ReturnType<typeof createPrivateEmailSendService>;
 }): PrivateEmailSendAssistantPort {
-  if (!deps.context.projectId.trim() || !deps.context.conversationId.trim())
+  if (
+    (deps.context.projectId !== null && !deps.context.projectId.trim()) ||
+    !deps.context.conversationId.trim()
+  )
     throw new Error('EMAIL_SEND_REQUEST_SCOPE_INVALID');
   const sendService = deps.createSend(deps.context.assessContent);
 

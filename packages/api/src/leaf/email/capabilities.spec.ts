@@ -44,7 +44,7 @@ function setup() {
       conversationId,
     }: {
       groupId: string;
-      projectId: string;
+      projectId: string | null;
       conversationId: string;
     }) => groupId === '123' && projectId === 'private-project' && conversationId === 'conversation',
   );

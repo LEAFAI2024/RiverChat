@@ -25,7 +25,7 @@ const reservationSchema = z.strictObject({
   tenantId: id,
   userId: id,
   sessionId: z.string().regex(/^[a-f0-9]{64}$/),
-  projectId: id,
+  projectId: id.nullable(),
   conversationId: id,
   mailboxId: id,
   mailboxRevision: z.number().int().positive().safe(),

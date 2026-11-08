@@ -6,7 +6,7 @@ export type PrivateEmailSendReservation = {
   tenantId: string;
   userId: string;
   sessionId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   mailboxId: string;
   mailboxRevision: number;
@@ -81,7 +81,8 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
       attemptId,
       digest,
     } = reservation;
-    const ids = [tenantId, userId, projectId, conversationId, mailboxId, operationId, attemptId];
+    const ids = [tenantId, userId, conversationId, mailboxId, operationId, attemptId];
+    if (projectId !== null) ids.push(projectId);
     if (
       ids.some(
         (id) =>

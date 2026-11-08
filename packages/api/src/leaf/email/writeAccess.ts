@@ -6,7 +6,7 @@ type Scope = {
   tenantId: string;
   userId: string;
   sessionId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   mailboxId: string;
   mailboxRevision: number;
@@ -26,7 +26,7 @@ export function createPrivateEmailWriteAccess(deps: {
       actor.surface !== 'ai' ||
       !validId(actor.tenantId) ||
       !validId(actor.userId) ||
-      !validId(actor.projectId) ||
+      (actor.projectId !== null && !validId(actor.projectId)) ||
       !validId(actor.conversationId) ||
       !/^[a-f0-9]{64}$/.test(actor.sessionId) ||
       !validId(mailboxId)

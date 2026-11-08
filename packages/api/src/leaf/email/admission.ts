@@ -5,7 +5,7 @@ import type { PrivateEmailActor } from './private';
 
 export type PrivateEmailFirstTurnAdmissionScope = PrivateEmailActor & {
   surface: 'ai';
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   mailboxId: string;
   groupId: string;
@@ -32,10 +32,13 @@ export function createPrivateEmailClaimCheck(
 function validScope(scope: Scope): boolean {
   if (
     scope.surface !== 'ai' ||
+    (scope.projectId !== null &&
+      (typeof scope.projectId !== 'string' ||
+        !scope.projectId.trim() ||
+        scope.projectId.trim() !== scope.projectId)) ||
     [
       scope.tenantId,
       scope.userId,
-      scope.projectId,
       scope.conversationId,
       scope.mailboxId,
       scope.groupId,

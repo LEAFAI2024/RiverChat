@@ -63,7 +63,7 @@ export function parsePrivateEmailSendToolInput(value: unknown): PrivateEmailSend
 export type PrivateEmailSendAssistantPort = {
   /** Must check current USE, READ and send authorization for the request. */
   authorize: () => Promise<void>;
-  canUseContext: (projectId: string, conversationId: string) => Promise<boolean>;
+  canUseContext: (projectId: string | null, conversationId: string) => Promise<boolean>;
   /** Request-bound host resolves owner, mailbox, sender, files, CRS and approval. */
   send: (input: SendInput, invocation: unknown, signal: AbortSignal) => Promise<SendResult>;
 };
@@ -83,7 +83,7 @@ export function registerPrivateEmailSendTool(
   server: McpServer,
   port: PrivateEmailSendAssistantPort,
   invocation: unknown,
-  projectId: string,
+  projectId: string | null,
   conversationId: string,
 ): void {
   const trustedInvocation = snapshotPrivateDraftInvocation(invocation);
@@ -138,7 +138,7 @@ export function registerPrivateEmailSendTool(
 /** The host registers this only after private context, authorization and send service are ready. */
 export function createPrivateEmailAssistantSendTool(
   port: PrivateEmailSendAssistantPort,
-  projectId: string,
+  projectId: string | null,
   conversationId: string,
 ): StructuredToolInterface {
   return tool(

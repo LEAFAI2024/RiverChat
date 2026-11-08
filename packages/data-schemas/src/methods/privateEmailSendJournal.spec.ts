@@ -56,6 +56,25 @@ describe('private email send journal', () => {
     });
   });
 
+  it('binds a confirmed absent chat folder distinctly from a named folder', async () => {
+    await owner(async () => {
+      const reservation = { ...scope, projectId: null };
+      await expect(journal.reserve(reservation)).resolves.toBe('acquired');
+      await expect(journal.lookup(scope)).resolves.toBe('conflict');
+      await journal.markDispatch(reservation);
+      await journal.complete(reservation);
+      await expect(journal.reserve({ ...reservation, attemptId: 'retry' })).resolves.toBe('sent');
+    });
+  });
+
+  it.each(['', ' ', 'bad\nproject'])('rejects malformed folder %j', async (projectId) => {
+    await owner(async () => {
+      await expect(journal.reserve({ ...scope, projectId })).rejects.toThrow(
+        'EMAIL_SEND_RESERVATION_INVALID',
+      );
+    });
+  });
+
   it('consumes a bound send grant once across concurrent redeemers and prevents cancellation after consume', async () => {
     const grant = {
       ticketHash: '1'.repeat(64),

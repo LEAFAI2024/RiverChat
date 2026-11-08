@@ -71,6 +71,11 @@ import {
   createLeafRequestAuth,
 } from '../features/permissions';
 import {
+  createPrivateEmailAiProjectCheck,
+  createPrivateEmailConversationGroupCheck,
+  createPrivateEmailSelectedGroupCheck,
+} from '../email/aiProject';
+import {
   listLegacyWhatsAppMigrationLedgerSnapshots,
   persistLegacyWhatsAppMigrationLedgerSnapshot,
 } from '../whatsapp-company-lines/migration-store';
@@ -119,10 +124,6 @@ import {
   companyDataQueryCapabilityId,
   createCompanyDataCapabilityResolver,
 } from '../company-data/capability';
-import {
-  createPrivateEmailAiProjectCheck,
-  createPrivateEmailSelectedGroupCheck,
-} from '../email/aiProject';
 import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
@@ -426,7 +427,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   admitPrivateEmailFirstTurn: (
     request: Request,
     input: PrivateEmailInitialAssistant & {
-      projectId: string;
+      projectId: string | null;
       conversationId: string;
       clientRequestId: string;
       claimToken: string;
@@ -796,6 +797,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           },
         })
       : undefined;
+  const conversations = new LeafConversationStore(pool, foundation);
+  const privateEmailConversationGroupCheck = createPrivateEmailConversationGroupCheck({
+    conversations,
+    foundation,
+    isEmailGroupAllowed: privateEmailSelectedGroupCheck,
+  });
   const privateEmail = options.privateEmail
     ? createLeafPrivateEmailRuntime({
         ...options.privateEmail,
@@ -865,23 +872,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           );
           return mailbox ? { groupId, mailboxId } : null;
         },
-        authorizeAdmission: async (request, actor, groupId) => {
+        authorizeAdmission: async (request, actor, groupId, conversationId) => {
           const context = await bridge.context(actor.userId, actor.sessionId);
           if (
             context.tenantId !== actor.tenantId ||
             context.riverUserId !== actor.userId ||
-            context.sessionId !== actor.sessionId ||
-            !(await privateEmailSelectedGroupCheck(context, groupId))
+            context.sessionId !== actor.sessionId
           )
             return false;
-          return foundation.verifyUserGroupAccess(
-            {
-              tenantId: context.tenantId,
-              userId: context.riverUserId,
-              leafUserId: context.leafUserId,
-            },
-            groupId,
-          );
+          return privateEmailConversationGroupCheck(context, conversationId, groupId);
         },
         mailboxAddressForOwner: privateEmailGrant?.mailboxAddressForOwner,
         readOnlySession: privateEmailGrant
@@ -896,7 +895,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     : undefined;
   let initializationState: 'starting' | 'ready' | 'failed' = 'starting';
   const drafts = new LeafDraftStore(pool, foundation);
-  const conversations = new LeafConversationStore(pool, foundation);
   const masterSettings = new LeafMasterSettingsStore(pool);
   const privateEmailProjectCheck = options.privateEmail?.isOwnerPrivateConversation
     ? createPrivateEmailAiProjectCheck({

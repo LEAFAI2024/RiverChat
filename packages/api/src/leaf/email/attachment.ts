@@ -261,7 +261,10 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
       }
       if (
         actor.surface !== 'ai' ||
-        !actor.projectId ||
+        (actor.projectId !== null &&
+          (typeof actor.projectId !== 'string' ||
+            !actor.projectId.trim() ||
+            actor.projectId.trim() !== actor.projectId)) ||
         !actor.conversationId ||
         !(await guard.canAttach(actor)) ||
         !(await guard.protectConversation(actor)) ||

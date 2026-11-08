@@ -15,7 +15,7 @@ export type PrivateEmailApprovalGeneration = {
 export type PrivateEmailApprovalExpectation = {
   tenantId: string;
   userId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   mailboxId: string;
   approvalDigest: string;
@@ -29,7 +29,7 @@ const receiptSchema = z.strictObject({
   receiptId: id,
   tenantId: id,
   userId: id,
-  projectId: id,
+  projectId: id.nullable(),
   conversationId: id,
   mailboxId: id,
   approvalDigest: z.string().regex(/^[a-f0-9]{64}$/),

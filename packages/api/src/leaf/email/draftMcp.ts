@@ -73,7 +73,15 @@ export function registerPrivateEmailDraftTool(server: McpServer, deps: Dependenc
     async (input, extra) => {
       try {
         const { actor, mailboxId } = await deps.resolveContext();
-        if (actor.surface !== 'ai' || !actor.projectId || !actor.conversationId || !mailboxId) {
+        if (
+          actor.surface !== 'ai' ||
+          (actor.projectId !== null &&
+            (typeof actor.projectId !== 'string' ||
+              !actor.projectId.trim() ||
+              actor.projectId.trim() !== actor.projectId)) ||
+          !actor.conversationId ||
+          !mailboxId
+        ) {
           return { isError: true, content: [{ type: 'text', text: 'EMAIL_DRAFT_ACCESS_DENIED' }] };
         }
         const operationId = z
@@ -120,7 +128,7 @@ export function registerPrivateEmailDraftTool(server: McpServer, deps: Dependenc
 export function createPrivateEmailAssistantDraftTool(
   port: Pick<PrivateEmailAssistantPort, 'canUseContext' | 'resolveContext'> &
     Pick<PrivateEmailDraftAssistantPort, 'write' | 'resolveOperationId'>,
-  projectId: string,
+  projectId: string | null,
   conversationId: string,
   authorizeOperation: (operation: 'create' | 'update') => Promise<void>,
 ): StructuredToolInterface {

@@ -59,7 +59,7 @@ type Scope = {
   tenantId: string;
   userId: string;
   sessionId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   mailboxId: string;
   mailboxRevision: number;
@@ -73,7 +73,7 @@ const scopeSchema: z.ZodType<Scope> = z.strictObject({
   tenantId: scopeId,
   userId: scopeId,
   sessionId: z.string().regex(/^[a-f0-9]{64}$/),
-  projectId: scopeId,
+  projectId: scopeId.nullable(),
   conversationId: scopeId,
   mailboxId: scopeId,
   mailboxRevision: z.number().int().positive().safe(),

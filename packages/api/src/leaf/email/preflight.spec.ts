@@ -19,7 +19,7 @@ it('returns the loaded owner project and interface configuration without inventi
 it('distinguishes a confirmed missing project from an operational failure', async () => {
   await expect(
     resolvePrivateEmailAdmissionContext({ ...input, project: Promise.resolve(null) }),
-  ).resolves.toMatchObject({ ok: false, status: 409, code: 'EMAIL_PROJECT_REQUIRED' });
+  ).resolves.toMatchObject({ ok: true, projectId: null });
   const result = await resolvePrivateEmailAdmissionContext({
     ...input,
     project: Promise.reject(new Error('secret database content')),

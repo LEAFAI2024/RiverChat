@@ -17,14 +17,14 @@ const executionScope = z.tuple([identifier, z.number().int().positive().safe()])
 type OwnerScope = {
   tenantId: string;
   userId: string;
-  projectId: string;
+  projectId: string | null;
   conversationId: string;
   mailboxId: string;
 };
 const ownerScope: z.ZodType<OwnerScope> = z.strictObject({
   tenantId: identifier,
   userId: identifier,
-  projectId: identifier,
+  projectId: identifier.nullable(),
   conversationId: identifier,
   mailboxId: identifier,
 });
@@ -136,7 +136,10 @@ export function createPrivateDraftContextOperationResolver(
     if (
       !context ||
       context.actor?.surface !== 'ai' ||
-      !context.actor.projectId ||
+      (context.actor.projectId !== null &&
+        (typeof context.actor.projectId !== 'string' ||
+          !context.actor.projectId.trim() ||
+          context.actor.projectId.trim() !== context.actor.projectId)) ||
       !context.actor.conversationId
     )
       throw new Error('EMAIL_DRAFT_ACCESS_DENIED');

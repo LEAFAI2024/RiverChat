@@ -96,7 +96,9 @@ export function createPrivateEmailReader<TInput, TOutput>(
       !validId(actor.tenantId) ||
       !validId(actor.sessionId) ||
       (actor.surface !== 'human' && actor.surface !== 'ai') ||
-      (actor.surface === 'ai' && (!validId(actor.projectId) || !validId(actor.conversationId))) ||
+      (actor.surface === 'ai' &&
+        ((actor.projectId !== null && !validId(actor.projectId)) ||
+          !validId(actor.conversationId))) ||
       !validId(mailboxId)
     ) {
       return denied();

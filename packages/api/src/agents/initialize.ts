@@ -2418,14 +2418,13 @@ export async function initializeAgent(
     const emailPort = res.locals?.leafPrivateEmailMcpPort as
       | import('../leaf/email/assistantTools').PrivateEmailAssistantPort
       | undefined;
-    const privateProjectId = runtime.chatProjectContext?.projectId;
+    const privateProjectId = runtime.chatProjectContext?.projectId ?? null;
     const leafScope = res.locals?.leafScope as { type?: unknown; groupIds?: unknown } | undefined;
     const groupIds = leafScope?.groupIds;
     if (
       emailPort &&
       typeof emailPort.authorizeRead === 'function' &&
       typeof emailPort.protectConversation === 'function' &&
-      privateProjectId &&
       leafScope?.type === 'single' &&
       Array.isArray(groupIds) &&
       groupIds.length === 1 &&
@@ -2437,7 +2436,7 @@ export async function initializeAgent(
       const groupId = groupIds[0];
       const isGroupAllowed = async (scope: {
         groupId: string;
-        projectId: string;
+        projectId: string | null;
         conversationId: string;
       }) =>
         scope.groupId === groupId &&

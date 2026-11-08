@@ -156,7 +156,7 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     let sessionActive = true;
     const authorizeResponse = jest.fn().mockResolvedValue(undefined);
     const isOwnerPrivateConversation = jest.fn(
-      async ({ projectId }: { projectId: string }) => projectId === 'project',
+      async ({ projectId }: { projectId: string | null }) => projectId === 'project',
     );
     const protectConversation = jest.fn().mockResolvedValue(true);
     const draftKey = Buffer.alloc(32, 9);

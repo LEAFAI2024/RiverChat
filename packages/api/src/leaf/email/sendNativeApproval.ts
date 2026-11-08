@@ -116,7 +116,7 @@ export function bindPrivateEmailNativeApproval(
         scope.userId !== deps.userId ||
         scope.responseMessageId !== generation.assistantMessageId ||
         scope.generationCreatedAt !== generation.runEpoch ||
-        !validId(scope.projectId) ||
+        (scope.projectId !== null && !validId(scope.projectId)) ||
         !validId(scope.conversationId) ||
         !validId(scope.mailboxId) ||
         !validHash(scope.approvalDigest) ||
