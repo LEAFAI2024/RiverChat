@@ -6,6 +6,13 @@ import Workspace from './Workspace';
 
 let mockToken = 'first-host-jwt';
 let mockReady = true;
+let mockOpenedPath = 'Documents://764/report.pdf';
+jest.mock('../Nextcloud/Preview', () => ({
+  __esModule: true,
+  default: ({ selection }: { selection: { path: string } }) => (
+    <div data-testid="host-preview">{selection.path}</div>
+  ),
+}));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useAuthContext: () => ({
@@ -29,8 +36,21 @@ jest.mock('react-router-dom', () => ({ useSearchParams: () => [new URLSearchPara
 jest.mock('@brftech/filex-react', () => {
   const React = jest.requireActual<typeof import('react')>('react');
   return {
-    FileManager: React.forwardRef<HTMLDivElement, { onError?: () => void }>(({ onError }, ref) =>
-      React.createElement('div', { ref, onClick: onError, 'data-testid': 'native-filex' }),
+    FileManager: React.forwardRef<
+      HTMLDivElement,
+      { onError?: () => void; onFileOpened?: (event: CustomEvent) => void }
+    >(({ onError, onFileOpened }, ref) =>
+      React.createElement('div', {
+        ref,
+        onClick: onError,
+        onDoubleClick: () =>
+          onFileOpened?.(
+            new CustomEvent('file-opened', {
+              detail: { path: mockOpenedPath, basename: 'report.pdf' },
+            }),
+          ),
+        'data-testid': 'native-filex',
+      }),
     ),
   };
 });
@@ -49,6 +69,7 @@ function configuration(): ExplorerConfig {
 beforeEach(() => {
   mockToken = 'first-host-jwt';
   mockReady = true;
+  mockOpenedPath = 'Documents://764/report.pdf';
   jest.spyOn(dataService, 'getFilexNativeSession').mockResolvedValue({
     resourceId: 'company:1',
     groupId: '764',
@@ -77,7 +98,24 @@ it('keeps the captured native token getter current after host JWT refresh and le
   expect(config.apiBase).toBeUndefined();
   expect(config.opsList).toBeUndefined();
   expect(config.pathPersist).toBe('none');
+  expect(config.openInHost).toBe(true);
   expect(config.endpoint).toContain('/api/filex/native/764/api/files/manager');
+});
+
+it('uses the authenticated host preview for a file in the bound root', async () => {
+  mount();
+  await screen.findByTestId('native-filex');
+  fireEvent.doubleClick(screen.getByTestId('native-filex'));
+  expect(screen.getByTestId('host-preview')).toHaveTextContent('report.pdf');
+});
+
+it('refuses a host-open event for another root', async () => {
+  mockOpenedPath = 'Other://315/report.pdf';
+  mount();
+  await screen.findByTestId('native-filex');
+  fireEvent.doubleClick(screen.getByTestId('native-filex'));
+  expect(screen.queryByTestId('host-preview')).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_filex_unavailable');
 });
 
 it('unmounts native file data on an error and permits a verified retry', async () => {

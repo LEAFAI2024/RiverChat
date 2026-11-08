@@ -5,8 +5,10 @@ import { useSearchParams } from 'react-router-dom';
 import { FileManager } from '@brftech/filex-react';
 import { dataService, filexNativeBase, QueryKeys } from 'librechat-data-provider';
 import type { ExplorerConfig } from '@brftech/filex-react';
+import type { FileSelection } from '../Nextcloud/Preview';
 import { useLeafContext, useLeafConversationRoom } from '~/data-provider/Leaf/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
+import Preview from '../Nextcloud/Preview';
 
 /** Native FileX UI, backed by RiverChat authentication and the employee's confined credential. */
 export default function FilexWorkspace() {
@@ -17,6 +19,7 @@ export default function FilexWorkspace() {
   const [params] = useSearchParams();
   const [failed, setFailed] = useState(false);
   const [mount, setMount] = useState(0);
+  const [selection, setSelection] = useState<FileSelection | null>(null);
   const conversationId = params.get('conversationId') ?? undefined;
   const bound = !!conversationId && conversationId !== 'new';
   const context = useLeafContext(user?.id ?? '');
@@ -30,6 +33,7 @@ export default function FilexWorkspace() {
   const group = context.data?.groups.find((item) => item.groupId === groupId);
   useEffect(() => {
     setFailed(false);
+    setSelection(null);
   }, [groupId, user?.id]);
   const ready =
     !!group?.snapshot && ['FRESH', 'CACHED'].includes(group.state) && room?.state === 'READY';
@@ -67,6 +71,9 @@ export default function FilexWorkspace() {
       rootPath: session.data.rootPath,
       initialPath: session.data.rootPath,
       pathPersist: 'none',
+      // RiverChat authenticates byte reads with headers; native <object> URLs cannot carry them.
+      // Use FileX's supported host-open hook and the existing authenticated preview.
+      openInHost: true,
       userName: user.name,
       theme: 'auto',
       locale: 'en',
@@ -132,7 +139,33 @@ export default function FilexWorkspace() {
           if (element) Object.assign(element, { config });
         }}
         onError={() => setFailed(true)}
+        onFileOpened={(event) => {
+          if (!(event instanceof CustomEvent) || !session.data || !user || !groupId) return;
+          const detail: { path?: unknown; basename?: unknown } = event.detail;
+          const prefix = `${session.data.rootPath.replace(/\/$/, '')}/`;
+          if (
+            typeof detail?.path !== 'string' ||
+            typeof detail.basename !== 'string' ||
+            !detail.path.startsWith(prefix)
+          ) {
+            setFailed(true);
+            return;
+          }
+          setSelection({
+            userId: user.id,
+            projectId: groupId,
+            resourceId: session.data.resourceId,
+            path: detail.path.slice(prefix.length),
+            name: detail.basename,
+          });
+        }}
       />
+      {selection &&
+        selection.userId === user?.id &&
+        selection.projectId === groupId &&
+        selection.resourceId === session.data?.resourceId && (
+          <Preview selection={selection} provider="filex" onClose={() => setSelection(null)} />
+        )}
     </div>
   );
 }
