@@ -673,11 +673,15 @@ export class WhatsAppConnections {
             await this.registry.disable(binding, authorize);
           throw new FoundationError(operation.failure);
         }
-        if (captureFailure === 'WHATSAPP_CONNECTION_STOPPED')
-          outcome = { ok: true, value: undefined as T };
-        else if (captureFailure) {
+        if (captureFailure && captureFailure !== 'WHATSAPP_CONNECTION_STOPPED') {
           throw new FoundationError(captureFailure);
-        } else outcome = { ok: true, value: await run() };
+        }
+        if (this.closing || operation.cancelResume)
+          throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+        // Pausing this receiver can retire its in-flight capture. The media
+        // operation must still run and perform its own request authorization;
+        // a cancelled capture is never evidence that a download succeeded.
+        outcome = { ok: true, value: await run() };
       } catch (error) {
         outcome = { ok: false, error };
       }

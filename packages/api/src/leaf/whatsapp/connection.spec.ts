@@ -2515,6 +2515,45 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     },
   );
 
+  test.each(['stop', 'shutdown'] as const)(
+    '%s during capture drain prevents the media operation',
+    async (action) => {
+      const gate = barrier();
+      capture.mockImplementationOnce(async (_binding, authorize) => {
+        await gate.wait;
+        await authorize(registry.client);
+      });
+      await connections.connect(owner, binding.accountId, check);
+      await receiveConnected();
+      const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+      const run = jest.fn(async () => ({ downloaded: true }));
+      const outcome = connections.withMediaDownload(binding, check, run).then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      try {
+        await waitFor(() => jest.mocked(receiver.stopWhatsAppReceiver).mock.calls.length === 2);
+        const stopping =
+          action === 'stop'
+            ? connections.disconnect(owner, binding.accountId, check)
+            : connections.shutdown();
+        if (action === 'stop')
+          await waitFor(() => !registry.rows.get(binding.accountId)!.state.desiredRunning);
+        await settle();
+        gate.release();
+        expect(await outcome).toMatchObject({
+          ok: false,
+          error: { code: 'WHATSAPP_CONNECTION_STOPPED' },
+        });
+        expect(run).not.toHaveBeenCalled();
+        await stopping;
+        expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+      } finally {
+        gate.release();
+      }
+    },
+  );
+
   test.each([
     ['WHATSAPP_CONNECTION_STOPPED', true],
     ['WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED', true],
@@ -2533,7 +2572,8 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       await connections.connect(owner, binding.accountId, check);
       await receiveConnected();
       const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
-      const run = jest.fn(async () => undefined);
+      const media = { downloaded: true };
+      const run = jest.fn(async () => media);
       const download = connections.withMediaDownload(binding, check, run);
       const outcome = download.then(
         (value) => ({ ok: true as const, value }),
@@ -2543,9 +2583,13 @@ describe('connection lifecycle with synthetic external registry/process', () => 
         await waitFor(() => jest.mocked(receiver.stopWhatsAppReceiver).mock.calls.length === 2);
         expect(run).not.toHaveBeenCalled();
         gate.release();
-        if (code === 'WHATSAPP_CONNECTION_STOPPED')
-          expect(await outcome).toEqual({ ok: true, value: undefined });
-        else expect(await outcome).toMatchObject({ ok: false, error: { code } });
+        if (code === 'WHATSAPP_CONNECTION_STOPPED') {
+          expect(await outcome).toEqual({ ok: true, value: media });
+          expect(run).toHaveBeenCalledTimes(1);
+        } else {
+          expect(await outcome).toMatchObject({ ok: false, error: { code } });
+          expect(run).not.toHaveBeenCalled();
+        }
         expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(
           spawnCount + (shouldResume ? 1 : 0),
         );
