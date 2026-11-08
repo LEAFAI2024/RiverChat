@@ -7,6 +7,7 @@ let mockIsAuthenticated = true;
 let mockUserId: string | undefined = 'user-a';
 let mockUserRole: string | undefined = 'USER';
 let mockLocationState: unknown = null;
+let mockHasConversation = true;
 let mockMailboxesQuery: {
   data?: { mailboxes: Array<{ id: string; emailAddress: string }> };
   isLoading: boolean;
@@ -38,16 +39,7 @@ jest.mock('~/hooks/useNewConvo', () => ({
 }));
 jest.mock('~/hooks/Conversations/useGetConversation', () => ({
   __esModule: true,
-  default: () => () => mockConversation,
-}));
-jest.mock('./Projects', () => ({
-  __esModule: true,
-  default: ({ onSelect, onClose }: { onSelect: (id: string) => void; onClose: () => void }) => (
-    <div role="dialog" aria-label="project-picker">
-      <button onClick={() => onSelect('b'.repeat(24))}>{'Choose project'}</button>
-      <button onClick={onClose}>{'Cancel project'}</button>
-    </div>
-  ),
+  default: () => () => (mockHasConversation ? mockConversation : undefined),
 }));
 const mockSignInTicket = jest.fn();
 const mockSubmittedForms: Array<{
@@ -137,6 +129,7 @@ async function announceRoundcube(message: Record<string, unknown>, origin = roun
 
 beforeEach(() => {
   beginLeafSession('user-a');
+  mockHasConversation = true;
   mockNewConversation.mockReset();
   mockConversation = {
     endpoint: 'agents',
@@ -454,48 +447,22 @@ it('returns to the originating chat and rejects external return paths', () => {
   expect(mockNavigate).toHaveBeenCalledWith('/c/new');
 });
 
-it('requires an explicit project choice when the originating chat has none', () => {
+it('starts private Email without a chat project and does not invent an ID', () => {
   mockConversation.chatProjectId = undefined;
   renderConnectedMailbox();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  expect(mockNewConversation).not.toHaveBeenCalled();
-  expect(screen.getByRole('dialog', { name: 'project-picker' })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Choose project' }));
-  expect(mockNewConversation).toHaveBeenCalledWith(
-    expect.objectContaining({
-      template: expect.objectContaining({
-        chatProjectId: 'b'.repeat(24),
-        agent_id: 'selected-agent',
-      }),
-    }),
-  );
+  expect(mockNewConversation).toHaveBeenCalledTimes(1);
+  const [request] = mockNewConversation.mock.calls[0];
+  expect(request.privateEmailIntent).toEqual(expect.objectContaining({ accountId: 'user-a' }));
+  expect(request.template).toMatchObject({ agent_id: 'selected-agent', conversationId: 'new' });
+  expect(request.template).not.toHaveProperty('chatProjectId');
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-});
-
-it('cancels project selection without creating a chat or sending an intent', () => {
-  mockConversation.chatProjectId = undefined;
-  renderConnectedMailbox();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel project' }));
-  expect(mockNewConversation).not.toHaveBeenCalled();
-  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-});
-
-it('rejects a project choice after the initiating session retires', () => {
-  mockConversation.chatProjectId = undefined;
-  renderConnectedMailbox();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  act(() => lockActiveLeafSession());
-  fireEvent.click(screen.getByRole('button', { name: 'Choose project' }));
-  expect(mockNewConversation).not.toHaveBeenCalled();
 });
 
 it.each(['denied', 'empty', 'ambiguous'] as const)(
-  'rejects a project selection if mailbox eligibility becomes %s',
+  'does not start private Email when mailbox eligibility is %s',
   (state) => {
-    mockConversation.chatProjectId = undefined;
     const { view } = renderConnectedMailbox();
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
     if (state === 'denied') mockMailboxesQuery.isError = true;
     if (state === 'empty') mockMailboxesQuery.data = { mailboxes: [] };
     if (state === 'ambiguous')
@@ -503,30 +470,40 @@ it.each(['denied', 'empty', 'ambiguous'] as const)(
         mailboxes: [...mailboxes, { id: 'mailbox-b', emailAddress: 'second@example.test' }],
       };
     view.rerender(<EmailWorkspace />);
-    fireEvent.click(screen.getByRole('button', { name: 'Choose project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
     expect(mockNewConversation).not.toHaveBeenCalled();
   },
 );
 
-it('preserves a current project selected while the picker was open', () => {
-  mockConversation.chatProjectId = undefined;
+it('uses only the enforced single assistant on a direct Email visit without a chat selection', () => {
+  mockHasConversation = false;
+  mockStartupQuery.data!.modelSpecs = {
+    enforce: true,
+    list: [
+      { name: 'leaf-assistant', label: 'LEAF', preset: { endpoint: 'openAI', model: 'model' } },
+    ],
+  };
   renderConnectedMailbox();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  mockConversation.chatProjectId = 'c'.repeat(24);
-  fireEvent.click(screen.getByRole('button', { name: 'Choose project' }));
   expect(mockNewConversation).toHaveBeenCalledWith(
     expect.objectContaining({
-      template: expect.objectContaining({ chatProjectId: 'c'.repeat(24) }),
+      template: expect.objectContaining({
+        endpoint: 'openAI',
+        model: 'model',
+        spec: 'leaf-assistant',
+      }),
+      privateEmailIntent: expect.objectContaining({ accountId: 'user-a' }),
     }),
   );
+  const [request] = mockNewConversation.mock.calls[0];
+  expect(request.template).not.toHaveProperty('chatProjectId');
+  expect(request.template.agent_id).toBeUndefined();
 });
 
-it('does not reuse an open picker after the rendered account changes', () => {
-  mockConversation.chatProjectId = undefined;
-  const { view } = renderConnectedMailbox();
+it('does not invent an assistant selection when the server has no enforced default', () => {
+  mockHasConversation = false;
+  renderConnectedMailbox();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  mockUserId = 'user-b';
-  view.rerender(<EmailWorkspace />);
-  expect(screen.queryByRole('dialog', { name: 'project-picker' })).not.toBeInTheDocument();
   expect(mockNewConversation).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_ai_chat_unavailable');
 });

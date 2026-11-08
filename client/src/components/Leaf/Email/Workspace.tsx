@@ -8,7 +8,6 @@ import {
   resolveModelSpecEndpoint,
   isPrivateEmailOpenAISelection,
 } from 'librechat-data-provider';
-import type { LeafSessionLifetime } from '~/data-provider/Leaf/session';
 import type { TranslationKeys } from '~/hooks';
 import {
   usePrivateEmailMailboxes,
@@ -21,7 +20,6 @@ import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
 import useNewConvo from '~/hooks/useNewConvo';
 import { getResponseStatus } from '~/utils';
-import EmailProjects from './Projects';
 
 type RoundcubeFrameState =
   | { status: 'loading' }
@@ -159,18 +157,19 @@ function EmailWorkspaceContent() {
   const [frameState, setFrameState] = useState<RoundcubeFrameState>({ status: 'loading' });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aiEntryError, setAiEntryError] = useState(false);
-  const [projectSession, setProjectSession] = useState<LeafSessionLifetime | null>(null);
 
-  const startEmailAI = (selectedProjectId?: string, selectedSession?: LeafSessionLifetime) => {
+  const startEmailAI = () => {
     if (!userId || !isAuthenticated) {
       setAiEntryError(true);
       return;
     }
-    const session = selectedSession ?? captureLeafSession(userId);
+    const session = captureLeafSession(userId);
     if (
       !isLeafSessionCurrent(session) ||
       session.accountId !== userId ||
       !isAuthenticated ||
+      startupConfig.isLoading ||
+      startupConfig.isError ||
       mailboxes.isLoading ||
       mailboxes.isError ||
       !mailbox ||
@@ -179,7 +178,21 @@ function EmailWorkspaceContent() {
       setAiEntryError(true);
       return;
     }
-    const current = getConversation();
+    const conversation = getConversation();
+    const modelSpecs = startupConfig.data?.modelSpecs;
+    const configuredSpec = modelSpecs?.list?.length === 1 ? modelSpecs.list[0] : undefined;
+    const configuredSelection = {
+      endpoint: EModelEndpoint.openAI,
+      model: configuredSpec?.preset.model,
+      spec: configuredSpec?.name,
+    };
+    // A direct Email visit has no chat selection yet. Only the server-enforced
+    // single assistant may establish that selection; never borrow a past chat.
+    const current =
+      !conversation?.endpoint &&
+      isPrivateEmailOpenAISelection(user?.provider, modelSpecs, configuredSelection)
+        ? { ...conversation, ...configuredSelection }
+        : conversation;
     const spec = startupConfig.data?.modelSpecs?.list?.find(
       (entry) => entry.name === current?.spec,
     );
@@ -191,12 +204,6 @@ function EmailWorkspaceContent() {
       setAiEntryError(true);
       return;
     }
-    const chatProjectId = current?.chatProjectId ?? selectedProjectId;
-    if (!chatProjectId) {
-      setProjectSession(session);
-      return;
-    }
-    setProjectSession(null);
     setAiEntryError(false);
     newConversation({
       privateEmailIntent: session,
@@ -208,7 +215,7 @@ function EmailWorkspaceContent() {
         model: current?.model,
         agent_id: current?.agent_id,
         spec: current?.spec,
-        chatProjectId,
+        ...(current?.chatProjectId ? { chatProjectId: current.chatProjectId } : {}),
       },
     });
   };
@@ -453,6 +460,8 @@ function EmailWorkspaceContent() {
           variant="outline"
           size="sm"
           disabled={
+            startupConfig.isLoading ||
+            startupConfig.isError ||
             mailboxes.isLoading ||
             mailboxes.isError ||
             !mailbox ||
@@ -471,14 +480,6 @@ function EmailWorkspaceContent() {
         </p>
       )}
       {content}
-      {projectSession && projectSession.accountId === userId && isAuthenticated && (
-        <EmailProjects
-          key={`${projectSession.accountId}:${projectSession.generation}`}
-          session={projectSession}
-          onClose={() => setProjectSession(null)}
-          onSelect={(projectId) => startEmailAI(projectId, projectSession)}
-        />
-      )}
       {settingsOpen && (
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} initialTab="email" />
       )}

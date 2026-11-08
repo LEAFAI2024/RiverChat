@@ -99,6 +99,7 @@ it('transports the explicit first Email turn through the enforced OpenAI spec wi
     privateEmailIntent: true,
   });
   expect(payload.agent_id).toBeUndefined();
+  expect(payload).not.toHaveProperty('chatProjectId');
   expect(turn.submission.conversation?.agent_id).toBe('agent_master');
   for (const invalid of [
     { privateEmailIntent: false },
