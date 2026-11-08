@@ -500,7 +500,11 @@ export class WhatsAppManualSend {
     try {
       await client.query('BEGIN');
       const value = await run(client);
-      await client.query('COMMIT');
+      try {
+        await client.query('COMMIT');
+      } catch {
+        throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
+      }
       return value;
     } catch (error) {
       try {
@@ -710,6 +714,7 @@ export class WhatsAppManualSend {
     let attachment: WhatsAppResolvedUpload | undefined;
     let forward: WhatsAppForwardEvidence | undefined;
     let replay: WhatsAppSendResult | { preDispatchRejected: string } | undefined;
+    let newRequestConfirmed = false;
     try {
       replay = await this.transaction(async (client) => {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
@@ -719,6 +724,7 @@ export class WhatsAppManualSend {
         await this.verifyApproval(client, binding, input);
         const previous = await this.readReplay(client, binding, input, hash, authorize, access);
         if (previous) return previous;
+        newRequestConfirmed = true;
         if (access) await access.assertChat(client, input.chatId);
         else {
           const chat = await client.query<{ chat_id: string }>(
@@ -985,6 +991,14 @@ export class WhatsAppManualSend {
       });
     } catch (error) {
       if (error instanceof WhatsAppSendNotDispatchedError) throw error;
+      if (
+        !newRequestConfirmed ||
+        (error instanceof FoundationError &&
+          ['WHATSAPP_SEND_APPROVED_REPLY_ALREADY_CLAIMED', 'WHATSAPP_SEND_LEDGER_FAILED'].includes(
+            error.code,
+          ))
+      )
+        throw error;
       const code =
         error instanceof FoundationError && /^[A-Z][A-Z0-9_]+$/.test(error.code)
           ? error.code
@@ -1164,7 +1178,6 @@ export class WhatsAppManualSend {
           dispatched ? 'WHATSAPP_SEND_UNCERTAIN' : 'WHATSAPP_SEND_LEDGER_FAILED',
         );
       }
-      if (!dispatched) throw new WhatsAppSendNotDispatchedError(code);
       throw new FoundationError(code);
     }
     try {

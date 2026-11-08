@@ -123,7 +123,7 @@ integration('manual-send durable fencing in real isolated PostgreSQL', () => {
     sendCall.mockClear();
     account = {
       tenantId,
-      riverUserId: 'synthetic-owner',
+      riverUserId: `synthetic-owner-${randomUUID()}`,
       accountId: randomUUID(),
       label: 'Synthetic account',
       storePath: join(tmpdir(), `synthetic-source-${randomUUID()}`),

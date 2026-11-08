@@ -133,12 +133,48 @@ test('propagates unexpected replay receipt cleanup failures', async () => {
   expect(state.providerSend).not.toHaveBeenCalled();
 });
 
-test('classifies authorization failures in the pre-dispatch transaction as definite no-send', async () => {
+test('does not mark authorization failure retryable before reading the prior request', async () => {
   const state = setup();
   state.authorize.mockRejectedValueOnce(new FoundationError('WHATSAPP_SEND_NOT_FOUND'));
   const error = await state.send().catch((cause: unknown) => cause);
 
-  expect(error).toBeInstanceOf(WhatsAppSendNotDispatchedError);
+  expect(error).toBeInstanceOf(FoundationError);
+  expect(error).not.toBeInstanceOf(WhatsAppSendNotDispatchedError);
   expect(error).toMatchObject({ code: 'WHATSAPP_SEND_NOT_FOUND' });
   expect(state.providerSend).not.toHaveBeenCalled();
+});
+
+test('does not mark a lost database commit acknowledgement as safe to retry', async () => {
+  const query = jest.fn(async (sql: string) => {
+    if (sql === 'COMMIT') throw new Error('commit acknowledgement lost');
+    if (sql.includes('SELECT * FROM leaf_whatsapp.manual_sends')) return { rows: [], rowCount: 0 };
+    if (sql.includes('SELECT c.chat_id FROM leaf_whatsapp.chats'))
+      return { rows: [{ chat_id: chatId }], rowCount: 1 };
+    if (sql.includes('INSERT INTO leaf_whatsapp.manual_sends'))
+      return { rows: [{ started_at: new Date() }], rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  });
+  const client = { query, release: jest.fn() } as unknown as PoolClient;
+  const pool = { connect: jest.fn(async () => client) } as unknown as Pool;
+  const providerSend = jest.fn();
+  const service = new WhatsAppManualSend(pool, {
+    prepare: jest.fn(),
+    send: providerSend,
+  } as unknown as WhatsAppSendProvider);
+  const error = await service
+    .send(
+      binding,
+      { clientRequestId, chatId, text },
+      async () => undefined,
+      async () => undefined,
+    )
+    .catch((cause: unknown) => cause);
+
+  expect(error).toMatchObject({ code: 'WHATSAPP_SEND_LEDGER_FAILED' });
+  expect(error).not.toBeInstanceOf(WhatsAppSendNotDispatchedError);
+  expect(
+    query.mock.calls.some(([sql]) => sql.includes('INSERT INTO leaf_whatsapp.manual_sends')),
+  ).toBe(true);
+  expect(query).toHaveBeenCalledWith('COMMIT');
+  expect(providerSend).not.toHaveBeenCalled();
 });
