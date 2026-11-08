@@ -114,6 +114,7 @@ import {
 } from './files/runtime';
 import { resolveToolApprovalPolicy, exemptAskUserQuestionFromApproval } from '~/agents/hitl/policy';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
+import { createHistoryDiagnosticCallbacks, formatHistoryDiagnostic } from './historyDiagnostic';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
@@ -124,7 +125,6 @@ import { createScheduledMCPRunPolicy } from '~/schedules/authorization/run';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
-import { createHistoryDiagnosticCallbacks } from './historyDiagnostic';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
@@ -2328,8 +2328,8 @@ export async function createRun({
     runId: resolvedRunId,
     agentIds: agents.map((agent) => agent.id),
     messages,
-    record: (snapshot) => logger.info('[AgentHistoryDiagnostic]', snapshot),
-    onFailure: (failure) => logger.warn('[AgentHistoryDiagnostic] capture failed', failure),
+    record: (snapshot) => logger.info(formatHistoryDiagnostic(snapshot)),
+    onFailure: (failure) => logger.warn(formatHistoryDiagnostic(failure)),
   });
   if (historyDiagnostics.length > 0) {
     modelCallbacks = [...(modelCallbacks ?? []), ...historyDiagnostics];

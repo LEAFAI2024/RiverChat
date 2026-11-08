@@ -35,6 +35,8 @@ attachments are recorded. Missing IDs remain null and missing/invalid lineage
 is explicitly labelled; neither proves a source message was dropped. Model-call
 IDs distinguish multiple calls in a Run. A missing Agent ID must not be inferred
 to mean the root call; summaries and fallback models can also invoke callbacks.
+The approved projection is serialized into the log message itself, so ordinary
+plain console output retains it without requiring global debug or JSON logging.
 
 Projection or snapshot-recording failures emit the stable
 `AGENT_HISTORY_DIAGNOSTIC_FAILED` code with phase and run identities through the

@@ -402,13 +402,10 @@ describe('scoped history diagnostics wiring', () => {
       expect.arrayContaining([expect.objectContaining({ name: 'librechat-history-diagnostic' })]),
     );
     expect(logger.info).toHaveBeenCalledWith(
-      '[AgentHistoryDiagnostic]',
-      expect.objectContaining({
-        conversationId,
-        phase: 'before_run',
-        batches: [[expect.objectContaining({ messageId: 'correction', role: 'human' })]],
-      }),
+      expect.stringContaining('"messageId":"correction","role":"human"'),
     );
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining(conversationId));
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('"phase":"before_run"'));
   });
 
   it('does not attach or record diagnostics for another conversation', async () => {
@@ -426,7 +423,9 @@ describe('scoped history diagnostics wiring', () => {
     expect(callbacks ?? []).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ name: 'librechat-history-diagnostic' })]),
     );
-    expect(logger.info).not.toHaveBeenCalledWith('[AgentHistoryDiagnostic]', expect.anything());
+    expect(logger.info).not.toHaveBeenCalledWith(
+      expect.stringContaining('[AgentHistoryDiagnostic]'),
+    );
   });
 });
 

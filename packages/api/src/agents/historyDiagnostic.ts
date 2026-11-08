@@ -24,6 +24,16 @@ export type HistoryDiagnosticFailure = Pick<
   'phase' | 'conversationId' | 'runId' | 'modelRunId'
 > & { code: 'AGENT_HISTORY_DIAGNOSTIC_FAILED' };
 
+/** Plain console transports omit metadata arguments; serialize only the approved projection. */
+export function formatHistoryDiagnostic(
+  snapshot: HistoryDiagnosticSnapshot | HistoryDiagnosticFailure,
+): string {
+  // The generic redactor masks JSON fields named "code". Keep this one
+  // approved diagnostic code in the fixed marker without weakening redaction.
+  const failure = 'code' in snapshot ? ' [AGENT_HISTORY_DIAGNOSTIC_FAILED]' : '';
+  return `[AgentHistoryDiagnostic]${failure} ${JSON.stringify(snapshot)}`;
+}
+
 export interface HistoryDiagnosticCallback {
   name: string;
   handleChatModelStart: (
