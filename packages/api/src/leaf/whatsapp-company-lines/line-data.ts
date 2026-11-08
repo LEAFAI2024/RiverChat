@@ -550,6 +550,10 @@ export class WhatsAppCompanyLineDataStore {
              (p->>'timestamp')::timestamptz AS source_timestamp,
              p->>'id' AS message_id
            FROM jsonb_array_elements($4::jsonb) p
+           JOIN leaf_whatsapp_company.messages active
+             ON active.tenant_id=$1 AND active.line_id=$2 AND active.identity_generation=$3
+               AND active.chat_id=p->>'chatId' AND active.message_id=p->>'id'
+               AND NOT active.removed AND active.payload IS NOT NULL
          ) m
          WHERE m.contact_id IS NOT NULL
          GROUP BY m.chat_id,m.contact_id
