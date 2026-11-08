@@ -77,6 +77,8 @@ export default function FilexWorkspace() {
       },
       rootPath: session.data.rootPath,
       initialPath: session.data.rootPath,
+      // The confined floor includes the storage name; both panes must qualify it once.
+      multiStorageRoot: true,
       pathPersist: 'none',
       // RiverChat authenticates byte reads with headers; native <object> URLs cannot carry them.
       // Use FileX's supported host-open hook and the existing authenticated preview.
