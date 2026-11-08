@@ -54,6 +54,7 @@ import * as whatsappRuntime from '../whatsapp/runtime';
 import { LeafFoundation } from '../foundation/service';
 import { WhatsAppManualSend } from '../whatsapp/send';
 import { FoundationError } from '../foundation/types';
+import { LeafMasterSettingsStore } from './master';
 import { WhatsAppStore } from '../whatsapp/store';
 import * as whatsappHttp from '../whatsapp/http';
 import * as contactsHttp from '../contacts/http';
@@ -257,6 +258,7 @@ async function createWorkRuntimeFixture(
   track(jest.spyOn(LeafLoginBridge.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafDraftStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafConversationStore.prototype, 'bootstrap').mockResolvedValue(undefined));
+  track(jest.spyOn(LeafMasterSettingsStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafComposerStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafWorkStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   const workPushBootstrap = track(
@@ -624,7 +626,7 @@ async function createWorkRuntimeFixture(
 describe('report generation test-console runtime configuration', () => {
   it('registers the explicit test adapter in the Capability Hub and still checks Group scope', async () => {
     const fixture = await createWorkRuntimeFixture(() => true, {
-      workSourceEnabled: false,
+      hubDiscovery: { workOrderReadAllowed: true },
       reportTestHttpEnabled: true,
       nodeEnv: 'test',
     });
@@ -649,7 +651,7 @@ describe('report generation test-console runtime configuration', () => {
 
   it('does not register the test-console adapter for production runtime', async () => {
     const fixture = await createWorkRuntimeFixture(() => true, {
-      workSourceEnabled: false,
+      hubDiscovery: { workOrderReadAllowed: true },
       reportTestHttpEnabled: true,
       nodeEnv: 'production',
     });
@@ -663,7 +665,7 @@ describe('report generation test-console runtime configuration', () => {
 
   it('registers the production test-console adapter only with the local-only opt-in', async () => {
     const fixture = await createWorkRuntimeFixture(() => true, {
-      workSourceEnabled: false,
+      hubDiscovery: { workOrderReadAllowed: true },
       reportTestHttpEnabled: true,
       reportTestHttpLocalOnly: true,
       nodeEnv: 'production',
