@@ -101,6 +101,25 @@ it('preserves the native listing format and injects only the server credential a
   });
 });
 
+it('translates the observed native brf path to the server wire format within the configured root', async () => {
+  const t = setup();
+  t.req.query.path = 'brf://Documents/764';
+  await t.handlers.read(t.req, t.res);
+  expect(t.fetcher.mock.calls[1][0].searchParams.get('path')).toBe('Documents://764');
+  expect(t.send).toHaveBeenCalled();
+});
+
+it.each(['brf://Other/764', 'brf://Documents/315', 'brf://Documents/764/../315'])(
+  'rejects native path %s without widening the bound storage/root',
+  async (path) => {
+    const t = setup();
+    t.req.query.path = path;
+    await t.handlers.read(t.req, t.res);
+    expect(t.send).not.toHaveBeenCalled();
+    expect(t.fetcher).toHaveBeenCalledTimes(1);
+  },
+);
+
 it('removes global storage IDs from capabilities before sending them to the confined UI', async () => {
   const t = setup();
   t.req.params[1] = 'api/files/capabilities';

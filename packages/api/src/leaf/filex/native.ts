@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Request, Response } from 'express';
 import type { FilexDependencies, FilexActorRequest } from '../filex';
-import { createFilexAccess, FilexAccessError, readFilexBytes } from '../filex';
+import { createFilexAccess, FilexAccessError, filexRelativePath, readFilexBytes } from '../filex';
 import { isSafeNextcloudPath } from '../nextcloudFilesPath';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -15,6 +15,7 @@ const routes = new Set([
   '/api/files/comments',
   '/api/files/activity',
   '/api/files/tags',
+  '/api/files/quota/me',
 ]);
 
 /** Only the native Explorer's read surface is exposed; identity and root stay server-owned. */
@@ -78,8 +79,22 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
         const result = await access(
           req as FilexActorRequest,
           groupId,
-          async ({ request, config }) => {
-            const response = await request(endpoint, params);
+          async ({ request, config, resource }) => {
+            const upstreamParams = { ...params };
+            // The published Explorer uses brf://name/path internally, while this
+            // server's confined manager accepts name://path. Translate only the
+            // configured storage and verify the resulting path against the same root.
+            const storage = resource.rootPath.slice(0, resource.rootPath.indexOf('://'));
+            for (const key of ['path', 'under', 'not_under']) {
+              const path = upstreamParams[key];
+              if (!path?.startsWith('brf://')) continue;
+              const prefix = `brf://${storage}/`;
+              if (!path.startsWith(prefix)) throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+              const translated = `${storage}://${path.slice(prefix.length)}`;
+              filexRelativePath(resource.rootPath, translated);
+              upstreamParams[key] = translated;
+            }
+            const response = await request(endpoint, upstreamParams);
             if (!response.ok) {
               await response.body?.cancel();
               throw new FilexAccessError(
