@@ -73,7 +73,8 @@ export default function Preview({
     return () => URL.revokeObjectURL(url);
   }, [content.data]);
 
-  const canPreview = previewTypes.has(content.data?.type.split(';', 1)[0].toLowerCase() ?? '');
+  const contentType = content.data?.type.split(';', 1)[0].toLowerCase() ?? '';
+  const canPreview = previewTypes.has(contentType);
   const tooLarge = isAxiosError(content.error) && content.error.response?.status === 413;
   const resourceChanged = isAxiosError(content.error) && content.error.response?.status === 409;
   let errorKey:
@@ -118,14 +119,33 @@ export default function Preview({
         {!content.isError && (!objectUrl || content.isLoading) && (
           <p role="status">{localize('com_ui_loading')}</p>
         )}
-        {!content.isError && objectUrl && !content.isLoading && canPreview && (
-          <iframe
-            className="min-h-0 w-full flex-1"
-            src={objectUrl}
-            title={selection.name}
-            sandbox="allow-scripts"
-          />
-        )}
+        {/* Native PDF viewers cannot render inside the sandbox used for other file types. */}
+        {!content.isError &&
+          objectUrl &&
+          !content.isLoading &&
+          contentType === 'application/pdf' && (
+            <object
+              className="min-h-0 w-full flex-1"
+              data={objectUrl}
+              type="application/pdf"
+              title={selection.name}
+              aria-label={selection.name}
+            >
+              <p role="status">{localize('com_ui_nextcloud_file_preview_unavailable')}</p>
+            </object>
+          )}
+        {!content.isError &&
+          objectUrl &&
+          !content.isLoading &&
+          canPreview &&
+          contentType !== 'application/pdf' && (
+            <iframe
+              className="min-h-0 w-full flex-1"
+              src={objectUrl}
+              title={selection.name}
+              sandbox="allow-scripts"
+            />
+          )}
         {!content.isError && objectUrl && !content.isLoading && !canPreview && (
           <p role="status" className="text-text-secondary py-6">
             {localize('com_ui_nextcloud_file_preview_unavailable')}
