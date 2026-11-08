@@ -1,6 +1,7 @@
 import type { AxiosResponse } from 'axios';
 import type { FilexNativeSession, FilexUploadReceipt, FilexUploadCapability } from './filex';
 export { getActionLog } from './actionLog';
+export { getPrivateEmailSourceDetail } from './private-email';
 
 import type {
   LeafDraft,

@@ -455,6 +455,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
       authorizeResponse: deps.authorizeResponse,
       requireCsrf: deps.requireCsrf,
       issueSourceReference: sourceReferences.issue,
+      readSourceDetail: sourceReferences.detail,
       maxBodyBytes: deps.maxBodyBytes,
       maxResponseBytes: deps.maxResponseBytes,
       resolveContext: async (request) => {

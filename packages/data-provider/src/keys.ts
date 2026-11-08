@@ -13,6 +13,7 @@ export enum QueryKeys {
   whatsappFailedSends = 'whatsappFailedSends',
   leafPrivateEmailMailboxes = 'leafPrivateEmailMailboxes',
   leafPrivateEmailStatus = 'leafPrivateEmailStatus',
+  leafPrivateEmailSourceDetail = 'leafPrivateEmailSourceDetail',
   leafEmailSignInTicket = 'leafEmailSignInTicket',
   messagePageCursor = 'messagePageCursor',
   messagePageNewerCursor = 'messagePageNewerCursor',

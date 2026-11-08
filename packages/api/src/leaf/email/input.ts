@@ -56,6 +56,9 @@ const sourceSelectionFields = {
 };
 export const privateEmailSourceSelection: z.ZodType<SourceSelection> =
   z.strictObject(sourceSelectionFields);
+export const privateEmailSourceDetailRequest: z.ZodType<{ handle: string }> = z.strictObject({
+  handle: z.string().min(1).max(4096),
+});
 
 export type PrivateEmailProviderInput =
   | PrivateEmailToolInput

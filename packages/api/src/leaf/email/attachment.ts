@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { PrivateEmailSourceDetailResponse } from 'librechat-data-provider';
 import type { z } from 'zod';
 import type { createPrivateEmailService } from './service';
 import type { PrivateEmailSource } from './sourceRef';
@@ -22,6 +23,10 @@ type Snapshot = {
   content: { subject: string; from: string; date: string; body: string; bodyTruncated: boolean };
   data: Omit<z.infer<typeof privateEmailSourceResponse>, 'uidValidity'>;
 };
+
+type ResolvedSnapshot =
+  | { ok: true; snapshot: Snapshot; sourceId: string; sourceRevision: string }
+  | AttachmentFailure;
 type Dependencies = {
   key: Buffer;
   read: ReturnType<typeof createPrivateEmailService>;
@@ -114,7 +119,63 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
     };
   }
 
+  async function resolveSnapshot(
+    actor: PrivateEmailActor,
+    handle: string,
+    selectedMailboxId?: string,
+  ): Promise<ResolvedSnapshot> {
+    let verified: Snapshot | undefined;
+    const refs = createPrivateEmailSourceReferences({
+      key: deps.key,
+      maxHandleBytes,
+      checkSource: async (owner, source) => {
+        if (selectedMailboxId !== undefined && source.mailboxId !== selectedMailboxId)
+          return 'denied';
+        const current = await snapshot(
+          owner,
+          source.mailboxId,
+          source.folder,
+          source.uid,
+          source.uidValidity,
+        );
+        if ('ok' in current) {
+          if (current.code === denied.code) return 'denied';
+          return current.code === stale.code ? 'stale' : 'unavailable';
+        }
+        if (!sameSource(source, current.source)) return 'stale';
+        verified = current;
+        return 'allowed';
+      },
+    });
+    const result = await refs.resolve(actor, handle);
+    if (!result.ok) return result;
+    if (!verified) return unavailable;
+    return {
+      ok: true,
+      snapshot: verified,
+      sourceId: result.sourceId,
+      sourceRevision: result.sourceRevision,
+    };
+  }
+
   return {
+    /** Human preview must re-read the exact signed message version, not folder+UID alone. */
+    async detail(
+      actor: PrivateEmailActor,
+      mailboxId: string,
+      handle: unknown,
+    ): Promise<({ ok: true } & PrivateEmailSourceDetailResponse) | AttachmentFailure> {
+      if (actor.surface !== 'human') return denied;
+      if (typeof handle !== 'string' || Buffer.byteLength(handle, 'utf8') > maxHandleBytes)
+        return invalid;
+      const result = await resolveSnapshot(actor, handle, mailboxId);
+      if (!result.ok) return result;
+      return {
+        ok: true as const,
+        data: result.snapshot.data,
+        source: { sourceId: result.sourceId, sourceRevision: result.sourceRevision },
+      };
+    },
     /** Re-read and independently reconstruct the provider-backed source identity for Memory. */
     async readForMemory(actor: PrivateEmailActor, source: PrivateEmailSource) {
       if (
@@ -211,31 +272,9 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
 
       const results = await Promise.all(
         handles.map(async (handle: string) => {
-          let verified: Snapshot | undefined;
-          const refs = createPrivateEmailSourceReferences({
-            key: deps.key,
-            maxHandleBytes,
-            checkSource: async (owner, source) => {
-              const current = await snapshot(
-                owner,
-                source.mailboxId,
-                source.folder,
-                source.uid,
-                source.uidValidity,
-              );
-              if ('ok' in current) {
-                if (current.code === denied.code) return 'denied';
-                return current.code === stale.code ? 'stale' : 'unavailable';
-              }
-              if (!sameSource(source, current.source)) return 'stale';
-              verified = current;
-              return 'allowed';
-            },
-          });
-          const result = await refs.resolve(actor, handle);
+          const result = await resolveSnapshot(actor, handle);
           if (!result.ok) return result;
-          if (!verified) return unavailable;
-          return { ok: true as const, sourceId: result.sourceId, content: verified.content };
+          return { ok: true as const, sourceId: result.sourceId, content: result.snapshot.content };
         }),
       );
       const failed = results.find((result) => !result.ok);

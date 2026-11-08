@@ -69,6 +69,79 @@ it('issues an opaque reference and exposes no message content to the composer', 
   });
 });
 
+it('previews only the signed version and returns its opaque source identity', async () => {
+  const service = setup();
+  const reference = await issue(service);
+  await expect(service.detail(actor, 'mailbox', reference.handle)).resolves.toMatchObject({
+    ok: true,
+    data: { body: value.body, message: value.message },
+    source: { sourceId: reference.sourceId, sourceRevision: reference.sourceRevision },
+  });
+  expect(service.read).toHaveBeenLastCalledWith(actor, 'mailbox', {
+    ...selection,
+    operation: 'source',
+  });
+});
+
+it.each([{ userId: 'other' }, { tenantId: 'other' }])(
+  'rejects another identity before provider access: %j',
+  async (change) => {
+    const service = setup();
+    const { handle } = await issue(service);
+    service.read.mockClear();
+    await expect(service.detail({ ...actor, ...change }, 'mailbox', handle)).resolves.toEqual({
+      ok: false,
+      code: 'EMAIL_SOURCE_INVALID',
+    });
+    expect(service.read).not.toHaveBeenCalled();
+  },
+);
+
+it('rejects a changed selected mailbox before provider access', async () => {
+  const service = setup();
+  const { handle } = await issue(service);
+  service.read.mockClear();
+  await expect(service.detail(actor, 'other-mailbox', handle)).resolves.toEqual({
+    ok: false,
+    code: 'EMAIL_SOURCE_DENIED',
+  });
+  expect(service.read).not.toHaveBeenCalled();
+});
+
+it.each(['epoch', 'revision', 'content'])('rejects a stale detail %s', async (kind) => {
+  const service = setup();
+  const { handle } = await issue(service);
+  service.read.mockResolvedValue({
+    ok: true,
+    source: kind === 'revision' ? { ...source, mailboxRevision: 2 } : source,
+    value: {
+      ...value,
+      ...(kind === 'epoch' ? { uidValidity: '13' } : {}),
+      ...(kind === 'content' ? { body: 'changed' } : {}),
+    },
+  });
+  await expect(service.detail(actor, 'mailbox', handle)).resolves.toEqual({
+    ok: false,
+    code: 'EMAIL_SOURCE_STALE',
+  });
+});
+
+it('refuses revoked detail access and refuses the human endpoint for AI actors', async () => {
+  const service = setup();
+  const { handle } = await issue(service);
+  service.read.mockResolvedValue({ ok: false, error: { code: 'EMAIL_ACCESS_DENIED' } });
+  await expect(service.detail(actor, 'mailbox', handle)).resolves.toEqual({
+    ok: false,
+    code: 'EMAIL_SOURCE_DENIED',
+  });
+  service.read.mockClear();
+  await expect(service.detail(ai, 'mailbox', handle)).resolves.toEqual({
+    ok: false,
+    code: 'EMAIL_SOURCE_DENIED',
+  });
+  expect(service.read).not.toHaveBeenCalled();
+});
+
 it('persists privacy before reading the source and rechecks it before returning content', async () => {
   const service = setup();
   const { handle } = await issue(service);
