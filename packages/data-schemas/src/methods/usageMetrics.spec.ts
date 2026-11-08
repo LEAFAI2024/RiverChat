@@ -128,11 +128,74 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
         expect.objectContaining({ model: 'gpt-6-luna', estimatedCostUsd: 3 }),
       ]),
       days: expect.arrayContaining([
-        expect.objectContaining({ date: '2026-10-02', estimatedCostUsd: 3 }),
+        expect.objectContaining({
+          date: '2026-10-02',
+          estimatedCostUsd: 3,
+          conversationsWithRecordedCost: 1,
+        }),
+        expect.objectContaining({
+          date: '2026-10-03',
+          estimatedCostUsd: 0,
+          conversationsWithRecordedCost: 0,
+        }),
       ]),
     },
   });
   expect(result.breakdowns.users.some((user) => user.userId === userIdB.toString())).toBe(false);
+});
+
+it('counts only distinct conversations with recorded cost separately on each UTC day', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Transaction.create([
+      {
+        user: userId,
+        conversationId: 'cross-day-conversation',
+        tokenType: 'prompt',
+        model: 'gpt-6-luna',
+        rawAmount: -10,
+        tokenValue: -1_000_000,
+        createdAt: new Date('2026-10-02T23:59:00.000Z'),
+      },
+      {
+        user: userId,
+        conversationId: 'cross-day-conversation',
+        tokenType: 'completion',
+        model: 'gpt-6-luna',
+        rawAmount: -5,
+        tokenValue: -500_000,
+        createdAt: new Date('2026-10-03T00:01:00.000Z'),
+      },
+      {
+        user: userId,
+        conversationId: 'unpriced-conversation',
+        tokenType: 'prompt',
+        model: 'unpriced-model',
+        rawAmount: -5,
+        createdAt: new Date('2026-10-03T00:02:00.000Z'),
+      },
+      {
+        user: userId,
+        conversationId: 'another-conversation',
+        tokenType: 'prompt',
+        model: 'gpt-6-luna',
+        rawAmount: -5,
+        tokenValue: -250_000,
+        createdAt: new Date('2026-10-03T00:03:00.000Z'),
+      },
+    ]);
+  });
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+
+  expect(result.breakdowns.days).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ date: '2026-10-02', conversationsWithRecordedCost: 1 }),
+      expect.objectContaining({ date: '2026-10-03', conversationsWithRecordedCost: 2 }),
+    ]),
+  );
 });
 
 it('breaks out single-Group, multi-Group, and unattributed usage without double counting', async () => {

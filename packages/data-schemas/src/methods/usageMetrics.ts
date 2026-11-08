@@ -40,6 +40,7 @@ export interface UsageMetricsModel extends UsageMetricsAmount {
 
 export interface UsageMetricsDay extends UsageMetricsAmount {
   date: string;
+  conversationsWithRecordedCost: number;
 }
 
 export interface UsageMetricsGroup extends UsageMetricsAmount {
@@ -98,6 +99,7 @@ interface AggregateModel extends AggregateAmount {
 
 interface AggregateDay extends AggregateAmount {
   date: string;
+  conversationsWithRecordedCost: number;
 }
 
 interface AggregateGroup extends AggregateAmount {
@@ -402,7 +404,22 @@ export function createUsageMetricsMethods(
             ...groupFilter,
             {
               $group: {
-                _id: '$__day',
+                _id: {
+                  date: '$__day',
+                  conversationId: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$conversationId' }, 'string'] },
+                          { $ne: ['$conversationId', ''] },
+                          { $isNumber: '$tokenValue' },
+                        ],
+                      },
+                      '$conversationId',
+                      null,
+                    ],
+                  },
+                },
                 estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
                 inputTokens: {
                   $sum: { $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0] },
@@ -412,6 +429,19 @@ export function createUsageMetricsMethods(
                 },
                 transactionRows: { $sum: 1 },
                 unpricedRows: { $sum: '$__unpriced' },
+              },
+            },
+            {
+              $group: {
+                _id: '$_id.date',
+                estimatedCostUsd: { $sum: '$estimatedCostUsd' },
+                inputTokens: { $sum: '$inputTokens' },
+                outputTokens: { $sum: '$outputTokens' },
+                transactionRows: { $sum: '$transactionRows' },
+                unpricedRows: { $sum: '$unpricedRows' },
+                conversationsWithRecordedCost: {
+                  $sum: { $cond: [{ $ne: ['$_id.conversationId', null] }, 1, 0] },
+                },
               },
             },
             { $sort: { _id: 1 } },
@@ -424,6 +454,7 @@ export function createUsageMetricsMethods(
                 outputTokens: 1,
                 transactionRows: 1,
                 unpricedRows: 1,
+                conversationsWithRecordedCost: 1,
               },
             },
           ],
@@ -584,6 +615,7 @@ export function createUsageMetricsMethods(
         days: (facets?.days ?? []).map((day) => ({
           ...normalizeAmount(day),
           date: day.date,
+          conversationsWithRecordedCost: day.conversationsWithRecordedCost,
         })),
         groups: (facets?.groups ?? []).slice(0, MAX_USAGE_BREAKDOWN_ROWS).map((group) => ({
           ...normalizeAmount(group),
