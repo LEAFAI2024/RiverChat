@@ -1,0 +1,72 @@
+import type { Agent } from 'librechat-data-provider';
+import { resolveLeafMasterAgent } from './leafMaster';
+
+const base = {
+  id: 'ephemeral',
+  provider: 'openAI',
+  model: 'platform-model',
+  model_parameters: { temperature: 0.5 },
+  instructions: 'Platform instructions',
+  tools: ['common-tool'],
+} as Agent;
+const saved = {
+  id: 'agent_master',
+  provider: 'other',
+  model: 'other-model',
+  model_parameters: { temperature: 1 },
+  instructions: 'Master instructions',
+  tools: ['common-tool', 'special-tool'],
+} as Agent;
+
+it('loads the saved definition only for a verified Master and keeps shared model and tools', async () => {
+  const load = jest.fn(async () => saved);
+  const result = await resolveLeafMasterAgent(base, {
+    isMaster: true,
+    configuredAgentId: 'agent_master',
+    authorize: async () => true,
+    load,
+  });
+  expect(result.id).toBe('agent_master');
+  expect(result.provider).toBe('openAI');
+  expect(result.model).toBe('platform-model');
+  expect(result.model_parameters).toEqual({ temperature: 0.5 });
+  expect(result.instructions).toBe('Platform instructions\n\nMaster instructions');
+  expect(result.tools).toEqual(['common-tool', 'special-tool']);
+});
+
+it('does not load a saved Agent for other conversations', async () => {
+  const load = jest.fn(async () => saved);
+  expect(
+    await resolveLeafMasterAgent(base, {
+      isMaster: false,
+      configuredAgentId: saved.id,
+      authorize: async () => true,
+      load,
+    }),
+  ).toBe(base);
+  expect(load).not.toHaveBeenCalled();
+});
+
+it('does not hide a missing configured Agent', async () => {
+  await expect(
+    resolveLeafMasterAgent(base, {
+      isMaster: true,
+      configuredAgentId: 'agent_master',
+      authorize: async () => true,
+      load: async () => null,
+    }),
+  ).rejects.toThrow('MASTER_AGENT_UNAVAILABLE');
+});
+
+it('does not load a configured Agent that the user cannot access', async () => {
+  const load = jest.fn(async () => saved);
+  await expect(
+    resolveLeafMasterAgent(base, {
+      isMaster: true,
+      configuredAgentId: 'agent_master',
+      authorize: async () => false,
+      load,
+    }),
+  ).rejects.toThrow('MASTER_AGENT_ACCESS_DENIED');
+  expect(load).not.toHaveBeenCalled();
+});

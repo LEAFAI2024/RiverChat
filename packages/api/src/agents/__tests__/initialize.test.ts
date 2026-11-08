@@ -62,6 +62,7 @@ import type { ProjectFileRecord } from '../../projects/resources';
 import { toCanonicalProjectResource } from '../../projects/resources';
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '../initialize';
 import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
+import { resolveLeafMasterAgent } from '../leafMaster';
 
 // Mock logger — `format` must be a callable factory so @librechat/data-schemas
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
@@ -711,6 +712,41 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
       }
     },
   );
+});
+
+it('gives a saved Master the shared LEAF capability hub', async () => {
+  const { agent, req, res, loadTools, db } = createMocks();
+  req.user = {
+    ...req.user,
+    id: '507f1f77bcf86cd799439011',
+    provider: 'leaf',
+  } as ServerRequest['user'];
+  const catalogPort = jest.fn().mockResolvedValue({ id: 'rc.work.work-order.query' });
+  res.locals = { leafCapabilityHubPort: catalogPort };
+  const master = await resolveLeafMasterAgent(agent, {
+    isMaster: true,
+    configuredAgentId: 'agent_master',
+    authorize: async () => true,
+    load: async () => ({ ...agent, id: 'agent_master' }),
+  });
+  const result = await initializeAgent(
+    {
+      req,
+      res,
+      agent: master,
+      loadTools,
+      isInitialAgent: true,
+      conversationId: 'master-hub-test',
+      endpointOption: { endpoint: EModelEndpoint.agents },
+      allowedProviders: new Set([Providers.OPENAI]),
+    },
+    db,
+  );
+  const installed: readonly GenericTool[] = result.tools;
+  const catalog = installed.find((tool) => tool.name === 'leaf_capability_hub');
+  expect(catalog).toBeDefined();
+  expect(await catalog!.invoke({ groupId: '764' })).toContain('rc.work.work-order.query');
+  expect(catalogPort).toHaveBeenCalledWith('764', undefined);
 });
 
 describe('initializeAgent — Notebook execution binding', () => {

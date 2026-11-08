@@ -15,6 +15,7 @@ const now = new Date('2026-10-08T00:00:00Z');
 let mockState = 'ready';
 let mockSession = 'active';
 let mockBinding = true;
+let mockMasterAgentId: string | null = null;
 const mockMasterChats = new Map<string, string>();
 const mockRelease = jest.fn();
 const mockQuery = jest.fn(async (sql: string, _values?: SqlValue[]) => {
@@ -30,7 +31,17 @@ const mockQuery = jest.fn(async (sql: string, _values?: SqlValue[]) => {
       mockMasterChats.set(key, String(_values?.[3]));
     }
     const conversation = mockMasterChats.get(key);
-    return { rows: conversation ? [{ conversation_id: conversation }] : [], rowCount: null };
+    return {
+      rows: conversation
+        ? [
+            {
+              conversation_id: conversation,
+              ...(sql.includes('s.agent_id') ? { agent_id: mockMasterAgentId } : {}),
+            },
+          ]
+        : [],
+      rowCount: null,
+    };
   }
   if (sql.includes('pg_advisory_xact_lock')) throw new Error('READ_WAITED_ON_REFRESH');
   if (sql.includes('SELECT i.leaf_user_id')) {
@@ -103,6 +114,7 @@ describe('conversation GET authenticating committed Group read', () => {
     mockState = 'ready';
     mockSession = 'active';
     mockBinding = true;
+    mockMasterAgentId = null;
     mockMasterChats.clear();
     const pool = new Pool();
     foundation = new LeafFoundation({
@@ -204,6 +216,45 @@ describe('conversation GET authenticating committed Group read', () => {
     ).toBeNull();
     expect(await store.claimMasterConversation(owner, 'a0000000-0000-4000-8000-000000000002')).toBe(
       id,
+    );
+  });
+
+  it('identifies only the authenticated user and admitted scope fixed Master', async () => {
+    const scope = { type: 'single', groupIds: ['1'] };
+    await store.claimMasterConversation(owner, id, scope);
+    await expect(store.resolveMasterBinding(owner, id, scope)).resolves.toEqual({
+      isMaster: true,
+      agentId: null,
+    });
+    await expect(
+      store.resolveMasterBinding(owner, 'a0000000-0000-4000-8000-000000000002', scope),
+    ).resolves.toEqual({ isMaster: false, agentId: null });
+    await expect(
+      store.resolveMasterBinding({ ...owner, riverUserId: 'another-user' }, id, scope),
+    ).resolves.toEqual({ isMaster: false, agentId: null });
+    await expect(
+      store.resolveMasterBinding(owner, id, { type: 'single', groupIds: ['2'] }),
+    ).resolves.toEqual({ isMaster: false, agentId: null });
+  });
+
+  it('does not treat a failed Master binding lookup as an ordinary conversation', async () => {
+    mockQuery.mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(
+      store.resolveMasterBinding(owner, id, { type: 'single', groupIds: ['1'] }),
+    ).rejects.toThrow('database unavailable');
+  });
+
+  it('loads the configured Agent only with the matching fixed Master binding', async () => {
+    const scope = { type: 'single', groupIds: ['1'] };
+    await store.claimMasterConversation(owner, id, scope);
+    mockMasterAgentId = 'agent_master';
+    await expect(store.resolveMasterBinding(owner, id, scope)).resolves.toEqual({
+      isMaster: true,
+      agentId: 'agent_master',
+    });
+    expect(mockQuery).toHaveBeenLastCalledWith(
+      expect.stringContaining('s.tenant_id=c.tenant_id'),
+      expect.arrayContaining([owner.tenantId, owner.riverUserId]),
     );
   });
 

@@ -1,0 +1,144 @@
+diff --git a/src/server/agents.ts b/src/server/agents.ts
+--- a/src/server/agents.ts
++++ b/src/server/agents.ts
+@@ -109,3 +109,22 @@
+       }),
+     ),
+   );
++
++const masterSettingsSchema = z.object({ agentId: z.string().nullable() }).strict();
++
++async function readMasterSettings(response: Response) {
++  if (!response.ok) throw new Error('MASTER_SETTINGS_REQUEST_FAILED');
++  return masterSettingsSchema.parse(await response.json());
++}
++
++export const getMasterAgentFn = createServerFn({ method: 'GET' }).handler(async () =>
++  readMasterSettings(await apiFetch('/api/admin/agents/master')),
++);
++
++export const setMasterAgentFn = createServerFn({ method: 'POST' })
++  .inputValidator(z.object({ agentId: z.string().trim().min(1) }).strict())
++  .handler(async ({ data }) =>
++    readMasterSettings(await apiFetch('/api/admin/agents/master', {
++      method: 'PUT', body: JSON.stringify(data),
++    })),
++  );
+diff --git a/src/routes/_app/agents.tsx b/src/routes/_app/agents.tsx
+--- a/src/routes/_app/agents.tsx
++++ b/src/routes/_app/agents.tsx
+@@ -7,6 +7,8 @@
+ import {
+   createAgentFn,
+   getAgentFn,
++  getMasterAgentFn,
++  setMasterAgentFn,
+   listAgentsFn,
+   parseAdvancedAgentSettings,
+   readAdvancedAgentSettings,
+@@ -50,6 +52,17 @@
+     queryFn: () => listAgentsFn({ data: { cursor } }),
+     gcTime: 0,
+   });
++  const queryClient = useQueryClient();
++  const master = useQuery({
++    queryKey: ['admin-master-agent', accountId],
++    queryFn: () => getMasterAgentFn(),
++    enabled: canManage,
++    retry: false,
++  });
++  const setMaster = useMutation({
++    mutationFn: (agentId: string) => setMasterAgentFn({ data: { agentId } }),
++    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['admin-master-agent', accountId] }),
++  });
+   const nextCursor = !list.isError && list.data?.has_more ? list.data.after : null;
+   return (
+     <main className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6">
+@@ -76,6 +89,13 @@
+           }}
+         />
+       )}
++      {canManage && master.isError && (
++        <p role="alert">{localize('com_agents_master_load_error')}</p>
++      )}
++      {canManage && setMaster.isError && (
++        <p role="alert">{localize('com_agents_master_save_error')}</p>
++      )}
++      {canManage && <p className="text-sm">{localize('com_agents_master_access_help')}</p>}
+       {list.isPending && (
+         <p role="status" className="text-(--cui-color-text-muted) text-sm">
+           {localize('com_agents_loading')}
+@@ -111,6 +131,16 @@
+                   <p className="wrap-break-word text-(--cui-color-text-muted) max-w-full text-sm">
+                     {agent.description}
+                   </p>
++                )}
++                {canManage && !master.isError && !master.isPending && (
++                  <button
++                    type="button"
++                    className={secondaryButton}
++                    disabled={setMaster.isPending || master.data?.agentId === agent.id}
++                    onClick={() => setMaster.mutate(agent.id)}
++                  >
++                    {localize(master.data?.agentId === agent.id ? 'com_agents_is_master' : 'com_agents_set_master')}
++                  </button>
+                 )}
+                 {canManage && (
+                   <button
+diff --git a/src/routes/_app/-agents.test.tsx b/src/routes/_app/-agents.test.tsx
+--- a/src/routes/_app/-agents.test.tsx
++++ b/src/routes/_app/-agents.test.tsx
+@@ -1,8 +1,8 @@
+ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
++import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+ import { AgentsRoute } from './agents';
+-import { createAgentFn, getAgentFn, listAgentsFn, updateAgentFn } from '@/server/agents';
++import { createAgentFn, getAgentFn, getMasterAgentFn, setMasterAgentFn, listAgentsFn, updateAgentFn } from '@/server/agents';
+ 
+ const state = vi.hoisted(() => ({
+   accountId: 'account-a',
+@@ -31,6 +31,8 @@
+   ...(await importOriginal<typeof import('@/server/agents')>()),
+   listAgentsFn: vi.fn(),
+   getAgentFn: vi.fn(),
++  getMasterAgentFn: vi.fn(),
++  setMasterAgentFn: vi.fn(),
+   createAgentFn: vi.fn(),
+   updateAgentFn: vi.fn(),
+ }));
+@@ -51,6 +53,7 @@
+   state.canRead = true;
+   state.canManage = false;
+   state.permissionsError = false;
++  vi.mocked(getMasterAgentFn).mockResolvedValue({ agentId: null });
+ });
+ afterEach(() => {
+   cleanup();
+@@ -58,6 +61,14 @@
+ });
+ 
+ describe('AI Agents admin page', () => {
++  it('lets a manager designate an existing Agent as Master', async () => {
++    state.canManage = true;
++    vi.mocked(listAgentsFn).mockResolvedValue({ data: [{ id: 'agent-1', name: 'Office' }], has_more: false, after: null });
++    vi.mocked(setMasterAgentFn).mockResolvedValue({ agentId: 'agent-1' });
++    renderPage();
++    fireEvent.click(await screen.findByRole('button', { name: 'com_agents_set_master' }));
++    await waitFor(() => expect(setMasterAgentFn).toHaveBeenCalledWith({ data: { agentId: 'agent-1' } }));
++  });
+   it('denies access and does not fetch agents without permission', () => {
+     state.canRead = false;
+     renderPage();
+diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -2650,2 +2650,7 @@
+   "com_agents_title": "AI Agents",
++  "com_agents_set_master": "Set as Master",
++  "com_agents_is_master": "Master Agent",
++  "com_agents_master_load_error": "Master settings could not be loaded.",
++  "com_agents_master_save_error": "Master settings could not be saved.",
++  "com_agents_master_access_help": "Users must have permission to use the selected Agent and its tools.",
+   "com_agents_loading": "Loading agents…",

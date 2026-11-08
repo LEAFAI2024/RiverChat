@@ -5,6 +5,7 @@ const {
   createAgentManagementCreateHandler,
   createAgentManagementReadHandlers,
   createAgentManagementUpdateHandler,
+  createMasterAdminHandlers,
   generateCheckAccess,
   mapMarketplaceListError,
 } = require('@librechat/api');
@@ -24,6 +25,7 @@ const { hasCapability, requireCapability } = require('~/server/middleware/roles/
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const { createAgent, updateAgent } = require('~/server/controllers/agents/v1');
 const db = require('~/models');
+const leaf = require('~/server/services/leaf');
 
 const router = express.Router();
 const manageAgents = requireCapability(SystemCapabilities.MANAGE_AGENTS);
@@ -50,6 +52,15 @@ const preventCaching = (_req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
   next();
 };
+const masterSettings = createMasterAdminHandlers({
+  read: leaf.readMasterAgentSetting,
+  save: leaf.saveMasterAgentSetting,
+  canConfigureAgent: async (req, id) => {
+    const tenantId = req.user.tenantId ?? null;
+    return (await db.getAgentWithVersionCount({ id, tenantId })) != null;
+  },
+  reportFailure: () => logger.error('[/Admin/Agents] Master settings unavailable'),
+});
 
 const checkAgentAccess = generateCheckAccess({
   permissionType: PermissionTypes.AGENTS,
@@ -106,6 +117,15 @@ router.get(
       return res.status(500).json({ error: 'AGENT_LIST_UNAVAILABLE' });
     }
   },
+);
+router.get('/master', manageAgents, preventCaching, masterSettings.read);
+router.put(
+  '/master',
+  manageAgents,
+  requireTermsAcceptance,
+  configMiddleware,
+  preventCaching,
+  masterSettings.save,
 );
 router.get('/:id', manageAgents, preventCaching, getAgentDetails);
 router.post('/', manageAgents, requireTermsAcceptance, configMiddleware, createAgentHandler);

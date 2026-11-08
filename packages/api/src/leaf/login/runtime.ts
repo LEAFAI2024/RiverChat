@@ -157,6 +157,7 @@ import { AccessRightClient } from '../foundation/client';
 import { LeafSystemWorkSync } from '../work/system-sync';
 import { WorkOrderService } from '../workorders/service';
 import { LeafConversationStore } from './conversations';
+import { LeafMasterSettingsStore } from './master';
 import { createContactsRouter } from '../contacts/http';
 import { LeafFoundation } from '../foundation/service';
 import { executeAuthorizedWorkSql } from '../work/sql';
@@ -336,6 +337,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   ) => Promise<IRole | null>;
   workIdPushRouter: Router;
   voiceAdminRouter: Router;
+  readMasterAgentSetting: () => Promise<string | null>;
+  saveMasterAgentSetting: (agentId: string) => Promise<void>;
   whatsappCompanyLineAdminRouter: Router;
   listNextcloudProjects: (tenantId: string) => Promise<Array<{ groupId: string; name: string }>>;
   listNextcloudProjectMembers: (
@@ -398,6 +401,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       },
       workIdPushRouter: Router(),
       voiceAdminRouter: Router(),
+      readMasterAgentSetting: async () => {
+        throw new FoundationError('MASTER_SETTINGS_UNAVAILABLE');
+      },
+      saveMasterAgentSetting: async () => {
+        throw new FoundationError('MASTER_SETTINGS_UNAVAILABLE');
+      },
       whatsappCompanyLineAdminRouter: Router(),
       listNextcloudProjects: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
@@ -722,6 +731,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   let initializationState: 'starting' | 'ready' | 'failed' = 'starting';
   const drafts = new LeafDraftStore(pool, foundation);
   const conversations = new LeafConversationStore(pool, foundation);
+  const masterSettings = new LeafMasterSettingsStore(pool);
   const composer = new LeafComposerStore(
     pool,
     options.findOwnedComposerFiles ??
@@ -802,6 +812,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       await bootstrapWithRetry(async () => {
         await drafts.bootstrap();
         await conversations.bootstrap();
+        await masterSettings.bootstrap();
         await composer.bootstrap();
         await workStore.bootstrap();
         if (workIdPush) await workIdPush.bootstrap();
@@ -1126,6 +1137,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     if (!options.isLeafUser(req)) return true;
     const authorizeFeature = createLeafFeatureAuthorizer(req, featureDependencies);
     bindLeafFeatureAuthorizer(res, authorizeFeature);
+    res.locals.leafReadRoleForMaster = (name: string) => readRoleForRequest(req, name);
     let rcOwner: AuthContext | undefined;
     let rcStorageOwnerId: string | null | undefined;
     let rcCreationAttempted = false;
@@ -1207,6 +1219,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         isNew,
         req.body?.leafRoom,
       );
+      const masterBinding = await conversations.resolveMasterBinding(owner, conversationId, {
+        type: res.locals.leafScope.type,
+        groupIds: res.locals.leafScope.groupIds,
+      });
+      res.locals.leafMasterConversation = masterBinding.isMaster;
+      res.locals.leafMasterAgentId = masterBinding.agentId;
       bindLeafGroupIds(res.locals.leafScope.groupIds);
       return true;
     } catch (error) {
@@ -2283,6 +2301,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     router,
     readRoleForRequest,
     workIdPushRouter,
+    readMasterAgentSetting: async () => {
+      await ready;
+      return masterSettings.read(required('LEAF_TENANT_ID'));
+    },
+    saveMasterAgentSetting: async (agentId) => {
+      await ready;
+      await masterSettings.set(required('LEAF_TENANT_ID'), agentId);
+    },
     voiceAdminRouter: createVoiceAdminRouter({
       ready: voiceReady,
       tenantId: required('LEAF_TENANT_ID'),

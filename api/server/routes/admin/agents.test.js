@@ -33,6 +33,10 @@ jest.mock(
       res.status(201).json({ tenant: req.user.tenantId, configured: req.configured }),
     createAgentManagementUpdateHandler: () => (req, res) =>
       res.json({ id: req.params.id, tenant: req.user.tenantId, configured: req.configured }),
+    createMasterAdminHandlers: () => ({
+      read: (_req, res) => res.json({ agentId: 'agent_master' }),
+      save: (_req, res) => res.json({ agentId: 'agent_master' }),
+    }),
     generateCheckAccess:
       ({ permissionType, permissions }) =>
       (req, res, next) =>
@@ -67,6 +71,10 @@ jest.mock('~/server/services/PermissionService', () => ({
 jest.mock('~/server/controllers/agents/v1', () => ({
   createAgent: jest.fn(),
   updateAgent: jest.fn(),
+}));
+jest.mock('~/server/services/leaf', () => ({
+  readMasterAgentSetting: jest.fn(),
+  saveMasterAgentSetting: jest.fn(),
 }));
 jest.mock('~/server/middleware/roles/capabilities', () => ({
   hasCapability: jest.fn(),
@@ -110,6 +118,19 @@ beforeEach(() => {
 });
 
 describe('admin Agent list', () => {
+  it('limits Master settings to authenticated Agent managers', async () => {
+    await request(app)
+      .get(path + '/master')
+      .expect(401);
+    await call('get', path + '/master', 'access:admin,read:agents').expect(403);
+    await call('put', path + '/master', 'access:admin,read:agents').expect(403);
+    await call('put', path + '/master', 'access:admin,manage:agents')
+      .set('x-terms-required', 'yes')
+      .expect(403);
+    const response = await call('get', path + '/master', 'access:admin,manage:agents');
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ agentId: 'agent_master' });
+  });
   it('requires authentication, ban check, system capabilities and role use', async () => {
     await request(app).get(path).expect(401);
     await call().set('x-banned', 'yes').expect(403);

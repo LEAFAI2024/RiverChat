@@ -9,6 +9,7 @@ const {
   loadSkillStates,
   resolveInitializationProjectContext,
   initializeAgent,
+  resolveLeafMasterAgent,
   primeInvokedSkillsForProfiles,
   validateAgentModel,
   extractManualSkills,
@@ -104,6 +105,7 @@ const { createProvisionFilesCallback } = require('~/server/services/Files/provis
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const AgentClient = require('~/server/controllers/agents/client');
+const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
 const { processAddedConvo } = require('./addedConvo');
 const { getLinkedInstructionsResolver } = require('./linkedInstructions');
 const subagentThreadTaskStore = require('./subagentThreadStore');
@@ -392,10 +394,24 @@ const initializeClientWithProvider = async ({
   const primaryAgentPromise = endpointOption.agent;
   const modelsConfigPromise = getModelsConfig(req);
   const validatedPrimaryAgentPromise = Promise.all([primaryAgentPromise, modelsConfigPromise]).then(
-    async ([primaryAgent, modelsConfig]) => {
-      if (!primaryAgent) {
+    async ([loadedAgent, modelsConfig]) => {
+      if (!loadedAgent) {
         throw new Error('Agent not found');
       }
+
+      const primaryAgent = await resolveLeafMasterAgent(loadedAgent, {
+        isMaster: req.user?.provider === 'leaf' && res.locals?.leafMasterConversation === true,
+        configuredAgentId: res.locals?.leafMasterAgentId,
+        authorize: (id) =>
+          createAgentAccessCheck(
+            req,
+            res.locals.leafReadRoleForMaster,
+          )({
+            agentId: id,
+            endpoint: 'agents',
+          }),
+        load: (id) => db.getAgentWithVersionCount({ id, tenantId: req.user?.tenantId ?? null }),
+      });
 
       const validationResult = await validateAgentModel({
         req,

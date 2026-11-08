@@ -156,6 +156,28 @@ export class LeafConversationStore {
     return result.rows.map((row) => row.conversation_id);
   }
 
+  /** Resolve the Master binding against a scope already admitted for this request. */
+  async resolveMasterBinding(
+    context: AuthContext,
+    conversationId: string,
+    admittedRoom: unknown,
+  ): Promise<{ isMaster: boolean; agentId: string | null }> {
+    if (!z.string().uuid().safeParse(conversationId).success)
+      throw new FoundationError('INVALID_CONVERSATION_ID');
+    const scope = this.masterScope(admittedRoom);
+    const result = await this.pool.query<{ conversation_id: string; agent_id: string | null }>(
+      `SELECT c.conversation_id,s.agent_id FROM leaf_foundation.personal_master_chats c
+       LEFT JOIN leaf_foundation.master_settings s ON s.tenant_id=c.tenant_id
+       WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.scope_key=$3`,
+      [context.tenantId, context.riverUserId, scope.key],
+    );
+    const row = result.rows[0];
+    if (!row || row.conversation_id !== conversationId) return { isMaster: false, agentId: null };
+    if (row.agent_id !== null && typeof row.agent_id !== 'string')
+      throw new FoundationError('MASTER_SETTINGS_UNAVAILABLE');
+    return { isMaster: true, agentId: row.agent_id };
+  }
+
   /** Native history must constrain its database query before cursor pagination. */
   async readableIds(context: AuthContext, groupIds?: readonly string[]): Promise<string[]> {
     const groups = await this.foundation.listGroupsForHistory(context);
