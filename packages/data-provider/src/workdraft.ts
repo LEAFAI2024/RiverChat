@@ -38,6 +38,7 @@ const order = z
   .object({
     title: z.string().trim().min(1).max(2000).optional(),
     content: z.string().max(10000).optional(),
+    comment: z.string().max(10000).optional(),
     date: date.optional(),
     due_date: date.optional(),
     priority: z.enum(['high', 'normal', 'low']).optional(),

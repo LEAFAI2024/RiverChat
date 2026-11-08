@@ -335,6 +335,21 @@ it('applies a reviewed AI Work Order proposal through the real editor and existi
   await waitFor(() => expect(update).toHaveBeenCalledWith('764', 1164, fields));
 });
 
+it('applies an AI progress remark to the PMS Remark field without claiming it was submitted', () => {
+  const comment = 'Inspected the lift lobby; replacement part is required.';
+  const messages = [
+    workDraftMessage({ kind: 'work_order', groupId: '764', id: order.id }, { comment }),
+  ];
+  setup(order, false, false, false, false, messages);
+
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_draft_apply' }));
+
+  expect(screen.getByLabelText('com_ui_wo_comment')).toHaveValue(comment);
+  expect(screen.getByText('com_ui_wo_remark_not_submitted')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'com_ui_wo_update' })).toBeDisabled();
+  expect(update).not.toHaveBeenCalled();
+});
+
 it('groups work order fields into a details column and a classification sidebar', () => {
   setup(order);
 
