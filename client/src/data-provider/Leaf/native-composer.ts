@@ -5,18 +5,18 @@ import type {
   LeafComposerMutation,
   LeafComposerMove,
 } from '../../../../packages/data-provider/src/leaf-composer';
-import { composerSlotSchema } from '../../../../packages/data-provider/src/leaf-composer';
-import { leafCache } from './cache';
-import type { CachedLeafContext } from './cache';
-import { LeafComposerController } from './composer';
 import type { ComposerLease, ComposerTransport } from './composer';
-import { currentContext } from './context';
+import type { CachedLeafContext } from './cache';
 import {
   getLeafSessionState,
   subscribeLeafSession,
   captureAuthAttempt,
   isAuthAttemptCurrent,
 } from './session';
+import { composerSlotSchema } from '../../../../packages/data-provider/src/leaf-composer';
+import { LeafComposerController } from './composer';
+import { currentContext } from './context';
+import { leafCache } from './cache';
 
 export const composerTransport: ComposerTransport = {
   list: () => request.get(`${apiBaseUrl()}/api/auth/leaf/composer`),
@@ -47,17 +47,21 @@ export function updateNativeComposerContext(view: CachedLeafContext): void {
 }
 export function bindNativeComposer(id: string, target: LeafComposerTarget): ComposerLease {
   const lease = nativeComposer.capture(target);
+  if (!nativeComposer.isCurrent(lease)) throw new Error('LEAF_COMPOSER_RETIRED');
   bindings.set(id, target);
   return lease;
 }
 export function captureNativeComposerLease(id: string): ComposerLease | undefined {
   if (!isNativeLeafComposer()) return undefined;
-  const binding = bindings.get(id);
-  if (binding) return nativeComposer.capture(binding);
   // Only explicit new/pending pane IDs use the currently selected authoritative room.
   const pane = resolveNativeComposerPane(id);
+  if (!pane) {
+    const binding = bindings.get(id);
+    if (binding) return nativeComposer.capture(binding);
+    throw new Error('LEAF_COMPOSER_SCOPE_MISSING');
+  }
   const room = context ? currentContext(context).room : null;
-  if (!pane || !room || room.state !== 'READY') throw new Error('LEAF_COMPOSER_SCOPE_MISSING');
+  if (!room || room.state !== 'READY') throw new Error('LEAF_COMPOSER_SCOPE_MISSING');
   const slot = composerSlotSchema.parse(pane);
   return nativeComposer.capture({ room: { type: room.type, groupIds: room.groupIds }, slot });
 }

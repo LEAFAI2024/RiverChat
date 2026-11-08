@@ -3,12 +3,20 @@ import { webcrypto } from 'node:crypto';
 import { serialize, deserialize } from 'node:v8';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { TextEncoder, TextDecoder } from 'node:util';
-import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Constants, dataService, QueryKeys } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { LeafComposerRecord } from '../../../../packages/data-provider/src/leaf-composer';
 import type { CachedLeafContext } from './cache';
+import {
+  composerTransport,
+  nativeComposer,
+  captureNativeComposerLease,
+  configureNativeComposer,
+  bindNativeComposer,
+  updateNativeComposerContext,
+} from './native-composer';
 import {
   LeafComposerProvider,
   LeafComposerStatus,
@@ -16,9 +24,8 @@ import {
   useLeafComposerReady,
   useNativeComposerScope,
 } from './composer-provider';
-import { composerTransport, nativeComposer, captureNativeComposerLease } from './native-composer';
 import { canonicalComposerTarget } from '../../../../packages/data-provider/src/leaf-composer';
-import { getBrowserTabId, getComposerDraftId, getDraft } from '~/utils/drafts';
+import { getBrowserTabId, getComposerDraftId, getDraft, clearAllDrafts } from '~/utils/drafts';
 import { beginLeafSession, lockActiveLeafSession } from './session';
 import { useLeafConversationRoom } from './hooks';
 import { leafCache } from './cache';
@@ -131,6 +138,52 @@ describe('composer hydration failure visibility at the provider boundary', () =>
       </QueryClientProvider>,
     );
   }
+
+  test.each(['new', `${Constants.PENDING_CONVO}`, 'new:1', `${Constants.PENDING_CONVO}:1`])(
+    '%s resolves the selected Group before a pane has rebound and preserves the old draft',
+    async (id) => {
+      const context = { ...view(), composerTabId: getBrowserTabId() };
+      context.groups.push({ ...context.groups[0], groupId: '2' });
+      jest.spyOn(composerTransport, 'list').mockResolvedValue([]);
+      jest.spyOn(composerTransport, 'save').mockImplementation(async (input) => ({
+        operationId: input.operationId,
+        records: [
+          {
+            ...canonicalComposerTarget(input),
+            revision: input.expectedRevision + 1,
+            state: input.state,
+          },
+        ],
+      }));
+      configureNativeComposer('leaf', context);
+      nativeComposer.setTransport(composerTransport);
+      await nativeComposer.initialize(context);
+      const slot = {
+        kind: id.startsWith('new') ? ('new' as const) : ('pending' as const),
+        index: id.endsWith(':1') ? 1 : 0,
+      };
+      const previous = bindNativeComposer(id, {
+        room: { type: 'single', groupIds: ['1'] },
+        slot,
+      });
+      await nativeComposer.write(previous, {
+        text: 'Keep Group 1 draft',
+        files: { fileIds: [], pendingPastes: {} },
+      });
+      const next = { ...context, room: { ...context.room!, groupIds: ['2'] } };
+      updateNativeComposerContext(next);
+      expect(() => clearAllDrafts(id, previous)).not.toThrow();
+      expect(() => clearAllDrafts(id)).not.toThrow();
+      await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+      const current = captureNativeComposerLease(id)!;
+      expect(current.target.room.groupIds).toEqual(['2']);
+      expect(nativeComposer.read(current).text).toBe('');
+      expect(() => bindNativeComposer(id, previous.target)).toThrow('LEAF_COMPOSER_RETIRED');
+      expect(captureNativeComposerLease(id)?.target.room.groupIds).toEqual(['2']);
+      updateNativeComposerContext(context);
+      expect(nativeComposer.read(captureNativeComposerLease(id)!).text).toBe('Keep Group 1 draft');
+    },
+  );
 
   test('shows a recovery warning instead of treating a failed preservation lookup as empty', async () => {
     jest.spyOn(composerTransport, 'list').mockResolvedValue([]);
