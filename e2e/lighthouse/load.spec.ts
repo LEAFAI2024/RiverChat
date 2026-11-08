@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { seedConversations, seedMessages } from '../specs/mock/db';
 import { getE2EUser } from '../setup/user';
-import { auditPage, lcpElement } from './audit';
+import { auditPage, lcpElement, prepareAuditComplete } from './audit';
 
 const conversationId = '16390000-0000-4000-8000-000000000001';
 const title = 'Lighthouse latency audit';
@@ -39,4 +39,5 @@ test('serial database latency stays within web-vitals budgets', async ({ page, b
       'The measured LCP must be the seeded transcript, not the shell or a spinner',
     ).toContain(transcriptMarker);
   }
+  prepareAuditComplete(reports);
 });

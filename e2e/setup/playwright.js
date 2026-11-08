@@ -1,5 +1,13 @@
 const { spawnSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const path = require('node:path');
 const RESERVED_E2E_PORTS = new Set(['80', '443', '3050', '3080', '3090', '3210', '33080', '33090']);
+
+function finalizeLighthouseRun(status, root, invocationId) {
+  if (status !== 0) return;
+  const { finalizeCompletedReports } = require('../lighthouse/temp.ts');
+  finalizeCompletedReports(path.resolve(root), invocationId);
+}
 
 function parseIsolatedEndpoint(rawURL) {
   let url;
@@ -72,6 +80,20 @@ function main() {
     return;
   }
 
+  const lighthouse =
+    args[0] === 'test' &&
+    !args.includes('--help') &&
+    !args.includes('-h') &&
+    !args.includes('--list') &&
+    args.some((arg, index) => {
+      let config = '';
+      if (arg.startsWith('--config=')) config = arg.slice('--config='.length);
+      else if (args[index - 1] === '--config') config = arg;
+      return config.replaceAll('\\', '/').endsWith('e2e/playwright.config.lighthouse.ts');
+    });
+  const invocationId = lighthouse ? randomUUID() : undefined;
+  if (invocationId) process.env.LIGHTHOUSE_INVOCATION_ID = invocationId;
+
   const result = spawnSync(process.execPath, [require.resolve('@playwright/test/cli'), ...args], {
     env: process.env,
     stdio: 'inherit',
@@ -87,6 +109,18 @@ function main() {
     process.exitCode = 1;
   } else {
     process.exitCode = result.status;
+    if (result.status === 0 && invocationId) {
+      try {
+        finalizeLighthouseRun(
+          result.status,
+          process.env.LIGHTHOUSE_REPORTS_DIRECTORY ?? '.lighthouse',
+          invocationId,
+        );
+      } catch {
+        console.error('[e2e] Could not verify completed Lighthouse reports.');
+        process.exitCode = 1;
+      }
+    }
   }
 }
 
@@ -94,4 +128,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { parseIsolatedEndpoint, validatePlaywrightArgs };
+module.exports = { parseIsolatedEndpoint, validatePlaywrightArgs, finalizeLighthouseRun };

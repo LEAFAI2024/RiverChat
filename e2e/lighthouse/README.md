@@ -19,6 +19,22 @@ server, registers a local user, and seeds a conversation. No model inference is 
 Do not point this test at a deployed service. Playwright refuses to reuse an existing
 server.
 
+Each invocation uses a separate report directory. After all scenario assertions pass
+and the entire Playwright process exits successfully, the runner marks the exact report
+files and records their hashes. Before a new run, it
+retains the three most recent verified completed runs and removes only older runs whose
+files still match and contain nothing else. If necessary to admit a new run, it may
+retire more verified completed runs. Failed runs, residual profiles, modified reports,
+and directories containing unknown files are not automatically deleted.
+
+By default the runner permits at most 10 retained run directories and 100 MiB under the
+report root. Set `LIGHTHOUSE_MAX_REPORT_RUNS` or `LIGHTHOUSE_MAX_REPORT_BYTES` to positive
+integers to change these limits. It checks before starting and between attempts; a single
+attempt can exceed the byte limit before it is detected. If safe retirement cannot free
+enough space, the runner stops and reports the location. Inspect residuals separately.
+A `.quota.lock` directory means another invocation is allocating a run, or an interrupted
+allocation needs inspection.
+
 The existing `benchmarks/mongoose-latency-hook.cjs` adds **250 ms per Mongoose
 Query/Aggregate execution** in the server process. Independent queries can overlap;
 serial queries compound. This is a deterministic approximation of remote database
@@ -45,11 +61,11 @@ login page, spinner, or empty shell cannot pass.
    request suggests server work or serial database reads.
 3. Inspect the relevant path before changing the budget:
 
-| Request / symptom                           | Code to inspect                                                                           | Performance change this protects                                                                                                                                                            |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Config waits for repeated user lookups      | `packages/api/src/app/service.ts`, `api/server/middleware/config/app.js`                  | [#14101](https://github.com/LibreChat-AI/LibreChat/pull/14101)                                                                                                                               |
-| Message authorization and read run serially | `api/server/routes/messages.js`, `packages/api/src/middleware/messageValidation.ts`       | [#14101](https://github.com/LibreChat-AI/LibreChat/pull/14101)                                                                                                                               |
-| Messages wait for the file map              | `client/src/data-provider/Messages/queries.ts`, `client/src/components/Chat/ChatView.tsx` | [#14188](https://github.com/LibreChat-AI/LibreChat/pull/14188)                                                                                                                               |
+| Request / symptom                           | Code to inspect                                                                           | Performance change this protects                                                                                                                                                               |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Config waits for repeated user lookups      | `packages/api/src/app/service.ts`, `api/server/middleware/config/app.js`                  | [#14101](https://github.com/LibreChat-AI/LibreChat/pull/14101)                                                                                                                                 |
+| Message authorization and read run serially | `api/server/routes/messages.js`, `packages/api/src/middleware/messageValidation.ts`       | [#14101](https://github.com/LibreChat-AI/LibreChat/pull/14101)                                                                                                                                 |
+| Messages wait for the file map              | `client/src/data-provider/Messages/queries.ts`, `client/src/components/Chat/ChatView.tsx` | [#14188](https://github.com/LibreChat-AI/LibreChat/pull/14188)                                                                                                                                 |
 | Startup repeats auth user reads             | `api/server/controllers/AuthController.js`, `packages/api/src/auth/userDocCache.ts`       | [#14187](https://github.com/LibreChat-AI/LibreChat/pull/14187), [#14343](https://github.com/LibreChat-AI/LibreChat/pull/14343), [#14747](https://github.com/LibreChat-AI/LibreChat/pull/14747) |
 
 Reuse already-loaded user/config data. Start independent reads together, but keep
