@@ -25,6 +25,29 @@ function completeReports(directory, runs) {
   finalizeCompletedReports(path.dirname(directory), token);
 }
 
+test('invalid limits do not retire any completed reports', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lighthouse-temp-test-'));
+  const dirs = Array.from({ length: 4 }, () => fs.mkdtempSync(path.join(root, 'run-')));
+  try {
+    for (const dir of dirs) {
+      fs.writeFileSync(path.join(dir, 'lhr-1.report.json'), 'json');
+      fs.writeFileSync(path.join(dir, 'lhr-1.report.html'), 'html');
+      completeReports(dir, 1);
+    }
+    assert.throws(() => createReportDirectory(root, { maxRuns: 0, maxBytes: 1000 }), /Invalid/);
+    assert.equal(
+      dirs.every((dir) => fs.existsSync(dir)),
+      true,
+    );
+  } finally {
+    for (const dir of dirs) {
+      for (const name of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, name));
+      fs.rmdirSync(dir);
+    }
+    fs.rmdirSync(root);
+  }
+});
+
 test('an unfinalized run remains protected until the outer runner confirms success', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lighthouse-temp-test-'));
   const run = fs.mkdtempSync(path.join(root, 'run-'));

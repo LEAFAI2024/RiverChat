@@ -133,6 +133,17 @@ export function configuredReportLimits(): ReportLimits {
   };
 }
 
+function validateReportLimits(limits: ReportLimits): void {
+  if (
+    !Number.isSafeInteger(limits.maxRuns) ||
+    limits.maxRuns < 1 ||
+    !Number.isSafeInteger(limits.maxBytes) ||
+    limits.maxBytes < 1
+  ) {
+    throw new Error('Invalid Lighthouse report limits');
+  }
+}
+
 function reportBytes(entry: string): number {
   const stat = fs.lstatSync(entry);
   if (stat.isSymbolicLink())
@@ -148,14 +159,7 @@ export function assertReportCapacity(
   limits: ReportLimits = configuredReportLimits(),
   reserveRun = false,
 ): void {
-  if (
-    !Number.isSafeInteger(limits.maxRuns) ||
-    limits.maxRuns < 1 ||
-    !Number.isSafeInteger(limits.maxBytes) ||
-    limits.maxBytes < 1
-  ) {
-    throw new Error('Invalid Lighthouse report limits');
-  }
+  validateReportLimits(limits);
   const entries = fs.readdirSync(root, { withFileTypes: true });
   const runs = entries.filter(
     (entry) => entry.isDirectory() && entry.name.startsWith('run-'),
@@ -170,6 +174,8 @@ export function assertReportCapacity(
 
 /** Keep earlier reports and failed attempts separate from each new run. */
 export function createReportDirectory(root: string, limits?: ReportLimits): string {
+  const effectiveLimits = limits ?? configuredReportLimits();
+  validateReportLimits(effectiveLimits);
   fs.mkdirSync(root, { recursive: true });
   if (fs.lstatSync(root).isSymbolicLink()) {
     throw new Error(`Lighthouse report root must not be a link: ${root}`);
@@ -177,11 +183,13 @@ export function createReportDirectory(root: string, limits?: ReportLimits): stri
   const lock = path.join(root, '.quota.lock');
   fs.mkdirSync(lock);
   try {
+    // Verify the full root is inspectable before retiring any completed report.
+    reportBytes(root);
     let keep = KEEP_COMPLETED_RUNS;
     retireCompletedReports(root, keep);
     for (;;) {
       try {
-        assertReportCapacity(root, limits, true);
+        assertReportCapacity(root, effectiveLimits, true);
         break;
       } catch (error) {
         if (!(error instanceof ReportQuotaError) || keep === 0) throw error;
