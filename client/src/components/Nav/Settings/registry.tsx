@@ -30,6 +30,7 @@ import ClockFormatSelector from '../SettingsTabs/General/ClockFormatSelector';
 import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
+import AdminErrorLogsLink from '../SettingsTabs/General/AdminErrorLogs';
 import { ArchiveAllChats } from '../SettingsTabs/Data/ArchiveAllChats';
 import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
@@ -318,6 +319,15 @@ export const registry: SettingEntry[] = [
     labelKey: 'com_ui_role_management_title',
     keywords: ['admin', 'roles', 'members', 'permissions', 'access'],
     Component: RoleManagement,
+    show: (ctx) => ctx.isAdmin,
+  },
+  {
+    id: 'errorLogs',
+    tab: GENERAL,
+    section: 'admin',
+    labelKey: 'com_ui_error_logs_title',
+    keywords: ['admin', 'errors', 'logs', 'diagnostics'],
+    Component: AdminErrorLogsLink,
     show: (ctx) => ctx.isAdmin,
   },
   {

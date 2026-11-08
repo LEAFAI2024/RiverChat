@@ -73,6 +73,13 @@ describe('settings registry', () => {
     expect(entry?.show?.(settingsContext)).toBe(false);
     expect(entry?.show?.({ ...settingsContext, isAdmin: true })).toBe(true);
   });
+
+  it('shows the error log entry to admins only', () => {
+    const entry = registry.find((setting) => setting.id === 'errorLogs');
+    expect(entry).toMatchObject({ tab: 'general', section: 'admin' });
+    expect(entry?.show?.(settingsContext)).toBe(false);
+    expect(entry?.show?.({ ...settingsContext, isAdmin: true })).toBe(true);
+  });
   it('references a valid tab and section for every entry', () => {
     for (const entry of registry) {
       const sections = validTabSections.get(entry.tab);

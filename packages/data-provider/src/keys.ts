@@ -116,6 +116,7 @@ export enum QueryKeys {
   rolesList = 'rolesList',
   adminRoleMembers = 'adminRoleMembers',
   adminUserSearch = 'adminUserSearch',
+  adminErrorLogs = 'adminErrorLogs',
   adminCompanyMailboxes = 'adminCompanyMailboxes',
   filexFiles = 'filexFiles',
   filexNativeSession = 'filexNativeSession',

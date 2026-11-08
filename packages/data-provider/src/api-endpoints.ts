@@ -1,3 +1,4 @@
+import type { AdminErrorLogQuery } from './adminErrorLogs';
 import type { StartupConfigContext } from './config';
 import type { AssistantsEndpoint } from './schemas';
 import { ResourceType } from './accessPermissions';
@@ -730,6 +731,16 @@ export const toolFavorite = (itemType: string, itemId: string) =>
 /* Roles */
 export const roles = () => `${BASE_URL}/api/roles`;
 export const adminRoles = () => `${BASE_URL}/api/admin/roles`;
+export const adminErrorLogs = (query: AdminErrorLogQuery) => {
+  const params = new URLSearchParams({
+    from: query.from,
+    to: query.to,
+    limit: String(query.limit),
+    offset: String(query.offset),
+  });
+  if (query.source) params.set('source', query.source);
+  return `${BASE_URL}/api/admin/usage/errors?${params.toString()}`;
+};
 export const adminRoleById = (roleId: string) =>
   `${adminRoles()}/by-id/${encodeURIComponent(roleId)}`;
 export const updateAdminRoleById = (roleId: string) => adminRoleById(roleId);

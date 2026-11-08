@@ -15,6 +15,7 @@ import CalendarPage from '~/components/Leaf/Nextcloud/CalendarPage';
 import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import FeatureAccess from '~/components/Leaf/FeatureAccess';
 import EmailPage from '~/components/Leaf/Email/Workspace';
+import AdminErrorLogs from '~/components/Admin/ErrorLogs';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import RouteErrorBoundary from './RouteErrorBoundary';
 import FilesPage from '~/components/Leaf/Filex/Page';
@@ -136,6 +137,10 @@ export const router = createBrowserRouter(
               path: '/',
               element: <Root />,
               children: [
+                {
+                  path: 'admin/errors',
+                  element: <AdminErrorLogs />,
+                },
                 {
                   index: true,
                   element: <Navigate to="/c/new" replace={true} />,

@@ -3,6 +3,7 @@ export * from './azure';
 export * from './bedrock';
 export * from './balance';
 export * from './config';
+export * from './adminErrorLogs';
 export * from './footer';
 export * from './theme';
 export * from './langchain';
@@ -80,6 +81,7 @@ export {
   loginPage,
   registerPage,
   apiBaseUrl,
+  adminErrorLogs,
   leafPrivateEmailConnect,
   leafPrivateEmailMailboxes,
   leafPrivateEmailStatus,
