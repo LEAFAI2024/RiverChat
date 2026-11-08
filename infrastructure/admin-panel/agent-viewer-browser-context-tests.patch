@@ -1,0 +1,78 @@
+--- a/src/server/agent-viewer.test.ts
++++ b/src/server/agent-viewer.test.ts
+@@ -1,11 +1,28 @@
+ import { beforeEach, describe, expect, it, vi } from 'vitest';
+ 
+-const apiFetch = vi.hoisted(() => vi.fn());
++const { apiFetch, getRequestHeader } = vi.hoisted(() => ({
++  apiFetch: vi.fn(),
++  getRequestHeader: vi.fn(),
++}));
++vi.mock('@tanstack/react-start', () => ({
++  createServerFn: () => ({
++    inputValidator() {
++      return this;
++    },
++    handler(fn: unknown) {
++      return fn;
++    },
++  }),
++}));
++vi.mock('@tanstack/react-start/server', () => ({ getRequestHeader }));
+ vi.mock('./utils/api', () => ({ apiFetch }));
+-import { readViewers, viewerRequestHeaders } from './agents';
++import { readViewers, updateAgentViewerFn, viewerRequestHeaders } from './agents';
+ 
+ describe('Agent viewer requests', () => {
+-  beforeEach(() => apiFetch.mockReset());
++  beforeEach(() => {
++    apiFetch.mockReset();
++    getRequestHeader.mockReset();
++  });
+   it('passes the actual browser agent to the permissions endpoint', async () => {
+     const browserAgent =
+       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36';
+@@ -15,6 +32,43 @@
+       headers: { 'User-Agent': browserAgent },
+     });
+   });
++  it('forwards the actual browser agent on grant and verification', async () => {
++    const browserAgent = 'Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36';
++    const id = '507f1f77bcf86cd799439011';
++    const userId = '507f1f77bcf86cd799439012';
++    getRequestHeader.mockReturnValue(browserAgent);
++    apiFetch
++      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
++      .mockResolvedValueOnce(
++        new Response(
++          JSON.stringify({
++            principals: [{ type: 'user', id: userId, accessRoleId: 'agent_viewer' }],
++          }),
++          { status: 200 },
++        ),
++      );
++    await updateAgentViewerFn({ data: { resourceId: id, userId, revoke: false } });
++    expect(apiFetch).toHaveBeenCalledTimes(2);
++    expect(apiFetch.mock.calls[0][1]).toMatchObject({
++      method: 'PUT',
++      headers: { 'User-Agent': browserAgent },
++    });
++    expect(apiFetch.mock.calls[1][1]).toEqual({ headers: { 'User-Agent': browserAgent } });
++    expect(getRequestHeader).toHaveBeenCalledWith('user-agent');
++  });
++  it('does not attempt a grant without a browser agent', async () => {
++    getRequestHeader.mockReturnValue(undefined);
++    await expect(
++      updateAgentViewerFn({
++        data: {
++          resourceId: '507f1f77bcf86cd799439011',
++          userId: '507f1f77bcf86cd799439012',
++          revoke: false,
++        },
++      }),
++    ).rejects.toThrow('BROWSER_USER_AGENT_REQUIRED');
++    expect(apiFetch).not.toHaveBeenCalled();
++  });
+   it('refuses to call permissions without the browser header', async () => {
+     await expect(readViewers('507f1f77bcf86cd799439011', undefined)).rejects.toThrow(
+       'BROWSER_USER_AGENT_REQUIRED',
