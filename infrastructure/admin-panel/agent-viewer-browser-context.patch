@@ -1,0 +1,84 @@
+--- a/src/server/agents.ts
++++ b/src/server/agents.ts
+@@ -1,5 +1,6 @@
+ import { z } from 'zod';
+ import { createServerFn } from '@tanstack/react-start';
++import { getRequestHeader } from '@tanstack/react-start/server';
+ import { apiFetch } from './utils/api';
+ 
+ const agentSchema = z.object({
+@@ -154,8 +155,15 @@
+   })
+   .strict();
+ 
+-async function readViewers(resourceId: string) {
+-  const response = await apiFetch(`/api/permissions/agent/${encodeURIComponent(resourceId)}`);
++export function viewerRequestHeaders(userAgent: string | undefined) {
++  if (!userAgent || !userAgent.trim()) throw new Error('BROWSER_USER_AGENT_REQUIRED');
++  return { 'User-Agent': userAgent };
++}
++
++export async function readViewers(resourceId: string, userAgent: string | undefined) {
++  const response = await apiFetch(`/api/permissions/agent/${encodeURIComponent(resourceId)}`, {
++    headers: viewerRequestHeaders(userAgent),
++  });
+   if (!response.ok) throw new Error('AGENT_VIEWERS_UNAVAILABLE');
+   return viewerList
+     .parse(await response.json())
+@@ -163,15 +171,18 @@
+ }
+ export const listAgentViewersFn = createServerFn({ method: 'GET' })
+   .inputValidator(z.object({ resourceId: viewerInput.shape.resourceId }).strict())
+-  .handler(async ({ data }) => readViewers(data.resourceId));
++  .handler(async ({ data }) => readViewers(data.resourceId, getRequestHeader('user-agent')));
+ export const updateAgentViewerFn = createServerFn({ method: 'POST' })
+   .inputValidator(viewerInput)
+   .handler(async ({ data }) => {
++    const userAgent = getRequestHeader('user-agent');
++    const headers = viewerRequestHeaders(userAgent);
+     const principal = { type: 'user', id: data.userId };
+     const response = await apiFetch(
+       `/api/permissions/agent/${encodeURIComponent(data.resourceId)}`,
+       {
+         method: 'PUT',
++        headers,
+         body: JSON.stringify(
+           data.revoke
+             ? { updated: [], removed: [principal] }
+@@ -180,7 +191,7 @@
+       },
+     );
+     if (!response.ok) throw new Error('AGENT_VIEWER_UPDATE_FAILED');
+-    const viewers = await readViewers(data.resourceId);
++    const viewers = await readViewers(data.resourceId, userAgent);
+     if (viewers.some((item) => item.id === data.userId) === data.revoke)
+       throw new Error('AGENT_VIEWER_UPDATE_UNCONFIRMED');
+     return viewers;
+--- /dev/null
++++ b/src/server/agent-viewer.test.ts
+@@ -0,0 +1,25 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++
++const apiFetch = vi.hoisted(() => vi.fn());
++vi.mock('./utils/api', () => ({ apiFetch }));
++import { readViewers, viewerRequestHeaders } from './agents';
++
++describe('Agent viewer requests', () => {
++  beforeEach(() => apiFetch.mockReset());
++  it('passes the actual browser agent to the permissions endpoint', async () => {
++    const browserAgent =
++      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36';
++    apiFetch.mockResolvedValue(new Response(JSON.stringify({ principals: [] }), { status: 200 }));
++    await expect(readViewers('507f1f77bcf86cd799439011', browserAgent)).resolves.toEqual([]);
++    expect(apiFetch).toHaveBeenCalledWith('/api/permissions/agent/507f1f77bcf86cd799439011', {
++      headers: { 'User-Agent': browserAgent },
++    });
++  });
++  it('refuses to call permissions without the browser header', async () => {
++    await expect(readViewers('507f1f77bcf86cd799439011', undefined)).rejects.toThrow(
++      'BROWSER_USER_AGENT_REQUIRED',
++    );
++    expect(() => viewerRequestHeaders('  ')).toThrow('BROWSER_USER_AGENT_REQUIRED');
++    expect(apiFetch).not.toHaveBeenCalled();
++  });
++});
