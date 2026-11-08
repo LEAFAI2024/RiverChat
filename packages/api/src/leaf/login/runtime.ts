@@ -2508,6 +2508,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   router.use(
     createLeafRouter({
       ...options,
+      getMasterAgentId: () => masterSettings.read(required('LEAF_TENANT_ID')),
       requireAuth,
       bridge,
       drafts,

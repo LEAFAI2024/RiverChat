@@ -179,6 +179,8 @@ export interface LeafGroup {
 }
 export interface LeafContext {
   accountId: string;
+  /** Deployment-selected Master identity, independent of user favorites and model settings. */
+  masterAgentId?: string | null;
   groups: LeafGroup[];
   room: LeafRoom | null;
   cacheKey: string;

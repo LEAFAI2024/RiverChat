@@ -86,6 +86,7 @@ function parseAssignment(value: unknown): 'mine' | 'all' {
 }
 
 export interface LeafHttpOptions {
+  getMasterAgentId?: () => Promise<string | null>;
   conversations: LeafConversationStore;
   drafts: LeafDraftStore;
   composer?: LeafComposerStore;
@@ -451,9 +452,13 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
           : '',
       );
       const owner = session.context;
-      const { groups, room: savedRoom } = await options.foundation.readWorkspaceContext(owner);
+      const [{ groups, room: savedRoom }, masterAgentId] = await Promise.all([
+        options.foundation.readWorkspaceContext(owner),
+        options.getMasterAgentId?.(),
+      ]);
       res.json({
         accountId: owner.riverUserId,
+        ...(masterAgentId === undefined ? {} : { masterAgentId }),
         groups: groups
           .filter((group) => group.state !== 'REVOKED')
           .map((group) => ({
