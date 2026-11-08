@@ -116,9 +116,6 @@ export enum QueryKeys {
   adminRoleMembers = 'adminRoleMembers',
   adminUserSearch = 'adminUserSearch',
   adminCompanyMailboxes = 'adminCompanyMailboxes',
-  adminNextcloudFiles = 'adminNextcloudFiles',
-  adminNextcloudFilesProjects = 'adminNextcloudFilesProjects',
-  nextcloudFiles = 'nextcloudFiles',
   filexFiles = 'filexFiles',
   filexNativeSession = 'filexNativeSession',
   conversationTags = 'conversationTags',
@@ -172,10 +169,6 @@ export enum QueryKeys {
 
 // Dynamic query keys that require parameters
 export const DynamicQueryKeys = {
-  nextcloudFileContent: (userId: string, projectId: string, resourceId: string, path: string) =>
-    [QueryKeys.nextcloudFiles, 'content', userId, projectId, resourceId, path] as const,
-  nextcloudFiles: (userId: string, projectId: string, path: string) =>
-    [QueryKeys.nextcloudFiles, userId, projectId, path] as const,
   agentFiles: (agentId: string) => ['agentFiles', agentId] as const,
   projectFiles: (projectId: string) => [QueryKeys.projectFiles, projectId] as const,
   projectAvailableFiles: (projectId: string) =>

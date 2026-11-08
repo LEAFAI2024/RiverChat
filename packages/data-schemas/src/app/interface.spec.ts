@@ -13,9 +13,9 @@ describe('loadDefaultInterface', () => {
     expect(interfaceConfig?.roundcubeUrl).toBe(roundcubeUrl);
   });
 
-  it('forwards configured Nextcloud app URLs to the authenticated startup config', async () => {
+  it('forwards the remaining Calendar URL to the authenticated startup config', async () => {
     const nextcloud = {
-      filesUrl: 'https://cloud.example.com/apps/files',
+      calendarUrl: 'https://cloud.example.com/apps/calendar',
     };
     const interfaceConfig = await loadDefaultInterface({
       config: { interface: { nextcloud } },

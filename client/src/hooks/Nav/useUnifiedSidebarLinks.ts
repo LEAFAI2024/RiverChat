@@ -53,11 +53,11 @@ export default function useUnifiedSidebarLinks() {
     permissionType: PermissionTypes.LEAF_EMAIL,
     permission: Permissions.READ,
   });
-  const hasNextcloudFilesAccess = useHasAccess({
+  const hasFilexAccess = useHasAccess({
     permissionType: PermissionTypes.NEXTCLOUD_FILES,
     permission: Permissions.USE,
   });
-  const canReadNextcloudFiles = useHasAccess({
+  const canReadFilex = useHasAccess({
     permissionType: PermissionTypes.NEXTCLOUD_FILES,
     permission: Permissions.READ,
   });
@@ -142,7 +142,7 @@ export default function useUnifiedSidebarLinks() {
             } satisfies NavLink,
           ]
         : []),
-      ...(hasNextcloudFilesAccess && canReadNextcloudFiles
+      ...(hasFilexAccess && canReadFilex
         ? [
             {
               title: 'com_ui_filex_files',
@@ -272,9 +272,9 @@ export default function useUnifiedSidebarLinks() {
     hasContactsAccess,
     hasEmailAccess,
     emailPreviewEnabled,
-    hasNextcloudFilesAccess,
+    hasFilexAccess,
     canReadEmail,
-    canReadNextcloudFiles,
+    canReadFilex,
     hasNextcloudCalendarAccess,
     canReadNextcloudCalendar,
     isAuthenticated,

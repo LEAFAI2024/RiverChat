@@ -1,7 +1,6 @@
-import { lazy, Suspense } from 'react';
+import { CalendarDays } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { Alert, Button } from '@librechat/client';
-import { CalendarDays, Files } from 'lucide-react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { WorkspaceConnection } from './WorkspacePrimitives';
@@ -9,23 +8,8 @@ import { WorkspaceHeader, ConnectionNotice } from './WorkspacePrimitives';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { useGetStartupConfig } from '~/data-provider';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
-import FilesWorkspace from './FilesWorkspace';
-
-// Keep the upstream Explorer out of ordinary chat startup.
-const FilexWorkspace = lazy(() => import('../Filex/Workspace'));
 
 const appByPath = {
-  '/files': {
-    titleKey: 'com_ui_filex_files',
-    permissionType: PermissionTypes.NEXTCLOUD_FILES,
-    icon: Files,
-  },
-  '/nextcloud/files': {
-    titleKey: 'com_ui_nextcloud_files',
-    urlKey: 'filesUrl',
-    permissionType: PermissionTypes.NEXTCLOUD_FILES,
-    icon: Files,
-  },
   '/nextcloud/calendar': {
     titleKey: 'com_ui_nextcloud_calendar',
     urlKey: 'calendarUrl',
@@ -67,7 +51,7 @@ export default function NextcloudWorkspace({
   const { roles, user, roleLoadFailed, retryRoles } = useAuthContext();
   const app = getAppForPath(location.pathname);
   const { data: startupConfig, isLoading, isError, refetch } = useGetStartupConfig();
-  const permissionType = app?.permissionType ?? PermissionTypes.NEXTCLOUD_FILES;
+  const permissionType = app?.permissionType ?? PermissionTypes.NEXTCLOUD_CALENDAR;
   const canUse = useHasAccess({ permissionType, permission: Permissions.USE });
   const canRead = useHasAccess({ permissionType, permission: Permissions.READ });
   const configuredUrl =
@@ -103,27 +87,6 @@ export default function NextcloudWorkspace({
       <div className="p-4">
         <Alert variant="warning">{localize('com_ui_leaf_feature_denied')}</Alert>
       </div>
-    );
-  }
-
-  if (app.permissionType === PermissionTypes.NEXTCLOUD_FILES) {
-    return (
-      <main className="flex h-full min-h-0 flex-col">
-        <WorkspaceHeader title={app.titleKey} icon={AppIcon} localize={localize} />
-        {location.pathname.replace(/\/+$/, '') === '/files' ? (
-          <Suspense
-            fallback={
-              <p role="status" className="p-4">
-                {localize('com_ui_loading')}
-              </p>
-            }
-          >
-            <FilexWorkspace />
-          </Suspense>
-        ) : (
-          <FilesWorkspace />
-        )}
-      </main>
     );
   }
 

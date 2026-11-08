@@ -6,7 +6,7 @@ export function hasControlCharacters(value: string): boolean {
   return false;
 }
 
-export function isSafeNextcloudPath(value: string, absolute = false): boolean {
+export function isSafeFilexPath(value: string, absolute = false): boolean {
   if (
     value.length > 1024 ||
     (absolute ? !value.startsWith('/') : value.startsWith('/')) ||

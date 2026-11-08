@@ -2996,8 +2996,8 @@ describe('history message cache limit', () => {
   });
 });
 
-describe('Nextcloud app URLs', () => {
-  it('accepts configured HTTPS app URLs', () => {
+describe('Remaining Calendar URL', () => {
+  it('accepts the Calendar URL and strips retired Files URLs', () => {
     expect(
       interfaceSchema.parse({
         nextcloud: {
@@ -3006,13 +3006,14 @@ describe('Nextcloud app URLs', () => {
         },
       }).nextcloud,
     ).toEqual({
-      filesUrl: 'https://cloud.example.com/apps/files',
       calendarUrl: 'https://cloud.example.com/apps/calendar',
     });
   });
 
   it('rejects non-HTTPS or malformed app URLs', () => {
-    expect(interfaceSchema.safeParse({ nextcloud: { filesUrl: 'not-a-url' } }).success).toBe(false);
+    expect(interfaceSchema.safeParse({ nextcloud: { calendarUrl: 'not-a-url' } }).success).toBe(
+      false,
+    );
     expect(
       interfaceSchema.safeParse({
         nextcloud: { calendarUrl: 'http://cloud.example.com/calendar' },

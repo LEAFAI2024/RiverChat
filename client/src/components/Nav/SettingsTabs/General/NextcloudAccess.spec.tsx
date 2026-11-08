@@ -64,7 +64,7 @@ describe('NextcloudAccess', () => {
     renderSettings();
 
     expect(screen.getByRole('button', { name: 'com_ui_company_email' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'com_ui_nextcloud_files' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_filex_files' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_nextcloud_calendar' })).toBeInTheDocument();
     expect(screen.getByText('com_ui_nextcloud_access_notice')).toBeInTheDocument();
     expect(screen.getByTestId('NEXTCLOUD_EMAIL')).toHaveAttribute('data-permissions', 'USE,READ');
@@ -72,7 +72,7 @@ describe('NextcloudAccess', () => {
     expect(mockMutationHook).toHaveBeenNthCalledWith(1, 'NEXTCLOUD_EMAIL', expect.any(Object));
     expect(mockMutationHook).toHaveBeenNthCalledWith(2, 'NEXTCLOUD_FILES', expect.any(Object));
     expect(mockMutationHook).toHaveBeenNthCalledWith(3, 'NEXTCLOUD_CALENDAR', expect.any(Object));
-    expect(screen.getByText('com_ui_company_mailboxes_title')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_company_mailbox_add' })).toBeInTheDocument();
     expect(screen.queryByText(/personal email/i)).not.toBeInTheDocument();
   });
 });

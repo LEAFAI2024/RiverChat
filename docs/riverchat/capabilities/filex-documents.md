@@ -106,9 +106,12 @@ The live employee root was confined to Hillcrest Documents, and name search foun
 existing customer PDF. Earlier provider ACL tests covered cross-company access, restricted
 folders and credential/grant revocation. No administrative credential is used for data reads.
 
-Before claiming chat acceptance, deploy the resolver/tool wiring and verify in visible Chrome:
-authorized search, text read, PDF extraction and a follow-up summary; denied other Group,
-revoked access, missing binding and provider failure; no FileX secret in trace or tool output.
+The resolver/tool wiring was deployed on 2026-11-09. Visible Chrome acceptance in the
+dedicated Hillcrest test chat verified name search, the actual synthetic text file contents,
+PDF extraction and a follow-up summary. Evidence: `chrome-ai-filex-read.jpg` and
+`chrome-ai-filex-pdf.jpg` in the same records directory. This verifies the mapped employee;
+it does not verify every company. Automated/provider checks separately cover denied other
+Group, revoked access, missing binding and provider failure.
 Other companies/employees and the Group 315 selector issue remain separately unverified.
 
 The existing 29-page customer presentation was parsed locally from its actual bytes:

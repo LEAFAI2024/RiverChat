@@ -43,12 +43,6 @@ export {
   MailboxAddressClaimUnavailableError,
 } from './mailboxAddressClaim';
 export type { MailboxAddressClaimMethods } from './mailboxAddressClaim';
-import { createNextcloudFileResourceMethods } from './nextcloudFileResource';
-import type {
-  NextcloudFileResourceMethods,
-  NextcloudFileResourceInput,
-  UpdateNextcloudFileResourceInput,
-} from './nextcloudFileResource';
 export { createScheduleMCPConsentStorage } from './scheduleConsent';
 export type { ScheduleMCPConsentStorage, ScheduleConsentSnapshot } from './scheduleConsent';
 import type {
@@ -395,7 +389,6 @@ export type AllMethods = ToolApprovalGrantStorage &
   NotebookMethods &
   CompanyMailboxMethods &
   MailboxAddressClaimMethods &
-  NextcloudFileResourceMethods &
   TodoMethods &
   WorkHandoffMethods &
   WorkHandoffDraftMethods &
@@ -664,7 +657,6 @@ export function createMethods(
       mailboxWriteFence,
     ),
     ...mailboxAddressClaimMethods,
-    ...createNextcloudFileResourceMethods(mongoose),
     ...createSessionMethods(mongoose),
     ...createTokenMethods(mongoose),
     ...createTokenListMethods(mongoose),
@@ -823,9 +815,6 @@ export type {
   CompanyMailboxGroup,
   CompanyMailboxGroupDetails,
   CompanyMailboxGroupMember,
-  NextcloudFileResourceMethods,
-  NextcloudFileResourceInput,
-  UpdateNextcloudFileResourceInput,
   TodoMethods,
   AgentTriggerProducerLeaseStatus,
   AgentEventActorReceiptMetric,

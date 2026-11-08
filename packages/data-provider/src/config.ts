@@ -2875,11 +2875,6 @@ export const interfaceSchema = z
     /** Optional Nextcloud app URLs. Role permissions independently control visibility. */
     nextcloud: z
       .object({
-        filesUrl: z
-          .string()
-          .url()
-          .refine((value) => value.startsWith('https://'))
-          .optional(),
         calendarUrl: z
           .string()
           .url()
@@ -4341,18 +4336,6 @@ export const configSchema = z.object({
     })),
   notebook: notebookConfigSchema,
   workspace: workspaceConfigSchema.default(() => workspaceConfigSchema.parse({})),
-  /** Bounds the server-side WebDAV directory reads used by the native Files workspace. */
-  nextcloudFiles: z
-    .object({
-      requestTimeoutMs: z.number().int().min(1_000).max(60_000).default(15_000),
-      maxDirectoryResponseBytes: z.number().int().min(65_536).max(8_388_608).default(2_097_152),
-      /** Maximum size buffered for a preview or download from the assigned Nextcloud folder. */
-      maxFileBytes: z.number().int().min(65_536).max(52_428_800).default(10_485_760),
-      /** Explicit private Nextcloud host:port exemptions for trusted on-prem deployments. */
-      allowedAddresses: z.array(z.string()).default([]),
-    })
-    .strict()
-    .default({}),
   /** Read-only FileX folder bindings; credentials remain on the server. */
   filex: z
     .object({

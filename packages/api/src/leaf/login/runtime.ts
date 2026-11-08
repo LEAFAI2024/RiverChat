@@ -367,7 +367,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     tenantId: string,
     projectId: string,
   ) => Promise<Array<{ userId: string; name: string; email: string }>>;
-  isNextcloudProjectMember: (
+  isFilexProjectMember: (
     req: Request,
     tenantId: string,
     projectId: string,
@@ -438,7 +438,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       listNextcloudProjectMembers: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
       },
-      isNextcloudProjectMember: async () => {
+      isFilexProjectMember: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
       },
       actionGovernanceAdminRouter: Router(),
@@ -2488,7 +2488,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       if (tenantId !== trustedTenantId) throw new FoundationError('SESSION_INVALID');
       return nextcloudProjectDirectory.listMembers(trustedTenantId, projectId);
     },
-    isNextcloudProjectMember: isFilexProjectMember,
+    isFilexProjectMember: isFilexProjectMember,
     actionGovernanceAdminRouter,
     rcAdminRouter,
     whatsAppActionTerminalHandler: whatsAppActions?.terminalHandler,

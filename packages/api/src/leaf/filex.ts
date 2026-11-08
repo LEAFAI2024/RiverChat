@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { Agent } from 'undici';
 import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
-import { hasControlCharacters, isSafeNextcloudPath } from './nextcloudFilesPath';
+import { hasControlCharacters, isSafeFilexPath } from './filex/path';
 import { createSSRFSafeUndiciConnect } from '~/auth/agent';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveHostnameSSRF } from '~/auth/domain';
@@ -49,7 +49,7 @@ const listingSchema = z.object({
 
 function rootParts(root: string) {
   const match = /^([^:/\\]+):\/\/(.*)$/.exec(root);
-  if (!match || !isSafeNextcloudPath(match[2])) throw new Error('FILEX_ROOT_INVALID');
+  if (!match || !isSafeFilexPath(match[2])) throw new Error('FILEX_ROOT_INVALID');
   return { storage: match[1], path: match[2].replace(/\/$/, '') };
 }
 
@@ -64,7 +64,7 @@ export function filexRelativePath(root: string, path: string): string {
   const prefix = `${base.replace(/\/$/, '')}/`;
   if (!path.startsWith(prefix)) throw new Error('FILEX_PATH_OUTSIDE_ROOT');
   const relative = path.slice(prefix.length).replace(/\/$/, '');
-  if (!relative || !isSafeNextcloudPath(relative)) throw new Error('FILEX_PATH_INVALID');
+  if (!relative || !isSafeFilexPath(relative)) throw new Error('FILEX_PATH_INVALID');
   return relative;
 }
 
@@ -222,7 +222,7 @@ export function createFilexHandlers(deps: FilexDependencies) {
     res.setHeader('Cache-Control', 'no-store');
     const groupId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
     const path = typeof req.query.path === 'string' ? req.query.path : '';
-    if (!/^[1-9]\d{0,15}$/.test(groupId) || !isSafeNextcloudPath(path) || (content && !path))
+    if (!/^[1-9]\d{0,15}$/.test(groupId) || !isSafeFilexPath(path) || (content && !path))
       return res.status(400).json({ success: false, error_code: 'FILEX_INVALID_REQUEST' });
     if (!req.user?._id || !req.user.tenantId)
       return res.status(401).json({ success: false, error_code: 'AUTHENTICATED_ACTOR_REQUIRED' });

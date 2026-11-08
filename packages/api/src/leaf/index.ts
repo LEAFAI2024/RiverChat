@@ -14,7 +14,6 @@ export { createRoundcubeCredentialVerifier } from './email/verifyCredentials';
 export { createRoundcubePrivateReadProvider } from './email/roundcubeProvider';
 export { createRoundcubeReadTransport } from './email/readTransport';
 export * from './email/runtime';
-export { createNextcloudFilesHandlers, resolveNextcloudFilesConfig } from './nextcloud-files';
 export * from './login';
 export { rejectUnsupportedLeafGeneration } from './login/guards';
 export * from './whatsapp-company-lines';

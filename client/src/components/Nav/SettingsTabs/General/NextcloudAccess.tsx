@@ -2,9 +2,8 @@ import { Button, useToastContext } from '@librechat/client';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { PermissionConfig } from '~/components/ui';
 import { useUpdateNextcloudRolePermissionsMutation } from '~/data-provider';
-import NextcloudFileResources from './NextcloudFileResources';
+import CompanyMailboxes from '../Email/CompanyMailboxes';
 import { AdminSettingsDialog } from '~/components/ui';
-import CompanyMailboxes from './CompanyMailboxes';
 import { useLocalize } from '~/hooks';
 
 const permissions: PermissionConfig[] = [
@@ -48,13 +47,13 @@ export default function NextcloudAccess() {
         />
         <AdminSettingsDialog
           permissionType={PermissionTypes.NEXTCLOUD_FILES}
-          sectionKey="com_ui_nextcloud_files"
+          sectionKey="com_ui_filex_files"
           permissions={permissions}
-          menuId="nextcloud-files-role-dropdown"
+          menuId="filex-files-role-dropdown"
           mutation={filesMutation}
           showAdminWarning={false}
           selectRoleById
-          trigger={<Button variant="outline">{localize('com_ui_nextcloud_files')}</Button>}
+          trigger={<Button variant="outline">{localize('com_ui_filex_files')}</Button>}
         />
         <AdminSettingsDialog
           permissionType={PermissionTypes.NEXTCLOUD_CALENDAR}
@@ -69,7 +68,6 @@ export default function NextcloudAccess() {
       </div>
       <p className="text-text-secondary text-xs">{localize('com_ui_nextcloud_access_notice')}</p>
       <CompanyMailboxes />
-      <NextcloudFileResources />
     </div>
   );
 }

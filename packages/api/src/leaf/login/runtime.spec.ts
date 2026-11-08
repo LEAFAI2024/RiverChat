@@ -699,7 +699,7 @@ describe('report generation source API runtime configuration', () => {
   });
 });
 
-describe('Nextcloud Files project access', () => {
+describe('FileX project access', () => {
   it('binds the request to the LEAF session and verifies current access', async () => {
     const fixture = await createWorkRuntimeFixture(() => true);
     const context = jest.spyOn(LeafLoginBridge.prototype, 'context').mockResolvedValue({
@@ -714,7 +714,7 @@ describe('Nextcloud Files project access', () => {
     try {
       const { runtime, request } = fixture;
       await expect(
-        runtime.isNextcloudProjectMember(
+        runtime.isFilexProjectMember(
           request,
           'runtime-test-tenant',
           '764',
@@ -731,7 +731,7 @@ describe('Nextcloud Files project access', () => {
       );
       verify.mockResolvedValueOnce(false);
       await expect(
-        runtime.isNextcloudProjectMember(
+        runtime.isFilexProjectMember(
           request,
           'runtime-test-tenant',
           '764',
@@ -740,20 +740,15 @@ describe('Nextcloud Files project access', () => {
       ).resolves.toBe(false);
       verify.mockClear();
       await expect(
-        runtime.isNextcloudProjectMember(
-          request,
-          'other-tenant',
-          '764',
-          'authenticated-river-user-42',
-        ),
+        runtime.isFilexProjectMember(request, 'other-tenant', '764', 'authenticated-river-user-42'),
       ).resolves.toBe(false);
       await expect(
-        runtime.isNextcloudProjectMember(request, 'runtime-test-tenant', '764', 'other-user'),
+        runtime.isFilexProjectMember(request, 'runtime-test-tenant', '764', 'other-user'),
       ).resolves.toBe(false);
       expect(verify).not.toHaveBeenCalled();
       context.mockRejectedValueOnce(new Error('LEAF unavailable'));
       await expect(
-        runtime.isNextcloudProjectMember(
+        runtime.isFilexProjectMember(
           request,
           'runtime-test-tenant',
           '764',

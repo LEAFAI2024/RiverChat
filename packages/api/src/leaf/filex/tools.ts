@@ -5,10 +5,10 @@ import { isNativelyReadableText } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { FilexActorRequest, FilexDependencies } from '../filex';
 import { createFilexAccess, FilexAccessError, filexRelativePath, readFilexBytes } from '../filex';
-import { hasControlCharacters, isSafeNextcloudPath } from '../nextcloudFilesPath';
+import { hasControlCharacters, isSafeFilexPath } from './path';
 import { FoundationError } from '../foundation/types';
 
-const path = z.string().refine(isSafeNextcloudPath, 'A relative path inside the assigned folder');
+const path = z.string().refine(isSafeFilexPath, 'A relative path inside the assigned folder');
 const scope = { groupId: z.string().regex(/^[1-9]\d{0,15}$/) };
 const inputs = {
   list: z.object({ ...scope, path: path.default('') }).strict(),

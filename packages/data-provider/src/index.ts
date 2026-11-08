@@ -123,7 +123,7 @@ export * from './whatsappSend';
 export * from './workorders';
 export * from './workdraft';
 export * from './company-mailboxes';
-export * from './nextcloud-files';
+export * from './filex';
 export * from './filex';
 export { filexNativeBase } from './api-endpoints';
 export * from './contacts';

@@ -1,16 +1,19 @@
 # FileX read integration
 
-Status: the read bridge and PDF preview have been deployed and verified in visible Chrome
-for the first Hillcrest employee binding. The native Explorer and assistant tools are
-follow-up batches; their implementation does not imply deployed chat/UI acceptance.
+Status: the native Explorer list and assistant search/text/PDF reads have been deployed
+and verified in visible Chrome for the first Hillcrest employee binding. Host preview
+integration is being corrected against the published custom-event envelope; it requires
+a new deployed Chrome acceptance check. Other employees/companies are not yet verified.
 
 ## Entry and authority
 
-`/files` opens the FileX reader. `/nextcloud/files` remains available during migration.
+`/files` opens the native FileX Explorer. The retired `/nextcloud/files` page, WebDAV
+read/admin routes and resource-management implementation are removed by this batch.
 The client uses RiverChat login and never receives a FileX token. `GET /api/filex/entries`
 and `GET /api/filex/content` validate the authenticated tenant, the existing Files USE/READ
-policy, and current LEAF project membership. Both providers temporarily use the same Files
-permission policy. Company Email configuration is not involved.
+policy, and current LEAF project membership. The existing persisted `NEXTCLOUD_FILES`
+permission identifier remains in use for FileX so saved user permissions are preserved;
+it does not activate a Nextcloud provider. Company Email configuration is not involved.
 
 These endpoints are read-only. They do not implement FileX account administration, upload,
 write, sharing or sync. Those operations are not implied by a successful file read.
@@ -30,8 +33,10 @@ credential/root and rechecks authority before returning bytes. Native UI globals
 override the server's read-only boundary. Administration, credential management, writes,
 public shares, WebSocket tickets and arbitrary proxy targets are not exposed.
 Global storage IDs in FileX 0.59 capabilities are removed before reaching this confined UI.
-The ordinary native viewer handles preview; permission failure unmounts the Explorer to
-clear visible data. Connections/global sidebar/trash are disabled for this folder embed.
+Default Open uses FileX's supported `openInHost` hook and the authenticated FileX preview
+inside RiverChat. Native context Preview/Space are separate SDK paths, not yet verified.
+Permission failure unmounts the Explorer to clear visible data.
+Connections/global sidebar/trash are disabled for this folder embed.
 
 This candidate requires deployment and visible Chrome verification of initial load,
 folder navigation, file/PDF preview, denied access, retry and restored login. A successful
@@ -85,8 +90,11 @@ Verify a valid user can list and read a synthetic file through RiverChat; then v
 company, unauthorized group, changed binding, revoked membership, expired/revoked credential,
 path traversal and provider outage all refuse access. Inspect the real Chrome entry and preview.
 Do not bind POC Alpha/Beta tenants to Hillcrest without an explicit verified mapping.
-Do not delete the existing Nextcloud reader, project-resource records or credentials before
-its replacement's authorized bindings and file migration/readback are accepted.
+The user explicitly requested source retirement on 2026-11-09. This removes the old reader,
+administration, resource model/method registration and dedicated tests, without deleting
+MongoDB collections, encrypted records, original remote files or backup directories.
+Generic preview/path code was moved into FileX rather than deleted while still in use.
+The XML parser remains required by DOCX extraction and SAML; it is not an obsolete Files-only dependency.
 
 Versioned provider source: [FileX v0.59 integration guide](https://github.com/BRF-Tech/filex/blob/v0.59.0/docs/INTEGRATION.md)
 and [HTTP contract](https://github.com/BRF-Tech/filex/blob/v0.59.0/docs/BACKEND.md).

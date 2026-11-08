@@ -2,8 +2,8 @@ import { z } from 'zod';
 import type { Request, Response } from 'express';
 import type { FilexDependencies, FilexActorRequest } from '../filex';
 import { createFilexAccess, FilexAccessError, filexRelativePath, readFilexBytes } from '../filex';
-import { isSafeNextcloudPath } from '../nextcloudFilesPath';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isSafeFilexPath } from './path';
 
 const routes = new Set([
   '/api/auth/me',
@@ -67,7 +67,7 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
         if (
           listingRequest &&
           (!uiBase ||
-            !isSafeNextcloudPath(uiBase, true) ||
+            !isSafeFilexPath(uiBase, true) ||
             /[?#]/.test(uiBase) ||
             !uiBase.endsWith(`/api/filex/native/${groupId}`))
         )

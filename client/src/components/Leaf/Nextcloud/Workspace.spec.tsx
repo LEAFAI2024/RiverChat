@@ -1,8 +1,6 @@
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import NextcloudWorkspace from './Workspace';
-import CalendarPage from './CalendarPage';
-import FilesPage from './FilesPage';
 
 const mockHasAccess = jest.fn();
 const mockGetStartupConfig = jest.fn();
@@ -23,7 +21,6 @@ jest.mock('~/hooks/Roles/useHasAccess', () => ({
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: (...args: unknown[]) => mockGetStartupConfig(...args),
 }));
-jest.mock('./FilesWorkspace', () => () => <div>{'Files workspace'}</div>);
 
 beforeEach(() => {
   mockHasAccess.mockReturnValue(true);
@@ -31,7 +28,6 @@ beforeEach(() => {
     data: {
       interface: {
         nextcloud: {
-          filesUrl: 'https://cloud.example.com/apps/files',
           calendarUrl: 'https://cloud.example.com/apps/calendar',
         },
       },
@@ -40,52 +36,6 @@ beforeEach(() => {
     isError: false,
     refetch: jest.fn(),
   });
-});
-
-it('keeps Files and Calendar behind the shared access gate', () => {
-  mockHasAccess.mockReturnValue(false);
-  for (const [Page, path] of [
-    [FilesPage, '/nextcloud/files'],
-    [CalendarPage, '/nextcloud/calendar'],
-  ] as const) {
-    render(
-      <MemoryRouter initialEntries={[path]}>
-        <Page />
-      </MemoryRouter>,
-    );
-  }
-  expect(screen.getAllByRole('alert')).toHaveLength(2);
-  expect(screen.queryByText('com_ui_nextcloud_data_not_connected')).toBeNull();
-});
-
-it('keeps the Files workspace available after permission checks', () => {
-  render(
-    <MemoryRouter initialEntries={['/nextcloud/files']}>
-      <NextcloudWorkspace />
-    </MemoryRouter>,
-  );
-
-  expect(screen.getByText('Files workspace')).toBeInTheDocument();
-  expect(mockHasAccess).toHaveBeenCalledWith({
-    permissionType: 'NEXTCLOUD_FILES',
-    permission: 'USE',
-  });
-  expect(mockHasAccess).toHaveBeenCalledWith({
-    permissionType: 'NEXTCLOUD_FILES',
-    permission: 'READ',
-  });
-});
-
-it('does not render Files without read permission', () => {
-  mockHasAccess.mockReturnValueOnce(true).mockReturnValueOnce(false);
-  render(
-    <MemoryRouter initialEntries={['/nextcloud/files']}>
-      <NextcloudWorkspace />
-    </MemoryRouter>,
-  );
-
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
-  expect(screen.queryByText('Files workspace')).not.toBeInTheDocument();
 });
 
 it('renders the native Calendar page without embedding Nextcloud', () => {

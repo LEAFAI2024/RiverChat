@@ -64,13 +64,7 @@ import type {
   CompanyMailboxSummary,
   CompanyMailboxUpdate,
 } from './company-mailboxes';
-import type {
-  NextcloudFileProjectPage,
-  NextcloudFileResourceInput,
-  NextcloudFileResourceSummary,
-  NextcloudFileResourceUpdate,
-  NextcloudFilesPage,
-} from './nextcloud-files';
+import type { FilexFilesPage } from './filex';
 import type {
   NotebookInput,
   NotebookEdit,
@@ -2058,49 +2052,6 @@ export function listAdminCompanyMailboxes(): Promise<{
   return request.get(endpoints.adminCompanyMailboxes());
 }
 
-export function listAdminNextcloudFiles(): Promise<{
-  resources: NextcloudFileResourceSummary[];
-}> {
-  return request.get(endpoints.adminNextcloudFiles());
-}
-
-export function listAdminNextcloudFileProjects(
-  limit = 100,
-  offset = 0,
-): Promise<NextcloudFileProjectPage> {
-  return request.get(endpoints.adminNextcloudFilesProjects(limit, offset));
-}
-
-export function createAdminNextcloudFileResource(
-  input: NextcloudFileResourceInput,
-): Promise<{ resource: NextcloudFileResourceSummary }> {
-  return request.post(endpoints.adminNextcloudFiles(), input);
-}
-
-export function updateAdminNextcloudFileResource(
-  id: string,
-  input: NextcloudFileResourceUpdate,
-): Promise<{ resource: NextcloudFileResourceSummary }> {
-  return request.patch(endpoints.adminNextcloudFilesResource(id), input);
-}
-
-export function listNextcloudFiles(projectId: string, path = ''): Promise<NextcloudFilesPage> {
-  return request.get(endpoints.nextcloudFilesEntries(projectId, path));
-}
-
-export function getNextcloudFileContent(
-  projectId: string,
-  path: string,
-  resourceId: string,
-  signal?: AbortSignal,
-): Promise<AxiosResponse<Blob>> {
-  return request.getResponse(endpoints.nextcloudFileContent(projectId, path, resourceId), {
-    signal,
-    responseType: 'blob',
-    headers: { Accept: '*/*' },
-  });
-}
-
 export function createAdminCompanyMailbox(
   input: CompanyMailboxInput,
 ): Promise<{ mailbox: CompanyMailboxSummary }> {
@@ -2563,7 +2514,7 @@ export function revokeScheduleMCPConsent(id: string, expectedRevision: string): 
   });
 }
 
-export function listFilexFiles(projectId: string, path = ''): Promise<NextcloudFilesPage> {
+export function listFilexFiles(projectId: string, path = ''): Promise<FilexFilesPage> {
   return request.get(endpoints.filexEntries(projectId, path));
 }
 export function getFilexNativeSession(projectId: string): Promise<FilexNativeSession> {

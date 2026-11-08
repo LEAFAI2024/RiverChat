@@ -14,7 +14,7 @@ const dependencies = {
     configSchema.shape.filex.parse((await getAppConfig({ baseOnly: true })).config?.filex),
   getSecret: (name) => process.env[name],
   getRoleByName: db.getRoleByName,
-  isProjectMember: leaf.isNextcloudProjectMember,
+  isProjectMember: leaf.isFilexProjectMember,
   logError: (message, metadata) => logger.error(message, metadata),
 };
 const handlers = createFilexHandlers(dependencies);

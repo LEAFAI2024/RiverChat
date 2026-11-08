@@ -743,15 +743,6 @@ export const adminUserSearch = (query: string, limit: number) =>
 export const adminCompanyMailboxes = () => `${BASE_URL}/api/admin/company-mailboxes`;
 export const adminCompanyMailbox = (id: string) =>
   `${adminCompanyMailboxes()}/${encodeURIComponent(id)}`;
-export const adminNextcloudFiles = () => `${BASE_URL}/api/admin/nextcloud-files`;
-export const adminNextcloudFilesResource = (id: string) =>
-  `${adminNextcloudFiles()}/${encodeURIComponent(id)}`;
-export const adminNextcloudFilesProjects = (limit: number, offset: number) =>
-  `${adminNextcloudFiles()}/projects?limit=${limit}&offset=${offset}`;
-export const nextcloudFilesEntries = (projectId: string, path: string) =>
-  `${BASE_URL}/api/nextcloud-files/entries?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}`;
-export const nextcloudFileContent = (projectId: string, path: string, resourceId: string) =>
-  `${BASE_URL}/api/nextcloud-files/content?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}&resourceId=${encodeURIComponent(resourceId)}`;
 export const adminCompanyMailboxGroups = (limit: number, offset: number) =>
   `${adminCompanyMailboxes()}/groups?limit=${limit}&offset=${offset}`;
 export const adminCompanyMailboxGroupMembers = (id: string, limit: number, offset: number) =>

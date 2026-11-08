@@ -7,8 +7,6 @@ export {
   createAdminCompanyMailboxRuntime,
 } from './companyMailboxes';
 export { createCompanyMailboxCryptography } from './companyMailboxCrypto';
-export { createAdminNextcloudFilesHandlers } from './nextcloudFiles';
-export { createNextcloudFilesCryptography } from './nextcloudFilesCrypto';
 export { createAdminRolesHandlers, createRolePermissionsUpdateHandler } from './roles';
 export { createAdminSkillsSyncAccess, createAdminSkillsSyncHandlers } from './skills';
 export { createAdminUsersHandlers } from './users';
