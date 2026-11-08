@@ -120,7 +120,7 @@ export function createWhatsAppMediaRouter(options: WhatsAppMediaHttpOptions): Ro
       };
       const download = async () => {
         const retrieve = () =>
-          service.retrieve(binding, key.data, authorize, true, controller.signal);
+          service.retrieve(binding, key.data, authorize, true, controller.signal, !access);
         // Preserve this request's company-admin read grant through receiver coordination.
         const resolveAuthorizedBinding = async (client: PoolClient) => {
           await authorize(client);
@@ -133,7 +133,7 @@ export function createWhatsAppMediaRouter(options: WhatsAppMediaHttpOptions): Ro
         return retrieve();
       };
       const media = await service
-        .retrieve(binding, key.data, authorize, false, controller.signal)
+        .retrieve(binding, key.data, authorize, false, controller.signal, !access)
         .catch((error) => {
           if (
             req.method !== 'POST' ||

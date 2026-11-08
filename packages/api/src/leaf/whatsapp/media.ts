@@ -217,6 +217,72 @@ function inside(root: string, path: string): boolean {
   return child !== '' && child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
 }
 
+/** Resolve only through a unique mapping recorded by this account's session. */
+function mediaSourceKeys(binding: WhatsAppBinding, key: MediaKey): MediaKey[] {
+  const phone = /^(\d+)@s\.whatsapp\.net$/.exec(key.chatId);
+  const lid = /^(\d+)@lid$/.exec(key.chatId);
+  if (!phone && !lid) return [key];
+  let session: DatabaseSync;
+  try {
+    session = new DatabaseSync(join(binding.storePath, 'session.db'), { readOnly: true });
+  } catch {
+    throw new FoundationError('WHATSAPP_SOURCE_UNAVAILABLE');
+  }
+  try {
+    const query = session.prepare('SELECT pn,lid FROM whatsmeow_lid_map WHERE pn=? OR lid=?');
+    const schema = z.array(
+      z.object({ pn: z.string().regex(/^\d+$/), lid: z.string().regex(/^\d+$/) }),
+    );
+    const rows = schema.parse(query.all(phone?.[1] ?? '', lid?.[1] ?? ''));
+    if (rows.length === 0) return [key];
+    if (rows.length !== 1 || (phone && rows[0].pn !== phone[1]) || (lid && rows[0].lid !== lid[1]))
+      throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+    const confirmed = schema.parse(query.all(rows[0].pn, rows[0].lid));
+    if (
+      confirmed.length !== 1 ||
+      confirmed[0].pn !== rows[0].pn ||
+      confirmed[0].lid !== rows[0].lid
+    )
+      throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+    return [key, { ...key, chatId: phone ? `${rows[0].lid}@lid` : `${rows[0].pn}@s.whatsapp.net` }];
+  } catch (error) {
+    if (error instanceof FoundationError) throw error;
+    throw new FoundationError('WHATSAPP_SOURCE_READ_FAILED');
+  } finally {
+    session.close();
+  }
+}
+
+function mediaSourceKey(binding: WhatsAppBinding, keys: MediaKey[]): MediaKey {
+  if (keys.length === 1) return keys[0];
+  let source: DatabaseSync;
+  try {
+    source = new DatabaseSync(canonicalWhatsAppSource(binding), { readOnly: true });
+  } catch {
+    throw new FoundationError('WHATSAPP_SOURCE_UNAVAILABLE');
+  }
+  try {
+    const rows = z
+      .array(z.object({ chat_jid: z.string(), deleted_at: z.number().nullable() }))
+      .parse(
+        source
+          .prepare('SELECT chat_jid,deleted_at FROM messages WHERE chat_jid IN (?,?) AND msg_id=?')
+          .all(keys[0].chatId, keys[1].chatId, keys[0].messageId),
+      );
+    const purged = source
+      .prepare('SELECT 1 FROM message_payload_purges WHERE chat_jid IN (?,?) AND msg_id=? LIMIT 1')
+      .get(keys[0].chatId, keys[1].chatId, keys[0].messageId);
+    if (purged || rows.length !== 1 || rows[0].deleted_at !== null)
+      throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+    return { ...keys[0], chatId: rows[0].chat_jid };
+  } catch (error) {
+    if (error instanceof FoundationError) throw error;
+    throw new FoundationError('WHATSAPP_SOURCE_READ_FAILED');
+  } finally {
+    source.close();
+  }
+}
+
 /** local_path is the v0.20.0 MarkMediaDownloaded column; no guessed aliases. */
 export function readWhatsAppMediaRow(binding: WhatsAppBinding, key: MediaKey): MediaRow {
   const path = canonicalWhatsAppSource(binding);
@@ -620,7 +686,8 @@ export class WhatsAppMedia {
     client: PoolClient,
     binding: WhatsAppBinding,
     key: MediaKey,
-  ): Promise<MediaRow> {
+    allowAlias: boolean,
+  ): Promise<MediaRow & { sourceKey: MediaKey; sourceAliases: string }> {
     const captured = await client.query<{
       source_account_ref: string;
       canonical_source_ref: string | null;
@@ -644,7 +711,24 @@ export class WhatsAppMedia {
       (account?.message_captured === true && account.message_removed !== false)
     )
       throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
-    return readWhatsAppMediaRow(binding, key);
+    const keys = mediaSourceKeys(binding, key);
+    if (keys.length > 1) {
+      const alias = await client.query<{ removed: boolean }>(
+        `SELECT removed FROM leaf_whatsapp.messages
+         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND chat_id=$4 AND message_id=$5`,
+        [binding.tenantId, binding.riverUserId, binding.accountId, keys[1].chatId, key.messageId],
+      );
+      if (alias.rows.some((item) => item.removed))
+        throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+    }
+    const sourceKey = mediaSourceKey(binding, keys);
+    if (!allowAlias && sourceKey.chatId !== key.chatId)
+      throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+    return {
+      ...readWhatsAppMediaRow(binding, sourceKey),
+      sourceKey,
+      sourceAliases: JSON.stringify(keys.map((item) => item.chatId)),
+    };
   }
 
   async retrieve(
@@ -653,6 +737,7 @@ export class WhatsAppMedia {
     authorize: Authorize,
     download: boolean,
     signal?: AbortSignal,
+    allowAlias = true,
   ) {
     signal?.throwIfAborted();
     if (!whatsappMediaKeySchema.safeParse(key).success)
@@ -662,7 +747,9 @@ export class WhatsAppMedia {
     try {
       await authorize(client);
       signal?.throwIfAborted();
-      let row = await this.row(client, binding, key);
+      let row = await this.row(client, binding, key, allowAlias);
+      const sourceKey = row.sourceKey;
+      const sourceAliases = row.sourceAliases;
       signal?.throwIfAborted();
       if (download) {
         const paths = new Set([binding.storePath, await realpath(binding.storePath)]);
@@ -696,7 +783,7 @@ export class WhatsAppMedia {
         )
           throw new FoundationError('WHATSAPP_MEDIA_PIN_INVALID');
         const root = await mediaDirectory(binding, true);
-        const output = join(root, whatsappMediaFilename(key, row.mime_type, row.filename));
+        const output = join(root, whatsappMediaFilename(sourceKey, row.mime_type, row.filename));
         try {
           const existing = await lstat(output);
           if (
@@ -711,8 +798,10 @@ export class WhatsAppMedia {
         }
         await authorize(client);
         signal?.throwIfAborted();
-        row = await this.row(client, binding, key);
-        if (output !== join(root, whatsappMediaFilename(key, row.mime_type, row.filename)))
+        row = await this.row(client, binding, key, allowAlias);
+        if (row.sourceKey.chatId !== sourceKey.chatId || row.sourceAliases !== sourceAliases)
+          throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+        if (output !== join(root, whatsappMediaFilename(sourceKey, row.mime_type, row.filename)))
           throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
         const expected = row;
         let stdout: string;
@@ -728,7 +817,7 @@ export class WhatsAppMedia {
               'media',
               'download',
               '--chat',
-              key.chatId,
+              sourceKey.chatId,
               '--id',
               key.messageId,
               '--output',
@@ -738,7 +827,7 @@ export class WhatsAppMedia {
             signal,
           );
         } catch (error) {
-          await cleanupFailedMediaOutput(binding, key, expected, output);
+          await cleanupFailedMediaOutput(binding, sourceKey, expected, output);
           throw error;
         } finally {
           await authorize(client);
@@ -754,7 +843,7 @@ export class WhatsAppMedia {
             success: z.literal(true),
             error: z.null(),
             data: z.object({
-              chat: z.literal(key.chatId),
+              chat: z.literal(sourceKey.chatId),
               id: z.literal(key.messageId),
               path: z.literal(output),
               bytes: z.number().int().positive().safe(),
@@ -766,7 +855,9 @@ export class WhatsAppMedia {
           })
           .safeParse(parsed);
         if (!result.success) throw providerOutputFailure('contract_mismatch');
-        row = await this.row(client, binding, key);
+        row = await this.row(client, binding, key, allowAlias);
+        if (row.sourceKey.chatId !== sourceKey.chatId || row.sourceAliases !== sourceAliases)
+          throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
         if (row.local_path !== output || row.mime_type !== result.data.data.mime_type)
           throw new FoundationError('WHATSAPP_MEDIA_PROVIDER_FAILED');
         if (!sameContent(row, expected)) throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
@@ -774,16 +865,26 @@ export class WhatsAppMedia {
         if (media.bytes.length !== result.data.data.bytes)
           throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
         await authorize(client);
-        const current = await this.row(client, binding, key);
-        if (current.local_path !== output || !sameContent(current, expected))
+        const current = await this.row(client, binding, key, allowAlias);
+        if (
+          current.sourceKey.chatId !== sourceKey.chatId ||
+          current.sourceAliases !== sourceAliases ||
+          current.local_path !== output ||
+          !sameContent(current, expected)
+        )
           throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
         await authorize(client);
         return media;
       }
       const media = await readWhatsAppMediaFile(binding, row);
       await authorize(client);
-      const current = await this.row(client, binding, key);
-      if (current.local_path !== row.local_path || !sameContent(current, row))
+      const current = await this.row(client, binding, key, allowAlias);
+      if (
+        current.sourceKey.chatId !== sourceKey.chatId ||
+        current.sourceAliases !== sourceAliases ||
+        current.local_path !== row.local_path ||
+        !sameContent(current, row)
+      )
         throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
       await authorize(client);
       return media;

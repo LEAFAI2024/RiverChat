@@ -31,7 +31,7 @@ const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : descr
 integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => {
   const pool = new Pool({
     host: '127.0.0.1',
-    port: 55439,
+    port: Number(process.env.LEAF_WHATSAPP_TEST_PG_PORT ?? 55439),
     database: 'leaf_foundation_test',
     user: 'leaf_test',
     password: 'isolated_local_test_only',
@@ -80,6 +80,9 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
   });
   beforeEach(async () => {
     directory = await realpath(await mkdtemp(join(tmpdir(), 'whatsapp-media-http-')));
+    const session = new DatabaseSync(join(directory, 'session.db'));
+    session.exec('CREATE TABLE whatsmeow_lid_map (pn TEXT NOT NULL, lid TEXT NOT NULL)');
+    session.close();
     database = new DatabaseSync(join(directory, 'wacli.db'));
     sourceDatabaseClosed = false;
     database.exec(`CREATE TABLE messages (
@@ -180,6 +183,8 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
       }
       providerSignal = settings.signal;
       const output = args[args.indexOf('--output') + 1];
+      const sourceChat = args[args.indexOf('--chat') + 1];
+      expect([key.chatId, '10001@lid']).toContain(sourceChat);
       expect(args).toEqual([
         '--store',
         directory,
@@ -189,11 +194,15 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
         'media',
         'download',
         '--chat',
-        key.chatId,
+        sourceChat,
         '--id',
         key.messageId,
         '--output',
-        join(directory, 'media', whatsappMediaFilename(key, 'image/jpeg')),
+        join(
+          directory,
+          'media',
+          whatsappMediaFilename({ ...key, chatId: sourceChat }, 'image/jpeg'),
+        ),
       ]);
       void (async () => {
         if ((!failure || writePartialOutputOnFailure) && outputMode !== 'no-file') {
@@ -207,7 +216,7 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
           success: true,
           error: null,
           data: {
-            chat: key.chatId,
+            chat: sourceChat,
             id: outputMode === 'mismatched-id' ? 'other-id' : key.messageId,
             path: output,
             bytes: image.length + (outputMode === 'wrong-size' ? 1 : 0),
@@ -265,6 +274,132 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
       write_allowed: false,
     });
     expect(calls).toEqual([]);
+  });
+  test('resolves a phone chat to its verified source LID for a newly sent image', async () => {
+    const session = new DatabaseSync(join(directory, 'session.db'));
+    session.prepare('INSERT INTO whatsmeow_lid_map VALUES (?, ?)').run('60123456789', '10001');
+    session.close();
+    database.prepare('UPDATE messages SET chat_jid=?').run('10001@lid');
+    const response = await auth(request(app).get(route())).expect(503);
+    expect(response.body.error_code).toBe('WHATSAPP_MEDIA_NOT_DOWNLOADED');
+    expect(calls).toEqual([]);
+    await auth(request(app).post(route()).send({})).expect(200);
+    expect(calls.find((args) => args.includes('download'))).toContain('10001@lid');
+    const result = await auth(request(app).get(route())).expect(200);
+    expect(result.body).toEqual(image);
+    database.prepare('UPDATE messages SET deleted_at=1791252001').run();
+    const removed = await auth(request(app).get(route())).expect(404);
+    expect(removed.body.error_code).toBe('WHATSAPP_MESSAGE_NOT_FOUND');
+  });
+  test('never resolves an ambiguous phone-to-LID mapping', async () => {
+    const session = new DatabaseSync(join(directory, 'session.db'));
+    session.prepare('INSERT INTO whatsmeow_lid_map VALUES (?, ?)').run('60123456789', '10001');
+    session.prepare('INSERT INTO whatsmeow_lid_map VALUES (?, ?)').run('60123456789', '10002');
+    session.close();
+    database.prepare('UPDATE messages SET chat_jid=?').run('10001@lid');
+    await auth(request(app).get(route())).expect(404);
+    expect(calls).toEqual([]);
+  });
+  test('resolves a verified LID to a cached phone source', async () => {
+    const session = new DatabaseSync(join(directory, 'session.db'));
+    session.prepare('INSERT INTO whatsmeow_lid_map VALUES (?, ?)').run('60123456789', '10001');
+    session.close();
+    await cached();
+    const path = `/accounts/${binding.accountId}/chats/${encodeURIComponent('10001@lid')}/messages/${encodeURIComponent(key.messageId)}/media`;
+    const response = await auth(request(app).get(path)).expect(200);
+    expect(response.body).toEqual(image);
+  });
+  test('never resolves one LID mapped to multiple phone numbers', async () => {
+    const session = new DatabaseSync(join(directory, 'session.db'));
+    session.prepare('INSERT INTO whatsmeow_lid_map VALUES (?, ?)').run('60123456789', '10001');
+    session.prepare('INSERT INTO whatsmeow_lid_map VALUES (?, ?)').run('60123456780', '10001');
+    session.close();
+    const response = await auth(request(app).get(route())).expect(404);
+    expect(response.body.error_code).toBe('WHATSAPP_MESSAGE_NOT_FOUND');
+  });
+  test('reports unavailable session evidence without reading cached media', async () => {
+    await cached();
+    await rm(join(directory, 'session.db'));
+    const response = await auth(request(app).get(route())).expect(503);
+    expect(response.body.error_code).toBe('WHATSAPP_SOURCE_UNAVAILABLE');
+  });
+  test('a removed alias prevents reading the original cached image', async () => {
+    const session = new DatabaseSync(join(directory, 'session.db'));
+    session.prepare('INSERT INTO whatsmeow_lid_map VALUES (?, ?)').run('60123456789', '10001');
+    session.close();
+    await cached();
+    await pool.query(
+      `INSERT INTO leaf_whatsapp.messages
+       (tenant_id,river_user_id,account_id,chat_id,message_id,removed)
+       VALUES ($1,$2,$3,$4,$5,true)`,
+      [tenantId, binding.riverUserId, binding.accountId, '10001@lid', key.messageId],
+    );
+    const response = await auth(request(app).get(route())).expect(404);
+    expect(response.body.error_code).toBe('WHATSAPP_MESSAGE_NOT_FOUND');
+  });
+  test('rejects a changed mapping while the provider downloads an image', async () => {
+    const session = new DatabaseSync(join(directory, 'session.db'));
+    session.prepare('INSERT INTO whatsmeow_lid_map VALUES (?, ?)').run('60123456789', '10001');
+    session.close();
+    afterProcess = async () => {
+      const current = new DatabaseSync(join(directory, 'session.db'));
+      current.exec('DELETE FROM whatsmeow_lid_map');
+      current.close();
+    };
+    const response = await auth(request(app).post(route()).send({})).expect(404);
+    expect(response.body.error_code).toBe('WHATSAPP_MESSAGE_NOT_FOUND');
+  });
+  test('two live source aliases do not disclose either image', async () => {
+    const session = new DatabaseSync(join(directory, 'session.db'));
+    session.prepare('INSERT INTO whatsmeow_lid_map VALUES (?, ?)').run('60123456789', '10001');
+    session.close();
+    database
+      .prepare(
+        `INSERT INTO messages(chat_jid,msg_id,ts,from_me,media_type,mime_type,file_sha256,file_length)
+       VALUES(?,?,1791252000,0,?,?,?,?)`,
+      )
+      .run(
+        '10001@lid',
+        key.messageId,
+        'image',
+        'image/jpeg',
+        createHash('sha256').update(image).digest(),
+        image.length,
+      );
+    const response = await auth(request(app).get(route())).expect(404);
+    expect(response.body.error_code).toBe('WHATSAPP_MESSAGE_NOT_FOUND');
+  });
+  test('a source tombstone on the other alias blocks a cached image', async () => {
+    const session = new DatabaseSync(join(directory, 'session.db'));
+    session.prepare('INSERT INTO whatsmeow_lid_map VALUES (?, ?)').run('60123456789', '10001');
+    session.close();
+    await cached();
+    database
+      .prepare(
+        'INSERT INTO messages(chat_jid,msg_id,ts,from_me,deleted_at) VALUES(?,?,1791252000,1,1791252001)',
+      )
+      .run('10001@lid', key.messageId);
+    const response = await auth(request(app).get(route())).expect(404);
+    expect(response.body.error_code).toBe('WHATSAPP_MESSAGE_NOT_FOUND');
+  });
+  test('company message access does not authorize media through a different source alias', async () => {
+    const session = new DatabaseSync(join(directory, 'session.db'));
+    session.prepare('INSERT INTO whatsmeow_lid_map VALUES (?, ?)').run('60123456789', '10001');
+    session.close();
+    database.prepare('UPDATE messages SET chat_jid=?').run('10001@lid');
+    const access = {
+      actor: { tenantId, riverUserId: binding.riverUserId },
+      lineId: randomUUID(),
+      identityGeneration: 1,
+      gui: true as const,
+      assertAccount: jest.fn(async () => {}),
+      assertChat: jest.fn(async () => {}),
+      messageSender: jest.fn(async () => 'test-sender'),
+    } satisfies WhatsAppOperationAccess;
+    options.resolveOperation = async () => ({ binding, access });
+    const response = await auth(request(app).get(route())).expect(404);
+    expect(response.body.error_code).toBe('WHATSAPP_MESSAGE_NOT_FOUND');
+    expect(access.messageSender).toHaveBeenCalled();
   });
   test('cached GET returns full Blob bytes, ignores Range, uses safe headers and no CLI', async () => {
     await cached();
@@ -441,6 +576,19 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
     ).toEqual(image);
     expect((await auth(request(app).get(route())).expect(200)).body).toEqual(image);
     expect(calls).toHaveLength(2);
+  });
+  test('serves an uncached outgoing image after simulated provider download', async () => {
+    database
+      .prepare('UPDATE messages SET from_me=1 WHERE chat_jid=? AND msg_id=?')
+      .run(key.chatId, key.messageId);
+    await captureWhatsAppSource({ pool, store, binding, authorize: async () => {} });
+    expect((await auth(request(app).get(route())).expect(503)).body.error_code).toBe(
+      'WHATSAPP_MEDIA_NOT_DOWNLOADED',
+    );
+    expect((await auth(request(app).post(route())).send({}).expect(200)).body).toEqual({
+      available: true,
+    });
+    expect((await auth(request(app).get(route())).expect(200)).body).toEqual(image);
   });
   test('disconnect aborts the bounded provider download and suppresses stale HTTP failure reporting', async () => {
     let finishProvider!: () => void;
