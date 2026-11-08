@@ -4,7 +4,7 @@ import { buildTurn } from './turn';
 
 const input = (provider: string, spec: string | undefined) => ({
   text: 'Continue',
-  params: {},
+  params: { text: 'Continue' },
   options: {},
   conversationId: 'conversation-1',
   index: 0,
