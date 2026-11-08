@@ -31,6 +31,7 @@ function createFakeCodex(runTask) {
         assert.equal(options.networkAccessEnabled, false);
         assert.equal(options.approvalPolicy, 'never');
         assert.equal(options.skipGitRepoCheck, true);
+        assert.equal(options.model, 'gpt-6-luna');
         return { run: (prompt, turnOptions) => runTask({ options, prompt, turnOptions }) };
       },
     };
@@ -139,6 +140,18 @@ test('isolates task workspaces by authenticated user and records token/time audi
       assert.equal(JSON.stringify(audit).includes('period,total'), false);
     },
     { codexFactory },
+  );
+});
+
+test('rejects an empty or oversized Codex model configuration', async () => {
+  const base = {
+    dataDirectory: path.join(os.tmpdir(), 'riverchat-codex-invalid-model'),
+    artifactSigningKey: 'x'.repeat(48),
+  };
+  assert.throws(() => createExecutionService({ ...base, model: '' }), /model configuration/);
+  assert.throws(
+    () => createExecutionService({ ...base, model: 'm'.repeat(129) }),
+    /model configuration/,
   );
 });
 

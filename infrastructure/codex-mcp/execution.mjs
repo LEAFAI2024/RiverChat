@@ -129,12 +129,20 @@ export function createExecutionService({
   apiKey,
   artifactBaseUrl,
   artifactSigningKey,
+  model = 'gpt-6-luna',
   maxTimeoutMs = MAX_TIMEOUT_MS,
   codexFactory,
   clock = Date.now,
 }) {
-  if (!dataDirectory || !artifactSigningKey || artifactSigningKey.length < 32) {
-    throw new Error('Codex MCP storage and signing configuration are required');
+  if (
+    !dataDirectory ||
+    !artifactSigningKey ||
+    artifactSigningKey.length < 32 ||
+    typeof model !== 'string' ||
+    !model.trim() ||
+    model.length > 128
+  ) {
+    throw new Error('Codex MCP storage, signing, or model configuration is invalid');
   }
   const tasks = new Map();
 
@@ -210,6 +218,7 @@ export function createExecutionService({
             },
           });
       const thread = codex.startThread({
+        model,
         workingDirectory: taskRoot,
         skipGitRepoCheck: true,
         sandboxMode: 'workspace-write',

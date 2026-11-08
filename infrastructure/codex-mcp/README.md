@@ -17,6 +17,7 @@ Build this image and attach it to a private Docker network reachable by the Rive
 Provide these environment variables through the deployment's secret store, not source control:
 
 - `CODEX_API_KEY`: dedicated, revocable OpenAI API key used by Codex SDK. Codex-generated code may be able to read this value; use a restricted project/key and budget, never reuse RiverChat, LEAF, or other application credentials, and rotate it if exposed.
+- `CODEX_MCP_MODEL`: Codex SDK model ID; defaults to `gpt-6-luna`.
 - `CODEX_MCP_BEARER_TOKEN`: at least 32 random characters; shared only with RiverChat.
 - `CODEX_MCP_ARTIFACT_SIGNING_KEY`: at least 32 random characters; signs expiring download URLs.
 - `CODEX_MCP_PUBLIC_BASE_URL`: HTTPS URL reachable by RiverChat users for output downloads.

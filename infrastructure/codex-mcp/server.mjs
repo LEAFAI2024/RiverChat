@@ -13,6 +13,7 @@ import {
 
 const VERSION = '0.1.0';
 const DATA_DIRECTORY = process.env.CODEX_MCP_DATA_DIR ?? '/var/lib/codex-mcp';
+const CODEX_MODEL = process.env.CODEX_MCP_MODEL ?? 'gpt-6-luna';
 const PORT = Number(process.env.CODEX_MCP_PORT ?? 3210);
 const ARTIFACT_BASE_URL = process.env.CODEX_MCP_PUBLIC_BASE_URL;
 const BEARER_TOKEN = process.env.CODEX_MCP_BEARER_TOKEN;
@@ -234,6 +235,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const execution = createExecutionService({
     dataDirectory: DATA_DIRECTORY,
     apiKey: process.env.CODEX_API_KEY,
+    model: CODEX_MODEL,
     artifactBaseUrl: ARTIFACT_BASE_URL,
     artifactSigningKey: ARTIFACT_SIGNING_KEY,
     maxTimeoutMs: Number(process.env.CODEX_MCP_MAX_TIMEOUT_MS ?? 900_000),
