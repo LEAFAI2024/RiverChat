@@ -192,6 +192,10 @@ export function dismissWhatsAppFailedSend(
 import * as s from './schemas';
 import * as r from './roles';
 
+// Bootstrap must terminate even before server configuration is available. Keep this
+// transport safety bound independent of that configuration; other requests retain their limits.
+const bootstrapReadOptions = { timeout: config.Time.THIRTY_SECONDS };
+
 export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResponse> {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -833,11 +837,11 @@ export const getStartupConfig = (
     mcpCustomUserVars?: Record<string, { title: string; description: string }>;
   }
 > => {
-  return request.get(endpoints.config(options?.context));
+  return request.get(endpoints.config(options?.context), bootstrapReadOptions);
 };
 
 export const getAIEndpoints = (): Promise<t.TEndpointsConfig> => {
-  return request.get(endpoints.aiEndpoints());
+  return request.get(endpoints.aiEndpoints(), bootstrapReadOptions);
 };
 
 export const getTokenConfig = (): Promise<t.TTokenConfigMap> => {
@@ -851,7 +855,7 @@ export const getReasoningCapabilities = (
 };
 
 export const getModels = async (): Promise<t.TModelsConfig> => {
-  return request.get(endpoints.models());
+  return request.get(endpoints.models(), bootstrapReadOptions);
 };
 
 /* Assistants */
@@ -1194,6 +1198,7 @@ export const listAgents = (params: ag.AgentListParams): Promise<ag.AgentListResp
     endpoints.agents({
       options: params,
     }),
+    bootstrapReadOptions,
   );
 };
 
@@ -1449,7 +1454,7 @@ export const listConversations = (
 };
 
 export function getConversationById(id: string, signal?: AbortSignal): Promise<s.TConversation> {
-  return request.get(endpoints.conversationById(id), signal ? { signal } : undefined);
+  return request.get(endpoints.conversationById(id), { ...bootstrapReadOptions, signal });
 }
 
 export function updateConversation(
@@ -1477,7 +1482,7 @@ export function createProject(payload: t.TCreateChatProjectRequest): Promise<t.T
 }
 
 export function getProjectById(projectId: string): Promise<t.TChatProject> {
-  return request.get(endpoints.projectById(projectId));
+  return request.get(endpoints.projectById(projectId), bootstrapReadOptions);
 }
 
 export function updateProject(payload: t.TUpdateChatProjectRequest): Promise<t.TChatProject> {
@@ -2121,7 +2126,7 @@ export function listAdminGroupMembers(
 }
 
 export function getRole(roleName: string): Promise<r.TRole> {
-  return request.get(endpoints.getRole(roleName));
+  return request.get(endpoints.getRole(roleName), bootstrapReadOptions);
 }
 
 export async function updateNextcloudRolePermissions(

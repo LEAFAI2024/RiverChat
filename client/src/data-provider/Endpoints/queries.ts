@@ -14,6 +14,7 @@ export const useGetEndpointsQuery = <TData = t.TEndpointsConfig>(
     [QueryKeys.endpoints],
     () => dataService.getAIEndpoints(),
     {
+      retry: false,
       staleTime: Infinity,
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
@@ -127,6 +128,7 @@ export const useGetStartupConfig = (
         .getStartupConfig({ context: options?.context })
         .then(normalizeStartupConfigModelSpecs),
     {
+      retry: false,
       staleTime: Infinity,
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,

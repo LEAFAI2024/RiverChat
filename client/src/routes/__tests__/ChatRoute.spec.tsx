@@ -31,6 +31,11 @@ jest.mock('~/store', () => ({
   },
 }));
 jest.mock('~/store/temporary', () => ({ __esModule: true, default: {} }));
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ roleLoadFailed: false, retryRoles: jest.fn() }),
+  AuthPending: () => <div role="status" />,
+}));
+jest.mock('@librechat/chat/react', () => ({ useIsSubmitting: () => false }));
 jest.mock('../useAuthRedirect', () => ({
   __esModule: true,
   default: () => ({ isAuthenticated: true, roles: mockRoles }),
@@ -39,6 +44,8 @@ jest.mock('librechat-data-provider/react-query', () => ({
   useGetModelsQuery: () => ({ data: mockConfig }),
 }));
 jest.mock('~/data-provider', () => ({
+  useGetMessagesByConvoId: () => ({ data: [] }),
+  useOlderMessages: () => ({}),
   useGetStartupConfig: () => ({ data: mockConfig }),
   useGetEndpointsQuery: () => ({ data: mockConfig }),
   useListAgentsQuery: () => ({}),
@@ -207,8 +214,8 @@ it('allows retry after a failed history load without replacing the departing dra
   });
   await screen.findByRole('alert');
   expect(mockConversation.conversationId).toBe('chat-a');
-  expect(screen.getByTestId('composer')).not.toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  expect(screen.queryByTestId('composer')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
   await waitFor(() => expect(screen.getByTestId('composer')).toBeVisible());
   expect(mockConversation.conversationId).toBe('chat-b');
   expect(consoleError).toHaveBeenCalledWith(new Error('offline'));

@@ -1,7 +1,14 @@
 import React, { useLayoutEffect } from 'react';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RecoilRoot } from 'recoil';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import {
+  roleDefaults,
+  SystemRoles,
+  EModelEndpoint,
+  dataService,
+  QueryKeys,
+} from 'librechat-data-provider';
 import {
   MemoryRouter,
   createMemoryRouter,
@@ -12,18 +19,11 @@ import {
   useLocation,
   useNavigationType,
 } from 'react-router-dom';
-import type { ReactNode } from 'react';
 import type { TConversation, TModelsConfig, TRole, TMessage } from 'librechat-data-provider';
-import {
-  roleDefaults,
-  SystemRoles,
-  EModelEndpoint,
-  dataService,
-  QueryKeys,
-} from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import { SetConvoProvider } from '~/Providers/SetConvoContext';
 import ChatRoute from '../ChatRoute';
 import store from '~/store';
-import { SetConvoProvider } from '~/Providers/SetConvoContext';
 
 const mockReadRole = jest.fn<Promise<TRole>, []>();
 const mockReadModels = jest.fn<Promise<TModelsConfig>, []>();
@@ -34,6 +34,16 @@ let mockConversation: TConversation | undefined;
 let mockAuthenticated = true;
 let mockIntegratedConversation = false;
 let mockDepartDuringLayout = false;
+let mockAwaitAgents = false;
+let mockAgentsFailed = false;
+const mockProject = {
+  data: undefined as { _id: string } | undefined,
+  isLoading: false,
+  isError: false,
+  isSuccess: false,
+  error: undefined as Error | undefined,
+  refetch: jest.fn(),
+};
 const mockStartup = { data: {}, isError: false, refetch: jest.fn() };
 const mockEndpoints = {
   data: { openAI: {} },
@@ -119,14 +129,15 @@ jest.mock('~/data-provider', () => ({
     });
     return mockIntegratedConversation ? query : mockInitialConvo;
   },
-  useListAgentsQuery: () => ({ isError: false }),
-  useProjectQuery: () => ({ isLoading: false, isError: false }),
+  useListAgentsQuery: () => ({ isError: mockAgentsFailed }),
+  useProjectQuery: () => mockProject,
   useGetMessagesByConvoId: jest.requireActual('~/data-provider/Messages/queries')
     .useGetMessagesByConvoId,
+  useOlderMessages: () => ({}),
 }));
 jest.mock('~/Providers', () => ({
   ToolCallsMapProvider: ({ children }: { children: ReactNode }) => children,
-  useAgentsMapContext: () => ({}),
+  useAgentsMapContext: () => (mockAwaitAgents ? undefined : {}),
 }));
 jest.mock(
   '~/components/Chat/ChatView',
@@ -183,7 +194,11 @@ jest.mock('~/store/temporary', () => {
   };
 });
 jest.mock('~/utils', () => ({
-  defaultSpecAwaitsAgents: () => false,
+  beginMessagesReplyFetch: jest.requireActual('~/utils/convos').beginMessagesReplyFetch,
+  completeMessagesReplyFetch: jest.requireActual('~/utils/convos').completeMessagesReplyFetch,
+  findConvoInAllQueries: jest.requireActual('~/utils/convos').findConvoInAllQueries,
+  defaultSpecAwaitsAgents: () => mockAwaitAgents,
+  hasModelSelection: () => false,
   processValidSettings: () => ({}),
   getDefaultModelSpec: () => undefined,
   isNotFoundError: () => false,
@@ -311,11 +326,16 @@ function setup(
 }
 
 describe('ChatRoute required-read readiness', () => {
-  let readMessages: jest.SpyInstance;
+  const readMessages = jest.fn<Promise<TMessage[]>, [string]>();
+  let readPage: jest.SpyInstance;
   beforeEach(() => {
     mockAuthenticated = true;
     mockIntegratedConversation = false;
-    readMessages = jest.spyOn(dataService, 'getMessagesByConvoId').mockResolvedValue([]);
+    readMessages.mockReset().mockResolvedValue([]);
+    readPage = jest.spyOn(dataService, 'listMessages').mockImplementation(async (params) => {
+      if (!params?.conversationId) throw new Error('Missing fixture conversation identity');
+      return { messages: await readMessages(params.conversationId), nextCursor: null };
+    });
     mockReadRole.mockReset().mockResolvedValue(role);
     mockReadModels.mockReset().mockResolvedValue({ openAI: ['fixture-model'] });
     mockNewConversation.mockReset();
@@ -323,8 +343,59 @@ describe('ChatRoute required-read readiness', () => {
     mockConversation = undefined;
     mockInitialConvo.data = undefined;
     mockDepartDuringLayout = false;
+    mockAwaitAgents = false;
+    mockAgentsFailed = false;
+    Object.assign(mockProject, {
+      data: undefined,
+      isLoading: false,
+      isError: false,
+      isSuccess: false,
+      error: undefined,
+    });
+    mockProject.refetch.mockReset();
   });
-  afterEach(() => readMessages.mockRestore());
+  afterEach(() => readPage.mockRestore());
+  test('project read failure blocks unscoped initialization and retry preserves the requested project', async () => {
+    const projectId = '0123456789abcdef01234567';
+    mockProject.isError = true;
+    mockProject.error = new Error('Synthetic project timeout');
+    const { client, view, refresh } = setup(undefined, `/c/new?projectId=${projectId}`);
+    try {
+      await screen.findByRole('alert');
+      expect(mockNewConversation).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button'));
+      expect(mockProject.refetch).toHaveBeenCalledTimes(1);
+      Object.assign(mockProject, {
+        data: { _id: projectId },
+        isError: false,
+        isSuccess: true,
+        error: undefined,
+      });
+      refresh();
+      await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
+      expect(mockNewConversation).toHaveBeenCalledWith(
+        expect.objectContaining({ template: { chatProjectId: projectId } }),
+      );
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+  test('a failed required agent catalog settles the existing initialization gate', async () => {
+    mockAwaitAgents = true;
+    const { client, view, refresh } = setup();
+    try {
+      await waitFor(() => expect(mockReadModels).toHaveBeenCalled());
+      expect(mockNewConversation).not.toHaveBeenCalled();
+      mockAgentsFailed = true;
+      refresh();
+      await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
   test('a data-router history selection cannot be overwritten by the departed route initializer', async () => {
     mockIntegratedConversation = true;
     readMessages.mockImplementation(async (id: string) => [message(id, `${id} history`)]);
@@ -393,7 +464,7 @@ describe('ChatRoute required-read readiness', () => {
         fireEvent.click(screen.getByTestId(control));
         expect(screen.getByTestId('route-path')).toHaveTextContent('/c/B');
         expect(screen.getByTestId('navigation-type')).toHaveTextContent('POP');
-        expect(screen.queryByTestId('composer')).toBeNull();
+        expect(screen.getByTestId('composer')).not.toBeVisible();
         await waitFor(() => expect(readConversation.mock.calls).toEqual([['B'], ['B']]));
         await act(async () => completeB(b));
         await waitFor(() => expect(screen.getByTestId('heading-id')).toHaveTextContent('B'));
@@ -644,23 +715,36 @@ describe('ChatRoute required-read readiness', () => {
     }
   });
   test.each(['role', 'models'] as const)(
-    'never-settling %s read stays visibly pending without inventing conversation state',
+    'stalled %s read exposes retry when the transport deadline expires',
     async (read) => {
-      const pending = new Promise<never>(() => undefined);
-      if (read === 'role') mockReadRole.mockReturnValue(pending);
-      else mockReadModels.mockReturnValue(pending);
+      jest.useFakeTimers();
+      const reader = read === 'role' ? mockReadRole : mockReadModels;
+      reader.mockImplementationOnce(
+        () =>
+          new Promise<never>((_resolve, reject) => {
+            setTimeout(() => reject(new Error('Synthetic HTTP timeout')), 30_000);
+          }),
+      );
       const { client, view } = setup();
       try {
         expect(screen.getByRole('status').textContent).toContain('com_ui_loading');
-        await waitFor(() =>
-          expect(read === 'role' ? mockReadRole : mockReadModels).toHaveBeenCalledTimes(1),
-        );
-        expect(screen.getByRole('status').textContent).toContain('com_ui_loading');
+        await act(async () => jest.advanceTimersByTimeAsync(29_999));
+        expect(screen.queryByRole('alert')).toBeNull();
         expect(mockNewConversation).not.toHaveBeenCalled();
         expect(screen.queryByTestId('chat-view')).toBeNull();
+        await act(async () => jest.advanceTimersByTimeAsync(100));
+        expect(screen.getByRole('alert').textContent).toContain('com_agents_error_generic');
+        expect(screen.queryByRole('status')).toBeNull();
+        fireEvent.click(screen.getByRole('button'));
+        await act(async () => jest.advanceTimersByTimeAsync(100));
+        expect(reader).toHaveBeenCalledTimes(2);
+        expect(read === 'role' ? mockReadModels : mockReadRole).toHaveBeenCalledTimes(1);
+        expect(mockNewConversation).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole('alert')).toBeNull();
       } finally {
         view.unmount();
         client.clear();
+        jest.useRealTimers();
       }
     },
   );

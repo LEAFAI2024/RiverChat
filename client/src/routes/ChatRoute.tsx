@@ -60,7 +60,7 @@ export default function ChatRoute() {
   const dataRouter = useContext(UNSAFE_DataRouterContext)?.router;
   const location = useLocation();
   const routeIsCurrent = !dataRouter || dataRouter.state.location.pathname === location.pathname;
-  const startupQuery = useGetStartupConfig();
+  const startupQuery = useGetStartupConfig({ retry: false });
   const startupConfig = startupQuery.data;
   const { roleLoadFailed, retryRoles } = useAuthContext();
   const { isAuthenticated, user, roles } = useAuthRedirect();
@@ -127,6 +127,11 @@ export default function ChatRoute() {
    * a single blip.
    */
   const projectNotFound = projectQuery.isError && isNotFoundError(projectQuery.error);
+  const projectFailed =
+    conversationId === Constants.NEW_CONVO &&
+    Boolean(chatProjectId) &&
+    projectQuery.isError &&
+    !projectNotFound;
   /**
    * Trust the scope when the project resolves to itself, and keep showing it through
    * transient errors via React Query's retained data — but never for a project that
@@ -164,10 +169,12 @@ export default function ChatRoute() {
   }, [projectScopeMissing, setSearchParams]);
 
   const modelsQuery = useGetModelsQuery({
+    retry: false,
     enabled: isAuthenticated,
     refetchOnMount: 'always',
   });
   const initialConvoQuery = useGetConvoIdQuery(conversationId, {
+    retry: false,
     enabled:
       routeIsCurrent &&
       isAuthenticated &&
@@ -176,7 +183,7 @@ export default function ChatRoute() {
       conversationId !== Constants.SEARCH &&
       (!hasSetConversation.current || existingConvoNeedsInit || routeState.pending),
   });
-  const endpointsQuery = useGetEndpointsQuery({ enabled: isAuthenticated });
+  const endpointsQuery = useGetEndpointsQuery({ enabled: isAuthenticated, retry: false });
   const assistantListMap = useAssistantListMap();
   /** The map comes from Root's shared context (one mapping pass app-wide); the
    * select-less observer only tracks settle state. Only a loaded list may
@@ -186,7 +193,7 @@ export default function ChatRoute() {
   const agentsMap: TAgentsMap | undefined = useAgentsMapContext();
   const agentsQuery = useListAgentsQuery(
     { requiredPermission: PermissionBits.VIEW },
-    { enabled: isAuthenticated },
+    { enabled: isAuthenticated, retry: false },
   );
 
   const isTemporaryChat = isTemporaryConversation(conversation);
@@ -213,6 +220,7 @@ export default function ChatRoute() {
     if (
       !isAuthenticated ||
       roleLoadFailed ||
+      projectFailed ||
       startupQuery.isError ||
       endpointsQuery.isError ||
       modelsQuery.isError
@@ -381,6 +389,7 @@ export default function ChatRoute() {
     existingConvoNeedsInit,
     routeState.pending,
     roleLoadFailed,
+    projectFailed,
     startupQuery.isError,
     endpointsQuery.isError,
     modelsQuery.isError,
@@ -406,12 +415,14 @@ export default function ChatRoute() {
 
   const conversationFailed = initialConvoQuery.isError && !isNotFoundError(initialConvoQuery.error);
   const readFailed =
+    projectFailed ||
     roleLoadFailed ||
     startupQuery.isError ||
     endpointsQuery.isError ||
     modelsQuery.isError ||
     conversationFailed;
   const retryReads = () => {
+    if (projectFailed) void projectQuery.refetch();
     if (roleLoadFailed) retryRoles();
     if (startupQuery.isError) void startupQuery.refetch();
     if (endpointsQuery.isError) void endpointsQuery.refetch();
@@ -442,7 +453,10 @@ export default function ChatRoute() {
     endpointsQuery.data &&
     modelsQuery.data &&
     !modelsQuery.data.initial;
-  if (readFailed && (roleLoadFailed || !hasUsableConversation || conversationFailed))
+  if (
+    readFailed &&
+    (roleLoadFailed || projectFailed || !hasUsableConversation || conversationFailed)
+  )
     return readFailure;
 
   if (

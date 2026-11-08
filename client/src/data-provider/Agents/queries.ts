@@ -122,7 +122,12 @@ export const useListAgentsQuery = <TData = t.AgentListResponse>(
       refetchOnWindowFocus: true,
       refetchOnReconnect: true,
       refetchOnMount: true,
-      retry: retryTransientQuery,
+      retry: (failureCount, error) => {
+        if (error instanceof Error && 'code' in error && error.code === 'ECONNABORTED') {
+          return false;
+        }
+        return retryTransientQuery(failureCount, error);
+      },
       ...config,
       enabled: config?.enabled !== undefined ? config.enabled && enabled : enabled,
     },

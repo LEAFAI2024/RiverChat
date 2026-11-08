@@ -178,6 +178,7 @@ export const useGetModelsQuery = (
   config?: UseQueryOptions<t.TModelsConfig>,
 ): QueryObserverResult<t.TModelsConfig> => {
   return useQuery<t.TModelsConfig>([QueryKeys.models], () => dataService.getModels(), {
+    retry: false,
     initialData: initialModelsConfig,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
