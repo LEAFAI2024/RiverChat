@@ -5,8 +5,15 @@ const {
   PrincipalType,
   ResourceType,
   PermissionBits,
+  SystemRoles,
 } = require('librechat-data-provider');
-const { createAgentAdminPermissionAccess, isAgentPermissionsAdmin } = require('@librechat/api');
+const { SystemCapabilities } = require('@librechat/data-schemas');
+const {
+  createAgentAdminPermissionAccess,
+  createLeafAgentAdminScope,
+  createLeafAgentViewerGuard,
+  isAgentPermissionsAdmin,
+} = require('@librechat/api');
 const {
   getUserEffectivePermissions,
   getAllEffectivePermissions,
@@ -27,6 +34,8 @@ const {
   configMiddleware,
 } = require('~/server/middleware');
 const { checkPeoplePickerAccess } = require('~/server/middleware/checkPeoplePickerAccess');
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
+const leaf = require('~/server/services/leaf');
 const db = require('~/models');
 const { findMCPServerByObjectId, getSkillById } = db;
 
@@ -123,6 +132,25 @@ const checkResourcePermissionAccess = (requiredPermission) =>
     },
   });
 
+const leafAgentAdminScope = createLeafAgentAdminScope({
+  deploymentTenant: leaf.agentAdminDeploymentTenant,
+  hasPlatformAccess: async (user) => {
+    const options = { platformOnly: true };
+    const [admin, manage] = await Promise.all([
+      hasCapability(user, SystemCapabilities.ACCESS_ADMIN, options),
+      hasCapability(user, SystemCapabilities.MANAGE_AGENTS, options),
+    ]);
+    return admin && manage;
+  },
+});
+const scopeLeafAgentAdmin = (req, res, next) => {
+  if (req.params.resourceType !== ResourceType.AGENT || req.user?.role !== SystemRoles.ADMIN) {
+    return next();
+  }
+  return leafAgentAdminScope(req, res, next);
+};
+const leafAgentViewerGuard = createLeafAgentViewerGuard({ findUser: db.findUser });
+
 const checkShareAccessUnlessAgentAdmin = (req, res, next) => {
   if (isAgentPermissionsAdmin(req)) {
     return next();
@@ -188,6 +216,7 @@ const rejectSharedLinkOwnerPermissionChanges = async (req, res, next) => {
  */
 router.get(
   '/:resourceType/:resourceId',
+  scopeLeafAgentAdmin,
   checkResourcePermissionAccess(PermissionBits.SHARE),
   getResourcePermissions,
 );
@@ -200,7 +229,9 @@ router.get(
  */
 router.put(
   '/:resourceType/:resourceId',
+  scopeLeafAgentAdmin,
   checkResourcePermissionAccess(PermissionBits.SHARE),
+  leafAgentViewerGuard,
   checkShareAccessUnlessAgentAdmin,
   checkSharePublicAccess,
   rejectSharedLinkOwnerPermissionChanges,

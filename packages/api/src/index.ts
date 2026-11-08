@@ -169,6 +169,7 @@ export type {
 export { createVoiceBootstrapHandler } from './voice/bootstrap';
 export { createMasterAdminHandlers } from './leaf/login/masterAdmin';
 export { createLeafAgentAdminScope } from './leaf/login/agentAdminScope';
+export { createLeafAgentViewerGuard } from './leaf/login/agentViewerGuard';
 export { resolveLeafMasterAgent } from './agents/leafMaster';
 export type {
   DailyLogInput,

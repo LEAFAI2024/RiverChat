@@ -34,6 +34,7 @@ export function createLeafAgentAdminScope(deps: {
       const scopedUser = Object.create(user) as IUser;
       Object.defineProperty(scopedUser, 'tenantId', { value: tenant, enumerable: true });
       req.user = scopedUser as typeof req.user;
+      res.locals.leafDeploymentAgentAdmin = true;
       tenantStorage.run({ ...tenantStorage.getStore(), tenantId: tenant }, next);
     } catch {
       res.sendStatus(503);

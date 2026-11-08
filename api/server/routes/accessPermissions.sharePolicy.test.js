@@ -2,6 +2,12 @@ jest.mock('~/models', () => ({
   getRoleByName: jest.fn(),
   findMCPServerByObjectId: jest.fn(),
   getSkillById: jest.fn(),
+  getAgent: jest.fn(),
+  findUser: jest.fn(),
+}));
+
+jest.mock('~/server/services/leaf', () => ({
+  agentAdminDeploymentTenant: jest.fn(() => null),
 }));
 
 jest.mock('~/server/middleware', () => ({
@@ -50,6 +56,10 @@ const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { canAccessResource } = require('~/server/middleware');
 const accessPermissionsRouter = require('./accessPermissions');
 const { getRoleByName } = require('~/models');
+const { getAgent } = require('~/models');
+const { findUser } = require('~/models');
+const leaf = require('~/server/services/leaf');
+const { tenantStorage } = require('@librechat/data-schemas');
 
 describe('Access permissions share policy', () => {
   let app;
@@ -148,14 +158,73 @@ describe('Access permissions share policy', () => {
       mongoose.models.SharedLink = { findById: mockSharedLinkFindById };
     }
     hasCapability.mockResolvedValue(false);
+    leaf.agentAdminDeploymentTenant.mockReturnValue(null);
 
     app = express();
     app.use(express.json());
     app.use((req, _res, next) => {
-      req.user = { id: 'skill-owner', role: SystemRoles.USER };
+      req.user = {
+        id: 'skill-owner',
+        role: req.get('x-platform-admin') ? SystemRoles.ADMIN : SystemRoles.USER,
+        ...(req.get('x-tenant') ? { tenantId: req.get('x-tenant') } : {}),
+      };
       next();
     });
     app.use('/api/permissions', accessPermissionsRouter);
+  });
+
+  it('scopes a platform admin Agent share to the configured tenant and retains existing checks', async () => {
+    leaf.agentAdminDeploymentTenant.mockReturnValue('tenant-a');
+    hasCapability.mockResolvedValue(true);
+    getAgent.mockResolvedValue({ _id: resourceId });
+    findUser.mockResolvedValue({ _id: resourceId });
+    updateResourcePermissions.mockImplementationOnce((req, res) =>
+      res.json({
+        userTenant: req.user.tenantId,
+        storageTenant: tenantStorage.getStore()?.tenantId,
+      }),
+    );
+    const response = await request(app)
+      .put(`/api/permissions/${ResourceType.AGENT}/${resourceId}`)
+      .set('x-platform-admin', 'yes')
+      .send({
+        updated: [
+          { type: PrincipalType.USER, id: resourceId, accessRoleId: AccessRoleIds.AGENT_VIEWER },
+        ],
+        removed: [],
+      });
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ userTenant: 'tenant-a', storageTenant: 'tenant-a' });
+    expect(getAgent).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant-a' }), '_id');
+    expect(findUser).toHaveBeenCalledWith({ _id: resourceId, tenantId: 'tenant-a' });
+    expect(hasCapability).toHaveBeenCalledWith(expect.anything(), 'manage:agents', {
+      platformOnly: true,
+    });
+  });
+
+  it('does not grant a viewer outside the deployment tenant', async () => {
+    leaf.agentAdminDeploymentTenant.mockReturnValue('tenant-a');
+    hasCapability.mockResolvedValue(true);
+    getAgent.mockResolvedValue({ _id: resourceId });
+    findUser.mockResolvedValue(null);
+    await request(app)
+      .put(`/api/permissions/${ResourceType.AGENT}/${resourceId}`)
+      .set('x-platform-admin', 'yes')
+      .send({ updated: [{ type: 'user', id: resourceId, accessRoleId: 'agent_viewer' }] })
+      .expect(404);
+    expect(updateResourcePermissions).not.toHaveBeenCalled();
+  });
+
+  it('rejects a tenantless admin without platform management authority before reading the Agent', async () => {
+    leaf.agentAdminDeploymentTenant.mockReturnValue('tenant-a');
+    hasCapability.mockResolvedValue(false);
+    const response = await request(app)
+      .put(`/api/permissions/${ResourceType.AGENT}/${resourceId}`)
+      .set('x-platform-admin', 'yes')
+      .send({ updated: [], removed: [] });
+    expect(response.status).toBe(403);
+    expect(getAgent).not.toHaveBeenCalled();
+    expect(updateResourcePermissions).not.toHaveBeenCalled();
   });
 
   afterAll(() => {
