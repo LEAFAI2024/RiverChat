@@ -3,6 +3,7 @@ import { getActiveRouteLinkId } from './route';
 it.each([
   ['/email', 'leaf-email'],
   ['/email/', 'leaf-email'],
+  ['/files', 'filex-files'],
   ['/nextcloud/files', 'nextcloud-files'],
   ['/nextcloud/calendar', 'nextcloud-calendar'],
   ['/tasks/764/2061', 'leaf-tasks'],

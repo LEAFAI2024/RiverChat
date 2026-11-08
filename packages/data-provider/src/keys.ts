@@ -119,6 +119,7 @@ export enum QueryKeys {
   adminNextcloudFiles = 'adminNextcloudFiles',
   adminNextcloudFilesProjects = 'adminNextcloudFilesProjects',
   nextcloudFiles = 'nextcloudFiles',
+  filexFiles = 'filexFiles',
   conversationTags = 'conversationTags',
   health = 'health',
   userTerms = 'userTerms',

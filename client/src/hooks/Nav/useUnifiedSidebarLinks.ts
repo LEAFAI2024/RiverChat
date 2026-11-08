@@ -145,6 +145,13 @@ export default function useUnifiedSidebarLinks() {
       ...(hasNextcloudFilesAccess && canReadNextcloudFiles
         ? [
             {
+              title: 'com_ui_filex_files',
+              label: '',
+              icon: Files,
+              id: 'filex-files',
+              onClick: () => navigate('/files'),
+            } satisfies NavLink,
+            {
               title: 'com_ui_nextcloud_files',
               label: '',
               icon: Files,

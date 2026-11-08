@@ -18,3 +18,5 @@ export { createNextcloudFilesHandlers, resolveNextcloudFilesConfig } from './nex
 export * from './login';
 export { rejectUnsupportedLeafGeneration } from './login/guards';
 export * from './whatsapp-company-lines';
+
+export { createFilexHandlers } from './filex';

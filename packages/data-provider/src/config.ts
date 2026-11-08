@@ -2661,7 +2661,10 @@ export const traceViewerDefaults = {
 } as const;
 
 type TraceViewerLimitField =
-  'maxRecords' | 'maxContentLength' | 'requestsPerMinute' | 'requestTimeoutMs';
+  | 'maxRecords'
+  | 'maxContentLength'
+  | 'requestsPerMinute'
+  | 'requestTimeoutMs';
 
 /** Inclusive bounds for the numeric `interface.traceViewer` fields. */
 export const traceViewerLimits: Readonly<
@@ -4350,6 +4353,80 @@ export const configSchema = z.object({
     })
     .strict()
     .default({}),
+  /** Read-only FileX folder bindings; credentials remain on the server. */
+  filex: z
+    .object({
+      requestTimeoutMs: z.number().int().min(1_000).max(60_000).default(15_000),
+      maxDirectoryResponseBytes: z.number().int().min(65_536).max(8_388_608).default(2_097_152),
+      maxFileBytes: z.number().int().min(65_536).max(52_428_800).default(10_485_760),
+      allowedAddresses: z.array(z.string()).default([]),
+      resources: z
+        .array(
+          z
+            .object({
+              id: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+              revision: z.number().int().positive(),
+              tenantId: z.string().min(1),
+              groupId: z.string().regex(/^[1-9]\d{0,15}$/),
+              serverUrl: z.string().url(),
+              realm: z.string().min(1),
+              rootPath: z.string().min(1),
+              displayName: z.string().min(1),
+              identities: z
+                .array(
+                  z
+                    .object({
+                      riverUserId: z.string().min(1),
+                      filexUserId: z.number().int().positive().safe(),
+                      tokenEnv: z.string().regex(/^FILEX_[A-Z0-9_]+$/),
+                    })
+                    .strict(),
+                )
+                .min(1)
+                .superRefine((identities, ctx) => {
+                  if (
+                    new Set(identities.map((identity) => identity.riverUserId)).size !==
+                      identities.length ||
+                    new Set(identities.map((identity) => identity.filexUserId)).size !==
+                      identities.length ||
+                    new Set(identities.map((identity) => identity.tokenEnv)).size !==
+                      identities.length
+                  )
+                    ctx.addIssue({
+                      code: z.ZodIssueCode.custom,
+                      message: 'Duplicate FileX user binding',
+                    });
+                }),
+            })
+            .strict(),
+        )
+        .default([]),
+    })
+    .strict()
+    .superRefine((config, ctx) => {
+      const ids = new Set<string>();
+      const groups = new Set<string>();
+      const companies = new Set<string>();
+      for (const resource of config.resources) {
+        const group = JSON.stringify([resource.tenantId, resource.groupId]);
+        if (!z.string().url().safeParse(resource.serverUrl).success) continue;
+        const url = new URL(resource.serverUrl);
+        const company = JSON.stringify([
+          url.origin,
+          url.pathname.replace(/\/+$/, ''),
+          resource.realm,
+        ]);
+        if (ids.has(resource.id) || groups.has(group) || companies.has(company))
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'FileX resources require unique IDs, tenant/group bindings and company realms',
+          });
+        ids.add(resource.id);
+        groups.add(group);
+        companies.add(company);
+      }
+    })
+    .default({}),
   secureImageLinks: z.boolean().optional(),
   imageOutputType: z.nativeEnum(EImageOutputType).default(EImageOutputType.PNG),
   conversationList: conversationListConfigSchema.default(() =>
@@ -5916,7 +5993,7 @@ export type TSpecialVarLabel = `com_ui_special_var_${keyof typeof specialVariabl
  * Does not infer or default any endpoint type when absent.
  */
 export function getEndpointField<
-  K extends (TConfig[keyof TConfig] extends never ? never : keyof TConfig),
+  K extends TConfig[keyof TConfig] extends never ? never : keyof TConfig,
 >(
   endpointsConfig: TEndpointsConfig | undefined | null,
   endpoint: EModelEndpoint | string | null | undefined,

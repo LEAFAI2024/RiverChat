@@ -63,13 +63,19 @@ jest.mock(
   { virtual: true },
 );
 jest.mock('librechat-data-provider', () => ({
+  QueryKeys: { filexFiles: 'filexFiles' },
   PermissionTypes: { NEXTCLOUD_FILES: 'NEXTCLOUD_FILES' },
   Permissions: { USE: 'USE', READ: 'READ' },
   DynamicQueryKeys: {
     nextcloudFiles: (...parts: string[]) => ['files', ...parts],
     nextcloudFileContent: (...parts: string[]) => ['content', ...parts],
   },
-  dataService: { listNextcloudFiles: jest.fn(), getNextcloudFileContent: jest.fn() },
+  dataService: {
+    listNextcloudFiles: jest.fn(),
+    getNextcloudFileContent: jest.fn(),
+    listFilexFiles: jest.fn(),
+    getFilexFileContent: jest.fn(),
+  },
 }));
 jest.mock('@librechat/client', () => {
   const React = jest.requireActual('react');
@@ -290,4 +296,56 @@ it('removes a selected file when a refreshed list identifies a different resourc
   client.setQueryData(['files', 'u1', '764', ''], previous);
   view.rerender(tree());
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('uses FileX listing and content endpoints without falling back to Nextcloud', async () => {
+  jest.mocked(dataService.listFilexFiles).mockResolvedValue({
+    resource: { id: 'filex-764:1', projectId: '764', displayName: 'FileX documents' },
+    path: '',
+    entries: [
+      {
+        name: 'Evidence.txt',
+        path: 'Evidence.txt',
+        directory: false,
+        contentType: 'text/plain',
+        unsupported: false,
+        size: 4,
+        modified: null,
+      },
+    ],
+  });
+  jest
+    .mocked(dataService.getFilexFileContent)
+    .mockImplementation(() => new Promise(() => undefined));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <FilesWorkspace provider="filex" />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Evidence.txt' }));
+  await waitFor(() =>
+    expect(dataService.getFilexFileContent).toHaveBeenCalledWith(
+      '764',
+      'Evidence.txt',
+      'filex-764:1',
+      expect.any(AbortSignal),
+    ),
+  );
+  expect(dataService.listNextcloudFiles).not.toHaveBeenCalled();
+  expect(dataService.getNextcloudFileContent).not.toHaveBeenCalled();
+});
+
+it('shows an unconfigured FileX binding as an error without using Nextcloud', async () => {
+  jest
+    .mocked(dataService.listFilexFiles)
+    .mockRejectedValue({ response: { data: { error_code: 'FILEX_RESOURCE_UNASSIGNED' } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <FilesWorkspace provider="filex" />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_filex_unassigned');
+  expect(dataService.listNextcloudFiles).not.toHaveBeenCalled();
 });

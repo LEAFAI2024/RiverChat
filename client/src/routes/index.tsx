@@ -160,6 +160,7 @@ export const router = createBrowserRouter(
                   path: 'nextcloud/files',
                   element: <FilesPage />,
                 },
+                { path: 'files', element: <FilesPage /> },
                 {
                   path: 'nextcloud/calendar',
                   element: <CalendarPage />,

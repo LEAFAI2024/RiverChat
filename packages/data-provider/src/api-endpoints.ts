@@ -846,3 +846,8 @@ export const graphToken = (scopes: string) =>
   `${BASE_URL}/api/auth/graph-token?scopes=${encodeURIComponent(scopes)}`;
 
 export const resetToolApprovalGrants = (): string => `${BASE_URL}/api/agents/tools/approvals/reset`;
+
+export const filexEntries = (projectId: string, path: string) =>
+  `${BASE_URL}/api/filex/entries?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}`;
+export const filexContent = (projectId: string, path: string, resourceId: string) =>
+  `${BASE_URL}/api/filex/content?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}&resourceId=${encodeURIComponent(resourceId)}`;

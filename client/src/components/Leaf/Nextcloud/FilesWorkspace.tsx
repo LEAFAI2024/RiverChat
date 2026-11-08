@@ -5,6 +5,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Files, Folder, RefreshCw, Search } from 'lucide-react';
 import {
   DynamicQueryKeys,
+  QueryKeys,
   PermissionTypes,
   Permissions,
   dataService,
@@ -20,6 +21,10 @@ import Preview from './Preview';
 function errorMessage(error: unknown): TranslationKeys {
   const code = (error as { response?: { data?: { error_code?: string } } })?.response?.data
     ?.error_code;
+  if (code === 'FILEX_IDENTITY_UNASSIGNED') return 'com_ui_filex_identity_unassigned';
+  if (code === 'FILEX_RESOURCE_UNASSIGNED') return 'com_ui_filex_unassigned';
+  if (code === 'FILEX_UNAVAILABLE' || code === 'FILEX_READ_FAILED')
+    return 'com_ui_filex_unavailable';
   if (code === 'NEXTCLOUD_FILES_RESOURCE_UNASSIGNED') return 'com_ui_nextcloud_files_unassigned';
   if (code === 'NEXTCLOUD_FILES_PROJECT_ACCESS_DENIED')
     return 'com_ui_nextcloud_group_access_denied';
@@ -89,7 +94,11 @@ function FileRow({
   );
 }
 
-export default function FilesWorkspace() {
+export default function FilesWorkspace({
+  provider = 'nextcloud',
+}: {
+  provider?: 'nextcloud' | 'filex';
+}) {
   const localize = useLocalize();
   const { user, roles, roleLoadFailed, retryRoles } = useAuthContext();
   const [searchParams] = useSearchParams();
@@ -124,13 +133,17 @@ export default function FilesWorkspace() {
   useEffect(() => {
     setPath('');
     setSearch('');
-  }, [activeProjectId, user?.id]);
+  }, [activeProjectId, user?.id, provider]);
 
   const fileQuery = useQuery(
-    DynamicQueryKeys.nextcloudFiles(user?.id ?? '', activeProjectId ?? '', path),
+    provider === 'filex'
+      ? [QueryKeys.filexFiles, user?.id, activeProjectId, path]
+      : DynamicQueryKeys.nextcloudFiles(user?.id ?? '', activeProjectId ?? '', path),
     () => {
       if (!activeProjectId) throw new Error('NEXTCLOUD_FILES_PROJECT_REQUIRED');
-      return dataService.listNextcloudFiles(activeProjectId, path);
+      return provider === 'filex'
+        ? dataService.listFilexFiles(activeProjectId, path)
+        : dataService.listNextcloudFiles(activeProjectId, path);
     },
     {
       enabled:
@@ -145,6 +158,7 @@ export default function FilesWorkspace() {
   useEffect(() => {
     setSelection(null);
   }, [
+    provider,
     user?.id,
     activeProjectId,
     fileQuery.data?.resource.id,
@@ -322,8 +336,9 @@ export default function FilesWorkspace() {
         selection.projectId === activeProjectId &&
         selection.resourceId === fileQuery.data?.resource.id && (
           <Preview
-            key={`${selection.userId}:${selection.projectId}:${selection.resourceId}:${selection.path}`}
+            key={`${provider}:${selection.userId}:${selection.projectId}:${selection.resourceId}:${selection.path}`}
             selection={selection}
+            provider={provider}
             onClose={() => setSelection(null)}
           />
         )}

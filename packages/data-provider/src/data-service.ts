@@ -2551,3 +2551,19 @@ export function revokeScheduleMCPConsent(id: string, expectedRevision: string): 
     data: { expectedRevision },
   });
 }
+
+export function listFilexFiles(projectId: string, path = ''): Promise<NextcloudFilesPage> {
+  return request.get(endpoints.filexEntries(projectId, path));
+}
+export function getFilexFileContent(
+  projectId: string,
+  path: string,
+  resourceId: string,
+  signal?: AbortSignal,
+): Promise<AxiosResponse<Blob>> {
+  return request.getResponse(endpoints.filexContent(projectId, path, resourceId), {
+    signal,
+    responseType: 'blob',
+    headers: { Accept: '*/*' },
+  });
+}

@@ -11,6 +11,11 @@ import useHasAccess from '~/hooks/Roles/useHasAccess';
 import FilesWorkspace from './FilesWorkspace';
 
 const appByPath = {
+  '/files': {
+    titleKey: 'com_ui_filex_files',
+    permissionType: PermissionTypes.NEXTCLOUD_FILES,
+    icon: Files,
+  },
   '/nextcloud/files': {
     titleKey: 'com_ui_nextcloud_files',
     urlKey: 'filesUrl',
@@ -61,7 +66,8 @@ export default function NextcloudWorkspace({
   const permissionType = app?.permissionType ?? PermissionTypes.NEXTCLOUD_FILES;
   const canUse = useHasAccess({ permissionType, permission: Permissions.USE });
   const canRead = useHasAccess({ permissionType, permission: Permissions.READ });
-  const configuredUrl = app ? startupConfig?.interface?.nextcloud?.[app.urlKey] : undefined;
+  const configuredUrl =
+    app && 'urlKey' in app ? startupConfig?.interface?.nextcloud?.[app.urlKey] : undefined;
 
   if (!app) {
     return null;
@@ -100,7 +106,9 @@ export default function NextcloudWorkspace({
     return (
       <main className="flex h-full min-h-0 flex-col">
         <WorkspaceHeader title={app.titleKey} icon={AppIcon} localize={localize} />
-        <FilesWorkspace />
+        <FilesWorkspace
+          provider={location.pathname.replace(/\/+$/, '') === '/files' ? 'filex' : 'nextcloud'}
+        />
       </main>
     );
   }

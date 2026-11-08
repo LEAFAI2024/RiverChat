@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useQuery } from '@tanstack/react-query';
-import { dataService, DynamicQueryKeys } from 'librechat-data-provider';
+import { dataService, DynamicQueryKeys, QueryKeys } from 'librechat-data-provider';
 import {
   Alert,
   Button,
@@ -33,26 +33,34 @@ export type FileSelection = {
 export default function Preview({
   selection,
   onClose,
+  provider = 'nextcloud',
 }: {
   selection: FileSelection;
+  provider?: 'nextcloud' | 'filex';
   onClose: () => void;
 }) {
   const localize = useLocalize();
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const content = useQuery(
-    DynamicQueryKeys.nextcloudFileContent(
-      selection.userId,
-      selection.projectId,
-      selection.resourceId,
-      selection.path,
-    ),
+    provider === 'filex'
+      ? [
+          QueryKeys.filexFiles,
+          'content',
+          selection.userId,
+          selection.projectId,
+          selection.resourceId,
+          selection.path,
+        ]
+      : DynamicQueryKeys.nextcloudFileContent(
+          selection.userId,
+          selection.projectId,
+          selection.resourceId,
+          selection.path,
+        ),
     async ({ signal }) => {
-      const response = await dataService.getNextcloudFileContent(
-        selection.projectId,
-        selection.path,
-        selection.resourceId,
-        signal,
-      );
+      const response = await (
+        provider === 'filex' ? dataService.getFilexFileContent : dataService.getNextcloudFileContent
+      )(selection.projectId, selection.path, selection.resourceId, signal);
       return response.data;
     },
     { retry: false, cacheTime: 0, refetchOnWindowFocus: false },

@@ -297,3 +297,16 @@ it('opens Work Orders and retains the current detail route when already there', 
   result.current.find(({ id }) => id === 'leaf-work-orders')?.onClick?.();
   expect(mockNavigate).not.toHaveBeenCalled();
 });
+
+it('opens the new FileX entry only with Files read access', () => {
+  const auth = authFor('MANAGER');
+  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_FILES] = { USE: true, READ: true };
+  mockAuthContext.mockReturnValue(auth);
+  const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
+  result.current.find(({ id }) => id === 'filex-files')?.onClick?.();
+  expect(mockNavigate).toHaveBeenCalledWith('/files');
+  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_FILES] = { USE: true, READ: false };
+  mockAuthContext.mockReturnValue({ ...auth });
+  rerender();
+  expect(result.current.map(({ id }) => id)).not.toContain('filex-files');
+});
