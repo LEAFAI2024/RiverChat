@@ -11,6 +11,20 @@ describe('isolated PostgreSQL test database guard', () => {
     expect(getIsolatedPostgresTestDatabaseURL(url)).toBe(url);
   });
 
+  it('accepts the explicitly configured task-owned port', () => {
+    const url = 'postgres://leaf_test:synthetic@127.0.0.1:55440/leaf_foundation_test';
+
+    expect(getIsolatedPostgresTestDatabaseURL(url, '55440')).toBe(url);
+  });
+
+  it('rejects the default port when a different task-owned port is configured', () => {
+    const url = 'postgres://leaf_test:synthetic@127.0.0.1:55439/leaf_foundation_test';
+
+    expect(() => getIsolatedPostgresTestDatabaseURL(url, '55440')).toThrow(
+      'ONLY_OWNED_ISOLATED_DATABASE_ALLOWED',
+    );
+  });
+
   it.each([
     'postgres://leaf_test:synthetic@example.com:55439/leaf_foundation_test',
     'postgres://leaf_test:synthetic@127.0.0.1:5432/leaf_foundation_test',

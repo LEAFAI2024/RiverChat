@@ -6,7 +6,7 @@ import { LeafCompanyFormSync } from './system-sync';
 import { LeafCompanyFormClient } from './client';
 
 const enabled = process.env.LEAF_COMPANY_FORM_PG_TEST === '1';
-const databaseUrl = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL);
+const databaseUrl = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL, '55440');
 if (enabled && !databaseUrl) throw new Error('LEAF_TEST_DATABASE_URL_REQUIRED');
 const integration = enabled ? describe : describe.skip;
 
@@ -161,6 +161,8 @@ integration('Wiki company form sync in isolated PostgreSQL', () => {
     );
     initialized = true;
     await sync.bootstrap();
+    await pool.query('DROP VIEW IF EXISTS leaf_foundation.company_profile_details');
+    await pool.query('DROP VIEW IF EXISTS leaf_foundation.company_operating_hours');
     await pool.query(`ALTER TABLE leaf_foundation.application_form_catalog
       DROP COLUMN form_group_id`);
     await pool.query(`ALTER TABLE leaf_foundation.application_forms
@@ -174,6 +176,10 @@ integration('Wiki company form sync in isolated PostgreSQL', () => {
     try {
       if (initialized) {
         for (const table of [
+          'company_operating_hour_records',
+          'vendor_staff_contacts',
+          'vendor_company_registrations',
+          'company_profiles',
           'application_form_submissions',
           'application_forms',
           'application_form_catalog',
@@ -234,10 +240,8 @@ integration('Wiki company form sync in isolated PostgreSQL', () => {
       ]),
     );
     const otherTenant = new LeafCompanyFormSync(pool, `${tenantId}-other`, source as never);
-    await expect(otherTenant.exportForSql('764')).resolves.toMatchObject({
-      catalog: [],
-      forms: [],
-      rows: [],
+    await expect(otherTenant.exportForSql('764')).rejects.toMatchObject({
+      code: 'WIKI_FORM_READ_NOT_VERIFIED',
     });
   });
 
@@ -245,16 +249,9 @@ integration('Wiki company form sync in isolated PostgreSQL', () => {
     currentSnapshot = snapshot('complete', 'invalid-complete');
     await expect(sync.syncGroup('764')).resolves.toBe('failed');
 
-    const exported = await sync.exportForSql('764');
-    expect(exported.rows).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          submissionId: 'vendor-submission-1',
-          dataJson: JSON.stringify({ staff_name: 'Updated Staff Name' }),
-        }),
-      ]),
-    );
-    expect(exported.rows).toHaveLength(2);
+    await expect(sync.exportForSql('764')).rejects.toMatchObject({
+      code: 'WIKI_FORM_READ_NOT_VERIFIED',
+    });
   });
 
   test('rolls back upserts and earlier cleanup when submission cleanup fails', async () => {
@@ -283,17 +280,9 @@ integration('Wiki company form sync in isolated PostgreSQL', () => {
       await pool.query(`DROP FUNCTION IF EXISTS leaf_foundation.${functionName}()`);
     }
 
-    const exported = await sync.exportForSql('764');
-    expect(exported.forms.map(({ formId }) => formId)).toEqual(['vendor-form']);
-    expect(exported.rows).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          submissionId: 'vendor-submission-1',
-          dataJson: JSON.stringify({ staff_name: 'Original Staff Name' }),
-        }),
-        expect.objectContaining({ submissionId: 'vendor-submission-2' }),
-      ]),
-    );
+    await expect(sync.exportForSql('764')).rejects.toMatchObject({
+      code: 'WIKI_FORM_READ_NOT_VERIFIED',
+    });
   });
 
   test('stores Group 764 rows with an unknown source owner and blocks unverified export', async () => {
@@ -336,6 +325,7 @@ integration('Wiki company form sync in isolated PostgreSQL', () => {
           thread_id: 'vendor-thread',
           form_id: 'vendor-form',
           label: 'Vendor Staff Registration Form',
+          visible_to_roles: [],
           submission_count: 1,
         };
         const responses: Record<string, unknown> = {

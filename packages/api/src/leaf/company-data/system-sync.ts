@@ -1,9 +1,5 @@
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
-import type {
-  ApplicationFormContact,
-  ApplicationFormContactsSnapshot,
-} from 'librechat-data-provider';
 import type { Pool, PoolClient } from 'pg';
 import type {
   CompanyFormCatalogEntry,
@@ -22,6 +18,33 @@ const groupIdSchema = z
 const retryIntervalMs = 5 * 60 * 1000;
 const syncIntervalMs = 12 * 60 * 60 * 1000;
 const formKindSchema = z.enum(['business_operating_hours', 'vendor_registration']);
+type CompanyFormContactSourceKind =
+  | 'company_profile_primary'
+  | 'company_profile_alternate'
+  | 'vendor_staff_registration';
+type CompanyFormContactRecordStatus = 'submitted' | 'preview';
+interface CompanyFormContact {
+  groupId: string;
+  submissionId: string;
+  sourceKind: CompanyFormContactSourceKind;
+  recordStatus: CompanyFormContactRecordStatus;
+  companyName?: string;
+  contactName?: string;
+  role?: string;
+  position?: string;
+  phone?: string;
+  email?: string;
+  jobScope?: string;
+  registerDate?: string;
+  submittedAt: string;
+  sourceReadAt: string;
+}
+interface CompanyFormContactsSnapshot {
+  groupId: string;
+  sourceCompleteness: 'complete' | 'not_established';
+  sourceReadAt: string | null;
+  items: CompanyFormContact[];
+}
 
 function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex');
@@ -1040,13 +1063,13 @@ export class LeafCompanyFormSync {
     }
   }
 
-  async exportContacts(groupId: string, db: PoolClient): Promise<ApplicationFormContactsSnapshot> {
+  async exportContacts(groupId: string, db: PoolClient): Promise<CompanyFormContactsSnapshot> {
     if (!groupIdSchema.safeParse(groupId).success) throw new FoundationError('INVALID_WIKI_GROUP');
     const result = await db.query<{
       group_id: string;
       submission_id: string;
-      source_kind: ApplicationFormContact['sourceKind'];
-      record_status: NonNullable<ApplicationFormContact['recordStatus']>;
+      source_kind: CompanyFormContactSourceKind;
+      record_status: CompanyFormContactRecordStatus;
       company_name: string | null;
       contact_name: string | null;
       role: string | null;
@@ -1067,7 +1090,7 @@ export class LeafCompanyFormSync {
       [this.tenantId, groupId],
     );
     if (result.rows.length > 500) throw new FoundationError('COMPANY_FORM_CONTACTS_TOO_MANY');
-    const items: ApplicationFormContact[] = result.rows.map((row) => {
+    const items: CompanyFormContact[] = result.rows.map((row) => {
       const submittedAt = isoTimestamp(row.submitted_at);
       const sourceReadAt = isoTimestamp(row.source_read_at);
       if (
@@ -1112,6 +1135,13 @@ export class LeafCompanyFormSync {
     sourceCompleteness: 'complete' | 'not_established';
   }> {
     if (!groupIdSchema.safeParse(groupId).success) throw new FoundationError('INVALID_WIKI_GROUP');
+    const sync = await this.syncStatus(groupId, db);
+    if (
+      sync.lastAttemptStatus === null ||
+      sync.lastAttemptStatus === 'running' ||
+      sync.lastAttemptStatus === 'failed'
+    )
+      throw new FoundationError('WIKI_FORM_READ_NOT_VERIFIED');
     const catalogResult = await db.query<{
       group_id: string;
       form_group_id: string | null;
@@ -1175,6 +1205,8 @@ export class LeafCompanyFormSync {
        ORDER BY title,form_id`,
       [this.tenantId, groupId],
     );
+    if (formsResult.rows.some((row) => row.form_group_id === null))
+      throw new FoundationError('WIKI_FORM_VISIBILITY_NOT_VERIFIED');
     const forms: CompanyFormDefinition[] = formsResult.rows.map((row) => {
       const kind = formKindSchema.safeParse(row.form_kind);
       const sourceReadAt = isoTimestamp(row.source_read_at);
@@ -1304,7 +1336,6 @@ export class LeafCompanyFormSync {
         sourceReadAt,
       };
     });
-    const sync = await this.syncStatus(groupId, db);
     if (
       sync.sourceCompleteness === 'complete' &&
       forms.some(

@@ -434,6 +434,19 @@ describe('system-owned Wiki application form sync', () => {
       .mockResolvedValueOnce({
         rows: [
           {
+            status: 'completed',
+            source_completeness: 'not_established',
+            form_count: 1,
+            submission_count: 1,
+            started_at: sourceTime,
+            finished_at: sourceTime,
+            last_completed_at: sourceTime,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
             group_id: '764',
             form_group_id: '764',
             thread_id: 'vendor-thread',
@@ -527,6 +540,19 @@ describe('system-owned Wiki application form sync', () => {
       .mockResolvedValueOnce({
         rows: [
           {
+            status: 'completed',
+            source_completeness: 'complete',
+            form_count: 1,
+            submission_count: 1,
+            started_at: new Date(observedAt),
+            finished_at: new Date(observedAt),
+            last_completed_at: new Date(observedAt),
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
             group_id: '764',
             form_group_id: '764',
             thread_id: 'hours-thread',
@@ -581,7 +607,7 @@ describe('system-owned Wiki application form sync', () => {
     await expect(sync.exportForSql('764')).rejects.toMatchObject({
       code: 'INVALID_STORED_WIKI_FORM',
     });
-    expect(query).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledTimes(4);
     expect(submissionHash).not.toBe('incorrect-hash');
   });
 });

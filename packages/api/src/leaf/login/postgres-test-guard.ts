@@ -6,7 +6,10 @@ const isolatedDatabase = {
   username: 'leaf_test',
 };
 
-export function getIsolatedPostgresTestDatabaseURL(value?: string): string | undefined {
+export function getIsolatedPostgresTestDatabaseURL(
+  value?: string,
+  port = isolatedDatabase.port,
+): string | undefined {
   if (!value) return;
 
   let url: URL;
@@ -19,7 +22,7 @@ export function getIsolatedPostgresTestDatabaseURL(value?: string): string | und
   if (
     !isolatedDatabase.protocols.includes(url.protocol) ||
     !isolatedDatabase.hosts.includes(url.hostname) ||
-    url.port !== isolatedDatabase.port ||
+    url.port !== port ||
     url.pathname !== isolatedDatabase.database ||
     url.username !== isolatedDatabase.username ||
     url.search !== '' ||

@@ -287,21 +287,20 @@ export class LeafCompanyFormClient {
       if (!title || !threadId || !formId || formGroupId === undefined || count === undefined)
         throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
       const kind = title ? kindForTitle(title) : undefined;
-      const sourceRoleValues = Array.isArray(listed.visible_to_roles)
-        ? listed.visible_to_roles.map(sourceId)
-        : undefined;
-      const sourceRoleIds = sourceRoleValues?.filter(
-        (roleId): roleId is string => roleId !== undefined,
-      );
       // Wiki role IDs have no verified RiverChat mapping; deny by default. An empty
       // source list is not treated as public without a documented contract either.
-      if (
-        kind &&
-        (!sourceRoleValues ||
-          sourceRoleIds.length !== sourceRoleValues.length ||
-          !this.canReadSourceRoles(sourceRoleIds))
-      )
-        throw new FoundationError('WIKI_FORM_ROLE_ACCESS_UNVERIFIED');
+      if (kind) {
+        if (!Array.isArray(listed.visible_to_roles))
+          throw new FoundationError('WIKI_FORM_ROLE_ACCESS_UNVERIFIED');
+        const sourceRoleValues = listed.visible_to_roles.map(sourceId);
+        if (sourceRoleValues.some((roleId) => roleId === undefined))
+          throw new FoundationError('WIKI_FORM_ROLE_ACCESS_UNVERIFIED');
+        const sourceRoleIds = sourceRoleValues.filter(
+          (roleId): roleId is string => roleId !== undefined,
+        );
+        if (!this.canReadSourceRoles(sourceRoleIds))
+          throw new FoundationError('WIKI_FORM_ROLE_ACCESS_UNVERIFIED');
+      }
       const detailResponse = await this.call('sop_smartio_get_form', {
         thread_id: threadId,
         form_id: formId,
