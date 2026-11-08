@@ -170,6 +170,24 @@ describe('PinnedSection unified list', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('passes the displayed agent selection through the pinned list', () => {
+    mockFavoritesData.favorites = [{ agentId: 'staff' }, { agentId: 'operating' }];
+    mockFavoritesData.agentsMap = { staff: { id: 'staff' }, operating: { id: 'operating' } };
+    render(
+      <DndProvider backend={HTML5Backend}>
+        <PinnedSection conversations={[]} toggleNav={jest.fn()} activeAgentId="staff" />
+      </DndProvider>,
+    );
+    expect(FavoriteItem).toHaveBeenCalledWith(
+      expect.objectContaining({ item: { id: 'staff' }, isActive: true }),
+      expect.anything(),
+    );
+    expect(FavoriteItem).toHaveBeenCalledWith(
+      expect.objectContaining({ item: { id: 'operating' }, isActive: false }),
+      expect.anything(),
+    );
+  });
+
   it('renders favorites followed by pinned conversations in natural order', () => {
     mockFavoritesData.favorites = [{ model: 'gpt-4o', endpoint: 'openAI' }];
     renderSection([pinnedConvo('c1', 'Pinned Chat'), pinnedConvo('c2', 'Another Pin')]);

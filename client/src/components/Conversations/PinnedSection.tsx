@@ -213,6 +213,7 @@ const DraggablePinnedRow = ({
 };
 
 interface FavoriteRowProps {
+  activeAgentId?: string;
   favorite: Favorite;
   agentsMap: ReturnType<typeof useFavoritesData>['agentsMap'];
   specsMap: ReturnType<typeof useFavoritesData>['specsMap'];
@@ -228,6 +229,7 @@ interface FavoriteRowProps {
  *  still resolving, nothing if the agent or spec is gone (cleanup handles the
  *  latter asynchronously). */
 const FavoriteRow = ({
+  activeAgentId,
   favorite,
   agentsMap,
   specsMap,
@@ -250,6 +252,7 @@ const FavoriteRow = ({
       <FavoriteItem
         item={agent}
         type="agent"
+        isActive={activeAgentId === agent.id}
         onSelectEndpoint={onSelectEndpoint}
         onRemoveFocus={onRemoveFocus}
         keyShortcuts={keyShortcuts}
@@ -289,6 +292,7 @@ const FavoriteRow = ({
 };
 
 interface PinnedSectionProps {
+  activeAgentId?: string;
   conversations: TConversation[];
   toggleNav: () => void;
   isSmallScreen?: boolean;
@@ -308,6 +312,7 @@ interface PinnedSectionProps {
  *  the section opens with the same collapse motion as the Projects section
  *  above it. */
 const PinnedSection = ({
+  activeAgentId,
   conversations,
   toggleNav,
   isSmallScreen,
@@ -802,6 +807,7 @@ const PinnedSection = ({
                     canDrag={orderLoaded}
                   >
                     <FavoriteRow
+                      activeAgentId={activeAgentId}
                       favorite={entry.favorite}
                       agentsMap={favoritesData.agentsMap}
                       specsMap={favoritesData.specsMap}

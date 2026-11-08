@@ -1,4 +1,31 @@
-import { resolveAssistantScopeTarget } from './assistantScope';
+import { resolveAssistantScopeTarget, selectedSpecialAgent } from './assistantScope';
+
+describe('selected Special Agent identity', () => {
+  const fixed = { conversationId: 'staff-room', agent_id: 'staff', leafFixedAssistant: true };
+  it('selects only a verified fixed conversation matching the displayed route', () => {
+    expect(selectedSpecialAgent('staff-room', fixed, 'master')).toBe('staff');
+    expect(selectedSpecialAgent('staff-room', fixed, null)).toBe('staff');
+    expect(selectedSpecialAgent('staff-room', fixed, 'new-master', 'staff-room')).toBeUndefined();
+    expect(selectedSpecialAgent('next-room', fixed, 'master')).toBeUndefined();
+    expect(selectedSpecialAgent('new', fixed, 'master')).toBeUndefined();
+    expect(selectedSpecialAgent(undefined, fixed, 'master')).toBeUndefined();
+  });
+  it('does not select a shortcut for an ordinary chat using the same agent', () => {
+    expect(
+      selectedSpecialAgent('staff-room', { ...fixed, leafFixedAssistant: false }, 'master'),
+    ).toBeUndefined();
+    expect(
+      selectedSpecialAgent('staff-room', { ...fixed, leafFixedAssistant: undefined }, 'master'),
+    ).toBeUndefined();
+  });
+  it('does not guess while identity is loading or select Master as a Special Agent', () => {
+    expect(selectedSpecialAgent('staff-room', undefined, 'master')).toBeUndefined();
+    expect(selectedSpecialAgent('staff-room', fixed, undefined)).toBeUndefined();
+    expect(
+      selectedSpecialAgent('staff-room', { ...fixed, agent_id: 'master' }, 'master'),
+    ).toBeUndefined();
+  });
+});
 
 it('waits for a reloaded conversation identity before selecting the target', async () => {
   let finish: (value: { conversationId: string; agent_id: string }) => void = () => {};

@@ -61,6 +61,15 @@ const baseSpec: TModelSpec = {
 };
 
 describe('FavoriteItem', () => {
+  it('highlights only the displayed selection and clears it on navigation', () => {
+    const { rerender } = render(<FavoriteItem type="agent" item={baseAgent} isActive />);
+    const row = screen.getByTestId('favorite-item');
+    expect(row).toHaveAttribute('aria-current', 'page');
+    expect(row).toHaveClass('bg-surface-nav-selected');
+    rerender(<FavoriteItem type="agent" item={baseAgent} />);
+    expect(row).not.toHaveAttribute('aria-current');
+    expect(row).not.toHaveClass('bg-surface-nav-selected');
+  });
   beforeEach(() => {
     jest.clearAllMocks();
   });

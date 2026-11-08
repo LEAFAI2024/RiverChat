@@ -125,6 +125,22 @@ function renderAssistant(
 }
 
 describe('PrimaryAssistant', () => {
+  it.each([false, true])('highlights the bound Master route (compact=%s)', (compact) => {
+    jest.spyOn(dataService, 'getConversationById').mockResolvedValue({
+      conversationId: 'master-id',
+    } as never);
+    renderAssistant(jest.fn(), undefined, compact, undefined, 'master-id', '/c/master-id');
+    const entry = screen.getByTestId('primary-assistant-entry');
+    expect(entry).toHaveAttribute('aria-current', 'page');
+    expect(entry).toHaveClass('bg-surface-nav-selected');
+  });
+
+  it.each(['/c/new', '/c/staff-room', '/'])('does not highlight Master at %s', (path) => {
+    renderAssistant(jest.fn(), undefined, false, undefined, 'master-id', path);
+    const entry = screen.getByTestId('primary-assistant-entry');
+    expect(entry).not.toHaveAttribute('aria-current');
+    expect(entry).not.toHaveClass('bg-surface-nav-selected');
+  });
   beforeEach(() => {
     mockAuthUser.provider = 'local';
     mockStartNewChat.mockClear();

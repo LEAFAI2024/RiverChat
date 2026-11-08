@@ -8,8 +8,8 @@ import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import UnpinButton from '~/components/Conversations/UnpinButton';
 import { useFavorites, useLocalize } from '~/hooks';
 import { NotificationSeverity } from '~/common';
+import { cn, renderAgentAvatar } from '~/utils';
 import LeafIcon from '~/components/LeafIcon';
-import { renderAgentAvatar } from '~/utils';
 
 type Kwargs = {
   model?: string;
@@ -19,6 +19,7 @@ type Kwargs = {
 };
 
 type FavoriteItemBaseProps = {
+  isActive?: boolean;
   onRemoveFocus?: () => void;
   /** Shortcuts an owning list handles for this row, declared here because this
    *  is the element that takes focus. */
@@ -50,7 +51,7 @@ type SpecFavoriteProps = FavoriteItemBaseProps & {
 type FavoriteItemProps = AgentFavoriteProps | ModelFavoriteProps | SpecFavoriteProps;
 
 export default function FavoriteItem(props: FavoriteItemProps) {
-  const { onRemoveFocus, keyShortcuts } = props;
+  const { onRemoveFocus, keyShortcuts, isActive = false } = props;
   const localize = useLocalize();
   const openSpecialAgent = useSpecialAgent();
   const { showToast } = useToastContext();
@@ -141,8 +142,14 @@ export default function FavoriteItem(props: FavoriteItemProps) {
       role="button"
       tabIndex={0}
       aria-label={ariaLabel}
+      aria-current={isActive ? 'page' : undefined}
       aria-keyshortcuts={keyShortcuts}
-      className="text-text-primary hover:bg-surface-nav-hover focus-visible:ring-text-primary group relative flex w-full cursor-pointer items-center justify-between rounded-lg p-2 text-sm outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
+      className={cn(
+        'text-text-primary focus-visible:ring-text-primary group relative flex w-full cursor-pointer items-center justify-between rounded-lg p-2 text-sm outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+        isActive
+          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:top-1 before:bottom-1 before:left-0 before:w-0.5 before:rounded-full'
+          : 'hover:bg-surface-nav-hover',
+      )}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       data-testid="favorite-item"

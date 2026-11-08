@@ -20,6 +20,10 @@ import {
   showProjectChatsAtom,
 } from '~/components/Conversations/chatFilters';
 import {
+  resolveAssistantScopeTarget,
+  selectedSpecialAgent,
+} from '~/data-provider/Leaf/assistantScope';
+import {
   useLocalize,
   useAuthContext,
   useLocalStorage,
@@ -27,7 +31,6 @@ import {
   useScrollFade,
 } from '~/hooks';
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
-import { resolveAssistantScopeTarget } from '~/data-provider/Leaf/assistantScope';
 import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { masterConversationKey } from '~/data-provider/Leaf/masterBootstrap';
 import PrimaryAssistant from '~/components/UnifiedSidebar/PrimaryAssistant';
@@ -318,6 +321,12 @@ const ConversationsSection = memo(() => {
             <div ref={setScrollContent} className="flex min-h-full flex-col">
               {!search.query && (
                 <PinnedSection
+                  activeAgentId={selectedSpecialAgent(
+                    conversationId,
+                    currentConversation.data,
+                    lifecycle?.context.data?.masterAgentId,
+                    masterId,
+                  )}
                   conversations={pinnedConversations}
                   toggleNav={toggleNav}
                   isSmallScreen={isSmallScreen}

@@ -27,8 +27,8 @@ import { assistantNameAtom } from '~/components/UnifiedSidebar/assistantState';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
 import useNavigateToConvo from '~/hooks/Conversations/useNavigateToConvo';
 import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
+import { cn, getNewConversationDraftToken } from '~/utils';
 import useNewChat from '~/hooks/Conversations/useNewChat';
-import { getNewConversationDraftToken } from '~/utils';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { NotificationSeverity } from '~/common';
 import { isConversationUnseen } from '~/utils';
@@ -220,13 +220,18 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
         href="/c/new"
         data-testid="primary-assistant-entry"
         aria-label={label}
+        aria-current={masterId && activeId === masterId ? 'page' : undefined}
         onClick={(event) => void openAssistant(event)}
         aria-busy={opening}
-        className={
+        className={cn(
+          'relative',
+          masterId && activeId === masterId
+            ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:top-1 before:bottom-1 before:left-0 before:w-0.5 before:rounded-full'
+            : 'hover:bg-surface-nav-hover',
           compact
-            ? 'hover:bg-surface-nav-hover focus-visible:ring-border-heavy flex size-10 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-none'
-            : 'text-text-primary hover:bg-surface-nav-hover focus-visible:ring-border-heavy flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none motion-reduce:transition-none'
-        }
+            ? 'focus-visible:ring-border-heavy flex size-10 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-none'
+            : 'text-text-primary focus-visible:ring-border-heavy flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none motion-reduce:transition-none',
+        )}
       >
         <AssistantFaceIcon
           mood={mood}
