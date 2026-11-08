@@ -147,6 +147,44 @@ describe('real React Query cache lifecycle', () => {
     lockRefresh('A');
     leafCache.lock();
   });
+  test('a genuine session lock during key import still rejects pending context after another consumer mounts', async () => {
+    const started = deferred<void>();
+    const release = deferred<void>();
+    const saving = jest.spyOn(leafCache, 'saveContext');
+    const importKey = crypto.subtle.importKey.bind(crypto.subtle);
+    const importing = jest
+      .spyOn(crypto.subtle, 'importKey')
+      .mockImplementationOnce(async (...args) => {
+        started.resolve();
+        await release.promise;
+        return importKey(...args);
+      });
+    mockGetContext.mockResolvedValue(source());
+    const { client, wrapper } = setup();
+    const first = renderHook(() => useLeafContext('A'), { wrapper });
+    await started.promise;
+    const second = renderHook(() => useLeafContext('A'), { wrapper });
+    try {
+      await act(async () => {
+        window.dispatchEvent(new Event('leaf:lock'));
+        release.resolve();
+      });
+      await expect(saving.mock.results[0].value).rejects.toThrow('LEAF_CACHE_LOCKED');
+      await waitFor(() => expect(first.result.current.locked).toBe(true));
+      expect(second.result.current.locked).toBe(true);
+      expect(leafCache.isUnlocked('A')).toBe(false);
+      expect(client.getQueryData(leafContextKey('A'))).toBeUndefined();
+      expect(first.result.current.data).toBeUndefined();
+      expect(second.result.current.data).toBeUndefined();
+    } finally {
+      release.resolve();
+      first.unmount();
+      second.unmount();
+      client.clear();
+      importing.mockRestore();
+      saving.mockRestore();
+    }
+  });
   test.each(['transport', 'refresh-response', 'rejected-call'] as const)(
     '%s access refresh failure removes only the current account Work Order cache',
     async (outcome) => {

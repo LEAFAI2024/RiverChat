@@ -96,7 +96,7 @@ export function useLeafContext(accountId: string) {
   useEffect(() => {
     sessionLocked.current = !isLeafSessionCurrent(captureLeafSession(accountId));
     setLocked(sessionLocked.current);
-    if (!leafCache.isUnlocked(accountId)) leafCache.lock();
+    // Auth lifecycle owns cache locks; a consumer may mount while startup imports its key.
     const changed = () => {
       sessionLocked.current = !isLeafSessionCurrent(captureLeafSession(accountId));
       setLocked(sessionLocked.current);
