@@ -12,6 +12,7 @@ function snapshot(
   return {
     groupId: '764',
     observedAt,
+    roleRestrictedForms: [],
     sourceCompleteness,
     catalog: [
       {

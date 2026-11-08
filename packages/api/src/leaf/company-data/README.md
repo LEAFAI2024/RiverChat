@@ -1,7 +1,7 @@
 # Wiki company forms in the local SQL snapshot
 
-The service-owned `LeafCompanyFormSync` mirrors every Group-scoped Wiki form
-template into `leaf_foundation.application_form_catalog`. Its PostgreSQL rows
+The service-owned `LeafCompanyFormSync` mirrors Group-scoped Wiki form
+templates that have no source-role restriction into `leaf_foundation.application_form_catalog`. Its PostgreSQL rows
 are tenant- and Group-scoped. The separate `application_forms` and
 `application_form_submissions` tables retain submitted-answer data only for
 `Business Operating Hours Form` (including the current Wiki title
@@ -25,15 +25,21 @@ used to infer an original owner, and normalized Contacts/company projections
 continue to require a known form owner. Existing rows are not assigned an
 inferred owner during bootstrap.
 
-Wiki also returns `visible_to_roles`. RiverChat has no verified mapping from
-those source role IDs to the authenticated session's roles, and the Wiki
-contract for an empty list has not been established. The company-form reader
-therefore fails closed for every supported company form unless a caller
-supplies a verified source-role authorization check; the production runtime
-currently supplies none. For Group 764, this stops before form-schema or
-submission reads, so the source forms are not yet available to Contacts or
-assistant SQL. Do not describe this source as synced or demo-ready until the
-role mapping and per-user SQL authorization are implemented and verified.
+The official [SOP API OpenAPI contract](https://doc.leaf.com.my/api/ai/sop/openapi.json)
+defines `visible_to_roles: []` as visible to any member of a Group allowed by
+the form's owner/sharing rules. RiverChat may read those forms within the
+authenticated Group scope. A non-empty `visible_to_roles` list restricts the
+form to those source role IDs. RiverChat has no verified mapping from those
+IDs to the authenticated session's roles, so it must not fetch or expose the
+restricted form schema or submissions. The sync records only the form's
+`thread_id` and `form_id` as an exclusion, marks the snapshot incomplete, and
+deactivates matching previously mirrored catalog, form, submission, and
+normalized rows in the same transaction. This prevents stale restricted
+answers from remaining queryable while allowing unrelated Group-visible
+forms to sync. If `visible_to_roles` is absent or malformed, the sync fails
+closed instead of treating it as unrestricted. The Wiki role ID for a
+restricted form is not treated as a RiverChat role ID; role mapping and
+per-user SQL authorization remain unverified.
 
 The assistant uses the existing `leaf_query_local_work_sql` entry point with
 `sources: ["company_data"]`; this does not add one MCP tool per form. PostgreSQL

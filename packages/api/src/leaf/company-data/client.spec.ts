@@ -143,7 +143,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     const snapshot = await client.readGroup('764');
@@ -228,7 +227,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     const snapshot = await client.readGroup('764');
@@ -290,7 +288,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).resolves.toMatchObject({
@@ -318,7 +315,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).resolves.toMatchObject({
@@ -359,7 +355,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).resolves.toMatchObject({
@@ -405,7 +400,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -444,7 +438,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -481,7 +474,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -517,7 +509,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -559,7 +550,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).resolves.toMatchObject({
@@ -588,7 +578,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -596,34 +585,73 @@ describe('LeafCompanyFormClient', () => {
     });
   });
 
-  test.each([{ visibleToRoles: [] }, { visibleToRoles: ['72731'] }])(
-    'fails closed for source role visibility $visibleToRoles before reading schema or answers',
-    async ({ visibleToRoles }) => {
-      const { fetchImpl, calls } = createFetch([
-        [
-          {
-            group_id: null,
-            shared_with_groups: ['764'],
-            thread_id: 'vendor-thread',
-            form_id: 'vendor-form',
-            title: 'Vendor Staff Registration Form',
-            submission_count: 6,
-            visible_to_roles: visibleToRoles,
-          },
-        ],
-      ]);
-      const client = new LeafCompanyFormClient(
-        'https://doc.leaf.com.my/api/ai/sop/mcp',
-        () => 'test-token',
-        fetchImpl,
-      );
+  test('reads Group-visible forms with no role restriction and excludes restricted forms without reading their details', async () => {
+    const { fetchImpl, calls } = createFetch([
+      [
+        {
+          group_id: '764',
+          thread_id: 'hours-thread',
+          form_id: 'hours-form',
+          title: 'Business Operating Hours Form',
+          submission_count: 0,
+          visible_to_roles: [],
+        },
+        {
+          group_id: null,
+          shared_with_groups: ['764'],
+          thread_id: 'vendor-thread',
+          form_id: 'vendor-form',
+          title: 'Vendor Staff Registration Form',
+          submission_count: 6,
+          visible_to_roles: ['72731'],
+        },
+      ],
+      { ok: true, status: 200, thread_id: 'hours-thread', form_id: 'hours-form', fields: [] },
+      [],
+    ]);
+    const client = new LeafCompanyFormClient(
+      'https://doc.leaf.com.my/api/ai/sop/mcp',
+      () => 'test-token',
+      fetchImpl,
+    );
 
-      await expect(client.readGroup('764')).rejects.toMatchObject({
-        code: 'WIKI_FORM_ROLE_ACCESS_UNVERIFIED',
-      });
-      expect(calls.map(({ name }) => name)).toEqual(['sop_smartio_list_forms']);
-    },
-  );
+    await expect(client.readGroup('764')).resolves.toMatchObject({
+      sourceCompleteness: 'not_established',
+      catalog: [expect.objectContaining({ formId: 'hours-form' })],
+      forms: [expect.objectContaining({ formId: 'hours-form' })],
+      roleRestrictedForms: [{ threadId: 'vendor-thread', formId: 'vendor-form' }],
+    });
+    expect(calls.map(({ name }) => name)).toEqual([
+      'sop_smartio_list_forms',
+      'sop_smartio_get_form',
+      'sop_smartio_list_submissions',
+    ]);
+  });
+
+  test('rejects malformed role visibility metadata before reading form details', async () => {
+    const { fetchImpl, calls } = createFetch([
+      [
+        {
+          group_id: '764',
+          thread_id: 'vendor-thread',
+          form_id: 'vendor-form',
+          title: 'Vendor Staff Registration Form',
+          submission_count: 6,
+          visible_to_roles: [null],
+        },
+      ],
+    ]);
+    const client = new LeafCompanyFormClient(
+      'https://doc.leaf.com.my/api/ai/sop/mcp',
+      () => 'test-token',
+      fetchImpl,
+    );
+
+    await expect(client.readGroup('764')).rejects.toMatchObject({
+      code: 'WIKI_FORM_ROLE_ACCESS_UNVERIFIED',
+    });
+    expect(calls.map(({ name }) => name)).toEqual(['sop_smartio_list_forms']);
+  });
 
   test('rejects a scoped submission row without an explicit submitter Group', async () => {
     const { fetchImpl } = createFetch([
@@ -659,7 +687,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -684,7 +711,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
     await expect(client.readGroup('764')).rejects.toMatchObject({
       code: 'WIKI_FORM_INVENTORY_INCOMPLETE',
@@ -710,7 +736,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
     await expect(client.readGroup('764')).rejects.toMatchObject({
       code: 'WIKI_FORM_SCOPE_NOT_VERIFIED',
@@ -733,7 +758,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -755,7 +779,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -781,7 +804,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).resolves.toMatchObject({
@@ -804,7 +826,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'test-token',
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({
@@ -821,7 +842,6 @@ describe('LeafCompanyFormClient', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => undefined,
       fetchImpl,
-      () => true,
     );
 
     await expect(client.readGroup('764')).rejects.toMatchObject({

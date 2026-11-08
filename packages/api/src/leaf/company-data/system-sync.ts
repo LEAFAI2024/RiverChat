@@ -598,6 +598,28 @@ export class LeafCompanyFormSync {
     )
       throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
     const catalogKeys = new Set<string>();
+    const restrictedKeys = new Set<string>();
+    for (const form of snapshot.roleRestrictedForms) {
+      const key = `${form.threadId}\u0000${form.formId}`;
+      if (
+        !form.threadId.trim() ||
+        !form.formId.trim() ||
+        restrictedKeys.has(key) ||
+        snapshot.catalog.some(
+          (entry) => entry.threadId === form.threadId && entry.formId === form.formId,
+        ) ||
+        snapshot.forms.some(
+          (entry) => entry.threadId === form.threadId && entry.formId === form.formId,
+        ) ||
+        snapshot.submissions.some(
+          (entry) => entry.threadId === form.threadId && entry.formId === form.formId,
+        )
+      )
+        throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
+      restrictedKeys.add(key);
+    }
+    if (restrictedKeys.size > 0 && snapshot.sourceCompleteness !== 'not_established')
+      throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
     for (const entry of snapshot.catalog) {
       const key = `${entry.threadId}\u0000${entry.formId}`;
       let schema: unknown;
@@ -802,6 +824,25 @@ export class LeafCompanyFormSync {
         submittedAt,
         data,
       );
+    }
+
+    for (const form of snapshot.roleRestrictedForms) {
+      const scope = [this.tenantId, snapshot.groupId, form.threadId, form.formId];
+      for (const table of [
+        'company_operating_hour_records',
+        'vendor_staff_contacts',
+        'vendor_company_registrations',
+        'company_profiles',
+        'application_form_submissions',
+        'application_forms',
+        'application_form_catalog',
+      ]) {
+        await db.query(
+          `UPDATE leaf_foundation.${table} SET active=false
+           WHERE tenant_id=$1 AND group_id=$2 AND thread_id=$3 AND form_id=$4 AND active=true`,
+          scope,
+        );
+      }
     }
 
     if (snapshot.sourceCompleteness === 'complete') {

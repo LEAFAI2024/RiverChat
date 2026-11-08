@@ -162,7 +162,6 @@ export class LeafCompanyFormClient {
     endpoint: string,
     private readonly token: () => string | undefined,
     private readonly fetchImpl: typeof fetch = fetch,
-    private readonly canReadSourceRoles: (roleIds: string[]) => boolean = () => false,
   ) {
     try {
       this.endpoint = new URL(endpoint);
@@ -278,6 +277,8 @@ export class LeafCompanyFormClient {
 
     const catalog: CompanyFormCatalogEntry[] = [];
     const targetForms: CompanyFormDefinition[] = [];
+    const roleRestrictedForms: CompanyFormSnapshot['roleRestrictedForms'] = [];
+    let complete = true;
     for (const listed of listedForms) {
       const title = formTitle(listed);
       const threadId = sourceId(listed.thread_id);
@@ -287,19 +288,15 @@ export class LeafCompanyFormClient {
       if (!title || !threadId || !formId || formGroupId === undefined || count === undefined)
         throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
       const kind = title ? kindForTitle(title) : undefined;
-      // Wiki role IDs have no verified RiverChat mapping; deny by default. An empty
-      // source list is not treated as public without a documented contract either.
-      if (kind) {
-        if (!Array.isArray(listed.visible_to_roles))
-          throw new FoundationError('WIKI_FORM_ROLE_ACCESS_UNVERIFIED');
-        const sourceRoleValues = listed.visible_to_roles.map(sourceId);
-        if (sourceRoleValues.some((roleId) => roleId === undefined))
-          throw new FoundationError('WIKI_FORM_ROLE_ACCESS_UNVERIFIED');
-        const sourceRoleIds = sourceRoleValues.filter(
-          (roleId): roleId is string => roleId !== undefined,
-        );
-        if (!this.canReadSourceRoles(sourceRoleIds))
-          throw new FoundationError('WIKI_FORM_ROLE_ACCESS_UNVERIFIED');
+      if (!Array.isArray(listed.visible_to_roles))
+        throw new FoundationError('WIKI_FORM_ROLE_ACCESS_UNVERIFIED');
+      const sourceRoleValues = listed.visible_to_roles.map(sourceId);
+      if (sourceRoleValues.some((roleId) => roleId === undefined))
+        throw new FoundationError('WIKI_FORM_ROLE_ACCESS_UNVERIFIED');
+      if (sourceRoleValues.length > 0) {
+        roleRestrictedForms.push({ threadId, formId });
+        complete = false;
+        continue;
       }
       const detailResponse = await this.call('sop_smartio_get_form', {
         thread_id: threadId,
@@ -345,7 +342,6 @@ export class LeafCompanyFormClient {
       throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
 
     const submissions: CompanyFormSubmission[] = [];
-    let complete = true;
     for (const form of targetForms) {
       if (form.submissionCount > submissionLimit) {
         complete = false;
@@ -447,6 +443,7 @@ export class LeafCompanyFormClient {
       catalog,
       forms: targetForms,
       submissions,
+      roleRestrictedForms,
       sourceCompleteness: complete ? 'complete' : 'not_established',
       observedAt,
     };

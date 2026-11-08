@@ -45,6 +45,7 @@ export interface CompanyFormSnapshot {
   catalog: CompanyFormCatalogEntry[];
   forms: CompanyFormDefinition[];
   submissions: CompanyFormSubmission[];
+  roleRestrictedForms: Array<{ threadId: string; formId: string }>;
   sourceCompleteness: 'complete' | 'not_established';
   observedAt: string;
 }

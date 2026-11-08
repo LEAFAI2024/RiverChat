@@ -14,7 +14,7 @@ const observedAt = '2026-11-05T00:00:00.000Z';
 
 function snapshot(
   completeness: CompanyFormSnapshot['sourceCompleteness'],
-  variant: 'initial' | 'partial' | 'invalid-complete' | 'cleanup',
+  variant: 'initial' | 'partial' | 'invalid-complete' | 'cleanup' | 'restricted',
 ): CompanyFormSnapshot {
   const companyForm = {
     groupId: '764',
@@ -37,83 +37,83 @@ function snapshot(
     schemaJson: JSON.stringify({ fields: [{ key: 'staff_name' }] }),
     sourceReadAt: observedAt,
   };
-  const catalog =
-    variant === 'initial'
-      ? [companyForm, vendorForm]
-      : [
-          {
-            groupId: vendorForm.groupId,
-            formGroupId: vendorForm.formGroupId,
-            threadId: vendorForm.threadId,
-            formId: vendorForm.formId,
-            title: vendorForm.title,
-            submissionCount: vendorForm.submissionCount,
-            schemaJson: vendorForm.schemaJson,
-            sourceReadAt: vendorForm.sourceReadAt,
-          },
-        ];
-  const forms = [vendorForm];
-  const submissions =
-    variant === 'initial'
-      ? [
-          {
-            groupId: '764',
-            formGroupId: vendorForm.formGroupId,
-            threadId: 'vendor-thread',
-            formId: 'vendor-form',
-            submissionId: 'vendor-submission-1',
-            title: vendorForm.title,
-            kind: vendorForm.kind,
-            submittedAt: '2026-11-02T09:00:00.000Z',
-            source: 'staff-entry',
-            platform: 'wiki-form',
-            recordStatus: 'submitted' as const,
-            archivedAt: null,
-            dataJson: JSON.stringify({ staff_name: 'Original Staff Name' }),
-            sourceReadAt: observedAt,
-          },
-          {
-            groupId: '764',
-            formGroupId: vendorForm.formGroupId,
-            threadId: 'vendor-thread',
-            formId: 'vendor-form',
-            submissionId: 'vendor-submission-2',
-            title: vendorForm.title,
-            kind: vendorForm.kind,
-            submittedAt: '2026-11-02T10:00:00.000Z',
-            source: 'staff-entry',
-            platform: 'wiki-form',
-            recordStatus: 'submitted' as const,
-            archivedAt: null,
-            dataJson: JSON.stringify({ staff_name: 'Omitted Staff Name' }),
-            sourceReadAt: observedAt,
-          },
-        ]
-      : [
-          {
-            groupId: '764',
-            formGroupId: vendorForm.formGroupId,
-            threadId: 'vendor-thread',
-            formId: 'vendor-form',
-            submissionId: 'vendor-submission-1',
-            title: vendorForm.title,
-            kind: vendorForm.kind,
-            submittedAt: '2026-11-03T09:00:00.000Z',
-            source: 'staff-entry',
-            platform: 'wiki-form',
-            recordStatus: 'submitted' as const,
-            archivedAt: null,
-            dataJson: JSON.stringify({
-              staff_name: variant === 'partial' ? 'Updated Staff Name' : 'Uncommitted Name',
-            }),
-            sourceReadAt: observedAt,
-          },
-        ];
+  const vendorCatalog = {
+    groupId: vendorForm.groupId,
+    formGroupId: vendorForm.formGroupId,
+    threadId: vendorForm.threadId,
+    formId: vendorForm.formId,
+    title: vendorForm.title,
+    submissionCount: vendorForm.submissionCount,
+    schemaJson: vendorForm.schemaJson,
+    sourceReadAt: vendorForm.sourceReadAt,
+  };
+  let catalog = [vendorCatalog];
+  if (variant === 'initial') catalog = [companyForm, vendorCatalog];
+  if (variant === 'restricted') catalog = [companyForm];
+  const forms = variant === 'restricted' ? [] : [vendorForm];
+  let submissions = [
+    {
+      groupId: '764',
+      formGroupId: vendorForm.formGroupId,
+      threadId: 'vendor-thread',
+      formId: 'vendor-form',
+      submissionId: 'vendor-submission-1',
+      title: vendorForm.title,
+      kind: vendorForm.kind,
+      submittedAt: '2026-11-03T09:00:00.000Z',
+      source: 'staff-entry',
+      platform: 'wiki-form',
+      recordStatus: 'submitted' as const,
+      archivedAt: null,
+      dataJson: JSON.stringify({
+        staff_name: variant === 'partial' ? 'Updated Staff Name' : 'Uncommitted Name',
+      }),
+      sourceReadAt: observedAt,
+    },
+  ];
+  if (variant === 'initial')
+    submissions = [
+      {
+        groupId: '764',
+        formGroupId: vendorForm.formGroupId,
+        threadId: 'vendor-thread',
+        formId: 'vendor-form',
+        submissionId: 'vendor-submission-1',
+        title: vendorForm.title,
+        kind: vendorForm.kind,
+        submittedAt: '2026-11-02T09:00:00.000Z',
+        source: 'staff-entry',
+        platform: 'wiki-form',
+        recordStatus: 'submitted' as const,
+        archivedAt: null,
+        dataJson: JSON.stringify({ staff_name: 'Original Staff Name' }),
+        sourceReadAt: observedAt,
+      },
+      {
+        groupId: '764',
+        formGroupId: vendorForm.formGroupId,
+        threadId: 'vendor-thread',
+        formId: 'vendor-form',
+        submissionId: 'vendor-submission-2',
+        title: vendorForm.title,
+        kind: vendorForm.kind,
+        submittedAt: '2026-11-02T10:00:00.000Z',
+        source: 'staff-entry',
+        platform: 'wiki-form',
+        recordStatus: 'submitted' as const,
+        archivedAt: null,
+        dataJson: JSON.stringify({ staff_name: 'Omitted Staff Name' }),
+        sourceReadAt: observedAt,
+      },
+    ];
+  if (variant === 'restricted') submissions = [];
 
   return {
     groupId: '764',
     observedAt,
     sourceCompleteness: completeness,
+    roleRestrictedForms:
+      variant === 'restricted' ? [{ threadId: 'vendor-thread', formId: 'vendor-form' }] : [],
     catalog,
     forms,
     submissions,
@@ -243,6 +243,43 @@ integration('Wiki company form sync in isolated PostgreSQL', () => {
     await expect(otherTenant.exportForSql('764')).rejects.toMatchObject({
       code: 'WIKI_FORM_READ_NOT_VERIFIED',
     });
+  });
+
+  test('deactivates prior restricted form, answer and normalized rows while preserving accessible form metadata', async () => {
+    currentSnapshot = snapshot('complete', 'initial');
+    await expect(sync.syncGroup('764')).resolves.toBe('completed');
+
+    currentSnapshot = snapshot('not_established', 'restricted');
+    const result = await sync.syncGroup('764');
+    const latestRun = await pool.query<{ status: string; error_code: string | null }>(
+      `SELECT status,error_code FROM leaf_foundation.application_form_sync_runs
+       WHERE tenant_id=$1 AND group_id=$2 ORDER BY started_at DESC LIMIT 1`,
+      [tenantId, '764'],
+    );
+    expect({ result, run: latestRun.rows[0] }).toEqual({
+      result: 'partial',
+      run: expect.objectContaining({ status: 'partial', error_code: null }),
+    });
+
+    for (const table of [
+      'application_form_catalog',
+      'application_forms',
+      'application_form_submissions',
+      'vendor_company_registrations',
+      'vendor_staff_contacts',
+    ]) {
+      const active = await pool.query<{ count: string }>(
+        `SELECT count(*) AS count FROM leaf_foundation.${table}
+         WHERE tenant_id=$1 AND group_id=$2 AND thread_id=$3 AND form_id=$4 AND active=true`,
+        [tenantId, '764', 'vendor-thread', 'vendor-form'],
+      );
+      expect(active.rows[0]?.count).toBe('0');
+    }
+    const exported = await sync.exportForSql('764');
+    expect(exported.sourceCompleteness).toBe('not_established');
+    expect(exported.catalog.map(({ formId }) => formId)).not.toContain('vendor-form');
+    expect(exported.forms.map(({ formId }) => formId)).not.toContain('vendor-form');
+    expect(exported.rows.map(({ formId }) => formId)).not.toContain('vendor-form');
   });
 
   test('rejects a complete snapshot whose source counts disagree', async () => {
@@ -377,7 +414,6 @@ integration('Wiki company form sync in isolated PostgreSQL', () => {
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => 'synthetic-token',
       fetchImpl,
-      () => true,
     );
     const pipeline = new LeafCompanyFormSync(pool, tenantId, sourceClient);
     await expect(pipeline.syncGroup('764')).resolves.toBe('completed');
