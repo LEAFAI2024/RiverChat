@@ -5,6 +5,7 @@ import { useIsMutating } from '@tanstack/react-query';
 import { MutationKeys } from 'librechat-data-provider';
 import type { Favorite } from '~/store/favorites';
 import { useGetFavoritesQuery, useUpdateFavoritesMutation } from '~/data-provider';
+import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { favoritesAtom } from '~/store';
 import { useLocalize } from '~/hooks';
 import { logger } from '~/utils';
@@ -49,6 +50,10 @@ const cleanFavorites = (favorites: Favorite[]): Favorite[] => {
 };
 
 export default function useFavorites() {
+  const lifecycle = useOptionalLeafLifecycle();
+  const masterAgentId = lifecycle?.context.data?.masterAgentId;
+  const canPinAgent = (agentId: string) =>
+    lifecycle == null || (masterAgentId !== undefined && agentId !== masterAgentId);
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const [favorites, setFavorites] = useAtom(favoritesAtom);
@@ -103,12 +108,14 @@ export default function useFavorites() {
   );
 
   const addFavoriteAgent = (agentId: string) => {
+    if (!canPinAgent(agentId)) return;
     if (favorites.some((f) => f.agentId === agentId)) return;
     const newFavorites = [...favorites, { agentId }];
     saveFavorites(newFavorites);
   };
 
   const removeFavoriteAgent = (agentId: string) => {
+    if (!canPinAgent(agentId)) return;
     const newFavorites = favorites.filter((f) => f.agentId !== agentId);
     saveFavorites(newFavorites);
   };
@@ -204,6 +211,7 @@ export default function useFavorites() {
     addFavoriteSpec,
     removeFavoriteSpec,
     isFavoriteAgent,
+    canPinAgent,
     isFavoriteModel,
     isFavoriteSpec,
     toggleFavoriteAgent,

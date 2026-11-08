@@ -81,7 +81,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
   const unavailableRef = useRef<HTMLParagraphElement>(null);
   const lastFocusedRef = useRef<HTMLElement | null>(null);
   const id = useId();
-  const { isFavoriteAgent, toggleFavoriteAgent, isUpdating } = useFavorites();
+  const { isFavoriteAgent, toggleFavoriteAgent, canPinAgent, isUpdating } = useFavorites();
   const isFavorite = isFavoriteAgent(agent.id);
   const favoriteLabel = localize(isFavorite ? 'com_ui_unpin' : 'com_ui_pin');
   const FavoriteIcon = isFavorite ? PinOff : Pin;
@@ -418,26 +418,28 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                 className="grid gap-2 sm:ms-auto sm:flex sm:items-center sm:gap-2"
               >
                 <div className="flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    aria-label={favoriteLabel}
-                    aria-pressed={isFavorite}
-                    aria-busy={isUpdating}
-                    aria-disabled={actionsDisabled || isUpdating || undefined}
-                    onClick={() => {
-                      if (!actionsDisabled && !isUpdating) {
-                        toggleFavoriteAgent(agent.id);
-                      }
-                    }}
-                    className={cn('min-w-0 px-3', isUpdating && 'opacity-50')}
-                  >
-                    {isUpdating ? (
-                      <Spinner className="size-4 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <FavoriteIcon className="size-4 shrink-0" aria-hidden="true" />
-                    )}
-                    <span className="truncate">{favoriteLabel}</span>
-                  </Button>
+                  {canPinAgent(agent.id) && (
+                    <Button
+                      variant="outline"
+                      aria-label={favoriteLabel}
+                      aria-pressed={isFavorite}
+                      aria-busy={isUpdating}
+                      aria-disabled={actionsDisabled || isUpdating || undefined}
+                      onClick={() => {
+                        if (!actionsDisabled && !isUpdating) {
+                          toggleFavoriteAgent(agent.id);
+                        }
+                      }}
+                      className="min-w-0"
+                    >
+                      {isUpdating ? (
+                        <Spinner className="size-4 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <FavoriteIcon className="size-4 shrink-0" aria-hidden="true" />
+                      )}
+                      <span className="truncate">{favoriteLabel}</span>
+                    </Button>
+                  )}
                   <CopyLink url={shareUrl} disabled={actionsDisabled} />
                   <ResetApprovals agentId={agent.id} disabled={actionsDisabled} />
                 </div>

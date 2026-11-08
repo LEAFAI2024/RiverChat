@@ -18,6 +18,7 @@ import AgentDetailContent from '../AgentDetailContent';
 const mockToggleFavoriteAgent = jest.fn();
 let mockIsFavorite = false;
 let mockIsUpdating = false;
+let mockCanPinAgent = true;
 const mockOpenerLabel = 'Marketplace opener';
 const queryClients = new Set<QueryClient>();
 
@@ -31,6 +32,7 @@ jest.mock('~/hooks', () => ({
     isFavoriteAgent: () => mockIsFavorite,
     toggleFavoriteAgent: mockToggleFavoriteAgent,
     isUpdating: mockIsUpdating,
+    canPinAgent: () => mockCanPinAgent,
   }),
   useLocalize: () => (key: string, values?: Record<string, string>) => {
     const translations: Record<string, string> = {
@@ -188,10 +190,25 @@ const renderDetail = (
 };
 
 describe('AgentDetailContent', () => {
+  const animationsDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
+  beforeAll(() => {
+    Object.defineProperty(Element.prototype, 'getAnimations', {
+      configurable: true,
+      value: () => [],
+    });
+  });
+  afterAll(() => {
+    if (animationsDescriptor) {
+      Object.defineProperty(Element.prototype, 'getAnimations', animationsDescriptor);
+    } else {
+      Reflect.deleteProperty(Element.prototype, 'getAnimations');
+    }
+  });
   beforeEach(() => {
     jest.clearAllMocks();
     mockIsFavorite = false;
     mockIsUpdating = false;
+    mockCanPinAgent = true;
   });
 
   afterEach(() => {
@@ -199,6 +216,13 @@ describe('AgentDetailContent', () => {
       queryClient.clear();
     }
     queryClients.clear();
+  });
+
+  it('does not offer pinning for the fixed Master identity', () => {
+    mockCanPinAgent = false;
+    renderDetail(baseAgent);
+    expect(screen.queryByRole('button', { name: 'Pin' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start chat' })).toBeInTheDocument();
   });
 
   it('renders the public identity, readable description, category, and contact', () => {
@@ -347,6 +371,8 @@ describe('AgentDetailContent', () => {
     const { resetNewConversation } = renderDetail({ ...baseAgent, id: 'agent / one' });
 
     await user.click(screen.getByRole('button', { name: 'Start chat' }));
+
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('/c/new'));
 
     const location = new URL(
       screen.getByTestId('location').textContent ?? '',

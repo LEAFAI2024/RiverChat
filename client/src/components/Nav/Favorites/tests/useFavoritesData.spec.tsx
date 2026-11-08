@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import useFavoritesData from '../useFavoritesData';
@@ -10,6 +10,10 @@ const mockReorderFavorites = jest.fn();
 let mockFavorites: Array<Record<string, string>> = [];
 let mockAgentsMap: Record<string, unknown> | undefined = {};
 let mockEndpointsConfig: Record<string, unknown> = { agents: {} };
+let mockLifecycle: { context: { data: { masterAgentId?: string | null } } } | null = null;
+jest.mock('~/data-provider/Leaf/provider', () => ({
+  useOptionalLeafLifecycle: () => mockLifecycle,
+}));
 let mockStartupConfigData: { modelSpecs: { list: Array<Record<string, unknown>> } } | undefined = {
   modelSpecs: { list: [] },
 };
@@ -42,6 +46,7 @@ jest.mock('~/hooks', () => ({
     favorites: mockFavorites,
     reorderFavorites: mockReorderFavorites,
     isLoading: false,
+    isLoaded: true,
   }),
   useGetConversation: () => jest.fn(() => null),
   useNewConvo: () => ({ newConversation: jest.fn() }),
@@ -54,7 +59,23 @@ const Probe = () => {
   return null;
 };
 
-const createClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const queryClients = new Set<QueryClient>();
+const queryErrors = jest.fn();
+const createClient = () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, cacheTime: 0 } },
+    logger: { log: console.log, warn: console.warn, error: queryErrors },
+  });
+  queryClients.add(client);
+  return client;
+};
+
+afterEach(async () => {
+  cleanup();
+  await Promise.all([...queryClients].map((client) => client.cancelQueries()));
+  queryClients.forEach((client) => client.clear());
+  queryClients.clear();
+});
 
 const renderProbe = () =>
   render(
@@ -65,12 +86,49 @@ const renderProbe = () =>
 
 describe('useFavoritesData', () => {
   beforeEach(() => {
+    mockLifecycle = null;
     mockGetAgentById.mockReset();
     mockReorderFavorites.mockReset();
     mockFavorites = [];
     mockAgentsMap = {};
     mockEndpointsConfig = { agents: {} };
     mockStartupConfigData = { modelSpecs: { list: [] } };
+  });
+
+  it('keeps the fixed Master out of the optional pinned assistants', () => {
+    mockLifecycle = { context: { data: { masterAgentId: 'master' } } };
+    mockFavorites = [{ agentId: 'master' }, { agentId: 'staff' }];
+    mockAgentsMap = { staff: { id: 'staff', name: 'Staff Agent' } };
+    renderProbe();
+    expect(latest?.favorites).toEqual([{ agentId: 'staff' }]);
+    expect(mockReorderFavorites).not.toHaveBeenCalled();
+  });
+
+  it('preserves hidden agents when unknown Master identity overlaps stale spec cleanup', async () => {
+    mockLifecycle = { context: { data: {} } };
+    mockFavorites = [
+      { agentId: 'staff' },
+      { model: 'gpt-4o', endpoint: 'openAI' },
+      { spec: 'gone' },
+    ];
+    renderProbe();
+    await waitFor(() =>
+      expect(mockReorderFavorites).toHaveBeenCalledWith(
+        [{ agentId: 'staff' }, { model: 'gpt-4o', endpoint: 'openAI' }],
+        true,
+      ),
+    );
+    expect(latest?.isLoaded).toBe(false);
+  });
+
+  it('preserves hidden Master storage when cleaning up another revoked agent', async () => {
+    mockLifecycle = { context: { data: { masterAgentId: 'master' } } };
+    mockFavorites = [{ agentId: 'master' }, { agentId: 'revoked' }];
+    mockGetAgentById.mockRejectedValue({ response: { status: 403 } });
+    renderProbe();
+    await waitFor(() =>
+      expect(mockReorderFavorites).toHaveBeenCalledWith([{ agentId: 'master' }], true),
+    );
   });
 
   it('removes favorites whose agent is gone (404/403) once the agents map has loaded', async () => {
@@ -91,7 +149,9 @@ describe('useFavoritesData', () => {
     mockAgentsMap = undefined;
     mockGetAgentById.mockRejectedValue({ response: { status: 403 } });
     renderProbe();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     expect(mockReorderFavorites).not.toHaveBeenCalled();
   });
 
@@ -135,7 +195,9 @@ describe('useFavoritesData', () => {
     mockFavorites = [{ agentId: 'agent-live' }];
     mockEndpointsConfig = {};
     renderProbe();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     expect(mockGetAgentById).not.toHaveBeenCalled();
   });
 });

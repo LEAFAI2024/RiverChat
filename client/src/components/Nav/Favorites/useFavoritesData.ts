@@ -5,6 +5,7 @@ import type { Agent, TEndpointsConfig, TModelSpec } from 'librechat-data-provide
 import type { Favorite } from '~/store/favorites';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { useAssistantsMapContext, useAgentsMapContext } from '~/Providers';
+import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { useFavorites, useGetConversation, useNewConvo } from '~/hooks';
 import useSelectMention from '~/hooks/Input/useSelectMention';
 
@@ -52,6 +53,8 @@ export type FavoritesData = {
  * with pinned conversations).
  */
 export default function useFavoritesData(): FavoritesData {
+  const lifecycle = useOptionalLeafLifecycle();
+  const masterAgentId = lifecycle?.context.data?.masterAgentId;
   const getConversation = useGetConversation(0);
   const { favorites, reorderFavorites, isLoading, isLoaded, dataUpdatedAt } = useFavorites();
 
@@ -84,7 +87,17 @@ export default function useFavoritesData(): FavoritesData {
     returnHandlers: true,
   });
 
-  const safeFavorites = useMemo(() => (Array.isArray(favorites) ? favorites : []), [favorites]);
+  const storedFavorites = useMemo(() => (Array.isArray(favorites) ? favorites : []), [favorites]);
+  const safeFavorites = useMemo(
+    () =>
+      storedFavorites.filter(
+        (favorite) =>
+          !favorite.agentId ||
+          lifecycle == null ||
+          (masterAgentId !== undefined && favorite.agentId !== masterAgentId),
+      ),
+    [storedFavorites, lifecycle, masterAgentId],
+  );
 
   const allAgentIds = useMemo(
     () => safeFavorites.map((f) => f.agentId).filter(Boolean) as string[],
@@ -136,12 +149,12 @@ export default function useFavoritesData(): FavoritesData {
       return;
     }
     const staleSet = new Set(staleAgentIdsKey.split(','));
-    const cleaned = safeFavorites.filter((f) => !f.agentId || !staleSet.has(f.agentId));
-    if (cleaned.length < safeFavorites.length) {
+    const cleaned = storedFavorites.filter((f) => !f.agentId || !staleSet.has(f.agentId));
+    if (cleaned.length < storedFavorites.length) {
       cleanupAttemptedRef.current = staleAgentIdsKey;
       reorderFavorites(cleaned, true);
     }
-  }, [staleAgentIdsKey, safeFavorites, reorderFavorites]);
+  }, [staleAgentIdsKey, storedFavorites, reorderFavorites]);
 
   const staleSpecNamesKey = useMemo(() => {
     if (startupConfig === undefined) {
@@ -161,12 +174,12 @@ export default function useFavoritesData(): FavoritesData {
       return;
     }
     const staleSet = new Set(staleSpecNamesKey.split(','));
-    const cleaned = safeFavorites.filter((f) => !f.spec || !staleSet.has(f.spec));
-    if (cleaned.length < safeFavorites.length) {
+    const cleaned = storedFavorites.filter((f) => !f.spec || !staleSet.has(f.spec));
+    if (cleaned.length < storedFavorites.length) {
       specCleanupAttemptedRef.current = staleSpecNamesKey;
       reorderFavorites(cleaned, true);
     }
-  }, [staleSpecNamesKey, safeFavorites, reorderFavorites]);
+  }, [staleSpecNamesKey, storedFavorites, reorderFavorites]);
 
   const combinedAgentsMap = useMemo(() => {
     const combined: Record<string, Agent> = {};
@@ -197,7 +210,7 @@ export default function useFavoritesData(): FavoritesData {
   return {
     favorites: safeFavorites,
     isLoading,
-    isLoaded,
+    isLoaded: isLoaded && (lifecycle == null || masterAgentId !== undefined),
     dataUpdatedAt,
     isAgentsLoading,
     agentsMap: combinedAgentsMap,

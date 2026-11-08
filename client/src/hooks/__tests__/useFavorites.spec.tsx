@@ -2,17 +2,20 @@
  * @jest-environment @happy-dom/jest-environment
  */
 import React from 'react';
-import { Provider as JotaiProvider, createStore } from 'jotai';
 import { renderHook, act } from '@testing-library/react';
+import { Provider as JotaiProvider, createStore } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-
-import { favoritesAtom } from '~/store';
-import useFavorites from '../useFavorites';
 import type { Favorite } from '~/store/favorites';
+import useFavorites from '../useFavorites';
+import { favoritesAtom } from '~/store';
 
 const mockMutateAsync = jest.fn();
 const mockShowToast = jest.fn();
 const mockRefetch = jest.fn();
+let mockLifecycle: { context: { data: { masterAgentId?: string | null } } } | null = null;
+jest.mock('~/data-provider/Leaf/provider', () => ({
+  useOptionalLeafLifecycle: () => mockLifecycle,
+}));
 
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
@@ -54,10 +57,23 @@ const renderUseFavorites = (initialFavorites: Favorite[] = []) => {
 
 describe('useFavorites — spec methods', () => {
   beforeEach(() => {
+    mockLifecycle = null;
     mockMutateAsync.mockReset();
     mockShowToast.mockReset();
     mockRefetch.mockReset();
     mockMutateAsync.mockResolvedValue(undefined);
+  });
+
+  it('does not change favorites for the fixed Master identity', async () => {
+    mockLifecycle = { context: { data: { masterAgentId: 'master' } } };
+    const { result } = renderUseFavorites([{ agentId: 'master' }]);
+    await act(async () => {
+      result.current.addFavoriteAgent('master');
+      result.current.removeFavoriteAgent('master');
+    });
+    expect(mockMutateAsync).not.toHaveBeenCalled();
+    expect(result.current.favorites).toEqual([{ agentId: 'master' }]);
+    expect(result.current.canPinAgent('staff')).toBe(true);
   });
 
   describe('addFavoriteSpec', () => {
