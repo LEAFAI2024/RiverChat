@@ -278,6 +278,49 @@ export function useWhatsAppMedia(
     } else await retrieve();
   });
   const automaticOwner = useRef<string>();
+  const { refetch: readCachedMedia } = query;
+  const { error: downloadError, reset: resetDownload } = download;
+  useEffect(() => {
+    if (
+      !options.automatic ||
+      options.enabled === false ||
+      !scope.active ||
+      !downloadError ||
+      !['WHATSAPP_MEDIA_PROVIDER_FAILED', 'WHATSAPP_MEDIA_RECEIVER_RUNNING'].includes(
+        downloadError.message,
+      )
+    )
+      return;
+    let retired = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Another authorized reader may finish populating the cache after this
+    // download fails. Reconcile reads only; never repeat the provider POST.
+    const reconcile = async (attempt: number) => {
+      if (retired || currentOwner.current !== lifetime || !lifetime.mounted) return;
+      const result = await readCachedMedia();
+      if (retired || currentOwner.current !== lifetime || !lifetime.mounted) return;
+      if (result.isSuccess) {
+        resetDownload();
+        return;
+      }
+      if (result.error?.message !== 'WHATSAPP_MEDIA_NOT_DOWNLOADED' || attempt === 2) return;
+      timer = setTimeout(() => void reconcile(attempt + 1), 2000 * (attempt + 1));
+    };
+    timer = setTimeout(() => void reconcile(0), 1000);
+    return () => {
+      retired = true;
+      clearTimeout(timer);
+    };
+  }, [
+    options.automatic,
+    options.enabled,
+    scope.active,
+    owner,
+    lifetime,
+    downloadError,
+    readCachedMedia,
+    resetDownload,
+  ]);
   const { mutate: retrievePreview, isLoading: retrievingPreview, error: previewError } = download;
   useEffect(() => {
     if (

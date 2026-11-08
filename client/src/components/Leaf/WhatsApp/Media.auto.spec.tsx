@@ -212,20 +212,20 @@ function visibility(visible: boolean, index?: number) {
   });
 }
 
-function missing(url = mediaUrl) {
+function missing(url = mediaUrl, code = 'WHATSAPP_MEDIA_NOT_DOWNLOADED', status = 503) {
   const config = { headers: new AxiosHeaders(), url, responseType: 'blob' as const };
   return new AxiosError<Blob>('Request failed', 'ERR_BAD_RESPONSE', config, undefined, {
     data: new Blob(
       [
         JSON.stringify({
           success: false,
-          error_code: 'WHATSAPP_MEDIA_NOT_DOWNLOADED',
+          error_code: code,
           write_allowed: false,
         }),
       ],
       { type: 'application/json' },
     ),
-    status: 503,
+    status,
     statusText: 'Service Unavailable',
     headers: new AxiosHeaders(),
     config,
@@ -516,7 +516,7 @@ test.each([
   },
 );
 
-test('automatic POST failure stays visible and never retries on time or visibility changes', async () => {
+test('automatic POST failure reconciles cached reads finitely without repeating POST', async () => {
   jest.useFakeTimers();
   const { get, post } = provider(binary());
   const config = { headers: new AxiosHeaders(), url: mediaUrl };
@@ -546,11 +546,72 @@ test('automatic POST failure stays visible and never retries on time or visibili
   expect(screen.getByText(translation.com_ui_whatsapp_media_unavailable)).toBeInTheDocument();
   expect(screen.getByRole('alert')).toBeVisible();
   expect(post).toHaveBeenCalledTimes(1);
-  expect(get).toHaveBeenCalledTimes(requests);
+  expect(get).toHaveBeenCalledTimes(requests + 3);
   expect(get.mock.calls.filter(([url]) => url === connectionUrl)).toHaveLength(1);
   expect(screen.queryByRole('img')).toBeNull();
   expect(URL.createObjectURL).not.toHaveBeenCalled();
 });
+
+test('a later completed cache download restores the image without another provider POST', async () => {
+  jest.useFakeTimers();
+  const blob = binary();
+  const { post, available } = provider(blob);
+  const config = { headers: new AxiosHeaders(), url: mediaUrl };
+  post.mockRejectedValue(
+    new AxiosError('Request failed', 'ERR_BAD_RESPONSE', config, undefined, {
+      data: { success: false, error_code: 'WHATSAPP_MEDIA_PROVIDER_FAILED', write_allowed: false },
+      status: 503,
+      statusText: 'Service Unavailable',
+      headers: new AxiosHeaders(),
+      config,
+    }),
+  );
+  mount({}, true);
+  visibility(true);
+  await screen.findByText(translation.com_ui_whatsapp_media_unavailable);
+  available.add(mediaUrl);
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(1100);
+  });
+  const image = await screen.findByRole('img', { name: 'WhatsApp image' });
+  expect(activeUrls.get(image.getAttribute('src')!)).toBe(blob);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test.each(['removed', 'unmounted'])(
+  'cache reconciliation stops when the message is %s',
+  async (state) => {
+    jest.useFakeTimers();
+    const { get, post } = provider(binary());
+    const config = { headers: new AxiosHeaders(), url: mediaUrl };
+    post.mockRejectedValue(
+      new AxiosError('Request failed', 'ERR_BAD_RESPONSE', config, undefined, {
+        data: {
+          success: false,
+          error_code: 'WHATSAPP_MEDIA_PROVIDER_FAILED',
+          write_allowed: false,
+        },
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: new AxiosHeaders(),
+        config,
+      }),
+    );
+    const { unmount } = mount({}, true);
+    visibility(true);
+    await screen.findByText(translation.com_ui_whatsapp_media_unavailable);
+    const reads = get.mock.calls.length;
+    if (state === 'unmounted') unmount();
+    else get.mockRejectedValue(missing(mediaUrl, 'WHATSAPP_MESSAGE_NOT_FOUND', 404));
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(30000);
+    });
+    expect(get).toHaveBeenCalledTimes(reads + (state === 'removed' ? 1 : 0));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  },
+);
 
 test('timed-out media GET has a finite deadline and exposes retry instead of loading forever', async () => {
   const { get, post } = provider(binary());

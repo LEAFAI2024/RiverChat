@@ -1,10 +1,10 @@
 import { webcrypto } from 'node:crypto';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { setTokenHeader } from 'librechat-data-provider';
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { InternalAxiosRequestConfig } from 'axios';
+import type { ReactNode } from 'react';
 import { beginLeafSession, lockActiveLeafSession } from './session';
 import { useWhatsAppMedia } from './whatsappMedia';
 
@@ -183,6 +183,7 @@ test('GET escapes each owner parameter and requests binary through the shared Ax
     'media',
     owner.chatId,
     owner.messageId,
+    null,
     0,
   ]);
   expect(axios.post).not.toHaveBeenCalled();
