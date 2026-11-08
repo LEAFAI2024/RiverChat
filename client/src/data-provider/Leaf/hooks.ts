@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { QueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { QueryKeys, dataService } from 'librechat-data-provider';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { LeafRefreshReason, LeafRoom, LeafRoomRequest } from 'librechat-data-provider';
+import type { QueryClient } from '@tanstack/react-query';
 import type { CachedLeafContext } from './cache';
-import { leafCache, leafOutbox } from './cache';
-import { dailyDue, refreshAccount, RefreshFailure } from './lifecycle';
-import { currentContext, validateLocalRoom, applyRefreshFailure } from './context';
 import {
   captureLeafSession,
   isLeafSessionCurrent,
   lockActiveLeafSession,
   subscribeLeafSession,
 } from './session';
+import { currentContext, validateLocalRoom, applyRefreshFailure } from './context';
+import { dailyDue, refreshAccount, RefreshFailure } from './lifecycle';
+import { leafCache, leafOutbox } from './cache';
 
 export const leafContextKey = (accountId: string) => [QueryKeys.leafContext, accountId];
 export type LeafViewContext = CachedLeafContext & { source: 'server' | 'cache' };
@@ -93,25 +93,23 @@ export function useLeafContext(accountId: string) {
   current.current = accountId;
   const [locked, setLocked] = useState(() => !isLeafSessionCurrent(captureLeafSession(accountId)));
   const sessionLocked = useRef(locked);
-  const mounted = useRef(true);
-  const epoch = useRef(0);
   useEffect(() => {
-    mounted.current = true;
     sessionLocked.current = !isLeafSessionCurrent(captureLeafSession(accountId));
     setLocked(sessionLocked.current);
     if (!leafCache.isUnlocked(accountId)) leafCache.lock();
     const changed = () => {
       sessionLocked.current = !isLeafSessionCurrent(captureLeafSession(accountId));
-      epoch.current += 1;
       setLocked(sessionLocked.current);
       queryClient.removeQueries(leafContextKey(accountId));
       queryClient.removeQueries([QueryKeys.leafConversationRoom, accountId]);
     };
     const unsubscribe = subscribeLeafSession(changed);
     return () => {
-      mounted.current = false;
-      epoch.current += 1;
-      queryClient.removeQueries(leafContextKey(accountId));
+      const sharedQuery = queryClient.getQueryCache().find(leafContextKey(accountId));
+      // This observer has not detached yet; other mounted consumers still own the query.
+      if (sharedQuery && sharedQuery.getObserversCount() <= 1) {
+        queryClient.removeQueries(leafContextKey(accountId));
+      }
       if (current.current !== accountId) {
         queryClient.removeQueries([QueryKeys.leafConversationRoom, accountId]);
       }
@@ -120,14 +118,11 @@ export function useLeafContext(accountId: string) {
   }, [accountId, queryClient]);
   const query = useQuery<LeafViewContext, Error>(
     leafContextKey(accountId),
-    async () => {
-      const generation = epoch.current;
+    async ({ signal }) => {
       const session = captureLeafSession(accountId);
       const assertSession = () => {
-        if (sessionLocked.current || !isLeafSessionCurrent(session))
-          throw new Error('LEAF_CACHE_LOCKED');
-        if (!mounted.current || epoch.current !== generation || current.current !== accountId)
-          throw new Error('LEAF_ACCOUNT_MISMATCH');
+        if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+        if (signal?.aborted) throw new Error('LEAF_ACCOUNT_MISMATCH');
       };
       assertSession();
       try {
@@ -153,14 +148,7 @@ export function useLeafContext(accountId: string) {
         assertSession();
         return { ...currentContext(snapshot), source: 'server' };
       } catch (error) {
-        if (
-          !mounted.current ||
-          epoch.current !== generation ||
-          current.current !== accountId ||
-          sessionLocked.current ||
-          !isLeafSessionCurrent(session)
-        )
-          throw error;
+        if (signal?.aborted || !isLeafSessionCurrent(session)) throw error;
         if (isAxiosError(error) && error.response) {
           if (isLeafSessionRejection(error)) lockActiveLeafSession();
           throw error;

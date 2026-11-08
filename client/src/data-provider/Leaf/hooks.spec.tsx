@@ -1,13 +1,12 @@
 import { webcrypto } from 'node:crypto';
-import { TextEncoder, TextDecoder } from 'node:util';
 import { serialize, deserialize } from 'node:v8';
 import { AxiosError, AxiosHeaders } from 'axios';
+import { TextEncoder, TextDecoder } from 'node:util';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
 import type { LeafContext, LeafRoom, LeafDraft, LeafRoomRequest } from 'librechat-data-provider';
 import type { WorkOrderListResponse } from 'librechat-data-provider';
-import { leafCache, leafOutbox } from './cache';
+import type { ReactNode } from 'react';
 import {
   leafContextKey,
   holdLeafConversationRoomRefresh,
@@ -16,9 +15,10 @@ import {
   useLeafRefresh,
   useLeafConversationRoom,
 } from './hooks';
-import { currentContext } from './context';
-import { lockRefresh, RefreshFailure } from './lifecycle';
 import { beginLeafSession, captureLeafSession } from './session';
+import { lockRefresh, RefreshFailure } from './lifecycle';
+import { leafCache, leafOutbox } from './cache';
+import { currentContext } from './context';
 
 const mockGetContext = jest.fn();
 const mockSelectRoom = jest.fn();
@@ -305,6 +305,43 @@ describe('real React Query cache lifecycle', () => {
       client.clear();
     }
   });
+  test('leaving a feature retains the context used by the mounted session owner', async () => {
+    const { client, wrapper } = setup();
+    mockGetContext.mockResolvedValue(twoGroupSource('1'));
+    const owner = renderHook(() => useLeafContext('A'), { wrapper });
+    await waitFor(() => expect(owner.result.current.isSuccess).toBe(true));
+    const feature = renderHook(() => useLeafContext('A'), { wrapper });
+    try {
+      feature.unmount();
+      expect(client.getQueryData(['leafContext', 'A'])).toBeDefined();
+      expect(owner.result.current.data?.accountId).toBe('A');
+      expect(mockGetContext).toHaveBeenCalledTimes(1);
+    } finally {
+      owner.unmount();
+      client.clear();
+    }
+  });
+
+  test('a remaining consumer completes the shared request after its initiating consumer exits', async () => {
+    const { client, wrapper } = setup();
+    const pending = deferred<LeafContext>();
+    mockGetContext.mockReturnValue(pending.promise);
+    const first = renderHook(() => useLeafContext('A'), { wrapper });
+    await waitFor(() => expect(mockGetContext).toHaveBeenCalledTimes(1));
+    const second = renderHook(() => useLeafContext('A'), { wrapper });
+    try {
+      first.unmount();
+      await act(async () => pending.resolve(twoGroupSource('1')));
+      await waitFor(() => expect(second.result.current.isSuccess).toBe(true));
+      expect(client.getQueryData<LeafContext>(leafContextKey('A'))?.accountId).toBe('A');
+      expect(mockGetContext).toHaveBeenCalledTimes(1);
+    } finally {
+      pending.resolve(twoGroupSource('1'));
+      second.unmount();
+      client.clear();
+    }
+  });
+
   test('unused binding expires after five minutes of inactive retention', async () => {
     const { client, wrapper } = setup();
     const initial = twoGroupSource('1');
