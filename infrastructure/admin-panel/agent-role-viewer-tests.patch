@@ -1,0 +1,27 @@
+--- a/src/server/agent-viewer.test.ts
++++ b/src/server/agent-viewer.test.ts
+@@ -68,4 +68,24 @@
+     });
+   });
++  it('confirms a role revocation and rejects an unconfirmed update', async () => {
++    const resourceId = '507f1f77bcf86cd799439011';
++    getRequestHeader.mockReturnValue('Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36');
++    apiFetch
++      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
++      .mockResolvedValueOnce(new Response(JSON.stringify({ principals: [] }), { status: 200 }));
++    await expect(setAgentOrdinaryRoleFn({ data: { resourceId, enabled: false } })).resolves.toBe(
++      false,
++    );
++    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({
++      updated: [],
++      removed: [{ type: 'role', id: 'USER' }],
++    });
++    apiFetch
++      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
++      .mockResolvedValueOnce(new Response(JSON.stringify({ principals: [] }), { status: 200 }));
++    await expect(setAgentOrdinaryRoleFn({ data: { resourceId, enabled: true } })).rejects.toThrow(
++      'AGENT_VIEWER_UPDATE_UNCONFIRMED',
++    );
++  });
+   it('passes the actual browser agent to the permissions endpoint', async () => {
+     const browserAgent =
