@@ -1,7 +1,31 @@
 import { z } from 'zod';
+import type { TConversation } from './schemas';
+import type { TModelSpec } from './models';
 import { leafPrivateEmailSourceDetail } from './api-endpoints';
 import { Time } from './config';
 import request from './request';
+
+/** Client routing eligibility only. The server must independently authorize the private turn. */
+export function isPrivateEmailOpenAISelection(
+  provider: string | undefined,
+  modelSpecs: { enforce?: boolean; list?: TModelSpec[] } | undefined,
+  selection: Pick<TConversation, 'endpoint' | 'model' | 'spec'> | null | undefined,
+): boolean {
+  if (provider !== 'leaf' || modelSpecs?.enforce !== true || modelSpecs.list?.length !== 1) {
+    return false;
+  }
+  const spec = modelSpecs.list[0];
+  return (
+    spec.name === 'leaf-assistant' &&
+    spec.preset.endpoint === 'openAI' &&
+    spec.preset.agent_id === undefined &&
+    typeof spec.preset.model === 'string' &&
+    spec.preset.model.length > 0 &&
+    selection?.endpoint === 'openAI' &&
+    selection.spec === spec.name &&
+    selection.model === spec.preset.model
+  );
+}
 
 export type PrivateEmailSourceDetailRequest = { handle: string };
 export type PrivateEmailSourceDetailResponse = {

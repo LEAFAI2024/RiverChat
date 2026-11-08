@@ -2,7 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@librechat/client';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Constants, EModelEndpoint, resolveModelSpecEndpoint } from 'librechat-data-provider';
+import {
+  Constants,
+  EModelEndpoint,
+  resolveModelSpecEndpoint,
+  isPrivateEmailOpenAISelection,
+} from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import {
   usePrivateEmailMailboxes,
@@ -408,7 +413,15 @@ function EmailWorkspaceContent() {
             const spec = startupConfig.data?.modelSpecs?.list?.find(
               (entry) => entry.name === current?.spec,
             );
-            if ((resolveModelSpecEndpoint(spec) ?? current?.endpoint) !== EModelEndpoint.agents) {
+            if (
+              user?.provider !== 'leaf' ||
+              ((resolveModelSpecEndpoint(spec) ?? current?.endpoint) !== EModelEndpoint.agents &&
+                !isPrivateEmailOpenAISelection(
+                  user.provider,
+                  startupConfig.data?.modelSpecs,
+                  current,
+                ))
+            ) {
               setAiEntryError(true);
               return;
             }

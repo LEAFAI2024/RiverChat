@@ -470,6 +470,7 @@ export default function useChatFunctions({
       canClearFiles: setFiles != null,
       endpointsConfig,
       modelSpecs: config.modelSpecs,
+      modelSpecsEnforce: config.modelSpecsEnforce,
       user: auth.user,
       isTemporary,
       ephemeralAgent,

@@ -1,4 +1,5 @@
-import { getPrivateEmailSourceDetail } from './private-email';
+import { getPrivateEmailSourceDetail, isPrivateEmailOpenAISelection } from './private-email';
+import { EModelEndpoint } from './schemas';
 import { Time } from './config';
 import request from './request';
 
@@ -58,4 +59,36 @@ it('preserves authorization and cancellation failures', async () => {
   await expect(
     getPrivateEmailSourceDetail({ handle: 'signed-reference' }, 'a'.repeat(24)),
   ).rejects.toBe(denied);
+});
+
+it('accepts only the enforced LEAF OpenAI spec and matching selection', () => {
+  const spec = {
+    name: 'leaf-assistant',
+    label: 'LEAF',
+    preset: { endpoint: 'openAI', model: 'model' },
+  };
+  const config = { enforce: true, list: [spec] };
+  const selected = { endpoint: EModelEndpoint.openAI, spec: 'leaf-assistant', model: 'model' };
+  expect(isPrivateEmailOpenAISelection('leaf', config, selected)).toBe(true);
+  expect(isPrivateEmailOpenAISelection('local', config, selected)).toBe(false);
+  expect(isPrivateEmailOpenAISelection('leaf', { ...config, enforce: false }, selected)).toBe(
+    false,
+  );
+  expect(isPrivateEmailOpenAISelection('leaf', { ...config, list: [spec, spec] }, selected)).toBe(
+    false,
+  );
+  expect(isPrivateEmailOpenAISelection('leaf', config, { ...selected, model: 'other' })).toBe(
+    false,
+  );
+  expect(isPrivateEmailOpenAISelection('leaf', config, { ...selected, spec: 'other' })).toBe(false);
+  expect(
+    isPrivateEmailOpenAISelection('leaf', config, { ...selected, endpoint: EModelEndpoint.agents }),
+  ).toBe(false);
+  expect(
+    isPrivateEmailOpenAISelection(
+      'leaf',
+      { ...config, list: [{ ...spec, preset: { ...spec.preset, agent_id: 'selected-agent' } }] },
+      selected,
+    ),
+  ).toBe(false);
 });

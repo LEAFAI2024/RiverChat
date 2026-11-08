@@ -172,3 +172,40 @@ describe('createPayload', () => {
     expect(payload).not.toHaveProperty('messages');
   });
 });
+
+it('keeps a validated OpenAI Email intent on its native Agent route but rejects a client Agent selection', () => {
+  const makeSubmission = (agent_id?: string): TSubmission => ({
+    userMessage: {
+      messageId: 'first',
+      conversationId: null,
+      parentMessageId: '00000000-0000-0000-0000-000000000000',
+      isCreatedByUser: true,
+      text: 'Email route smoke test',
+    },
+    conversation: {
+      conversationId: null,
+      endpoint: EModelEndpoint.openAI,
+      spec: 'leaf-assistant',
+      model: 'model',
+    },
+    endpointOption: {
+      endpoint: EModelEndpoint.openAI,
+      spec: 'leaf-assistant',
+      model: 'model',
+      agent_id,
+    },
+    privateEmailIntent: true,
+    isTemporary: false,
+    messages: [],
+  });
+  const { server, payload } = createPayload(makeSubmission());
+  expect(server).toMatch(/\/api\/agents\/chat\/openAI$/);
+  expect(payload.privateEmailIntent).toBe(true);
+  expect(payload.agent_id).toBeUndefined();
+  expect(createPayload(makeSubmission('injected-agent')).payload).not.toHaveProperty(
+    'privateEmailIntent',
+  );
+  expect(createPayload({ ...makeSubmission(), isRegenerate: true }).payload).not.toHaveProperty(
+    'privateEmailIntent',
+  );
+});

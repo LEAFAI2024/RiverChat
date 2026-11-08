@@ -197,6 +197,7 @@ export type ChatConfig = {
   canRenameRunningChat: boolean;
   /** Model specs the deployment offers, for presets and token limits a spec carries. */
   modelSpecs?: TModelSpec[];
+  modelSpecsEnforce?: boolean;
   queuedSendLockTimeoutMs?: number;
   queuedTurnReconciliationTimeoutMs?: number;
   steerArmConfirmationTimeoutMs?: number;

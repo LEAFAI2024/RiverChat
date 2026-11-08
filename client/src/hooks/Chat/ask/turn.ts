@@ -19,6 +19,7 @@ import {
   replaceSpecialVars,
   isAssistantsEndpoint,
   resolveModelSpecEndpoint,
+  isPrivateEmailOpenAISelection,
 } from 'librechat-data-provider';
 import type {
   TUser,
@@ -51,6 +52,7 @@ export type BuildTurnInput = {
   canClearFiles: boolean;
   endpointsConfig?: TEndpointsConfig;
   modelSpecs?: TModelSpec[];
+  modelSpecsEnforce?: boolean;
   user?: TUser;
   isTemporary: boolean;
   ephemeralAgent: TEphemeralAgent | null;
@@ -121,6 +123,7 @@ export function buildTurn({
   canClearFiles,
   endpointsConfig,
   modelSpecs,
+  modelSpecsEnforce,
   user,
   isTemporary,
   ephemeralAgent,
@@ -460,7 +463,12 @@ export function buildTurn({
     ...(privateEmailIntent === true &&
       resolvedConversationId === Constants.NEW_CONVO &&
       index === 0 &&
-      endpoint === EModelEndpoint.agents &&
+      (endpoint === EModelEndpoint.agents ||
+        isPrivateEmailOpenAISelection(
+          user?.provider,
+          { enforce: modelSpecsEnforce, list: modelSpecs },
+          conversation,
+        )) &&
       !regenerateShaped &&
       !isEditOrContinue && { privateEmailIntent: true as const }),
     conversation: {

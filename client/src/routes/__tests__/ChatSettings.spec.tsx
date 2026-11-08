@@ -100,7 +100,7 @@ describe('ChatSettingsProvider', () => {
     const modelSpecs = [{ name: 'spec', label: 'Spec', preset: { endpoint: 'openAI' } }];
     mockStartupConfig = {
       conversationTitleOwnershipVersion: 1,
-      modelSpecs: { list: modelSpecs },
+      modelSpecs: { enforce: true, list: modelSpecs },
       interface: {
         retentionMode: RetentionMode.EPHEMERAL,
         runningChatRename: true,
@@ -117,6 +117,7 @@ describe('ChatSettingsProvider', () => {
       feedbackEnabled: true,
       canRenameRunningChat: true,
       modelSpecs,
+      modelSpecsEnforce: true,
       queuedSendLockTimeoutMs: 1_000,
       queuedTurnReconciliationTimeoutMs: 2_000,
       steerArmConfirmationTimeoutMs: 3_000,

@@ -75,7 +75,12 @@ export default function createPayload(submission: t.TSubmission) {
   delete payload.privateEmailIntent;
   if (
     submission.privateEmailIntent === true &&
-    endpoint === s.EModelEndpoint.agents &&
+    (endpoint === s.EModelEndpoint.agents ||
+      (endpoint === s.EModelEndpoint.openAI &&
+        payload.spec === 'leaf-assistant' &&
+        typeof payload.model === 'string' &&
+        payload.model.length > 0 &&
+        payload.agent_id == null)) &&
     conversationId === null &&
     !isEdited &&
     !isContinued &&

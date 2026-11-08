@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { TModelSpec } from 'librechat-data-provider';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import EmailWorkspace from './Workspace';
 
@@ -14,7 +15,10 @@ let mockMailboxesQuery: {
   refetch: jest.Mock;
 };
 let mockStartupQuery: {
-  data?: { interface?: { roundcubeUrl?: string } };
+  data?: {
+    interface?: { roundcubeUrl?: string };
+    modelSpecs?: { enforce?: boolean; list: TModelSpec[] };
+  };
   isLoading: boolean;
   isError: boolean;
   refetch: jest.Mock;
@@ -23,6 +27,7 @@ const mockNavigate = jest.fn();
 const mockNewConversation = jest.fn();
 let mockConversation = {
   endpoint: 'agents',
+  model: undefined as string | undefined,
   agent_id: 'selected-agent',
   spec: undefined as string | undefined,
   chatProjectId: 'a'.repeat(24),
@@ -126,6 +131,7 @@ beforeEach(() => {
   mockNewConversation.mockReset();
   mockConversation = {
     endpoint: 'agents',
+    model: undefined,
     agent_id: 'selected-agent',
     spec: undefined,
     chatProjectId: 'a'.repeat(24),
@@ -181,6 +187,33 @@ it('does not start Email AI chat for a retired session or non-agent selection', 
   act(() => lockActiveLeafSession());
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
   expect(mockNewConversation).not.toHaveBeenCalled();
+});
+
+it('accepts the enforced OpenAI model spec without rejecting a saved server Agent ID', () => {
+  mockStartupQuery.data!.modelSpecs = {
+    enforce: true,
+    list: [
+      { name: 'leaf-assistant', label: 'LEAF', preset: { endpoint: 'openAI', model: 'model' } },
+    ],
+  };
+  mockConversation = {
+    ...mockConversation,
+    endpoint: 'openAI',
+    model: 'model',
+    spec: 'leaf-assistant',
+  };
+  renderConnectedMailbox();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
+  expect(mockNewConversation).toHaveBeenCalledWith(
+    expect.objectContaining({
+      privateEmailIntent: expect.objectContaining({ accountId: 'user-a' }),
+      template: expect.objectContaining({
+        endpoint: 'openAI',
+        spec: 'leaf-assistant',
+        model: 'model',
+      }),
+    }),
+  );
 });
 
 it('guides a user without a mailbox to Email settings and does not show Roundcube login', () => {

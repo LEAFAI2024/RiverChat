@@ -79,3 +79,37 @@ it('marks only the first explicit Email agent turn and preserves its selection',
     }).submission.privateEmailIntent,
   ).toBeUndefined();
 });
+
+it('transports the explicit first Email turn through the enforced OpenAI spec without a saved agent selection', () => {
+  const initial = input('leaf', 'leaf-assistant');
+  const first = {
+    ...initial,
+    conversation: { ...initial.conversation, endpoint: EModelEndpoint.openAI },
+    conversationId: String(Constants.NEW_CONVO),
+    modelSpecsEnforce: true,
+    privateEmailIntent: true,
+  };
+  const turn = buildTurn(first);
+  const { server, payload } = createPayload(turn.submission);
+  expect(server).toMatch(/\/api\/agents\/chat\/openAI$/);
+  expect(payload).toMatchObject({
+    endpoint: 'openAI',
+    spec: 'leaf-assistant',
+    model: 'model',
+    privateEmailIntent: true,
+  });
+  expect(payload.agent_id).toBeUndefined();
+  expect(turn.submission.conversation?.agent_id).toBe('agent_master');
+  for (const invalid of [
+    { privateEmailIntent: false },
+    { modelSpecsEnforce: false },
+    { user: { id: 'user-1', provider: 'local' } as TUser },
+    { conversationId: 'saved-chat' },
+    { options: { isRegenerate: true } },
+    { index: 1 },
+  ]) {
+    expect(
+      createPayload(buildTurn({ ...first, ...invalid }).submission).payload,
+    ).not.toHaveProperty('privateEmailIntent');
+  }
+});
