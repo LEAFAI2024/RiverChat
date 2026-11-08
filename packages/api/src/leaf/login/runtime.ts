@@ -74,6 +74,11 @@ import {
   prepareLeafRequestSession,
 } from './session';
 import {
+  createLeafReportGenerationTool,
+  isLeafReportGenerationConfigured,
+  isLeafReportSourceApiConfigured,
+} from '../mcp/report-generation';
+import {
   createCapabilityHub,
   reportGenerationCapabilityId,
   workOrderQueryCapabilityId,
@@ -104,11 +109,6 @@ import {
   createAdministrativeHandoffListControls,
 } from '../handoff/admin';
 import {
-  createLeafReportGenerationTool,
-  isLeafReportGenerationConfigured,
-  isLeafReportGenerationTestConfigured,
-} from '../mcp/report-generation';
-import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
 } from '../workorders/permissions';
@@ -127,6 +127,7 @@ import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { whatsappActionPhotoFilename } from '../whatsapp/photoEvidence';
 import { createPrivateEmailProjectGrant } from '../email/projectAccess';
+import { LeafMasterSettingsStore, matchesMasterTenant } from './master';
 import { WHATSAPP_UPLOAD_MAX_BYTES } from '../whatsapp/uploadSecurity';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import { FoundationError, validateContext } from '../foundation/types';
@@ -159,7 +160,6 @@ import { AccessRightClient } from '../foundation/client';
 import { LeafSystemWorkSync } from '../work/system-sync';
 import { WorkOrderService } from '../workorders/service';
 import { LeafConversationStore } from './conversations';
-import { LeafMasterSettingsStore, matchesMasterTenant } from './master';
 import { createContactsRouter } from '../contacts/http';
 import { LeafFoundation } from '../foundation/service';
 import { executeAuthorizedWorkSql } from '../work/sql';
@@ -1383,19 +1383,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           });
         }
         const reportConfig = {
-          serviceUrl: options.env.LEAF_REPORT_GENERATION_URL,
+          serviceUrl: options.env.LEAF_REPORT_GENERATION_URL ?? 'http://54.218.143.104:8081',
           serviceToken: options.env.LEAF_REPORT_GENERATION_TOKEN,
         };
         const reportConfigured = isLeafReportGenerationConfigured(reportConfig);
-        const useReportTestApi =
+        const useReportSourceApi =
           !reportConfigured &&
-          isLeafReportGenerationTestConfigured({
-            serviceUrl: options.env.LEAF_REPORT_GENERATION_URL,
-            nodeEnv: options.env.NODE_ENV,
-            enabled: options.env.LEAF_REPORT_GENERATION_TEST_HTTP === 'true',
-            localOnly: options.env.LEAF_REPORT_GENERATION_TEST_HTTP_LOCAL_ONLY === 'true',
+          isLeafReportSourceApiConfigured({
+            serviceUrl: reportConfig.serviceUrl,
+            enabled: options.env.LEAF_REPORT_GENERATION_SOURCE_API !== 'false',
           });
-        if (reportConfigured || useReportTestApi) {
+        if (reportConfigured || useReportSourceApi) {
           const authorizeReport = async (groupId: string) => {
             await ready;
             await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
@@ -1412,7 +1410,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             reportConfig.serviceToken,
             authorizeReport,
             undefined,
-            useReportTestApi ? { allowInsecureTestApi: true } : undefined,
+            useReportSourceApi ? { allowCompanySourceApi: true } : undefined,
           );
           assistantTools.push(reportTool);
           capabilityResolvers.set(reportGenerationCapabilityId, async (groupId) => {

@@ -1,11 +1,18 @@
 # LEAF report-generation tool
 
-`leaf_generate_report` is installed on authenticated LEAF assistant requests only when
-`LEAF_WORK_ASSISTANT_TOOLS=true`, `LEAF_ALL_MCP_TOOLS=true`, `LEAF_WORK_MCP_URL` and
-`LEAF_REPORT_GENERATION_URL` and `LEAF_REPORT_GENERATION_TOKEN` are configured.
-The production report service URL must use HTTPS and its token must be at least 32 characters. The tool checks the
-current user's work-order read right and Group membership before sending a report request. The user
-supplies an explicit report type and inclusive date range. Supported production types are
+`leaf_generate_report` is installed on authenticated LEAF assistant requests when the work-assistant
+and MCP tools are enabled. Unless an HTTPS report service and bearer token are configured, it uses
+the existing LEAF date-range report API at `http://54.218.143.104:8081`. Override the source URL with
+`LEAF_REPORT_GENERATION_URL`; set `LEAF_REPORT_GENERATION_TEST_HTTP=false` to disable this fallback.
+The date-range API is the service's existing Report V2 API: it selects daily, weekly, or complete
+monthly output from the inclusive date range and returns API-provided Markdown and PDF file URLs.
+It does not accept a report type in the request body. Its monthly route produces only the complete
+Hillcrest report for Group 764; monthly management-summary is available only through the secured
+HTTPS report service. The configured source host is restricted to its exact HTTP origin.
+
+The tool checks the current user's work-order read right and Group membership before sending a
+report request. For the secured API, the user supplies an explicit report type and inclusive date
+range. Supported secured report types are
 `ai_manager_daily_operations_report`, `ai_manager_weekly_operations_report`,
 `hillcrest_monthly_management_summary`, and `hillcrest_monthly_complete_operations_report`.
 Hillcrest monthly reports require Group 764 and an exact calendar month. The tool creates one
@@ -13,22 +20,10 @@ report job with that explicit type, polls only that job, and returns Markdown co
 PDF and Markdown links after success. It does not retry job creation.
 Status polling retries at most twice after the initial read, and only for transport failures, timeouts, and HTTP 408/425/429/5xx responses. Authorization failures and invalid response schemas fail immediately.
 
-The default MCP path supports only the secured report API contract over HTTPS with a bearer token.
-Legacy unauthenticated report endpoints are disabled by default.
-
-For local integration checks only, the test-console adapter can be enabled with
-`LEAF_REPORT_GENERATION_TEST_HTTP=true` and `LEAF_REPORT_GENERATION_URL=http://54.218.143.104:8081`.
-It is accepted only when `NODE_ENV` is `development` or `test`, or when
-`LEAF_REPORT_GENERATION_TEST_HTTP_LOCAL_ONLY=true` is set for the existing loopback-only local
-Compose runtime. It accepts no token and is hard-limited to that exact origin. The test-console
-derives the report type from the inclusive date range; the MCP compares
-the returned type with the requested type before returning artifacts. This endpoint reads real
-source data and is unauthenticated, so do not enable it for a customer deployment or use it as a
-production data path. Its monthly route produces the complete Hillcrest monthly report only.
-
-The production report service must be deployed with `REPORT_API_TOKEN` and
-`REPORT_ARTIFACT_SIGNING_SECRET` (each at least 32 characters). Job creation, listing and status
-polling require bearer authentication. Artifact URLs are short-lived signed links; the MCP fetches
-Markdown during the authorized request and returns the links for both output formats. Do not point
-the MCP at the legacy unauthenticated test service: it does not implement this authenticated
-contract. Configure the MCP URL and token only after the secured report-service version is deployed.
+The default company date-range API is currently exposed over plain HTTP without upstream
+authentication; the MCP's Group and user authorization is enforced before each call, but the source
+connection itself is not encrypted. For the secured report service, set `LEAF_REPORT_GENERATION_URL`
+to its HTTPS origin and `LEAF_REPORT_GENERATION_TOKEN` to its bearer token (at least 32 characters).
+That service supports signed artifact URLs, job listing and status polling under bearer
+authentication. The MCP fetches Markdown during the authorized request and returns links to both
+output formats.

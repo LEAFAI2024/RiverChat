@@ -230,8 +230,8 @@ async function createWorkRuntimeFixture(
     companyRefreshResult?: 'completed' | 'partial' | 'failed' | 'skipped';
     companyRefreshError?: Error;
     workSourceEnabled?: boolean;
-    reportTestHttpEnabled?: boolean;
-    reportTestHttpLocalOnly?: boolean;
+    reportSourceApiEnabled?: boolean;
+    reportSourceApiUrl?: string;
     nodeEnv?: string;
     hubDiscovery?: {
       workOrderReadAllowed: boolean;
@@ -481,9 +481,9 @@ async function createWorkRuntimeFixture(
     ...(options.workSourceEnabled === false
       ? {}
       : { LEAF_WORK_MCP_URL: 'https://example.invalid/pms/mcp/ai-tools' }),
-    ...(options.hubDiscovery?.reportConfigured ||
-    options.hubDiscovery?.categoryConfigured ||
-    options.reportTestHttpEnabled
+    ...(options.reportSourceApiEnabled ||
+    options.hubDiscovery?.reportConfigured ||
+    options.hubDiscovery?.categoryConfigured
       ? {
           LEAF_ALL_MCP_TOOLS: 'true',
           ...(options.hubDiscovery?.reportConfigured
@@ -494,14 +494,13 @@ async function createWorkRuntimeFixture(
             : {}),
         }
       : {}),
-    ...(options.reportTestHttpEnabled
+    ...(options.reportSourceApiEnabled
       ? {
-          LEAF_REPORT_GENERATION_URL: 'http://54.218.143.104:8081',
-          LEAF_REPORT_GENERATION_TEST_HTTP: 'true',
-          ...(options.reportTestHttpLocalOnly
-            ? { LEAF_REPORT_GENERATION_TEST_HTTP_LOCAL_ONLY: 'true' }
+          LEAF_REPORT_GENERATION_SOURCE_API: 'true',
+          ...(options.reportSourceApiUrl
+            ? { LEAF_REPORT_GENERATION_URL: options.reportSourceApiUrl }
             : {}),
-          NODE_ENV: options.nodeEnv ?? 'test',
+          NODE_ENV: options.nodeEnv ?? 'production',
         }
       : {}),
     ...(options.wikiSyncEnabled ? { AI_SOP_MCP_TOKEN: 'unit-test-wiki-token' } : {}),
@@ -623,11 +622,11 @@ async function createWorkRuntimeFixture(
   };
 }
 
-describe('report generation test-console runtime configuration', () => {
-  it('registers the explicit test adapter in the Capability Hub and still checks Group scope', async () => {
+describe('report generation source API runtime configuration', () => {
+  it('registers the source API in the Capability Hub and still checks Group scope', async () => {
     const fixture = await createWorkRuntimeFixture(() => true, {
       hubDiscovery: { workOrderReadAllowed: true },
-      reportTestHttpEnabled: true,
+      reportSourceApiEnabled: true,
       nodeEnv: 'test',
     });
     try {
@@ -649,26 +648,25 @@ describe('report generation test-console runtime configuration', () => {
     }
   });
 
-  it('does not register the test-console adapter for production runtime', async () => {
+  it('registers the configured date-range source API in production', async () => {
     const fixture = await createWorkRuntimeFixture(() => true, {
       hubDiscovery: { workOrderReadAllowed: true },
-      reportTestHttpEnabled: true,
+      reportSourceApiEnabled: true,
+      reportSourceApiUrl: 'http://54.218.143.104:8081',
       nodeEnv: 'production',
     });
     try {
       const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
-      expect(tools.some(({ name }) => name === 'leaf_generate_report')).toBe(false);
+      expect(tools.some(({ name }) => name === 'leaf_generate_report')).toBe(true);
     } finally {
       await fixture.dispose();
     }
   });
 
-  it('registers the production test-console adapter only with the local-only opt-in', async () => {
+  it('uses the company report API default when no per-deployment URL is set', async () => {
     const fixture = await createWorkRuntimeFixture(() => true, {
       hubDiscovery: { workOrderReadAllowed: true },
-      reportTestHttpEnabled: true,
-      reportTestHttpLocalOnly: true,
-      nodeEnv: 'production',
+      reportSourceApiEnabled: true,
     });
     try {
       const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];

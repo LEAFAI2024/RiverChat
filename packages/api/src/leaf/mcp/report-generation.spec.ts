@@ -2,7 +2,8 @@ import type { GenericTool } from '@librechat/agents';
 import {
   createLeafReportGenerationTool,
   isLeafReportGenerationConfigured,
-  isLeafReportGenerationTestConfigured,
+  isLeafReportSourceApiConfigured,
+  sourceApiReportInput,
 } from './report-generation';
 import { discoverLeafTools } from '../../agents/leafDiscovery';
 
@@ -36,31 +37,21 @@ test('requires a secure API URL and bearer token to install the runtime tool', (
   ).toBe(false);
 });
 
-test('allows the HTTP test-console adapter only for its exact origin and explicit non-production opt-in', () => {
+test('enables the company date-range API only at its exact source origin', () => {
   const enabled = {
     serviceUrl: 'http://54.218.143.104:8081',
     enabled: true,
   };
-  expect(isLeafReportGenerationTestConfigured(enabled)).toBe(false);
-  expect(isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'development' })).toBe(true);
-  expect(isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'test' })).toBe(true);
-  expect(isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'production' })).toBe(false);
+  expect(isLeafReportSourceApiConfigured(enabled)).toBe(true);
+  expect(isLeafReportSourceApiConfigured({ ...enabled, enabled: false })).toBe(false);
   expect(
-    isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'production', localOnly: true }),
-  ).toBe(true);
-  expect(
-    isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'production', localOnly: false }),
-  ).toBe(false);
-  expect(isLeafReportGenerationTestConfigured({ ...enabled, nodeEnv: 'staging' })).toBe(false);
-  expect(isLeafReportGenerationTestConfigured({ ...enabled, enabled: false })).toBe(false);
-  expect(
-    isLeafReportGenerationTestConfigured({
+    isLeafReportSourceApiConfigured({
       ...enabled,
       serviceUrl: 'http://54.218.143.104:8082',
     }),
   ).toBe(false);
   expect(
-    isLeafReportGenerationTestConfigured({
+    isLeafReportSourceApiConfigured({
       ...enabled,
       serviceUrl: 'http://reports.example.com:8081',
     }),
@@ -157,6 +148,34 @@ test('exposes the report tool through LEAF tool discovery without executing it',
   ).toContain('leaf_generate_report');
 });
 
+test('does not expose the monthly summary type unsupported by the date-range API', () => {
+  const tool = createLeafReportGenerationTool(
+    'http://54.218.143.104:8081',
+    undefined,
+    async () => {},
+    fetch,
+    { allowCompanySourceApi: true },
+  );
+
+  expect(tool.schema).toBe(sourceApiReportInput);
+  expect(
+    sourceApiReportInput.safeParse({
+      groupId: '764',
+      dateFrom: '2026-10-01',
+      dateTo: '2026-10-31',
+      reportType: 'hillcrest_monthly_management_summary',
+    }).success,
+  ).toBe(false);
+  expect(
+    sourceApiReportInput.safeParse({
+      groupId: '764',
+      dateFrom: '2026-10-01',
+      dateTo: '2026-10-31',
+      reportType: 'hillcrest_monthly_complete_operations_report',
+    }).success,
+  ).toBe(true);
+});
+
 test.each([
   'hillcrest_monthly_management_summary',
   'hillcrest_monthly_complete_operations_report',
@@ -224,8 +243,8 @@ test('rejects a created report job bound to a different Group', async () => {
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
-test('uses the HTTP test-console contract only when explicitly enabled', async () => {
-  const testUrl = 'http://54.218.143.104:8081';
+test('uses the company date-range API contract when explicitly enabled', async () => {
+  const sourceUrl = 'http://54.218.143.104:8081';
   const authorize = jest.fn(async () => {});
   const fetchMock = mockFetch()
     .mockResolvedValueOnce(
@@ -246,37 +265,37 @@ test('uses the HTTP test-console contract only when explicitly enabled', async (
       }),
     )
     .mockResolvedValueOnce(new Response('# Daily report', { status: 200 }));
-  const tool = createLeafReportGenerationTool(testUrl, undefined, authorize, fetchMock, {
-    allowInsecureTestApi: true,
+  const tool = createLeafReportGenerationTool(sourceUrl, undefined, authorize, fetchMock, {
+    allowCompanySourceApi: true,
   });
 
   const result = JSON.parse(await tool.invoke(input));
 
   expect(authorize).toHaveBeenCalledWith('764');
   expect(fetchMock).toHaveBeenCalledTimes(3);
-  expect(String(fetchMock.mock.calls[0][0])).toBe(`${testUrl}/report-generation/jobs`);
+  expect(String(fetchMock.mock.calls[0][0])).toBe(`${sourceUrl}/report-generation/jobs`);
   expect(fetchMock.mock.calls[0][1]?.headers).not.toHaveProperty('Authorization');
   expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
     id_group: 764,
     date_from: input.dateFrom,
     date_to: input.dateTo,
   });
-  expect(String(fetchMock.mock.calls[1][0])).toBe(`${testUrl}/report-generation/jobs/${jobId}`);
+  expect(String(fetchMock.mock.calls[1][0])).toBe(`${sourceUrl}/report-generation/jobs/${jobId}`);
   expect(String(fetchMock.mock.calls[2][0])).toBe(
-    `${testUrl}/report-generation/jobs/${jobId}/file?format=md`,
+    `${sourceUrl}/report-generation/jobs/${jobId}/file?format=md`,
   );
   expect(result).toMatchObject({
     success: true,
     reportType: 'ai_manager_daily_operations_report',
     reportPeriod: '2026-10-31',
     markdown: '# Daily report',
-    markdownUrl: `${testUrl}/report-generation/jobs/${jobId}/file?format=md`,
-    pdfUrl: `${testUrl}/report-generation/jobs/${jobId}/file?format=pdf`,
+    markdownUrl: `${sourceUrl}/report-generation/jobs/${jobId}/file?format=md`,
+    pdfUrl: `${sourceUrl}/report-generation/jobs/${jobId}/file?format=pdf`,
   });
 });
 
-test('continues polling a test-console job before its artifact links are available', async () => {
-  const testUrl = 'http://54.218.143.104:8081';
+test('continues polling a company date-range job before its artifact links are available', async () => {
+  const sourceUrl = 'http://54.218.143.104:8081';
   const fetchMock = mockFetch()
     .mockResolvedValueOnce(
       jsonResponse({
@@ -304,8 +323,8 @@ test('continues polling a test-console job before its artifact links are availab
       }),
     )
     .mockResolvedValueOnce(new Response('# Daily report', { status: 200 }));
-  const tool = createLeafReportGenerationTool(testUrl, undefined, async () => {}, fetchMock, {
-    allowInsecureTestApi: true,
+  const tool = createLeafReportGenerationTool(sourceUrl, undefined, async () => {}, fetchMock, {
+    allowCompanySourceApi: true,
   });
 
   const result = JSON.parse(await tool.invoke(input));
@@ -314,7 +333,7 @@ test('continues polling a test-console job before its artifact links are availab
   expect(fetchMock).toHaveBeenCalledTimes(4);
 });
 
-test('fails closed when a succeeded test-console job has no artifact links', async () => {
+test('fails closed when a succeeded date-range job has no artifact links', async () => {
   const fetchMock = mockFetch()
     .mockResolvedValueOnce(
       jsonResponse({
@@ -329,7 +348,7 @@ test('fails closed when a succeeded test-console job has no artifact links', asy
     undefined,
     async () => {},
     fetchMock,
-    { allowInsecureTestApi: true },
+    { allowCompanySourceApi: true },
   );
 
   const result = JSON.parse(await tool.invoke(input));
@@ -338,7 +357,7 @@ test('fails closed when a succeeded test-console job has no artifact links', asy
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
-test('rejects a test-console result whose source-selected report type differs from the request', async () => {
+test('rejects a source result whose selected report type differs from the request', async () => {
   const fetchMock = mockFetch()
     .mockResolvedValueOnce(
       jsonResponse({
@@ -361,7 +380,7 @@ test('rejects a test-console result whose source-selected report type differs fr
     undefined,
     async () => {},
     fetchMock,
-    { allowInsecureTestApi: true },
+    { allowCompanySourceApi: true },
   );
 
   expect(JSON.parse(await tool.invoke(input))).toMatchObject({
@@ -371,7 +390,7 @@ test('rejects a test-console result whose source-selected report type differs fr
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
-test('fails closed when the test-console status response belongs to a different job', async () => {
+test('fails closed when the source status response belongs to a different job', async () => {
   const fetchMock = mockFetch()
     .mockResolvedValueOnce(
       jsonResponse({
@@ -394,7 +413,7 @@ test('fails closed when the test-console status response belongs to a different 
     undefined,
     async () => {},
     fetchMock,
-    { allowInsecureTestApi: true },
+    { allowCompanySourceApi: true },
   );
 
   const result = JSON.parse(await tool.invoke(input));
@@ -423,13 +442,15 @@ test.each([
     reportType: 'hillcrest_monthly_complete_operations_report',
   },
 ])('passes $name report ranges through the source API unchanged', async (range) => {
-  const testUrl = 'http://54.218.143.104:8081';
+  const sourceUrl = 'http://54.218.143.104:8081';
   const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({
-      job_id: jobId,
-      status: 'queued',
-      report_type: range.reportType,
-    }))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        job_id: jobId,
+        status: 'queued',
+        report_type: range.reportType,
+      }),
+    )
     .mockResolvedValueOnce(
       jsonResponse({
         job_id: jobId,
@@ -441,8 +462,8 @@ test.each([
       }),
     )
     .mockResolvedValueOnce(new Response('# Source report', { status: 200 }));
-  const tool = createLeafReportGenerationTool(testUrl, undefined, async () => {}, fetchMock, {
-    allowInsecureTestApi: true,
+  const tool = createLeafReportGenerationTool(sourceUrl, undefined, async () => {}, fetchMock, {
+    allowCompanySourceApi: true,
   });
 
   const result = JSON.parse(
@@ -811,14 +832,14 @@ test('requires HTTPS and a service token of at least 32 characters', () => {
   );
 });
 
-test('restricts insecure test mode to the documented test host and port', () => {
+test('restricts company source API mode to the documented host and port', () => {
   expect(() =>
     createLeafReportGenerationTool(
       'http://reports.example.com:8081',
       undefined,
       async () => {},
       fetch,
-      { allowInsecureTestApi: true },
+      { allowCompanySourceApi: true },
     ),
   ).toThrow('REPORT_API_URL_INVALID');
 });
@@ -845,7 +866,7 @@ test('rejects source artifact links outside the job and expected format', async 
     undefined,
     async () => {},
     fetchMock,
-    { allowInsecureTestApi: true },
+    { allowCompanySourceApi: true },
   );
 
   const result = JSON.parse(await tool.invoke(input));
