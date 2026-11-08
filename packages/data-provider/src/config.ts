@@ -4359,6 +4359,7 @@ export const configSchema = z.object({
       requestTimeoutMs: z.number().int().min(1_000).max(60_000).default(15_000),
       maxDirectoryResponseBytes: z.number().int().min(65_536).max(8_388_608).default(2_097_152),
       maxFileBytes: z.number().int().min(65_536).max(52_428_800).default(10_485_760),
+      maxToolResultChars: z.number().int().min(256).max(262_144).default(64_000),
       allowedAddresses: z.array(z.string()).default([]),
       resources: z
         .array(

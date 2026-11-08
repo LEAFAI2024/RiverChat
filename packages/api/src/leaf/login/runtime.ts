@@ -8,6 +8,7 @@ import {
   specsConfigSchema,
   leafFeaturePermissionsSchema,
   actionGovernanceConfigSchema,
+  configSchema,
 } from 'librechat-data-provider';
 import {
   SystemCapabilities,
@@ -41,6 +42,7 @@ import type { WorkspaceSessionResolver } from '../../workspace/session';
 import type { WhatsAppPhotoEvidence } from '../whatsapp/photoEvidence';
 import type { LeafFeatureDependencies } from '../features/permissions';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
+import type { FilexDependencies, FilexActorRequest } from '../filex';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
 import type { VoiceConversationIdentity } from '../../voice/http';
 import type { CapabilityResolver } from '../capabilities/catalog';
@@ -114,6 +116,7 @@ import {
   workOrderReadPermission,
 } from '../workorders/permissions';
 import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
+import { createFilexCapabilityTools, requireFilexConversationGroup } from '../filex/runtime';
 import { createPrivateEmailStatusRouter, privateEmailStatusNoStore } from '../email/status';
 import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
@@ -163,6 +166,7 @@ import { LeafSystemWorkSync } from '../work/system-sync';
 import { WorkOrderService } from '../workorders/service';
 import { LeafConversationStore } from './conversations';
 import { createContactsRouter } from '../contacts/http';
+import { parseFilexDocument } from '../filex/document';
 import { LeafFoundation } from '../foundation/service';
 import { executeAuthorizedWorkSql } from '../work/sql';
 import { createRcRuntimeRouter } from '../rc/runtime';
@@ -286,6 +290,7 @@ export interface LeafRuntimeOptions
   getWhatsAppRuntimeConfig?: () => Promise<{
     config?: { leafWhatsApp?: { receiverStaleThresholdMs?: number } };
   }>;
+  getFilexRuntimeConfig?: () => Promise<{ config?: { filex?: unknown } }>;
   isLeafUser: (request: Request) => boolean;
   getOwnedConversation?: LeafHttpOptions['getOwnedConversation'];
   getVoiceConversation?: (
@@ -705,6 +710,24 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     getRoleByName: options.getRoleByName,
     getRoleForRequest: readRoleForRequest,
   };
+  async function isFilexProjectMember(
+    req: Request,
+    tenantId: string,
+    projectId: string,
+    riverUserId: string,
+  ): Promise<boolean> {
+    await ready;
+    const trustedTenantId = required('LEAF_TENANT_ID');
+    if (tenantId !== trustedTenantId || !options.isLeafUser(req)) return false;
+    const sessionId = getLeafRequestSessionId(req);
+    if (typeof sessionId !== 'string') return false;
+    const actor = await bridge.context(options.getNativeUserId(req), sessionId);
+    if (actor.tenantId !== trustedTenantId || actor.riverUserId !== riverUserId) return false;
+    return foundation.verifyUserGroupAccess(
+      { tenantId: actor.tenantId, userId: actor.riverUserId, leafUserId: actor.leafUserId },
+      projectId,
+    );
+  }
   const readPrivateEmailRole = createLeafScopedRoleReader({
     resolveScope: roleScope,
     tenantStorage: options.tenantStorage,
@@ -1733,6 +1756,67 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         };
       };
       res.locals.leafWorkToolPort = invoke;
+      if (options.getFilexRuntimeConfig) {
+        const loadFilexConfig = options.getFilexRuntimeConfig;
+        const getConfig: FilexDependencies['getConfig'] = async () =>
+          configSchema.shape.filex.parse((await loadFilexConfig()).config?.filex);
+        const filexConfig = await getConfig();
+        const actor = req as FilexActorRequest;
+        if (
+          filexConfig.resources.some(
+            (resource) =>
+              resource.tenantId === actor.user?.tenantId &&
+              resource.identities.some(
+                (identity) => identity.riverUserId === actor.user?._id?.toString(),
+              ),
+          )
+        ) {
+          const authorizeFilexGroup = async (groupId: string): Promise<void> => {
+            await ready;
+            getWorkSessionId(groupId);
+            const scope = res.locals.leafScope as
+              | { type?: unknown; groupIds?: unknown }
+              | undefined;
+            requireFilexConversationGroup(scope, groupId);
+            const role = actor.user?.role ? await readRoleForRequest(req, actor.user.role) : null;
+            const permissions = role?.permissions?.[PermissionTypes.NEXTCLOUD_FILES];
+            if (permissions?.[Permissions.USE] !== true || permissions[Permissions.READ] !== true)
+              throw new FoundationError('PERMISSION_DENIED');
+            if (
+              !actor.user?.tenantId ||
+              !actor.user._id ||
+              !(await isFilexProjectMember(
+                req,
+                actor.user.tenantId,
+                groupId,
+                actor.user._id.toString(),
+              ))
+            )
+              throw new FoundationError('PERMISSION_DENIED');
+          };
+          const filexTools = createFilexCapabilityTools({
+            request: actor,
+            authorizeGroup: authorizeFilexGroup,
+            resolvers: capabilityResolvers,
+            maxResultChars: filexConfig.maxToolResultChars,
+            parseDocument: parseFilexDocument,
+            dependencies: {
+              getConfig,
+              getSecret: (name) => options.env[name],
+              withTenantContext: (tenantId, next) =>
+                options.tenantStorage.run({ tenantId }, async () => next()),
+              getRoleByName: async (name) => {
+                if (!options.getRoleByName)
+                  throw new FoundationError('LEAF_ROLE_LOOKUP_UNAVAILABLE');
+                return readRoleForRequest(req, name);
+              },
+              isProjectMember: isFilexProjectMember,
+              logError: () => options.reportFailure('FILEX_UNAVAILABLE'),
+            },
+          });
+          res.locals.leafRemoteTools = [...(res.locals.leafRemoteTools ?? []), ...filexTools];
+        }
+      }
       res.locals.leafCapabilityHubPort = createCapabilityHub(capabilityResolvers, getWorkSessionId);
     }
     const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
@@ -2404,19 +2488,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       if (tenantId !== trustedTenantId) throw new FoundationError('SESSION_INVALID');
       return nextcloudProjectDirectory.listMembers(trustedTenantId, projectId);
     },
-    isNextcloudProjectMember: async (req, tenantId, projectId, riverUserId) => {
-      await ready;
-      const trustedTenantId = required('LEAF_TENANT_ID');
-      if (tenantId !== trustedTenantId || !options.isLeafUser(req)) return false;
-      const sessionId = getLeafRequestSessionId(req);
-      if (typeof sessionId !== 'string') return false;
-      const actor = await bridge.context(options.getNativeUserId(req), sessionId);
-      if (actor.tenantId !== trustedTenantId || actor.riverUserId !== riverUserId) return false;
-      return foundation.verifyUserGroupAccess(
-        { tenantId: actor.tenantId, userId: actor.riverUserId, leafUserId: actor.leafUserId },
-        projectId,
-      );
-    },
+    isNextcloudProjectMember: isFilexProjectMember,
     actionGovernanceAdminRouter,
     rcAdminRouter,
     whatsAppActionTerminalHandler: whatsAppActions?.terminalHandler,

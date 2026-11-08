@@ -1,0 +1,132 @@
+import { configSchema } from 'librechat-data-provider';
+import type { FilexActorRequest, FilexDependencies } from '../filex';
+import type { CapabilityResolver } from '../capabilities/catalog';
+import { bindLeafExecutionTools, resolveLeafExecutionTools } from '../work/execution-tools';
+import { createFilexCapabilityTools, requireFilexConversationGroup } from './runtime';
+import { discoverLeafTools } from '../../agents/leafDiscovery';
+import { FoundationError } from '../foundation/types';
+
+function setup() {
+  const config = configSchema.shape.filex.parse({
+    resources: [
+      {
+        id: 'company',
+        revision: 1,
+        tenantId: 'tenant',
+        groupId: '764',
+        serverUrl: 'https://files.example.com',
+        realm: 'hillcrest',
+        rootPath: 'Documents://764',
+        displayName: 'Documents',
+        identities: [{ riverUserId: 'employee', filexUserId: 2, tokenEnv: 'FILEX_TOKEN' }],
+      },
+    ],
+  });
+  const dependencies: FilexDependencies = {
+    getConfig: jest.fn().mockResolvedValue(config),
+    getSecret: jest.fn().mockReturnValue('backend-secret'),
+    getRoleByName: jest.fn(),
+    isProjectMember: jest.fn(),
+    withTenantContext: jest.fn(),
+    logError: jest.fn(),
+    fetcher: Object.assign(jest.fn(), { preconnect: jest.fn() }),
+  };
+  const resolvers = new Map<string, CapabilityResolver>();
+  const authorizeGroup = jest.fn().mockResolvedValue(undefined);
+  const tools = createFilexCapabilityTools({
+    dependencies,
+    resolvers,
+    authorizeGroup,
+    request: { user: { _id: 'employee', tenantId: 'tenant' } } as unknown as FilexActorRequest,
+    maxResultChars: 64000,
+    parseDocument: jest.fn(),
+  });
+  return { dependencies, resolvers, authorizeGroup, tools };
+}
+
+it('discovers four real schemas in the shared Hub without provider health calls or secrets', async () => {
+  const t = setup();
+  expect(t.resolvers.size).toBe(4);
+  for (const resolve of t.resolvers.values()) {
+    const descriptor = await resolve('764');
+    expect(descriptor).toEqual(
+      expect.objectContaining({
+        groupId: '764',
+        parameters: expect.any(Object),
+        tool: expect.stringMatching(/^leaf_filex_/),
+      }),
+    );
+    expect(JSON.stringify(descriptor)).not.toContain('backend-secret');
+    expect(JSON.stringify(descriptor)).not.toMatch(/tokenEnv|serverUrl|Authorization/);
+  }
+  expect(t.dependencies.fetcher).not.toHaveBeenCalled();
+});
+
+it.each([undefined, [], ['764', '315'], ['315']])(
+  'rejects non-single or different conversation scopes %j',
+  (groups) => {
+    expect(() =>
+      requireFilexConversationGroup({ type: 'single', groupIds: groups }, '764'),
+    ).toThrow(FoundationError);
+  },
+);
+
+it('accepts only the current single conversation Group', () => {
+  expect(() =>
+    requireFilexConversationGroup({ type: 'single', groupIds: ['764'] }, '764'),
+  ).not.toThrow();
+});
+
+it('rejects an all-group conversation even when it currently contains one Group', () => {
+  expect(() =>
+    requireFilexConversationGroup({ type: 'all-group', groupIds: ['764'] }, '764'),
+  ).toThrow(FoundationError);
+});
+
+it('rejects a different Group at discovery rather than sharing an employee binding', async () => {
+  const t = setup();
+  const resolve = t.resolvers.get('rc.filex.documents.list')!;
+  await expect(resolve('315')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(t.dependencies.fetcher).not.toHaveBeenCalled();
+});
+
+it('rechecks authority when a previously discovered tool is invoked', async () => {
+  const t = setup();
+  await t.resolvers.get('rc.filex.documents.list')!('764');
+  t.authorizeGroup.mockRejectedValue(new FoundationError('PERMISSION_DENIED'));
+  const result = await t.tools[0].invoke({ groupId: '764', path: '' });
+  expect(JSON.parse(String(result))).toEqual({ success: false, code: 'PERMISSION_DENIED' });
+  expect(t.dependencies.fetcher).not.toHaveBeenCalled();
+});
+
+it('withholds discovery after the backend credential has been removed', async () => {
+  const t = setup();
+  jest.mocked(t.dependencies.getSecret).mockReturnValue(undefined);
+  await expect(t.resolvers.get('rc.filex.documents.read')!('764')).rejects.toMatchObject({
+    code: 'PERMISSION_DENIED',
+  });
+});
+
+it('keeps all four tools discoverable with their request-bound execution callbacks', async () => {
+  const t = setup();
+  const response = {};
+  bindLeafExecutionTools(response, 'assistant', t.tools);
+  const discovery = discoverLeafTools(t.tools);
+  const search = discovery.tools.find((tool) => tool.name === 'tool_search');
+  expect(search).toBeDefined();
+  for (const tool of t.tools) {
+    expect(discovery.registry.get(tool.name)?.defer_loading).toBe(true);
+    expect(JSON.stringify(await search!.invoke({ query: tool.name }))).toContain(tool.name);
+    expect(resolveLeafExecutionTools(response, 'leaf', 'assistant', [tool.name])).toEqual([tool]);
+  }
+  t.authorizeGroup.mockRejectedValue(new FoundationError('PERMISSION_DENIED'));
+  const [executor] = resolveLeafExecutionTools(response, 'leaf', 'assistant', ['leaf_filex_list']);
+  expect(JSON.parse(String(await executor.invoke({ groupId: '764', path: '' })))).toEqual({
+    success: false,
+    code: 'PERMISSION_DENIED',
+  });
+  expect(resolveLeafExecutionTools(response, 'leaf', 'another-agent', ['leaf_filex_list'])).toEqual(
+    [],
+  );
+  expect(t.dependencies.fetcher).not.toHaveBeenCalled();
+});

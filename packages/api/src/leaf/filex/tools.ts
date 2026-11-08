@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { tool } from '@librechat/agents/langchain/tools';
+import { isNativelyReadableText } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { FilexActorRequest, FilexDependencies } from '../filex';
 import { createFilexAccess, FilexAccessError, filexRelativePath, readFilexBytes } from '../filex';
 import { hasControlCharacters, isSafeNextcloudPath } from '../nextcloudFilesPath';
+import { FoundationError } from '../foundation/types';
 
 const path = z.string().refine(isSafeNextcloudPath, 'A relative path inside the assigned folder');
 const scope = { groupId: z.string().regex(/^[1-9]\d{0,15}$/) };
@@ -146,7 +148,7 @@ export function createFilexAssistantReader(
         info.mime?.split(';')[0] === 'application/pdf';
       const mime = pdf ? 'application/pdf' : contentType;
       let text: string;
-      if (['text/plain', 'text/markdown', 'text/csv', 'application/json'].includes(mime)) {
+      if (isNativelyReadableText(mime)) {
         text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
         if (text.includes('\0')) throw new FilexAccessError('FILEX_CONTENT_UNAVAILABLE', 409);
       } else {
@@ -232,6 +234,7 @@ export function createFilexAssistantTools(
         } catch (error) {
           let code = 'FILEX_UNAVAILABLE';
           if (error instanceof FilexAccessError) code = error.code;
+          else if (error instanceof FoundationError) code = error.code;
           else if (error instanceof z.ZodError) code = 'FILEX_INVALID_REQUEST';
           return JSON.stringify({
             success: false,

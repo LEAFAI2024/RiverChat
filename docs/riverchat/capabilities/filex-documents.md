@@ -1,14 +1,20 @@
 # FileX documents: Capability Hub module
 
-Owner: D3. Hub runtime wiring: K. Integration/deployment: BB2.
+Owner and delegated Hub runtime wiring: D3. Shared Hub: K. Integration/deployment: BB2.
 
 ## Delivery state
 
 The employee-scoped FileX v0.59.0 REST root, list, name search and metadata endpoints
 were verified against the running service on 2026-11-08. The implementation exports a
-shared authorization service and assistant tools. **They are not yet registered in the
-deployed chat runtime.** Native FileX Explorer replacement and Nextcloud Files retirement
-are a separate batch. This document is an inventory, not an automatic registration.
+shared authorization service and assistant tools. Runtime wiring registers these tools in
+the existing request-scoped collector and Capability Hub when the authenticated employee
+has a configured tenant binding. **Deployment and visible chat acceptance remain required.**
+Native FileX Explorer replacement and Nextcloud Files retirement are separate batches.
+
+This uses the existing LEAF work-assistant collector gate (`LEAF_WORK_ASSISTANT_TOOLS=true`)
+and its request work port. It does not require the remote PMS/MCP tool flag. When this
+collector is disabled, these four tools are not available. FileX tools are appended after
+the existing remote tool assignment, so the earlier assignment cannot overwrite them.
 
 ## Business operations
 
@@ -82,13 +88,14 @@ Plain UTF-8 text, Markdown, CSV and JSON can be read directly. A PDF signature, 
 name or PDF metadata forces document parsing even when HTTP labels it as text. Null bytes
 and invalid UTF-8 are not passed to the model as plain text.
 
-For PDF/Office formats K must inject the existing server document extraction pipeline as
+For PDF/Office formats the runtime injects the existing server document extraction pipeline as
 `FilexDocumentParser`. It receives `{ bytes, name, mime }` on the server and returns extracted
 text. Without it the tool returns `FILEX_DOCUMENT_PARSER_REQUIRED`; it never serializes a
 binary/base64 payload as document text. Extraction failures remain failures. Summarization
 uses the extracted pages in the normal AI pipeline; there is no invented FileX summary API.
 
-Use the host's approved tool result budget as `maxResultChars`. File reads also retain the
+The configurable `filex.maxToolResultChars` supplies `maxResultChars` (default 64000).
+File reads also retain the
 configured `filex.maxFileBytes`, request timeout and metadata byte bounds. Output above the
 budget is explicitly refused, not silently truncated into a complete-looking answer.
 
@@ -103,6 +110,11 @@ Before claiming chat acceptance, deploy the resolver/tool wiring and verify in v
 authorized search, text read, PDF extraction and a follow-up summary; denied other Group,
 revoked access, missing binding and provider failure; no FileX secret in trace or tool output.
 Other companies/employees and the Group 315 selector issue remain separately unverified.
+
+The existing 29-page customer presentation was parsed locally from its actual bytes:
+4,744,832 bytes, SHA-256 `f5ce11dca711ac6c0db439873049ce0dd8217a4636bc9d85da5802abe2f2fd7c`.
+Only 404 text characters were extractable. This verifies extraction, not OCR or complete
+coverage of image-based slides; the assistant must not claim to have read those images.
 
 Provider sources: [v0.59.0 AI/MCP](https://github.com/BRF-Tech/filex/blob/v0.59.0/docs/MCP.md),
 [RBAC](https://github.com/BRF-Tech/filex/blob/v0.59.0/docs/RBAC.md),
