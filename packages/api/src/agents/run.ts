@@ -59,6 +59,7 @@ import type { ScheduledMCPPolicyError } from '~/schedules/authorization/policy';
 import type { ScheduleMCPExecution } from '~/schedules/authorization/execution';
 import type { ModelErrorTrackerCallback } from '~/agents/failures/tracker';
 import type { ToolInputValidationError } from '~/agents/toolValidation';
+import type { HistoryDiagnosticCallback } from './historyDiagnostic';
 import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
 import type { ResolvedAlwaysApplySkill } from '~/agents/skills';
@@ -123,6 +124,7 @@ import { createScheduledMCPRunPolicy } from '~/schedules/authorization/run';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
+import { createHistoryDiagnosticCallbacks } from './historyDiagnostic';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
@@ -1527,7 +1529,10 @@ type CallbackClientOptions = {
   fallbacks?: FallbackConfig[];
 };
 
-type RunModelCallback = ModelBoundChatModelCallback | ModelErrorTrackerCallback;
+type RunModelCallback =
+  | ModelBoundChatModelCallback
+  | ModelErrorTrackerCallback
+  | HistoryDiagnosticCallback;
 
 /**
  * Installs run-stable callbacks on the model client itself. Subagent child
@@ -2317,6 +2322,18 @@ export async function createRun({
   'tokenCounter' | 'customHandlers' | 'indexTokenCountMap' | 'initialSessions'
 >): Promise<Run<IState>> {
   const resolvedRunId = runId ?? randomUUID();
+  const historyDiagnostics = createHistoryDiagnosticCallbacks({
+    conversationIds: appConfig?.endpoints?.agents?.historyDiagnostics?.conversationIds,
+    conversationId: conversationId ?? requestBody?.conversationId,
+    runId: resolvedRunId,
+    agentIds: agents.map((agent) => agent.id),
+    messages,
+    record: (snapshot) => logger.info('[AgentHistoryDiagnostic]', snapshot),
+    onFailure: (failure) => logger.warn('[AgentHistoryDiagnostic] capture failed', failure),
+  });
+  if (historyDiagnostics.length > 0) {
+    modelCallbacks = [...(modelCallbacks ?? []), ...historyDiagnostics];
+  }
   const runFilesActive =
     runFiles?.activate(
       resolvedRunId,

@@ -382,6 +382,54 @@ describe('agent endpoint projection', () => {
 // ---------------------------------------------------------------------------
 // Suite: custom endpoint stream usage defaults
 // ---------------------------------------------------------------------------
+describe('scoped history diagnostics wiring', () => {
+  const conversationId = '8f9dda5d-ae4d-4e53-bb49-b753f285f9fd';
+
+  it('attaches diagnostics to the real run model options only for the selected conversation', async () => {
+    const agents = await callAndCapture({
+      requestBody: { conversationId },
+      appConfig: {
+        endpoints: { agents: { historyDiagnostics: { conversationIds: [conversationId] } } },
+      } as AppConfig,
+      messages: [new HumanMessage({ id: 'correction', content: 'synthetic west gate' })],
+    });
+    const callbacks = (
+      agents[0].clientOptions as {
+        callbacks: Array<{ name?: string }>;
+      }
+    ).callbacks;
+    expect(callbacks).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'librechat-history-diagnostic' })]),
+    );
+    expect(logger.info).toHaveBeenCalledWith(
+      '[AgentHistoryDiagnostic]',
+      expect.objectContaining({
+        conversationId,
+        phase: 'before_run',
+        batches: [[expect.objectContaining({ messageId: 'correction', role: 'human' })]],
+      }),
+    );
+  });
+
+  it('does not attach or record diagnostics for another conversation', async () => {
+    const agents = await callAndCapture({
+      requestBody: { conversationId: '16390000-0000-4000-8000-000000000001' },
+      appConfig: {
+        endpoints: { agents: { historyDiagnostics: { conversationIds: [conversationId] } } },
+      } as AppConfig,
+    });
+    const callbacks = (
+      agents[0].clientOptions as {
+        callbacks?: Array<{ name?: string }>;
+      }
+    ).callbacks;
+    expect(callbacks ?? []).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'librechat-history-diagnostic' })]),
+    );
+    expect(logger.info).not.toHaveBeenCalledWith('[AgentHistoryDiagnostic]', expect.anything());
+  });
+});
+
 describe('custom endpoint stream usage defaults', () => {
   it('disables streamUsage by default for OpenAI-compatible custom endpoints', async () => {
     const agents = await callAndCapture({

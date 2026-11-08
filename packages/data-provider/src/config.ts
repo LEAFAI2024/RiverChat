@@ -1561,6 +1561,10 @@ export const agentsEndpointSchema = baseEndpointSchema
   .merge(
     z.object({
       /* agents specific */
+      /** Identity-only model input diagnostics, disabled unless specific conversations are listed. */
+      historyDiagnostics: z
+        .object({ conversationIds: z.array(z.string().uuid()).min(1) })
+        .optional(),
       hostFileEdits: hostFileEditLimitsSchema.optional(),
       /** Maximum provider error characters retained in unprotected terminal failures. */
       maxProviderErrorChars: z
