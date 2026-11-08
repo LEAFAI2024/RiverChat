@@ -749,6 +749,23 @@ test('an uncertain forward does not block forwarding to a different recipient', 
   expect(statusCalls()).toEqual([]);
 });
 
+test('an old forward error is not displayed for a different source', async () => {
+  onSend = (_call, response) => {
+    response.statusCode = 503;
+    json(response, { error_code: 'QC_ACK_UNKNOWN' });
+  };
+  const view = mount();
+  await confirm();
+  await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact);
+
+  view.rerender(<Subject message={{ ...source, id: 'another-source' }} />);
+  await select();
+  expect(
+    screen.queryByText(translation.com_ui_whatsapp_send_uncertain_compact),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText(translation.com_ui_whatsapp_send_error)).not.toBeInTheDocument();
+});
+
 test.each(['account', 'chat', 'request'] as const)(
   'wrong %s acknowledgement is unresolved, never accepted or retried',
   async (field) => {
