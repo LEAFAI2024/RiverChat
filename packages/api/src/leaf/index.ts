@@ -33,3 +33,4 @@ export type {
 } from './filex/tools';
 export { createFilexNativeHandlers } from './filex/native';
 export { createFilexUploadHandlers } from './filex/upload';
+export { resolvePrivateEmailAdmissionContext } from './email/preflight';

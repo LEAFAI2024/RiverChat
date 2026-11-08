@@ -8,6 +8,7 @@ const {
   isEphemeralAgentId,
 } = require('librechat-data-provider');
 const {
+  resolvePrivateEmailAdmissionContext,
   toPendingSteer,
   buildTenantContext,
   resolveNativeRequestTenantId,
@@ -1586,15 +1587,14 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
   // still rechecks the authenticated owner, selected Project/Group, mailbox,
   // Email permission, and this exact generation claim before creating a shell.
   if (req.body?.privateEmailIntent === true) {
-    const projectContext = await chatProjectContextPromise.catch(() => null);
-    const interfaceConfig = req.config?.interfaceConfig;
-    const canAdmit =
-      leaf &&
-      ownedIdempotencyClaim?.claimToken &&
-      typeof clientRequestId === 'string' &&
-      typeof projectContext?.projectId === 'string' &&
-      interfaceConfig != null;
-    if (!canAdmit) {
+    const admissionContext = await resolvePrivateEmailAdmissionContext({
+      hostAvailable: leaf != null,
+      claimToken: ownedIdempotencyClaim?.claimToken,
+      clientRequestId,
+      project: chatProjectContextPromise,
+      interfaceConfig: req.config?.interfaceConfig,
+    });
+    if (!admissionContext.ok) {
       let claimReleased = true;
       if (ownedIdempotencyClaim) {
         try {
@@ -1618,12 +1618,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       startupTelemetry?.end('rejected');
       return sendGenerationJson(
         res,
-        503,
+        claimReleased ? admissionContext.status : 503,
         {
-          code: claimReleased
-            ? 'EMAIL_ADMISSION_UNAVAILABLE'
-            : 'EMAIL_ADMISSION_CLEANUP_UNCONFIRMED',
-          error: 'Private Email admission is unavailable. Please retry shortly.',
+          code: claimReleased ? admissionContext.code : 'EMAIL_ADMISSION_CLEANUP_UNCONFIRMED',
+          error: admissionContext.error,
         },
         generationProtocolVersion,
       );
@@ -1631,7 +1629,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     let admission;
     try {
       admission = await leaf.admitPrivateEmailFirstTurn(req, {
-        projectId: projectContext.projectId,
+        projectId: admissionContext.projectId,
         conversationId,
         clientRequestId,
         claimToken: ownedIdempotencyClaim.claimToken,
@@ -1640,7 +1638,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         modelSpecs: req.config.modelSpecs,
         spec: endpointOption.spec,
         endpoint: endpointOption.endpoint,
-        interfaceConfig,
+        interfaceConfig: admissionContext.interfaceConfig,
         ownsClaim: (scope) =>
           GenerationJobManager.ownsUnstartedGenerationClaim({
             userId: scope.userId,

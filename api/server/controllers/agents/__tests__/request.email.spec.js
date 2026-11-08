@@ -147,3 +147,61 @@ it('does not admit a normal openAI request without explicit private Email intent
   expect(mockAdmit).not.toHaveBeenCalled();
   expect(req.privateEmailContentRead).not.toBe(true);
 });
+
+it('returns actionable 409 for the real no-project first-turn path and releases its generation claim', async () => {
+  mockProject.mockImplementationOnce((input) =>
+    jest.requireActual('@librechat/api').startAgentProjectContextResolution(input),
+  );
+  const req = {
+    user: { id: 'user-owner', tenantId: 'tenant-owner' },
+    body: {
+      text: 'Search my email',
+      clientRequestId: 'email-no-project',
+      privateEmailIntent: true,
+      endpointOption: { endpoint: 'openAI' },
+    },
+    config: { interfaceConfig: {} },
+  };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    set: jest.fn().mockReturnThis(),
+    json: jest.fn(),
+  };
+  await controller(req, res, jest.fn(), mockInitialize, null);
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(res.json).toHaveBeenCalledWith(
+    expect.objectContaining({ code: 'EMAIL_PROJECT_REQUIRED' }),
+  );
+  expect(mockAdmit).not.toHaveBeenCalled();
+  expect(mockInitialize).not.toHaveBeenCalled();
+  expect(mockRelease).toHaveBeenCalledTimes(1);
+  expect(req.privateEmailContentRead).not.toBe(true);
+});
+
+it('keeps failed project resolution distinct from no project and does not initialize a shared turn', async () => {
+  mockProject.mockRejectedValueOnce(new Error('synthetic database failure with sensitive data'));
+  const req = {
+    user: { id: 'user-owner', tenantId: 'tenant-owner' },
+    body: {
+      text: 'Search',
+      clientRequestId: 'email-project-failure',
+      privateEmailIntent: true,
+      endpointOption: { endpoint: 'openAI' },
+    },
+    config: { interfaceConfig: {} },
+  };
+  const res = {
+    status: jest.fn().mockReturnThis(),
+    set: jest.fn().mockReturnThis(),
+    json: jest.fn(),
+  };
+  await controller(req, res, jest.fn(), mockInitialize, null);
+  expect(res.status).toHaveBeenCalledWith(503);
+  expect(res.json).toHaveBeenCalledWith(
+    expect.objectContaining({ code: 'EMAIL_PROJECT_CONTEXT_UNAVAILABLE' }),
+  );
+  expect(JSON.stringify(res.json.mock.calls)).not.toContain('sensitive data');
+  expect(mockAdmit).not.toHaveBeenCalled();
+  expect(mockInitialize).not.toHaveBeenCalled();
+  expect(mockRelease).toHaveBeenCalledTimes(1);
+});
