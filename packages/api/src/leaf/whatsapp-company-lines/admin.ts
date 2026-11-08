@@ -209,6 +209,7 @@ const projectLineBodySchema = z
 const platformUserQuerySchema = z
   .object({
     search: z.string().trim().min(1).max(100).optional(),
+    userId: actorIdSchema.optional(),
     offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
     limit: z.coerce.number().int().min(1).max(100).default(50),
   })
@@ -893,7 +894,10 @@ export function createWhatsAppCompanyLineAdminRouter(
         limit: parsed.data.limit,
       };
       const identities = await options.registryStore.listTenantPlatformIdentities(context.tenantId);
-      const users = await options.listEligiblePlatformUsers(context, identities, {
+      const scopedIdentities = parsed.data.userId
+        ? identities.filter((identity) => identity.riverUserId === parsed.data.userId)
+        : identities;
+      const users = await options.listEligiblePlatformUsers(context, scopedIdentities, {
         ...query,
         limit: query.limit + 1,
       });

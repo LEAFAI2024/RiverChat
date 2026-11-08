@@ -653,6 +653,39 @@ it('lists eligible platform users in the trusted company scope with only mapping
   );
 });
 
+it('limits an exact user lookup to the verified identity in the current tenant', async () => {
+  const state = setup();
+  state.listEligiblePlatformUsers.mockResolvedValue([
+    { platformUserId, displayName: 'Platform user', role: 'USER' },
+  ]);
+  const result = await request(state.app)
+    .get('/admin/whatsapp-company-lines/users')
+    .query({ userId: platformUserId });
+  expect(result.status).toBe(200);
+  expect(result.body.users[0].platformUserId).toBe(platformUserId);
+  expect(state.listEligiblePlatformUsers).toHaveBeenCalledWith(
+    { tenantId, actorUserId },
+    [platformIdentity],
+    { search: null, offset: 0, limit: 51 },
+  );
+});
+
+it('does not resolve a user ID outside the tenant identity list', async () => {
+  const state = setup();
+  jest.mocked(state.registryStore.listTenantPlatformIdentities).mockResolvedValue([]);
+  state.listEligiblePlatformUsers.mockResolvedValue([]);
+  const result = await request(state.app)
+    .get('/admin/whatsapp-company-lines/users')
+    .query({ userId: platformUserId });
+  expect(result.status).toBe(200);
+  expect(result.body.users).toEqual([]);
+  expect(state.listEligiblePlatformUsers).toHaveBeenCalledWith({ tenantId, actorUserId }, [], {
+    search: null,
+    offset: 0,
+    limit: 51,
+  });
+});
+
 it('does not assign a Number to a user without a verified tenant identity', async () => {
   const state = setup();
   jest.mocked(state.registryStore.listTenantPlatformIdentities).mockResolvedValue([]);

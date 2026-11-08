@@ -1,0 +1,109 @@
+--- a/src/server/whatsappCompanyLines.ts
++++ b/src/server/whatsappCompanyLines.ts
+@@ -429,12 +429,14 @@
+         offset: z.number().int().nonnegative(),
+         limit: z.number().int().positive().max(100),
+         search: z.string().max(200),
++        userId: z.string().min(1).max(256).optional(),
+       })
+       .strict(),
+   )
+   .handler(async ({ data }) => {
+     const query = new URLSearchParams({ offset: String(data.offset), limit: String(data.limit) });
+     if (data.search.trim()) query.set('search', data.search.trim());
++    if (data.userId) query.set('userId', data.userId);
+     return getJson(`${basePath}/users?${query.toString()}`, platformUsersResponseSchema);
+   });
+ export const whatsappUsersQueryOptions = (offset: number, search: string) =>
+--- a/src/components/whatsapp/NumberAssignmentPanel.tsx
++++ b/src/components/whatsapp/NumberAssignmentPanel.tsx
+@@ -3,6 +3,7 @@
+ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+ import {
+   assignWhatsAppNumberToUserFn,
++  getWhatsAppUsersFn,
+   whatsappNumberUserAssignmentsQueryOptions,
+   whatsappUsersQueryOptions,
+ } from '@/server';
+@@ -22,13 +23,17 @@
+   const [reason, setReason] = useState('');
+   const searching = canManage && search.trim().length > 0;
+   const users = useQuery({ ...whatsappUsersQueryOptions(0, search.trim()), enabled: searching });
+-  const initialUsers = useQuery({ ...whatsappUsersQueryOptions(0, ''), enabled: false });
+   const assignments = useQuery(whatsappNumberUserAssignmentsQueryOptions);
+   const current = assignments.data?.assignments.find((item) => item.lineId === lineId);
+   const owner = current?.userId ?? '';
++  const assignedUser = useQuery({
++    queryKey: ['whatsappAssignedUser', owner],
++    queryFn: () => getWhatsAppUsersFn({ data: { offset: 0, limit: 1, search: '', userId: owner } }),
++    enabled: owner.length > 0,
++  });
+   const value = selectedUserId ?? owner;
+   const userNames = new Map(
+-    [...(initialUsers.data?.users ?? []), ...(users.data?.users ?? [])].map((user) => [
++    [...(assignedUser.data?.users ?? []), ...(users.data?.users ?? [])].map((user) => [
+       user.platformUserId,
+       user.displayName,
+     ]),
+--- a/src/components/whatsapp/CompanyLineDetailPage.test.tsx
++++ b/src/components/whatsapp/CompanyLineDetailPage.test.tsx
+@@ -18,6 +18,7 @@
+   privacy: vi.fn(),
+   assignments: vi.fn(),
+   users: vi.fn(),
++  assignedUser: vi.fn(),
+   assign: vi.fn(),
+   policy: vi.fn(),
+   enrollments: vi.fn(),
+@@ -45,6 +46,7 @@
+     queryKey: ['users', search],
+     queryFn: api.users,
+   }),
++  getWhatsAppUsersFn: api.assignedUser,
+   saveWhatsAppNumberPrivacyFn: vi.fn(),
+   assignWhatsAppNumberToUserFn: api.assign,
+   whatsappCompanyPolicyQueryOptions: (lineId: string) => ({
+@@ -97,6 +99,7 @@
+     .mockResolvedValue({ lineId, numberType: 'company', hasActiveUser: true, revision: 1 });
+   api.assignments.mockReset().mockResolvedValue({ assignments: [] });
+   api.users.mockReset().mockResolvedValue({ users: [] });
++  api.assignedUser.mockReset().mockResolvedValue({ users: [] });
+   api.policy.mockResolvedValue({
+     policy: {
+       receivingEnabled: true,
+@@ -230,3 +233,22 @@
+   );
+   expect(api.policy).not.toHaveBeenCalled();
+ });
++
++
++it('loads the assigned user by ID on a fresh detail page', async () => {
++  api.assignments.mockResolvedValue({ assignments: [{ lineId, userId: 'user-51', revision: 1 }] });
++  api.assignedUser.mockResolvedValue({ users: [{ platformUserId: 'user-51', displayName: 'Assigned Person' }] });
++  mount();
++  expect((await screen.findAllByText('Assigned Person')).length).toBeGreaterThan(0);
++  expect(api.assignedUser).toHaveBeenCalledWith({ data: { offset: 0, limit: 1, search: '', userId: 'user-51' } });
++  expect(api.users).not.toHaveBeenCalled();
++});
++
++it('does not call an assigned number unassigned when the user lookup fails', async () => {
++  api.assignments.mockResolvedValue({ assignments: [{ lineId, userId: 'missing-user', revision: 1 }] });
++  api.assignedUser.mockRejectedValue(new Error('unavailable'));
++  mount();
++  await waitFor(() => expect(api.assignedUser).toHaveBeenCalled());
++  expect(screen.getAllByText('com_whatsapp_assignment_user_unavailable').length).toBeGreaterThan(0);
++  expect(screen.getByLabelText('com_whatsapp_user')).toHaveValue('missing-user');
++});
+--- a/src/components/whatsapp/CompanyLineDetailPage.tsx
++++ b/src/components/whatsapp/CompanyLineDetailPage.tsx
+@@ -74,8 +74,8 @@
+           {localize('com_whatsapp_read_only')}
+         </p>
+       )}
+-      <NumberNamePanel key={line.lineId} lineId={line.lineId} canManage={canManage} />
+-      <NumberAssignmentPanel key={lineId} lineId={lineId} canManage={canManage} />
++      <NumberNamePanel key={`name-${line.lineId}`} lineId={line.lineId} canManage={canManage} />
++      <NumberAssignmentPanel key={`assignment-${lineId}`} lineId={lineId} canManage={canManage} />
+       <section className="flex flex-col gap-3 rounded-lg border border-(--cui-color-stroke-default) p-4">
+         <PrivacyPanel key={lineId} lineId={lineId} canManage={canManage} />
+         {privacy.data && !privacy.isError && (
