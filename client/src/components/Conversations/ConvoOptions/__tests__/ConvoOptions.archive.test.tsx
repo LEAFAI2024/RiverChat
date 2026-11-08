@@ -43,12 +43,18 @@ jest.mock('@librechat/client', () => ({
     items,
   }: {
     trigger: React.ReactNode;
-    items: Array<{ label: string; onClick: () => void }>;
+    items: Array<{ label: string; onClick: () => void; show?: boolean }>;
   }) => (
     <>
       {trigger}
       {items
-        .filter((item) => item.label === 'com_ui_archive' || item.label === 'com_ui_unarchive')
+        .filter(
+          (item) =>
+            item.show !== false &&
+            ['com_ui_archive', 'com_ui_unarchive', 'com_ui_delete', 'com_ui_rename'].includes(
+              item.label,
+            ),
+        )
         .map((item) => (
           <button key={item.label} type="button" onClick={item.onClick}>
             {item.label}
@@ -115,7 +121,12 @@ jest.mock('react-router-dom', () => {
 jest.mock('../DeleteButton', () => () => null);
 jest.mock('../ShareButton', () => () => null);
 
-const renderOptions = (isArchived: boolean, isActiveConvo = false) => {
+const renderOptions = (
+  isArchived: boolean,
+  isActiveConvo = false,
+  isFixedAssistant = false,
+  isShiftHeld = false,
+) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (active: boolean) => (
     <QueryClientProvider client={queryClient}>
@@ -128,6 +139,8 @@ const renderOptions = (isArchived: boolean, isActiveConvo = false) => {
                 conversationId="conversation-1"
                 title="A conversation"
                 isArchived={isArchived}
+                isFixedAssistant={isFixedAssistant}
+                isShiftHeld={isShiftHeld}
                 retainView={mockRetainView}
                 renameHandler={jest.fn()}
                 isPopoverActive={true}
@@ -145,6 +158,22 @@ const renderOptions = (isArchived: boolean, isActiveConvo = false) => {
   /** Opening another chat moves the route and drops this row's active state. */
   return { openAnotherChat: () => rerender(tree(false)) };
 };
+
+describe('fixed assistant conversation actions', () => {
+  it.each([false, true])(
+    'hides destructive controls for fixed assistants with shift=%s',
+    (shift) => {
+      renderOptions(false, true, true, shift);
+      expect(screen.queryByRole('button', { name: 'com_ui_archive' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'com_ui_delete' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'com_ui_rename' })).toBeInTheDocument();
+    },
+  );
+  it('keeps archive available for an ordinary conversation', () => {
+    renderOptions(false);
+    expect(screen.getByRole('button', { name: 'com_ui_archive' })).toBeInTheDocument();
+  });
+});
 
 describe('ConvoOptions archive action', () => {
   beforeEach(() => {

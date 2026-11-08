@@ -246,6 +246,18 @@ export class LeafConversationStore {
     return result.rows.map((row) => row.conversation_id);
   }
 
+  /** Identity for presentation only; authorization still uses admitted conversation scopes. */
+  async fixedConversationIds(context: AuthContext): Promise<string[]> {
+    const result = await this.pool.query<{ conversation_id: string }>(
+      `SELECT conversation_id FROM leaf_foundation.personal_master_chats
+       WHERE tenant_id=$1 AND river_user_id=$2
+       UNION SELECT conversation_id FROM leaf_foundation.personal_agent_chats
+       WHERE tenant_id=$1 AND river_user_id=$2`,
+      [context.tenantId, context.riverUserId],
+    );
+    return result.rows.map((row) => row.conversation_id);
+  }
+
   /** Resolve the Master binding against a scope already admitted for this request. */
   async resolveMasterBinding(
     context: AuthContext,

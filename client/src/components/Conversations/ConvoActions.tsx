@@ -12,6 +12,7 @@ export type ConvoActionsProps = {
   canRename?: boolean;
   isPinned?: boolean;
   isArchived?: boolean;
+  isFixedAssistant?: boolean;
   isUnseen?: boolean;
   isActiveConvo: boolean;
   isShiftHeld?: boolean;

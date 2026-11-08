@@ -21,6 +21,7 @@ const sidebarFields = [
   'chatProjectId',
   'pinned',
   'isArchived',
+  'leafFixedAssistant',
   'isShared',
   'createdAt',
   'updatedAt',

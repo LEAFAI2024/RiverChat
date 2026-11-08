@@ -37,6 +37,7 @@ export function areConversationListItemFieldsEqual(
     prevConversation.chatProjectId === nextConversation.chatProjectId &&
     prevConversation.pinned === nextConversation.pinned &&
     prevConversation.isArchived === nextConversation.isArchived &&
+    prevConversation.leafFixedAssistant === nextConversation.leafFixedAssistant &&
     prevConversation.isShared === nextConversation.isShared &&
     prevConversation.createdAt === nextConversation.createdAt &&
     prevConversation.updatedAt === nextConversation.updatedAt &&

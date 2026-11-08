@@ -1249,6 +1249,8 @@ export const tConversationSchema = z.object({
   /* DB */
   tags: z.array(z.string()).optional(),
   chatProjectId: z.string().nullable().optional(),
+  /** Server-resolved fixed Master/Special conversation; presentation hint, never an auth grant. */
+  leafFixedAssistant: z.boolean().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   /** Set only when an assistant message is persisted; drives the unseen-reply indicator. */

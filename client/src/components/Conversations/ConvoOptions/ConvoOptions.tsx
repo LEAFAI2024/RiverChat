@@ -29,6 +29,7 @@ function ConvoOptions({
   title,
   isPinned = false,
   isArchived = false,
+  isFixedAssistant = false,
   isUnseen = false,
   retainView,
   renameHandler,
@@ -45,6 +46,7 @@ function ConvoOptions({
   isPinned?: boolean;
   /** This row's own archive state, which the sidebar filter does not stand in for. */
   isArchived?: boolean;
+  isFixedAssistant?: boolean;
   isUnseen?: boolean;
   retainView: () => void;
   renameHandler: (e: MouseEvent) => void;
@@ -68,7 +70,8 @@ function ConvoOptions({
      same element across the row's hover. What the menu does is kept off it until the menu is
      first used: opened, shift-held for the quick actions, or asked to delete. From then on it
      stays, because a request it started has to land in the handlers that made it. */
-  const showQuickActions = isShiftHeld && isActiveConvo && !isPopoverActive && !showDeleteDialog;
+  const showQuickActions =
+    !isFixedAssistant && isShiftHeld && isActiveConvo && !isPopoverActive && !showDeleteDialog;
   const [armed, setArmed] = useState(false);
   if (!armed && (isPopoverActive || showDeleteDialog || showQuickActions)) {
     setArmed(true);
@@ -129,12 +132,14 @@ function ConvoOptions({
       {
         label: localize(isArchived ? 'com_ui_unarchive' : 'com_ui_archive'),
         onClick: handleArchiveClick,
+        show: !isFixedAssistant,
         hideOnClick: false,
         icon: renderArchiveIcon(isArchiveLoading, isArchived, 'icon-sm mr-2 text-text-primary'),
       },
       {
         label: localize('com_ui_delete'),
         onClick: deleteHandler,
+        show: !isFixedAssistant,
         icon: <Trash className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
         ariaHasPopup: 'dialog' as const,
         ariaControls: 'delete-conversation-dialog',
@@ -155,6 +160,7 @@ function ConvoOptions({
       deleteHandler,
       isArchiveLoading,
       isArchived,
+      isFixedAssistant,
       handlePinClick,
       handleMarkUnreadClick,
       handleArchiveClick,
@@ -271,6 +277,7 @@ export default memo(ConvoOptions, (prevProps, nextProps) => {
     prevProps.canRename === nextProps.canRename &&
     prevProps.isPinned === nextProps.isPinned &&
     prevProps.isArchived === nextProps.isArchived &&
+    prevProps.isFixedAssistant === nextProps.isFixedAssistant &&
     prevProps.isUnseen === nextProps.isUnseen &&
     prevProps.isPopoverActive === nextProps.isPopoverActive &&
     prevProps.isActiveConvo === nextProps.isActiveConvo &&

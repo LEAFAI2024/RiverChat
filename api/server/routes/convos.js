@@ -404,13 +404,14 @@ router.get('/', async (req, res) => {
     const visibleResult = {
       ...result,
       conversations: result.conversations.map((conversation) => {
-        if (!transferredIds.has(conversation.conversationId)) return conversation;
+        if (!transferredIds.has(conversation.conversationId))
+          return leafHistory.present(res, conversation);
         const visibleConversation =
           typeof conversation.toObject === 'function'
             ? conversation.toObject()
             : { ...conversation };
         delete visibleConversation.user;
-        return visibleConversation;
+        return leafHistory.present(res, visibleConversation);
       }),
     };
     res.status(200).json(visibleResult);
@@ -480,7 +481,7 @@ router.get('/:conversationId', async (req, res) => {
     const visibleConversation =
       typeof convo.toObject === 'function' ? convo.toObject() : { ...convo };
     delete visibleConversation.user;
-    res.status(200).json(visibleConversation);
+    res.status(200).json(leafHistory.present(res, visibleConversation));
   } else {
     res.status(404).end();
   }

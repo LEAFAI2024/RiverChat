@@ -13,8 +13,10 @@ const mockSubagentTranscriptRead = jest.fn((_req, res) =>
 
 jest.mock('~/server/services/leaf', () => ({
   history: {
+    present: (_res, conversation) => conversation,
     prepare: (_req, _res, next) => next(),
     ids: (...args) => mockLeafHistoryIds(...args),
+    listIds: async (...args) => mockLeafHistoryIds(...args),
     storageBindings: (...args) => mockLeafStorageBindings(...args),
     storageOwnerId: (...args) => mockLeafStorageOwnerId(...args),
     permits: (...args) => mockLeafHistoryPermits(...args),

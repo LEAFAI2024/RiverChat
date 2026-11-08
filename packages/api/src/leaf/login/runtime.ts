@@ -463,6 +463,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       releaseNewConversation: async () => {},
       addConversationWorkContext: async () => true,
       history: {
+        present: (_res, conversation) => conversation,
         prepare: (req, res, next) => {
           if (req.method !== 'GET' || allowLeafGeneration(req, res, undefined, options.env)) next();
         },

@@ -323,7 +323,7 @@ function Conversation({
     /** Touch has no hover, so a reveal-on-hover menu is unreachable there. */
     actionVisibilityClassName = 'pointer-events-auto scale-x-100 opacity-100';
     /** Shift over the active row swaps the menu for archive and delete. */
-    if (!isPopoverActive && isActiveConvo && isShiftHeld) {
+    if (!isPopoverActive && isActiveConvo && isShiftHeld && !conversation.leafFixedAssistant) {
       actionWidthClassName = 'w-[3.75rem]';
     } else {
       actionWidthClassName = isSmallScreen ? 'w-9' : 'w-7';
@@ -331,7 +331,11 @@ function Conversation({
   }
 
   const actionContent = !renaming ? (
-    <ConvoActions {...convoOptionsProps} hasInteracted={hasInteracted} />
+    <ConvoActions
+      {...convoOptionsProps}
+      isFixedAssistant={conversation.leafFixedAssistant}
+      hasInteracted={hasInteracted}
+    />
   ) : null;
 
   return (
@@ -339,9 +343,9 @@ function Conversation({
       ref={containerRef}
       data-conversation-id={conversationId}
       className={cn(
-        'focus-visible:ring-text-primary outline-hidden focus-visible:outline-hidden group relative flex h-12 w-full items-center rounded-lg focus-visible:ring-2 focus-visible:ring-inset md:h-9',
+        'focus-visible:ring-text-primary group relative flex h-12 w-full items-center rounded-lg outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset md:h-9',
         isActiveConvo || isPopoverActive
-          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:bottom-1 before:left-0 before:top-1 before:w-0.5 before:rounded-full'
+          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:top-1 before:bottom-1 before:left-0 before:w-0.5 before:rounded-full'
           : 'hover:bg-surface-nav-hover',
       )}
       onPointerEnter={(event) => {
@@ -418,7 +422,7 @@ function Conversation({
                 size={34}
                 strokeWidth={1.9}
                 bgOpacity={0.14}
-                className="pointer-events-none absolute -left-[0.4375rem] -top-[0.4375rem] size-[2.125rem]"
+                className="pointer-events-none absolute -top-[0.4375rem] -left-[0.4375rem] size-[2.125rem]"
               />
             )}
             {isUnseen && !isGenerating && (
@@ -426,7 +430,7 @@ function Conversation({
               <span
                 aria-hidden="true"
                 className={cn(
-                  'bg-status-info pointer-events-none absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2',
+                  'bg-status-info pointer-events-none absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2',
                   isActiveConvo || isPopoverActive
                     ? 'ring-surface-nav-selected'
                     : 'ring-surface-sidebar group-hover:ring-surface-nav-hover',

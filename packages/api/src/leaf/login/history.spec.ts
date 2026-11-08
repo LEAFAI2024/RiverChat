@@ -31,10 +31,26 @@ describe('native history authorization and late publication', () => {
   let context: jest.Mock;
   let readableIds: jest.Mock;
   let masterConversationIds: jest.Mock;
+  let fixedConversationIds: jest.Mock;
   let restrictIds: jest.Mock;
   let reportFailure: jest.Mock;
   let nativeUserId: string;
   let app: express.Express;
+
+  it('derives fixed identity from server bindings and clears a forged ordinary marker', async () => {
+    const result = await request(app).get('/presentation');
+    expect(result.status).toBe(200);
+    expect(result.body.fixed.leafFixedAssistant).toBe(true);
+    expect(result.body.ordinary.leafFixedAssistant).toBe(false);
+  });
+
+  it('does not publish ordinary controls when fixed identity storage fails', async () => {
+    fixedConversationIds.mockRejectedValue(new Error('Synthetic identity store failure'));
+    const result = await request(app).get('/presentation');
+    expect(result.status).toBe(503);
+    expect(result.body.fixed).toBeUndefined();
+    expect(result.body.error_code).toBe('LEAF_HISTORY_FAILED');
+  });
 
   beforeEach(() => {
     ids = ['bound-a'];
@@ -52,6 +68,7 @@ describe('native history authorization and late publication', () => {
       return [...ids];
     });
     masterConversationIds = jest.fn(async () => []);
+    fixedConversationIds = jest.fn(async () => ['bound-a']);
     restrictIds = jest.fn(async () => ({
       ids: [...ids],
       scopeKey: 'test-rc',
@@ -60,7 +77,11 @@ describe('native history authorization and late publication', () => {
     const history = implementation.createLeafHistory({
       ready: Promise.resolve(),
       bridge: { context },
-      conversations: { readableIds, masterConversationIds },
+      conversations: {
+        readableIds,
+        masterConversationIds,
+        fixedConversationIds,
+      },
       restrictIds,
       getNativeUserId: () => nativeUserId,
       isLeafUser: (req) => req.get('principal') !== 'local',
@@ -84,6 +105,14 @@ describe('native history authorization and late publication', () => {
       const allowed = history.ids(res);
       const result = await nativeRead(allowed);
       if (await history.verify(req, res)) res.json({ result, allowed });
+    });
+    app.get('/presentation', async (req, res) => {
+      const ordinary = history.present(res, {
+        conversationId: 'ordinary',
+        leafFixedAssistant: true,
+      });
+      const fixed = history.present(res, { conversationId: 'bound-a' });
+      if (await history.verify(req, res)) res.json({ ordinary, fixed });
     });
     app.get('/scoped', async (req, res) => {
       const allowed = await history.listIds(req, res, [String(req.query.group)]);

@@ -10,10 +10,23 @@ interface HistoryLease {
   nativeUserId: string;
   conversationIds: string[];
   scopeKey: string;
+  fixedIds: Set<string>;
   storageBindings: { conversationId: string; storageOwnerId: string }[];
 }
 
+type HistoryConversation = {
+  conversationId?: string | null;
+  user?: string;
+  leafFixedAssistant?: boolean;
+};
+
+type PresentableConversation<T extends HistoryConversation> = T & { toObject?: () => T };
+
 export interface LeafHistory {
+  present: <T extends HistoryConversation>(
+    res: Response,
+    conversation: PresentableConversation<T>,
+  ) => T;
   /** Request-scoped visibility for non-history consumers; undefined is native, [] is no access. */
   readableIds?: (req: Request) => Promise<string[] | undefined>;
   prepare: RequestHandler;
@@ -34,7 +47,10 @@ export interface LeafHistory {
 interface HistoryOptions {
   ready: Promise<void>;
   bridge: Pick<LeafLoginBridge, 'context'>;
-  conversations: Pick<LeafConversationStore, 'readableIds' | 'masterConversationIds'>;
+  conversations: Pick<
+    LeafConversationStore,
+    'readableIds' | 'masterConversationIds' | 'fixedConversationIds'
+  >;
   /** Optional additional request-scoped restriction, never an authorization grant. */
   restrictIds?: (
     req: Request,
@@ -86,9 +102,10 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
     if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
     const nativeUserId = options.getNativeUserId(req);
     const context = await options.bridge.context(nativeUserId, sessionId);
-    const [groupIds, restricted] = await Promise.all([
+    const [groupIds, restricted, fixedIds] = await Promise.all([
       options.conversations.readableIds(context),
       options.restrictIds?.(req, context),
+      options.conversations.fixedConversationIds(context),
     ]);
     if (options.getNativeUserId(req) !== nativeUserId) throw new FoundationError('SESSION_INVALID');
     if (!options.restrictIds)
@@ -97,6 +114,7 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
         nativeUserId,
         conversationIds: groupIds,
         scopeKey: 'legacy',
+        fixedIds: new Set(fixedIds),
         storageBindings: [],
       };
     if (
@@ -131,6 +149,7 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
       nativeUserId,
       conversationIds,
       scopeKey: restricted.scopeKey,
+      fixedIds: new Set(fixedIds),
       storageBindings,
     };
   };
@@ -140,6 +159,14 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
     return reject(res, code);
   };
   return {
+    present: (res, conversation) => {
+      const lease = leases.get(res);
+      if (!lease) return conversation;
+      const visible = conversation.toObject ? conversation.toObject() : { ...conversation };
+      // Never trust a stored/client-submitted marker as assistant identity.
+      visible.leafFixedAssistant = lease.fixedIds.has(conversation.conversationId ?? '');
+      return visible;
+    },
     readableIds: async (req) =>
       options.isLeafUser(req) ? (await read(req)).conversationIds : undefined,
     prepare: async (req, res, next) => {

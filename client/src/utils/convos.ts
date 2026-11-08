@@ -1254,6 +1254,7 @@ export function mergeConvoSnapshot(
       : snapshot;
   return {
     ...snapshot,
+    leafFixedAssistant: snapshot.leafFixedAssistant ?? cached?.leafFixedAssistant,
     lastResponseAt: state.lastResponseAt,
     lastResponseMessageId: state.lastResponseMessageId,
     lastResponseIsManual: state.lastResponseIsManual,
@@ -1264,6 +1265,7 @@ export function mergeConvoSnapshot(
 
 const preserveReadState = (next: TConversation, found: TConversation): TConversation => {
   const merged = { ...next };
+  merged.leafFixedAssistant = next.leafFixedAssistant ?? found.leafFixedAssistant;
   if (!('lastResponseAt' in next)) {
     merged.lastResponseAt = found.lastResponseAt;
   }

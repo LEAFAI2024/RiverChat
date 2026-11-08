@@ -27,6 +27,7 @@ import {
   removeConvoFromAllQueries,
   invalidateConversationLists,
 } from './convos';
+import { toSidebarConversation } from './conversation';
 
 jest.mock('date-fns', () => {
   const actual = jest.requireActual('date-fns');
@@ -1727,5 +1728,42 @@ describe('conversation snapshot read authority', () => {
     expect(fresh.superseded).toBe(false);
     endConvoSnapshot(client, 'convo', fresh);
     client.clear();
+  });
+});
+
+describe('fixed assistant identity across server snapshots', () => {
+  it('preserves fixed identity across a partial cache patch with an undefined marker', () => {
+    const client = new QueryClient();
+    const key = ['allConversations'];
+    client.setQueryData(key, {
+      pages: [{ conversations: [{ conversationId: 'fixed', leafFixedAssistant: true }] }],
+      pageParams: [],
+    });
+    updateConvoInAllQueries(
+      client,
+      'fixed',
+      () => ({ conversationId: 'fixed', leafFixedAssistant: undefined }) as TConversation,
+    );
+    const data = client.getQueryData<InfiniteData<{ conversations: TConversation[] }>>(key);
+    expect(data?.pages[0].conversations[0].leafFixedAssistant).toBe(true);
+    client.clear();
+  });
+
+  it('retains the marker in running-chat sidebar projections', () => {
+    expect(
+      toSidebarConversation({ conversationId: 'fixed', leafFixedAssistant: true } as TConversation)
+        .leafFixedAssistant,
+    ).toBe(true);
+  });
+  it('retains a verified marker on mutation responses and honors a new server decision', () => {
+    const cached = { conversationId: 'fixed', leafFixedAssistant: true } as TConversation;
+    const snapshot = { conversationId: 'fixed' } as TConversation;
+    expect(mergeConvoSnapshot(snapshot, cached).leafFixedAssistant).toBe(true);
+    expect(
+      mergeConvoSnapshot({ ...snapshot, leafFixedAssistant: undefined }, cached).leafFixedAssistant,
+    ).toBe(true);
+    expect(
+      mergeConvoSnapshot({ ...snapshot, leafFixedAssistant: false }, cached).leafFixedAssistant,
+    ).toBe(false);
   });
 });
