@@ -104,3 +104,41 @@ it('a subsequent Master selection cancels pending Special navigation', async () 
   });
   expect(mockNavigate).not.toHaveBeenCalled();
 });
+
+describe.each(['resolve', 'conversation'] as const)('failure during %s', (stage) => {
+  function failAfter(change: () => void) {
+    const reject = async () => {
+      change();
+      throw new Error('request failed');
+    };
+    if (stage === 'resolve') jest.spyOn(request, 'post').mockImplementation(reject);
+    else jest.spyOn(dataService, 'getConversationById').mockImplementation(reject);
+  }
+
+  it.each(['selection', 'group', 'session'] as const)(
+    'ignores a late rejection after the %s changes',
+    async (reason) => {
+      failAfter(() => {
+        if (reason === 'selection') cancelSpecialAgentOpening();
+        if (reason === 'group') mockRoom = { type: 'single', groupIds: ['999'] };
+        if (reason === 'session') mockCurrent = false;
+      });
+      const { result, store } = fixture();
+      await act(async () => {
+        await expect(result.current('staff')).resolves.toBe(true);
+      });
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(store.get(activeSpecialAgentAtom)).toBeNull();
+    },
+  );
+
+  it('preserves failures of the current opening attempt', async () => {
+    failAfter(() => {});
+    const { result, store } = fixture();
+    await act(async () => {
+      await expect(result.current('staff')).rejects.toThrow('request failed');
+    });
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(store.get(activeSpecialAgentAtom)).toBeNull();
+  });
+});

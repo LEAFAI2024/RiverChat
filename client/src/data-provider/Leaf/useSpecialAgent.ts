@@ -47,30 +47,35 @@ export default function useSpecialAgent() {
     const selected = getLeafRequestRoom(client, user);
     if (!selected) throw new Error('ROOM_SELECTION_REQUIRED');
     const room = { type: selected.type, groupIds: selected.groupIds };
-    const result = resolution.parse(
-      await resolve.mutateAsync({
-        agentId,
-        room,
-      }),
-    );
-    if (!stillWanted() || !isLeafSessionCurrent(session)) return true;
-    if ('kind' in result) {
-      window.dispatchEvent(new Event('leaf:open-master'));
+    const isCurrentOpening = () => {
+      const latest = getLeafRequestRoom(client, user);
+      return (
+        stillWanted() &&
+        isLeafSessionCurrent(session) &&
+        latest?.type === room.type &&
+        latest.groupIds.length === room.groupIds.length &&
+        room.groupIds.every((id) => latest.groupIds.includes(id))
+      );
+    };
+    try {
+      const response = await resolve.mutateAsync({ agentId, room });
+      if (!isCurrentOpening()) return true;
+      const result = resolution.parse(response);
+      if ('kind' in result) {
+        window.dispatchEvent(new Event('leaf:open-master'));
+        return true;
+      }
+      if (!result?.conversationId) throw new Error('SPECIAL_AGENT_CONVERSATION_UNAVAILABLE');
+      const conversation = await dataService.getConversationById(result.conversationId);
+      if (!isCurrentOpening()) return true;
+      setActive({ accountId: user.id, agentId, conversationId: result.conversationId });
+      navigateToConvo(conversation);
       return true;
+    } catch (error) {
+      // An obsolete selection must not display an error over the current Agent.
+      // Failures of the current selection still reach its normal error surface.
+      if (!isCurrentOpening()) return true;
+      throw error;
     }
-    if (!result?.conversationId) throw new Error('SPECIAL_AGENT_CONVERSATION_UNAVAILABLE');
-    const conversation = await dataService.getConversationById(result.conversationId);
-    const latest = getLeafRequestRoom(client, user);
-    if (
-      !stillWanted() ||
-      !isLeafSessionCurrent(session) ||
-      latest?.type !== room.type ||
-      latest.groupIds.length !== room.groupIds.length ||
-      !room.groupIds.every((id) => latest.groupIds.includes(id))
-    )
-      return true;
-    setActive({ accountId: user.id, agentId, conversationId: result.conversationId });
-    navigateToConvo(conversation);
-    return true;
   };
 }
