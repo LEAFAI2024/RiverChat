@@ -50,6 +50,7 @@ export default function EmailProjects({
   return (
     <OGDialog open onOpenChange={(open) => !open && onClose()}>
       <OGDialogTemplate
+        showCancelButton={false}
         title={localize('com_ui_select_project')}
         description={localize('com_ui_email_project_required')}
         className="w-11/12 max-w-md"

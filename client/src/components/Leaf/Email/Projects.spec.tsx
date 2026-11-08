@@ -60,6 +60,7 @@ it('guides empty owners without creating a project or choosing an ID', async () 
   jest.spyOn(dataService, 'listProjects').mockResolvedValue({ projects: [], nextCursor: null });
   const { select, close } = mount();
   expect(await screen.findByText('com_ui_email_project_empty')).toBeInTheDocument();
+  expect(screen.getAllByRole('button', { name: /^(Cancel|com_ui_cancel)$/ })).toHaveLength(1);
   expect(select).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
   expect(close).toHaveBeenCalled();
