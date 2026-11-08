@@ -32,6 +32,13 @@ it.each(['temporary', 'unfinished', 'error', 'compaction'] as const)(
   },
 );
 
+it('does not enqueue a turn that read private Email into the unclassified Memory sink', async () => {
+  const input = setup();
+  await captureCompletedTencentTurn({ ...input, privateEmailContentRead: true });
+  expect(input.runtime.capture).not.toHaveBeenCalled();
+  expect(input.runtime.drain).not.toHaveBeenCalled();
+});
+
 it('does not wait for remote delivery after the durable capture is queued', async () => {
   const input = setup();
   let completeDelivery: ((value: { delivered: number; failed: number }) => void) | undefined;

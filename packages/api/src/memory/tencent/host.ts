@@ -24,7 +24,11 @@ export function createTencentMemoryHost(deps: TencentMemoryHostDependencies): {
   const runtimes = new WeakMap<MemoryCoreRequest, TencentMemoryRuntime>();
   return {
     forRequest(req, turnId) {
-      if (req.config?.memory?.disabled === true || req.config?.memory?.tencent?.enabled !== true)
+      if (
+        req.privateEmailContentRead === true ||
+        req.config?.memory?.disabled === true ||
+        req.config?.memory?.tencent?.enabled !== true
+      )
         return undefined;
       const existing = runtimes.get(req);
       if (existing) return existing;
@@ -39,7 +43,12 @@ export function createTencentMemoryHost(deps: TencentMemoryHostDependencies): {
         fetch: deps.fetch,
         resolveSecret: deps.resolveSecret,
         authorize: async (operation) => {
-          if (req.user?.id !== userId || resolveRequestTenantId(req) !== tenantId) return false;
+          if (
+            req.privateEmailContentRead === true ||
+            req.user?.id !== userId ||
+            resolveRequestTenantId(req) !== tenantId
+          )
+            return false;
           if (
             req.tenantId != null &&
             req.user.tenantId != null &&

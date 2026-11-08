@@ -3490,6 +3490,48 @@ class GenerationJobManagerClass {
     );
   }
 
+  /** A pre-job snapshot only; createJob must still atomically fence the same token. */
+  async ownsUnstartedGenerationClaim(input: {
+    userId: string;
+    clientRequestId: string;
+    streamId: string;
+    conversationId: string;
+    claimToken: string;
+  }): Promise<boolean> {
+    const { userId, clientRequestId, streamId, conversationId, claimToken } = input;
+    const getClaim = this.jobStore.getIdempotencyClaim;
+    if (
+      !userId ||
+      !streamId ||
+      !conversationId ||
+      !CLIENT_REQUEST_ID_PATTERN.test(clientRequestId) ||
+      typeof claimToken !== 'string' ||
+      !claimToken ||
+      claimToken.length > 128 ||
+      !getClaim
+    )
+      return false;
+    const [legacyValue, primaryValue] = await Promise.all([
+      getClaim.call(this.jobStore, this.legacyGenerationClaimKey(userId, clientRequestId)),
+      getClaim.call(this.jobStore, this.generationClaimKey(userId, clientRequestId, streamId)),
+    ]);
+    if (!legacyValue || !primaryValue) return false;
+    try {
+      const legacy = normalizeTokenClaim(legacyValue, 'legacy');
+      const primary = normalizeTokenClaim(primaryValue, 'primary');
+      return (
+        claimsMirrorExactly(legacy, primary) &&
+        primary.streamId === streamId &&
+        primary.conversationId === conversationId &&
+        primary.claimToken === claimToken &&
+        primary.startedAt == null &&
+        primary.recoveryFence !== true
+      );
+    } catch {
+      return false;
+    }
+  }
+
   /** Returns immutable proof that one exact request crossed generation
    * admission, even after the generation job itself has completed or been
    * replaced. Built-in stores retain this started receipt for the bounded

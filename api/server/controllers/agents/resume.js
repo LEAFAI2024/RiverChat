@@ -734,6 +734,7 @@ async function finalizeResumedTurn({
       unfinished: responseMessage.unfinished,
       error: responseMessage.error,
       compaction: client?.isCompactionTurn?.() === true,
+      privateEmailContentRead: req.privateEmailContentRead === true,
       report: (event) => logger.info('[memorycore] resumed capture', event),
     });
   } catch (error) {

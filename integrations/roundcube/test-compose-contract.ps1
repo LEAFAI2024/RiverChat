@@ -41,7 +41,7 @@ $composeOverride = Join-Path $RepositoryRoot 'integrations/roundcube/compose.ema
 $expectedDockerfile = 'Dockerfile'
 $expectedBuildContext = Normalize-Path (Join-Path $RepositoryRoot 'integrations/roundcube')
 $dockerfilePath = Join-Path $expectedBuildContext $expectedDockerfile
-$expectedPlugins = 'archive,zipdownload,riverchat_session,riverchat_signin,riverchat_identity'
+$expectedPlugins = 'archive,zipdownload,riverchat_session,riverchat_signin,riverchat_identity,riverchat_draft,riverchat_send'
 
 Assert-Contract (Test-Path -LiteralPath $BaseComposePath -PathType Leaf) 'ROUNDCUBE_COMPOSE_BASE_MISSING'
 Assert-Contract (Test-Path -LiteralPath $composeOverride -PathType Leaf) 'ROUNDCUBE_COMPOSE_OVERRIDE_MISSING'
@@ -52,12 +52,18 @@ $previousRepository = $env:RIVERCHAT_LIBRECHAT_REPO
 $previousSessionConfig = $env:RIVERCHAT_ROUNDCUBE_SESSION_CONFIG_SOURCE
 $previousSessionLifetime = $env:ROUNDCUBE_SESSION_LIFETIME_MINUTES
 $previousSignInBridgeKey = $env:LEAF_EMAIL_SIGNIN_BRIDGE_KEY
+$previousDraftBridgeUrl = $env:ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL
+$previousSendBridgeUrl = $env:ROUNDCUBE_RIVERCHAT_SEND_BRIDGE_URL
+$testDraftBridgeUrl = 'https://example.test/api/auth/leaf/email/private/drafts/redeem'
+$testSendBridgeUrl = 'https://example.test/api/auth/leaf/email/private/send/redeem'
 $testSignInBridgeKey = 'A'.PadRight(43, 'A')
 try {
   $env:RIVERCHAT_LIBRECHAT_REPO = $RepositoryRoot
   $env:RIVERCHAT_ROUNDCUBE_SESSION_CONFIG_SOURCE = $SessionConfigPath
   $env:ROUNDCUBE_SESSION_LIFETIME_MINUTES = '1576800'
   $env:LEAF_EMAIL_SIGNIN_BRIDGE_KEY = $testSignInBridgeKey
+  $env:ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL = $testDraftBridgeUrl
+  $env:ROUNDCUBE_RIVERCHAT_SEND_BRIDGE_URL = $testSendBridgeUrl
   $baseConfig = Read-RenderedCompose @('compose', '-f', $BaseComposePath, 'config', '--format', 'json')
   $config = Read-RenderedCompose @('compose', '-f', $BaseComposePath, '-f', $composeOverride, 'config', '--format', 'json')
 } finally {
@@ -65,6 +71,8 @@ try {
   $env:RIVERCHAT_ROUNDCUBE_SESSION_CONFIG_SOURCE = $previousSessionConfig
   $env:ROUNDCUBE_SESSION_LIFETIME_MINUTES = $previousSessionLifetime
   $env:LEAF_EMAIL_SIGNIN_BRIDGE_KEY = $previousSignInBridgeKey
+  $env:ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL = $previousDraftBridgeUrl
+  $env:ROUNDCUBE_RIVERCHAT_SEND_BRIDGE_URL = $previousSendBridgeUrl
 }
 
 $service = $config.services.roundcube
@@ -84,11 +92,16 @@ $copySources = @(
   }
 )
 Assert-Contract ($copySources.Count -gt 0) 'ROUNDCUBE_DOCKERFILE_COPY_MISSING'
+Assert-Contract ($copySources -contains 'riverchat_draft/riverchat_draft.php') 'ROUNDCUBE_DRAFT_PLUGIN_SOURCE_MISSING'
+Assert-Contract ($copySources -contains 'riverchat_send/riverchat_send.php') 'ROUNDCUBE_SEND_PLUGIN_SOURCE_MISSING'
 foreach ($copySourceRelative in $copySources) {
   Assert-Contract (Test-Path -LiteralPath (Join-Path $service.build.context $copySourceRelative)) `
     ('ROUNDCUBE_BUILD_SOURCE_MISSING:' + $copySourceRelative)
 }
 Assert-Contract ($service.environment.ROUNDCUBEMAIL_PLUGINS -eq $expectedPlugins) 'ROUNDCUBE_PLUGIN_OVERRIDE_MISMATCH'
+Assert-Contract ($service.environment.ROUNDCUBE_SESSION_LIFETIME_MINUTES -eq '1576800') 'ROUNDCUBE_SESSION_LIFETIME_DEFAULT_MISMATCH'
+Assert-Contract ($service.environment.ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL -eq $testDraftBridgeUrl) 'ROUNDCUBE_DRAFT_BRIDGE_URL_MISMATCH'
+Assert-Contract ($service.environment.ROUNDCUBE_RIVERCHAT_SEND_BRIDGE_URL -eq $testSendBridgeUrl) 'ROUNDCUBE_SEND_BRIDGE_URL_MISMATCH'
 Assert-Contract ($service.restart -eq $baseService.restart) 'ROUNDCUBE_RESTART_POLICY_CHANGED'
 Assert-Contract ((ConvertTo-Json -InputObject $service.ports -Depth 10 -Compress) -eq
   (ConvertTo-Json -InputObject $baseService.ports -Depth 10 -Compress)) 'ROUNDCUBE_PORTS_CHANGED'

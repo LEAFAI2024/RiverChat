@@ -8,12 +8,12 @@ type Dependencies = {
 };
 
 const loopbackHosts = new Set(['127.0.0.1', 'localhost']);
-const roundcubeDockerGateway = { hostname: 'host.docker.internal', port: '33095' };
+const roundcubeDockerService = { hostname: 'roundcube', port: '' };
 
 function isAllowedHttpBase(base: URL): boolean {
   return (
     loopbackHosts.has(base.hostname) ||
-    (base.hostname === roundcubeDockerGateway.hostname && base.port === roundcubeDockerGateway.port)
+    (base.hostname === roundcubeDockerService.hostname && base.port === roundcubeDockerService.port)
   );
 }
 

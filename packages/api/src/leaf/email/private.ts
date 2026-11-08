@@ -4,6 +4,8 @@ export type PrivateEmailActor = {
   sessionId: string;
   surface: 'human' | 'ai';
   projectId: string | null;
+  /** Only the request-bound AI adapter may provide this owner-scoped conversation ID. */
+  conversationId?: string | null;
 };
 
 export type PrivateMailbox = {
@@ -94,7 +96,7 @@ export function createPrivateEmailReader<TInput, TOutput>(
       !validId(actor.tenantId) ||
       !validId(actor.sessionId) ||
       (actor.surface !== 'human' && actor.surface !== 'ai') ||
-      (actor.surface === 'ai' && !validId(actor.projectId)) ||
+      (actor.surface === 'ai' && (!validId(actor.projectId) || !validId(actor.conversationId))) ||
       !validId(mailboxId)
     ) {
       return denied();
@@ -105,7 +107,12 @@ export function createPrivateEmailReader<TInput, TOutput>(
 
     const value = await deps.readMailbox({ ...mailbox }, input);
     const currentMailbox = await check(identity, mailboxId);
-    if (!currentMailbox || currentMailbox.revision !== mailbox.revision) return denied();
+    if (
+      !currentMailbox ||
+      currentMailbox.revision !== mailbox.revision ||
+      currentMailbox.emailAddress !== mailbox.emailAddress
+    )
+      return denied();
     return {
       ok: true,
       value,

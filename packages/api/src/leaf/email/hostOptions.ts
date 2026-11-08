@@ -1,6 +1,10 @@
 import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { ConversationMethods } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
+import type { PrivateEmailDraftHost, PrivateEmailSendHost } from './hostTypes';
+import type { createPrivateEmailSendGrantService } from './sendGrant';
 import type { PrivateEmailActor, PrivateMailbox } from './private';
+import type { createPrivateDraftGrantService } from './draftGrant';
 import type { PrivateEmailConnectFailure } from './connectHttp';
 import { createRoundcubePrivateReadProvider } from './roundcubeProvider';
 import { createRoundcubeCredentialVerifier } from './verifyCredentials';
@@ -24,6 +28,37 @@ type StoredCredential = {
   authMode: 'password' | 'oauth2';
   sealedCredential: string;
   revision: number;
+};
+
+/** Preserve caller cancellation while enforcing the upstream network deadline. */
+export function createRoundcubeDeadlineFetch(
+  fetchImpl: (url: URL, init: RequestInit) => Promise<Response>,
+  timeoutMs: number,
+) {
+  return (url: URL, init: RequestInit): Promise<Response> => {
+    const deadline = AbortSignal.timeout(timeoutMs);
+    return fetchImpl(url, {
+      ...init,
+      signal: init.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+    });
+  };
+}
+type ConversationPrivacySnapshot = {
+  conversationId?: string;
+  user?: string;
+  tenantId?: string | null;
+  chatProjectId?: string | null;
+  privateEmailProtected?: boolean;
+  workspaceRole?: string | null;
+  isTemporary?: boolean;
+  expiredAt?: Date | string | null;
+  subagentThread?: unknown;
+};
+type OwnerPrivateConversationScope = {
+  tenantId: string;
+  userId: string;
+  projectId: string;
+  conversationId: string;
 };
 
 type MailboxRepository = {
@@ -100,6 +135,24 @@ export type PrivateEmailHostDependencies = {
   signInBridgeKey?: string;
   runAsOwner: <T>(owner: Owner, operation: () => Promise<T>) => Promise<T>;
   privateMailboxes: MailboxRepository;
+  /** Trusted data-layer creator; never populated from request or model arguments. */
+  createConversation?: ConversationMethods['createPrivateEmailConversation'];
+  /** Must explicitly select the private Email marker; a missing marker denies access. */
+  getConversation?: (
+    userId: string,
+    conversationId: string,
+  ) => Promise<ConversationPrivacySnapshot | null>;
+  hasConversationShare?: (userId: string, conversationId: string) => Promise<boolean | null>;
+  /** True requires durable classification and a verified fence against concurrent sharing. */
+  protectPrivateEmailConversation?: (scope: OwnerPrivateConversationScope) => Promise<boolean>;
+  /** Trusted host checks must resolve current Email USE+READ and Project membership. */
+  canReadAiEmail?: (actor: PrivateEmailActor) => Promise<boolean>;
+  isAiProjectAllowed?: (actor: PrivateEmailActor) => Promise<boolean>;
+  /** Server-owned grant service; its consumer must atomically enforce current authorization. */
+  draftGrant?: Pick<ReturnType<typeof createPrivateDraftGrantService>, 'consumeHashes'>;
+  sendGrant?: Pick<ReturnType<typeof createPrivateEmailSendGrantService>, 'consumeHashes'>;
+  draftRequest?: PrivateEmailDraftHost;
+  sendRequest?: PrivateEmailSendHost;
   newMailboxId: () => string;
   requireCsrf: RequestHandler;
   reportConnectFailure: (failure: PrivateEmailConnectFailure) => void;
@@ -107,8 +160,21 @@ export type PrivateEmailHostDependencies = {
 };
 
 export type PrivateEmailHostOptions = {
+  createConversation?: ConversationMethods['createPrivateEmailConversation'];
+  admissionKey?: Buffer;
   vault: ReturnType<typeof createPrivateEmailCredentialVault>;
   signInBridgeKey: Buffer;
+  sourceReferenceKey: Buffer;
+  draftBridge?: {
+    bridgeKey: Buffer;
+    consume: ReturnType<typeof createPrivateDraftGrantService>['consumeHashes'];
+  };
+  sendBridge?: {
+    bridgeKey: Buffer;
+    consume: ReturnType<typeof createPrivateEmailSendGrantService>['consumeHashes'];
+  };
+  draftRequest?: PrivateEmailDraftHost;
+  sendRequest?: PrivateEmailSendHost;
   maxPasswordBytes: number;
   maxBodyBytes: number;
   maxResponseBytes: number;
@@ -134,6 +200,8 @@ export type PrivateEmailHostOptions = {
   ) => Promise<StoredCredential | null>;
   readProvider: ReturnType<typeof createRoundcubePrivateReadProvider>;
   selectMailbox: (request: Request) => Promise<string>;
+  isOwnerPrivateConversation?: (scope: OwnerPrivateConversationScope) => Promise<boolean>;
+  protectConversation?: (scope: OwnerPrivateConversationScope) => Promise<boolean>;
   issueSignInTicket: (
     actor: PrivateEmailActor,
     mailboxId: string,
@@ -169,10 +237,16 @@ export function createPrivateEmailHostOptions(
     throw new Error('LEAF_EMAIL_SIGN_IN_BRIDGE_KEY_INVALID');
   }
 
-  const vault = createPrivateEmailCredentialVault(decodePrivateEmailCredentialKey(encodedKey));
+  const credentialKey = decodePrivateEmailCredentialKey(encodedKey);
+  const vault = createPrivateEmailCredentialVault(credentialKey);
+  const sourceReferenceKey = Buffer.from(
+    hkdfSync('sha256', credentialKey, '', 'leaf-email-source-reference-v1', 32),
+  );
+  const admissionKey = Buffer.from(
+    hkdfSync('sha256', credentialKey, '', 'leaf-email-first-turn-admission-v1', 32),
+  );
   const fetchImpl = deps.fetch ?? globalThis.fetch.bind(globalThis);
-  const fetchRoundcube = (url: URL, init: RequestInit) =>
-    fetchImpl(url, { ...init, signal: AbortSignal.timeout(20_000) });
+  const fetchRoundcube = createRoundcubeDeadlineFetch(fetchImpl, 20_000);
   const limits = {
     baseUrl,
     fetch: fetchRoundcube,
@@ -227,21 +301,110 @@ export function createPrivateEmailHostOptions(
   };
   const withOwner = <T>(owner: Owner, operation: () => Promise<T>) =>
     deps.runAsOwner(owner, operation);
+  const getConversation = deps.getConversation;
+  const hasConversationShare = deps.hasConversationShare;
+  const isOwnerPrivateConversation =
+    getConversation && hasConversationShare
+      ? async (scope: OwnerPrivateConversationScope): Promise<boolean> => {
+          const [conversation, isShared] = await withOwner(
+            { tenantId: scope.tenantId, userId: scope.userId },
+            () =>
+              Promise.all([
+                getConversation(scope.userId, scope.conversationId),
+                hasConversationShare(scope.userId, scope.conversationId),
+              ]),
+          );
+          if (!conversation || isShared !== false) return false;
+          const expiration = conversation.expiredAt;
+          const expirationTime = expiration == null ? null : new Date(expiration).getTime();
+          return (
+            conversation.conversationId === scope.conversationId &&
+            conversation.user === scope.userId &&
+            conversation.tenantId === scope.tenantId &&
+            conversation.chatProjectId === scope.projectId &&
+            conversation.privateEmailProtected === true &&
+            (conversation.workspaceRole === null ||
+              (typeof conversation.workspaceRole === 'string' &&
+                conversation.workspaceRole !== 'master')) &&
+            conversation.isTemporary !== true &&
+            conversation.subagentThread == null &&
+            (expirationTime === null ||
+              (Number.isFinite(expirationTime) && expirationTime > Date.now()))
+          );
+        }
+      : undefined;
+  const protectPrivateEmailConversation = deps.protectPrivateEmailConversation;
+  const protectConversation =
+    isOwnerPrivateConversation && protectPrivateEmailConversation
+      ? async (scope: OwnerPrivateConversationScope): Promise<boolean> => {
+          if (!(await isOwnerPrivateConversation(scope))) return false;
+          if (
+            !(await withOwner({ tenantId: scope.tenantId, userId: scope.userId }, () =>
+              protectPrivateEmailConversation(scope),
+            ))
+          )
+            return false;
+          return isOwnerPrivateConversation(scope);
+        }
+      : undefined;
 
   return {
     vault,
+    admissionKey,
+    ...(deps.createConversation && {
+      createConversation: (scope) =>
+        deps.runAsOwner({ tenantId: scope.tenantId, userId: scope.userId }, () => {
+          const create = deps.createConversation;
+          if (!create) throw new Error('EMAIL_PRIVATE_CONVERSATION_CREATOR_UNAVAILABLE');
+          return create(scope);
+        }),
+    }),
     signInBridgeKey,
+    sourceReferenceKey,
+    ...(deps.draftGrant && {
+      draftBridge: { bridgeKey: signInBridgeKey, consume: deps.draftGrant.consumeHashes },
+    }),
+    ...(deps.sendGrant && {
+      sendBridge: { bridgeKey: signInBridgeKey, consume: deps.sendGrant.consumeHashes },
+    }),
+    ...(deps.draftRequest && { draftRequest: deps.draftRequest }),
+    ...(deps.sendRequest && { sendRequest: deps.sendRequest }),
     maxPasswordBytes: 4096,
     maxBodyBytes: 8192,
     maxResponseBytes: 1024 * 1024,
     requireCsrf: deps.requireCsrf,
     reportConnectFailure: deps.reportConnectFailure,
     canConnect: async (actor: PrivateEmailActor) => actor.surface === 'human',
-    canReadEmail: async (actor: PrivateEmailActor) => actor.surface === 'human',
+    canReadEmail: async (actor: PrivateEmailActor) =>
+      actor.surface === 'human' ||
+      (actor.surface === 'ai' &&
+        typeof actor.projectId === 'string' &&
+        typeof actor.conversationId === 'string' &&
+        (await deps.canReadAiEmail?.(actor)) === true),
     isProjectAllowed: async (actor: PrivateEmailActor) =>
-      actor.surface === 'human' && actor.projectId === null,
-    isPrivateContext: async (actor: PrivateEmailActor) =>
-      actor.surface === 'human' && actor.projectId === null,
+      (actor.surface === 'human' && actor.projectId === null) ||
+      (actor.surface === 'ai' &&
+        typeof actor.projectId === 'string' &&
+        actor.projectId.trim() !== '' &&
+        typeof actor.conversationId === 'string' &&
+        actor.conversationId.trim() !== '' &&
+        (await deps.isAiProjectAllowed?.(actor)) === true),
+    isPrivateContext: async (actor: PrivateEmailActor) => {
+      if (actor.surface === 'human') return actor.projectId === null;
+      if (
+        actor.surface !== 'ai' ||
+        typeof actor.projectId !== 'string' ||
+        typeof actor.conversationId !== 'string' ||
+        !isOwnerPrivateConversation
+      )
+        return false;
+      return isOwnerPrivateConversation({
+        tenantId: actor.tenantId,
+        userId: actor.userId,
+        projectId: actor.projectId,
+        conversationId: actor.conversationId,
+      });
+    },
     verifyCredentials,
     newMailboxId: deps.newMailboxId,
     createMailbox: (owner: Owner, input: Parameters<MailboxRepository['create']>[1]) =>
@@ -337,6 +500,8 @@ export function createPrivateEmailHostOptions(
       };
     },
     readProvider,
+    isOwnerPrivateConversation,
+    protectConversation,
     selectMailbox: async (request: Request) => {
       const mailboxId = request.get('X-Leaf-Private-Mailbox-Id');
       if (!mailboxId || !/^[a-f0-9]{24}$/.test(mailboxId)) {

@@ -7,12 +7,21 @@ export interface MemoryCoreCompletionInput extends MemoryCoreCaptureRefs {
   unfinished: boolean;
   error: boolean;
   compaction: boolean;
+  /** Private Email output must not enter the unclassified automatic Memory sink. */
+  privateEmailContentRead?: boolean;
   report: (event: { code: string; state: 'failed' | 'queued' | 'ineligible' }) => void;
 }
 
 /** Called only after the host proves terminal message persistence and conversation ownership. */
 export async function captureCompletedTencentTurn(input: MemoryCoreCompletionInput): Promise<void> {
-  if (!input.runtime || input.temporary || input.unfinished || input.error || input.compaction)
+  if (
+    !input.runtime ||
+    input.temporary ||
+    input.unfinished ||
+    input.error ||
+    input.compaction ||
+    input.privateEmailContentRead === true
+  )
     return;
   const result = await input.runtime.capture({
     conversationId: input.conversationId,

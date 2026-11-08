@@ -1,4 +1,7 @@
-import { createRoundcubePrivateReadProvider } from './roundcubeProvider';
+import {
+  createRoundcubePrivateDraftProvider,
+  createRoundcubePrivateReadProvider,
+} from './roundcubeProvider';
 import { createRoundcubeReadTransport } from './readTransport';
 
 const identity = {
@@ -14,8 +17,27 @@ const connection = {
   identity,
 };
 const input = { operation: 'folders' as const };
+const draft = {
+  operationId: '5ba66f5d-f41c-476e-97fa-3f5d457ff1a8',
+  to: ['recipient@example.test'],
+  cc: [],
+  subject: '測試',
+  text: 'Synthetic body',
+};
+const reservation = {
+  tenantId: 'tenant',
+  userId: 'owner',
+  sessionId: 'a'.repeat(64),
+  projectId: 'project',
+  conversationId: 'conversation',
+  mailboxId: 'mailbox',
+  mailboxRevision: 1,
+  operationId: draft.operationId,
+  attemptId: 'b63eddac-25cd-4246-8752-28617b02eff9',
+  digest: 'a'.repeat(64),
+};
 
-function setup() {
+function setup(providerIdentity = identity) {
   const loginPage = new Response(
     '<input name="_token" value="synthetic-token-123456789"><input name="_user"><input name="_pass">',
     {
@@ -33,7 +55,9 @@ function setup() {
     },
   });
   const identityResponse = () =>
-    new Response(JSON.stringify(identity), { headers: { 'content-type': 'application/json' } });
+    new Response(JSON.stringify(providerIdentity), {
+      headers: { 'content-type': 'application/json' },
+    });
   const fetch = jest
     .fn()
     .mockResolvedValueOnce(loginPage)
@@ -49,6 +73,82 @@ function setup() {
   };
   return { deps, read: createRoundcubePrivateReadProvider(deps) };
 }
+
+it('binds the draft sender to the verified mailbox and clears its session', async () => {
+  const { deps } = setup();
+  const beforeDispatch = jest.fn().mockResolvedValue(undefined);
+  const saveSession = jest.fn(
+    async (
+      ...[session, payload, authorize]: Parameters<
+        Parameters<typeof createRoundcubePrivateDraftProvider>[0]['saveSession']
+      >
+    ) => {
+      expect(session.cookieHeader()).toContain('roundcube_sessauth=authenticated');
+      expect(payload.mime.toString('utf8')).toContain('From: owner@example.test');
+      expect(payload.reservation).toEqual(reservation);
+      await authorize();
+      return { value: { uid: 7, uidValidity: 4 }, setCookies: [] };
+    },
+  );
+  const save = createRoundcubePrivateDraftProvider({ ...deps, saveSession });
+  await expect(save(connection, draft, beforeDispatch, reservation)).resolves.toEqual({
+    uid: 7,
+    uidValidity: 4,
+  });
+  expect(beforeDispatch).toHaveBeenCalledTimes(1);
+  expect(saveSession.mock.calls[0][0].cookieHeader()).toBe('');
+});
+
+it('creates a draft with the mailbox address when the provider uses a login alias', async () => {
+  const alias = { ...identity, username: 'owner-alias' };
+  const { deps } = setup(alias);
+  const saveSession = jest.fn(async (_session, payload) => {
+    expect(payload.mime.toString('utf8')).toContain('From: owner@example.test');
+    return { value: { uid: 7, uidValidity: 4 }, setCookies: [] };
+  });
+  const save = createRoundcubePrivateDraftProvider({ ...deps, saveSession });
+  await expect(
+    save({ ...connection, identity: alias }, draft, async () => {}, reservation),
+  ).resolves.toEqual({ uid: 7, uidValidity: 4 });
+  expect(saveSession).toHaveBeenCalledTimes(1);
+  expect(new URLSearchParams(deps.fetch.mock.calls[1][1].body).get('_user')).toBe('owner-alias');
+});
+
+it('aborts an in-flight login before opening a draft write', async () => {
+  const { deps } = setup();
+  const controller = new AbortController();
+  deps.fetch.mockReset().mockImplementationOnce(
+    async (_url: URL, init: RequestInit) =>
+      await new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () =>
+          reject(new DOMException('Aborted', 'AbortError')),
+        );
+        controller.abort();
+      }),
+  );
+  const saveSession = jest.fn();
+  const save = createRoundcubePrivateDraftProvider({ ...deps, saveSession });
+  await expect(
+    save(connection, draft, async () => {}, reservation, controller.signal),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(saveSession).not.toHaveBeenCalled();
+});
+
+it('withholds a draft receipt when the authenticated identity changes after dispatch', async () => {
+  const { deps } = setup();
+  const saveSession = jest.fn(async () => {
+    deps.fetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...identity, username: 'other@example.test' }), {
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    return { value: { uid: 7, uidValidity: 4 }, setCookies: [] };
+  });
+  const save = createRoundcubePrivateDraftProvider({ ...deps, saveSession });
+  await expect(save(connection, draft, async () => {}, reservation)).rejects.toThrow(
+    'EMAIL_IDENTITY_MISMATCH',
+  );
+});
 
 it('verifies the session before and after reading with the same isolated cookie jar', async () => {
   const { deps, read } = setup();
@@ -100,6 +200,16 @@ it('does not read when the authenticated mailbox is not the trusted identity', a
     read({ ...connection, identity: { ...identity, username: 'other@example.test' } }, input),
   ).rejects.toThrow('EMAIL_LOGIN_IDENTITY_MISMATCH');
   expect(deps.readSession).not.toHaveBeenCalled();
+});
+
+it('reads the registered mailbox when the provider uses a login alias', async () => {
+  const alias = { ...identity, username: 'owner-alias' };
+  const { deps, read } = setup(alias);
+  await expect(read({ ...connection, identity: alias }, input)).resolves.toEqual({
+    folders: ['INBOX'],
+  });
+  expect(deps.readSession).toHaveBeenCalledTimes(1);
+  expect(new URLSearchParams(deps.fetch.mock.calls[1][1].body).get('_user')).toBe('owner-alias');
 });
 
 it('discards the result when session identity changes during reading', async () => {

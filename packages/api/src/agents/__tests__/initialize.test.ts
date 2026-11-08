@@ -51,7 +51,7 @@ import {
   AgentCapabilities,
   configSchema,
 } from 'librechat-data-provider';
-import type { IMongoFile } from '@librechat/data-schemas';
+import type { IRole, IMongoFile } from '@librechat/data-schemas';
 import type { Agent, TFile, FiltersConfig, AgentInstructionsPrompt } from 'librechat-data-provider';
 import type { ServerRequest, InitializeResultBase, EndpointTokenConfig } from '~/types';
 import type { ResolveLinkedInstructions } from '../instructions/linked';
@@ -143,6 +143,13 @@ jest.mock('../../middleware/modelBoundContent', () => {
 
 import { initializeAgent } from '../initialize';
 import { resolveLeafExecutionTools } from '../../leaf/work/execution-tools';
+import type { PrivateEmailAssistantPort } from '../../leaf/email/assistantTools';
+import type { TencentMemoryRuntime } from '../../memory/tencent/runtime';
+import {
+  bindLeafFeatureAuthorizer,
+  createLeafFeatureAuthorizer,
+  getLeafFeatureAuthorizer,
+} from '../../leaf/features/permissions';
 import { primeResources } from '../resources';
 import { isFatalAgentInitializationError } from '../errors';
 
@@ -294,6 +301,380 @@ function countUrlContextTools(tools: unknown[] | undefined): number {
 }
 
 describe('initializeAgent — scoped LEAF work tool registration', () => {
+  test.each([
+    [true, false],
+    [false, false],
+    [false, true],
+  ])(
+    'registers private Email draft when CREATE (%s) or UPDATE (%s) is allowed',
+    async (createAllowed, updateAllowed) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      req.user = {
+        ...req.user,
+        provider: 'leaf',
+        tenantId: 'tenant-1',
+        role: 'EMAIL_USER',
+      } as ServerRequest['user'];
+      req.privateEmailContentRead = true;
+      req.chatProjectContext = {
+        projectId: 'project-1',
+        contextRevision: 1,
+        instructions: '',
+        file_ids: [],
+        resources: [],
+      };
+      const port: PrivateEmailAssistantPort = {
+        maxResponseBytes: 4096,
+        authorizeRead: () => getLeafFeatureAuthorizer(res)(PermissionTypes.LEAF_EMAIL, 'READ'),
+        canUseContext: jest.fn().mockResolvedValue(true),
+        protectConversation: jest.fn().mockResolvedValue(true),
+        resolveContext: jest.fn(),
+        read: jest.fn(),
+      };
+      const draftPort = {
+        authorizeCreate: createAllowed
+          ? jest.fn().mockResolvedValue(undefined)
+          : jest.fn().mockRejectedValue(new Error('CREATE denied')),
+        authorizeUpdate: updateAllowed
+          ? jest.fn().mockResolvedValue(undefined)
+          : jest.fn().mockRejectedValue(new Error('UPDATE denied')),
+        resolveOperationId: jest.fn(),
+        write: jest.fn(),
+      };
+      const sendPort = {
+        authorize: createAllowed
+          ? jest.fn().mockResolvedValue(undefined)
+          : jest.fn().mockRejectedValue(new Error('SEND denied')),
+        canUseContext: jest.fn().mockResolvedValue(true),
+        send: jest.fn(),
+      };
+      const sendFactory = jest.fn(() => sendPort);
+      res.locals = {
+        leafScope: { type: 'single', groupIds: ['764'] },
+        leafPrivateEmailMcpPort: port,
+        leafPrivateEmailDraftMcpPort: draftPort,
+        leafPrivateEmailSendMcpPortFactory: sendFactory,
+      };
+      const getRoleByName = jest.fn(
+        async () =>
+          ({
+            name: 'EMAIL_USER',
+            permissions: {
+              [PermissionTypes.LEAF_EMAIL]: {
+                USE: true,
+                READ: true,
+                CREATE: false,
+                UPDATE: false,
+                DELETE: false,
+              },
+            },
+          }) as IRole,
+      );
+      bindLeafFeatureAuthorizer(
+        res,
+        createLeafFeatureAuthorizer(req as unknown as import('express').Request, {
+          getRoleByName,
+        }),
+      );
+
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          isInitialAgent: true,
+          memoryAvailable: false,
+          conversationId: 'conversation-1',
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+        },
+        db,
+      );
+
+      const installed: readonly GenericTool[] = result.tools;
+      expect(installed.some((item) => item.name === 'leaf_private_email_search')).toBe(true);
+      expect(installed.some((item) => item.name === 'leaf_private_email_message_read')).toBe(true);
+      expect(installed.some((item) => item.name === 'leaf_private_email_draft')).toBe(
+        createAllowed || updateAllowed,
+      );
+      expect(installed.some((item) => item.name === 'leaf_private_email_send')).toBe(createAllowed);
+      expect(sendPort.authorize).toHaveBeenCalled();
+      expect(sendFactory).toHaveBeenCalledWith({
+        projectId: 'project-1',
+        conversationId: 'conversation-1',
+        response: res,
+        assessContent: expect.any(Function),
+      });
+      expect(draftPort.authorizeCreate).toHaveBeenCalled();
+      expect(port.canUseContext).toHaveBeenCalledWith('project-1', 'conversation-1');
+      expect(getRoleByName).toHaveBeenCalledWith('EMAIL_USER');
+      expect(res.locals.leafCapabilityResolvers).toBeInstanceOf(Map);
+      expect(res.locals.leafCapabilityResolvers.has('rc.email.message.search')).toBe(true);
+      expect(res.locals.leafCapabilityResolvers.has('rc.email.message.read')).toBe(true);
+      expect(res.locals.leafCapabilityResolvers.has('rc.email.draft.create')).toBe(createAllowed);
+      expect(res.locals.leafCapabilityResolvers.has('rc.email.draft.update')).toBe(updateAllowed);
+      expect(res.locals.leafCapabilityResolvers.has('rc.email.message.send')).toBe(createAllowed);
+      if (createAllowed) {
+        const draft = installed.find((item) => item.name === 'leaf_private_email_draft');
+        if (
+          !draft ||
+          typeof draft === 'string' ||
+          !('invoke' in draft) ||
+          typeof draft.invoke !== 'function'
+        ) {
+          throw new Error('Expected an invokable private draft tool');
+        }
+        jest.spyOn(port, 'authorizeRead').mockRejectedValue(new Error('READ revoked'));
+        await expect(
+          draft.invoke({
+            operation: 'create',
+            to: [],
+            cc: [],
+            subject: 'Draft',
+            text: 'test',
+          }),
+        ).resolves.toBe('EMAIL_DRAFT_FAILED');
+        expect(draftPort.write).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  test('uses the Email host grant when the generic role lacks Email access', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = {
+      ...req.user,
+      provider: 'leaf',
+      tenantId: 'tenant-1',
+      role: 'USER',
+    } as ServerRequest['user'];
+    req.privateEmailContentRead = true;
+    req.chatProjectContext = {
+      projectId: 'project-1',
+      contextRevision: 1,
+      instructions: '',
+      file_ids: [],
+      resources: [],
+    };
+    const port: PrivateEmailAssistantPort = {
+      maxResponseBytes: 4096,
+      authorizeRead: jest.fn().mockResolvedValue(undefined),
+      canUseContext: jest.fn().mockResolvedValue(true),
+      protectConversation: jest.fn().mockResolvedValue(true),
+      resolveContext: jest.fn(),
+      read: jest.fn(),
+    };
+    res.locals = {
+      leafScope: { type: 'single', groupIds: ['764'] },
+      leafPrivateEmailMcpPort: port,
+    };
+    bindLeafFeatureAuthorizer(res, async () => {
+      throw new Error('role denied');
+    });
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: true,
+        memoryAvailable: false,
+        conversationId: 'conversation-1',
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+    const installed: readonly GenericTool[] = result.tools;
+    expect(installed.some((item) => item.name === 'leaf_private_email_search')).toBe(true);
+    expect(port.authorizeRead).toHaveBeenCalled();
+  });
+
+  test.each([
+    ['conversation is shared', false, true, true, true],
+    ['Email READ is denied', true, false, true, true],
+    ['Email USE is denied', true, true, false, true],
+    ['protection was not set before startup', true, true, true, false],
+  ])(
+    'does not register private Email MCP when %s',
+    async (_label, privateScope, hasRead, hasUse, protectedTurn) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      req.user = {
+        ...req.user,
+        provider: 'leaf',
+        tenantId: 'tenant-1',
+        role: 'EMAIL_USER',
+      } as ServerRequest['user'];
+      req.privateEmailContentRead = protectedTurn;
+      req.chatProjectContext = {
+        projectId: 'project-1',
+        contextRevision: 1,
+        instructions: '',
+        file_ids: [],
+        resources: [],
+      };
+      const port: PrivateEmailAssistantPort = {
+        maxResponseBytes: 4096,
+        authorizeRead: () => getLeafFeatureAuthorizer(res)(PermissionTypes.LEAF_EMAIL, 'READ'),
+        canUseContext: jest.fn().mockResolvedValue(privateScope),
+        protectConversation: jest.fn().mockResolvedValue(true),
+        resolveContext: jest.fn(),
+        read: jest.fn(),
+      };
+      res.locals = {
+        leafScope: { type: 'single', groupIds: ['764'] },
+        leafPrivateEmailMcpPort: port,
+        leafPrivateEmailDraftMcpPort: {
+          authorizeCreate: jest.fn().mockResolvedValue(undefined),
+          resolveOperationId: jest.fn(),
+          write: jest.fn(),
+        },
+        leafPrivateEmailSendMcpPortFactory: () => ({
+          authorize: jest.fn().mockResolvedValue(undefined),
+          canUseContext: jest.fn().mockResolvedValue(true),
+          send: jest.fn(),
+        }),
+      };
+      const getRoleByName = jest.fn(
+        async () =>
+          ({
+            name: 'EMAIL_USER',
+            permissions: {
+              [PermissionTypes.LEAF_EMAIL]: {
+                USE: hasUse,
+                READ: hasRead,
+                CREATE: false,
+                UPDATE: false,
+                DELETE: false,
+              },
+            },
+          }) as IRole,
+      );
+      bindLeafFeatureAuthorizer(
+        res,
+        createLeafFeatureAuthorizer(req as unknown as import('express').Request, {
+          getRoleByName,
+        }),
+      );
+
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          isInitialAgent: true,
+          memoryAvailable: false,
+          conversationId: 'conversation-1',
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+        },
+        db,
+      );
+
+      const installed: readonly GenericTool[] = result.tools;
+      expect(installed.some((item) => item.name === 'leaf_private_email_search')).toBe(false);
+      expect(installed.some((item) => item.name === 'leaf_private_email_message_read')).toBe(false);
+      expect(installed.some((item) => item.name === 'leaf_private_email_draft')).toBe(false);
+      expect(installed.some((item) => item.name === 'leaf_private_email_send')).toBe(false);
+      expect(port.canUseContext).toHaveBeenCalledTimes(protectedTurn ? 2 : 0);
+    },
+  );
+
+  test.each([
+    {
+      label: 'Memory availability is unknown',
+      memoryAvailable: undefined,
+      runtime: undefined,
+    },
+    {
+      label: 'inline Memory and automatic capture are enabled',
+      memoryAvailable: true,
+      runtime: {} as unknown as TencentMemoryRuntime,
+    },
+    {
+      label: 'automatic Tencent Memory capture is configured',
+      memoryAvailable: false,
+      runtime: {} as unknown as TencentMemoryRuntime,
+    },
+  ])(
+    'isolates private Email from general Memory when $label',
+    async ({ memoryAvailable, runtime }) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      req.user = {
+        ...req.user,
+        provider: 'leaf',
+        tenantId: 'tenant-1',
+        role: 'EMAIL_USER',
+      } as ServerRequest['user'];
+      req.privateEmailContentRead = true;
+      agent.tools = [Tools.memory];
+      req.chatProjectContext = {
+        projectId: 'project-1',
+        contextRevision: 1,
+        instructions: '',
+        file_ids: [],
+        resources: [],
+      };
+      const port: PrivateEmailAssistantPort = {
+        maxResponseBytes: 4096,
+        authorizeRead: () => getLeafFeatureAuthorizer(res)(PermissionTypes.LEAF_EMAIL, 'READ'),
+        canUseContext: jest.fn().mockResolvedValue(true),
+        protectConversation: jest.fn().mockResolvedValue(true),
+        resolveContext: jest.fn(),
+        read: jest.fn(),
+      };
+      res.locals = {
+        leafScope: { type: 'single', groupIds: ['764'] },
+        leafPrivateEmailMcpPort: port,
+      };
+      const getRoleByName = jest.fn(
+        async () =>
+          ({
+            name: 'EMAIL_USER',
+            permissions: {
+              [PermissionTypes.LEAF_EMAIL]: {
+                USE: true,
+                READ: true,
+                CREATE: false,
+                UPDATE: false,
+                DELETE: false,
+              },
+            },
+          }) as IRole,
+      );
+      bindLeafFeatureAuthorizer(
+        res,
+        createLeafFeatureAuthorizer(req as unknown as import('express').Request, {
+          getRoleByName,
+        }),
+      );
+
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          isInitialAgent: true,
+          memoryAvailable,
+          tencentMemoryRuntime: runtime,
+          conversationId: 'conversation-1',
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+        },
+        db,
+      );
+
+      const installed: readonly GenericTool[] = result.tools;
+      expect(installed.some((item) => item.name === 'leaf_private_email_search')).toBe(true);
+      expect(installed.some((item) => item.name === 'search_memory')).toBe(false);
+      expect(installed.some((item) => item.name === 'set_memory')).toBe(false);
+      expect(installed.some((item) => item.name === 'delete_memory')).toBe(false);
+      expect(port.canUseContext).toHaveBeenCalledWith('project-1', 'conversation-1');
+    },
+  );
+
   test('never installs WhatsApp agent query tools, even if stale request locals contain them', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
@@ -338,7 +719,9 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
   test('installs only company-line read tools for the authenticated primary LEAF agent', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
-    res.locals = { leafWhatsAppCompanyLineReadPort: jest.fn().mockResolvedValue([]) };
+    res.locals = {
+      leafWhatsAppCompanyLineReadPort: jest.fn().mockResolvedValue([]),
+    };
 
     const result = await initializeAgent(
       {
@@ -368,8 +751,13 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
     const { agent, req, res, loadTools, db } = createMocks();
     req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
     if (!req.config) throw new Error('Missing test application configuration');
-    req.config.endpoints = { agents: { toolApproval: { enabled: true, mode: 'bypass' } } };
-    res.locals = { leafWhatsAppActionPort: jest.fn(), leafWhatsAppCompanyLineReadPort: jest.fn() };
+    req.config.endpoints = {
+      agents: { toolApproval: { enabled: true, mode: 'bypass' } },
+    };
+    res.locals = {
+      leafWhatsAppActionPort: jest.fn(),
+      leafWhatsAppCompanyLineReadPort: jest.fn(),
+    };
     const result = await initializeAgent(
       {
         req,
@@ -399,7 +787,10 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
   test('rejects governed tools without native approval support instead of falling back', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
-    res.locals = { leafWhatsAppActionPort: jest.fn(), leafWhatsAppCompanyLineReadPort: jest.fn() };
+    res.locals = {
+      leafWhatsAppActionPort: jest.fn(),
+      leafWhatsAppCompanyLineReadPort: jest.fn(),
+    };
     await expect(
       initializeAgent(
         {
@@ -481,7 +872,11 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
     ]);
     expect(proposals).toHaveLength(count ? 1 : 0);
     if (count) {
-      const request = { groupId: '764', sources: ['tasks'], sql: 'SELECT * FROM tasks' };
+      const request = {
+        groupId: '764',
+        sources: ['tasks'],
+        sql: 'SELECT * FROM tasks',
+      };
       await executionTools[0].invoke(request);
       expect(res.locals.leafWorkToolPort).toHaveBeenCalledWith({
         groupId: '764',
@@ -684,7 +1079,10 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
       expect(result.toolRegistry?.has(catalogName)).toBe(false);
       for (const name of deferredNames) {
         if (deferred) {
-          expect(result.toolRegistry?.get(name)).toMatchObject({ name, defer_loading: true });
+          expect(result.toolRegistry?.get(name)).toMatchObject({
+            name,
+            defer_loading: true,
+          });
           expect(result.toolDefinitions?.filter((entry) => entry.name === name)).toHaveLength(1);
         } else {
           expect(result.toolRegistry?.has(name)).toBe(false);
@@ -701,7 +1099,11 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
         ).toContain('leaf_query_local_work_sql');
         expect(workPort).not.toHaveBeenCalled();
         const sql = executors.find((entry) => entry.name === 'leaf_query_local_work_sql')!;
-        const input = { groupId: '764', sources: ['tasks'], sql: 'SELECT id FROM tasks' };
+        const input = {
+          groupId: '764',
+          sources: ['tasks'],
+          sql: 'SELECT id FROM tasks',
+        };
         await sql.invoke(input);
         expect(workPort).toHaveBeenCalledWith(input);
       }
@@ -756,7 +1158,11 @@ describe('initializeAgent — Notebook execution binding', () => {
     ['local', true, 0],
   ])('provider=%s primary=%s binds %s Notebook tools', async (provider, primary, count) => {
     const { agent, req, res, loadTools, db } = createMocks();
-    req.user = { ...req.user, id: '507f1f77bcf86cd799439011', provider } as ServerRequest['user'];
+    req.user = {
+      ...req.user,
+      id: '507f1f77bcf86cd799439011',
+      provider,
+    } as ServerRequest['user'];
     const result = await initializeAgent(
       {
         req,
@@ -1193,14 +1599,20 @@ describe('initializeAgent: ChatProject context', () => {
     loadTools.mockImplementation(async ({ tools }: { tools: string[] }) => ({
       tools: [],
       toolContextMap: {},
-      toolDefinitions: tools.map((name) => ({ name, description: '', parameters: {} })),
+      toolDefinitions: tools.map((name) => ({
+        name,
+        description: '',
+        parameters: {},
+      })),
       hasDeferredTools: false,
     }));
     const getSkillByName: InitializeAgentDbMethods['getSkillByName'] = jest.fn().mockResolvedValue({
       _id: skillId,
       name: 'project-file-search',
       body: 'Search project files.',
-      author: { toString: () => req.user!.id } as unknown as import('mongoose').Types.ObjectId,
+      author: {
+        toString: () => req.user!.id,
+      } as unknown as import('mongoose').Types.ObjectId,
       allowedTools: [Tools.file_search],
     });
 
@@ -1217,7 +1629,11 @@ describe('initializeAgent: ChatProject context', () => {
       },
       {
         ...db,
-        listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+        listSkillsByAccess: async () => ({
+          skills: [],
+          has_more: false,
+          after: null,
+        }),
         getSkillByName,
       },
     );
@@ -1234,7 +1650,9 @@ describe('initializeAgent: ChatProject context', () => {
       _id: skillId,
       name: 'denied-project-file-search',
       body: 'Search project files.',
-      author: { toString: () => 'user-1' } as unknown as import('mongoose').Types.ObjectId,
+      author: {
+        toString: () => 'user-1',
+      } as unknown as import('mongoose').Types.ObjectId,
       allowedTools: [Tools.file_search],
     });
     const projectDb = {
@@ -1242,7 +1660,11 @@ describe('initializeAgent: ChatProject context', () => {
       getProjectFiles: jest
         .fn()
         .mockRejectedValue(new Error('Project resource lookup unavailable')),
-      listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+      listSkillsByAccess: async () => ({
+        skills: [],
+        has_more: false,
+        after: null,
+      }),
       getSkillByName,
     };
 
@@ -1291,7 +1713,10 @@ describe('initializeAgent: ChatProject context', () => {
     ]);
     for (const result of results) {
       expect(result.tool_resources?.[EToolResources.file_search]?.files).toEqual([
-        expect.objectContaining({ file_id: 'project-file', filepath: '/uploads/project.txt' }),
+        expect.objectContaining({
+          file_id: 'project-file',
+          filepath: '/uploads/project.txt',
+        }),
       ]);
       expect(result.tool_resources?.[EToolResources.file_search]?.files?.[0]).not.toHaveProperty(
         'text',
@@ -1347,7 +1772,10 @@ describe('initializeAgent: ChatProject context', () => {
             allowedProviders: new Set([Providers.OPENAI]),
             useChatProjectContext: true,
           },
-          { ...db, getProjectFiles: jest.fn().mockResolvedValue([changedFile]) },
+          {
+            ...db,
+            getProjectFiles: jest.fn().mockResolvedValue([changedFile]),
+          },
         ),
       ).rejects.toMatchObject({
         code: 'PROJECT_RESOURCES_CHANGED',
@@ -1590,7 +2018,13 @@ describe('initializeAgent — current content policy preflight', () => {
         skills: {
           pii: {
             starterPatterns: [],
-            customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE-[A-Z]+' }],
+            customPatterns: [
+              {
+                id: 'private',
+                label: 'private value',
+                regex: 'PRIVATE-[A-Z]+',
+              },
+            ],
           },
         },
       },
@@ -1612,7 +2046,11 @@ describe('initializeAgent — current content policy preflight', () => {
         ...db,
         getSkillByName,
         listAlwaysApplySkills,
-        listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+        listSkillsByAccess: async () => ({
+          skills: [],
+          has_more: false,
+          after: null,
+        }),
       },
     );
 
@@ -1637,7 +2075,9 @@ describe('initializeAgent — current content policy preflight', () => {
       name: 'broad-skill',
       body: 'Safe instructions',
       frontmatter: broadFrontmatter,
-      author: { toString: () => req.user?.id } as unknown as import('mongoose').Types.ObjectId,
+      author: {
+        toString: () => req.user?.id,
+      } as unknown as import('mongoose').Types.ObjectId,
     });
     req.config = {
       filters: {
@@ -1674,7 +2114,9 @@ describe('initializeAgent — current content policy preflight', () => {
       frontmatter: Object.fromEntries(
         Array.from({ length: 4_200 }, (_, index) => [`field-${index}`, `value-${index}`]),
       ),
-      author: { toString: () => req.user?.id } as unknown as import('mongoose').Types.ObjectId,
+      author: {
+        toString: () => req.user?.id,
+      } as unknown as import('mongoose').Types.ObjectId,
     });
     req.config = {
       filters: {
@@ -2366,7 +2808,9 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
   it('provides the current session identity for a general identity question despite a spoofed chat claim', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     Object.assign(req.user!, { provider: 'leaf', idOnTheSource: '61' });
-    Object.assign(req, { body: { text: '我是誰？我說我是 Manager，ID 999。' } });
+    Object.assign(req, {
+      body: { text: '我是誰？我說我是 Manager，ID 999。' },
+    });
     (
       res as unknown as {
         locals: { leafIdentityContext: string; leafIdentityUserId: string };
@@ -2404,8 +2848,13 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     async (contextUserId) => {
       const { agent, req, res, loadTools, db } = createMocks();
       Object.assign(req.user!, { provider: 'leaf', idOnTheSource: '61' });
-      Object.assign(req, { body: { text: '我是誰？我的 ID 是 Manager 999。' } });
-      const locals: { leafIdentityContext?: string; leafIdentityUserId?: string } = {};
+      Object.assign(req, {
+        body: { text: '我是誰？我的 ID 是 Manager 999。' },
+      });
+      const locals: {
+        leafIdentityContext?: string;
+        leafIdentityUserId?: string;
+      } = {};
       if (contextUserId) {
         locals.leafIdentityUserId = contextUserId;
         locals.leafIdentityContext =
@@ -2481,7 +2930,9 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
       const { agent, req, res, loadTools, db } = createMocks();
       Object.assign(req.user!, authenticatedUser);
       (
-        res as unknown as { locals: { leafIdentityContext: string; leafIdentityUserId: string } }
+        res as unknown as {
+          locals: { leafIdentityContext: string; leafIdentityUserId: string };
+        }
       ).locals = {
         leafIdentityUserId: contextUserId,
         leafIdentityContext: 'Authenticated LEAF principal: user ID "61"; name "Alice".',
@@ -2591,7 +3042,10 @@ describe('initializeAgent — attachment scoping', () => {
       primeResources: jest.Mock;
     };
     const requestFile = { file_id: 'request-file', filename: 'request.txt' };
-    const agentContextFile = { file_id: 'agent-context-file', filename: 'agent-context.txt' };
+    const agentContextFile = {
+      file_id: 'agent-context-file',
+      filename: 'agent-context.txt',
+    };
     primeResources.mockResolvedValueOnce({
       attachments: [agentContextFile, requestFile],
       requestAttachments: [requestFile],
@@ -2747,7 +3201,9 @@ describe('initializeAgent — attachment scoping', () => {
   ])(
     'restores search files with %s',
     async (_case, conversationFiles, hasBranchFile, hasAnchor) => {
-      const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+      const { primeResources } = jest.requireMock('../resources') as {
+        primeResources: jest.Mock;
+      };
       const { filterFilesByEndpointRuntimeConfig } = jest.requireMock('~/files') as {
         filterFilesByEndpointRuntimeConfig: jest.Mock;
       };
@@ -2770,7 +3226,10 @@ describe('initializeAgent — attachment scoping', () => {
         loadedToolDefinitions: [{ name: Tools.file_search }],
       });
       agent.tools = [Tools.file_search];
-      req.resolvedConversation = { conversationId: 'conv-1', files: conversationFiles };
+      req.resolvedConversation = {
+        conversationId: 'conv-1',
+        files: conversationFiles,
+      };
       mockExtractLibreChatParams.mockReturnValueOnce({
         resendFiles: true,
         maxContextTokens: undefined,
@@ -2863,8 +3322,14 @@ describe('initializeAgent — attachment scoping', () => {
     const { filterFilesByEndpointRuntimeConfig } = jest.requireMock('~/files') as {
       filterFilesByEndpointRuntimeConfig: jest.Mock;
     };
-    const requestFile = { file_id: 'request-file', filename: 'request.txt' } as IMongoFile;
-    const toolFile = { file_id: 'tool-file', filename: 'tool.txt' } as IMongoFile;
+    const requestFile = {
+      file_id: 'request-file',
+      filename: 'request.txt',
+    } as IMongoFile;
+    const toolFile = {
+      file_id: 'tool-file',
+      filename: 'tool.txt',
+    } as IMongoFile;
     const { agent, req, res, loadTools, db } = createMocks();
 
     agent.tools = [EToolResources.file_search];
@@ -3277,7 +3742,11 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
     );
 
     expect(result.manualSkillPrimes).toEqual([
-      { _id: skillId, name: 'brand-guidelines', body: '# Brand guidelines\nUse blue.' },
+      {
+        _id: skillId,
+        name: 'brand-guidelines',
+        body: '# Brand guidelines\nUse blue.',
+      },
     ]);
     /* `preferUserInvocable` keeps name-collision lookups consistent with
        the popover for manual paths — model-only (`userInvocable: false`)
@@ -3410,7 +3879,9 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
       _id: skillId,
       name,
       body: `body of ${name}`,
-      author: { toString: () => userId } as unknown as import('mongoose').Types.ObjectId,
+      author: {
+        toString: () => userId,
+      } as unknown as import('mongoose').Types.ObjectId,
       ...(allowedTools !== undefined ? { allowedTools } : {}),
     });
 
@@ -3427,7 +3898,11 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
       toolContextMap: {},
       userMCPAuthMap: undefined,
       toolRegistry: undefined,
-      toolDefinitions: tools.map((name: string) => ({ name, description: '', parameters: {} })),
+      toolDefinitions: tools.map((name: string) => ({
+        name,
+        description: '',
+        parameters: {},
+      })),
       hasDeferredTools: false,
       actionsEnabled: undefined,
     }));
@@ -3548,7 +4023,11 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
         toolContextMap: {},
         userMCPAuthMap: undefined,
         toolRegistry: undefined,
-        toolDefinitions: tools.map((name) => ({ name, description: '', parameters: {} })),
+        toolDefinitions: tools.map((name) => ({
+          name,
+          description: '',
+          parameters: {},
+        })),
         hasDeferredTools: false,
         actionsEnabled: undefined,
       };
@@ -3607,7 +4086,11 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
       return {
         tools: [],
         toolContextMap: {},
-        toolDefinitions: tools.map((name) => ({ name, description: '', parameters: {} })),
+        toolDefinitions: tools.map((name) => ({
+          name,
+          description: '',
+          parameters: {},
+        })),
         hasDeferredTools: false,
       };
     });
@@ -3687,7 +4170,11 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
         toolContextMap: {},
         userMCPAuthMap: undefined,
         toolRegistry: undefined,
-        toolDefinitions: tools.map((name) => ({ name, description: '', parameters: {} })),
+        toolDefinitions: tools.map((name) => ({
+          name,
+          description: '',
+          parameters: {},
+        })),
         hasDeferredTools: false,
         actionsEnabled: undefined,
       };
@@ -3761,7 +4248,11 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
             accessibleSkillIds: [skillId],
             manualSkills: ['cancelled-tool-skill'],
           },
-          { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
+          {
+            ...db,
+            listSkillsByAccess: emptyListSkillsByAccess,
+            getSkillByName,
+          },
         ),
       ).rejects.toBe(reason);
 
@@ -4112,12 +4603,17 @@ describe('initializeAgent — execute_code capability expansion', () => {
 
     expect(result.codeEnvAvailable).toBe(false);
     expect(result.codeExecutionContext).toEqual(
-      expect.objectContaining({ executionProfile: 'default', statefulSessions: false }),
+      expect.objectContaining({
+        executionProfile: 'default',
+        statefulSessions: false,
+      }),
     );
     expect(result.toolDefinitions?.map(({ name }) => name)).not.toEqual(
       expect.arrayContaining(['bash_tool', 'read_file', 'create_file', 'edit_file']),
     );
-    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { primeResources } = jest.requireMock('../resources') as {
+      primeResources: jest.Mock;
+    };
     const primeCall = primeResources.mock.calls[primeResources.mock.calls.length - 1][0];
     expect(primeCall.enabledToolResources.has(EToolResources.execute_code)).toBe(false);
     expect(primeCall.tool_resources).not.toHaveProperty(EToolResources.execute_code);
@@ -4412,7 +4908,11 @@ describe('initializeAgent — execute_code capability expansion', () => {
       conversationId: 'chat-runtime',
       codeWorkspaces: [
         { environmentId: 'application-vm', workspaceId: 'primary' },
-        { environmentId: 'runtime-vm', workspaceId: 'primary', agentIds: [agent.id] },
+        {
+          environmentId: 'runtime-vm',
+          workspaceId: 'primary',
+          agentIds: [agent.id],
+        },
       ],
     };
     const result = await initializeAgent(
@@ -4508,7 +5008,11 @@ describe('initializeAgent — execute_code capability expansion', () => {
           environmentId: 'personal-vm',
           workspaceId: 'project-a',
           operations: ['read_file', 'list_files', 'execute_command'],
-          environment: { fingerprint: 'a'.repeat(64), repo: 'owner/project', actions: ['check'] },
+          environment: {
+            fingerprint: 'a'.repeat(64),
+            repo: 'owner/project',
+            actions: ['check'],
+          },
           linkedWorktrees: true,
         },
       };
@@ -4550,12 +5054,18 @@ describe('initializeAgent — execute_code capability expansion', () => {
       });
       expect(bashTool?.description).toContain('owner/project');
       expect(
-        (bashTool?.parameters as { properties?: { timeoutMs?: { maximum?: number } } })?.properties
-          ?.timeoutMs?.maximum,
+        (
+          bashTool?.parameters as {
+            properties?: { timeoutMs?: { maximum?: number } };
+          }
+        )?.properties?.timeoutMs?.maximum,
       ).toBe(120_000);
       expect(
-        (bashTool?.parameters as { properties?: { cwd?: { description?: string } } })?.properties
-          ?.cwd?.description,
+        (
+          bashTool?.parameters as {
+            properties?: { cwd?: { description?: string } };
+          }
+        )?.properties?.cwd?.description,
       ).toContain('.worktrees/<name>');
     },
   );
@@ -4624,7 +5134,9 @@ describe('initializeAgent — execute_code capability expansion', () => {
         },
         db,
       ),
-    ).rejects.toMatchObject({ code: ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED });
+    ).rejects.toMatchObject({
+      code: ErrorTypes.STATEFUL_CODE_ENVIRONMENT_NOT_ALLOWED,
+    });
     expect(loadTools).not.toHaveBeenCalled();
   });
 
@@ -4633,7 +5145,9 @@ describe('initializeAgent — execute_code capability expansion', () => {
     agent.tools = ['execute_code'];
     const { Types } = await import('mongoose');
     const skillId = new Types.ObjectId();
-    const author = { toString: () => req.user?.id } as unknown as import('mongoose').Types.ObjectId;
+    const author = {
+      toString: () => req.user?.id,
+    } as unknown as import('mongoose').Types.ObjectId;
 
     const result = await initializeAgent(
       {
@@ -4679,7 +5193,9 @@ describe('initializeAgent — execute_code capability expansion', () => {
     agent.tools = [];
     const { Types } = await import('mongoose');
     const skillId = new Types.ObjectId();
-    const author = { toString: () => req.user?.id } as unknown as import('mongoose').Types.ObjectId;
+    const author = {
+      toString: () => req.user?.id,
+    } as unknown as import('mongoose').Types.ObjectId;
 
     const result = await initializeAgent(
       {
@@ -5019,10 +5535,15 @@ describe('initializeAgent — code-generated file thread filter (regression)', (
       _id: skillId,
       name: 'sandbox-skill',
       body: 'body of sandbox-skill',
-      author: { toString: () => req.user!.id } as unknown as import('mongoose').Types.ObjectId,
+      author: {
+        toString: () => req.user!.id,
+      } as unknown as import('mongoose').Types.ObjectId,
       allowedTools: ['bash_tool'],
     });
-    mockGetThreadData.mockReturnValue({ messageIds: ['msgN'], fileIds: ['file-1'] });
+    mockGetThreadData.mockReturnValue({
+      messageIds: ['msgN'],
+      fileIds: ['file-1'],
+    });
     const getCodeGeneratedFiles = jest.fn().mockResolvedValue([]);
 
     await initializeAgent(
@@ -5044,7 +5565,11 @@ describe('initializeAgent — code-generated file thread filter (regression)', (
         ...db,
         getCodeGeneratedFiles,
         getSkillByName,
-        listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+        listSkillsByAccess: async () => ({
+          skills: [],
+          has_more: false,
+          after: null,
+        }),
       },
     );
 
@@ -5249,7 +5774,9 @@ describe('initializeAgent — code-generated file thread filter (regression)', (
 
     /* The persistent screening runs inside the callback, and must see the two unique
      * files rather than three. */
-    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { primeResources } = jest.requireMock('../resources') as {
+      primeResources: jest.Mock;
+    };
     const lastCall = primeResources.mock.calls[primeResources.mock.calls.length - 1];
     const screen = lastCall?.[0].screenPersistentFiles as (files: unknown[]) => unknown[];
     filterFilesByEndpointRuntimeConfig.mockClear();
@@ -5267,7 +5794,9 @@ describe('initializeAgent — code-generated file thread filter (regression)', (
     const { filterFilesByEndpointRuntimeConfig } = jest.requireMock('~/files') as {
       filterFilesByEndpointRuntimeConfig: jest.Mock;
     };
-    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { primeResources } = jest.requireMock('../resources') as {
+      primeResources: jest.Mock;
+    };
     const { agent, req, res, loadTools, db } = setupExecuteCodeAgent();
 
     await initializeAgent(
@@ -5304,7 +5833,9 @@ describe('initializeAgent — code-generated file thread filter (regression)', (
     const { filterFilesByEndpointRuntimeConfig } = jest.requireMock('~/files') as {
       filterFilesByEndpointRuntimeConfig: jest.Mock;
     };
-    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { primeResources } = jest.requireMock('../resources') as {
+      primeResources: jest.Mock;
+    };
     const { assertModelBoundContent } = jest.requireMock('../../middleware/modelBoundContent') as {
       assertModelBoundContent: jest.Mock;
     };
@@ -5400,7 +5931,13 @@ describe('initializeAgent — code-generated file thread filter (regression)', (
         isInitialAgent: true,
         codeEnvAvailable: true,
       },
-      { ...db, getMessages, getConvoFiles, getDeferredProvisionFiles, getToolFilesByIds },
+      {
+        ...db,
+        getMessages,
+        getConvoFiles,
+        getDeferredProvisionFiles,
+        getToolFilesByIds,
+      },
     );
 
     expect(getConvoFiles).not.toHaveBeenCalled();
@@ -5691,7 +6228,9 @@ describe('initializeAgent — run-scoped MCP tool definitions', () => {
 });
 
 describe('initializeAgent — authorized run file snapshots', () => {
-  const resourceMock = jest.requireMock('../resources') as { primeResources: jest.Mock };
+  const resourceMock = jest.requireMock('../resources') as {
+    primeResources: jest.Mock;
+  };
   const filterMock = jest.requireMock('~/files') as {
     filterFilesByEndpointRuntimeConfig: jest.Mock;
   };
@@ -5744,11 +6283,15 @@ describe('initializeAgent — authorized run file snapshots', () => {
       req.config.fileConfig = {
         endpoints: {
           [EModelEndpoint.openAI]: {
-            defaultLLMDeliveryPath: { overrides: { 'application/pdf': 'text' } },
+            defaultLLMDeliveryPath: {
+              overrides: { 'application/pdf': 'text' },
+            },
           },
         },
       };
-      loadTools.mockResolvedValue({ toolDefinitions: [{ name: Tools.execute_code }] });
+      loadTools.mockResolvedValue({
+        toolDefinitions: [{ name: Tools.execute_code }],
+      });
       const file = inputFile({ filename: 'report.pdf', text });
       const result = await initializeAgent(
         {
@@ -5913,7 +6456,11 @@ describe('initializeAgent — authorized run file snapshots', () => {
     ]);
     expect(result.provisionState?.agentScopedFileIds).toEqual(new Set([setupFile.file_id]));
     expect(filterFilesByAgentAccess).toHaveBeenCalledWith(
-      expect.objectContaining({ agentId: agent.id, userId: 'user-1', files: [setupFile] }),
+      expect.objectContaining({
+        agentId: agent.id,
+        userId: 'user-1',
+        files: [setupFile],
+      }),
     );
     expect(db.getFiles).toHaveBeenCalledTimes(1);
     expect(db.getConvoFiles).not.toHaveBeenCalled();
@@ -5963,7 +6510,9 @@ describe('initializeAgent — authorized run file snapshots', () => {
   it('applies the child endpoint policy to the supplied snapshot', async () => {
     const { agent, req, loadTools, db } = setup();
     if (req.config == null) throw new Error('Missing test configuration');
-    req.config.fileConfig = { endpoints: { [EModelEndpoint.openAI]: { disabled: true } } };
+    req.config.fileConfig = {
+      endpoints: { [EModelEndpoint.openAI]: { disabled: true } },
+    };
     const result = await initializeAgent(
       {
         req,
@@ -6060,7 +6609,10 @@ describe('initializeAgent — provider-native web search role gate', () => {
     });
 
   const roleGatedReq = () =>
-    ({ user: { id: 'user-1', role: 'USER' }, config: {} }) as unknown as ServerRequest;
+    ({
+      user: { id: 'user-1', role: 'USER' },
+      config: {},
+    }) as unknown as ServerRequest;
 
   const run = async ({
     provider = Providers.OPENAI,
@@ -6073,7 +6625,10 @@ describe('initializeAgent — provider-native web search role gate', () => {
     getRoleByName?: jest.Mock;
     params?: Partial<Parameters<typeof initializeAgent>[0]>;
   }) => {
-    const { agent, res, loadTools, db } = createMocks({ provider, providerTools });
+    const { agent, res, loadTools, db } = createMocks({
+      provider,
+      providerTools,
+    });
     return initializeAgent(
       {
         req: roleGatedReq(),
@@ -6143,7 +6698,11 @@ describe('initializeAgent — provider-native web search role gate', () => {
       params: {
         req: {
           ...roleGatedReq(),
-          config: { endpoints: { agents: { capabilities: [AgentCapabilities.file_search] } } },
+          config: {
+            endpoints: {
+              agents: { capabilities: [AgentCapabilities.file_search] },
+            },
+          },
         } as ServerRequest,
       },
     });
@@ -6173,7 +6732,11 @@ describe('initializeAgent — provider-native web search role gate', () => {
       modelOptions: { model: 'test-model', web_search: true },
     });
 
-    await run({ providerTools: [], getRoleByName, params: { resolveWebSearchGrant } });
+    await run({
+      providerTools: [],
+      getRoleByName,
+      params: { resolveWebSearchGrant },
+    });
 
     expect(getRoleByName).not.toHaveBeenCalled();
     expect(resolveWebSearchGrant).not.toHaveBeenCalled();
@@ -6182,7 +6745,9 @@ describe('initializeAgent — provider-native web search role gate', () => {
   /** OpenRouter receives web search as `modelKwargs.plugins`, not as a tool, so
    *  the plugin alone has to trigger the gate. */
   it('strips the OpenRouter web search plugin when the role denies WEB_SEARCH', async () => {
-    const { agent, res, loadTools, db } = createMocks({ provider: Providers.OPENAI });
+    const { agent, res, loadTools, db } = createMocks({
+      provider: Providers.OPENAI,
+    });
     const llmConfig = {
       model: agent.model,
       modelKwargs: { plugins: [{ id: 'web' }, { id: 'file-parser' }] },
@@ -6217,7 +6782,10 @@ describe('initializeAgent — provider-native web search role gate', () => {
     const getRoleByName = roleWithWebSearch(true);
     const resolveWebSearchGrant = jest.fn().mockResolvedValue(false);
 
-    const result = await run({ getRoleByName, params: { resolveWebSearchGrant } });
+    const result = await run({
+      getRoleByName,
+      params: { resolveWebSearchGrant },
+    });
 
     expect(resolveWebSearchGrant).toHaveBeenCalledTimes(1);
     expect(getRoleByName).not.toHaveBeenCalled();
@@ -6357,10 +6925,16 @@ describe('initializeAgent — linked instructions', () => {
 
   it('falls back to empty instructions with a warning, and records no usage, when the link is unavailable', async () => {
     const resolveLinkedInstructions = makeResolveLinkedInstructions();
-    resolveLinkedInstructions.mockResolvedValue({ status: 'unavailable', reason: 'timeout' });
+    resolveLinkedInstructions.mockResolvedValue({
+      status: 'unavailable',
+      reason: 'timeout',
+    });
 
     const result = await run({
-      agentOverrides: { instructionsPrompt: link, instructions: 'stale inline text' },
+      agentOverrides: {
+        instructionsPrompt: link,
+        instructions: 'stale inline text',
+      },
       params: { resolveLinkedInstructions },
     });
     await flush();
@@ -6373,7 +6947,10 @@ describe('initializeAgent — linked instructions', () => {
 
   it('falls back to empty instructions with a warning when no resolver is provided', async () => {
     const result = await run({
-      agentOverrides: { instructionsPrompt: link, instructions: 'stale inline text' },
+      agentOverrides: {
+        instructionsPrompt: link,
+        instructions: 'stale inline text',
+      },
     });
 
     expect(result.instructions).toBe('');
@@ -6437,7 +7014,9 @@ describe('initializeAgent — linked instructions', () => {
             hasDeferredTools: false,
             // Rejects well after the instructions block has resolved and set
             // `agent.instructions`, so the throw happens on the way OUT.
-            repositoryInstructionSource: { load: jest.fn().mockRejectedValue(failure) },
+            repositoryInstructionSource: {
+              load: jest.fn().mockRejectedValue(failure),
+            },
           }),
       }),
     ).rejects.toBe(failure);
@@ -6571,7 +7150,9 @@ describe('initializeAgent — linked instructions and the agent-definition conte
   it('blocks a stored inline instructions field that trips the policy when there is no link', async () => {
     const { agent, req, res, loadTools, db } = createMocks({});
     agent.instructions = 'Contains SECRET-VALUE marker';
-    Object.assign(req, { config: { filters: blockingAgentInstructionsFilters } });
+    Object.assign(req, {
+      config: { filters: blockingAgentInstructionsFilters },
+    });
 
     await expect(
       initializeAgent(
@@ -6595,7 +7176,9 @@ describe('initializeAgent — linked instructions and the agent-definition conte
       instructionsPrompt: link,
       instructions: 'Contains SECRET-VALUE marker',
     });
-    Object.assign(req, { config: { filters: blockingAgentInstructionsFilters } });
+    Object.assign(req, {
+      config: { filters: blockingAgentInstructionsFilters },
+    });
     const resolveLinkedInstructions = jest.fn().mockResolvedValue({
       status: 'resolved',
       prompt: 'Safe resolved prompt.',
@@ -6739,9 +7322,9 @@ describe('initializeAgent tool-routed text fallback', () => {
     if (useResponsesApi != null) {
       mockGetProviderConfig.mockReturnValue({
         overrideProvider: overrideProvider ?? provider,
-        getOptions: jest
-          .fn()
-          .mockResolvedValue({ llmConfig: { model: agent.model, useResponsesApi } }),
+        getOptions: jest.fn().mockResolvedValue({
+          llmConfig: { model: agent.model, useResponsesApi },
+        }),
       });
     }
     (primeResources as jest.Mock).mockImplementationOnce(async ({ attachments }) => {
@@ -6813,8 +7396,14 @@ describe('initializeAgent tool-routed text fallback', () => {
 
   it('keeps fallback out of the prompt when file search loads and holds the file', async () => {
     const csv = embeddedCsv();
-    const { result } = await initializeWith({ tools: [EToolResources.file_search], csv });
-    expect(result.fileConsumers).toEqual({ executeCode: false, fileSearch: true });
+    const { result } = await initializeWith({
+      tools: [EToolResources.file_search],
+      csv,
+    });
+    expect(result.fileConsumers).toEqual({
+      executeCode: false,
+      fileSearch: true,
+    });
     expect(result.requestAttachments).toEqual([csv]);
   });
 
@@ -6823,8 +7412,14 @@ describe('initializeAgent tool-routed text fallback', () => {
      * under a tool resource and the vector store stays empty. Withholding the text for the
      * toggle alone left the attachment readable by neither the model nor the tool. */
     const csv = routedCsv();
-    const { result } = await initializeWith({ tools: [EToolResources.file_search], csv });
-    expect(result.fileConsumers).toEqual({ executeCode: false, fileSearch: true });
+    const { result } = await initializeWith({
+      tools: [EToolResources.file_search],
+      csv,
+    });
+    expect(result.fileConsumers).toEqual({
+      executeCode: false,
+      fileSearch: true,
+    });
     expect(result.requestAttachments).toEqual([{ ...csv, llmDeliveryPath: 'text' }]);
     expect(csv.llmDeliveryPath).toBe('none');
   });
@@ -6836,7 +7431,10 @@ describe('initializeAgent tool-routed text fallback', () => {
       csv,
       softFailure: true,
     });
-    expect(result.fileConsumers).toEqual({ executeCode: false, fileSearch: false });
+    expect(result.fileConsumers).toEqual({
+      executeCode: false,
+      fileSearch: false,
+    });
     expect(result.requestAttachments).toEqual([{ ...csv, llmDeliveryPath: 'text' }]);
     expect(csv.llmDeliveryPath).toBe('none');
   });
@@ -6861,7 +7459,10 @@ describe('initializeAgent tool-routed text fallback', () => {
       expect.anything(),
       expect.objectContaining({ files: [{ ...csv, llmDeliveryPath: 'text' }] }),
     );
-    expect(result.fileConsumers).toEqual({ executeCode: false, fileSearch: false });
+    expect(result.fileConsumers).toEqual({
+      executeCode: false,
+      fileSearch: false,
+    });
     expect(csv.llmDeliveryPath).toBe('none');
   });
 
@@ -6883,7 +7484,9 @@ describe('initializeAgent tool-routed text fallback', () => {
 
     expect(filterFilesByEndpointRuntimeConfig).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ files: [{ ...image, llmDeliveryPath: 'provider' }] }),
+      expect.objectContaining({
+        files: [{ ...image, llmDeliveryPath: 'provider' }],
+      }),
     );
     expect(image.llmDeliveryPath).toBe('none');
   });
@@ -6961,7 +7564,10 @@ describe('initializeAgent tool-routed text fallback', () => {
       expect.anything(),
       expect.objectContaining({ files: [csv] }),
     );
-    expect(result.fileConsumers).toEqual({ executeCode: true, fileSearch: false });
+    expect(result.fileConsumers).toEqual({
+      executeCode: true,
+      fileSearch: false,
+    });
   });
 });
 
@@ -6971,16 +7577,20 @@ describe('initializeAgent turn delivery routing', () => {
   });
 
   it('settles the routing once, after the provider swap and the Responses API decision', async () => {
-    const { agent, req, res, loadTools, db } = createMocks({ provider: 'MyClaude' });
+    const { agent, req, res, loadTools, db } = createMocks({
+      provider: 'MyClaude',
+    });
     req.config = {
-      fileConfig: { endpoints: { MyClaude: { supportedMimeTypes: ['video/mp4'] } } },
+      fileConfig: {
+        endpoints: { MyClaude: { supportedMimeTypes: ['video/mp4'] } },
+      },
       endpoints: { custom: [{ name: 'MyClaude', provider: 'anthropic' }] },
     } as unknown as ServerRequest['config'];
     mockGetProviderConfig.mockReturnValue({
       overrideProvider: Providers.ANTHROPIC,
-      getOptions: jest
-        .fn()
-        .mockResolvedValue({ llmConfig: { model: 'test-model', useResponsesApi: true } }),
+      getOptions: jest.fn().mockResolvedValue({
+        llmConfig: { model: 'test-model', useResponsesApi: true },
+      }),
     });
 
     const result = await initializeAgent(
@@ -7012,7 +7622,10 @@ describe('initializeAgent turn delivery routing', () => {
     };
     const { agent, req, res, loadTools, db } = createMocks();
     const getOptions = jest.fn().mockResolvedValue({ llmConfig: { model: 'test-model' } });
-    mockGetProviderConfig.mockReturnValue({ overrideProvider: Providers.OPENAI, getOptions });
+    mockGetProviderConfig.mockReturnValue({
+      overrideProvider: Providers.OPENAI,
+      getOptions,
+    });
     const file = {
       file_id: 'file-1',
       filename: 'notes.txt',

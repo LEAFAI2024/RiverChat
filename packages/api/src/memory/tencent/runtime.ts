@@ -135,7 +135,13 @@ export function createTencentMemoryRuntime(
           responseMessageId: capture.responseMessageId,
           expectedContentHash: capture.contentHash,
         });
-        if (!validation.ok) throw new TencentMemoryError(`MEMORY_${validation.code}`);
+        if (!validation.ok) {
+          const code =
+            validation.code === 'SOURCE_PRIVATE_EMAIL'
+              ? 'MEMORY_SOURCE_PRIVATE_EMAIL_NOT_SENT'
+              : `MEMORY_${validation.code}`;
+          throw new TencentMemoryError(code);
+        }
         const sources = validation.sources;
         if (!(await current(state.generation, 'capture'))) {
           throw new TencentMemoryError('MEMORY_SOURCE_REVOKED');

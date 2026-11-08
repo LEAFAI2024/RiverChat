@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const safeText = (maxBytes: number) =>
+export const safeText = (maxBytes: number): z.ZodType<string> =>
   z
     .string()
     .min(1)
@@ -21,17 +21,21 @@ export type PrivateEmailToolInput = {
   folder?: string;
   query?: string;
   uid?: string;
+  includeSourceIdentity?: true;
 };
+
+export const imapIdentity: z.ZodType<string> = z
+  .string()
+  .regex(/^[1-9]\d{0,9}$/)
+  .refine((value) => Number(value) <= 0xffffffff);
 
 export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
   .object({
     operation: z.enum(['folders', 'list', 'search', 'read']),
     folder: safeText(255).optional(),
     query: safeText(256).optional(),
-    uid: z
-      .string()
-      .regex(/^[1-9]\d{0,9}$/)
-      .optional(),
+    includeSourceIdentity: z.literal(true).optional(),
+    uid: imapIdentity.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -40,12 +44,32 @@ export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
       (value.operation === 'list' && value.folder && !value.query && !value.uid) ||
       (value.operation === 'search' && value.folder && value.query && !value.uid) ||
       (value.operation === 'read' && value.folder && value.uid && !value.query);
-    if (!valid) ctx.addIssue({ code: 'custom', message: 'Invalid email operation arguments' });
+    if (!valid || (value.includeSourceIdentity && value.operation !== 'search'))
+      ctx.addIssue({ code: 'custom', message: 'Invalid email operation arguments' });
   });
+
+type SourceSelection = { folder: string; uid: string; uidValidity: string };
+const sourceSelectionFields = {
+  folder: safeText(255),
+  uid: imapIdentity,
+  uidValidity: imapIdentity,
+};
+export const privateEmailSourceSelection: z.ZodType<SourceSelection> =
+  z.strictObject(sourceSelectionFields);
+
+export type PrivateEmailProviderInput =
+  | PrivateEmailToolInput
+  | (SourceSelection & {
+      operation: 'source';
+    });
+export const privateEmailProviderInput: z.ZodType<PrivateEmailProviderInput> = z.union([
+  privateEmailReadSchema,
+  z.strictObject({ ...sourceSelectionFields, operation: z.literal('source') }),
+]);
 
 const header = z
   .object({
-    uid: z.string().min(1),
+    uid: imapIdentity,
     subject: z.string(),
     from: z.string(),
     to: z.string(),
@@ -56,6 +80,49 @@ const header = z
   })
   .strict();
 
+const messageBody = z.strictObject({
+  message: header,
+  body: z.string(),
+  bodyTruncated: z.boolean(),
+  bodyUnavailable: z.boolean(),
+  attachments: z.array(
+    z.strictObject({
+      filename: z.string(),
+      mimeType: z.string(),
+      size: z.number().int().nonnegative().nullable(),
+    }),
+  ),
+  attachmentsTruncated: z.boolean(),
+});
+
+type SourceResponse = {
+  message: {
+    uid: string;
+    subject: string;
+    from: string;
+    to: string;
+    cc: string;
+    date: string;
+    size: number | null;
+    flags: string[];
+  };
+  body: string;
+  bodyTruncated: boolean;
+  bodyUnavailable: boolean;
+  attachments: { filename: string; mimeType: string; size: number | null }[];
+  attachmentsTruncated: boolean;
+  uidValidity: string;
+  messageId?: string;
+};
+export const privateEmailSourceResponse: z.ZodType<SourceResponse> = messageBody.extend({
+  uidValidity: imapIdentity,
+  messageId: z
+    .string()
+    .max(254)
+    .regex(/^<[A-Za-z0-9.!#$%&'*+\-/=?^_`{|}~]+@[A-Za-z0-9.-]+>$/)
+    .optional(),
+});
+
 export const privateEmailResponses: Record<PrivateEmailToolInput['operation'], z.ZodType> = {
   folders: z.object({ folders: z.array(z.string()) }).strict(),
   list: z
@@ -65,23 +132,12 @@ export const privateEmailResponses: Record<PrivateEmailToolInput['operation'], z
       limit: z.number().int().positive(),
     })
     .strict(),
-  search: z.object({ messages: z.array(header), truncated: z.boolean() }).strict(),
-  read: z
+  search: z
     .object({
-      message: header,
-      body: z.string(),
-      bodyTruncated: z.boolean(),
-      bodyUnavailable: z.boolean(),
-      attachments: z.array(
-        z
-          .object({
-            filename: z.string(),
-            mimeType: z.string(),
-            size: z.number().int().nonnegative().nullable(),
-          })
-          .strict(),
-      ),
-      attachmentsTruncated: z.boolean(),
+      messages: z.array(header),
+      truncated: z.boolean(),
+      uidValidity: imapIdentity.optional(),
     })
     .strict(),
+  read: messageBody,
 };

@@ -1,0 +1,36 @@
+services:
+  roundcube:
+    environment:
+      ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL: https://email-callback:8443/api/auth/leaf/email/private/drafts/redeem
+      ROUNDCUBE_RIVERCHAT_SEND_BRIDGE_URL: https://email-callback:8443/api/auth/leaf/email/private/send/redeem
+    volumes:
+      - type: bind
+        source: ${LEAF_EMAIL_CALLBACK_TLS_DIRECTORY:?Set the private callback TLS directory}/ca.crt
+        target: /run/leaf-email-callback/ca.crt
+        read_only: true
+
+  email-callback:
+    image: ${LEAF_EMAIL_CALLBACK_IMAGE:?Set an installed, pinned nginx image with TLS support}
+    pull_policy: never
+    entrypoint: [nginx]
+    command: [-g, 'daemon off;']
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+    volumes:
+      - type: bind
+        source: ${RIVERCHAT_LIBRECHAT_REPO:?Set the LibreChat repository root}/integrations/roundcube/callback/nginx.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+      - type: bind
+        source: ${LEAF_EMAIL_CALLBACK_TLS_DIRECTORY:?Set the private callback TLS directory}/tls.crt
+        target: /run/leaf-email-callback/tls.crt
+        read_only: true
+      - type: bind
+        source: ${LEAF_EMAIL_CALLBACK_TLS_DIRECTORY:?Set the private callback TLS directory}/tls.key
+        target: /run/leaf-email-callback/tls.key
+        read_only: true

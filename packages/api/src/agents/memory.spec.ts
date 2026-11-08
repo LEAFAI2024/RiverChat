@@ -19,10 +19,12 @@ import {
   memoryInstructions,
   formatMemoryContext,
   createMemoryProcessor,
+  createLeafMemoryCaptureGuard,
   createMemoryTool,
   getMemoryToolDefinitions,
   getMemoryAgentId,
   getRequestMemories,
+  restorePrivateEmailMemoryProtection,
   buildInlineMemoryTool,
   createDeleteMemoryTool,
   invalidateRequestMemories,
@@ -1326,6 +1328,147 @@ describe('buildInlineMemoryContext', () => {
       }),
     ).resolves.toBe('');
     expect(getFormattedMemories).not.toHaveBeenCalled();
+  });
+});
+
+describe('LEAF private Email memory guard', () => {
+  it('loads durable protection into a fresh request before subsequent Memory reads', async () => {
+    const req = {
+      user: { id: 'owner', provider: 'leaf' } as ServerRequest['user'],
+      privateEmailContentRead: false,
+    };
+    const isUnclassified = jest.fn().mockResolvedValue(false);
+    const getFormattedMemories = jest.fn();
+    await restorePrivateEmailMemoryProtection(
+      req,
+      { conversationId: 'protected', user: 'owner' },
+      isUnclassified,
+    );
+
+    expect(isUnclassified).toHaveBeenCalledWith('owner', 'protected');
+    await expect(
+      getRequestMemories({ req, userId: 'owner', getFormattedMemories }),
+    ).resolves.toEqual({ withKeys: '', withoutKeys: '' });
+    expect(getFormattedMemories).not.toHaveBeenCalled();
+  });
+
+  it('leaves new and unclassified owner conversations eligible for Memory', async () => {
+    const req = {
+      user: { id: 'owner', provider: 'leaf' } as ServerRequest['user'],
+      privateEmailContentRead: false,
+    };
+    const isUnclassified = jest.fn().mockResolvedValue(true);
+    await restorePrivateEmailMemoryProtection(req, null, isUnclassified);
+    expect(isUnclassified).not.toHaveBeenCalled();
+    await restorePrivateEmailMemoryProtection(
+      req,
+      { conversationId: 'ordinary', user: 'owner' },
+      isUnclassified,
+    );
+    expect(req.privateEmailContentRead).toBe(false);
+  });
+
+  it('suppresses a cached Memory snapshot once the server protects the turn', async () => {
+    const req = { privateEmailContentRead: false };
+    const getFormattedMemories = jest.fn().mockResolvedValue({
+      withKeys: 'Private to the shared Memory store',
+      withoutKeys: 'Private to the shared Memory store',
+    });
+    const args = { req, userId: 'owner', getFormattedMemories };
+    expect((await getRequestMemories(args)).withKeys).toBeTruthy();
+
+    req.privateEmailContentRead = true;
+
+    await expect(getRequestMemories(args)).resolves.toEqual({ withKeys: '', withoutKeys: '' });
+    await expect(getRequestMemories({ ...args, agentId: 'other-partition' })).resolves.toEqual({
+      withKeys: '',
+      withoutKeys: '',
+    });
+    expect(getFormattedMemories).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips Memory on a protected first turn before any snapshot exists', async () => {
+    const getFormattedMemories = jest.fn();
+    await expect(
+      getRequestMemories({
+        req: { privateEmailContentRead: true },
+        userId: 'owner',
+        getFormattedMemories,
+      }),
+    ).resolves.toEqual({ withKeys: '', withoutKeys: '' });
+    expect(getFormattedMemories).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the authenticated conversation and denies capture after a same-turn read', async () => {
+    const req = {
+      user: { id: 'owner', provider: 'leaf' } as ServerRequest['user'],
+      privateEmailContentRead: false,
+    };
+    const canCapture = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const guard = createLeafMemoryCaptureGuard(req, 'conversation', canCapture);
+    await expect(guard?.()).resolves.toBe(true);
+    await expect(guard?.()).resolves.toBe(false);
+    expect(canCapture).toHaveBeenLastCalledWith('owner', 'conversation');
+    req.privateEmailContentRead = true;
+    await expect(guard?.()).resolves.toBe(false);
+    expect(canCapture).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['set_memory', 'delete_memory'])(
+    'blocks undeclared private %s calls and rechecks invocation',
+    async (toolName) => {
+      const req = {
+        config: {
+          endpoints: { [EModelEndpoint.agents]: { capabilities: [AgentCapabilities.memory] } },
+          memory: { disabled: false },
+        },
+        user: { id: 'owner', provider: 'leaf', personalization: { memories: true } },
+        privateEmailContentRead: false,
+      } as ServerRequest & { privateEmailContentRead: boolean };
+      const setMemory = jest.fn();
+      const deleteMemory = jest.fn();
+      const options = {
+        toolName,
+        req,
+        agent: { tools: [AgentCapabilities.memory] },
+        userId: 'owner',
+        memoryMethods: { setMemory, deleteMemory, getFormattedMemories: jest.fn() },
+        getRoleByName: jest.fn(),
+      };
+      req.privateEmailContentRead = true;
+      await expect(buildInlineMemoryTool(options)).resolves.toBeNull();
+      req.privateEmailContentRead = false;
+      const memoryTool = await buildInlineMemoryTool(options);
+
+      expect(memoryTool).not.toBeNull();
+      req.privateEmailContentRead = true;
+      const args =
+        toolName === 'set_memory' ? { key: 'subject', value: 'private' } : { key: 'subject' };
+      await memoryTool?.invoke(args);
+      expect(setMemory).not.toHaveBeenCalled();
+      expect(deleteMemory).not.toHaveBeenCalled();
+    },
+  );
+
+  it('skips extraction before the model sees content from a protected conversation', async () => {
+    const setMemory = jest.fn();
+    const [, runMemory] = await createMemoryProcessor({
+      allowConversationCapture: async () => false,
+      res: {} as Response,
+      userId: 'owner',
+      messageId: 'message',
+      conversationId: 'protected',
+      memoryMethods: {
+        setMemory,
+        deleteMemory: jest.fn(),
+        getUserMemories: jest.fn(),
+        getFormattedMemories: jest.fn().mockResolvedValue({ totalTokens: 0 }),
+      },
+    });
+    expect(runMemory).toBeDefined();
+    await expect(runMemory?.([new HumanMessage('private content')])).resolves.toBeUndefined();
+    expect(Run.create).not.toHaveBeenCalled();
+    expect(setMemory).not.toHaveBeenCalled();
   });
 });
 

@@ -6,6 +6,9 @@ RUN php /tmp/apply-session-policy.php /usr/src/roundcubemail \
 COPY session-persistence/riverchat-session.php /var/roundcube/config/riverchat-session.php
 COPY riverchat_session /var/www/html/plugins/riverchat_session
 COPY riverchat_signin/riverchat_signin.php /var/www/html/plugins/riverchat_signin/riverchat_signin.php
+COPY riverchat_draft/riverchat_draft.php /var/www/html/plugins/riverchat_draft/riverchat_draft.php
+COPY riverchat_send/riverchat_send.php /var/www/html/plugins/riverchat_send/riverchat_send.php
+COPY --chmod=755 callback/trust.sh /entrypoint-tasks/post-setup/zy-leaf-email-callback-ca
 COPY riverchat_identity/riverchat_identity.php /var/www/html/plugins/riverchat_identity/riverchat_identity.php
 COPY riverchat_identity/boot-check.php /usr/local/lib/riverchat-email/boot-check.php
 COPY --chmod=755 riverchat_identity/boot-check.sh /entrypoint-tasks/post-setup/zz-riverchat-email

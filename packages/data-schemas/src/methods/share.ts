@@ -16,6 +16,7 @@ import {
 } from '~/utils/stripUIResourceMarkers';
 import { activeExpirationFilter } from '~/utils/retention';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { runAsSystem } from '~/config/tenantContext';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
 import { CLIENT_MESSAGE_SELECT } from './message';
 import logger from '~/config/winston';
@@ -29,7 +30,11 @@ class ShareServiceError extends Error {
   }
 }
 
-const EXPECTED_SHARE_REJECTION_CODES = new Set(['TARGET_MESSAGE_NOT_FOUND', 'NO_MESSAGES']);
+const EXPECTED_SHARE_REJECTION_CODES = new Set([
+  'TARGET_MESSAGE_NOT_FOUND',
+  'NO_MESSAGES',
+  'PRIVATE_EMAIL_CONVERSATION',
+]);
 
 type ShareOrder = Pick<t.ISharedLink, '_id' | 'createdAt'>;
 
@@ -948,6 +953,45 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     conversationId: string,
   ) => Promise<t.DeleteAllSharesResult & { deletedIds: string[] }>;
 } {
+  async function canPublishShareSource(
+    share: Pick<t.ISharedLink, 'conversationId' | 'user' | 'tenantId'>,
+  ): Promise<boolean> {
+    // Legacy links can lack a tenant even after their source has been assigned one.
+    // Resolve the exact owner and conversation, denying missing or ambiguous sources.
+    const find = async () =>
+      mongoose.models.Conversation.find({
+        conversationId: share.conversationId,
+        user: share.user,
+        ...(share.tenantId != null && { tenantId: share.tenantId }),
+      })
+        .select('+privateEmailProtected')
+        .limit(2)
+        .lean<Pick<t.IConversation, 'privateEmailProtected'>[]>();
+    const sources = share.tenantId != null ? await find() : await runAsSystem(find);
+    return sources.length === 1 && sources[0].privateEmailProtected !== true;
+  }
+
+  function privateEmailShareError(): ShareServiceError {
+    return new ShareServiceError(
+      'This conversation contains private email and cannot be shared.',
+      'PRIVATE_EMAIL_CONVERSATION',
+    );
+  }
+
+  async function isCurrentShare(share: t.ISharedLink): Promise<boolean> {
+    if (!share._id) return false;
+    const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
+    const [sourceAllowed, activeShare] = await Promise.all([
+      canPublishShareSource(share),
+      SharedLink.exists({
+        _id: share._id,
+        updatedAt: share.updatedAt ?? { $exists: false },
+        ...activeExpirationFilter<t.ISharedLink>(),
+      }),
+    ]);
+    return sourceAllowed && activeShare != null;
+  }
+
   /**
    * Get shared messages for a share link
    */
@@ -971,7 +1015,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         .select('-__v')
         .lean()) as (t.ISharedLink & { messages: t.IMessage[] }) | null;
 
-      if (!share?.conversationId) {
+      if (!share?.conversationId || !(await canPublishShareSource(share))) {
         return null;
       }
 
@@ -1064,8 +1108,18 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         throw error;
       }
 
+      if (!(await canPublishShareSource(share))) return null;
+
       if (shouldPersistFileSnapshots) {
-        await persistBackfilledSnapshots(SharedLink, { _id: share._id }, fileSnapshots ?? []);
+        await persistBackfilledSnapshots(
+          SharedLink,
+          {
+            _id: share._id,
+            updatedAt: share.updatedAt ?? { $exists: false },
+            ...activeExpirationFilter<t.ISharedLink>(),
+          },
+          fileSnapshots ?? [],
+        );
       } else if (
         shouldPersistEnrichedDeliveryPaths &&
         share._id != null &&
@@ -1082,7 +1136,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         );
       }
 
-      return result;
+      return (await isCurrentShare(share)) ? result : null;
     } catch (error) {
       if (preflightFailed) {
         throw error;
@@ -1298,9 +1352,9 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         throw new ShareServiceError('Share already exists', 'SHARE_EXISTS');
       }
 
-      const conversation = (await Conversation.findOne({ conversationId, user }).lean()) as {
-        title?: string;
-      } | null;
+      const conversation = await Conversation.findOne({ conversationId, user })
+        .select('title tenantId +privateEmailProtected')
+        .lean<Pick<t.IConversation, 'title' | 'tenantId' | 'privateEmailProtected'>>();
 
       // Check if user owns the conversation
       if (!conversation) {
@@ -1309,6 +1363,8 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           'CONVERSATION_NOT_FOUND',
         );
       }
+
+      if (conversation.privateEmailProtected === true) throw privateEmailShareError();
 
       // Check if there are any messages to share
       if (!conversationMessages || conversationMessages.length === 0) {
@@ -1338,6 +1394,11 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         ? await buildFileSnapshots(mongoose, messagesToShare, user)
         : [];
 
+      if (
+        !(await canPublishShareSource({ conversationId, user, tenantId: conversation.tenantId }))
+      ) {
+        throw privateEmailShareError();
+      }
       const shareId = nanoid();
       const created = await SharedLink.create({
         shareId,
@@ -1350,6 +1411,44 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         ...(expiredAt && { expiredAt }),
         ...(snapshotFiles && { fileSnapshots }),
       });
+
+      const retractCreatedShare = async () => {
+        try {
+          const result = await SharedLink.deleteOne({
+            _id: created._id,
+            $expr: {
+              $setEquals: [
+                { $objectToArray: '$$ROOT' },
+                { $objectToArray: { $literal: created.toObject() } },
+              ],
+            },
+          });
+          if (result.acknowledged && result.deletedCount === 1) return;
+        } catch {
+          // Report the failure without exposing database errors or share tokens.
+        }
+        logger.error('[createSharedLink] Share cleanup could not be confirmed', {
+          shareDocumentId: created._id.toString(),
+          conversationId,
+        });
+        throw new ShareServiceError('Share cleanup could not be confirmed', 'SHARE_CREATE_ERROR');
+      };
+
+      let sourceAllowed: boolean;
+      try {
+        sourceAllowed = await canPublishShareSource({
+          conversationId,
+          user,
+          tenantId: conversation.tenantId,
+        });
+      } catch (error) {
+        await retractCreatedShare();
+        throw error;
+      }
+      if (!sourceAllowed) {
+        await retractCreatedShare();
+        throw privateEmailShareError();
+      }
 
       const supersededBy = await findOlderActiveShare(SharedLink, created, {
         conversationId,
@@ -1469,6 +1568,9 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         throw new ShareServiceError('No messages to share', 'NO_MESSAGES');
       }
 
+      const emailScope = { conversationId: share.conversationId, user, tenantId: share.tenantId };
+      if (!(await canPublishShareSource(emailScope))) throw privateEmailShareError();
+
       const hasNewExpiration = expiredAt instanceof Date;
       const storedTargetMessageId = targetMessageId ?? share.targetMessageId;
       if (
@@ -1501,6 +1603,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const fileSnapshots = snapshotFiles
         ? await buildFileSnapshots(mongoose, messagesToShare, user)
         : [];
+      if (!(await canPublishShareSource(emailScope))) throw privateEmailShareError();
       // Clear any prior snapshot when snapshotting is off so a disabled-feature
       // update can't keep serving stale file ids that the update dropped.
       const unset = {
@@ -1607,16 +1710,19 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       shareId,
       ...activeExpirationFilter<t.ISharedLink>(),
     })
-      .select('fileSnapshots snapshotFiles')
-      .lean()) as Pick<t.ISharedLink, 'fileSnapshots' | 'snapshotFiles'> | null;
+      .select('fileSnapshots snapshotFiles conversationId user tenantId updatedAt')
+      .lean()) as t.ISharedLink | null;
 
-    if (!share) {
+    if (!share || !(await canPublishShareSource(share))) {
       return { file: null, hasSnapshots: false, optedOut: false };
     }
 
     const hasSnapshots = share.fileSnapshots !== undefined;
     const optedOut = share.snapshotFiles === false;
     const file = share.fileSnapshots?.find((snapshot) => snapshot.file_id === fileId) ?? null;
+    if (!(await isCurrentShare(share))) {
+      return { file: null, hasSnapshots: false, optedOut: false };
+    }
     return { file, hasSnapshots, optedOut };
   }
 
@@ -1638,7 +1744,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         .populate({ path: 'messages', select: '-_id -__v -user' })
         .lean()) as (t.ISharedLink & { messages: t.IMessage[] }) | null;
 
-      if (!share) {
+      if (!share || !(await canPublishShareSource(share))) {
         return null;
       }
 
@@ -1647,11 +1753,18 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         messages = getMessagesUpToTarget(messages, share.targetMessageId);
       }
 
+      const snapshots = await buildFileSnapshots(mongoose, messages, share.user);
+      if (!(await isCurrentShare(share))) return null;
       const fileSnapshots = await persistBackfilledSnapshots(
         SharedLink,
-        { shareId },
-        await buildFileSnapshots(mongoose, messages, share.user),
+        {
+          _id: share._id,
+          updatedAt: share.updatedAt ?? { $exists: false },
+          ...activeExpirationFilter<t.ISharedLink>(),
+        },
+        snapshots,
       );
+      if (!(await isCurrentShare(share))) return null;
 
       if (fileId) {
         return fileSnapshots.find((snapshot) => snapshot.file_id === fileId) ?? null;

@@ -249,6 +249,76 @@ describe('GenerationJobManager start-generation claim', () => {
     await expect(manager.hasGenerationClaim('user-2', 'req-1')).resolves.toBe(false);
   });
 
+  it('checks the exact unstarted owner and rejects a started or mismatched claim', async () => {
+    const claim = await manager.claimGeneration('user-1', 'req-1', 'stream-a', 'stream-a');
+    const token = claim.existing?.claimToken;
+    if (!token) throw new Error('claim token missing');
+    const input = {
+      userId: 'user-1',
+      clientRequestId: 'req-1',
+      streamId: 'stream-a',
+      conversationId: 'stream-a',
+      claimToken: token,
+    };
+    await expect(manager.ownsUnstartedGenerationClaim(input)).resolves.toBe(true);
+    for (const changed of [
+      { userId: 'other' },
+      { clientRequestId: 'other' },
+      { streamId: 'other' },
+      { conversationId: 'other' },
+      { claimToken: 'other' },
+    ])
+      await expect(manager.ownsUnstartedGenerationClaim({ ...input, ...changed })).resolves.toBe(
+        false,
+      );
+    await manager.createJob('stream-a', 'user-1', 'stream-a', {
+      idempotencyClientRequestId: 'req-1',
+      idempotencyClaimToken: token,
+    });
+    await expect(manager.ownsUnstartedGenerationClaim(input)).resolves.toBe(false);
+  });
+
+  it('does not hide claim store failures as an ownership result', async () => {
+    jest
+      .spyOn(store, 'getIdempotencyClaim')
+      .mockRejectedValueOnce(new Error('claim store unavailable'));
+    await expect(
+      manager.ownsUnstartedGenerationClaim({
+        userId: 'user-1',
+        clientRequestId: 'req-1',
+        streamId: 'stream-a',
+        conversationId: 'stream-a',
+        claimToken: 'token',
+      }),
+    ).rejects.toThrow('claim store unavailable');
+  });
+
+  it('rejects missing, inconsistent, or recovery-fenced claim mirrors', async () => {
+    const claim = await manager.claimGeneration('user-1', 'req-1', 'stream-a', 'stream-a');
+    const receipt = claim.existing;
+    if (!receipt?.claimToken) throw new Error('claim token missing');
+    const input = {
+      userId: 'user-1',
+      clientRequestId: 'req-1',
+      streamId: 'stream-a',
+      conversationId: 'stream-a',
+      claimToken: receipt.claimToken,
+    };
+    const getClaim = jest.spyOn(store, 'getIdempotencyClaim');
+    getClaim.mockResolvedValueOnce(receipt).mockResolvedValueOnce(null);
+    await expect(manager.ownsUnstartedGenerationClaim(input)).resolves.toBe(false);
+    getClaim.mockResolvedValueOnce(receipt).mockResolvedValueOnce({
+      ...receipt,
+      claimToken: 'replacement-token',
+    });
+    await expect(manager.ownsUnstartedGenerationClaim(input)).resolves.toBe(false);
+    getClaim
+      .mockResolvedValueOnce({ ...receipt, recoveryFence: true })
+      .mockResolvedValueOnce({ ...receipt, recoveryFence: true });
+    await expect(manager.ownsUnstartedGenerationClaim(input)).resolves.toBe(false);
+    getClaim.mockRestore();
+  });
+
   it('reads durable admission evidence after the live job is gone', async () => {
     await store.claimIdempotencyKey(
       '{stream-a}:user-1:req-1',

@@ -278,6 +278,7 @@ function resolveMemoryAvailability({
   getRoleByName,
 }) {
   if (
+    req?.privateEmailContentRead === true ||
     !enabledCapabilities.has(AgentCapabilities.memory) ||
     !isMemoryEnabled(memoryConfig) ||
     user?.personalization?.memories === false

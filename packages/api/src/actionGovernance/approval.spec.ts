@@ -9,6 +9,8 @@ import {
   whatsappActionToolNames,
   resolveActionApprovalGeneration,
   resolveActionApprovalForReview,
+  bindActionApprovalToolCallbacks,
+  privateEmailSendActionToolName,
 } from './approval';
 
 const toolName = 'leaf_company_whatsapp_send';
@@ -668,3 +670,69 @@ test.each(whatsappActionToolNames.filter((name) => name !== toolName))(
     ).toMatchObject({ decision: 'ask', allowedDecisions: ['approve', 'reject'] });
   },
 );
+
+test('native Email approval routes its exact receipt to the Email recorder without changing WhatsApp', async () => {
+  const { response, recordDecision: recordWhatsApp } = setup();
+  const recordEmailDecision = jest.fn(async () => undefined);
+  const beforeReview = jest.fn(async () => ({ decision: 'ask' as const }));
+  bindActionApprovalToolCallbacks(response, [privateEmailSendActionToolName], {
+    recordDecision: recordEmailDecision,
+    beforeReview,
+    allowedDecisions: ['approve', 'reject'],
+  });
+  const emailArgs = { operationId: 'synthetic-email-intent', revision: 2 };
+  const emailRequest: Parameters<typeof bindConsumedActionApprovals>[1] = input();
+  if (emailRequest.pendingAction.payload?.type !== 'tool_approval')
+    throw new Error('SYNTHETIC_PAYLOAD_INVALID');
+  emailRequest.pendingAction.payload.action_requests[0] = {
+    tool_call_id: 'email-call',
+    name: privateEmailSendActionToolName,
+    arguments: emailArgs,
+  };
+  emailRequest.pendingAction.payload.review_configs[0] = {
+    tool_call_id: 'email-call',
+    action_name: privateEmailSendActionToolName,
+    allowed_decisions: ['approve', 'reject'],
+  };
+  emailRequest.decisions = { 'email-call': { type: 'approve' } };
+
+  const [review] = mergeActionApprovalHooks(response, [], scope)!;
+  expect(review.toolNames).toContain(privateEmailSendActionToolName);
+  expect(
+    await review.hook(
+      {
+        hook_event_name: 'PreToolUse',
+        runId: 'synthetic-email-run',
+        toolName: privateEmailSendActionToolName,
+        toolInput: emailArgs,
+        toolUseId: 'email-call',
+      },
+      new AbortController().signal,
+    ),
+  ).toMatchObject({ decision: 'ask', allowedDecisions: ['approve', 'reject'] });
+  await bindConsumedActionApprovals(response, emailRequest, async () => claim());
+
+  expect(recordEmailDecision).toHaveBeenCalledWith(
+    expect.objectContaining({
+      toolName: privateEmailSendActionToolName,
+      toolCallId: 'email-call',
+      decision: 'approve',
+      proposedArgumentsDigest: digestActionApprovalArguments(emailArgs),
+      argumentsDigest: digestActionApprovalArguments(emailArgs),
+      ...scope,
+    }),
+  );
+  expect(recordWhatsApp).not.toHaveBeenCalled();
+  expect(beforeReview).toHaveBeenCalledTimes(1);
+});
+
+test('Email resume approval fails closed when its request-bound durable recorder is missing', async () => {
+  const emailRequest = input();
+  if (emailRequest.pendingAction.payload?.type !== 'tool_approval')
+    throw new Error('SYNTHETIC_PAYLOAD_INVALID');
+  emailRequest.pendingAction.payload.action_requests[0].name = privateEmailSendActionToolName;
+  emailRequest.pendingAction.payload.review_configs[0].action_name = privateEmailSendActionToolName;
+  await expect(
+    bindConsumedActionApprovals({}, emailRequest, async () => claim()),
+  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_RECORDER_REQUIRED' });
+});

@@ -6,6 +6,7 @@ import type { WhatsAppSendAction } from '../leaf/whatsapp/inputs';
 import { whatsappSendActionSchema } from '../leaf/whatsapp/inputs';
 
 const sendTool = 'leaf_company_whatsapp_send';
+export const privateEmailSendActionToolName = 'leaf_private_email_send';
 export const whatsappActionToolNames: readonly string[] = Object.freeze([
   'leaf_company_whatsapp_lines',
   'leaf_company_whatsapp_chats',
@@ -58,9 +59,12 @@ export interface ActionApprovalCallbacks {
   beforeReview: NonNullable<ResolvedToolApprovalHook['hook']>;
   /** Static denials do not invoke the tool; the caller records their actual outcome. */
   onDenied?: HookCallback<'PermissionDenied'>;
+  /** Optional action-specific choices. Omission preserves the WhatsApp defaults. */
+  allowedDecisions?: readonly ('approve' | 'reject' | 'edit')[];
 }
 interface Entry {
   callbacks?: ActionApprovalCallbacks;
+  toolCallbacks?: Map<string, ActionApprovalCallbacks>;
   generation?: Readonly<ActionApprovalGeneration>;
   receipts?: ReadonlyMap<string, ActionApprovalReceipt>;
   fingerprint?: string;
@@ -186,6 +190,36 @@ export function bindActionApprovalCallbacks(
   }
   current.callbacks = callbacks;
 }
+/** Register additional domain callbacks without replacing the existing WhatsApp callbacks. */
+export function bindActionApprovalToolCallbacks(
+  response: object,
+  toolNames: readonly string[],
+  callbacks: ActionApprovalCallbacks,
+): void {
+  const current = entry(response);
+  const unique = new Set(toolNames);
+  if (
+    current.failed ||
+    toolNames.length === 0 ||
+    unique.size !== toolNames.length ||
+    toolNames.some((name) => !validId(name) || whatsappActionToolNames.includes(name)) ||
+    !callbacks.allowedDecisions ||
+    callbacks.allowedDecisions.length === 0 ||
+    callbacks.allowedDecisions.some((decision) => !['approve', 'reject', 'edit'].includes(decision))
+  ) {
+    current.failed = true;
+    throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+  }
+  const registered = (current.toolCallbacks ??= new Map());
+  for (const name of unique) {
+    const existing = registered.get(name);
+    if (existing && existing !== callbacks) {
+      current.failed = true;
+      throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+    }
+  }
+  for (const name of unique) registered.set(name, callbacks);
+}
 /** Merge at both admission and execution seams; endpoint HITL enablement remains the caller's policy. */
 export function mergeActionApprovalHooks(
   response: object | undefined,
@@ -193,24 +227,35 @@ export function mergeActionApprovalHooks(
   generation?: ActionApprovalGeneration,
 ): ResolvedToolApprovalHook[] | undefined {
   const state = response && entries.get(response);
-  if (!state?.callbacks) return existing ? [...existing] : undefined;
+  if (!state?.callbacks && !state?.toolCallbacks?.size) return existing ? [...existing] : undefined;
   bindGeneration(state, generation);
-  const callbacks = state.callbacks;
+  const callbackTools = new Map<string, ActionApprovalCallbacks>();
+  if (state.callbacks) {
+    for (const name of whatsappActionToolNames) callbackTools.set(name, state.callbacks);
+  }
+  for (const [name, callbacks] of state.toolCallbacks ?? []) callbackTools.set(name, callbacks);
+  const tools = [...callbackTools.keys()];
   return [
     ...(existing ?? []),
     {
-      toolNames: [...whatsappActionToolNames],
-      matcher: `^(?:${whatsappActionToolNames.join('|')})$`,
-      onDenied: callbacks.onDenied,
+      toolNames: tools,
+      matcher: `^(?:${tools.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`,
+      onDenied: async (input, context) => {
+        const callbacks = callbackTools.get(input.toolName);
+        if (callbacks?.onDenied) return callbacks.onDenied(input, context);
+        return {};
+      },
       hook: async (input, signal) => {
-        if (!whatsappActionToolNames.includes(input.toolName)) return {};
+        const callbacks = callbackTools.get(input.toolName);
+        if (!callbacks) return {};
         if (state.failed) return { decision: 'deny', reason: 'ACTION_APPROVAL_CONFLICT' };
         const assessment = await callbacks.beforeReview(input, signal);
         if (assessment?.decision === 'deny') return assessment;
         const allowedDecisions =
-          input.toolName === sendTool
+          callbacks.allowedDecisions ??
+          (input.toolName === sendTool
             ? (['approve', 'reject', 'edit'] as const)
-            : (['approve', 'reject'] as const);
+            : (['approve', 'reject'] as const));
         if (assessment?.decision === 'allow')
           return { ...assessment, allowedDecisions: [...allowedDecisions] };
         return { ...assessment, decision: 'ask', allowedDecisions: [...allowedDecisions] };
@@ -244,15 +289,19 @@ export async function bindConsumedActionApprovals(
 ): Promise<void> {
   const payload = input.pendingAction.payload;
   if (payload?.type !== 'tool_approval') return;
-  const requests = payload.action_requests.filter((request) =>
-    whatsappActionToolNames.includes(request.name),
-  );
-  if (requests.length === 0) return;
   const state = entry(response);
+  const registeredNames = new Set([
+    ...whatsappActionToolNames,
+    ...((state.toolCallbacks && [...state.toolCallbacks.keys()]) ?? []),
+    privateEmailSendActionToolName,
+  ]);
+  const requests = payload.action_requests.filter((request) => registeredNames.has(request.name));
+  if (requests.length === 0) return;
   try {
     if (state.failed || state.binding) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
     state.binding = true;
-    if (!state.callbacks) throw new ActionApprovalError('ACTION_APPROVAL_RECORDER_REQUIRED');
+    if (requests.some((request) => !state.callbacks && !state.toolCallbacks?.has(request.name)))
+      throw new ActionApprovalError('ACTION_APPROVAL_RECORDER_REQUIRED');
     if (
       !input.claimWon ||
       !epoch(input.runEpoch) ||
@@ -374,7 +423,11 @@ export async function bindConsumedActionApprovals(
         throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
       return;
     }
-    for (const receipt of receipts.values()) await state.callbacks.recordDecision(receipt);
+    for (const receipt of receipts.values()) {
+      const callbacks = state.toolCallbacks?.get(receipt.toolName) ?? state.callbacks;
+      if (!callbacks) throw new ActionApprovalError('ACTION_APPROVAL_RECORDER_REQUIRED');
+      await callbacks.recordDecision(receipt);
+    }
     if (state.failed) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
     state.fingerprint = fingerprint;
     state.receipts = receipts;

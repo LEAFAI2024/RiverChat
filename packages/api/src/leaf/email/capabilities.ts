@@ -1,0 +1,238 @@
+import { z } from 'zod';
+import { toJsonSchema } from '@librechat/agents';
+import { tool } from '@librechat/agents/langchain/tools';
+import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { PrivateEmailAssistantPort } from './assistantTools';
+import type { PrivateEmailDraftAssistantPort } from './draftMcp';
+import type { PrivateEmailSendAssistantPort } from './sendMcp';
+import type { PrivateEmailToolInput } from './input';
+import { createPrivateEmailAssistantReadTool } from './assistantTools';
+import { createPrivateEmailAssistantDraftTool } from './draftMcp';
+import { createPrivateEmailAssistantSendTool } from './sendMcp';
+import { FoundationError } from '../foundation/types';
+import { privateEmailDraftSchema } from './draft';
+import { safeText, imapIdentity } from './input';
+
+export const privateEmailSearchCapabilityId = 'rc.email.message.search';
+export const privateEmailReadCapabilityId = 'rc.email.message.read';
+export const privateEmailDraftCreateCapabilityId = 'rc.email.draft.create';
+export const privateEmailDraftUpdateCapabilityId = 'rc.email.draft.update';
+export const privateEmailSendCapabilityId = 'rc.email.message.send';
+
+type CapabilityDescriptor = {
+  id: string;
+  revision: number;
+  source: string;
+  groupId: string;
+  tool: string;
+  description: string;
+  parameters: ReturnType<typeof toJsonSchema>;
+};
+
+type CapabilityResolver = (groupId: string) => Promise<CapabilityDescriptor>;
+
+/** Request-owned capability descriptors; actual reads use the same reauthorizing MCP tool. */
+export function createPrivateEmailReadCapabilities(options: {
+  port: PrivateEmailAssistantPort;
+  projectId: string;
+  conversationId: string;
+  groupId: string;
+  maxResultChars: number;
+  /** Rechecks the separately stored PMS group binding for this conversation. */
+  isGroupAllowed: (scope: {
+    groupId: string;
+    projectId: string;
+    conversationId: string;
+  }) => Promise<boolean>;
+}): {
+  tools: readonly [StructuredToolInterface, StructuredToolInterface];
+  resolvers: Map<string, CapabilityResolver>;
+} {
+  const { port, projectId, conversationId, groupId } = options;
+  const scope = Object.freeze({ groupId, projectId, conversationId });
+  const readTool = createPrivateEmailAssistantReadTool(
+    port,
+    projectId,
+    conversationId,
+    options.maxResultChars,
+  );
+  const execute = async (input: PrivateEmailToolInput) => {
+    if (!(await options.isGroupAllowed(scope))) return 'EMAIL_ACCESS_DENIED';
+    const result = await readTool.invoke(input);
+    if (!(await options.isGroupAllowed(scope))) return 'EMAIL_ACCESS_DENIED';
+    return result;
+  };
+  const searchTool = tool(async (input) => execute({ operation: 'search', ...input }), {
+    name: 'leaf_private_email_search',
+    description: 'Search the current user’s private mailbox.',
+    schema: z.strictObject({
+      folder: safeText(255),
+      query: safeText(256),
+    }),
+  });
+  const messageTool = tool(async (input) => execute({ operation: 'read', ...input }), {
+    name: 'leaf_private_email_message_read',
+    description: 'Read a message in the current user’s private mailbox.',
+    schema: z.strictObject({
+      folder: safeText(255),
+      uid: imapIdentity,
+    }),
+  });
+  const resolve =
+    (id: string, selectedTool: typeof searchTool | typeof messageTool) =>
+    async (requestedGroupId: string): Promise<CapabilityDescriptor> => {
+      if (requestedGroupId !== groupId) throw new FoundationError('LEAF_FEATURE_DENIED');
+      if (!(await options.isGroupAllowed(scope))) throw new FoundationError('LEAF_FEATURE_DENIED');
+      await port.authorizeRead();
+      if (!(await port.canUseContext(projectId, conversationId)))
+        throw new FoundationError('LEAF_FEATURE_DENIED');
+      const context = await port.resolveContext(projectId, conversationId);
+      if (
+        context.actor.surface !== 'ai' ||
+        context.actor.projectId !== projectId ||
+        context.actor.conversationId !== conversationId ||
+        !context.actor.userId ||
+        !context.actor.tenantId ||
+        !context.mailboxId
+      )
+        throw new FoundationError('LEAF_FEATURE_DENIED');
+      const identity = { ...context.actor, mailboxId: context.mailboxId };
+      await port.authorizeRead();
+      if (!(await port.canUseContext(projectId, conversationId)))
+        throw new FoundationError('LEAF_FEATURE_DENIED');
+      const current = await port.resolveContext(projectId, conversationId);
+      if (
+        current.mailboxId !== identity.mailboxId ||
+        current.actor.userId !== identity.userId ||
+        current.actor.tenantId !== identity.tenantId ||
+        current.actor.sessionId !== identity.sessionId ||
+        current.actor.surface !== identity.surface ||
+        current.actor.projectId !== identity.projectId ||
+        current.actor.conversationId !== identity.conversationId
+      )
+        throw new FoundationError('LEAF_FEATURE_DENIED');
+      if (!(await options.isGroupAllowed(scope))) throw new FoundationError('LEAF_FEATURE_DENIED');
+      return {
+        id,
+        revision: 1,
+        source: 'private-email:mcp',
+        groupId,
+        tool: selectedTool.name,
+        description: selectedTool.description,
+        parameters: toJsonSchema(selectedTool.schema),
+      };
+    };
+  return {
+    tools: [searchTool, messageTool] as const,
+    resolvers: new Map([
+      [privateEmailSearchCapabilityId, resolve(privateEmailSearchCapabilityId, searchTool)],
+      [privateEmailReadCapabilityId, resolve(privateEmailReadCapabilityId, messageTool)],
+    ]),
+  };
+}
+
+/** Same Hub resolver contract as the host; write tools retain native approval and grant handling. */
+export function createPrivateEmailCapabilities(
+  options: Parameters<typeof createPrivateEmailReadCapabilities>[0] & {
+    draftPort?: PrivateEmailDraftAssistantPort;
+    /** Omit create discovery when the current request only has UPDATE permission. */
+    draftCreateAllowed?: boolean;
+    sendPort?: PrivateEmailSendAssistantPort;
+  },
+): { tools: StructuredToolInterface[]; resolvers: Map<string, CapabilityResolver> } {
+  const read = createPrivateEmailReadCapabilities(options);
+  const tools: StructuredToolInterface[] = [...read.tools];
+  const resolvers: Map<string, CapabilityResolver> = new Map(read.resolvers);
+  const authorizeContext = async () => {
+    // Reuse discovery's exact owner/session/Project binding checks at execution as well.
+    const resolve = read.resolvers.get(privateEmailReadCapabilityId);
+    if (!resolve) throw new FoundationError('LEAF_FEATURE_DENIED');
+    await resolve(options.groupId);
+  };
+  const register = (
+    id: string,
+    selectedTool: StructuredToolInterface,
+    authorizeWrite: () => Promise<void>,
+    parameters: CapabilityDescriptor['parameters'] = toJsonSchema(selectedTool.schema),
+  ): void => {
+    if (!tools.includes(selectedTool)) tools.push(selectedTool);
+    resolvers.set(id, async (groupId) => {
+      if (groupId !== options.groupId) throw new FoundationError('LEAF_FEATURE_DENIED');
+      await authorizeContext();
+      await authorizeWrite();
+      await authorizeContext();
+      return {
+        id,
+        revision: 1,
+        source: 'private-email:mcp',
+        groupId,
+        tool: selectedTool.name,
+        description: selectedTool.description,
+        parameters,
+      };
+    });
+  };
+  const draft = options.draftPort;
+  if (draft) {
+    const authorizeDraft = async (operation: 'create' | 'update') => {
+      try {
+        await authorizeContext();
+      } catch (error) {
+        if (error instanceof FoundationError && error.code === 'LEAF_FEATURE_DENIED')
+          throw new Error('EMAIL_DRAFT_ACCESS_DENIED');
+        throw error;
+      }
+      if (operation === 'create') await draft.authorizeCreate();
+      else if (draft.authorizeUpdate) await draft.authorizeUpdate();
+      else throw new FoundationError('LEAF_FEATURE_DENIED');
+    };
+    const selectedTool = createPrivateEmailAssistantDraftTool(
+      {
+        canUseContext: options.port.canUseContext,
+        resolveContext: options.port.resolveContext,
+        resolveOperationId: draft.resolveOperationId,
+        write: draft.write,
+      },
+      options.projectId,
+      options.conversationId,
+      authorizeDraft,
+    );
+    if (options.draftCreateAllowed !== false) {
+      register(
+        privateEmailDraftCreateCapabilityId,
+        selectedTool,
+        () => authorizeDraft('create'),
+        toJsonSchema(privateEmailDraftSchema.options[0].omit({ operationId: true })),
+      );
+    }
+    if (draft.authorizeUpdate) {
+      register(
+        privateEmailDraftUpdateCapabilityId,
+        selectedTool,
+        () => authorizeDraft('update'),
+        toJsonSchema(privateEmailDraftSchema.options[1].omit({ operationId: true })),
+      );
+    }
+  }
+  const sender = options.sendPort;
+  if (sender) {
+    const authorizeSend = async () => {
+      await authorizeContext();
+      await sender.authorize();
+    };
+    const selectedTool = createPrivateEmailAssistantSendTool(
+      {
+        authorize: authorizeSend,
+        canUseContext: async (projectId, conversationId) =>
+          (await sender.canUseContext(projectId, conversationId)) === true &&
+          (await options.port.canUseContext(projectId, conversationId)) === true &&
+          (await options.port.protectConversation(projectId, conversationId)) === true,
+        send: sender.send,
+      },
+      options.projectId,
+      options.conversationId,
+    );
+    register(privateEmailSendCapabilityId, selectedTool, authorizeSend);
+  }
+  return { tools, resolvers };
+}

@@ -5,9 +5,11 @@ services:
       dockerfile: Dockerfile
     image: leaf-roundcube:riverchat-email
     environment:
-      ROUNDCUBEMAIL_PLUGINS: archive,zipdownload,riverchat_session,riverchat_signin,riverchat_identity
+      ROUNDCUBEMAIL_PLUGINS: archive,zipdownload,riverchat_session,riverchat_signin,riverchat_identity,riverchat_draft,riverchat_send
       ROUNDCUBE_SESSION_LIFETIME_MINUTES: ${ROUNDCUBE_SESSION_LIFETIME_MINUTES:-1576800}
       ROUNDCUBE_RIVERCHAT_SIGNIN_BRIDGE_KEY: ${LEAF_EMAIL_SIGNIN_BRIDGE_KEY:?Set the separate stable 32-byte base64url Roundcube sign-in bridge key}
+      ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL: ${ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL:-}
+      ROUNDCUBE_RIVERCHAT_SEND_BRIDGE_URL: ${ROUNDCUBE_RIVERCHAT_SEND_BRIDGE_URL:-}
     volumes:
       - type: bind
         source: ${RIVERCHAT_ROUNDCUBE_SESSION_CONFIG_SOURCE:?Set the versioned riverchat-session.php path}

@@ -35,8 +35,35 @@ it('creates an encrypted owner-bound handle and rechecks current authorization o
   if (!issued.ok) throw new Error('Synthetic handle not issued');
   expect(issued.handle).not.toContain(source.mailboxId);
   expect(issued.handle).not.toContain(source.messageRevision);
-  await expect(references.resolve(actor, issued.handle)).resolves.toEqual({ ok: true, source });
+  await expect(references.resolve(actor, issued.handle)).resolves.toEqual({
+    ok: true,
+    source,
+    sourceId: issued.sourceId,
+    sourceRevision: issued.sourceRevision,
+  });
   expect(checkSource).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the source ID stable while changing the revision when mailbox or message versions change', async () => {
+  const { references } = setup();
+  const first = await references.issue(actor, source);
+  const repeated = await references.issue(actor, source);
+  const changedMessage = await references.issue(actor, {
+    ...source,
+    messageRevision: 'synthetic-revision-2',
+  });
+  const changedUidValidity = await references.issue(actor, {
+    ...source,
+    uidValidity: '13',
+  });
+  if (!first.ok || !repeated.ok || !changedMessage.ok || !changedUidValidity.ok) {
+    throw new Error('Synthetic source was not issued');
+  }
+  expect(repeated.handle).not.toBe(first.handle);
+  expect(repeated.sourceId).toBe(first.sourceId);
+  expect(changedMessage.sourceId).toBe(first.sourceId);
+  expect(changedMessage.sourceRevision).not.toBe(first.sourceRevision);
+  expect(changedUidValidity.sourceId).not.toBe(first.sourceId);
 });
 
 it('rejects handles presented by another user or tenant, or modified in transit', async () => {

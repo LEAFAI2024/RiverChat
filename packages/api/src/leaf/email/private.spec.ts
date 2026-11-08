@@ -87,6 +87,15 @@ it('discards a result if ownership or revision changes during the read', async (
   expect((await read(actor, 'mailbox', 'inbox')).ok).toBe(false);
 });
 
+it('discards a result if the mailbox address changes during the read', async () => {
+  const { deps, read } = setup();
+  deps.findMailbox
+    .mockResolvedValueOnce({ ...mailbox, emailAddress: 'owner@example.test' })
+    .mockResolvedValueOnce({ ...mailbox, emailAddress: 'other@example.test' });
+  expect((await read(actor, 'mailbox', 'inbox')).ok).toBe(false);
+  expect(deps.readMailbox).toHaveBeenCalledTimes(1);
+});
+
 it('rejects incomplete identity before any dependency is called', async () => {
   const { deps, read } = setup();
   expect((await read({ ...actor, tenantId: '' }, 'mailbox', 'inbox')).ok).toBe(false);
@@ -94,8 +103,13 @@ it('rejects incomplete identity before any dependency is called', async () => {
   expect(deps.isSessionValid).not.toHaveBeenCalled();
 });
 
-it('requires and rechecks an authorized project for AI reads', async () => {
-  const aiActor = { ...actor, surface: 'ai' as const, projectId: 'project' };
+it('requires and rechecks an authorized project and conversation for AI reads', async () => {
+  const aiActor = {
+    ...actor,
+    surface: 'ai' as const,
+    projectId: 'project',
+    conversationId: 'conversation',
+  };
   const allowed = setup();
   expect((await allowed.read(aiActor, 'mailbox', 'inbox')).ok).toBe(true);
   expect(allowed.deps.isProjectAllowed).toHaveBeenCalledTimes(2);
@@ -103,6 +117,12 @@ it('requires and rechecks an authorized project for AI reads', async () => {
   const missing = setup();
   expect((await missing.read({ ...aiActor, projectId: '' }, 'mailbox', 'inbox')).ok).toBe(false);
   expect(missing.deps.readMailbox).not.toHaveBeenCalled();
+
+  const conversationMissing = setup();
+  expect(
+    (await conversationMissing.read({ ...aiActor, conversationId: null }, 'mailbox', 'inbox')).ok,
+  ).toBe(false);
+  expect(conversationMissing.deps.readMailbox).not.toHaveBeenCalled();
 
   const denied = setup();
   denied.deps.isProjectAllowed.mockResolvedValue(false);
@@ -115,7 +135,12 @@ it('requires and rechecks an authorized project for AI reads', async () => {
 });
 
 it('rejects AI reads unless the conversation and memory context is private', async () => {
-  const aiActor = { ...actor, surface: 'ai' as const, projectId: 'project' };
+  const aiActor = {
+    ...actor,
+    surface: 'ai' as const,
+    projectId: 'project',
+    conversationId: 'conversation',
+  };
   const denied = setup();
   denied.deps.isPrivateContext.mockResolvedValue(false);
   expect((await denied.read(aiActor, 'mailbox', 'inbox')).ok).toBe(false);

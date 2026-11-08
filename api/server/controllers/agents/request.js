@@ -1547,20 +1547,162 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
   if (!scheduleConcurrencyExempt) {
     const { allowed, pendingRequests, limit } = await checkAndIncrementPendingRequest(userId);
     if (!allowed) {
+      let claimReleased = true;
       if (ownedIdempotencyClaim) {
-        await GenerationJobManager.releaseGeneration(
-          userId,
-          clientRequestId,
-          streamId,
-          ownedIdempotencyClaim,
-        ).catch(() => {});
+        try {
+          await GenerationJobManager.releaseGeneration(
+            userId,
+            clientRequestId,
+            streamId,
+            ownedIdempotencyClaim,
+          );
+        } catch (err) {
+          claimReleased = false;
+          logger.error(
+            '[ResumableAgentController] Failed to release rejected generation claim',
+            err,
+          );
+        }
       }
       const violationInfo = getViolationInfo(pendingRequests, limit);
       await logViolation(req, res, ViolationTypes.CONCURRENT, violationInfo, violationInfo.score);
-      startupTelemetry?.end('rejected');
-      return sendGenerationJson(res, 429, violationInfo, generationProtocolVersion);
+      startupTelemetry?.end(claimReleased ? 'rejected' : 'failed');
+      return sendGenerationJson(
+        res,
+        claimReleased ? 429 : 503,
+        claimReleased
+          ? violationInfo
+          : {
+              code: 'GENERATION_CLAIM_RELEASE_UNCONFIRMED',
+              error: 'Request ownership could not be released. Please retry shortly.',
+            },
+        generationProtocolVersion,
+      );
     }
   }
+
+  // The Email surface may explicitly route its first turn into a private Email
+  // conversation. This client signal selects the workflow only; the LEAF host
+  // still rechecks the authenticated owner, selected Project/Group, mailbox,
+  // Email permission, and this exact generation claim before creating a shell.
+  if (req.body?.privateEmailIntent === true) {
+    const projectContext = await chatProjectContextPromise.catch(() => null);
+    const interfaceConfig = req.config?.interfaceConfig;
+    const canAdmit =
+      leaf &&
+      ownedIdempotencyClaim?.claimToken &&
+      typeof clientRequestId === 'string' &&
+      typeof projectContext?.projectId === 'string' &&
+      interfaceConfig != null &&
+      endpointOption.endpoint === 'agents';
+    if (!canAdmit) {
+      let claimReleased = true;
+      if (ownedIdempotencyClaim) {
+        try {
+          await GenerationJobManager.releaseGeneration(
+            userId,
+            clientRequestId,
+            streamId,
+            ownedIdempotencyClaim,
+          );
+        } catch (err) {
+          claimReleased = false;
+          logger.error('[ResumableAgentController] Failed to release Email admission claim', err);
+        }
+      }
+      if (!scheduleConcurrencyExempt) {
+        await decrementPendingRequest(userId).catch((err) => {
+          logger.error('[ResumableAgentController] Failed to release Email admission slot', err);
+          claimReleased = false;
+        });
+      }
+      startupTelemetry?.end('rejected');
+      return sendGenerationJson(
+        res,
+        503,
+        {
+          code: claimReleased
+            ? 'EMAIL_ADMISSION_UNAVAILABLE'
+            : 'EMAIL_ADMISSION_CLEANUP_UNCONFIRMED',
+          error: 'Private Email admission is unavailable. Please retry shortly.',
+        },
+        generationProtocolVersion,
+      );
+    }
+    let admission;
+    try {
+      admission = await leaf.admitPrivateEmailFirstTurn(req, {
+        projectId: projectContext.projectId,
+        conversationId,
+        clientRequestId,
+        claimToken: ownedIdempotencyClaim.claimToken,
+        initialAgentId: endpointOption.agent_id ?? req.body?.agent_id ?? null,
+        endpoint: endpointOption.endpoint,
+        interfaceConfig,
+        ownsClaim: (scope) =>
+          GenerationJobManager.ownsUnstartedGenerationClaim({
+            userId: scope.userId,
+            clientRequestId: scope.clientRequestId,
+            streamId: scope.conversationId,
+            conversationId: scope.conversationId,
+            claimToken: scope.claimToken,
+          }),
+      });
+    } catch (err) {
+      logger.error(
+        '[ResumableAgentController] Private Email first-turn admission failed closed',
+        err,
+      );
+      admission = { ok: false, code: 'EMAIL_PRIVATE_CONVERSATION_UNCERTAIN' };
+    }
+    if (!admission?.ok) {
+      let claimReleased = true;
+      if (ownedIdempotencyClaim) {
+        try {
+          await GenerationJobManager.releaseGeneration(
+            userId,
+            clientRequestId,
+            streamId,
+            ownedIdempotencyClaim,
+          );
+        } catch (err) {
+          claimReleased = false;
+          logger.error('[ResumableAgentController] Failed to release Email admission claim', err);
+        }
+      }
+      if (!scheduleConcurrencyExempt) {
+        await decrementPendingRequest(userId).catch((err) => {
+          logger.error('[ResumableAgentController] Failed to release Email admission slot', err);
+          claimReleased = false;
+        });
+      }
+      const denied = admission?.code === 'EMAIL_ACCESS_DENIED';
+      const conflict = admission?.code === 'EMAIL_PRIVATE_CONVERSATION_CONFLICT';
+      startupTelemetry?.end(denied && claimReleased ? 'rejected' : 'failed');
+      let status = 503;
+      if (denied && claimReleased) status = 403;
+      else if (conflict && claimReleased) status = 409;
+      let error = 'Private Email admission could not be confirmed. Please retry.';
+      if (!claimReleased) {
+        admission = { ok: false, code: 'EMAIL_ADMISSION_CLEANUP_UNCONFIRMED' };
+      } else if (denied) {
+        error = 'This account is not authorized to start a private Email conversation.';
+      } else if (conflict) {
+        error =
+          'This conversation already contains content and cannot be converted to private Email.';
+      }
+      return sendGenerationJson(
+        res,
+        status,
+        {
+          code: admission?.code ?? 'EMAIL_ADMISSION_UNAVAILABLE',
+          error,
+        },
+        generationProtocolVersion,
+      );
+    }
+  }
+
   startupTelemetry?.mark('request_admitted');
 
   /** Allocate the turn identities before Agent initialization. Request-scoped
@@ -3276,6 +3418,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             unfinished: responseIsUnfinished,
             error: response.error === true,
             compaction: client.isCompactionTurn?.() === true,
+            privateEmailContentRead: req.privateEmailContentRead === true,
             report: (event) => logger.info('[memorycore] capture', event),
           });
           let terminalOutcome = 'completed_without_delta';

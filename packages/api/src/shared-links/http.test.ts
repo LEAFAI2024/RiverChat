@@ -1,10 +1,56 @@
+import express from 'express';
+import request from 'supertest';
 import {
   buildShareFileEtag,
   parseSharedLinksPageSize,
   isValidSharedLinksCursor,
   DEFAULT_SHARED_LINKS_PAGE_SIZE,
   MAX_SHARED_LINKS_PAGE_SIZE,
+  createSharedFileRevalidationMiddleware,
 } from './http';
+
+describe('shared file revalidation', () => {
+  const snapshot = { file_id: 'file', filepath: '/synthetic', bytes: 10 };
+  const setup = (getSharedLinkFile: jest.Mock) => {
+    const app = express();
+    app.get(
+      '/:shareId/:file_id',
+      (req, _res, next) => {
+        Object.assign(req, { shareFile: snapshot });
+        next();
+      },
+      createSharedFileRevalidationMiddleware({ getSharedLinkFile }),
+      (_req, res) => {
+        res.send('synthetic bytes');
+      },
+    );
+    return app;
+  };
+
+  it('continues only for the same authorized snapshot', async () => {
+    const lookup = jest.fn().mockResolvedValue({ file: { ...snapshot }, optedOut: false });
+    expect((await request(setup(lookup)).get('/share/file')).status).toBe(200);
+    expect(lookup).toHaveBeenCalledWith('share', 'file');
+  });
+
+  it.each([
+    { file: null, optedOut: false },
+    { file: snapshot, optedOut: true },
+    { file: { ...snapshot, filepath: '/changed' }, optedOut: false },
+  ])('denies a revoked or changed snapshot', async (current) => {
+    const lookup = jest.fn().mockResolvedValue(current);
+    const response = await request(setup(lookup)).get('/share/file');
+    expect(response.status).toBe(404);
+    expect(response.text).not.toContain('synthetic bytes');
+  });
+
+  it('fails closed when the lookup fails', async () => {
+    const lookup = jest.fn().mockRejectedValue(new Error('private diagnostics'));
+    const response = await request(setup(lookup)).get('/share/file');
+    expect(response.status).toBe(503);
+    expect(response.text).not.toContain('private diagnostics');
+  });
+});
 
 const encodeCursor = (payload: Record<string, unknown>): string =>
   Buffer.from(JSON.stringify(payload)).toString('base64');

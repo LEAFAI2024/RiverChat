@@ -45,7 +45,8 @@ export interface MemoryCoreCaptureSources extends MemoryCoreCaptureRefs {
 }
 
 export type MemoryCoreCaptureOutcome =
-  { state: 'delivered' } | { state: 'failed'; errorCode: string; retryAt?: Date };
+  | { state: 'delivered' }
+  | { state: 'failed'; errorCode: string; retryAt?: Date };
 
 export type MemoryCoreSourceInput = MemoryCoreCaptureRefs & {
   owner: MemoryCoreOwner;
@@ -58,7 +59,11 @@ export type MemoryCoreSourceValidation =
   | {
       ok: false;
       code:
-        'STALE_GENERATION' | 'SOURCE_UNAVAILABLE' | 'SOURCE_PROTECTED' | 'SOURCE_VERSION_MISMATCH';
+        | 'STALE_GENERATION'
+        | 'SOURCE_UNAVAILABLE'
+        | 'SOURCE_PROTECTED'
+        | 'SOURCE_PRIVATE_EMAIL'
+        | 'SOURCE_VERSION_MISMATCH';
     };
 
 export type MemoryCoreScopeValidation =
@@ -68,6 +73,7 @@ export type MemoryCoreScopeValidation =
       code:
         | 'STALE_GENERATION'
         | 'SOURCE_VALIDATION_LIMIT_EXCEEDED'
+        | 'SOURCE_PRIVATE_EMAIL'
         | 'SOURCE_UNAVAILABLE'
         | 'SOURCE_PROTECTED'
         | 'SOURCE_VERSION_MISMATCH';
@@ -143,7 +149,8 @@ export interface MemoryCoreBudgetInput {
 }
 
 export type MemoryCoreBudgetResult =
-  { ok: true; tokens: number } | { ok: false; code: 'MEMORY_TURN_BUDGET_REACHED' };
+  | { ok: true; tokens: number }
+  | { ok: false; code: 'MEMORY_TURN_BUDGET_REACHED' };
 
 export interface MemoryCoreBudgetRecord extends MemoryCoreOwner {
   turnId: string;

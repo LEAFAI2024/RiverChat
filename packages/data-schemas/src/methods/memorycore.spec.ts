@@ -4,6 +4,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { MemoryCoreCaptureRefs, MemoryCoreMethods, MemoryCoreOwner } from '~/types/memorycore';
 import { createMemoryCoreCaptureModel, createMemoryCoreOwnerModel } from '~/models/memorycore';
 import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
+import { createConversationMethods } from './conversation';
 import { createConversationModel } from '~/models/convo';
 import { createMemoryCoreMethods } from './memorycore';
 import { createMessageModel } from '~/models/message';
@@ -544,6 +545,78 @@ it('does not approve a partial source scan, even when the unchecked row belongs 
   await expect(
     methods.isMemoryCoreScopeCurrent({ owner, generation, maxRecords: 0 }),
   ).rejects.toThrow('INVALID_ARGUMENT');
+});
+
+it('rejects persisted private Email sources and never promotes a public conversation', async () => {
+  const emailOwner = { ...owner, tenantId: 'email-tenant' };
+  await tenantStorage.run({ tenantId: emailOwner.tenantId, userId: owner.userId }, async () => {
+    await seed(emailOwner);
+    await mongoose.models.Conversation.updateOne(
+      { conversationId: refs.conversationId },
+      { $set: { chatProjectId: 'email-project' } },
+    );
+    const { generation } = await methods.getOrCreateMemoryCoreOwner(emailOwner);
+    const input = { owner: emailOwner, generation, ...refs };
+    expect(await methods.enqueueMemoryCoreCapture(input)).not.toBeNull();
+
+    const { protectPrivateEmailConversation, isUnclassifiedConversation } =
+      createConversationMethods(mongoose);
+    await expect(isUnclassifiedConversation(emailOwner.userId, refs.conversationId)).resolves.toBe(
+      true,
+    );
+    await expect(isUnclassifiedConversation('other', refs.conversationId)).resolves.toBe(false);
+    const scope = {
+      tenantId: emailOwner.tenantId,
+      userId: emailOwner.userId,
+      projectId: 'email-project',
+      conversationId: refs.conversationId,
+    };
+    await expect(protectPrivateEmailConversation({ ...scope, userId: 'other' })).resolves.toBe(
+      false,
+    );
+    await expect(protectPrivateEmailConversation({ ...scope, projectId: 'other' })).resolves.toBe(
+      false,
+    );
+    await expect(protectPrivateEmailConversation(scope)).resolves.toBe(false);
+    // Legacy persisted sources can have a queued capture. The repository must
+    // still reject them even though normal admission never promotes public turns.
+    await mongoose.models.Conversation.updateOne(
+      { conversationId: refs.conversationId, user: emailOwner.userId },
+      { $set: { privateEmailProtected: true } },
+    );
+    await expect(protectPrivateEmailConversation(scope)).resolves.toBe(true);
+
+    await expect(isUnclassifiedConversation(emailOwner.userId, refs.conversationId)).resolves.toBe(
+      false,
+    );
+    await expect(methods.enqueueMemoryCoreCapture(input)).resolves.toBeNull();
+    await expect(methods.validateMemoryCoreCaptureSources(input)).resolves.toEqual({
+      ok: false,
+      code: 'SOURCE_PRIVATE_EMAIL',
+    });
+    await expect(
+      methods.validateMemoryCoreScope({ owner: emailOwner, generation, maxRecords: 10 }),
+    ).resolves.toEqual({ ok: true });
+    const claimed = await methods.claimMemoryCoreCapture({
+      owner: emailOwner,
+      generation,
+      leaseMs: 60_000,
+      maxAttempts: 3,
+    });
+    expect(claimed?.leaseToken).toBeDefined();
+    await expect(
+      methods.settleMemoryCoreCapture({
+        owner: emailOwner,
+        generation,
+        captureId: claimed!.id,
+        leaseToken: claimed!.leaseToken!,
+        outcome: { state: 'failed', errorCode: 'MEMORY_SOURCE_PRIVATE_EMAIL_NOT_SENT' },
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      methods.validateMemoryCoreScope({ owner: emailOwner, generation, maxRecords: 10 }),
+    ).resolves.toEqual({ ok: true });
+  });
 });
 
 it('returns typed protection, version, absence and stale-generation source failures', async () => {

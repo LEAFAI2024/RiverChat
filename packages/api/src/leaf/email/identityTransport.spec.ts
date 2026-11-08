@@ -95,11 +95,15 @@ it('rejects unsafe destinations and cookie headers', async () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('allows the configured Docker host gateway and rejects other HTTP destinations', () => {
-  expect(parseRoundcubeBase('http://host.docker.internal:33095/').href).toBe(
-    'http://host.docker.internal:33095/',
+it('allows only the Roundcube Docker service alias over HTTP', () => {
+  expect(parseRoundcubeBase('http://roundcube/').href).toBe('http://roundcube/');
+  expect(() => parseRoundcubeBase('http://roundcube:8080/')).toThrow(
+    'EMAIL_IDENTITY_CONFIGURATION_INVALID',
   );
-  expect(() => parseRoundcubeBase('http://host.docker.internal:33096/')).toThrow(
+  expect(() => parseRoundcubeBase('http://roundcube.example.test/')).toThrow(
+    'EMAIL_IDENTITY_CONFIGURATION_INVALID',
+  );
+  expect(() => parseRoundcubeBase('http://host.docker.internal:33095/')).toThrow(
     'EMAIL_IDENTITY_CONFIGURATION_INVALID',
   );
   expect(() => parseRoundcubeBase('http://remote.example.test:33095/')).toThrow(

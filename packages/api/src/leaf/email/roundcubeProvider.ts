@@ -1,9 +1,12 @@
+import type { PrivateDraftReservation } from '@librechat/data-schemas';
 import type { RoundcubeReadSession } from './readTransport';
-import type { PrivateEmailToolInput } from './input';
+import type { PrivateEmailProviderInput } from './input';
 import type { RoundcubeIdentity } from './identity';
+import type { FileSnapshot } from './draftFiles';
 import { createRoundcubeIdentityTransport } from './identityTransport';
 import { verifyRoundcubeIdentity } from './identity';
 import { createRoundcubeCookieJar } from './cookie';
+import { buildPrivateDraftMime } from './draftMime';
 import { loginRoundcube } from './login';
 
 type Connection = {
@@ -19,7 +22,7 @@ type Dependencies = {
   /** Must use only the configured Roundcube origin and enforce upstream size and time limits. */
   readSession: (
     session: RoundcubeReadSession,
-    input: PrivateEmailToolInput,
+    input: PrivateEmailProviderInput,
   ) => Promise<{ value: unknown; setCookies: string[] }>;
   maxBodyBytes: number;
   maxCookieHeaderBytes: number;
@@ -29,7 +32,7 @@ type Dependencies = {
 /** Creates a fresh isolated session per operation; the host must enforce account authorization. */
 export function createRoundcubePrivateReadProvider(deps: Dependencies) {
   const requestIdentity = createRoundcubeIdentityTransport(deps);
-  return async (connection: Connection, input: PrivateEmailToolInput): Promise<unknown> => {
+  return async (connection: Connection, input: PrivateEmailProviderInput): Promise<unknown> => {
     if (connection.authMode !== 'password') throw new Error('EMAIL_AUTH_MODE_UNSUPPORTED');
     const jar = createRoundcubeCookieJar(deps.baseUrl);
     try {
@@ -45,6 +48,87 @@ export function createRoundcubePrivateReadProvider(deps: Dependencies) {
         { ...deps, jar, verifyIdentity },
       );
       const result = await deps.readSession({ ...jar, verifyIdentity }, input);
+      jar.updateCookies(result.setCookies);
+      await verifyIdentity();
+      return result.value;
+    } finally {
+      await jar.clearCookies();
+    }
+  };
+}
+
+type Draft = {
+  operationId: string;
+  to: string[];
+  cc: string[];
+  subject: string;
+  text: string;
+  previous?: { uid: number; uidValidity: number };
+  attachments?: FileSnapshot[];
+};
+
+type DraftDependencies = Omit<Dependencies, 'readSession'> & {
+  /** Must enforce Drafts folder, previous version and APPENDUID at the provider. */
+  saveSession: (
+    session: RoundcubeReadSession,
+    input: { mime: Buffer; reservation: PrivateDraftReservation; previous?: Draft['previous'] },
+    beforeDispatch: () => Promise<void>,
+    signal?: AbortSignal,
+  ) => Promise<{ value: unknown; setCookies: string[] }>;
+};
+
+/** A failed or ambiguous dispatch must remain reserved by the caller's journal. */
+export function createRoundcubePrivateDraftProvider(deps: DraftDependencies) {
+  return async (
+    connection: Connection,
+    draft: Draft,
+    beforeDispatch: () => Promise<void>,
+    reservation: PrivateDraftReservation,
+    signal?: AbortSignal,
+  ): Promise<unknown> => {
+    if (connection.authMode !== 'password') throw new Error('EMAIL_AUTH_MODE_UNSUPPORTED');
+    const mime = buildPrivateDraftMime({
+      from: connection.emailAddress,
+      to: draft.to,
+      cc: draft.cc,
+      subject: draft.subject,
+      text: draft.text,
+      operationId: draft.operationId,
+      ...(draft.attachments
+        ? {
+            attachments: draft.attachments.map(({ filename, contentType, content }) => ({
+              filename,
+              contentType,
+              content,
+            })),
+          }
+        : {}),
+    });
+    const jar = createRoundcubeCookieJar(deps.baseUrl);
+    const fetch = (url: URL, init: RequestInit) =>
+      deps.fetch(url, {
+        ...init,
+        signal:
+          signal && init.signal ? AbortSignal.any([signal, init.signal]) : (signal ?? init.signal),
+      });
+    const requestIdentity = createRoundcubeIdentityTransport({ ...deps, fetch });
+    try {
+      const verifyIdentity = () =>
+        verifyRoundcubeIdentity(connection.identity, {
+          ...jar,
+          requestIdentity,
+          maxAttempts: deps.maxIdentityAttempts,
+        });
+      await loginRoundcube(
+        { username: connection.identity.username, secret: connection.secret },
+        { ...deps, fetch, jar, verifyIdentity, signal },
+      );
+      const result = await deps.saveSession(
+        { ...jar, verifyIdentity },
+        { mime, reservation, ...(draft.previous ? { previous: draft.previous } : {}) },
+        beforeDispatch,
+        signal,
+      );
       jar.updateCookies(result.setCookies);
       await verifyIdentity();
       return result.value;

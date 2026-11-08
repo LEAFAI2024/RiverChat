@@ -4,6 +4,7 @@ const {
   resolveSender,
   copyToolApprovalAdmissionMetadata,
   resolveRunConversation,
+  restorePrivateEmailMemoryProtection,
   resolveAdmittedCodeEnvironmentDecision,
   createConcurrencyLimiter,
   loadSkillStates,
@@ -361,13 +362,22 @@ const initializeClientWithProvider = async ({
    *  read-only-memory roles that the runtime loader would then refuse to build.
    *  Agents (or the ephemeral memory badge) opt in per-agent via the `memory`
    *  marker on `tools`. */
-  const memoryAvailablePromise = resolveMemoryAvailability({
-    req,
-    enabledCapabilities,
-    memoryConfig: appConfig?.memory,
-    user: req.user,
-    getRoleByName: db.getRoleByName,
-  });
+  const memoryProtectionPromise =
+    req.user?.provider === 'leaf'
+      ? requestConversationPromise.then((conversation) =>
+          restorePrivateEmailMemoryProtection(req, conversation, db.isUnclassifiedConversation),
+        )
+      : undefined;
+  const memoryAvailablePromise = Promise.all([
+    memoryProtectionPromise,
+    resolveMemoryAvailability({
+      req,
+      enabledCapabilities,
+      memoryConfig: appConfig?.memory,
+      user: req.user,
+      getRoleByName: db.getRoleByName,
+    }),
+  ]).then(([, available]) => req.privateEmailContentRead !== true && available);
 
   const accessibleSkillIdsPromise = skillsCapabilityEnabled
     ? findAccessibleResources({

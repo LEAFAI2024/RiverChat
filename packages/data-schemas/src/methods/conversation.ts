@@ -48,13 +48,18 @@ import {
   refreshChatProjectStatsForUser,
   updateChatProjectLastConversationForUser,
 } from './chatProject';
+import {
+  SYSTEM_TENANT_ID,
+  getNativeTenantId,
+  getUserId,
+  runAsSystem,
+} from '~/config/tenantContext';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { normalizeWorkspaceUserId, workspaceMasterConversationId } from './workspace';
 import { isAgentFadingTier, isAgentFadingTierEntries } from '~/utils/fading';
 import { isCompactionSemanticIndexProjection } from '~/types/compaction';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
-import { getNativeTenantId } from '~/config/tenantContext';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { decrementTagCounts } from './conversationTag';
 import logger from '~/config/winston';
@@ -83,6 +88,8 @@ function stripActorCheckpointFields(record: Record<string, unknown>): void {
 const LANE_PRIVATE_FIELDS = ['laneGit', 'laneGitSeq', 'codeAttachmentEpoch'] as const;
 
 const WORKSPACE_PRIVATE_FIELDS = [
+  'privateEmailProtected',
+  'privateEmailAdmissionId',
   'workspaceRole',
   'workspaceDescription',
   'workspaceDescriptionRevision',
@@ -303,8 +310,47 @@ export type ConversationTitleState = Pick<
   'title' | 'titleSetByUser' | 'titleRevision'
 >;
 
+type PrivateEmailConversationScope = {
+  tenantId: string;
+  userId: string;
+  projectId: string;
+  conversationId: string;
+};
+
+export type PrivateEmailConversationCreateResult =
+  | { ok: true; shellId: string }
+  | { ok: false; code: 'DENIED' | 'CONFLICT' }
+  | { ok: false; code: 'INCOMPLETE'; shellId: string };
+
+type PrivateEmailConversationSnapshot = Pick<
+  IConversation,
+  | 'conversationId'
+  | 'user'
+  | 'tenantId'
+  | 'chatProjectId'
+  | 'privateEmailProtected'
+  | 'isTemporary'
+  | 'expiredAt'
+  | 'subagentThread'
+> & { workspaceRole: IConversation['workspaceRole'] | null };
+
 export interface ConversationMethods {
   getConvoFiles(conversationId: string): Promise<string[]>;
+  isUnclassifiedConversation(userId: string, conversationId: string): Promise<boolean>;
+  hasPrivateEmailConversationShare(userId: string, conversationId: string): Promise<boolean | null>;
+  getPrivateEmailConversationSnapshot(
+    userId: string,
+    conversationId: string,
+  ): Promise<PrivateEmailConversationSnapshot | null>;
+  protectPrivateEmailConversation(scope: PrivateEmailConversationScope): Promise<boolean>;
+  createPrivateEmailConversation(
+    scope: PrivateEmailConversationScope & {
+      endpoint: string;
+      interfaceConfig: NonNullable<AppConfig['interfaceConfig']>;
+      initialAgentId: string | null;
+      admissionId: string;
+    },
+  ): Promise<PrivateEmailConversationCreateResult>;
   searchConversation(
     conversationId: string,
     fieldsToSelect?: string | null,
@@ -456,6 +502,8 @@ export interface ConversationMethods {
     convoMap: Record<string, unknown>;
   }>;
   getConvo(user: string, conversationId: string): Promise<IConversation | null>;
+  /** Active share links for this owner; `null` means sharing status is unavailable. */
+  getSharedConversationIds(user: string): Promise<string[] | null>;
   getConvoTitleState(user: string, conversationId: string): Promise<ConversationTitleState | null>;
   getSubagentThreadForParent(input: {
     user: string;
@@ -568,7 +616,10 @@ export interface ConversationMethods {
     checkpoint: IAgentEventActorReconciliation['checkpoint'];
     expectedActionAdmitted?: boolean;
     resolution:
-      'checkpoint_verified' | 'action_compensated' | 'history_repaired' | 'invocation_abandoned';
+      | 'checkpoint_verified'
+      | 'action_compensated'
+      | 'history_repaired'
+      | 'invocation_abandoned';
   }): Promise<boolean>;
   clearAgentEventActorReconciliation(input: {
     user: string;
@@ -668,10 +719,8 @@ export interface ConversationMethods {
   archiveAllConvos(user: string): Promise<{ archivedCount: number }>;
 }
 
-export interface ConversationMethodDeps extends Pick<
-  MessageMethods,
-  'getMessages' | 'deleteMessages'
-> {
+export interface ConversationMethodDeps
+  extends Pick<MessageMethods, 'getMessages' | 'deleteMessages'> {
   searchMessages?: MessageMethods['searchMessages'];
   deleteAgentQueuedTurns?: (
     user: string,
@@ -692,6 +741,7 @@ export function createConversationMethods(
   deps?: ConversationMethodDeps,
 ): ConversationMethods {
   let legacyReceiptExpiryCursor: Types.ObjectId | undefined;
+  const privateEmailCreate = Symbol('privateEmailCreate');
 
   /**
    * Stamps a real assistant reply with a strictly increasing server value.
@@ -1713,7 +1763,10 @@ export function createConversationMethods(
     checkpoint: IAgentEventActorReconciliation['checkpoint'];
     expectedActionAdmitted?: boolean;
     resolution:
-      'checkpoint_verified' | 'action_compensated' | 'history_repaired' | 'invocation_abandoned';
+      | 'checkpoint_verified'
+      | 'action_compensated'
+      | 'history_repaired'
+      | 'invocation_abandoned';
   }): Promise<boolean> {
     if (input.checkpoint.threadId !== input.conversationId) {
       throw new Error('Event actor reconciliation changed its logical thread');
@@ -2016,7 +2069,8 @@ export function createConversationMethods(
     const cutoff = new Date(now.getTime() - AGENT_EVENT_ACTOR_RECEIPT_RETENTION_MS);
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const Delivery = mongoose.models.AgentTriggerDelivery as
-      Model<IAgentTriggerDeliveryDocument> | undefined;
+      | Model<IAgentTriggerDeliveryDocument>
+      | undefined;
     if (Delivery == null) {
       return 0;
     }
@@ -2461,6 +2515,7 @@ export function createConversationMethods(
       stampReply?: boolean;
       /** Durable messageId paired atomically with a reply stamp. */
       replyMessageId?: string;
+      [privateEmailCreate]?: { shellId: Types.ObjectId; admissionId: string };
     },
   ) {
     try {
@@ -2567,6 +2622,9 @@ export function createConversationMethods(
             chatProjectIdOnInsert = candidate;
           }
         }
+      }
+      if (metadata?.[privateEmailCreate] != null && !chatProjectIdOnInsert) {
+        throw new Error('PRIVATE_EMAIL_PROJECT_UNAVAILABLE');
       }
 
       if (newConversationId) {
@@ -2702,6 +2760,10 @@ export function createConversationMethods(
           : createdAtOnInsert;
         operation.$setOnInsert = {
           initial_agent_id: initialAgentId,
+          ...(metadata?.[privateEmailCreate] != null && {
+            privateEmailProtected: true,
+            privateEmailAdmissionId: metadata[privateEmailCreate].admissionId,
+          }),
           ...decisionOnInsert,
           ...retentionOnInsert,
           ...(chatProjectIdOnInsert ? { chatProjectId: chatProjectIdOnInsert } : {}),
@@ -2713,6 +2775,9 @@ export function createConversationMethods(
       const baseFilter = {
         conversationId,
         user: userId,
+        ...(metadata?.[privateEmailCreate] != null && {
+          _id: metadata[privateEmailCreate].shellId,
+        }),
         ...(isMaster
           ? { workspaceRole: 'master' }
           : update.isArchived === true && { workspaceRole: { $ne: 'master' } }),
@@ -2725,13 +2790,18 @@ export function createConversationMethods(
         filter: Record<string, unknown>,
         operation: Record<string, unknown>,
         upsert: boolean,
-      ) =>
-        Conversation.findOneAndUpdate(filter, operation, {
+      ) => {
+        const query = Conversation.findOneAndUpdate(filter, operation, {
           new: true,
           upsert,
           includeResultMetadata: true,
           ...timestampOptions,
-        }) as unknown as Promise<ConversationUpdateResult>;
+        });
+        if (metadata?.[privateEmailCreate] != null) {
+          query.select('+privateEmailProtected +privateEmailAdmissionId +initial_agent_id');
+        }
+        return query as unknown as Promise<ConversationUpdateResult>;
+      };
 
       let conversationResult: ConversationUpdateResult;
       if (update.isArchived === true) {
@@ -2961,6 +3031,7 @@ export function createConversationMethods(
 
       return conversation.toObject();
     } catch (error) {
+      if (metadata?.[privateEmailCreate] != null) throw error;
       logger.error('[saveConvo] Error saving conversation', error);
       if (metadata?.context) {
         logger.info(`[saveConvo] ${metadata.context}`);
@@ -4655,7 +4726,238 @@ export function createConversationMethods(
     }
   }
 
+  async function isUnclassifiedConversation(userId: string, conversationId: string) {
+    const rows = await mongoose.models.Conversation.find({ user: userId, conversationId })
+      .select('_id +privateEmailProtected')
+      .limit(2)
+      .lean<Pick<IConversation, 'privateEmailProtected'>[]>();
+    return rows.length === 1 && rows[0].privateEmailProtected !== true;
+  }
+
+  /** Legacy shares can lack tenantId; conservatively treat them as belonging to this tenant. */
+  async function hasPrivateEmailConversationShare(userId: string, conversationId: string) {
+    const tenantId = getNativeTenantId();
+    if (!tenantId || tenantId === SYSTEM_TENANT_ID || getUserId() !== userId || !conversationId)
+      return null;
+    const SharedLink = mongoose.models.SharedLink as Model<ISharedLink> | undefined;
+    if (!SharedLink) throw new Error('PRIVATE_EMAIL_SHARE_CHECK_UNAVAILABLE');
+    return (
+      (await runAsSystem(async () =>
+        SharedLink.exists({
+          user: userId,
+          conversationId,
+          $or: [{ tenantId }, { tenantId: null }, { tenantId: { $exists: false } }],
+        }),
+      )) !== null
+    );
+  }
+
+  /** Internal privacy check; unlike ordinary getConvo this explicitly selects the hidden marker. */
+  async function getPrivateEmailConversationSnapshot(userId: string, conversationId: string) {
+    const tenantId = getNativeTenantId();
+    if (!tenantId || tenantId === SYSTEM_TENANT_ID || getUserId() !== userId || !conversationId)
+      return null;
+    const conversation = await mongoose.models.Conversation.findOne({
+      user: userId,
+      tenantId,
+      conversationId,
+    })
+      .select({
+        _id: 0,
+        conversationId: 1,
+        user: 1,
+        tenantId: 1,
+        chatProjectId: 1,
+        isTemporary: 1,
+        expiredAt: 1,
+        subagentThread: 1,
+        privateEmailProtected: 1,
+        workspaceRole: 1,
+      })
+      .lean<
+        Pick<
+          IConversation,
+          | 'conversationId'
+          | 'user'
+          | 'tenantId'
+          | 'chatProjectId'
+          | 'privateEmailProtected'
+          | 'workspaceRole'
+          | 'isTemporary'
+          | 'expiredAt'
+          | 'subagentThread'
+        >
+      >();
+    return conversation
+      ? { ...conversation, workspaceRole: conversation.workspaceRole ?? null }
+      : null;
+  }
+
+  /**
+   * Caller must authorize the owner and Project and hold the generation claim. A matching empty
+   * shell is not an exclusive lock: job creation must fence the current claim before any content.
+   */
+  async function createPrivateEmailConversation({
+    tenantId,
+    userId,
+    projectId,
+    conversationId,
+    endpoint,
+    interfaceConfig,
+    initialAgentId,
+    admissionId,
+  }: PrivateEmailConversationScope & {
+    endpoint: string;
+    interfaceConfig: NonNullable<AppConfig['interfaceConfig']>;
+    initialAgentId: string | null;
+    admissionId: string;
+  }): Promise<PrivateEmailConversationCreateResult> {
+    if (
+      !tenantId ||
+      tenantId === SYSTEM_TENANT_ID ||
+      getNativeTenantId() !== tenantId ||
+      getUserId() !== userId ||
+      !userId ||
+      !conversationId ||
+      conversationId.trim() !== conversationId ||
+      !isValidObjectIdString(projectId) ||
+      endpoint !== 'agents' ||
+      !interfaceConfig ||
+      !/^[a-f0-9]{64}$/.test(admissionId) ||
+      isForcedTemporaryRetention(interfaceConfig.retentionMode) ||
+      (initialAgentId !== null && (typeof initialAgentId !== 'string' || !initialAgentId.trim())) ||
+      conversationId === workspaceMasterConversationId({ userId, tenantId })
+    )
+      return { ok: false, code: 'DENIED' };
+    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    if (
+      !(await ChatProject.exists({ _id: new mongoose.Types.ObjectId(projectId), user: userId }))
+    ) {
+      return { ok: false, code: 'DENIED' };
+    }
+    const Message = mongoose.models.Message as Model<IMessage> | undefined;
+    const SharedLink = mongoose.models.SharedLink as Model<ISharedLink> | undefined;
+    if (!Message || !SharedLink) throw new Error('PRIVATE_EMAIL_SOURCE_CHECK_UNAVAILABLE');
+    const hasExistingContent = async () => {
+      const source = {
+        user: userId,
+        conversationId,
+        $or: [{ tenantId }, { tenantId: null }, { tenantId: { $exists: false } }],
+      };
+      const [oldMessage, oldShare] = await Promise.all([
+        runAsSystem(async () => Message.exists(source)),
+        runAsSystem(async () => SharedLink.exists(source)),
+      ]);
+      return oldMessage != null || oldShare != null;
+    };
+    if (await hasExistingContent()) return { ok: false, code: 'CONFLICT' };
+    const shellId = new mongoose.Types.ObjectId();
+    const adoptEmptyShell = async (): Promise<PrivateEmailConversationCreateResult | null> => {
+      const existing = await mongoose.models.Conversation.findOne({
+        tenantId,
+        user: userId,
+        conversationId,
+      })
+        .select(
+          '+privateEmailProtected +privateEmailAdmissionId +initial_agent_id +workspaceAdmission',
+        )
+        .lean<IConversation>();
+      const expiration =
+        existing?.expiredAt == null ? null : new Date(existing.expiredAt).getTime();
+      if (
+        !existing ||
+        existing.privateEmailProtected !== true ||
+        existing.privateEmailAdmissionId !== admissionId ||
+        existing.chatProjectId !== projectId ||
+        existing.endpoint !== endpoint ||
+        (existing.initial_agent_id ?? null) !== initialAgentId ||
+        existing.isArchived === true ||
+        existing.isTemporary === true ||
+        existing.workspaceRole === 'master' ||
+        existing.workspaceAdmission != null ||
+        existing.subagentThread != null ||
+        (expiration !== null && (!Number.isFinite(expiration) || expiration <= Date.now())) ||
+        (existing.messages?.length ?? 0) !== 0 ||
+        (await hasExistingContent())
+      )
+        return null;
+      return { ok: true, shellId: String(existing._id) };
+    };
+    try {
+      const created = await saveConvo(
+        { userId, interfaceConfig },
+        { conversationId, endpoint, chatProjectId: projectId },
+        { initialAgentId, appendMessageIds: [], [privateEmailCreate]: { shellId, admissionId } },
+      );
+      if (await hasExistingContent()) {
+        return { ok: false, code: 'INCOMPLETE', shellId: shellId.toHexString() };
+      }
+      const valid =
+        created != null &&
+        !('message' in created) &&
+        created.user === userId &&
+        created.tenantId === tenantId &&
+        created.conversationId === conversationId &&
+        created.chatProjectId === projectId &&
+        created.endpoint === endpoint &&
+        created.privateEmailProtected === true &&
+        created.privateEmailAdmissionId === admissionId &&
+        (created.initial_agent_id ?? null) === initialAgentId &&
+        String(created._id) === shellId.toHexString();
+      return valid
+        ? { ok: true, shellId: shellId.toHexString() }
+        : { ok: false, code: 'INCOMPLETE', shellId: shellId.toHexString() };
+    } catch (error) {
+      let failureCause = error;
+      if (error && typeof error === 'object' && 'code' in error && error.code === 11000) {
+        try {
+          return (await adoptEmptyShell()) ?? { ok: false, code: 'CONFLICT' };
+        } catch (lookupError) {
+          failureCause = lookupError;
+        }
+      }
+      const failure = new Error('PRIVATE_EMAIL_CREATE_OUTCOME_UNCERTAIN');
+      Object.defineProperties(failure, {
+        shellId: { value: shellId.toHexString() },
+        cause: { value: failureCause },
+      });
+      throw failure;
+    }
+  }
+
+  async function protectPrivateEmailConversation({
+    tenantId,
+    userId,
+    projectId,
+    conversationId,
+  }: PrivateEmailConversationScope): Promise<boolean> {
+    if (!tenantId || !userId || !projectId || !conversationId) return false;
+    const result = await mongoose.models.Conversation.updateOne(
+      {
+        tenantId,
+        user: userId,
+        conversationId,
+        chatProjectId: projectId,
+        // A previously public turn may already be in flight to shared Memory.
+        // Only a conversation protected at creation can admit private Email.
+        privateEmailProtected: true,
+        isTemporary: { $ne: true },
+        subagentThread: null,
+        workspaceRole: { $ne: 'master' },
+        ...activeExpirationFilter<IConversation>(),
+      },
+      { $set: { privateEmailProtected: true } },
+      { timestamps: false },
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
   return {
+    isUnclassifiedConversation,
+    hasPrivateEmailConversationShare,
+    getPrivateEmailConversationSnapshot,
+    protectPrivateEmailConversation,
+    createPrivateEmailConversation,
     getConvoFiles,
     searchConversation,
     stampForcedRetention,
@@ -4675,6 +4977,7 @@ export function createConversationMethods(
     getConvosByCursor,
     getConvosQueried,
     getConvo,
+    getSharedConversationIds,
     getConvoTitleState,
     getSubagentThreadForParent,
     listSubagentThreadsForParent,

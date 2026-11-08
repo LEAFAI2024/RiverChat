@@ -1,7 +1,9 @@
-import type { PrivateEmailToolInput } from './input';
+import type { PrivateEmailProviderInput } from './input';
 import { parseRoundcubeBase } from './identityTransport';
-import { privateEmailReadSchema } from './input';
+import { privateEmailProviderInput } from './input';
 import { readBoundedUtf8 } from './response';
+
+export class RoundcubeSourceStaleError extends Error {}
 
 type Dependencies = {
   baseUrl: string;
@@ -21,7 +23,10 @@ export type RoundcubeReadResult = { value: unknown; setCookies: string[] };
 /** The host supplies a trusted endpoint and enforces network timeouts and upstream read limits. */
 export function createRoundcubeReadTransport(
   deps: Dependencies,
-): (session: RoundcubeReadSession, input: PrivateEmailToolInput) => Promise<RoundcubeReadResult> {
+): (
+  session: RoundcubeReadSession,
+  input: PrivateEmailProviderInput,
+) => Promise<RoundcubeReadResult> {
   const base = parseRoundcubeBase(deps.baseUrl);
   if (
     !Number.isSafeInteger(deps.maxBodyBytes) ||
@@ -33,10 +38,10 @@ export function createRoundcubeReadTransport(
   }
   return async (
     session: RoundcubeReadSession,
-    input: PrivateEmailToolInput,
+    input: PrivateEmailProviderInput,
   ): Promise<RoundcubeReadResult> => {
     const cookie = session.cookieHeader();
-    const parsed = privateEmailReadSchema.safeParse(input);
+    const parsed = privateEmailProviderInput.safeParse(input);
     if (
       !parsed.success ||
       typeof cookie !== 'string' ||
@@ -126,6 +131,15 @@ export function createRoundcubeReadTransport(
       body: JSON.stringify(parsed.data),
       redirect: 'manual',
     });
+    if (
+      input.operation === 'source' &&
+      !response.redirected &&
+      !response.headers.has('location') &&
+      response.status === 409
+    ) {
+      await response.body?.cancel();
+      throw new RoundcubeSourceStaleError('EMAIL_SOURCE_STALE');
+    }
     if (response.redirected || response.headers.has('location') || response.status !== 200) {
       await response.body?.cancel();
       throw new Error('EMAIL_READ_UNAVAILABLE');

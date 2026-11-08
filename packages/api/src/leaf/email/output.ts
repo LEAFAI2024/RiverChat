@@ -29,6 +29,7 @@ export function privateEmailEnvelope(
   ) {
     return null;
   }
+  if (input.includeSourceIdentity && typeof parsed.data.uidValidity !== 'string') return null;
   const data = parsed.data;
   const responseSha256 = createHash('sha256').update(JSON.stringify(data)).digest('hex');
   return {

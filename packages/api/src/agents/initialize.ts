@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { createNotebookModels, logger } from '@librechat/data-schemas';
-import { calculateMaxToolResultChars, Providers } from '@librechat/agents';
+import { calculateMaxToolResultChars, initializeModel, Providers } from '@librechat/agents';
 import {
   Tools,
   Constants,
@@ -127,19 +127,22 @@ import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
-import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
+import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { createWorkspaceTools, masterWorkspaceInstructions } from '../workspace/tools';
+import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { hasConsumedActionApproval } from '../actionGovernance/approval';
+import { createPrivateEmailRiskAssessor } from '../leaf/email/sendRisk';
 import { getLeafFeatureAuthorizer } from '../leaf/features/permissions';
 import { createLeafCommunityTools } from '../leaf/work/community-tools';
+import { privateEmailRiskModelOptions } from '../leaf/email/riskModel';
 import { bindLeafExecutionTools } from '../leaf/work/execution-tools';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
@@ -236,7 +239,9 @@ function assertResolvedSkillContentAllowed(
     return;
   }
 
-  const inspectionSession = createConfiguredContentInspector({ filters })?.createSession();
+  const inspectionSession = createConfiguredContentInspector({
+    filters,
+  })?.createSession();
   if (inspectionSession == null) {
     return;
   }
@@ -258,8 +263,14 @@ function assertResolvedSkillContentAllowed(
       ...(selected('frontmatter') && { frontmatter: skill.frontmatter }),
       ...((selected('file_name') || selected('file_text')) && {
         files: skill.files?.map((file) => ({
-          ...(selected('file_name') && { name: file?.name, filename: file?.filename }),
-          ...(selected('file_text') && { text: file?.text, content: file?.content }),
+          ...(selected('file_name') && {
+            name: file?.name,
+            filename: file?.filename,
+          }),
+          ...(selected('file_text') && {
+            text: file?.text,
+            content: file?.content,
+          }),
         })),
       }),
     };
@@ -2398,10 +2409,137 @@ export async function initializeAgent(
   }
 
   if (
+    isLeafRequest &&
+    isInitialAgent &&
+    req?.user != null &&
+    req.privateEmailContentRead === true &&
+    res != null
+  ) {
+    const emailPort = res.locals?.leafPrivateEmailMcpPort as
+      | import('../leaf/email/assistantTools').PrivateEmailAssistantPort
+      | undefined;
+    const privateProjectId = runtime.chatProjectContext?.projectId;
+    const leafScope = res.locals?.leafScope as { type?: unknown; groupIds?: unknown } | undefined;
+    const groupIds = leafScope?.groupIds;
+    if (
+      emailPort &&
+      typeof emailPort.authorizeRead === 'function' &&
+      typeof emailPort.protectConversation === 'function' &&
+      privateProjectId &&
+      leafScope?.type === 'single' &&
+      Array.isArray(groupIds) &&
+      groupIds.length === 1 &&
+      typeof groupIds[0] === 'string' &&
+      /^[1-9][0-9]*$/.test(groupIds[0]) &&
+      typeof conversationId === 'string' &&
+      conversationId.trim() !== ''
+    ) {
+      const groupId = groupIds[0];
+      const isGroupAllowed = async (scope: {
+        groupId: string;
+        projectId: string;
+        conversationId: string;
+      }) =>
+        scope.groupId === groupId &&
+        scope.projectId === privateProjectId &&
+        scope.conversationId === conversationId &&
+        (await emailPort.canUseContext(privateProjectId, conversationId)) === true &&
+        (await emailPort.protectConversation(privateProjectId, conversationId)) === true;
+      const [readAllowed, privateConversation, groupAllowed] = await Promise.all([
+        emailPort.authorizeRead().then(
+          () => true,
+          () => false,
+        ),
+        emailPort.canUseContext(privateProjectId, conversationId).catch(() => false),
+        isGroupAllowed({
+          groupId,
+          projectId: privateProjectId,
+          conversationId,
+        }).catch(() => false),
+      ]);
+      if (readAllowed && privateConversation && groupAllowed) {
+        const draftPort = res.locals?.leafPrivateEmailDraftMcpPort;
+        const validDraftPort =
+          draftPort &&
+          typeof draftPort.authorizeCreate === 'function' &&
+          typeof draftPort.resolveOperationId === 'function' &&
+          typeof draftPort.write === 'function'
+            ? draftPort
+            : undefined;
+        const draftCreateAllowed = validDraftPort
+          ? await validDraftPort.authorizeCreate().then(
+              () => true,
+              () => false,
+            )
+          : false;
+        const draftUpdateAllowed =
+          validDraftPort && typeof validDraftPort.authorizeUpdate === 'function'
+            ? await validDraftPort.authorizeUpdate().then(
+                () => true,
+                () => false,
+              )
+            : false;
+        const capabilityDraftPort = (() => {
+          if (!validDraftPort || (!draftCreateAllowed && !draftUpdateAllowed)) return undefined;
+          const { authorizeUpdate, ...baseDraftPort } = validDraftPort;
+          return {
+            ...baseDraftPort,
+            ...(draftUpdateAllowed && authorizeUpdate ? { authorizeUpdate } : {}),
+          };
+        })();
+        const sendFactory = res.locals?.leafPrivateEmailSendMcpPortFactory;
+        const sendPort =
+          typeof sendFactory === 'function'
+            ? sendFactory({
+                projectId: privateProjectId,
+                conversationId,
+                response: res,
+                assessContent: createPrivateEmailRiskAssessor({
+                  invoke: (messages, signal) =>
+                    initializeModel({
+                      provider: agent.provider,
+                      clientOptions: privateEmailRiskModelOptions(options.llmConfig),
+                    }).invoke(messages, { signal }),
+                }),
+              })
+            : undefined;
+        const sendAllowed =
+          sendPort &&
+          typeof sendPort.authorize === 'function' &&
+          typeof sendPort.send === 'function' &&
+          (await sendPort.authorize().then(
+            () => true,
+            () => false,
+          ));
+        const emailCapabilities = createPrivateEmailCapabilities({
+          port: emailPort,
+          projectId: privateProjectId,
+          conversationId,
+          groupId,
+          maxResultChars: maxToolResultCharsResolved,
+          isGroupAllowed,
+          ...(capabilityDraftPort ? { draftPort: capabilityDraftPort, draftCreateAllowed } : {}),
+          ...(sendAllowed && sendPort ? { sendPort } : {}),
+        });
+        const resolvers =
+          res.locals?.leafCapabilityResolvers instanceof Map
+            ? res.locals.leafCapabilityResolvers
+            : new Map<string, unknown>();
+        if (res.locals?.leafCapabilityResolvers !== resolvers) {
+          res.locals.leafCapabilityResolvers = resolvers;
+        }
+        for (const [id, resolver] of emailCapabilities.resolvers) resolvers.set(id, resolver);
+        structuredTools.push(...emailCapabilities.tools);
+      }
+    }
+  }
+
+  if (
     isInitialAgent &&
     res != null &&
     params.memoryAvailable === true &&
-    params.tencentMemoryRuntime
+    params.tencentMemoryRuntime &&
+    req?.privateEmailContentRead !== true
   ) {
     const memorySettings = appConfig?.memory?.tencent;
     const memoryTools = createTencentMemoryTools({
@@ -2594,7 +2732,8 @@ export async function initializeAgent(
    * per-agent opt-in. The runtime instances are created in the tool service.
    */
   const agentRequestsMemory = (agent.tools ?? []).includes(Tools.memory);
-  const inlineMemoryRegistered = params.memoryAvailable === true && agentRequestsMemory;
+  const inlineMemoryRegistered =
+    params.memoryAvailable === true && req?.privateEmailContentRead !== true && agentRequestsMemory;
   if (inlineMemoryRegistered) {
     const memoryResult = registerMemoryTools({
       toolRegistry,
@@ -2756,7 +2895,9 @@ export async function initializeAgent(
     tools = structuredTools.concat(providerTools as GenericTool[]);
   }
 
-  agent.model_parameters = { ...options.llmConfig } as Agent['model_parameters'];
+  agent.model_parameters = {
+    ...options.llmConfig,
+  } as Agent['model_parameters'];
   if (options.configOptions) {
     (agent.model_parameters as Record<string, unknown>).configuration = options.configOptions;
   }
@@ -2944,7 +3085,10 @@ export async function initializeAgent(
   const finalizeAttachments = (files: Array<TFile | undefined> | undefined): IMongoFile[] => {
     const hydrated = toMongoFiles(files);
     return consumersChanged
-      ? applyTurnDelivery(hydrated, { routing: deliveryRouting, consumers: fileConsumers })
+      ? applyTurnDelivery(hydrated, {
+          routing: deliveryRouting,
+          consumers: fileConsumers,
+        })
       : hydrated;
   };
   const finalAttachments = finalizeAttachments(primedAttachments);

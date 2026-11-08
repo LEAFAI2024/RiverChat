@@ -6,6 +6,8 @@ class riverchat_identity extends rcube_plugin
     const EMAIL_PAGE_SIZE = 50;
     const EMAIL_BODY_MAX_BYTES = 16384;
     const EMAIL_ATTACHMENT_LIMIT = 20;
+    const EMAIL_MIME_PART_LIMIT = 256;
+    const EMAIL_BODY_FETCH_LIMIT = 16;
 
     public function init()
     {
@@ -50,10 +52,15 @@ class riverchat_identity extends rcube_plugin
         } elseif ($request['operation'] === 'list') {
             $shapeValid = count($request) === 2 && isset($request['folder']) && is_string($request['folder']);
         } elseif ($request['operation'] === 'search') {
-            $shapeValid = count($request) === 3 && isset($request['folder'], $request['query'])
+            $withIdentity = count($request) === 4 && ($request['includeSourceIdentity'] ?? null) === true;
+            $shapeValid = (count($request) === 3 || $withIdentity) && isset($request['folder'], $request['query'])
                 && is_string($request['folder']) && is_string($request['query']);
-        } elseif ($request['operation'] === 'read') {
-            $shapeValid = count($request) === 3 && isset($request['folder'], $request['uid'])
+        } elseif (in_array($request['operation'], ['read', 'source'], true)) {
+            $sourceRead = $request['operation'] === 'source';
+            $shapeValid = count($request) === ($sourceRead ? 4 : 3)
+                && (!$sourceRead || (is_string($request['uidValidity'] ?? null)
+                    && preg_match('/^[1-9][0-9]{0,9}$/D', $request['uidValidity'])))
+                && isset($request['folder'], $request['uid'])
                 && is_string($request['folder']) && is_string($request['uid'])
                 && preg_match('/^[1-9][0-9]{0,9}$/D', $request['uid']);
         }
@@ -72,7 +79,7 @@ class riverchat_identity extends rcube_plugin
                 $this->respond(200, ['folders' => $folders]);
                 return;
             }
-            if (in_array($request['operation'], ['list', 'search', 'read'], true)) {
+            if (in_array($request['operation'], ['list', 'search', 'read', 'source'], true)) {
                 $folder = $request['folder'] ?? null;
                 if (!is_string($folder) || !in_array($folder, $folders, true)) {
                     throw new InvalidArgumentException('EMAIL_FOLDER_INVALID');
@@ -86,15 +93,16 @@ class riverchat_identity extends rcube_plugin
                     ]);
                     return;
                 }
-                if ($request['operation'] === 'search' && count($request) === 3
-                    && isset($request['query']) && is_string($request['query'])
-                ) {
+                if ($request['operation'] === 'search') {
                     $query = trim($request['query']);
                     if ($query === '' || strlen($query) > 512 || !preg_match('//u', $query)
                         || preg_match('/[\x00-\x1f\x7f]/', $query)
                     ) {
                         throw new InvalidArgumentException('EMAIL_QUERY_INVALID');
                     }
+                    $uidValidity = ($request['includeSourceIdentity'] ?? false) === true
+                        ? $this->sourceUidValidity($storage, $folder)
+                        : null;
                     $quoted = $this->quoteImapSearch($query);
                     $result = $storage->search(
                         $folder,
@@ -106,34 +114,57 @@ class riverchat_identity extends rcube_plugin
                         throw new RuntimeException('IMAP search unavailable');
                     }
                     $headers = $storage->list_messages($folder, 1, 'date', 'DESC', self::EMAIL_PAGE_SIZE);
-                    $this->respond(200, [
+                    $payload = [
                         'messages' => $this->serializeHeaders($headers),
                         'truncated' => $result->count() > self::EMAIL_PAGE_SIZE,
-                    ]);
+                    ];
+                    if ($uidValidity !== null) {
+                        if ($uidValidity !== $this->sourceUidValidity($storage, $folder)) {
+                            throw new RuntimeException('IMAP folder identity changed');
+                        }
+                        $payload['uidValidity'] = $uidValidity;
+                    }
+                    $this->respond(200, $payload);
                     return;
                 }
-                if ($request['operation'] === 'read' && count($request) === 3
-                    && isset($request['uid']) && is_string($request['uid'])
-                    && preg_match('/^[1-9][0-9]{0,9}$/D', $request['uid'])
-                ) {
-                    $message = $storage->get_message((int) $request['uid'], $folder);
-                    if (!is_object($message)) {
+                if (in_array($request['operation'], ['read', 'source'], true)) {
+                    $uidValidity = $request['operation'] === 'source'
+                        ? $this->sourceUidValidity($storage, $folder)
+                        : null;
+                    if ($uidValidity !== null && $uidValidity !== $request['uidValidity']) {
+                        $this->respond(409, ['code' => 'EMAIL_SOURCE_STALE']);
+                        return;
+                    }
+                    $message = new rcube_message($request['uid'], $folder);
+                    if (!is_object($message->headers)) {
                         throw new RuntimeException('IMAP message unavailable');
                     }
-                    $header = $this->serializeHeader($message);
+                    $header = $this->serializeHeader($message->headers);
                     if ($header['uid'] !== $request['uid']) {
                         throw new InvalidArgumentException('EMAIL_MESSAGE_NOT_FOUND');
                     }
                     [$body, $bodyTruncated, $bodyUnavailable] = $this->messageBody($message);
                     [$attachments, $attachmentsTruncated] = $this->messageAttachments($message);
-                    $this->respond(200, [
+                    if ($uidValidity !== null && $uidValidity !== $this->sourceUidValidity($storage, $folder)) {
+                        throw new RuntimeException('IMAP folder identity changed');
+                    }
+                    $payload = [
                         'message' => $header,
                         'body' => $body,
                         'bodyTruncated' => $bodyTruncated,
                         'bodyUnavailable' => $bodyUnavailable,
                         'attachments' => $attachments,
                         'attachmentsTruncated' => $attachmentsTruncated,
-                    ]);
+                    ];
+                    if ($uidValidity !== null) {
+                        $payload['uidValidity'] = $uidValidity;
+                        $messageId = $message->headers->messageID ?? null;
+                        if (is_string($messageId) && strlen($messageId) <= 254
+                            && preg_match('/^<[A-Za-z0-9.!#$%&\x27*+\-\/=?^_`{|}~]+@[A-Za-z0-9.-]+>$/D', $messageId)) {
+                            $payload['messageId'] = $messageId;
+                        }
+                    }
+                    $this->respond(200, $payload);
                     return;
                 }
             }
@@ -145,6 +176,19 @@ class riverchat_identity extends rcube_plugin
             }
             $this->respond(502, ['code' => 'EMAIL_READ_FAILED']);
         }
+    }
+
+    private function sourceUidValidity($storage, $folder): string
+    {
+        $status = $storage->conn->status($folder, ['UIDVALIDITY']);
+        $validity = $status['UIDVALIDITY'] ?? null;
+        if ((!is_int($validity) && !is_string($validity))
+            || !preg_match('/^[1-9][0-9]{0,9}$/D', (string) $validity)
+            || (float) $validity > 4294967295
+        ) {
+            throw new RuntimeException('IMAP folder identity unavailable');
+        }
+        return (string) $validity;
     }
 
     protected function mailFolders($storage)
@@ -186,7 +230,8 @@ class riverchat_identity extends rcube_plugin
             throw new RuntimeException('IMAP message header unavailable');
         }
         $uid = $header->uid ?? null;
-        if (!(is_int($uid) || is_string($uid)) || !preg_match('/^[1-9][0-9]{0,9}$/D', (string) $uid)) {
+        if (!(is_int($uid) || is_string($uid)) || !preg_match('/^[1-9][0-9]{0,9}$/D', (string) $uid)
+            || (float) $uid > 4294967295) {
             throw new RuntimeException('IMAP message UID unavailable');
         }
         $read = static function ($name) use ($header) {
@@ -235,23 +280,38 @@ class riverchat_identity extends rcube_plugin
     protected function messageBody($message)
     {
         $parts = is_array($message->mime_parts ?? null) ? $message->mime_parts : [];
+        if (count($parts) > self::EMAIL_MIME_PART_LIMIT) {
+            throw new RuntimeException('IMAP message has too many MIME parts');
+        }
         $plain = null;
         $html = null;
+        $fetches = 0;
         foreach ($parts as $id => $part) {
             if (!is_object($part) || !empty($part->filename) || !method_exists($message, 'get_part_body')) continue;
             $type = strtolower((string) ($part->mimetype ?? ''));
             if ($type !== 'text/plain' && $type !== 'text/html') continue;
+            if ($type === 'text/html' && $html !== null) continue;
+            if (++$fetches > self::EMAIL_BODY_FETCH_LIMIT) {
+                throw new RuntimeException('IMAP message body fetch limit exceeded');
+            }
             $body = $message->get_part_body((string) $id, false, self::EMAIL_BODY_MAX_BYTES + 1);
             if (!is_string($body)) continue;
-            if ($type === 'text/plain' && $plain === null) $plain = $body;
+            if (strlen($body) > self::EMAIL_BODY_MAX_BYTES + 1) {
+                throw new RuntimeException('IMAP message body exceeded requested limit');
+            }
+            if ($type === 'text/plain') {
+                $plain = $body;
+                break;
+            }
             if ($type === 'text/html' && $html === null) $html = $body;
         }
         $body = $plain ?? $html;
         if (!is_string($body)) return ['', false, true];
+        $truncated = strlen($body) > self::EMAIL_BODY_MAX_BYTES;
         if ($plain === null) {
             $body = html_entity_decode(strip_tags($body), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         }
-        $truncated = strlen($body) > self::EMAIL_BODY_MAX_BYTES;
+        $truncated = $truncated || strlen($body) > self::EMAIL_BODY_MAX_BYTES;
         $body = $this->safeText(substr($body, 0, self::EMAIL_BODY_MAX_BYTES), self::EMAIL_BODY_MAX_BYTES);
         return [$body, $truncated, false];
     }

@@ -22,6 +22,7 @@ const mockCanAccessSharedLink = jest.fn((req, _res, next) => {
 });
 const mockGetAppConfig = jest.fn();
 const mockPrepareResultToolCallPreviews = jest.fn(() => async (result) => result);
+const mockRevalidateSharedFile = jest.fn((_req, _res, next) => next());
 const mockShareIpLimiter = jest.fn((_req, _res, next) => next());
 const mockShareUserLimiter = jest.fn((_req, _res, next) => next());
 const mockParseSharedLinksPageSize = jest.fn(() => 10);
@@ -103,6 +104,16 @@ jest.mock('@librechat/api', () => ({
   isValidSharedLinksCursor: (...args) => mockIsValidSharedLinksCursor(...args),
   buildShareFileEtag: (file) =>
     `"share-${file.file_id}-${file.previewRevision ?? 0}-${file.bytes ?? 0}-${file.filepath ?? ''}"`,
+  createSharedFileRevalidationMiddleware: jest.fn(
+    () =>
+      (...args) =>
+        mockRevalidateSharedFile(...args),
+  ),
+  createSharedLinkAccessMiddleware: jest.fn(
+    () =>
+      (...args) =>
+        mockCanAccessSharedLink(...args),
+  ),
   MAX_SHARED_LINK_SEARCH_LENGTH: 256,
   createSharedLangfuseSessionResolver: jest.fn(
     () =>
@@ -1631,6 +1642,38 @@ describe('share-scoped file routes', () => {
     expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), '/images/owner/pic.png');
     expect(backfillSharedLinkFiles).not.toHaveBeenCalled();
   });
+
+  it.each(['', '/download', '/preview'])(
+    'does not serve file%s when final revalidation rejects access',
+    async (suffix) => {
+      getSharedLinkFile.mockResolvedValue({
+        file: { file_id: 'file-1', source: 'local', filepath: '/synthetic' },
+        hasSnapshots: true,
+      });
+      mockRevalidateSharedFile.mockImplementationOnce((_req, res) =>
+        res.status(404).json({ message: 'File not found in shared link' }),
+      );
+      const response = await request(buildApp()).get(`/api/share/share-123/files/file-1${suffix}`);
+      expect(response.status).toBe(404);
+      expect(mockGetStrategyFunctions).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['', '/download', '/preview'])(
+    'does not serve file%s if viewer access is revoked after lookup',
+    async (suffix) => {
+      getSharedLinkFile.mockResolvedValue({
+        file: { file_id: 'file-1', source: 'local', filepath: '/synthetic' },
+        hasSnapshots: true,
+      });
+      mockCanAccessSharedLink
+        .mockImplementationOnce((_req, _res, next) => next())
+        .mockImplementationOnce((_req, res) => res.status(403).json({ message: 'Access denied' }));
+      const response = await request(buildApp()).get(`/api/share/share-123/files/file-1${suffix}`);
+      expect(response.status).toBe(403);
+      expect(mockGetStrategyFunctions).not.toHaveBeenCalled();
+    },
+  );
 
   it('requires revalidation so a revoked link cannot be served from cache', async () => {
     const getDownloadStream = jest.fn(async () => Readable.from(['file-bytes']));

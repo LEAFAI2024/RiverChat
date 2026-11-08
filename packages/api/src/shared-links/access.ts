@@ -4,6 +4,7 @@ import {
   runAsSystem,
   tenantStorage,
   activeExpirationFilter,
+  createMethods,
 } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction } from 'express';
 import type { IUser } from '@librechat/data-schemas';
@@ -33,6 +34,8 @@ interface SharedLinkAccessRequest extends Request {
 export interface SharedLinkAccessDeps {
   mongoose: typeof import('mongoose');
   aclService?: AccessControlService;
+  /** Final file access checks must not reuse request role or group-membership cache. */
+  freshPrincipals?: boolean;
 }
 
 function isAutoMigrateEnabled(): boolean {
@@ -43,7 +46,8 @@ function isAutoMigrateEnabled(): boolean {
 
 export function createSharedLinkAccessMiddleware(deps: SharedLinkAccessDeps) {
   const { mongoose: mg } = deps;
-  const aclService = deps.aclService ?? new AccessControlService(mg);
+  const freshMethods = deps.freshPrincipals ? createMethods(mg) : undefined;
+  const aclService = deps.aclService ?? new AccessControlService(mg, freshMethods);
 
   async function hasPublicViewPermission(resourceId: string): Promise<boolean> {
     return aclService.hasPublicAccess({
@@ -149,16 +153,60 @@ export function createSharedLinkAccessMiddleware(deps: SharedLinkAccessDeps) {
         return;
       }
 
-      const hasAccess = await aclService.checkPermission({
-        userId,
-        // Trust the viewer's role only for a same-tenant view, comparing the share
-        // tenant to the user's own tenantId (the ALS context is absent on cookie-auth
-        // file requests). null suppresses the ROLE principal for cross-tenant views.
-        role: rawShare.tenantId === user.tenantId ? user.role : null,
-        resourceType: ResourceType.SHARED_LINK,
-        resourceId,
-        requiredPermission: PermissionBits.VIEW,
-      });
+      let currentRole = user.role;
+      let currentTenantId = user.tenantId;
+      let currentSourceId: string | null | undefined;
+      if (deps.freshPrincipals) {
+        const User = mg.models.User as Model<IUser>;
+        let currentUser: Pick<IUser, 'role' | 'tenantId' | 'idOnTheSource'> | null;
+        try {
+          currentUser = await runAsSystem(async () =>
+            User.findById(userId)
+              .select('role tenantId idOnTheSource')
+              .lean<Pick<IUser, 'role' | 'tenantId' | 'idOnTheSource'>>(),
+          );
+        } catch {
+          res.status(503).json({ message: 'Shared file access is temporarily unavailable' });
+          return;
+        }
+        if (!currentUser) {
+          res.status(403).end();
+          return;
+        }
+        currentRole = currentUser.role;
+        currentTenantId = currentUser.tenantId;
+        currentSourceId = currentUser.idOnTheSource ?? null;
+      }
+
+      // Suppress ROLE principals for cross-tenant views.
+      const role = rawShare.tenantId === currentTenantId ? currentRole : null;
+      let hasAccess: boolean;
+      if (freshMethods) {
+        try {
+          const principals = await freshMethods.getUserPrincipals({
+            userId,
+            role,
+            idOnTheSource: currentSourceId ?? null,
+          });
+          hasAccess = await freshMethods.hasPermission(
+            principals,
+            ResourceType.SHARED_LINK,
+            resourceId,
+            PermissionBits.VIEW,
+          );
+        } catch {
+          res.status(503).json({ message: 'Shared file access is temporarily unavailable' });
+          return;
+        }
+      } else {
+        hasAccess = await aclService.checkPermission({
+          userId,
+          role,
+          resourceType: ResourceType.SHARED_LINK,
+          resourceId,
+          requiredPermission: PermissionBits.VIEW,
+        });
+      }
 
       if (!hasAccess) {
         res.status(403).end();

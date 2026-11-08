@@ -15,7 +15,16 @@ type Dependencies = {
   verifyIdentity: () => Promise<void>;
   maxBodyBytes: number;
   maxCookieHeaderBytes: number;
+  signal?: AbortSignal;
 };
+
+function isCancelled(error: unknown, signal?: AbortSignal): boolean {
+  return (
+    signal?.aborted === true &&
+    (error instanceof Error || error instanceof DOMException) &&
+    error.name === 'AbortError'
+  );
+}
 
 const safeCodes = new Set([
   'EMAIL_LOGIN_CONFIGURATION_INVALID',
@@ -161,6 +170,7 @@ export async function loginRoundcube(
     try {
       await deps.verifyIdentity();
     } catch (error) {
+      if (isCancelled(error, deps.signal)) throw error;
       if (error instanceof Error && error.message === 'EMAIL_IDENTITY_MISMATCH') {
         throw new Error('EMAIL_LOGIN_IDENTITY_MISMATCH');
       }
@@ -176,6 +186,7 @@ export async function loginRoundcube(
     } catch {
       throw new Error('EMAIL_LOGIN_SESSION_CLEANUP_FAILED');
     }
+    if (isCancelled(error, deps.signal)) throw error;
     throw new Error(code);
   }
 }

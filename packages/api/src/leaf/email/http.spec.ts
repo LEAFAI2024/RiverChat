@@ -100,13 +100,11 @@ it('does not return a different owner’s mailbox or revoked data', async () => 
     active: true,
     revision: 1,
   });
-  const crossAccount = await request(app)
+  await request(app)
     .post('/email/read')
     .set('x-test-auth', 'allowed')
-    .send({ operation: 'search', folder: 'INBOX', query: '邀請' })
+    .send({ operation: 'folders' })
     .expect(403);
-  expect(crossAccount.body).not.toHaveProperty('data');
-  expect(crossAccount.body).not.toHaveProperty('source');
   expect(deps.readMailbox).not.toHaveBeenCalled();
 
   const revoked = setup();

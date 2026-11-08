@@ -20,11 +20,14 @@ class test_identity extends riverchat_identity
     public $input = '{"operation":"folders"}';
     protected function respond($status, $body) { $this->response = [$status, $body]; }
     protected function readInput() { return $this->input; }
+    public function inspectBody($message) { return $this->messageBody($message); }
+    public function inspectHeader($header) { return $this->serializeHeader($header); }
 }
 
 class synthetic_header
 {
     public $uid = 7;
+    public $messageID = '<synthetic-source@example.test>';
     public $size = 128;
     public $flags = ['SEEN'];
     public function get($name) {
@@ -38,17 +41,24 @@ class synthetic_header
     }
 }
 
-class synthetic_message extends synthetic_header
+class rcube_message
 {
+    public $headers;
     public $mime_parts;
     public $attachments;
-    public function __construct() {
+    private $folder;
+    public function __construct($uid, $folder) {
+        $this->folder = $folder;
+        $this->headers = rcmail::get_instance()->get_storage()->get_message($uid, $folder);
         $this->mime_parts = ['1' => (object) ['mimetype' => 'text/plain', 'filename' => '']];
         $this->attachments = [(object) [
             'filename' => 'brief.pdf', 'mimetype' => 'application/pdf', 'size' => 42,
         ]];
     }
-    public function get_part_body($part, $formatted, $max_bytes) { return 'Synthetic message body'; }
+    public function get_part_body($part, $formatted, $max_bytes) {
+        $storage = rcmail::get_instance()->get_storage();
+        return $storage->messageBodies[$this->folder] ?? 'Synthetic message body';
+    }
 }
 
 function check($condition, $message)
@@ -75,6 +85,60 @@ function instance($auth = true)
 }
 
 $plugin = new test_identity();
+$header = new synthetic_header();
+$header->uid = '4294967295';
+check($plugin->inspectHeader($header)['uid'] === '4294967295', 'maximum UID rejected');
+$header->uid = '4294967296';
+try {
+    $plugin->inspectHeader($header);
+    throw new RuntimeException('out-of-range UID accepted');
+} catch (RuntimeException $error) {
+    check($error->getMessage() === 'IMAP message UID unavailable', 'unexpected UID error');
+}
+$bodyFixture = new class {
+    public $mime_parts = [];
+    public $calls = [];
+    public $responses = [];
+    public function get_part_body($id, $formatted, $limit) {
+        $this->calls[] = $id;
+        return $this->responses[$id] ?? false;
+    }
+};
+$bodyFixture->mime_parts = array_fill(0, 100, (object) ['mimetype' => 'text/html']);
+$bodyFixture->mime_parts[] = (object) ['mimetype' => 'text/plain'];
+$bodyFixture->responses = [0 => '<b>html</b>', 100 => 'plain'];
+check($plugin->inspectBody($bodyFixture) === ['plain', false, false]
+    && count($bodyFixture->calls) === 2, 'duplicate HTML parts caused repeated body fetches');
+$bodyFixture->mime_parts = array_fill(0, 257, (object) ['mimetype' => 'text/plain']);
+try {
+    $plugin->inspectBody($bodyFixture);
+    throw new RuntimeException('too many parts were accepted');
+} catch (RuntimeException $error) {
+    check($error->getMessage() === 'IMAP message has too many MIME parts', 'unexpected part limit result');
+}
+$bodyFixture->mime_parts = array_fill(0, 17, (object) ['mimetype' => 'text/plain']);
+$bodyFixture->responses = [];
+$bodyFixture->calls = [];
+try {
+    $plugin->inspectBody($bodyFixture);
+    throw new RuntimeException('too many body fetches were accepted');
+} catch (RuntimeException $error) {
+    check($error->getMessage() === 'IMAP message body fetch limit exceeded'
+        && count($bodyFixture->calls) === 16, 'body fetch limit failed');
+}
+$bodyFixture->mime_parts = [(object) ['mimetype' => 'text/plain']];
+$bodyFixture->responses = [0 => str_repeat('a', 16386)];
+try {
+    $plugin->inspectBody($bodyFixture);
+    throw new RuntimeException('oversized provider body was accepted');
+} catch (RuntimeException $error) {
+    check($error->getMessage() === 'IMAP message body exceeded requested limit', 'provider limit failed');
+}
+$bodyFixture->mime_parts = [(object) ['mimetype' => 'text/html']];
+$bodyFixture->responses = [0 => str_repeat('<b></b>', 2340) . 'xx<b>'];
+check(strlen($bodyFixture->responses[0]) === 16385, 'invalid HTML truncation fixture');
+$htmlBody = $plugin->inspectBody($bodyFixture);
+check($htmlBody[1] === true && $htmlBody[2] === false, 'truncated HTML was marked complete');
 $plugin->init();
 check($plugin->registered === ['plugin.riverchat_identity', 'plugin.riverchat_read_token', 'plugin.riverchat_email_read'], 'actions were not registered');
 $_SERVER['REQUEST_METHOD'] = 'GET';
@@ -125,9 +189,17 @@ rcmail::$instance->storage = new class {
     public $conn;
     public $message = null;
     public $searchCriteria = null;
+    public $searchCharset = null;
+    public $messageBodies = [];
+    public $lastFolder = null;
     public function __construct() { $this->conn = new class {
         public $result = ['INBOX'];
+        public $validity = [13, 13];
         public function listMailboxes($root, $pattern) { return $this->result; }
+        public function status($folder, $items) {
+            check(in_array($folder, ['INBOX', 'Archive'], true) && $items === ['UIDVALIDITY'], 'wrong source identity request');
+            return ['UIDVALIDITY' => array_shift($this->validity)];
+        }
     }; }
     public function check_connection() { return true; }
     public function list_messages($folder, $page, $sort, $order, $limit) {
@@ -135,9 +207,10 @@ rcmail::$instance->storage = new class {
     }
     public function search($folder, $criteria, $charset, $sort) {
         $this->searchCriteria = $criteria;
+        $this->searchCharset = $charset;
         return new class { public function count() { return 51; } };
     }
-    public function get_message($uid, $folder) { return $this->message; }
+    public function get_message($uid, $folder) { $this->lastFolder = $folder; return $this->message; }
 };
 $_SERVER['HTTP_X_ROUNDCUBE_REQUEST'] = 'wrong';
 $plugin->readEmail();
@@ -156,15 +229,52 @@ $plugin->readEmail();
 check($plugin->response[0] === 200 && $plugin->response[1]['truncated'] === true
     && $plugin->response[1]['messages'][0]['subject'] === 'Synthetic subject'
     && strpos(rcmail::$instance->storage->searchCriteria, '\\"') !== false, 'bounded search shape failed');
-rcmail::$instance->storage->message = new synthetic_message();
+$plugin->input = json_encode(['operation' => 'search', 'folder' => 'INBOX', 'query' => '邀請']);
+$plugin->readEmail();
+check($plugin->response[0] === 200
+    && rcmail::$instance->storage->searchCharset === 'UTF-8'
+    && substr_count(rcmail::$instance->storage->searchCriteria, '邀請') === 3, 'UTF-8 search criteria changed');
+$plugin->input = json_encode([
+    'operation' => 'search', 'folder' => 'INBOX', 'query' => '邀請', 'includeSourceIdentity' => true,
+]);
+$plugin->readEmail();
+check($plugin->response[0] === 200 && $plugin->response[1]['uidValidity'] === '13', 'search source epoch missing');
+rcmail::$instance->storage->conn->validity = [13, 13];
+rcmail::$instance->storage->message = new synthetic_header();
 $plugin->input = '{"operation":"read","folder":"INBOX","uid":"7"}';
 $plugin->readEmail();
 check($plugin->response[0] === 200 && $plugin->response[1]['body'] === 'Synthetic message body'
     && $plugin->response[1]['bodyUnavailable'] === false
     && $plugin->response[1]['attachments'][0]['filename'] === 'brief.pdf', 'real message body shape failed');
+$plugin->input = '{"operation":"source","folder":"INBOX","uid":"7","uidValidity":"13"}';
+$plugin->readEmail();
+check($plugin->response[0] === 200 && $plugin->response[1]['uidValidity'] === '13'
+    && $plugin->response[1]['messageId'] === '<synthetic-source@example.test>', 'source identity missing');
+rcmail::$instance->storage->message->messageID = "<synthetic-source@example.test>\r\nBcc: other@example.test";
+rcmail::$instance->storage->conn->validity = [13, 13];
+$plugin->readEmail();
+check($plugin->response[0] === 200 && !array_key_exists('messageId', $plugin->response[1]), 'unsafe reply header exposed');
+rcmail::$instance->storage->message->messageID = '<synthetic-source@example.test>';
+rcmail::$instance->storage->conn->validity = [12];
+$plugin->readEmail();
+check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'reused UID accepted');
+rcmail::$instance->storage->conn->validity = [13, 14];
+$plugin->readEmail();
+check($plugin->response === [502, ['code' => 'EMAIL_READ_FAILED']], 'changed folder identity accepted');
 $plugin->input = '{"operation":"list","folder":"Archive"}';
 $plugin->readEmail();
 check($plugin->response === [400, ['code' => 'EMAIL_FOLDER_INVALID']], 'unlisted folder accepted');
+rcmail::$instance->storage->conn->result = ['INBOX', 'Archive'];
+rcmail::$instance->storage->messageBodies = ['INBOX' => 'Inbox message', 'Archive' => 'Archive message'];
+foreach (['INBOX' => 'Inbox message', 'Archive' => 'Archive message'] as $folder => $expectedBody) {
+    rcmail::$instance->storage->conn->validity = [13, 13];
+    $plugin->input = json_encode(['operation' => 'source', 'folder' => $folder, 'uid' => '7', 'uidValidity' => '13']);
+    $plugin->readEmail();
+    check($plugin->response[0] === 200 && $plugin->response[1]['message']['uid'] === '7'
+        && $plugin->response[1]['body'] === $expectedBody && rcmail::$instance->storage->lastFolder === $folder,
+        'same UID returned the wrong folder message');
+}
+$plugin->input = '{"operation":"list","folder":"Archive"}';
 rcmail::$instance->storage->conn->result = false;
 $plugin->readEmail();
 check($plugin->response === [502, ['code' => 'EMAIL_READ_FAILED']], 'IMAP failure reported as empty folders');
@@ -172,4 +282,4 @@ $plugin->input = '{"operation":"read"}';
 $plugin->readEmail();
 check($plugin->response === [400, ['code' => 'EMAIL_REQUEST_INVALID']], 'unsupported read operation accepted');
 
-echo "14 identity, token, and read checks passed\n";
+echo "Identity, token, read and source checks passed\n";

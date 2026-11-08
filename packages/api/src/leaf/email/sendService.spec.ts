@@ -1,0 +1,778 @@
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
+import { createPrivateEmailSendJournal, tenantStorage } from '@librechat/data-schemas';
+import type { ActionPolicy } from 'librechat-data-provider';
+import { InMemoryEventTransport } from '../../stream/implementations/InMemoryEventTransport';
+import { InMemoryJobStore } from '../../stream/implementations/InMemoryJobStore';
+import { GenerationJobManagerClass } from '../../stream/GenerationJobManager';
+import { createPrivateDraftGenerationVerifier } from './draftInvocation';
+import { createPrivateEmailSendAuthority } from './sendAuthority';
+import { createPrivateEmailSendIntentVault } from './sendIntent';
+import { createPrivateEmailSendService } from './sendService';
+import { createPrivateEmailCrsAssessor } from './sendCrs';
+import { buildPrivateEmailSendMime } from './sendMime';
+
+const owner = { tenantId: 'tenant', userId: 'user' };
+const session = 'a'.repeat(64);
+const operation = {
+  toolCall: { id: 'call-1' },
+  configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: JSON.stringify(['response-1', 123]) },
+};
+const generation = {
+  operationKey: Buffer.alloc(32, 9),
+  verifyGeneration: async () => true,
+  resolveUserInstruction: async () => 'user-instruction-1',
+};
+const content = {
+  ...owner,
+  projectId: 'project',
+  conversationId: 'conversation',
+  mailboxId: 'mailbox',
+  mailboxRevision: 1,
+  envelopeFrom: 'owner@example.test',
+  envelopeRecipients: ['customer@example.test'],
+  action: 'send',
+  from: 'owner@example.test',
+  to: ['customer@example.test'],
+  cc: [],
+  bcc: [],
+  subject: 'Quotation',
+  text: 'Synthetic quotation',
+  attachments: [],
+};
+
+describe('private email send service candidate', () => {
+  let mongo: MongoMemoryServer;
+  let journal: ReturnType<typeof createPrivateEmailSendJournal>;
+  beforeAll(async () => {
+    mongo = await MongoMemoryServer.create();
+    await mongoose.connect(mongo.getUri());
+    journal = createPrivateEmailSendJournal(mongoose.connection);
+  });
+  beforeEach(async () => {
+    const db = mongoose.connection.db;
+    if (!db) throw new Error('Test database unavailable');
+    await db.collection('private_email_send_journal').deleteMany({});
+  });
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongo.stop();
+  });
+
+  function retryService(send: Parameters<typeof createPrivateEmailSendService>[0]['send']) {
+    return createPrivateEmailSendService({
+      ...generation,
+      journal,
+      send,
+      authorize: async () => true,
+      prepareMime: async (item, operationId) =>
+        buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
+      assess: async () => ({
+        decision: 'auto_execute',
+        quotation: 'no',
+        policyVersion: 1,
+        policyGroupId: '764',
+        policyDigest: 'a'.repeat(64),
+      }),
+      hasApproval: async () => false,
+      authorizeAndBegin: async (reservation) => {
+        await journal.markDispatch(reservation);
+        return true;
+      },
+    });
+  }
+
+  it('releases a definite pre-dispatch failure so the same instruction can retry without duplicate delivery', async () => {
+    let failPreflight = true;
+    let delivered = 0;
+    const service = retryService(async (_envelope, _mime, dispatch) => {
+      if (failPreflight) {
+        failPreflight = false;
+        throw new Error('Synthetic token endpoint unavailable');
+      }
+      await dispatch.beforeDispatch();
+      delivered += 1;
+      return 'accepted';
+    });
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_RETRYABLE',
+      });
+      const stored = await mongoose.connection.db
+        ?.collection('private_email_send_journal')
+        .findOne({});
+      expect(stored?.state).toBe('released');
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      await expect(
+        service(content, session, { ...operation, toolCall: { id: 'retry-call' } }),
+      ).resolves.toEqual({ ok: true, status: 'sent' });
+      expect(delivered).toBe(1);
+    });
+  });
+
+  it('does not resend after SMTP accepts but the database disconnects before completion is recorded', async () => {
+    let delivered = 0;
+    const service = retryService(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      delivered += 1;
+      await mongoose.disconnect();
+      return 'accepted';
+    });
+    try {
+      await tenantStorage.run(owner, async () => {
+        await expect(service(content, session, operation)).resolves.toEqual({
+          ok: false,
+          code: 'EMAIL_SEND_OUTCOME_UNCERTAIN',
+        });
+      });
+    } finally {
+      await mongoose.connect(mongo.getUri());
+    }
+    await tenantStorage.run(owner, async () => {
+      await expect(
+        service(content, session, { ...operation, toolCall: { id: 'retry-after-disconnect' } }),
+      ).resolves.toEqual({ ok: false, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' });
+      expect(delivered).toBe(1);
+    });
+  });
+
+  it.each(['missing', 'repeated'] as const)(
+    'retains uncertainty for a %s dispatch fence',
+    async (mode) => {
+      const delivered = jest.fn();
+      const service = createPrivateEmailSendService({
+        ...generation,
+        journal,
+        authorize: async () => true,
+        prepareMime: async () => Buffer.from('synthetic MIME'),
+        assess: async () => ({
+          decision: 'auto_execute',
+          quotation: 'no',
+          policyVersion: 1,
+          policyGroupId: '764',
+          policyDigest: 'a'.repeat(64),
+        }),
+        hasApproval: async () => false,
+        authorizeAndBegin: async (reservation) => {
+          await journal.markDispatch(reservation);
+          return true;
+        },
+        send: async (_envelope, _mime, dispatch) => {
+          if (mode === 'repeated') {
+            await dispatch.beforeDispatch();
+            await dispatch.beforeDispatch();
+            delivered();
+          }
+          return 'accepted';
+        },
+      });
+      await tenantStorage.run(owner, async () => {
+        await expect(service(content, session, operation)).resolves.toEqual({
+          ok: false,
+          code: 'EMAIL_SEND_OUTCOME_UNCERTAIN',
+        });
+        await expect(service(content, session, operation)).resolves.toEqual({
+          ok: false,
+          code: 'EMAIL_SEND_OUTCOME_UNCERTAIN',
+        });
+        expect(delivered).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it('uses Project CRS to require quotation approval and sends an approved retry once', async () => {
+    const policy: ActionPolicy = {
+      scopeType: 'project',
+      scopeId: '764',
+      automaticExecutionEnabled: true,
+      humanReviewThreshold: 16,
+      financialWeight: 3,
+      factorWeights: {
+        risk: 1,
+        urgency: 1,
+        importance: 1,
+        sensitivity: 1,
+        exposure: 1,
+        contact: 1,
+        delayImpact: 1,
+        legalReputation: 1,
+      },
+      amountPoints: { A0: 0, A1: 2, A2: 4 },
+      mandatoryApproval: false,
+      mandatoryReporting: true,
+      version: 3,
+      updatedBy: 'admin',
+      updatedAt: '2026-11-08T00:00:00.000Z',
+    };
+    const assess = createPrivateEmailCrsAssessor({
+      resolveProjectGroup: async () => '764',
+      readPolicies: async () => [policy],
+      assessContent: async () => ({
+        quotation: 'yes',
+        factors: {
+          risk: 0,
+          urgency: 0,
+          importance: 0,
+          sensitivity: 0,
+          financialLevel: 0,
+          exposure: 0,
+          contact: 0,
+          amount: 'A0',
+          delayImpact: 0,
+          legalReputation: 0,
+        },
+      }),
+    });
+    let approvedDigest = '';
+    const delivered = jest.fn();
+    const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      delivered();
+      return 'accepted';
+    });
+    const hasApproval = jest.fn(async (_item, digest) => approvedDigest === digest);
+    const service = createPrivateEmailSendService({
+      ...generation,
+      journal,
+      send,
+      assess,
+      hasApproval,
+      authorize: async () => true,
+      prepareMime: async (item, operationId) =>
+        buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
+      authorizeAndBegin: createPrivateEmailSendAuthority({
+        authorizeWrite: async () => true,
+        verifyInvocation: async () => true,
+        resolveProjectGroup: async () => '764',
+        readPolicies: async () => [policy],
+        consumeApproval: async (_item, digest) => {
+          if (approvedDigest !== digest) return false;
+          approvedDigest = '';
+          return true;
+        },
+        intentVault: createPrivateEmailSendIntentVault(Buffer.alloc(32, 4)),
+        markDispatch: journal.markDispatch,
+      }),
+    });
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_APPROVAL_REQUIRED',
+      });
+      expect(delivered).not.toHaveBeenCalled();
+      approvedDigest = hasApproval.mock.calls[0][1];
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      await expect(
+        service(content, session, { ...operation, toolCall: { id: 'retry' } }),
+      ).resolves.toEqual({ ok: true, status: 'sent' });
+      expect(delivered).toHaveBeenCalledTimes(1);
+      const stored = await mongoose.connection.db
+        ?.collection('private_email_send_journal')
+        .findOne({});
+      expect(stored?.sealedIntent).toEqual(expect.any(String));
+      expect(stored?.sealedIntent).not.toContain(content.text);
+    });
+  });
+
+  it('does not dispatch when the trusted policy changes after assessment', async () => {
+    let policyVersion = 3;
+    const delivered = jest.fn();
+    const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      delivered();
+      return 'accepted';
+    });
+    const service = createPrivateEmailSendService({
+      ...generation,
+      journal,
+      send,
+      authorize: async () => true,
+      prepareMime: async (item, operationId) =>
+        buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
+      assess: async () => {
+        policyVersion = 4;
+        return {
+          decision: 'auto_execute',
+          quotation: 'no',
+          policyVersion: 3,
+          policyGroupId: '764',
+          policyDigest: 'a'.repeat(64),
+        };
+      },
+      hasApproval: async () => false,
+      // Synthetic host: the real consumer must independently re-read the current policy.
+      authorizeAndBegin: async (reservation, _item, _required, assessed) => {
+        if (assessed.policyVersion !== policyVersion) return false;
+        await journal.markDispatch(reservation);
+        return true;
+      },
+    });
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_ACCESS_DENIED',
+      });
+      expect(delivered).not.toHaveBeenCalled();
+    });
+  });
+
+  it('treats distinct persisted user instructions as separate sends even for identical content', async () => {
+    let instructionId = 'message-1';
+    const delivered = jest.fn();
+    const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      delivered();
+      return 'accepted';
+    });
+    const service = createPrivateEmailSendService({
+      ...generation,
+      resolveUserInstruction: async () => instructionId,
+      journal,
+      send,
+      authorize: async () => true,
+      prepareMime: async (item, operationId) =>
+        buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
+      assess: async () => ({
+        decision: 'auto_execute',
+        quotation: 'no',
+        policyVersion: 1,
+        policyGroupId: '764',
+        policyDigest: 'a'.repeat(64),
+      }),
+      hasApproval: async () => false,
+      authorizeAndBegin: async (reservation) => {
+        await journal.markDispatch(reservation);
+        return true;
+      },
+    });
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      instructionId = 'message-2';
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      expect(delivered).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('rebuilds identical approved MIME with the server operation id on retry', async () => {
+    const delivered = jest.fn();
+    const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      delivered();
+      return 'accepted';
+    });
+    const prepareMime = jest.fn(async (item, operationId) =>
+      buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
+    );
+    const service = createPrivateEmailSendService({
+      ...generation,
+      journal,
+      send,
+      prepareMime,
+      authorize: async () => true,
+      hasApproval: async () => true,
+      assess: async () => ({
+        decision: 'auto_execute',
+        quotation: 'no',
+        policyVersion: 1,
+        policyGroupId: '764',
+        policyDigest: 'a'.repeat(64),
+      }),
+      authorizeAndBegin: async (reservation) => {
+        await journal.markDispatch(reservation);
+        return true;
+      },
+    });
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      expect(delivered).toHaveBeenCalledTimes(1);
+      expect(prepareMime.mock.calls[0][1]).toBe(prepareMime.mock.calls[1][1]);
+    });
+  });
+
+  it('permits a new independently persisted instruction with identical text', async () => {
+    let instructionId = 'human-1';
+    const delivered = jest.fn();
+    const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      delivered();
+      return 'accepted';
+    });
+    const service = createPrivateEmailSendService({
+      ...generation,
+      resolveUserInstruction: async () => instructionId,
+      journal,
+      send,
+      authorize: async () => true,
+      hasApproval: async () => false,
+      prepareMime: async (item, operationId) =>
+        buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
+      assess: async () => ({
+        decision: 'auto_execute',
+        quotation: 'no',
+        policyVersion: 1,
+        policyGroupId: '764',
+        policyDigest: 'a'.repeat(64),
+      }),
+      authorizeAndBegin: async (reservation) => {
+        await journal.markDispatch(reservation);
+        return true;
+      },
+    });
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      instructionId = 'human-2';
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      expect(delivered).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('requires approval for quotations and never dispatches the same invocation twice', async () => {
+    let approvedDigest = '';
+    const authorize = jest.fn(
+      async (item) => item.tenantId === owner.tenantId && item.userId === owner.userId,
+    );
+    const delivered = jest.fn();
+    const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      delivered();
+      return 'accepted';
+    });
+    const hasApproval = jest.fn(async (_item, digest) => approvedDigest === digest);
+    const service = createPrivateEmailSendService({
+      ...generation,
+      journal,
+      authorize,
+      hasApproval,
+      send,
+      prepareMime: async (item) => Buffer.from(JSON.stringify(item)),
+      assess: async () => ({
+        decision: 'auto_execute',
+        quotation: 'yes',
+        policyVersion: 1,
+        policyGroupId: '764',
+        policyDigest: 'a'.repeat(64),
+      }),
+      // Synthetic only: production must atomically revalidate authority and consume approval.
+      authorizeAndBegin: async (reservation, _content, required) => {
+        if (!required || approvedDigest !== reservation.digest) return false;
+        await journal.markDispatch(reservation);
+        approvedDigest = '';
+        return true;
+      },
+    });
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_APPROVAL_REQUIRED',
+      });
+      expect(delivered).not.toHaveBeenCalled();
+      approvedDigest = hasApproval.mock.calls[0][1];
+      await expect(service({ ...content, text: 'Changed' }, session, operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_APPROVAL_REQUIRED',
+      });
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      await expect(
+        service({ ...content, text: 'Changed after sending' }, session, operation),
+      ).resolves.toEqual({ ok: false, code: 'EMAIL_SEND_CONFLICT' });
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      expect(delivered).toHaveBeenCalledTimes(1);
+      await expect(service({ ...content, userId: 'other' }, session, operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_ACCESS_DENIED',
+      });
+      await expect(service({ ...content, tenantId: 'other' }, session, operation)).resolves.toEqual(
+        { ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' },
+      );
+    });
+  });
+
+  it('retains an unknown provider outcome so retry cannot resend', async () => {
+    const delivered = jest.fn();
+    const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      delivered();
+      throw new Error('synthetic provider lost response');
+    });
+    const service = createPrivateEmailSendService({
+      ...generation,
+      journal,
+      send,
+      authorize: async () => true,
+      hasApproval: async () => true,
+      prepareMime: async (item) => Buffer.from(JSON.stringify(item)),
+      assess: async () => ({
+        decision: 'requires_approval',
+        quotation: 'yes',
+        policyVersion: 1,
+        policyGroupId: '764',
+        policyDigest: 'a'.repeat(64),
+      }),
+      authorizeAndBegin: async (reservation) => {
+        await journal.markDispatch(reservation);
+        return true;
+      },
+    });
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_OUTCOME_UNCERTAIN',
+      });
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_OUTCOME_UNCERTAIN',
+      });
+      await expect(
+        service(content, session, {
+          ...operation,
+          toolCall: { id: 'new-call' },
+          configurable: {
+            [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: JSON.stringify(['new-response', 456]),
+          },
+        }),
+      ).resolves.toEqual({ ok: false, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' });
+      expect(delivered).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('allows a verified low-risk greeting and rejects access revoked before dispatch', async () => {
+    let revoked = false;
+    let revokedOnce = false;
+    const delivered = jest.fn();
+    const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      delivered();
+      return 'accepted';
+    });
+    const hasApproval = jest.fn().mockResolvedValue(false);
+    const service = createPrivateEmailSendService({
+      ...generation,
+      resolveUserInstruction: async (_invocation, item) => item.subject,
+      journal,
+      send,
+      hasApproval,
+      authorize: async () => !revoked,
+      prepareMime: async (item) => Buffer.from(JSON.stringify(item)),
+      assess: async (item) => {
+        if (item.subject === 'Revoke access' && !revokedOnce) {
+          revoked = true;
+          revokedOnce = true;
+        }
+        return {
+          decision: 'auto_execute',
+          quotation: 'no',
+          policyVersion: 1,
+          policyGroupId: '764',
+          policyDigest: 'a'.repeat(64),
+        };
+      },
+      authorizeAndBegin: async (reservation) => {
+        if (revoked) return false;
+        await journal.markDispatch(reservation);
+        return true;
+      },
+    });
+    await tenantStorage.run(owner, async () => {
+      await expect(
+        service({ ...content, subject: 'Season greetings' }, session, operation),
+      ).resolves.toEqual({ ok: true, status: 'sent' });
+      expect(hasApproval).not.toHaveBeenCalled();
+      await expect(
+        service({ ...content, subject: 'Revoke access' }, session, {
+          ...operation,
+          toolCall: { id: 'call-2' },
+        }),
+      ).resolves.toEqual({ ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' });
+      expect(delivered).toHaveBeenCalledTimes(1);
+      revoked = false;
+      await expect(
+        service({ ...content, subject: 'Revoke access' }, session, {
+          ...operation,
+          toolCall: { id: 'call-2' },
+        }),
+      ).resolves.toEqual({ ok: true, status: 'sent' });
+      expect(delivered).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('rejects a real generation cancelled before dispatch', async () => {
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: new InMemoryJobStore(),
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: false,
+    });
+    manager.initialize();
+    try {
+      await tenantStorage.run(owner, async () => {
+        const job = await manager.createJob(
+          content.conversationId,
+          owner.userId,
+          content.conversationId,
+          { initialMetadata: { responseMessageId: 'response-1' } },
+        );
+        const invocation = {
+          ...operation,
+          configurable: {
+            [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: JSON.stringify([
+              'response-1',
+              job.createdAt,
+            ]),
+          },
+        };
+        const delivered = jest.fn();
+        const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+          await dispatch.beforeDispatch();
+          delivered();
+          return 'accepted';
+        });
+        const service = createPrivateEmailSendService({
+          journal,
+          send,
+          operationKey: generation.operationKey,
+          verifyGeneration: createPrivateDraftGenerationVerifier(manager),
+          resolveUserInstruction: generation.resolveUserInstruction,
+          authorize: async () => true,
+          hasApproval: async () => true,
+          prepareMime: async (item) => Buffer.from(JSON.stringify(item)),
+          assess: async () => {
+            job.abortController.abort();
+            return {
+              decision: 'requires_approval',
+              quotation: 'yes',
+              policyVersion: 1,
+              policyGroupId: '764',
+              policyDigest: 'a'.repeat(64),
+            };
+          },
+          authorizeAndBegin: async (reservation) => {
+            await journal.markDispatch(reservation);
+            return true;
+          },
+        });
+        await expect(service(content, session, invocation)).resolves.toEqual({
+          ok: false,
+          code: 'EMAIL_SEND_ACCESS_DENIED',
+        });
+        expect(delivered).not.toHaveBeenCalled();
+      });
+    } finally {
+      await manager.destroy();
+    }
+  });
+
+  it('reports accepted delivery even if access is revoked during provider dispatch', async () => {
+    let access = true;
+    const delivered = jest.fn();
+    const send = jest.fn(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      delivered();
+      access = false;
+      return 'accepted' as const;
+    });
+    const service = createPrivateEmailSendService({
+      ...generation,
+      journal,
+      send,
+      authorize: async () => access,
+      hasApproval: async () => true,
+      prepareMime: async (item) => Buffer.from(JSON.stringify(item)),
+      assess: async () => ({
+        decision: 'requires_approval',
+        quotation: 'yes',
+        policyVersion: 1,
+        policyGroupId: '764',
+        policyDigest: 'a'.repeat(64),
+      }),
+      authorizeAndBegin: async (reservation) => {
+        await journal.markDispatch(reservation);
+        return true;
+      },
+    });
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_ACCESS_DENIED',
+      });
+      expect(delivered).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('cancels safely after begin but before the provider is called', async () => {
+    const controller = new AbortController();
+    const delivered = jest.fn();
+    const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      delivered();
+      return 'accepted';
+    });
+    const service = createPrivateEmailSendService({
+      ...generation,
+      journal,
+      send,
+      authorize: async () => true,
+      hasApproval: async () => true,
+      prepareMime: async (item) => Buffer.from(JSON.stringify(item)),
+      assess: async () => ({
+        decision: 'requires_approval',
+        quotation: 'yes',
+        policyVersion: 1,
+        policyGroupId: '764',
+        policyDigest: 'a'.repeat(64),
+      }),
+      authorizeAndBegin: async (reservation) => {
+        await journal.markDispatch(reservation);
+        controller.abort();
+        return true;
+      },
+    });
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation, controller.signal)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_CANCELLED',
+      });
+      expect(delivered).not.toHaveBeenCalled();
+    });
+  });
+});

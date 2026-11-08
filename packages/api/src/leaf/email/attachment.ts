@@ -1,0 +1,252 @@
+import { createHash } from 'node:crypto';
+import type { z } from 'zod';
+import type { createPrivateEmailService } from './service';
+import type { PrivateEmailSource } from './sourceRef';
+import type { PrivateEmailActor } from './private';
+import { privateEmailSourceResponse, privateEmailSourceSelection } from './input';
+import { createPrivateEmailSourceReferences } from './sourceRef';
+import { RoundcubeSourceStaleError } from './readTransport';
+
+const maxHandles = 3;
+const maxHandleBytes = 4096;
+type AttachmentFailure = {
+  ok: false;
+  code:
+    | 'EMAIL_SOURCE_DENIED'
+    | 'EMAIL_SOURCE_INVALID'
+    | 'EMAIL_SOURCE_STALE'
+    | 'EMAIL_SOURCE_UNAVAILABLE';
+};
+type Snapshot = {
+  source: PrivateEmailSource;
+  content: { subject: string; from: string; date: string; body: string; bodyTruncated: boolean };
+  data: Omit<z.infer<typeof privateEmailSourceResponse>, 'uidValidity'>;
+};
+type Dependencies = {
+  key: Buffer;
+  read: ReturnType<typeof createPrivateEmailService>;
+};
+
+const denied: AttachmentFailure = { ok: false, code: 'EMAIL_SOURCE_DENIED' };
+const invalid: AttachmentFailure = { ok: false, code: 'EMAIL_SOURCE_INVALID' };
+const stale: AttachmentFailure = { ok: false, code: 'EMAIL_SOURCE_STALE' };
+const unavailable: AttachmentFailure = { ok: false, code: 'EMAIL_SOURCE_UNAVAILABLE' };
+
+function sameSource(expected: PrivateEmailSource, actual: PrivateEmailSource) {
+  return (
+    expected.mailboxRevision === actual.mailboxRevision &&
+    expected.uidValidity === actual.uidValidity &&
+    expected.messageRevision === actual.messageRevision
+  );
+}
+
+export function createPrivateEmailAttachmentService(deps: Dependencies) {
+  async function snapshot(
+    actor: PrivateEmailActor,
+    mailboxId: string,
+    folder: string,
+    uid: string,
+    expectedValidity: string,
+  ): Promise<Snapshot | AttachmentFailure> {
+    const result = await deps
+      .read(actor, mailboxId, { operation: 'source', folder, uid, uidValidity: expectedValidity })
+      .catch((error: unknown) => {
+        if (error instanceof RoundcubeSourceStaleError) return null;
+        throw error;
+      });
+    if (!result) return stale;
+    if (!result.ok) return denied;
+    if (
+      result.source.classification !== 'private_personal' ||
+      result.source.tenantId !== actor.tenantId ||
+      result.source.ownerUserId !== actor.userId ||
+      result.source.mailboxId !== mailboxId
+    ) {
+      return denied;
+    }
+
+    const parsed = privateEmailSourceResponse.safeParse(result.value);
+    if (!parsed.success || parsed.data.message.uid !== uid || parsed.data.bodyUnavailable) {
+      return unavailable;
+    }
+    const { message, body, bodyTruncated, attachments, attachmentsTruncated, uidValidity } =
+      parsed.data;
+    if (uidValidity !== expectedValidity) return stale;
+    const content = {
+      subject: message.subject,
+      from: message.from,
+      date: message.date,
+      body,
+      bodyTruncated,
+    };
+    const messageRevision = createHash('sha256')
+      .update(
+        JSON.stringify([
+          content,
+          message.to,
+          message.cc,
+          message.size,
+          attachments,
+          attachmentsTruncated,
+        ]),
+      )
+      .digest('hex');
+    return {
+      source: {
+        tenantId: actor.tenantId,
+        ownerUserId: actor.userId,
+        mailboxId,
+        mailboxRevision: result.source.mailboxRevision,
+        folder,
+        uid,
+        uidValidity,
+        messageRevision,
+      },
+      content,
+      data: {
+        message,
+        body,
+        bodyTruncated,
+        bodyUnavailable: false,
+        attachments,
+        attachmentsTruncated,
+      },
+    };
+  }
+
+  return {
+    /** Re-read and independently reconstruct the provider-backed source identity for Memory. */
+    async readForMemory(actor: PrivateEmailActor, source: PrivateEmailSource) {
+      if (
+        actor.surface !== 'ai' ||
+        source.tenantId !== actor.tenantId ||
+        source.ownerUserId !== actor.userId
+      )
+        throw new Error('EMAIL_SOURCE_DENIED');
+      const current = await snapshot(
+        actor,
+        source.mailboxId,
+        source.folder,
+        source.uid,
+        source.uidValidity,
+      );
+      if (
+        'ok' in current ||
+        current.source.tenantId !== source.tenantId ||
+        current.source.ownerUserId !== source.ownerUserId ||
+        current.source.mailboxId !== source.mailboxId ||
+        current.source.folder !== source.folder ||
+        current.source.uid !== source.uid ||
+        !sameSource(source, current.source)
+      )
+        throw new Error('EMAIL_SOURCE_STALE');
+      return { source: current.source, data: current.data };
+    },
+
+    async issue(actor: PrivateEmailActor, mailboxId: string, selection: unknown) {
+      if (actor.surface !== 'human') return denied;
+      const parsed = privateEmailSourceSelection.safeParse(selection);
+      if (!parsed.success) return invalid;
+      const { folder, uid, uidValidity } = parsed.data;
+      const current = await snapshot(actor, mailboxId, folder, uid, uidValidity);
+      if ('ok' in current) return current;
+      const refs = createPrivateEmailSourceReferences({
+        key: deps.key,
+        maxHandleBytes,
+        checkSource: async (owner, source) =>
+          owner.userId === current.source.ownerUserId &&
+          owner.tenantId === current.source.tenantId &&
+          source.mailboxId === current.source.mailboxId &&
+          source.folder === current.source.folder &&
+          source.uid === current.source.uid &&
+          sameSource(source, current.source)
+            ? 'allowed'
+            : 'denied',
+      });
+      return refs.issue(actor, current.source);
+    },
+
+    async resolveForChat(
+      actor: PrivateEmailActor,
+      handles: unknown,
+      guard: {
+        /** Check the resolved chat and revalidate private scope and USE+READ. */
+        canAttach: (actor: PrivateEmailActor) => Promise<boolean>;
+        /** Persist private protection and verify Memory exclusion before model input. */
+        protectConversation: (actor: PrivateEmailActor) => Promise<boolean>;
+      },
+    ) {
+      if (
+        !Array.isArray(handles) ||
+        handles.length === 0 ||
+        handles.length > maxHandles ||
+        handles.some(
+          (handle) =>
+            typeof handle !== 'string' || Buffer.byteLength(handle, 'utf8') > maxHandleBytes,
+        ) ||
+        new Set(handles).size !== handles.length
+      ) {
+        return invalid;
+      }
+      const authenticatedReferences = createPrivateEmailSourceReferences({
+        key: deps.key,
+        maxHandleBytes,
+        checkSource: async () => {
+          throw new Error('EMAIL_SOURCE_AUTHENTICATION_ONLY');
+        },
+      });
+      if (!handles.every((handle: string) => authenticatedReferences.authenticate(actor, handle))) {
+        return invalid;
+      }
+      if (
+        actor.surface !== 'ai' ||
+        !actor.projectId ||
+        !actor.conversationId ||
+        !(await guard.canAttach(actor)) ||
+        !(await guard.protectConversation(actor)) ||
+        !(await guard.canAttach(actor))
+      ) {
+        return denied;
+      }
+
+      const results = await Promise.all(
+        handles.map(async (handle: string) => {
+          let verified: Snapshot | undefined;
+          const refs = createPrivateEmailSourceReferences({
+            key: deps.key,
+            maxHandleBytes,
+            checkSource: async (owner, source) => {
+              const current = await snapshot(
+                owner,
+                source.mailboxId,
+                source.folder,
+                source.uid,
+                source.uidValidity,
+              );
+              if ('ok' in current) {
+                if (current.code === denied.code) return 'denied';
+                return current.code === stale.code ? 'stale' : 'unavailable';
+              }
+              if (!sameSource(source, current.source)) return 'stale';
+              verified = current;
+              return 'allowed';
+            },
+          });
+          const result = await refs.resolve(actor, handle);
+          if (!result.ok) return result;
+          if (!verified) return unavailable;
+          return { ok: true as const, sourceId: result.sourceId, content: verified.content };
+        }),
+      );
+      const failed = results.find((result) => !result.ok);
+      if (failed) return failed;
+      if (
+        !(await guard.canAttach(actor)) ||
+        !(await guard.protectConversation(actor)) ||
+        !(await guard.canAttach(actor))
+      )
+        return denied;
+      return { ok: true as const, attachments: results.filter((result) => result.ok) };
+    },
+  };
+}

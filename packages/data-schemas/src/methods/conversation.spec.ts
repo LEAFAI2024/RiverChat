@@ -20,6 +20,8 @@ import type {
 import { ConversationMethods, createConversationMethods } from './conversation';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChatProjectMethods } from './chatProject';
+import { createMemoryCoreMethods } from './memorycore';
+import { createShareMethods } from './share';
 import { createModels } from '../models';
 
 jest.mock('~/config/winston', () => ({
@@ -105,6 +107,9 @@ const getConvosByCursor = (...args: Parameters<ConversationMethods['getConvosByC
   methods.getConvosByCursor(...args);
 const getConvosQueried = (...args: Parameters<ConversationMethods['getConvosQueried']>) =>
   methods.getConvosQueried(...args);
+const getSharedConversationIds = (
+  ...args: Parameters<ConversationMethods['getSharedConversationIds']>
+) => methods.getSharedConversationIds(...args);
 const searchConversation = (...args: Parameters<ConversationMethods['searchConversation']>) =>
   methods.searchConversation(...args);
 
@@ -157,6 +162,465 @@ describe('Conversation Operations', () => {
   });
 
   describe('saveConvo', () => {
+    it('creates a private Email conversation through the standard project and retention path', async () => {
+      const tenantId = 'email-tenant';
+      await tenantStorage.run({ tenantId, userId: mockCtx.userId }, async () => {
+        await Conversation.init();
+        const project = await ChatProject.create({
+          user: mockCtx.userId,
+          name: 'Email Project',
+          conversationCount: 0,
+        });
+        const scope = {
+          tenantId,
+          userId: mockCtx.userId,
+          projectId: String(project._id),
+          conversationId: uuidv4(),
+          endpoint: EModelEndpoint.agents,
+          initialAgentId: 'agent-initial',
+          admissionId: 'a'.repeat(64),
+          interfaceConfig: { retentionMode: RetentionMode.ALL, generalChatRetention: 48 },
+        };
+        const created = await Promise.all([
+          methods.createPrivateEmailConversation(scope),
+          methods.createPrivateEmailConversation(scope),
+        ]);
+        expect(created.filter((result) => result.ok)).toHaveLength(2);
+        expect(created[0].ok && created[1].ok && created[0].shellId === created[1].shellId).toBe(
+          true,
+        );
+        expect(getMessages).not.toHaveBeenCalled();
+        const result = await Conversation.findOne({ conversationId: scope.conversationId })
+          .select('+privateEmailProtected +initial_agent_id')
+          .lean<IConversation>();
+        expect(result).toMatchObject({
+          user: scope.userId,
+          tenantId,
+          chatProjectId: scope.projectId,
+          privateEmailProtected: true,
+          initial_agent_id: scope.initialAgentId,
+          expiredAt: expect.any(Date),
+        });
+        await expect(
+          methods.getPrivateEmailConversationSnapshot(scope.userId, scope.conversationId),
+        ).resolves.toMatchObject({
+          user: scope.userId,
+          tenantId,
+          chatProjectId: scope.projectId,
+          privateEmailProtected: true,
+          workspaceRole: null,
+        });
+        await expect(
+          methods.getPrivateEmailConversationSnapshot('other-user', scope.conversationId),
+        ).resolves.toBeNull();
+        await expect(
+          methods.hasPrivateEmailConversationShare(scope.userId, scope.conversationId),
+        ).resolves.toBe(false);
+        await expect(
+          methods.hasPrivateEmailConversationShare('other-user', scope.conversationId),
+        ).resolves.toBeNull();
+        await mongoose.models.SharedLink.collection.insertOne({
+          user: scope.userId,
+          conversationId: scope.conversationId,
+          shareId: uuidv4(),
+        });
+        await expect(
+          methods.hasPrivateEmailConversationShare(scope.userId, scope.conversationId),
+        ).resolves.toBe(true);
+        await mongoose.models.SharedLink.collection.deleteOne({
+          user: scope.userId,
+          conversationId: scope.conversationId,
+        });
+        await mongoose.models.SharedLink.collection.insertOne({
+          user: scope.userId,
+          tenantId: 'other-tenant',
+          conversationId: scope.conversationId,
+          shareId: uuidv4(),
+        });
+        await expect(
+          methods.hasPrivateEmailConversationShare(scope.userId, scope.conversationId),
+        ).resolves.toBe(false);
+        await mongoose.models.SharedLink.collection.deleteOne({
+          user: scope.userId,
+          tenantId: 'other-tenant',
+          conversationId: scope.conversationId,
+        });
+        await mongoose.models.SharedLink.collection.insertOne({
+          user: scope.userId,
+          tenantId,
+          conversationId: scope.conversationId,
+          shareId: uuidv4(),
+        });
+        await expect(
+          methods.hasPrivateEmailConversationShare(scope.userId, scope.conversationId),
+        ).resolves.toBe(true);
+        await mongoose.models.SharedLink.collection.deleteOne({
+          user: scope.userId,
+          tenantId,
+          conversationId: scope.conversationId,
+        });
+        await mongoose.models.SharedLink.collection.insertOne({
+          user: 'other-user',
+          conversationId: scope.conversationId,
+          shareId: uuidv4(),
+        });
+        await expect(
+          methods.hasPrivateEmailConversationShare(scope.userId, scope.conversationId),
+        ).resolves.toBe(false);
+        await mongoose.models.SharedLink.collection.deleteOne({
+          user: 'other-user',
+          conversationId: scope.conversationId,
+        });
+        const unavailableShareLookup = jest
+          .spyOn(mongoose.models.SharedLink, 'exists')
+          .mockImplementationOnce(() => {
+            throw new Error('share store unavailable');
+          });
+        try {
+          await expect(
+            methods.hasPrivateEmailConversationShare(scope.userId, scope.conversationId),
+          ).rejects.toThrow('share store unavailable');
+        } finally {
+          unavailableShareLookup.mockRestore();
+        }
+        await tenantStorage.run({ tenantId: 'other-tenant', userId: scope.userId }, async () => {
+          await expect(
+            methods.getPrivateEmailConversationSnapshot(scope.userId, scope.conversationId),
+          ).resolves.toBeNull();
+        });
+        await Conversation.collection.updateOne(
+          { tenantId, user: scope.userId, conversationId: scope.conversationId },
+          { $set: { workspaceRole: 'master' } },
+        );
+        await expect(
+          methods.getPrivateEmailConversationSnapshot(scope.userId, scope.conversationId),
+        ).resolves.toMatchObject({ workspaceRole: 'master' });
+        await Conversation.collection.updateOne(
+          { tenantId, user: scope.userId, conversationId: scope.conversationId },
+          { $unset: { workspaceRole: '' } },
+        );
+        await expect(methods.protectPrivateEmailConversation(scope)).resolves.toBe(true);
+        await expect(
+          methods.protectPrivateEmailConversation({
+            ...scope,
+            projectId: String(new mongoose.Types.ObjectId()),
+          }),
+        ).resolves.toBe(false);
+        const updatedProject = await ChatProject.findById(project._id).lean<IChatProject>();
+        expect(updatedProject?.conversationCount).toBe(1);
+        await saveConvo(
+          { userId: scope.userId, interfaceConfig: scope.interfaceConfig },
+          {
+            conversationId: scope.conversationId,
+            endpoint: scope.endpoint,
+            privateEmailAdmissionId: 'c'.repeat(64),
+            privateEmailProtected: false,
+          },
+          {
+            initialAgentId: 'later-agent',
+            unsetFields: { privateEmailAdmissionId: 1, privateEmailProtected: 1 },
+          },
+        );
+        const afterSave = await Conversation.findOne({ conversationId: scope.conversationId })
+          .select('+privateEmailProtected +privateEmailAdmissionId +initial_agent_id')
+          .lean<IConversation>();
+        expect(afterSave?.privateEmailProtected).toBe(true);
+        expect(afterSave?.privateEmailAdmissionId).toBe(scope.admissionId);
+        expect(afterSave?.initial_agent_id).toBe(scope.initialAgentId);
+        expect(afterSave?.expiredAt).toEqual(result?.expiredAt);
+        await expect(
+          methods.createPrivateEmailConversation({ ...scope, admissionId: 'b'.repeat(64) }),
+        ).resolves.toMatchObject({ ok: false, code: 'CONFLICT' });
+        await expect(
+          methods.createPrivateEmailConversation({ ...scope, initialAgentId: 'other-agent' }),
+        ).resolves.toMatchObject({ ok: false, code: 'CONFLICT' });
+        await Conversation.collection.updateOne(
+          { tenantId, user: scope.userId, conversationId: scope.conversationId },
+          { $set: { isArchived: true } },
+        );
+        await expect(methods.createPrivateEmailConversation(scope)).resolves.toMatchObject({
+          ok: false,
+          code: 'CONFLICT',
+        });
+        await Conversation.collection.updateOne(
+          { tenantId, user: scope.userId, conversationId: scope.conversationId },
+          { $set: { isArchived: false } },
+        );
+        const userMessageId = uuidv4();
+        const responseMessageId = uuidv4();
+        await mongoose.models.Message.create([
+          {
+            user: scope.userId,
+            conversationId: scope.conversationId,
+            messageId: userMessageId,
+            isCreatedByUser: true,
+            text: 'Synthetic email question',
+          },
+          {
+            user: scope.userId,
+            conversationId: scope.conversationId,
+            messageId: responseMessageId,
+            parentMessageId: userMessageId,
+            isCreatedByUser: false,
+            text: 'Synthetic email response',
+          },
+        ]);
+        await expect(methods.createPrivateEmailConversation(scope)).resolves.toMatchObject({
+          ok: false,
+          code: 'CONFLICT',
+        });
+        await expect(
+          createShareMethods(mongoose).createSharedLink(scope.userId, scope.conversationId),
+        ).rejects.toMatchObject({ code: 'PRIVATE_EMAIL_CONVERSATION' });
+        const memory = createMemoryCoreMethods(mongoose);
+        const memoryOwner = {
+          userId: scope.userId,
+          tenantId,
+          deploymentId: 'synthetic-email-test',
+        };
+        const { generation } = await memory.getOrCreateMemoryCoreOwner(memoryOwner);
+        await expect(
+          memory.enqueueMemoryCoreCapture({
+            owner: memoryOwner,
+            generation,
+            conversationId: scope.conversationId,
+            userMessageId,
+            responseMessageId,
+          }),
+        ).resolves.toBeNull();
+        await mongoose.models.Message.deleteMany({
+          user: scope.userId,
+          conversationId: scope.conversationId,
+        });
+        expect(
+          await methods.createPrivateEmailConversation({
+            ...scope,
+            conversationId: uuidv4(),
+            projectId: String(new mongoose.Types.ObjectId()),
+          }),
+        ).toMatchObject({ ok: false, code: 'DENIED' });
+        expect(
+          await methods.createPrivateEmailConversation({
+            ...scope,
+            conversationId: uuidv4(),
+            userId: 'other',
+          }),
+        ).toMatchObject({ ok: false, code: 'DENIED' });
+        expect(
+          await methods.createPrivateEmailConversation({
+            ...scope,
+            conversationId: uuidv4(),
+            admissionId: 'invalid',
+          }),
+        ).toMatchObject({ ok: false, code: 'DENIED' });
+        expect(
+          await methods.createPrivateEmailConversation({
+            ...scope,
+            conversationId: uuidv4(),
+            interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL },
+          }),
+        ).toMatchObject({ ok: false, code: 'DENIED' });
+        const ordinaryId = uuidv4();
+        await saveConvo(
+          { userId: scope.userId },
+          { conversationId: ordinaryId, endpoint: scope.endpoint, chatProjectId: scope.projectId },
+        );
+        expect(
+          await methods.createPrivateEmailConversation({ ...scope, conversationId: ordinaryId }),
+        ).toMatchObject({ ok: false, code: 'CONFLICT' });
+        expect(await methods.isUnclassifiedConversation(scope.userId, ordinaryId)).toBe(true);
+        await expect(
+          methods.protectPrivateEmailConversation({ ...scope, conversationId: ordinaryId }),
+        ).resolves.toBe(false);
+        const ordinary = await Conversation.findOne({
+          user: scope.userId,
+          conversationId: ordinaryId,
+        })
+          .select('+privateEmailProtected')
+          .lean<IConversation>();
+        expect(ordinary?.privateEmailProtected).not.toBe(true);
+        expect(
+          (await methods.getPrivateEmailConversationSnapshot(scope.userId, ordinaryId))
+            ?.privateEmailProtected,
+        ).not.toBe(true);
+        const orphanMessageId = uuidv4();
+        await mongoose.models.Message.create({
+          user: scope.userId,
+          conversationId: orphanMessageId,
+          messageId: uuidv4(),
+          text: 'previous message',
+          isCreatedByUser: true,
+        });
+        expect(
+          await methods.createPrivateEmailConversation({
+            ...scope,
+            conversationId: orphanMessageId,
+          }),
+        ).toMatchObject({ ok: false, code: 'CONFLICT' });
+        expect(
+          await Conversation.exists({ user: scope.userId, conversationId: orphanMessageId }),
+        ).toBeNull();
+        await mongoose.models.Message.deleteMany({
+          user: scope.userId,
+          conversationId: orphanMessageId,
+        });
+        const legacyMessageId = uuidv4();
+        await mongoose.models.Message.collection.insertOne({
+          user: scope.userId,
+          conversationId: legacyMessageId,
+          messageId: uuidv4(),
+          text: 'legacy message',
+        });
+        expect(
+          await methods.createPrivateEmailConversation({
+            ...scope,
+            conversationId: legacyMessageId,
+          }),
+        ).toMatchObject({ ok: false, code: 'CONFLICT' });
+        expect(
+          await Conversation.exists({ user: scope.userId, conversationId: legacyMessageId }),
+        ).toBeNull();
+        await mongoose.models.Message.collection.deleteOne({
+          user: scope.userId,
+          conversationId: legacyMessageId,
+        });
+        const orphanShareId = uuidv4();
+        await mongoose.models.SharedLink.create({
+          user: scope.userId,
+          conversationId: orphanShareId,
+          shareId: uuidv4(),
+        });
+        expect(
+          await methods.createPrivateEmailConversation({ ...scope, conversationId: orphanShareId }),
+        ).toMatchObject({ ok: false, code: 'CONFLICT' });
+        expect(
+          await Conversation.exists({ user: scope.userId, conversationId: orphanShareId }),
+        ).toBeNull();
+        await mongoose.models.SharedLink.deleteMany({
+          user: scope.userId,
+          conversationId: orphanShareId,
+        });
+        const legacyShareId = uuidv4();
+        await mongoose.models.SharedLink.collection.insertOne({
+          user: scope.userId,
+          conversationId: legacyShareId,
+          shareId: uuidv4(),
+        });
+        expect(
+          await methods.createPrivateEmailConversation({ ...scope, conversationId: legacyShareId }),
+        ).toMatchObject({ ok: false, code: 'CONFLICT' });
+        expect(
+          await Conversation.exists({ user: scope.userId, conversationId: legacyShareId }),
+        ).toBeNull();
+        await mongoose.models.SharedLink.collection.deleteOne({
+          user: scope.userId,
+          conversationId: legacyShareId,
+        });
+        const racedOrphanId = uuidv4();
+        const Message = mongoose.models.Message;
+        const originalExists = Message.exists.bind(Message);
+        const existsSpy = jest.spyOn(Message, 'exists').mockImplementationOnce((filter) => {
+          const query = originalExists(filter);
+          return query.then(async (result) => {
+            await Message.collection.insertOne({
+              user: scope.userId,
+              conversationId: racedOrphanId,
+              messageId: uuidv4(),
+              text: 'concurrent orphan',
+            });
+            return result;
+          }) as never;
+        });
+        try {
+          const incomplete = await methods.createPrivateEmailConversation({
+            ...scope,
+            conversationId: racedOrphanId,
+          });
+          expect(incomplete).toMatchObject({
+            ok: false,
+            code: 'INCOMPLETE',
+            shellId: expect.any(String),
+          });
+          const protectedShell = await Conversation.findOne({
+            user: scope.userId,
+            conversationId: racedOrphanId,
+          })
+            .select('+privateEmailProtected')
+            .lean<IConversation>();
+          expect(protectedShell?.privateEmailProtected).toBe(true);
+          if (!incomplete.ok && incomplete.code === 'INCOMPLETE') {
+            expect(String(protectedShell?._id)).toBe(incomplete.shellId);
+          }
+        } finally {
+          existsSpy.mockRestore();
+          await Message.collection.deleteOne({ user: scope.userId, conversationId: racedOrphanId });
+          await Conversation.deleteOne({ user: scope.userId, conversationId: racedOrphanId });
+        }
+        const uncertainId = uuidv4();
+        const postcheckSpy = jest.spyOn(Message, 'exists');
+        postcheckSpy.mockImplementationOnce((filter) => originalExists(filter));
+        postcheckSpy.mockImplementationOnce(
+          () => Promise.reject(new Error('database unavailable')) as never,
+        );
+        try {
+          const failure = await methods
+            .createPrivateEmailConversation({ ...scope, conversationId: uncertainId })
+            .catch((error: unknown) => error);
+          expect(failure).toMatchObject({
+            message: 'PRIVATE_EMAIL_CREATE_OUTCOME_UNCERTAIN',
+            shellId: expect.stringMatching(/^[a-f0-9]{24}$/),
+          });
+          const recovered = await methods.createPrivateEmailConversation({
+            ...scope,
+            conversationId: uncertainId,
+          });
+          expect(recovered).toMatchObject({ ok: true, shellId: expect.any(String) });
+          const uncertainShell = await Conversation.findOne({
+            user: scope.userId,
+            conversationId: uncertainId,
+          })
+            .select('+privateEmailProtected')
+            .lean<IConversation>();
+          expect(uncertainShell?.privateEmailProtected).toBe(true);
+        } finally {
+          postcheckSpy.mockRestore();
+          await Conversation.deleteOne({ user: scope.userId, conversationId: uncertainId });
+        }
+        const unavailableId = uuidv4();
+        const unavailableSpy = jest.spyOn(Message, 'exists');
+        unavailableSpy.mockImplementationOnce((filter) => originalExists(filter));
+        unavailableSpy.mockImplementation(
+          () => Promise.reject(new Error('database unavailable')) as never,
+        );
+        try {
+          const failure = await methods
+            .createPrivateEmailConversation({ ...scope, conversationId: unavailableId })
+            .catch((error: unknown) => error);
+          expect(failure).toMatchObject({
+            message: 'PRIVATE_EMAIL_CREATE_OUTCOME_UNCERTAIN',
+            shellId: expect.stringMatching(/^[a-f0-9]{24}$/),
+          });
+          expect(JSON.stringify(failure)).not.toContain('database unavailable');
+          expect(JSON.stringify(failure)).not.toContain('shellId');
+        } finally {
+          unavailableSpy.mockRestore();
+          await Conversation.deleteOne({ user: scope.userId, conversationId: unavailableId });
+        }
+        const racedId = uuidv4();
+        const [protectedResult] = await Promise.all([
+          methods.createPrivateEmailConversation({ ...scope, conversationId: racedId }),
+          saveConvo(
+            { userId: scope.userId },
+            { conversationId: racedId, endpoint: scope.endpoint },
+          ),
+        ]);
+        const raced = await Conversation.find({ user: scope.userId, conversationId: racedId })
+          .select('+privateEmailProtected')
+          .lean<IConversation[]>();
+        expect(raced).toHaveLength(1);
+        expect(raced[0].privateEmailProtected === true).toBe(protectedResult.ok);
+      });
+    });
     it('should save a conversation for an authenticated user', async () => {
       const result = await saveConvo(mockCtx, mockConversationData);
 
@@ -9018,6 +9482,18 @@ describe('Conversation Operations', () => {
 
     beforeEach(async () => {
       await Conversation.deleteMany({ user });
+    });
+
+    it('returns unavailable share status when the SharedLink model is not registered', async () => {
+      const sharedLinkModel = mongoose.models.SharedLink;
+      expect(sharedLinkModel).toBeDefined();
+      delete mongoose.models.SharedLink;
+
+      try {
+        await expect(getSharedConversationIds(user)).resolves.toBeNull();
+      } finally {
+        if (sharedLinkModel) mongoose.models.SharedLink = sharedLinkModel;
+      }
     });
 
     it('lists an explicitly authorized storage-owner pair without widening owner access', async () => {

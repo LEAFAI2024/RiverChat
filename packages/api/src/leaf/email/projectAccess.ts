@@ -11,6 +11,7 @@ const privateEmailRoutes = new Set([
   'GET /email/private/mailboxes',
   'POST /email/private/connect',
   'POST /email/private/read',
+  'POST /email/private/source-references',
   'POST /email/private/session-tickets',
 ]);
 
@@ -47,7 +48,7 @@ export function createPrivateEmailProjectGrant(deps: Dependencies) {
   if (!pilotConfig) return undefined;
   const pilot = parsePilot(pilotConfig);
 
-  async function authorizeProject(context: AuthContext) {
+  async function authorizeProject(context: AuthContext, conversationGroupId?: string) {
     if (
       context.tenantId !== tenantId ||
       context.riverUserId !== pilot.riverUserId ||
@@ -55,6 +56,8 @@ export function createPrivateEmailProjectGrant(deps: Dependencies) {
     ) {
       throw new FoundationError('SESSION_INVALID');
     }
+    if (conversationGroupId !== undefined && conversationGroupId !== pilot.groupId)
+      throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
     const room = await deps.foundation.getSavedRoom(context);
     if (
       room?.type !== 'single' ||

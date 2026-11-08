@@ -1,8 +1,10 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, createMemoryCoreMethods } from '@librechat/data-schemas';
+import type { ServerRequest } from '../../types';
 import type { MemoryCoreClient } from './client';
 import { createTencentMemoryRuntime } from './runtime';
+import { createTencentMemoryHost } from './host';
 import { TencentMemoryError } from './scope';
 
 let mongo: MongoMemoryServer;
@@ -82,6 +84,32 @@ function setup() {
   return { runtime, repository, remote, authorize };
 }
 
+it('blocks Tencent recall in protected Email turns, including a previously created runtime', async () => {
+  const getUserById = jest.fn();
+  const fetchRemote = Object.assign(jest.fn(), { preconnect: jest.fn() });
+  const host = createTencentMemoryHost({
+    repository: createMemoryCoreMethods(mongoose),
+    getUserById,
+    getRoleByName: jest.fn(),
+    resolveSecret: (value) => value,
+    fetch: fetchRemote,
+  });
+  const req = {
+    config: { memory: { tencent: config } },
+    user: { id: identity.userId },
+    privateEmailContentRead: true,
+  } as ServerRequest;
+  expect(host.forRequest(req, 'first-turn')).toBeUndefined();
+
+  req.privateEmailContentRead = false;
+  const runtime = host.forRequest(req, 'first-turn');
+  expect(runtime).toBeDefined();
+  req.privateEmailContentRead = true;
+  await expect(runtime?.recall('test', () => 1)).resolves.toMatchObject({ status: 'disabled' });
+  expect(getUserById).not.toHaveBeenCalled();
+  expect(fetchRemote).not.toHaveBeenCalled();
+});
+
 it('queues durable source references, delivers once, and survives a new runtime instance', async () => {
   const first = setup();
   expect(await first.runtime.capture(refs)).toMatchObject({ status: 'queued' });
@@ -100,6 +128,47 @@ it('queues durable source references, delivers once, and survives a new runtime 
   expect(await second.runtime.drain()).toEqual({ delivered: 0, failed: 0 });
   expect(second.remote.capture).toHaveBeenCalledTimes(1);
 });
+
+it.each([false, true])(
+  'distinguishes private Email capture rejection before and after send (%s)',
+  async (duringSend) => {
+    const { runtime, remote } = setup();
+    expect(await runtime.capture(refs)).toMatchObject({ status: 'queued' });
+    const protect = async () => {
+      await mongoose.models.Conversation.updateOne(
+        { user: identity.userId, conversationId: refs.conversationId },
+        { $set: { privateEmailProtected: true } },
+      );
+    };
+    if (duringSend) jest.mocked(remote.capture).mockImplementation(protect);
+    else await protect();
+
+    if (duringSend) {
+      await expect(runtime.drain()).rejects.toMatchObject({ code: 'MEMORY_SOURCE_PRIVATE_EMAIL' });
+    } else {
+      expect(await runtime.drain()).toEqual({ delivered: 0, failed: 1 });
+    }
+    expect(remote.capture).toHaveBeenCalledTimes(duringSend ? 1 : 0);
+    const stored = await mongoose.models.MemoryCoreCapture.findOne({
+      conversationId: refs.conversationId,
+    }).lean();
+    expect(stored).toMatchObject({
+      state: 'failed',
+      errorCode: duringSend
+        ? 'MEMORY_SOURCE_PRIVATE_EMAIL'
+        : 'MEMORY_SOURCE_PRIVATE_EMAIL_NOT_SENT',
+    });
+    if (duringSend) {
+      expect(await runtime.recall('Bangkok', (text) => text.length)).toMatchObject({
+        status: 'unavailable',
+        code: 'MEMORY_SOURCE_PRIVATE_EMAIL',
+      });
+      expect(remote.search).not.toHaveBeenCalled();
+    } else {
+      expect(await runtime.drain()).toEqual({ delivered: 0, failed: 0 });
+    }
+  },
+);
 
 it('preserves the total turn allowance across concurrent calls and recreated resume runtimes', async () => {
   const first = setup();

@@ -1,6 +1,7 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
+import { createHmac, hkdfSync } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -12,6 +13,11 @@ import {
   createPrivateMailboxModel,
   tenantStorage,
 } from '@librechat/data-schemas';
+import type { Request } from 'express';
+import {
+  createPrivateEmailAiProjectCheck,
+  createPrivateEmailSelectedGroupCheck,
+} from './aiProject';
 import { sealPrivateEmailBundle, openPrivateEmailBundle } from './credentialBundle';
 import { createPrivateEmailCredentialVault } from './credential';
 import { createPrivateMailboxConnector } from './connect';
@@ -145,6 +151,223 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     expect(provider).not.toHaveBeenCalled();
   });
 
+  it('binds AI reads to the request owner and rechecks the request permission before returning mail', async () => {
+    const sessionId = 'a'.repeat(64);
+    let sessionActive = true;
+    const authorizeResponse = jest.fn().mockResolvedValue(undefined);
+    const isOwnerPrivateConversation = jest.fn(
+      async ({ projectId }: { projectId: string }) => projectId === 'project',
+    );
+    const protectConversation = jest.fn().mockResolvedValue(true);
+    const draftKey = Buffer.alloc(32, 9);
+    const consume = jest.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    const authorizeDraft = jest.fn().mockResolvedValue(undefined);
+    const runtime = createLeafPrivateEmailRuntime({
+      draftBridge: { bridgeKey: draftKey, consume },
+      draftRequest: {
+        operationKey: Buffer.alloc(32, 3),
+        verifyGeneration: async () => false,
+        authorizeCreate: authorizeDraft,
+        resolveScope: async () => null,
+        service: {
+          vault,
+          journal: {
+            reserve: async () => ({ status: 'acquired' }),
+            complete: async () => {},
+            releaseBeforeDispatch: async () => {},
+          },
+          findMailbox: async () => null,
+          readCredential: async () => null,
+          saveProvider: async () => {
+            throw new Error('NOT_USED');
+          },
+        },
+      },
+      authorizeResponse,
+      reportConnectFailure: jest.fn(),
+      sourceReferenceKey: Buffer.alloc(32, 18),
+      vault,
+      bridge: {
+        context: async (userId, session) => {
+          if (!sessionActive) throw new FoundationError('SESSION_INVALID');
+          return {
+            tenantId: owner.tenantId,
+            riverUserId: userId,
+            leafUserId: 'leaf-user',
+            sessionId: session,
+          };
+        },
+      },
+      requireAuth: (_req, _res, next) => next(),
+      requireCsrf: (_req, _res, next) => next(),
+      maxBodyBytes: 4096,
+      maxResponseBytes: 4096,
+      maxPasswordBytes: 128,
+      canConnect: async () => true,
+      canReadEmail: async () => true,
+      isProjectAllowed: async () => true,
+      isPrivateContext: async () => true,
+      isOwnerPrivateConversation,
+      protectConversation,
+      verifyCredentials: async (emailAddress) => ({
+        ok: true,
+        identity: { ...providerIdentity, username: emailAddress },
+      }),
+      newMailboxId: () => mailboxId,
+      createMailbox: (actor, input) => tenantStorage.run(actor, () => methods.create(actor, input)),
+      findMailbox: (actor, id) => tenantStorage.run(actor, () => methods.find(actor, id)),
+      listMailboxes: (actor) => tenantStorage.run(actor, () => methods.list(actor)),
+      readCredential: (actor, id, revision) =>
+        tenantStorage.run(actor, () => methods.readCredential(actor, id, revision)),
+      readProvider: provider,
+      selectMailbox: async () => mailboxId,
+      signInBridgeKey: Buffer.alloc(32, 8),
+      issueSignInTicket: async () => ({ ticket: `${mailboxId}.${'a'.repeat(43)}` }),
+      redeemSignInTicket: async () => null,
+    });
+    if (!runtime.draftRedeemRouter) throw new Error('Draft bridge unavailable');
+    const app = express();
+    const path = '/api/auth/leaf/email/private/drafts/redeem';
+    app.use(path, runtime.draftRedeemRouter);
+    const payload = {
+      grant: 'a'.repeat(50),
+      mimeHash: 'b'.repeat(64),
+      sessionHash: 'c'.repeat(64),
+      operation: 'create',
+    };
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signingKey = Buffer.from(
+      hkdfSync('sha256', draftKey, '', 'leaf-email-draft-bridge-v1/hmac', 32),
+    );
+    const signature = createHmac('sha256', signingKey)
+      .update(
+        `POST\n${path}\n${timestamp}\n${payload.grant}\n${payload.mimeHash}\n${payload.sessionHash}\n${payload.operation}\n-`,
+      )
+      .digest('hex');
+    const headers = {
+      'X-Roundcube-Bridge-Timestamp': timestamp,
+      'X-Roundcube-Bridge-Signature': signature,
+    };
+    await request(app).post(path).send(payload).expect(403);
+    expect(consume).not.toHaveBeenCalled();
+    await request(app).post(path).set(headers).send(payload).expect(204);
+    await request(app).post(path).set(headers).send(payload).expect(403);
+    const req = {
+      user: {
+        _id: owner.userId,
+        tenantId: owner.tenantId,
+        provider: 'leaf',
+        idOnTheSource: 'leaf-user',
+      },
+      cookies: { [LEAF_SESSION_COOKIE]: sessionId },
+    } as unknown as Request;
+    expect(runtime.createAssistantPort(req)).toBeUndefined();
+    const port = runtime.createAssistantPort(req, async () => true);
+    if (!port) throw new Error('Assistant port unavailable');
+    const draftPort = runtime.createDraftAssistantPort(req, port);
+    if (!draftPort) throw new Error('Draft assistant port unavailable');
+    await draftPort.authorizeCreate();
+    expect(authorizeDraft).toHaveBeenCalledWith(req);
+    await expect(port.authorizeRead()).resolves.toBeUndefined();
+    authorizeResponse.mockRejectedValueOnce(new FoundationError('LEAF_FEATURE_DENIED'));
+    await expect(port.authorizeRead()).rejects.toMatchObject({ code: 'LEAF_FEATURE_DENIED' });
+    isOwnerPrivateConversation.mockRejectedValueOnce(new Error('store unavailable'));
+    await expect(port.canUseContext('project', 'conversation')).rejects.toThrow(
+      'store unavailable',
+    );
+    const { actor } = await port.resolveContext('project', 'conversation');
+    const input = { operation: 'folders' as const };
+    await expect(port.read({ ...actor, userId: 'other' }, mailboxId, input)).resolves.toEqual({
+      ok: false,
+      error: { code: 'EMAIL_ACCESS_DENIED' },
+    });
+    expect(provider).not.toHaveBeenCalled();
+    expect((await port.read(actor, mailboxId, input)).ok).toBe(true);
+    provider.mockImplementationOnce(async () => {
+      authorizeResponse.mockRejectedValueOnce(new FoundationError('LEAF_FEATURE_DENIED'));
+      return { folders: ['INBOX'] };
+    });
+    await expect(port.read(actor, mailboxId, input)).rejects.toMatchObject({
+      code: 'LEAF_FEATURE_DENIED',
+    });
+    const verifyUserGroupAccess = jest.fn().mockResolvedValue(true);
+    let selectedGroupId = '764';
+    const checkProject = createPrivateEmailAiProjectCheck({
+      bridge: {
+        context: async (userId, session) => ({
+          tenantId: owner.tenantId,
+          riverUserId: userId,
+          leafUserId: 'leaf-user',
+          sessionId: session,
+        }),
+      },
+      conversations: {
+        get: async () => ({
+          type: 'single',
+          state: 'READY',
+          groupIds: ['764'],
+          updatedAt: new Date().toISOString(),
+        }),
+      },
+      foundation: { verifyUserGroupAccess },
+      isOwnerPrivateConversation: async () => true,
+      isEmailGroupAllowed: createPrivateEmailSelectedGroupCheck({
+        foundation: {
+          getSavedRoom: async () => ({
+            type: 'single',
+            state: 'READY',
+            groupIds: [selectedGroupId],
+            updatedAt: new Date().toISOString(),
+          }),
+        },
+      }),
+    });
+    const scopedPort = runtime.createAssistantPort(req, checkProject);
+    if (!scopedPort) throw new Error('Scoped assistant port unavailable');
+    expect(await scopedPort.canUseContext('project', 'conversation')).toBe(true);
+    selectedGroupId = '765';
+    expect(await scopedPort.canUseContext('project', 'conversation')).toBe(false);
+    selectedGroupId = '764';
+    const priorProviderCalls = provider.mock.calls.length;
+    expect(await scopedPort.canUseContext('other-project', 'conversation')).toBe(false);
+    verifyUserGroupAccess.mockResolvedValueOnce(false);
+    expect(await scopedPort.canUseContext('project', 'conversation')).toBe(false);
+    expect(provider).toHaveBeenCalledTimes(priorProviderCalls);
+    verifyUserGroupAccess.mockResolvedValueOnce(false);
+    expect(await scopedPort.protectConversation('project', 'conversation')).toBe(false);
+    expect(protectConversation).not.toHaveBeenCalled();
+    authorizeResponse.mockRejectedValueOnce(new FoundationError('LEAF_FEATURE_DENIED'));
+    await expect(scopedPort.protectConversation('project', 'conversation')).rejects.toMatchObject({
+      code: 'LEAF_FEATURE_DENIED',
+    });
+    expect(protectConversation).not.toHaveBeenCalled();
+    expect((await scopedPort.read(actor, mailboxId, input)).ok).toBe(true);
+    provider.mockImplementationOnce(async () => {
+      selectedGroupId = '765';
+      return { folders: ['INBOX'] };
+    });
+    await expect(scopedPort.read(actor, mailboxId, input)).resolves.toEqual({
+      ok: false,
+      error: { code: 'EMAIL_ACCESS_DENIED' },
+    });
+    selectedGroupId = '764';
+    provider.mockImplementationOnce(async () => {
+      verifyUserGroupAccess.mockResolvedValue(false);
+      return { folders: ['INBOX'] };
+    });
+    await expect(scopedPort.read(actor, mailboxId, input)).resolves.toEqual({
+      ok: false,
+      error: { code: 'EMAIL_ACCESS_DENIED' },
+    });
+    provider.mockImplementationOnce(async () => {
+      sessionActive = false;
+      return { folders: ['INBOX'] };
+    });
+    await expect(port.read(actor, mailboxId, input)).rejects.toMatchObject({
+      code: 'SESSION_INVALID',
+    });
+  });
+
   it('refuses to store ciphertext bound to a different owner', async () => {
     const id = new database.Types.ObjectId().toString();
     const sealedCredential = vault.seal(
@@ -245,6 +468,7 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     let revoked = false;
     const runtime = createLeafPrivateEmailRuntime({
       authorizeResponse: async () => {},
+      sourceReferenceKey: Buffer.alloc(32, 18),
       vault,
       bridge: {
         context: async (userId, session) => {
@@ -297,6 +521,7 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
       issueSignInTicket: async () => ({ ticket: `${id}.${'a'.repeat(43)}` }),
       redeemSignInTicket: async () => null,
     });
+    expect(runtime.draftRedeemRouter).toBeUndefined();
     const app = express();
     app.use('/mailboxes', runtime.mailboxesRouter);
     app.use('/connect', runtime.connectRouter);
@@ -327,12 +552,50 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
       .set('X-Fixture-Mailbox', mailboxId)
       .send({ operation: 'folders' })
       .expect(403, { code: 'EMAIL_ACCESS_DENIED' });
+    provider.mockResolvedValueOnce({
+      message: {
+        uid: '42',
+        subject: '會議通知',
+        from: 'sender@example.test',
+        to: 'new@example.test',
+        cc: '',
+        date: '',
+        size: 10,
+        flags: [],
+      },
+      body: 'Private test body',
+      bodyUnavailable: false,
+      bodyTruncated: false,
+      attachments: [],
+      attachmentsTruncated: false,
+      uidValidity: '14',
+    });
+    const reference = await request(app)
+      .post('/email/source-references')
+      .send({ folder: 'INBOX', uid: '42', uidValidity: '14' })
+      .expect(200);
+    expect(reference.headers['cache-control']).toBe('no-store');
+    expect(reference.body).toEqual({
+      handle: expect.stringMatching(/^v1\./),
+      sourceId: expect.stringMatching(/^email:v1:/),
+      sourceRevision: expect.stringMatching(/^email-rev:v1:/),
+    });
+    expect(reference.text).not.toContain('Private test body');
+    await request(app)
+      .post('/email/source-references')
+      .set('X-Fixture-Mailbox', mailboxId)
+      .send({ folder: 'INBOX', uid: '42', uidValidity: '14' })
+      .expect(403, { code: 'EMAIL_SOURCE_DENIED' });
     revoked = true;
+    await request(app)
+      .post('/email/source-references')
+      .send({ folder: 'INBOX', uid: '42', uidValidity: '14' })
+      .expect(401, { code: 'EMAIL_SESSION_REQUIRED' });
     await request(app)
       .post('/email/read')
       .send({ operation: 'folders' })
       .expect(401, { code: 'EMAIL_SESSION_REQUIRED' });
-    expect(provider).toHaveBeenCalledTimes(1);
+    expect(provider).toHaveBeenCalledTimes(2);
   });
 
   it('discards mail if the owner revokes the mailbox while the provider is reading', async () => {
@@ -353,7 +616,12 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     registerPrivateEmailReadTool(server, {
       maxResponseBytes: 4096,
       resolveContext: async () => ({
-        actor: { ...ownerActor, surface: 'ai', projectId: 'project-a' },
+        actor: {
+          ...ownerActor,
+          surface: 'ai',
+          projectId: 'project-a',
+          conversationId: 'conversation-a',
+        },
         mailboxId,
       }),
       read: service,
@@ -382,7 +650,13 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     registerPrivateEmailReadTool(server, {
       maxResponseBytes: 4096,
       resolveContext: async () => ({
-        actor: { ...ownerActor, userId, surface: 'ai', projectId: 'project-a' },
+        actor: {
+          ...ownerActor,
+          userId,
+          surface: 'ai',
+          projectId: 'project-a',
+          conversationId: 'conversation-a',
+        },
         mailboxId,
       }),
       read: service,

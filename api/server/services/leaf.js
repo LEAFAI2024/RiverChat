@@ -6,6 +6,10 @@ const {
   createOwnedNativeInstructionImageMethods,
   createOwnedNativeUserInstructionMethods,
   createWorkspaceMethods,
+  createPrivateEmailSendJournal,
+  createPrivateDraftJournal,
+  createPrivateEmailApprovalStore,
+  createPrivateDraftFileLookup,
 } = require('@librechat/data-schemas');
 const {
   createLeafRuntime,
@@ -56,6 +60,10 @@ const {
   hasPermission,
   recordAuditEntry,
   privateMailboxes,
+  getPrivateEmailConversationSnapshot,
+  hasPrivateEmailConversationShare,
+  protectPrivateEmailConversation,
+  createPrivateEmailConversation,
 } = require('~/models');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { checkPermission } = require('~/server/services/PermissionService');
@@ -74,6 +82,11 @@ const privateEmail = createPrivateEmailHostOptions({
   runAsOwner: (owner, operation) =>
     tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, operation),
   privateMailboxes,
+  createConversation: createPrivateEmailConversation,
+  getConversation: getPrivateEmailConversationSnapshot,
+  hasConversationShare: hasPrivateEmailConversationShare,
+  protectPrivateEmailConversation,
+  // Bind the Email MCP scope only when sharing and Memory can enforce durable privacy.
   newMailboxId: () => new Types.ObjectId().toString(),
   requireCsrf: middleware.requireSameOrigin,
   reportConnectFailure: ({ stage, code }) =>
@@ -115,6 +128,20 @@ module.exports = createLeafRuntime({
   getWhatsAppRuntimeConfig: () => getAppConfig({ baseOnly: true }),
   getFilexRuntimeConfig: () => getAppConfig({ baseOnly: true }),
   privateEmail,
+  emailSender: {
+    baseUrl: process.env.LEAF_EMAIL_ROUNDCUBE_URL,
+    fetch,
+    journal: createPrivateEmailSendJournal(mongoose.connection),
+    drafts: createPrivateDraftJournal(mongoose.connection),
+    approvals: createPrivateEmailApprovalStore(mongoose.connection),
+    policies: createActionGovernanceMethods(mongoose),
+    generation: GenerationJobManager,
+    sources: createOwnedNativeUserInstructionMethods(mongoose),
+    fileLookup: createPrivateDraftFileLookup(mongoose.model('File')),
+    loadConfig: getAppConfig,
+    runAsOwner: (owner, operation) =>
+      tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, operation),
+  },
   getRoleByName,
   findRolesByNames,
   handoff: {

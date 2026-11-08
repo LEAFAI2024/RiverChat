@@ -1,6 +1,7 @@
 import express from 'express';
 import type { Request, RequestHandler, Router } from 'express';
 import type { PrivateEmailActor, PrivateEmailReadResult } from './private';
+import type { createPrivateEmailAttachmentService } from './attachment';
 import type { PrivateEmailToolInput } from './input';
 import { LeafFeatureError } from '../features/permissions';
 import { FoundationError } from '../foundation/types';
@@ -17,6 +18,8 @@ type Dependencies = {
     mailboxId: string,
     input: PrivateEmailToolInput,
   ) => Promise<PrivateEmailReadResult<unknown>>;
+  requireCsrf?: RequestHandler;
+  issueSourceReference?: ReturnType<typeof createPrivateEmailAttachmentService>['issue'];
   maxBodyBytes: number;
   maxResponseBytes: number;
 };
@@ -89,6 +92,48 @@ export function createPrivateEmailReadRouter(deps: Dependencies): Router {
       }
     },
   );
+  const { issueSourceReference, requireCsrf } = deps;
+  if (issueSourceReference && requireCsrf) {
+    router.post(
+      '/source-references',
+      deps.requireAuth,
+      requireCsrf,
+      express.json({ limit: deps.maxBodyBytes }),
+      async (req, res) => {
+        try {
+          const { actor, mailboxId } = await deps.resolveContext(req);
+          const result = await issueSourceReference(actor, mailboxId, req.body);
+          if (result.ok) {
+            await deps.authorizeResponse(req);
+            const { handle, sourceId, sourceRevision } = result;
+            res.status(200).json({ handle, sourceId, sourceRevision });
+            return;
+          }
+          const statuses = {
+            EMAIL_SOURCE_INVALID: 400,
+            EMAIL_SOURCE_DENIED: 403,
+            EMAIL_SOURCE_STALE: 409,
+            EMAIL_SOURCE_UNAVAILABLE: 503,
+          };
+          res.status(statuses[result.code]).json({ code: result.code });
+        } catch (error) {
+          if (error instanceof FoundationError && error.code === 'SESSION_INVALID') {
+            res.status(401).json({ code: 'EMAIL_SESSION_REQUIRED' });
+            return;
+          }
+          if (error instanceof LeafFeatureError && error.status === 403) {
+            res.status(403).json({ code: 'EMAIL_ACCESS_DENIED' });
+            return;
+          }
+          if (error instanceof Error && error.message === 'EMAIL_MAILBOX_SELECTION_REQUIRED') {
+            res.status(400).json({ code: 'EMAIL_MAILBOX_SELECTION_REQUIRED' });
+            return;
+          }
+          res.status(503).json({ code: 'EMAIL_SOURCE_UNAVAILABLE' });
+        }
+      },
+    );
+  }
   router.use(
     (error: unknown, _req: Request, res: express.Response, _next: express.NextFunction) => {
       const type = error && typeof error === 'object' && 'type' in error ? error.type : undefined;

@@ -1,6 +1,17 @@
 import { z } from 'zod';
-import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
+import { randomBytes, createCipheriv, createDecipheriv, createHmac } from 'node:crypto';
 import type { PrivateEmailActor } from './private';
+
+export type PrivateEmailSource = {
+  tenantId: string;
+  ownerUserId: string;
+  mailboxId: string;
+  mailboxRevision: number;
+  folder: string;
+  uidValidity: string;
+  uid: string;
+  messageRevision: string;
+};
 
 const safeText = (limit: number) =>
   z
@@ -16,11 +27,11 @@ const safeText = (limit: number) =>
         }) &&
         Buffer.byteLength(value, 'utf8') <= limit,
     );
-const imapNumber = z
+const imapNumber: z.ZodType<string> = z
   .string()
   .regex(/^[1-9][0-9]{0,9}$/)
   .refine((value) => Number(value) <= 4294967295);
-const sourceSchema = z
+const sourceSchema: z.ZodType<PrivateEmailSource> = z
   .object({
     tenantId: safeText(128),
     ownerUserId: safeText(128),
@@ -33,7 +44,6 @@ const sourceSchema = z
   })
   .strict();
 
-export type PrivateEmailSource = z.infer<typeof sourceSchema>;
 type Check = 'allowed' | 'denied' | 'stale' | 'unavailable';
 type Failure = {
   ok: false;
@@ -61,6 +71,7 @@ export function createPrivateEmailSourceReferences(deps: Dependencies) {
     throw new Error('EMAIL_SOURCE_CONFIGURATION_INVALID');
   }
   const key = Buffer.from(deps.key);
+  const stableIdKey = createHmac('sha256', key).update('private-email-source-id-v1').digest();
   const actorValid = (actor: PrivateEmailActor) =>
     actor &&
     safeText(128).safeParse(actor.tenantId).success &&
@@ -74,17 +85,83 @@ export function createPrivateEmailSourceReferences(deps: Dependencies) {
     if (check === 'stale') return { ok: false, code: 'EMAIL_SOURCE_STALE' };
     return { ok: false, code: 'EMAIL_SOURCE_UNAVAILABLE' };
   };
+  const deriveSourceIdentity = (actor: PrivateEmailActor, source: PrivateEmailSource) => {
+    const identity = JSON.stringify([
+      'private-email-source-v1',
+      actor.tenantId,
+      actor.userId,
+      source.mailboxId,
+      source.folder,
+      source.uidValidity,
+      source.uid,
+    ]);
+    const revision = JSON.stringify([
+      'private-email-source-revision-v1',
+      actor.tenantId,
+      actor.userId,
+      source.mailboxId,
+      source.folder,
+      source.uidValidity,
+      source.uid,
+      source.mailboxRevision,
+      source.messageRevision,
+    ]);
+    return {
+      sourceId: `email:v1:${createHmac('sha256', stableIdKey).update(identity).digest('base64url')}`,
+      sourceRevision: `email-rev:v1:${createHmac('sha256', stableIdKey).update(revision).digest('base64url')}`,
+    };
+  };
   const parsePart = (value: string): Buffer => {
     if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error('invalid');
     const decoded = Buffer.from(value, 'base64url');
     if (decoded.toString('base64url') !== value) throw new Error('invalid');
     return decoded;
   };
+  const authenticate = (
+    actor: PrivateEmailActor,
+    handle: string,
+  ): PrivateEmailSource | undefined => {
+    if (
+      !actorValid(actor) ||
+      typeof handle !== 'string' ||
+      Buffer.byteLength(handle, 'utf8') > deps.maxHandleBytes
+    )
+      return undefined;
+    try {
+      const parts = handle.split('.');
+      if (parts.length !== 4 || parts[0] !== 'v1') return undefined;
+      const nonce = parsePart(parts[1]);
+      const tag = parsePart(parts[2]);
+      if (nonce.length !== 12 || tag.length !== 16) return undefined;
+      const cipher = createDecipheriv('aes-256-gcm', key, nonce);
+      cipher.setAAD(aad(actor));
+      cipher.setAuthTag(tag);
+      const raw = JSON.parse(
+        Buffer.concat([cipher.update(parsePart(parts[3])), cipher.final()]).toString('utf8'),
+      );
+      const decoded = z
+        .object({ version: z.literal(1), source: sourceSchema })
+        .strict()
+        .safeParse(raw);
+      if (
+        !decoded.success ||
+        decoded.data.source.tenantId !== actor.tenantId ||
+        decoded.data.source.ownerUserId !== actor.userId
+      )
+        return undefined;
+      return decoded.data.source;
+    } catch {
+      return undefined;
+    }
+  };
   return {
+    /** Checks integrity and ownership only; this does not authorize access or establish freshness. */
+    authenticate: (actor: PrivateEmailActor, handle: string): boolean =>
+      authenticate(actor, handle) !== undefined,
     async issue(
       actor: PrivateEmailActor,
       candidate: unknown,
-    ): Promise<{ ok: true; handle: string } | Failure> {
+    ): Promise<{ ok: true; handle: string; sourceId: string; sourceRevision: string } | Failure> {
       const parsed = sourceSchema.safeParse(candidate);
       if (
         !actorValid(actor) ||
@@ -112,49 +189,22 @@ export function createPrivateEmailSourceReferences(deps: Dependencies) {
       ].join('.');
       if (Buffer.byteLength(handle, 'utf8') > deps.maxHandleBytes)
         throw new Error('EMAIL_SOURCE_CONFIGURATION_INVALID');
-      return { ok: true, handle };
+      const { sourceId, sourceRevision } = deriveSourceIdentity(identity, parsed.data);
+      return { ok: true, handle, sourceId, sourceRevision };
     },
     async resolve(
       actor: PrivateEmailActor,
       handle: string,
-    ): Promise<{ ok: true; source: PrivateEmailSource } | Failure> {
-      if (
-        !actorValid(actor) ||
-        typeof handle !== 'string' ||
-        Buffer.byteLength(handle, 'utf8') > deps.maxHandleBytes
-      ) {
-        return { ok: false, code: 'EMAIL_SOURCE_INVALID' };
-      }
+    ): Promise<
+      { ok: true; source: PrivateEmailSource; sourceId: string; sourceRevision: string } | Failure
+    > {
       const identity = { ...actor };
-      let raw: unknown;
-      try {
-        const parts = handle.split('.');
-        if (parts.length !== 4 || parts[0] !== 'v1') throw new Error('invalid');
-        const nonce = parsePart(parts[1]);
-        const tag = parsePart(parts[2]);
-        if (nonce.length !== 12 || tag.length !== 16) throw new Error('invalid');
-        const cipher = createDecipheriv('aes-256-gcm', key, nonce);
-        cipher.setAAD(aad(identity));
-        cipher.setAuthTag(tag);
-        raw = JSON.parse(
-          Buffer.concat([cipher.update(parsePart(parts[3])), cipher.final()]).toString('utf8'),
-        );
-      } catch {
-        return { ok: false, code: 'EMAIL_SOURCE_INVALID' };
-      }
-      const decoded = z
-        .object({ version: z.literal(1), source: sourceSchema })
-        .strict()
-        .safeParse(raw);
-      if (
-        !decoded.success ||
-        decoded.data.source.tenantId !== identity.tenantId ||
-        decoded.data.source.ownerUserId !== identity.userId
-      ) {
-        return { ok: false, code: 'EMAIL_SOURCE_INVALID' };
-      }
-      const check = await deps.checkSource({ ...identity }, { ...decoded.data.source });
-      return check === 'allowed' ? { ok: true, source: decoded.data.source } : failure(check);
+      const source = authenticate(identity, handle);
+      if (!source) return { ok: false, code: 'EMAIL_SOURCE_INVALID' };
+      const check = await deps.checkSource({ ...identity }, { ...source });
+      if (check !== 'allowed') return failure(check);
+      const { sourceId, sourceRevision } = deriveSourceIdentity(identity, source);
+      return { ok: true, source, sourceId, sourceRevision };
     },
   };
 }

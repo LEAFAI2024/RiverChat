@@ -118,6 +118,48 @@ try {
     }
     putenv('ROUNDCUBE_SESSION_LIFETIME_MINUTES');
 
+    putenv('ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL');
+    $config = [];
+    include __DIR__ . '/riverchat-session.php';
+    assertSessionPolicy(!isset($config['riverchat_draft_bridge_url']), 'draft bridge must be opt-in');
+    putenv('ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL=https://example.test/api/auth/leaf/email/private/drafts/redeem');
+    $config = [];
+    include __DIR__ . '/riverchat-session.php';
+    assertSessionPolicy($config['riverchat_draft_bridge_url'] === 'https://example.test/api/auth/leaf/email/private/drafts/redeem', 'draft bridge not applied');
+    foreach (['http://example.test/api/auth/leaf/email/private/drafts/redeem',
+        'https://example.test/api/auth/leaf/email/private/drafts/redeem?x=1',
+        'https://example.test/api/auth/leaf/email/private/drafts/redeem#fragment',
+        'https://user:password@example.test/api/auth/leaf/email/private/drafts/redeem',
+        'https:///api/auth/leaf/email/private/drafts/redeem',
+        'https://example.test/other'] as $invalidUrl) {
+        putenv('ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL=' . $invalidUrl);
+        try {
+            include __DIR__ . '/riverchat-session.php';
+            throw new RuntimeException('invalid draft bridge accepted');
+        } catch (RuntimeException $error) {
+            assertSessionPolicy($error->getMessage() === 'ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL_INVALID', 'invalid draft bridge did not fail closed');
+        }
+    }
+    putenv('ROUNDCUBE_RIVERCHAT_DRAFT_BRIDGE_URL');
+
+    putenv('ROUNDCUBE_RIVERCHAT_SEND_BRIDGE_URL=https://example.test/api/auth/leaf/email/private/send/redeem');
+    $config = [];
+    include __DIR__ . '/riverchat-session.php';
+    assertSessionPolicy($config['riverchat_send_bridge_url'] === 'https://example.test/api/auth/leaf/email/private/send/redeem', 'send bridge not applied');
+    foreach (['http://example.test/api/auth/leaf/email/private/send/redeem',
+        'https://example.test/api/auth/leaf/email/private/send/redeem?x=1',
+        'https://user:password@example.test/api/auth/leaf/email/private/send/redeem',
+        'https://example.test/api/auth/leaf/email/private/drafts/redeem'] as $invalidUrl) {
+        putenv('ROUNDCUBE_RIVERCHAT_SEND_BRIDGE_URL=' . $invalidUrl);
+        try {
+            include __DIR__ . '/riverchat-session.php';
+            throw new RuntimeException('invalid send bridge accepted');
+        } catch (RuntimeException $error) {
+            assertSessionPolicy($error->getMessage() === 'ROUNDCUBE_RIVERCHAT_SEND_BRIDGE_URL_INVALID', 'invalid send bridge did not fail closed');
+        }
+    }
+    putenv('ROUNDCUBE_RIVERCHAT_SEND_BRIDGE_URL');
+
     fwrite(STDOUT, "Roundcube session policy tests passed.\n");
 } finally {
     foreach ([$fixtureRoot, $invalidFixtureRoot, $fixtureRoot . '-invalid-auth'] as $root) {

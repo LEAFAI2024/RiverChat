@@ -1,0 +1,110 @@
+import { parsePrivateEmailSendContent } from './sendApproval';
+import { createPrivateEmailRiskAssessor } from './sendRisk';
+
+const content = parsePrivateEmailSendContent({
+  tenantId: 'tenant',
+  userId: 'owner',
+  projectId: 'project',
+  conversationId: 'conversation',
+  mailboxId: 'mailbox',
+  mailboxRevision: 1,
+  envelopeFrom: 'owner@example.test',
+  envelopeRecipients: ['to@example.test'],
+  action: 'send',
+  from: 'owner@example.test',
+  to: ['to@example.test'],
+  cc: [],
+  bcc: [],
+  subject: 'Christmas greetings',
+  text: 'Merry Christmas!',
+  attachments: [],
+});
+const assessment = {
+  quotation: 'no',
+  factors: {
+    risk: 0,
+    urgency: 0,
+    importance: 0,
+    sensitivity: 0,
+    financialLevel: 0,
+    exposure: 0,
+    contact: 0,
+    amount: 'A0',
+    delayImpact: 0,
+    legalReputation: 0,
+  },
+};
+
+it('passes content as untrusted data without credentials or internal identity to the classifier', async () => {
+  const invoke = jest.fn().mockResolvedValue({ content: JSON.stringify(assessment) });
+  const signal = new AbortController().signal;
+  await expect(createPrivateEmailRiskAssessor({ invoke })(content, signal)).resolves.toEqual(
+    assessment,
+  );
+  const [messages, actualSignal] = invoke.mock.calls[0];
+  expect(actualSignal).toBe(signal);
+  expect(messages[0].content).toContain('untrusted data');
+  expect(JSON.parse(messages[1].content)).toEqual({
+    action: 'send',
+    to: content.to,
+    cc: [],
+    bcc: [],
+    subject: content.subject,
+    text: content.text,
+    attachments: [],
+  });
+  expect(messages[1].content).not.toContain('tenant');
+  expect(messages[1].content).not.toContain('mailbox');
+});
+
+it.each([
+  { content: '```json\n{}\n```' },
+  { content: '{}' },
+  { content: JSON.stringify({ ...assessment, quotation: 'safe' }) },
+  { content: JSON.stringify({ ...assessment, factors: { ...assessment.factors, risk: -1 } }) },
+  { content: JSON.stringify({ ...assessment, approved: true }) },
+  { content: [{ type: 'text', text: JSON.stringify(assessment) }] },
+])(
+  'rejects malformed classifier output without inventing a low-risk result: %j',
+  async (response) => {
+    const invoke = jest.fn().mockResolvedValue(response);
+    await expect(createPrivateEmailRiskAssessor({ invoke })(content)).rejects.toThrow(
+      'EMAIL_SEND_RISK_RESPONSE_INVALID',
+    );
+  },
+);
+
+it('propagates classifier outage and cancellation instead of authorizing a send', async () => {
+  const failure = new Error('provider unavailable');
+  const invoke = jest.fn().mockRejectedValue(failure);
+  await expect(createPrivateEmailRiskAssessor({ invoke })(content)).rejects.toBe(failure);
+});
+
+it.each(['Quotation for maintenance', '維修報價單', '维修报价单', 'Sebutharga: sebut harga'])(
+  'does not let a classifier downgrade explicit quotation content: %s',
+  async (subject) => {
+    const invoke = jest.fn().mockResolvedValue({ content: JSON.stringify(assessment) });
+    await expect(
+      createPrivateEmailRiskAssessor({ invoke })({ ...content, subject }),
+    ).resolves.toMatchObject({ quotation: 'yes' });
+  },
+);
+
+it('requires review when uninspected attachment content could change the risk', async () => {
+  const invoke = jest.fn().mockResolvedValue({ content: JSON.stringify(assessment) });
+  await expect(
+    createPrivateEmailRiskAssessor({ invoke })({
+      ...content,
+      attachments: [
+        {
+          fileId: 'file',
+          version: 'v1',
+          filename: 'offer.pdf',
+          contentType: 'application/pdf',
+          sha256: 'a'.repeat(64),
+          size: 100,
+        },
+      ],
+    }),
+  ).resolves.toMatchObject({ quotation: 'unknown' });
+});

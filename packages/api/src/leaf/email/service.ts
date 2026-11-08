@@ -1,5 +1,5 @@
 import type { PrivateEmailActor, PrivateEmailReadResult, PrivateMailbox } from './private';
-import type { PrivateEmailToolInput } from './input';
+import type { PrivateEmailProviderInput } from './input';
 import type { RoundcubeIdentity } from './identity';
 import { createPrivateEmailCredentialVault } from './credential';
 import { openPrivateEmailBundle } from './credentialBundle';
@@ -33,7 +33,7 @@ type Dependencies = {
       secret: string;
       identity: RoundcubeIdentity;
     },
-    input: PrivateEmailToolInput,
+    input: PrivateEmailProviderInput,
   ) => Promise<unknown>;
 };
 
@@ -43,9 +43,9 @@ export function createPrivateEmailService(
 ): (
   actor: PrivateEmailActor,
   mailboxId: string,
-  input: PrivateEmailToolInput,
+  input: PrivateEmailProviderInput,
 ) => Promise<PrivateEmailReadResult<unknown>> {
-  return createPrivateEmailReader<PrivateEmailToolInput, unknown>({
+  return createPrivateEmailReader<PrivateEmailProviderInput, unknown>({
     isSessionValid: deps.isSessionValid,
     canReadEmail: deps.canReadEmail,
     isProjectAllowed: deps.isProjectAllowed,
@@ -57,6 +57,9 @@ export function createPrivateEmailService(
       const credential = await deps.readCredential(owner, mailbox.id, mailbox.revision);
       if (!credential || credential.revision !== mailbox.revision) {
         throw new Error('EMAIL_CREDENTIAL_UNAVAILABLE');
+      }
+      if (!mailbox.emailAddress || credential.emailAddress !== mailbox.emailAddress) {
+        throw new Error('EMAIL_CREDENTIAL_BINDING_INVALID');
       }
       if (credential.authMode !== 'password') throw new Error('EMAIL_AUTH_MODE_UNSUPPORTED');
       const bundle = openPrivateEmailBundle(

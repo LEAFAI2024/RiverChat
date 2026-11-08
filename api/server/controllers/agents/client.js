@@ -133,6 +133,7 @@ const {
   getRequestMemories,
   getMemoryAgentId,
   createMemoryProcessor,
+  createLeafMemoryCaptureGuard,
   agentHasInlineMemoryTools,
   loadAgent: loadAgentFn,
   createMultiAgentMapper,
@@ -3308,6 +3309,7 @@ class AgentClient extends BaseClient {
    * @returns {Promise<{ withKeys?: string; withoutKeys?: string } | undefined>}
    */
   async useMemory() {
+    if (this.options.req.privateEmailContentRead === true) return;
     const user = this.options.req.user;
     if (user.personalization?.memories === false) {
       return;
@@ -3474,6 +3476,11 @@ class AgentClient extends BaseClient {
     const conversationId = this.conversationId + '';
     const streamId = this.options.req?._resumableStreamId || null;
     const [withoutKeys, processMemory] = await createMemoryProcessor({
+      allowConversationCapture: createLeafMemoryCaptureGuard(
+        this.options.req,
+        this.conversationId,
+        db.isUnclassifiedConversation,
+      ),
       userId,
       agentId: memoryAgentId,
       config,
@@ -3515,6 +3522,7 @@ class AgentClient extends BaseClient {
 
   /** Reuses the exact memory authorization/load promise for planning and prompt construction. */
   getSharedMemoryContext() {
+    if (this.options.req.privateEmailContentRead === true) return Promise.resolve(undefined);
     this.memoryContextPromise ??= this.useMemory();
     return this.memoryContextPromise;
   }

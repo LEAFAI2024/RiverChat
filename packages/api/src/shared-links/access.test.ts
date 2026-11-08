@@ -4,6 +4,8 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 import mongoose, { Types, Model } from 'mongoose';
+import express from 'express';
+import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
 import {
@@ -17,6 +19,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { IAclEntry, ISharedLink } from '@librechat/data-schemas';
 import { AccessControlService } from '~/acl/accessControlService';
 import { createSharedLinkAccessMiddleware } from './access';
+import { createSharedFileRevalidationMiddleware } from './http';
 
 let mongoServer: MongoMemoryServer;
 let AclEntry: Model<IAclEntry>;
@@ -154,6 +157,270 @@ function mockPrincipalsWithRole(viewer: Types.ObjectId) {
 }
 
 describe('canAccessSharedLink', () => {
+  describe('fresh file access', () => {
+    test.each(['none', 'role', 'private'])(
+      'checks file delivery when access change is %s',
+      async (revocation) => {
+        const viewer = new Types.ObjectId();
+        const User = mongoose.models.User;
+        const Conversation = mongoose.models.Conversation;
+        await User.collection.insertOne({
+          _id: viewer,
+          email: `${viewer}@example.test`,
+          role: 'USER',
+          tenantId: 'tenant-a',
+        });
+        const snapshot = { file_id: 'file-1', filepath: '/synthetic', bytes: 4 };
+        const conversationId = `synthetic-${viewer}`;
+        try {
+          const link = await tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
+            const row = await createTestLink({ conversationId, fileSnapshots: [snapshot] });
+            await Conversation.create({
+              conversationId: row.conversationId,
+              user: userId.toString(),
+              tenantId: 'tenant-a',
+              endpoint: 'openAI',
+            });
+            await grantRoleViewer(row._id, 'USER');
+            return row;
+          });
+          const methods = createMethods(mongoose);
+          const fresh = createSharedLinkAccessMiddleware({ mongoose, freshPrincipals: true });
+          const app = express();
+          app.use((_req, _res, next) => tenantStorage.run({ tenantId: 'tenant-a' }, () => next()));
+          app.get(
+            '/:shareId/:file_id',
+            (req, _res, next) => {
+              Object.assign(req, {
+                user: { id: viewer.toString(), role: 'USER', tenantId: 'tenant-a' },
+                shareFile: snapshot,
+              });
+              next();
+            },
+            fresh,
+            async (_req, _res, next) => {
+              if (revocation === 'role') {
+                await User.collection.updateOne({ _id: viewer }, { $set: { role: 'OTHER' } });
+              } else if (revocation === 'private') {
+                await Conversation.collection.updateOne(
+                  { conversationId: link.conversationId, user: userId.toString() },
+                  { $set: { privateEmailProtected: true } },
+                );
+              }
+              next();
+            },
+            fresh,
+            createSharedFileRevalidationMiddleware({
+              getSharedLinkFile: methods.getSharedLinkFile,
+            }),
+            (_req, res) => {
+              res.send('synthetic bytes');
+            },
+          );
+          const response = await request(app).get(`/${link.shareId}/file-1`);
+          if (revocation === 'none') {
+            expect(response.status).toBe(200);
+            expect(response.text).toBe('synthetic bytes');
+          } else {
+            expect(response.status).toBe(revocation === 'role' ? 403 : 404);
+            expect(response.text).not.toContain('synthetic bytes');
+          }
+        } finally {
+          await User.collection.deleteOne({ _id: viewer });
+          await Conversation.collection.deleteOne({
+            user: userId.toString(),
+            tenantId: 'tenant-a',
+            conversationId,
+          });
+        }
+      },
+    );
+
+    test('preserves anonymous public access when public sharing is enabled', async () => {
+      const link = await createTestLink();
+      await grantPublicViewer(link._id);
+      process.env.ALLOW_SHARED_LINKS_PUBLIC = 'true';
+      const fresh = createSharedLinkAccessMiddleware({ mongoose, freshPrincipals: true });
+      const next = jest.fn();
+      await fresh(createReq({ params: { shareId: link.shareId } }), createRes(), next);
+      expect(next).toHaveBeenCalled();
+    });
+
+    test('fails closed without leaking diagnostics when fresh user lookup fails', async () => {
+      const link = await createTestLink();
+      const fresh = createSharedLinkAccessMiddleware({ mongoose, freshPrincipals: true });
+      const spy = jest.spyOn(mongoose.models.User, 'findById').mockImplementationOnce(() => {
+        throw new Error('synthetic internal diagnostic');
+      });
+      try {
+        const response = createRes();
+        const next = jest.fn();
+        await fresh(
+          createReq({ params: { shareId: link.shareId }, user: { id: userId.toString() } }),
+          response,
+          next,
+        );
+        expect(response._status).toBe(503);
+        expect(JSON.stringify(response._json)).not.toContain('synthetic internal diagnostic');
+        expect(next).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    test('rechecks the stored role instead of using the request role', async () => {
+      const viewer = new Types.ObjectId();
+      const User = mongoose.models.User;
+      await User.collection.insertOne({
+        _id: viewer,
+        email: `${viewer}@example.test`,
+        role: 'USER',
+        tenantId: 'tenant-a',
+      });
+      try {
+        const link = await tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
+          const row = await createTestLink();
+          await grantRoleViewer(row._id, 'USER');
+          return row;
+        });
+        const fresh = createSharedLinkAccessMiddleware({ mongoose, freshPrincipals: true });
+        const req = createReq({
+          params: { shareId: link.shareId },
+          user: { id: viewer.toString(), role: 'USER', tenantId: 'tenant-a' },
+        });
+        const before = jest.fn();
+        await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          fresh(req, createRes(), before as unknown as NextFunction),
+        );
+        expect(before).toHaveBeenCalled();
+        await User.collection.updateOne({ _id: viewer }, { $set: { role: 'OTHER' } });
+        const after = jest.fn();
+        const response = createRes();
+        await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          fresh(req, response, after as unknown as NextFunction),
+        );
+        expect(after).not.toHaveBeenCalled();
+        expect(response._status).toBe(403);
+        await User.collection.updateOne(
+          { _id: viewer },
+          { $set: { role: 'USER', tenantId: 'tenant-b' } },
+        );
+        const crossTenant = jest.fn();
+        const crossResponse = createRes();
+        await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          fresh(req, crossResponse, crossTenant as unknown as NextFunction),
+        );
+        expect(crossTenant).not.toHaveBeenCalled();
+        expect(crossResponse._status).toBe(403);
+        await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          grantTenantUserViewer(link._id, viewer),
+        );
+        const rawGrant = await AclEntry.collection.findOne({
+          resourceId: link._id,
+          principalType: PrincipalType.USER,
+          principalId: viewer,
+        });
+        expect(rawGrant).not.toBeNull();
+        const freshMethods = createMethods(mongoose);
+        const directPermission = await tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
+          const principals = await freshMethods.getUserPrincipals({ userId: viewer, role: null });
+          return freshMethods.hasPermission(
+            principals,
+            ResourceType.SHARED_LINK,
+            link._id,
+            PermissionBits.VIEW,
+          );
+        });
+        expect(directPermission).toBe(true);
+        const direct = jest.fn();
+        const directResponse = createRes();
+        await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          fresh(req, directResponse, direct as unknown as NextFunction),
+        );
+        expect(directResponse._status).toBe(0);
+        expect(direct).toHaveBeenCalled();
+      } finally {
+        await User.collection.deleteOne({ _id: viewer });
+      }
+    });
+
+    test('rechecks group membership from Mongo on the same request', async () => {
+      const viewer = new Types.ObjectId();
+      const group = new Types.ObjectId();
+      const User = mongoose.models.User;
+      const Group = mongoose.models.Group;
+      await User.collection.insertOne({
+        _id: viewer,
+        email: `${viewer}@example.test`,
+        role: 'USER',
+        tenantId: 'tenant-a',
+      });
+      await Group.collection.insertOne({
+        _id: group,
+        tenantId: 'tenant-a',
+        memberIds: [viewer.toString()],
+      });
+      try {
+        const link = await tenantStorage.run({ tenantId: 'tenant-a' }, async () => {
+          const row = await createTestLink();
+          await new AclEntry({
+            principalType: PrincipalType.GROUP,
+            principalModel: PrincipalModel.GROUP,
+            principalId: group,
+            resourceType: ResourceType.SHARED_LINK,
+            resourceId: row._id,
+            permBits: PermissionBits.VIEW,
+          }).save();
+          return row;
+        });
+        const fresh = createSharedLinkAccessMiddleware({ mongoose, freshPrincipals: true });
+        const req = createReq({
+          params: { shareId: link.shareId },
+          user: { id: viewer.toString(), role: 'USER', tenantId: 'tenant-a' },
+        });
+        const before = jest.fn();
+        await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          fresh(req, createRes(), before as unknown as NextFunction),
+        );
+        expect(before).toHaveBeenCalled();
+        await Group.collection.updateOne({ _id: group }, { $set: { memberIds: [] } });
+        const after = jest.fn();
+        const response = createRes();
+        await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          fresh(req, response, after as unknown as NextFunction),
+        );
+        expect(after).not.toHaveBeenCalled();
+        expect(response._status).toBe(403);
+        await User.collection.updateOne(
+          { _id: viewer },
+          { $set: { tenantId: 'tenant-b', idOnTheSource: 'external-member' } },
+        );
+        await Group.collection.updateOne(
+          { _id: group },
+          { $set: { memberIds: ['external-member'] } },
+        );
+        const crossTenant = jest.fn();
+        await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          fresh(req, createRes(), crossTenant as unknown as NextFunction),
+        );
+        expect(crossTenant).toHaveBeenCalled();
+        await Group.collection.updateOne({ _id: group }, { $set: { memberIds: [] } });
+        const revoked = jest.fn();
+        const revokedResponse = createRes();
+        await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          fresh(req, revokedResponse, revoked as unknown as NextFunction),
+        );
+        expect(revoked).not.toHaveBeenCalled();
+        expect(revokedResponse._status).toBe(403);
+      } finally {
+        await Promise.all([
+          User.collection.deleteOne({ _id: viewer }),
+          Group.collection.deleteOne({ _id: group }),
+        ]);
+      }
+    });
+  });
+
   describe('input validation', () => {
     test('returns 400 when shareId is missing', async () => {
       const req = createReq({ params: {} });

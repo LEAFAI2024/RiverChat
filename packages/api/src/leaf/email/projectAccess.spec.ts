@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { createPrivateEmailProjectGrant } from './projectAccess';
+import { createPrivateEmailAiProjectCheck } from './aiProject';
 import { LeafFeatureError } from '../features/permissions';
 
 const context = {
@@ -165,6 +166,51 @@ it('limits the mailbox address to the configured tenant and native user', () => 
   expect(
     grant?.mailboxAddressForOwner({ tenantId: 'tenant-b', userId: context.riverUserId }),
   ).toBeUndefined();
+});
+
+it('rejects an AI conversation in a different Group even when the selected Project is granted', async () => {
+  const { grant, getSavedRoom, verifyUserGroupAccess } = fixture();
+  if (!grant) throw new Error('Pilot grant missing');
+  await expect(grant.authorizeProject(context, '765')).rejects.toMatchObject({
+    code: 'LEAF_FEATURE_DENIED',
+  });
+  expect(getSavedRoom).not.toHaveBeenCalled();
+  expect(verifyUserGroupAccess).not.toHaveBeenCalled();
+  await expect(grant.authorizeProject(context, '764')).resolves.toBeUndefined();
+});
+
+it('combines the pilot grant with the actual conversation Group', async () => {
+  const { grant } = fixture();
+  if (!grant) throw new Error('Pilot grant missing');
+  let conversationGroup = '765';
+  const check = createPrivateEmailAiProjectCheck({
+    bridge: { context: async () => context },
+    conversations: {
+      get: async () => ({
+        type: 'single',
+        groupIds: [conversationGroup],
+        state: 'READY',
+        updatedAt: new Date().toISOString(),
+      }),
+    },
+    foundation: { verifyUserGroupAccess: async () => true },
+    isOwnerPrivateConversation: async () => true,
+    isEmailGroupAllowed: async (verified, groupId) => {
+      await grant.authorizeProject(verified, groupId);
+      return true;
+    },
+  });
+  const actor = {
+    tenantId: context.tenantId,
+    userId: context.riverUserId,
+    sessionId: context.sessionId,
+    surface: 'ai' as const,
+    projectId: 'chat-project',
+    conversationId: 'conversation',
+  };
+  await expect(check(actor)).resolves.toBe(false);
+  conversationGroup = '764';
+  await expect(check(actor)).resolves.toBe(true);
 });
 
 it('uses normal authorization without pilot configuration', async () => {

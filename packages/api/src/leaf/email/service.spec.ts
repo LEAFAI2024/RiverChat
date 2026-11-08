@@ -21,6 +21,7 @@ function setup() {
     id: 'mailbox',
     tenantId: 'tenant',
     ownerUserId: 'owner',
+    emailAddress: 'owner@example.test',
     active: true,
     revision: 1,
   };
@@ -69,6 +70,29 @@ it('opens only the owner-bound credential and passes it to the provider', async 
     { operation: 'folders' },
   );
   expect(JSON.stringify(result)).not.toContain('test-secret');
+});
+
+it('keeps a separately registered provider login alias bound to the mailbox address', async () => {
+  const { actor, deps, read } = setup();
+  const identity = { ...providerIdentity, username: 'owner-alias' };
+  const sealedCredential = sealPrivateEmailBundle(
+    deps.vault,
+    { tenantId: actor.tenantId, userId: actor.userId, mailboxId: 'mailbox' },
+    'owner@example.test',
+    'test-secret',
+    identity,
+  );
+  deps.readCredential.mockResolvedValue({
+    emailAddress: 'owner@example.test',
+    authMode: 'password',
+    sealedCredential,
+    revision: 1,
+  });
+  expect((await read(actor, 'mailbox', { operation: 'folders' })).ok).toBe(true);
+  expect(deps.readProvider).toHaveBeenCalledWith(
+    expect.objectContaining({ emailAddress: 'owner@example.test', identity }),
+    { operation: 'folders' },
+  );
 });
 
 it('never opens credentials when the mailbox belongs to another user', async () => {
@@ -121,3 +145,22 @@ it('does not use a credential if the stored mailbox address differs from its pro
   );
   expect(deps.readProvider).not.toHaveBeenCalled();
 });
+
+it.each([undefined, 'different@example.test'])(
+  'does not read when the mailbox address is missing or differs from the credential (%s)',
+  async (emailAddress) => {
+    const { actor, deps, read } = setup();
+    deps.findMailbox.mockResolvedValue({
+      id: 'mailbox',
+      tenantId: 'tenant',
+      ownerUserId: 'owner',
+      emailAddress,
+      active: true,
+      revision: 1,
+    });
+    await expect(read(actor, 'mailbox', { operation: 'folders' })).rejects.toThrow(
+      'EMAIL_CREDENTIAL_BINDING_INVALID',
+    );
+    expect(deps.readProvider).not.toHaveBeenCalled();
+  },
+);

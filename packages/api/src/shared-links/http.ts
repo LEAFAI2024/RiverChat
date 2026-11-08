@@ -1,4 +1,7 @@
 import { createHash } from 'crypto';
+import { isDeepStrictEqual } from 'node:util';
+import type { SharedFileSnapshot } from '@librechat/data-schemas';
+import type { RequestHandler } from 'express';
 
 export const DEFAULT_SHARED_LINKS_PAGE_SIZE: number = 10;
 export const MAX_SHARED_LINKS_PAGE_SIZE: number = 100;
@@ -79,4 +82,30 @@ export function buildShareFileEtag(file: ShareFileEtagSource): string {
     file.filepath ?? '',
   ].join('\u0000');
   return `"share-${createHash('sha256').update(identity).digest('hex').slice(0, 32)}"`;
+}
+
+/** Revalidate the authorized snapshot after file lookup and content-policy checks. */
+export function createSharedFileRevalidationMiddleware(deps: {
+  getSharedLinkFile: (
+    shareId: string,
+    fileId: string,
+  ) => Promise<{ file: SharedFileSnapshot | null; optedOut: boolean }>;
+}): RequestHandler {
+  return async (req, res, next) => {
+    try {
+      const expected = (req as typeof req & { shareFile?: SharedFileSnapshot }).shareFile;
+      if (!expected) {
+        res.status(404).json({ message: 'File not found in shared link' });
+        return;
+      }
+      const current = await deps.getSharedLinkFile(req.params.shareId, req.params.file_id);
+      if (current.optedOut || !current.file || !isDeepStrictEqual(current.file, expected)) {
+        res.status(404).json({ message: 'File not found in shared link' });
+        return;
+      }
+      next();
+    } catch {
+      res.status(503).json({ message: 'Shared file access is temporarily unavailable' });
+    }
+  };
 }

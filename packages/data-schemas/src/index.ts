@@ -8,6 +8,27 @@ export { createPrivateMailboxModel } from './models/privateMailbox';
 export { createMailboxAddressClaimModel } from './models/mailboxAddressClaim';
 export { createMailboxWriteFenceModel } from './models/mailboxWriteFence';
 export { createPrivateMailboxMethods } from './methods/privateMailbox';
+export { createPrivateDraftJournal } from './methods/privateDraftJournal';
+export { createPrivateEmailSendJournal } from './methods/privateEmailSendJournal';
+export { createPrivateEmailApprovalStore } from './methods/privateEmailApproval';
+export type {
+  PrivateEmailStoredApproval,
+  PrivateEmailApprovalScope,
+  PrivateEmailStoredReview,
+  PrivateEmailReviewIdentity,
+} from './methods/privateEmailApproval';
+export type {
+  PrivateEmailSendReservation,
+  PrivateEmailSendGrant,
+  PrivateEmailSendJournal,
+} from './methods/privateEmailSendJournal';
+export { createPrivateDraftFileLookup } from './methods/privateDraftFile';
+export type { PrivateEmailConversationCreateResult } from './methods/conversation';
+export type {
+  PrivateDraftJournal,
+  PrivateDraftReceipt,
+  PrivateDraftReservation,
+} from './methods/privateDraftJournal';
 export { createGuardedPrivateMailboxMethods } from './methods/privateMailboxGuard';
 export { createMailboxClaimCutover, createMailboxClaimMigration } from './methods/mailboxMigration';
 export type { PrivateMailboxIdentity } from './types/privateMailbox';

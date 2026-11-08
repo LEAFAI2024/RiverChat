@@ -47,6 +47,8 @@ export type ServerRequest = Request<unknown, unknown, RequestBody> & {
   /** Conversation read by request middleware (`null` = looked up, absent), reused by the
    *  subagent guard, agent initialization, and the first save instead of re-reading it. */
   resolvedConversation?: Partial<IConversation> | null;
+  /** Server-only marker set after the private Email scope is protected. */
+  privateEmailContentRead?: boolean;
   /** Authoritative server-only project context for the current turn. */
   chatProjectContext?: ResolvedChatProjectContext | null;
   /** Metadata-only project files hydrated once per request. */

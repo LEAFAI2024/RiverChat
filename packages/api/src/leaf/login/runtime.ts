@@ -25,6 +25,7 @@ import {
 import type { AuditLogMethods, SystemCapability, IRole } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, RequestHandler, Response } from 'express';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { PoolClient } from 'pg';
 import type {
   WhatsAppCompanyLineReadInput,
@@ -35,12 +36,14 @@ import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/
 import type { WhatsAppActionTerminalHandler } from '../../actionGovernance/terminal';
 import type { ActionGovernanceDependencies } from '../../actionGovernance/runtime';
 import type { WhatsAppActionPhotoInput } from '../../actionGovernance/request';
+import type { PrivateEmailFirstTurnAdmissionScope } from '../email/admission';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
 import type { WorkHandoffRuntimeDependencies } from '../handoff/runtime';
 import type { WorkspaceSessionResolver } from '../../workspace/session';
 import type { WhatsAppPhotoEvidence } from '../whatsapp/photoEvidence';
 import type { LeafFeatureDependencies } from '../features/permissions';
+import type { PrivateEmailSenderDependencies } from '../email/sender';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { FilexDependencies, FilexActorRequest } from '../filex';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
@@ -116,6 +119,10 @@ import {
   createCompanyDataCapabilityResolver,
 } from '../company-data/capability';
 import {
+  createPrivateEmailAiProjectCheck,
+  createPrivateEmailSelectedGroupCheck,
+} from '../email/aiProject';
+import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
 } from '../workorders/permissions';
@@ -159,6 +166,7 @@ import { createRcAdminWriteRouter } from '../rc/writeRouter';
 import { createSpecialConversationHandler } from './special';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import { withFreshCapability } from '../rc/freshCapability';
+import { createPrivateEmailSender } from '../email/sender';
 import { createVoiceAdminRouter } from '../../voice/admin';
 import { createRcAdminReadRouter } from '../rc/readRouter';
 import { createRcHistoryRestriction } from '../rc/history';
@@ -342,6 +350,7 @@ export interface LeafRuntimeOptions
     audit: Pick<AuditLogMethods, 'recordAuditEntry'>;
   };
   privateEmail?: LeafPrivateEmailHostOptions;
+  emailSender?: PrivateEmailSenderDependencies;
 }
 
 export function requiredLeafAccessSecret(env: Record<string, string | undefined>): string {
@@ -413,6 +422,19 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     res: Response,
     conversationId: string,
   ) => Promise<boolean>;
+  admitPrivateEmailFirstTurn: (
+    request: Request,
+    input: {
+      projectId: string;
+      conversationId: string;
+      clientRequestId: string;
+      claimToken: string;
+      initialAgentId: string | null;
+      endpoint: string;
+      interfaceConfig: NonNullable<AppConfig['interfaceConfig']>;
+      ownsClaim: (scope: PrivateEmailFirstTurnAdmissionScope) => Promise<boolean>;
+    },
+  ) => Promise<Awaited<ReturnType<NonNullable<typeof privateEmail>['admitFirstTurn']>> | null>;
 } {
   if (options.env.LEAF_LOGIN_ENABLED !== 'true') {
     return {
@@ -471,6 +493,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         allowLeafGeneration(req, res, protocol, options.env),
       releaseNewConversation: async () => {},
       addConversationWorkContext: async () => true,
+      admitPrivateEmailFirstTurn: async () => null,
       history: {
         present: (_res, conversation) => conversation,
         prepare: (req, res, next) => {
@@ -696,6 +719,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     resolveContext: resolvePrivateEmailContext,
     foundation,
   });
+  const privateEmailSelectedGroupCheck = createPrivateEmailSelectedGroupCheck({
+    foundation,
+    pilot: privateEmailGrant,
+  });
   const roleScope = createVerifiedLeafRoleScopeResolver({
     tenantId,
     resolveContext: (userId, sessionId) => bridge.context(userId, sessionId),
@@ -740,9 +767,38 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       return roles?.length === 1 ? roles[0] : null;
     },
   });
+  const emailSender =
+    options.privateEmail && options.emailSender
+      ? createPrivateEmailSender({
+          ...options.emailSender,
+          host: options.privateEmail,
+          resolveGroup: async (scope) => {
+            const context = await bridge.context(scope.userId, scope.sessionId);
+            if (
+              context.tenantId !== scope.tenantId ||
+              context.riverUserId !== scope.userId ||
+              context.sessionId !== scope.sessionId ||
+              !privateEmailProjectCheck
+            )
+              return null;
+            const actor = { ...scope, surface: 'ai' as const };
+            if (!(await privateEmailProjectCheck(actor))) return null;
+            const room = await conversations.get(context, scope.conversationId);
+            if (
+              !room ||
+              room.state !== 'READY' ||
+              room.type !== 'single' ||
+              room.groupIds.length !== 1
+            )
+              return null;
+            return room.groupIds[0];
+          },
+        })
+      : undefined;
   const privateEmail = options.privateEmail
     ? createLeafPrivateEmailRuntime({
         ...options.privateEmail,
+        ...emailSender,
         bridge,
         requireAuth,
         authorizeResponse: async (request) => {
@@ -764,6 +820,68 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             'READ',
           );
         },
+        resolveAdmissionScope: async (request, actor) => {
+          const context = await bridge.context(actor.userId, actor.sessionId);
+          if (
+            context.tenantId !== actor.tenantId ||
+            context.riverUserId !== actor.userId ||
+            context.sessionId !== actor.sessionId
+          )
+            return null;
+          const selected = await foundation.getSavedRoom(context);
+          if (
+            !selected ||
+            selected.type !== 'single' ||
+            selected.state !== 'READY' ||
+            selected.groupIds.length !== 1
+          )
+            return null;
+          const groupId = selected.groupIds[0];
+          if (!(await privateEmailSelectedGroupCheck(context, groupId))) return null;
+          const owner = { tenantId: actor.tenantId, userId: actor.userId };
+          const mailboxes = await options.privateEmail!.listMailboxes(owner);
+          let mailboxId: string;
+          try {
+            mailboxId = await options.privateEmail!.selectMailbox(request, actor);
+          } catch (error) {
+            if (!(error instanceof Error) || error.message !== 'EMAIL_MAILBOX_SELECTION_REQUIRED')
+              throw error;
+            const owned = mailboxes.filter(
+              (mailbox) =>
+                mailbox.tenantId === actor.tenantId &&
+                mailbox.ownerUserId === actor.userId &&
+                mailbox.active === true,
+            );
+            if (owned.length !== 1) return null;
+            mailboxId = owned[0].id;
+          }
+          const mailbox = mailboxes.find(
+            (item) =>
+              item.id === mailboxId &&
+              item.tenantId === actor.tenantId &&
+              item.ownerUserId === actor.userId &&
+              item.active === true,
+          );
+          return mailbox ? { groupId, mailboxId } : null;
+        },
+        authorizeAdmission: async (request, actor, groupId) => {
+          const context = await bridge.context(actor.userId, actor.sessionId);
+          if (
+            context.tenantId !== actor.tenantId ||
+            context.riverUserId !== actor.userId ||
+            context.sessionId !== actor.sessionId ||
+            !(await privateEmailSelectedGroupCheck(context, groupId))
+          )
+            return false;
+          return foundation.verifyUserGroupAccess(
+            {
+              tenantId: context.tenantId,
+              userId: context.riverUserId,
+              leafUserId: context.leafUserId,
+            },
+            groupId,
+          );
+        },
         mailboxAddressForOwner: privateEmailGrant?.mailboxAddressForOwner,
         readOnlySession: privateEmailGrant
           ? createPrivateEmailReadOnlySession({
@@ -779,6 +897,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   const drafts = new LeafDraftStore(pool, foundation);
   const conversations = new LeafConversationStore(pool, foundation);
   const masterSettings = new LeafMasterSettingsStore(pool);
+  const privateEmailProjectCheck = options.privateEmail?.isOwnerPrivateConversation
+    ? createPrivateEmailAiProjectCheck({
+        bridge,
+        conversations,
+        foundation,
+        isOwnerPrivateConversation: options.privateEmail.isOwnerPrivateConversation,
+        isEmailGroupAllowed: privateEmailSelectedGroupCheck,
+      })
+    : undefined;
   const composer = new LeafComposerStore(
     pool,
     options.findOwnedComposerFiles ??
@@ -1316,10 +1443,24 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     if (!options.isLeafUser(req)) return true;
     const authorizeFeature = createLeafFeatureAuthorizer(req, featureDependencies);
     bindLeafFeatureAuthorizer(res, authorizeFeature);
+    if (privateEmail) {
+      const emailPort = privateEmail.createAssistantPort(req, privateEmailProjectCheck);
+      if (emailPort) {
+        res.locals.leafPrivateEmailMcpPort = emailPort;
+        const draftPort = privateEmail.createDraftAssistantPort(req, emailPort);
+        if (draftPort) res.locals.leafPrivateEmailDraftMcpPort = draftPort;
+        // The selected Project and model are resolved by agent initialization,
+        // rather than accepted from tool arguments or the raw request body.
+        res.locals.leafPrivateEmailSendMcpPortFactory = (
+          context: Parameters<typeof privateEmail.createSendAssistantPort>[2],
+        ) => privateEmail.createSendAssistantPort(req, emailPort, context);
+      }
+    }
     // Install only on the primary, authenticated conversation request. Each
     // invocation renews identity and permission; the model never receives keys.
     if (options.env.LEAF_WORK_ASSISTANT_TOOLS === 'true') {
       const capabilityResolvers = new Map<string, CapabilityResolver>();
+      res.locals.leafCapabilityResolvers = capabilityResolvers;
       if (options.env.LEAF_ALL_MCP_TOOLS === 'true' && options.env.LEAF_WORK_MCP_URL) {
         const remoteClient = new LeafRemoteClient(
           options.env.LEAF_WORK_MCP_URL,
@@ -2181,6 +2322,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   if (privateEmail) {
     // A public exchange is safe only because its bearer ticket is short-lived and single-use.
     router.use('/email/private/session-tickets/redeem', privateEmail.signInRedeemRouter);
+    // Roundcube authenticates this server-to-server callback with an HMAC and single-use grant.
+    if (privateEmail.draftRedeemRouter) {
+      router.use('/email/private/drafts/redeem', privateEmail.draftRedeemRouter);
+    }
+    if (privateEmail.sendRedeemRouter) {
+      router.use('/email/private/send/redeem', privateEmail.sendRedeemRouter);
+    }
   }
   const standardFeatureGate = createLeafFeatureRouteGate(requireAuth, featureDependencies);
   router.use(privateEmailGrant?.gate(standardFeatureGate) ?? standardFeatureGate);
@@ -2566,6 +2714,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       }
     },
     addConversationWorkContext,
+    admitPrivateEmailFirstTurn: async (request, input) =>
+      privateEmail ? privateEmail.admitFirstTurn(request, input) : null,
     resolveWorkspaceWakeAuthority: async (nativeUserId, sessionHash) => {
       await ready;
       const sessionId = await bridge.resolveSessionReference(nativeUserId, sessionHash);

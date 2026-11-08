@@ -110,6 +110,24 @@ describe('resolveMemoryAvailability', () => {
     jest.clearAllMocks();
   });
 
+  it('keeps inline Memory tools out of a protected Email turn', () => {
+    const user = { id: 'user-1', role: 'USER' };
+    const req = { user, privateEmailContentRead: true };
+    mockIsMemoryEnabled.mockReturnValue(true);
+    mockCheckAccess.mockResolvedValue(true);
+
+    expect(
+      resolveMemoryAvailability({
+        req,
+        enabledCapabilities: new Set(['memory']),
+        memoryConfig: {},
+        user,
+        getRoleByName: jest.fn(),
+      }),
+    ).toBe(false);
+    expect(mockCheckAccess).not.toHaveBeenCalled();
+  });
+
   it('passes the request through so permission checks can reuse its role cache', async () => {
     const req = { user: { id: 'user-1', role: 'USER' } };
     const user = req.user;

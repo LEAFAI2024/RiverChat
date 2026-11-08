@@ -18,6 +18,8 @@ const {
   isActiveExpirationDate,
   getSharedLinkExpiration,
   buildShareFileEtag,
+  createSharedFileRevalidationMiddleware,
+  createSharedLinkAccessMiddleware,
   parseSharedLinksPageSize,
   isValidSharedLinksCursor,
   MAX_SHARED_LINK_SEARCH_LENGTH,
@@ -60,6 +62,8 @@ const { getHeldCapabilities } = require('~/server/middleware/roles/capabilities'
 const configMiddleware = require('~/server/middleware/config/app');
 const { getAppConfig } = require('~/server/services/Config/app');
 const router = express.Router();
+const revalidateShareFile = createSharedFileRevalidationMiddleware({ getSharedLinkFile });
+const revalidateShareAccess = createSharedLinkAccessMiddleware({ mongoose, freshPrincipals: true });
 const sharedLinkConfigMiddleware = createSharedLinkConfigMiddleware({ getAppConfig });
 const sharedStartupConfigMiddleware = createSharedLinkConfigMiddleware({
   getAppConfig,
@@ -77,6 +81,7 @@ const SHARE_SERVICE_ERROR_STATUS = {
   NO_MESSAGES: 400,
   CONVERSATION_NOT_FOUND: 404,
   SHARE_NOT_FOUND: 404,
+  PRIVATE_EMAIL_CONVERSATION: 403,
   SHARE_EXISTS: 409,
   SHARE_REVISION_MISMATCH: 409,
 };
@@ -475,6 +480,8 @@ if (allowSharedLinks) {
     sharedLinkConfigMiddleware,
     resolveShareFile,
     enforceSharedFileContentPolicy,
+    revalidateShareAccess,
+    revalidateShareFile,
     async (req, res) => {
       try {
         const { file_id } = req.params;
@@ -519,6 +526,8 @@ if (allowSharedLinks) {
     sharedLinkConfigMiddleware,
     resolveShareFile,
     enforceSharedFileContentPolicy,
+    revalidateShareAccess,
+    revalidateShareFile,
     async (req, res) => {
       try {
         await runWithTenant(req.shareFile.tenantId, () =>
@@ -543,6 +552,8 @@ if (allowSharedLinks) {
     sharedLinkConfigMiddleware,
     resolveShareFile,
     enforceSharedFileContentPolicy,
+    revalidateShareAccess,
+    revalidateShareFile,
     async (req, res) => {
       try {
         await runWithTenant(req.shareFile.tenantId, () =>

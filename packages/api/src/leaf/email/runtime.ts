@@ -1,6 +1,19 @@
-import type { PrivateMailboxIdentity } from '@librechat/data-schemas';
+import type {
+  AppConfig,
+  PrivateEmailConversationCreateResult,
+  PrivateMailboxIdentity,
+} from '@librechat/data-schemas';
 import type { Request, RequestHandler, Router } from 'express';
+import type {
+  PrivateEmailDraftHost,
+  PrivateEmailSendHost,
+  PrivateEmailSendContext,
+} from './hostTypes';
 import type { createPrivateEmailReadOnlySession } from './readOnlySession';
+import type { PrivateEmailFirstTurnAdmissionScope } from './admission';
+import type { PrivateEmailAssistantPort } from './assistantTools';
+import type { PrivateEmailDraftAssistantPort } from './draftMcp';
+import type { PrivateEmailSendAssistantPort } from './sendMcp';
 import type { PrivateEmailHostOptions } from './hostOptions';
 import type { LeafLoginBridge } from '../login/bridge';
 import type { PrivateEmailActor } from './private';
@@ -9,9 +22,15 @@ import {
   createLeafPrivateEmailSessionCheck,
 } from './leafActor';
 import { createPrivateEmailSignInRedeemRouter, createPrivateEmailSignInRouter } from './signinHttp';
+import { createPrivateEmailFirstTurnAdmission, privateEmailAdmissionId } from './admission';
 import { createPrivateEmailMailboxesRouter } from './mailboxesHttp';
+import { createPrivateEmailDraftRequestPort } from './draftRequest';
+import { createPrivateEmailAttachmentService } from './attachment';
 import { createPrivateEmailConnectRouter } from './connectHttp';
+import { createPrivateEmailSendBridge } from './sendBridge';
 import { createPrivateMailboxConnector } from './connect';
+import { createPrivateDraftBridge } from './draftBridge';
+import { FoundationError } from '../foundation/types';
 import { createPrivateEmailReadRouter } from './http';
 import { createPrivateEmailService } from './service';
 
@@ -41,6 +60,7 @@ type Dependencies = Pick<
       userId: string;
     }) => Promise<PrivateMailboxIdentity[]>;
     bridge: Pick<LeafLoginBridge, 'context'>;
+    protectConversation?: NonNullable<PrivateEmailHostOptions['isOwnerPrivateConversation']>;
     requireAuth: RequestHandler;
     authorizeResponse: (request: Request) => Promise<void>;
     mailboxAddressForOwner?: ConnectDeps['mailboxAddressForOwner'];
@@ -50,12 +70,33 @@ type Dependencies = Pick<
     selectMailbox: (request: Request, actor: PrivateEmailActor) => Promise<string>;
     maxBodyBytes: number;
     maxResponseBytes: number;
+    /** Only configure with an atomic owner/Project authorization and single-use grant consumer. */
+    draftBridge?: {
+      bridgeKey: Buffer;
+      consume: Parameters<typeof createPrivateDraftBridge>[0]['consume'];
+    };
+    draftRequest?: PrivateEmailDraftHost;
+    sendBridge?: Omit<Parameters<typeof createPrivateEmailSendBridge>[0], 'maxBodyBytes'>;
+    sendRequest?: PrivateEmailSendHost;
+    resolveAdmissionScope?: (
+      request: Request,
+      actor: PrivateEmailActor,
+    ) => Promise<{ groupId: string; mailboxId: string } | null>;
+    authorizeAdmission?: (
+      request: Request,
+      actor: PrivateEmailActor,
+      groupId: string,
+    ) => Promise<boolean>;
   } & Pick<
     PrivateEmailHostOptions,
+    | 'admissionKey'
+    | 'createConversation'
+    | 'isOwnerPrivateConversation'
     | 'reportConnectFailure'
     | 'issueSignInTicket'
     | 'redeemSignInTicket'
     | 'signInBridgeKey'
+    | 'sourceReferenceKey'
   >;
 
 export type LeafPrivateEmailHostOptions = Omit<
@@ -70,6 +111,45 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   readRouter: Router;
   signInRouter: Router;
   signInRedeemRouter: Router;
+  draftRedeemRouter?: Router;
+  sendRedeemRouter?: Router;
+  createDraftAssistantPort: (
+    request: Request,
+    readPort: PrivateEmailAssistantPort,
+  ) => PrivateEmailDraftAssistantPort | undefined;
+  createSendAssistantPort: (
+    request: Request,
+    readPort: PrivateEmailAssistantPort,
+    context?: PrivateEmailSendContext,
+  ) => PrivateEmailSendAssistantPort | undefined;
+  createAssistantPort: (
+    request: Request,
+    checkProject?: (actor: PrivateEmailActor) => Promise<boolean>,
+  ) => PrivateEmailAssistantPort | undefined;
+  admitFirstTurn: (
+    request: Request,
+    input: {
+      projectId: string;
+      conversationId: string;
+      clientRequestId: string;
+      claimToken: string;
+      initialAgentId: string | null;
+      endpoint: string;
+      interfaceConfig: NonNullable<AppConfig['interfaceConfig']>;
+      ownsClaim: (scope: PrivateEmailFirstTurnAdmissionScope) => Promise<boolean>;
+    },
+  ) => Promise<
+    | { ok: true }
+    | {
+        ok: false;
+        code:
+          | 'EMAIL_ACCESS_DENIED'
+          | 'EMAIL_PRIVATE_CONVERSATION_CONFLICT'
+          | 'EMAIL_GENERATION_CLAIM_LOST'
+          | 'EMAIL_PRIVATE_CONVERSATION_UNCERTAIN';
+      }
+    | { ok: false; code: 'EMAIL_PRIVATE_CONVERSATION_INCOMPLETE'; shellId: string }
+  >;
 } {
   const resolveActor = createLeafPrivateEmailActorResolver(deps.bridge);
   const isSessionValid = createLeafPrivateEmailSessionCheck(deps.bridge);
@@ -94,7 +174,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
     createMailbox: deps.createMailbox,
     isSessionValid,
   });
-  const read = createPrivateEmailService({
+  const readDependencies: Parameters<typeof createPrivateEmailService>[0] = {
     vault: deps.vault,
     findMailbox: async (owner, mailboxId) => {
       const mailbox = await deps.findMailbox(owner, mailboxId);
@@ -111,8 +191,252 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
     isPrivateContext: deps.isPrivateContext,
     readProvider: deps.readProvider,
     isSessionValid,
+  };
+  const read = createPrivateEmailService(readDependencies);
+  const sourceReferences = createPrivateEmailAttachmentService({
+    key: deps.sourceReferenceKey,
+    read,
   });
+  const createAssistantPort = (
+    request: Request,
+    checkProject?: (actor: PrivateEmailActor) => Promise<boolean>,
+  ): PrivateEmailAssistantPort | undefined => {
+    const { protectConversation, isOwnerPrivateConversation } = deps;
+    if (!isOwnerPrivateConversation || !protectConversation || !checkProject) return undefined;
+    const assistantRead = createPrivateEmailService({
+      ...readDependencies,
+      canReadEmail: async (actor) => {
+        if (actor.surface !== 'ai') return false;
+        await deps.authorizeResponse(request);
+        return true;
+      },
+      isProjectAllowed: checkProject,
+    });
+    const captureRequest = request as Request & { privateEmailContentRead?: boolean };
+    const resolveAiActor = async (projectId: string, conversationId: string) => {
+      if (
+        typeof projectId !== 'string' ||
+        projectId.trim() !== projectId ||
+        projectId.length === 0 ||
+        typeof conversationId !== 'string' ||
+        conversationId.trim() !== conversationId ||
+        conversationId.length === 0
+      )
+        throw new Error('EMAIL_ACCESS_DENIED');
+      const human = await resolveActor(request);
+      return { ...human, surface: 'ai' as const, projectId, conversationId };
+    };
+    const isPrivateConversation = async (projectId: string, conversationId: string) => {
+      try {
+        const actor = await resolveAiActor(projectId, conversationId);
+        const privateConversation = await isOwnerPrivateConversation({
+          tenantId: actor.tenantId,
+          userId: actor.userId,
+          projectId,
+          conversationId,
+        });
+        return privateConversation === true && (await checkProject(actor)) === true;
+      } catch (error) {
+        if (error instanceof FoundationError && error.code === 'SESSION_INVALID') return false;
+        throw error;
+      }
+    };
+    const selectAssistantMailbox = async (actor: PrivateEmailActor) => {
+      try {
+        return await deps.selectMailbox(request, actor);
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'EMAIL_MAILBOX_SELECTION_REQUIRED')
+          throw error;
+        const mailboxes = await deps.listMailboxes({
+          tenantId: actor.tenantId,
+          userId: actor.userId,
+        });
+        const ownedActiveMailboxes = mailboxes.filter(
+          (mailbox) =>
+            mailbox.tenantId === actor.tenantId &&
+            mailbox.ownerUserId === actor.userId &&
+            mailbox.active === true,
+        );
+        if (ownedActiveMailboxes.length !== 1) throw error;
+        return ownedActiveMailboxes[0].id;
+      }
+    };
+    return {
+      maxResponseBytes: deps.maxResponseBytes,
+      authorizeRead: () => deps.authorizeResponse(request),
+      protectConversation: async (projectId, conversationId) => {
+        const actor = await resolveAiActor(projectId, conversationId);
+        await deps.authorizeResponse(request);
+        if ((await checkProject(actor)) !== true) return false;
+        const protectedScope = await protectConversation({
+          tenantId: actor.tenantId,
+          userId: actor.userId,
+          projectId,
+          conversationId,
+        });
+        if (protectedScope !== true) return false;
+        captureRequest.privateEmailContentRead = true;
+        return true;
+      },
+      canUseContext: isPrivateConversation,
+      resolveContext: async (projectId, conversationId) => {
+        const actor = await resolveAiActor(projectId, conversationId);
+        if (
+          !(await isOwnerPrivateConversation({
+            tenantId: actor.tenantId,
+            userId: actor.userId,
+            projectId,
+            conversationId,
+          }))
+        )
+          throw new Error('EMAIL_ACCESS_DENIED');
+        return { actor, mailboxId: await selectAssistantMailbox(actor) };
+      },
+      read: async (actor, mailboxId, input) => {
+        const denied = { ok: false as const, error: { code: 'EMAIL_ACCESS_DENIED' as const } };
+        if (actor.surface !== 'ai' || !actor.projectId || !actor.conversationId) return denied;
+        const { projectId, conversationId } = actor;
+        const matchesRequest = async () => {
+          const current = await resolveAiActor(projectId, conversationId);
+          return (
+            current.userId === actor.userId &&
+            current.tenantId === actor.tenantId &&
+            current.sessionId === actor.sessionId
+          );
+        };
+        if (!(await matchesRequest())) return denied;
+        await deps.authorizeResponse(request);
+        const result = await assistantRead(actor, mailboxId, input);
+        await deps.authorizeResponse(request);
+        if (!(await matchesRequest())) return denied;
+        return result;
+      },
+    };
+  };
+  const admitFirstTurn = async (
+    request: Request,
+    input: {
+      projectId: string;
+      conversationId: string;
+      clientRequestId: string;
+      claimToken: string;
+      initialAgentId: string | null;
+      endpoint: string;
+      interfaceConfig: NonNullable<AppConfig['interfaceConfig']>;
+      ownsClaim: (scope: PrivateEmailFirstTurnAdmissionScope) => Promise<boolean>;
+    },
+  ) => {
+    const { admissionKey, createConversation, resolveAdmissionScope, authorizeAdmission } = deps;
+    const { isOwnerPrivateConversation } = deps;
+    if (
+      !admissionKey ||
+      !createConversation ||
+      !resolveAdmissionScope ||
+      !authorizeAdmission ||
+      !isOwnerPrivateConversation ||
+      input.endpoint !== 'agents'
+    )
+      return { ok: false as const, code: 'EMAIL_ACCESS_DENIED' as const };
+    let result;
+    try {
+      const actor = await resolveActor(request);
+      if (actor.surface !== 'human')
+        return { ok: false as const, code: 'EMAIL_ACCESS_DENIED' as const };
+      const selected = await resolveAdmissionScope(request, actor);
+      if (!selected) return { ok: false as const, code: 'EMAIL_ACCESS_DENIED' as const };
+      const scope: PrivateEmailFirstTurnAdmissionScope = {
+        ...actor,
+        surface: 'ai',
+        projectId: input.projectId,
+        conversationId: input.conversationId,
+        mailboxId: selected.mailboxId,
+        groupId: selected.groupId,
+        initialAgentId: input.initialAgentId,
+        clientRequestId: input.clientRequestId,
+        claimToken: input.claimToken,
+      };
+      const admission = createPrivateEmailFirstTurnAdmission({
+        ownsClaim: input.ownsClaim,
+        authorize: async (candidate) => {
+          const current = await resolveActor(request);
+          if (
+            current.userId !== candidate.userId ||
+            current.tenantId !== candidate.tenantId ||
+            current.sessionId !== candidate.sessionId
+          )
+            return false;
+          await deps.authorizeResponse(request);
+          const currentSelection = await resolveAdmissionScope(request, current);
+          return (
+            currentSelection?.groupId === candidate.groupId &&
+            currentSelection.mailboxId === candidate.mailboxId &&
+            (await authorizeAdmission(
+              request,
+              { ...current, surface: 'ai' },
+              candidate.groupId,
+            )) === true
+          );
+        },
+        createShell: async (candidate): Promise<PrivateEmailConversationCreateResult> =>
+          createConversation({
+            tenantId: candidate.tenantId,
+            userId: candidate.userId,
+            projectId: candidate.projectId,
+            conversationId: candidate.conversationId,
+            endpoint: input.endpoint,
+            interfaceConfig: input.interfaceConfig,
+            initialAgentId: candidate.initialAgentId,
+            admissionId: privateEmailAdmissionId(admissionKey, candidate),
+          }),
+        isPrivate: async (candidate) =>
+          (await isOwnerPrivateConversation({
+            tenantId: candidate.tenantId,
+            userId: candidate.userId,
+            projectId: candidate.projectId,
+            conversationId: candidate.conversationId,
+          })) === true,
+      });
+      result = await admission(scope);
+    } catch {
+      // Identity, authorization, and persistence failures can have an unknown
+      // outcome. Callers must retry the same idempotent admission and must not
+      // start a shared-context turn.
+      return { ok: false as const, code: 'EMAIL_PRIVATE_CONVERSATION_UNCERTAIN' as const };
+    }
+    if (result.ok) {
+      (request as Request & { privateEmailContentRead?: boolean }).privateEmailContentRead = true;
+    }
+    return result;
+  };
   return {
+    createAssistantPort,
+    admitFirstTurn,
+    createSendAssistantPort: (request, readPort, context) =>
+      context ? deps.sendRequest?.(request, readPort, context) : undefined,
+    createDraftAssistantPort: (request, readPort) => {
+      const draft = deps.draftRequest;
+      if (!draft || !deps.draftBridge) return undefined;
+      const { authorizeCreate, authorizeUpdate, resolveScope, ...draftService } = draft;
+      return createPrivateEmailDraftRequestPort({
+        ...draftService,
+        readPort,
+        authorizeCreate: () => authorizeCreate(request),
+        ...(authorizeUpdate && { authorizeUpdate: () => authorizeUpdate(request) }),
+        resolveScope: (...args) => resolveScope(request, ...args),
+      });
+    },
+    ...(deps.draftBridge && {
+      draftRedeemRouter: createPrivateDraftBridge({
+        ...deps.draftBridge,
+        maxBodyBytes: deps.maxBodyBytes,
+      }),
+    }),
+    ...(deps.sendBridge && {
+      sendRedeemRouter: createPrivateEmailSendBridge({
+        ...deps.sendBridge,
+        maxBodyBytes: deps.maxBodyBytes,
+      }),
+    }),
     mailboxesRouter: createPrivateEmailMailboxesRouter({
       requireAuth: deps.requireAuth,
       resolveActor,
@@ -129,6 +453,8 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
     readRouter: createPrivateEmailReadRouter({
       requireAuth: deps.requireAuth,
       authorizeResponse: deps.authorizeResponse,
+      requireCsrf: deps.requireCsrf,
+      issueSourceReference: sourceReferences.issue,
       maxBodyBytes: deps.maxBodyBytes,
       maxResponseBytes: deps.maxResponseBytes,
       resolveContext: async (request) => {
