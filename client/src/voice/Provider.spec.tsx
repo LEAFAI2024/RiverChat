@@ -18,6 +18,7 @@ import {
   finishNativeVoice,
 } from './native';
 import { NaturalVoiceProvider, useNaturalVoice } from './Provider';
+import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import mockTranslations from '~/locales/en/translation.json';
 import useChatFunctions from '~/hooks/Chat/useChatFunctions';
 import NaturalVoiceButton from './Button';
@@ -25,7 +26,13 @@ import { createVoiceRoom } from './room';
 import VoiceSettings from './Settings';
 import store from '~/store';
 
-let mockConversation = {
+let mockConversation: {
+  conversationId: string;
+  agent_id: string;
+  model: string;
+  endpoint: string;
+  spec?: string;
+} = {
   conversationId: '11111111-1111-4111-8111-111111111111',
   agent_id: 'agent',
   model: 'model',
@@ -273,6 +280,7 @@ beforeEach(() => {
   mockConversation.conversationId = '11111111-1111-4111-8111-111111111111';
   mockConversation.endpoint = 'agents';
   mockConversation.agent_id = 'agent';
+  mockConversation.model = 'model';
   mockCreate.mockImplementation(async (context, _signal, requestId) => ({
     sessionId: 'session',
     requestId,
@@ -294,6 +302,50 @@ beforeEach(() => {
     mockFlushDiagnostics,
   ])
     operation.mockResolvedValue(undefined);
+});
+
+it('uses the current platform model for a saved LEAF assistant without a stored model', async () => {
+  const original = mockConversation;
+  mockConversation = { ...original, model: '', spec: 'leaf-assistant' };
+  const settings = {
+    ...defaultChatSettings,
+    config: {
+      ...defaultChatSettings.config,
+      modelSpecs: [{ name: 'leaf-assistant', label: 'LEAF', preset: { model: 'platform-model' } }],
+    },
+  };
+  try {
+    const view = render(
+      <ChatSettingsContext.Provider value={settings}>
+        <NaturalVoiceProvider index={44}>
+          <Controls />
+        </NaturalVoiceProvider>
+      </ChatSettingsContext.Provider>,
+    );
+    expect(screen.getByRole('button', { name: 'Start voice conversation' })).toBeEnabled();
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() => expect(mockCreate).toHaveBeenCalled());
+    expect(mockCreate.mock.calls[0][0].model).toBe('platform-model');
+    view.unmount();
+  } finally {
+    mockConversation = original;
+  }
+});
+
+it('keeps voice unavailable when neither the conversation nor platform has a model', () => {
+  const original = mockConversation;
+  mockConversation = { ...original, model: '', spec: 'leaf-assistant' };
+  try {
+    const view = render(
+      <NaturalVoiceProvider index={44}>
+        <Controls />
+      </NaturalVoiceProvider>,
+    );
+    expect(screen.getByRole('button', { name: 'Start voice conversation' })).toBeDisabled();
+    view.unmount();
+  } finally {
+    mockConversation = original;
+  }
 });
 
 it('allows explicit reconnect after diagnostics fail only when native, media and admission are released', async () => {
@@ -755,9 +807,10 @@ it.each(['server', 'media'])(
       mockTranslations.com_ui_voice_cleanup_failed,
     );
     expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false');
-    expect(
-      screen.getByRole('button', { name: 'Start voice conversation' }),
-    ).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: 'Start voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
     expect(screen.getByText('Microphone mode')).toBeVisible();
     fireEvent.click(screen.getByText('Toggle'));
     await waitFor(() => expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false'));

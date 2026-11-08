@@ -37,6 +37,7 @@ import { currentContext } from '~/data-provider/Leaf/context';
 import { abortStream } from '~/data-provider/SSE/mutations';
 import { isVoiceRecordingTestConversation } from './mode';
 import { useChatContext } from '~/Providers/ChatContext';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { createVoiceRequests } from './requests';
 import { logVoiceFailure } from './diagnostics';
@@ -60,6 +61,12 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   const { user } = useAuthContext();
   const localize = useLocalize();
   const { conversation, setConversation, ask, submissionReady, canSubmit } = useChatContext();
+  const { config } = useChatSettings();
+  const configuredModel =
+    user?.provider === 'leaf' && conversation?.spec
+      ? config.modelSpecs?.find((spec) => spec.name === conversation.spec)?.preset?.model
+      : undefined;
+  const voiceModel = configuredModel || conversation?.model;
   const navigate = useNavigate();
   const lifecycle = useOptionalLeafLifecycle();
   const queryClient = useQueryClient();
@@ -89,7 +96,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     !lifecycle?.context.locked &&
     !existingConversation &&
     !!groupId &&
-    !!conversation?.model &&
+    !!voiceModel &&
     (conversation?.endpoint === EModelEndpoint.openAI ||
       (conversation?.endpoint === EModelEndpoint.agents && !!conversation.agent_id));
   const context = useMemo<VoiceContext | undefined>(
@@ -99,7 +106,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       groupId &&
       conversation?.conversationId &&
       conversation.conversationId !== 'new' &&
-      conversation.model &&
+      voiceModel &&
       (conversation.endpoint === EModelEndpoint.openAI ||
         (conversation.endpoint === EModelEndpoint.agents && !!conversation.agent_id))
         ? {
@@ -108,7 +115,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
             conversationId: conversation.conversationId,
             agentId:
               conversation.endpoint === EModelEndpoint.agents ? conversation.agent_id! : null,
-            model: conversation.model,
+            model: voiceModel,
             endpoint: conversation.endpoint,
           }
         : undefined,
@@ -118,7 +125,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       lifecycle?.context.locked,
       groupId,
       conversation?.conversationId,
-      conversation?.model,
+      voiceModel,
       conversation?.endpoint,
       conversation?.agent_id,
     ],
@@ -146,7 +153,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         groupId,
         conversation?.conversationId,
         conversation?.agent_id,
-        conversation?.model,
+        voiceModel,
         conversation?.endpoint,
       ])
     : undefined;
@@ -553,7 +560,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         conversation.endpoint === EModelEndpoint.agents
           ? (conversation.agent_id ?? undefined)
           : undefined,
-        conversation.model!,
+        voiceModel!,
         groupId,
         bootstrapRequestId,
         controller.signal,
@@ -654,7 +661,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     if (!conversation?.conversationId || (conversation.conversationId === 'new' && !canBootstrap))
       return 'com_ui_voice_requires_saved_chat';
     if (
-      !conversation.model ||
+      !voiceModel ||
       (conversation.endpoint !== EModelEndpoint.openAI &&
         (conversation.endpoint !== EModelEndpoint.agents || !conversation.agent_id))
     )
