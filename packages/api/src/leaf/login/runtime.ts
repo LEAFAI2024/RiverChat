@@ -112,6 +112,10 @@ import {
   createAdministrativeHandoffListControls,
 } from '../handoff/admin';
 import {
+  companyDataQueryCapabilityId,
+  createCompanyDataCapabilityResolver,
+} from '../company-data/capability';
+import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
 } from '../workorders/permissions';
@@ -1541,6 +1545,16 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         await workStore.authorize(owner, groupId);
         return describeWorkOrderCapability(groupId, assigneeReadAllowed);
       });
+      capabilityResolvers.set(
+        companyDataQueryCapabilityId,
+        createCompanyDataCapabilityResolver(async (groupId) => {
+          await authorizeFeature(PermissionTypes.LEAF_WIKI, Permissions.READ);
+          await ready;
+          const sessionId = getWorkSessionId(groupId);
+          const owner = await bridge.context(options.getNativeUserId(req), sessionId);
+          await companyForms.authorizeGroup(owner, groupId);
+        }),
+      );
       const invoke: LeafWorkToolPort = async (input) => {
         const sourcePermissions = {
           tasks: PermissionTypes.LEAF_TASKS,

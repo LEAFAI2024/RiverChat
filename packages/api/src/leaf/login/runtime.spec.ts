@@ -1378,6 +1378,67 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     },
   );
 
+  it('discovers company data through the Hub using the authenticated Group owner', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      wikiReadAllowed: true,
+      hubDiscovery: { workOrderReadAllowed: false },
+    });
+    try {
+      const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+      const tool = createWorkCatalogTool(port, 16_000);
+      const capabilityId = 'rc.wiki.company-data.query';
+      expect(JSON.parse(await tool.invoke({ groupId: '901', capabilityId }))).toMatchObject({
+        success: true,
+        data: {
+          id: capabilityId,
+          revision: 1,
+          query: { tool: 'leaf_query_local_work_sql', groupId: '901', sources: ['company_data'] },
+          tables: expect.arrayContaining([
+            expect.objectContaining({ name: 'application_form_submissions' }),
+            expect.objectContaining({ name: 'vendor_contacts' }),
+          ]),
+        },
+      });
+      expect(fixture.authorizeCompanyGroup).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId: 'runtime-test-tenant',
+          riverUserId: 'authenticated-river-user-42',
+        }),
+        '901',
+      );
+      expect(await port('901', 'list')).toEqual({
+        capabilities: [{ id: capabilityId, revision: 1 }],
+      });
+      await expect(port('902', capabilityId)).rejects.toMatchObject({
+        code: 'GROUP_NOT_AUTHORIZED',
+      });
+      fixture.authorizeCompanyGroup.mockRejectedValueOnce(
+        new FoundationError('GROUP_NOT_AUTHORIZED'),
+      );
+      await expect(port('901', capabilityId)).rejects.toMatchObject({
+        code: 'GROUP_NOT_AUTHORIZED',
+      });
+      expect(fixture.executeSql).not.toHaveBeenCalled();
+      expect(fixture.companySyncGroup).not.toHaveBeenCalled();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('denies company capability discovery without Wiki READ permission', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false);
+    try {
+      const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+      await expect(port('901', 'rc.wiki.company-data.query')).rejects.toMatchObject({
+        code: 'LEAF_FEATURE_DENIED',
+      });
+      expect(fixture.authorizeCompanyGroup).not.toHaveBeenCalled();
+      expect(fixture.executeSql).not.toHaveBeenCalled();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('denies capability discovery without Work Order READ permission', async () => {
     const fixture = await createWorkRuntimeFixture(() => true, {
       hubDiscovery: { workOrderReadAllowed: false },
