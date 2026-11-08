@@ -37,9 +37,24 @@ function sourceGroupId(value: unknown): string | undefined {
   return typeof value === 'string' && groupIdSchema.safeParse(value).success ? value : undefined;
 }
 
+function isBlankGroup(value: unknown): boolean {
+  return (
+    value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+  );
+}
+
+function matchesScopedGroup(value: unknown, groupId: string): boolean {
+  return isBlankGroup(value) || sourceGroupId(value) === groupId;
+}
+
+function formOwnerGroup(value: unknown): string | null | undefined {
+  return isBlankGroup(value) ? null : sourceGroupId(value);
+}
+
 function visibleToGroup(form: Record<string, unknown>, groupId: string): boolean {
   if (sourceGroupId(form.group_id) === groupId) return true;
-  if (!Array.isArray(form.shared_with_groups)) return false;
+  if (!isBlankGroup(form.group_id) && !Array.isArray(form.shared_with_groups)) return false;
+  if (!Array.isArray(form.shared_with_groups)) return isBlankGroup(form.group_id);
   return form.shared_with_groups.some((value) => {
     if (typeof value === 'string' || typeof value === 'number')
       return sourceGroupId(value) === groupId;
@@ -263,8 +278,9 @@ export class LeafCompanyFormClient {
       const title = formTitle(listed);
       const threadId = sourceId(listed.thread_id);
       const formId = sourceId(listed.form_id);
+      const formGroupId = formOwnerGroup(listed.group_id);
       const count = submissionCount(listed.submission_count);
-      if (!title || !threadId || !formId || count === undefined)
+      if (!title || !threadId || !formId || formGroupId === undefined || count === undefined)
         throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
       const kind = title ? kindForTitle(title) : undefined;
       const detailResponse = await this.call('sop_smartio_get_form', {
@@ -277,12 +293,14 @@ export class LeafCompanyFormClient {
         detail.ok !== true ||
         detail.status !== 200 ||
         sourceId(detail.thread_id) !== threadId ||
-        sourceId(detail.form_id) !== formId
+        sourceId(detail.form_id) !== formId ||
+        (detail.group_id !== undefined && formOwnerGroup(detail.group_id) !== formGroupId)
       )
         throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
       const schemaJson = serialize(detail);
       catalog.push({
         groupId,
+        formGroupId,
         threadId,
         formId,
         title,
@@ -293,6 +311,7 @@ export class LeafCompanyFormClient {
       if (!kind) continue;
       targetForms.push({
         groupId,
+        formGroupId,
         threadId,
         formId,
         title,
@@ -321,7 +340,13 @@ export class LeafCompanyFormClient {
         include_data: true,
         limit: submissionLimit,
       });
-      if (submissionResponse.length !== 1 || !validGroupEnvelope(submissionResponse[0], groupId))
+      if (
+        submissionResponse.length !== 1 ||
+        submissionResponse[0].ok !== true ||
+        submissionResponse[0].status !== 200 ||
+        (submissionResponse[0].group_id !== undefined &&
+          !matchesScopedGroup(submissionResponse[0].group_id, groupId))
+      )
         throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
       const submissionEnvelope = submissionResponse[0];
       const rows = sourceRows(submissionEnvelope.submissions);
@@ -342,7 +367,9 @@ export class LeafCompanyFormClient {
         const submittedAt = requiredText(row.submitted_at);
         const data = objectSchema.safeParse(row.data);
         if (
-          sourceGroupId(row.group_id) !== groupId ||
+          !matchesScopedGroup(row.group_id, groupId) ||
+          (row.form_group_id !== undefined &&
+            formOwnerGroup(row.form_group_id) !== form.formGroupId) ||
           (row.thread_id !== undefined && sourceId(row.thread_id) !== form.threadId) ||
           (row.form_id !== undefined && sourceId(row.form_id) !== form.formId) ||
           !submissionId ||
@@ -360,6 +387,7 @@ export class LeafCompanyFormClient {
         );
         submissions.push({
           groupId,
+          formGroupId: form.formGroupId,
           threadId: form.threadId,
           formId: form.formId,
           submissionId,

@@ -9,6 +9,7 @@ import type {
 } from './types';
 import type { AuthContext } from '../foundation/types';
 import { FoundationError, validateContext } from '../foundation/types';
+import { submissionHash } from './submission-hash';
 import { LeafCompanyFormClient } from './client';
 
 const groupIdSchema = z
@@ -81,15 +82,19 @@ export class LeafCompanyFormSync {
       ON leaf_foundation.application_form_sync_runs (tenant_id,group_id,started_at DESC)`);
     await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.application_form_catalog (
       tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
+      form_group_id text,
       title text NOT NULL, submission_count integer NOT NULL CHECK (submission_count >= 0),
       schema_json text NOT NULL, schema_hash text NOT NULL, source_read_at timestamptz NOT NULL,
       active boolean NOT NULL DEFAULT true, last_seen_run uuid NOT NULL,
       PRIMARY KEY (tenant_id,group_id,thread_id,form_id)
     )`);
+    await this.pool.query(`ALTER TABLE leaf_foundation.application_form_catalog
+      ADD COLUMN IF NOT EXISTS form_group_id text`);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS application_form_catalog_group_lookup
       ON leaf_foundation.application_form_catalog (tenant_id,group_id,active,title)`);
     await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.application_forms (
       tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
+      form_group_id text,
       title text NOT NULL,
       form_kind text NOT NULL CHECK (form_kind IN ('business_operating_hours','vendor_registration')),
       submission_count integer NOT NULL CHECK (submission_count >= 0),
@@ -98,10 +103,13 @@ export class LeafCompanyFormSync {
       last_seen_run uuid NOT NULL,
       PRIMARY KEY (tenant_id,group_id,thread_id,form_id)
     )`);
+    await this.pool.query(`ALTER TABLE leaf_foundation.application_forms
+      ADD COLUMN IF NOT EXISTS form_group_id text`);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS application_forms_group_lookup
       ON leaf_foundation.application_forms (tenant_id,group_id,form_kind,active)`);
     await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.application_form_submissions (
       tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
+      form_group_id text,
       submission_id text NOT NULL, form_title text NOT NULL,
       form_kind text NOT NULL CHECK (form_kind IN ('business_operating_hours','vendor_registration')),
       submitted_at timestamptz NOT NULL, source text, platform text,
@@ -113,6 +121,8 @@ export class LeafCompanyFormSync {
       FOREIGN KEY (tenant_id,group_id,thread_id,form_id)
         REFERENCES leaf_foundation.application_forms (tenant_id,group_id,thread_id,form_id)
     )`);
+    await this.pool.query(`ALTER TABLE leaf_foundation.application_form_submissions
+      ADD COLUMN IF NOT EXISTS form_group_id text`);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS application_form_submissions_query
       ON leaf_foundation.application_form_submissions
         (tenant_id,group_id,form_kind,record_status,submitted_at DESC)`);
@@ -277,6 +287,7 @@ export class LeafCompanyFormSync {
       if (
         entry.groupId !== snapshot.groupId ||
         !groupIdSchema.safeParse(entry.groupId).success ||
+        (entry.formGroupId !== null && !groupIdSchema.safeParse(entry.formGroupId).success) ||
         !entry.threadId.trim() ||
         !entry.formId.trim() ||
         !entry.title.trim() ||
@@ -290,10 +301,11 @@ export class LeafCompanyFormSync {
       catalogKeys.add(key);
       await db.query(
         `INSERT INTO leaf_foundation.application_form_catalog
-         (tenant_id,group_id,thread_id,form_id,title,submission_count,schema_json,schema_hash,
+         (tenant_id,group_id,thread_id,form_id,form_group_id,title,submission_count,schema_json,schema_hash,
           source_read_at,active,last_seen_run)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11)
          ON CONFLICT (tenant_id,group_id,thread_id,form_id) DO UPDATE SET
+          form_group_id=EXCLUDED.form_group_id,
           title=EXCLUDED.title,submission_count=EXCLUDED.submission_count,
           schema_json=EXCLUDED.schema_json,schema_hash=EXCLUDED.schema_hash,
           source_read_at=EXCLUDED.source_read_at,active=true,last_seen_run=EXCLUDED.last_seen_run`,
@@ -302,6 +314,7 @@ export class LeafCompanyFormSync {
           entry.groupId,
           entry.threadId,
           entry.formId,
+          entry.formGroupId,
           entry.title,
           entry.submissionCount,
           entry.schemaJson,
@@ -327,6 +340,7 @@ export class LeafCompanyFormSync {
       if (
         form.groupId !== snapshot.groupId ||
         !groupIdSchema.safeParse(form.groupId).success ||
+        (form.formGroupId !== null && !groupIdSchema.safeParse(form.formGroupId).success) ||
         !form.threadId.trim() ||
         !form.formId.trim() ||
         !form.title.trim() ||
@@ -334,6 +348,7 @@ export class LeafCompanyFormSync {
         !catalogKeys.has(formKey) ||
         !catalogEntry ||
         catalogEntry.title !== form.title ||
+        catalogEntry.formGroupId !== form.formGroupId ||
         catalogEntry.submissionCount !== form.submissionCount ||
         catalogEntry.schemaJson !== form.schemaJson ||
         !Number.isSafeInteger(form.submissionCount) ||
@@ -347,10 +362,11 @@ export class LeafCompanyFormSync {
       submissionCounts.set(formKey, 0);
       await db.query(
         `INSERT INTO leaf_foundation.application_forms
-         (tenant_id,group_id,thread_id,form_id,title,form_kind,submission_count,
+         (tenant_id,group_id,thread_id,form_id,form_group_id,title,form_kind,submission_count,
           schema_json,schema_hash,source_read_at,active,last_seen_run)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true,$12)
          ON CONFLICT (tenant_id,group_id,thread_id,form_id) DO UPDATE SET
+          form_group_id=EXCLUDED.form_group_id,
           title=EXCLUDED.title,form_kind=EXCLUDED.form_kind,
           submission_count=EXCLUDED.submission_count,schema_json=EXCLUDED.schema_json,
           schema_hash=EXCLUDED.schema_hash,source_read_at=EXCLUDED.source_read_at,
@@ -360,6 +376,7 @@ export class LeafCompanyFormSync {
           snapshot.groupId,
           form.threadId,
           form.formId,
+          form.formGroupId,
           form.title,
           form.kind,
           form.submissionCount,
@@ -386,7 +403,10 @@ export class LeafCompanyFormSync {
       if (
         submission.groupId !== snapshot.groupId ||
         !groupIdSchema.safeParse(submission.groupId).success ||
+        (submission.formGroupId !== null &&
+          !groupIdSchema.safeParse(submission.formGroupId).success) ||
         !form ||
+        form.formGroupId !== submission.formGroupId ||
         form.kind !== submission.kind ||
         form.title !== submission.title ||
         !submission.submissionId.trim() ||
@@ -404,7 +424,8 @@ export class LeafCompanyFormSync {
       submissionKeys.add(submissionKey);
       submissionCounts.set(formKey, (submissionCounts.get(formKey) ?? 0) + 1);
       const submittedAt = new Date(submission.submittedAt).toISOString();
-      const payload = JSON.stringify({
+      const sourceHash = submissionHash({
+        formGroupId: submission.formGroupId,
         submittedAt,
         source: submission.source,
         platform: submission.platform,
@@ -413,11 +434,12 @@ export class LeafCompanyFormSync {
       });
       await db.query(
         `INSERT INTO leaf_foundation.application_form_submissions
-         (tenant_id,group_id,thread_id,form_id,submission_id,form_title,form_kind,
+         (tenant_id,group_id,thread_id,form_id,form_group_id,submission_id,form_title,form_kind,
           submitted_at,source,platform,record_status,data_json,source_hash,
           source_read_at,active,last_seen_run)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,$15)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,true,$16)
          ON CONFLICT (tenant_id,group_id,thread_id,form_id,submission_id) DO UPDATE SET
+          form_group_id=EXCLUDED.form_group_id,
           form_title=EXCLUDED.form_title,form_kind=EXCLUDED.form_kind,
           submitted_at=EXCLUDED.submitted_at,source=EXCLUDED.source,
           platform=EXCLUDED.platform,record_status=EXCLUDED.record_status,
@@ -428,6 +450,7 @@ export class LeafCompanyFormSync {
           snapshot.groupId,
           submission.threadId,
           submission.formId,
+          submission.formGroupId,
           submission.submissionId,
           submission.title,
           submission.kind,
@@ -436,7 +459,7 @@ export class LeafCompanyFormSync {
           submission.platform,
           submission.recordStatus,
           submission.dataJson,
-          digest(payload),
+          sourceHash,
           isoTimestamp(submission.sourceReadAt),
           runId,
         ],
@@ -519,6 +542,7 @@ export class LeafCompanyFormSync {
     if (!groupIdSchema.safeParse(groupId).success) throw new FoundationError('INVALID_WIKI_GROUP');
     const catalogResult = await db.query<{
       group_id: string;
+      form_group_id: string | null;
       thread_id: string;
       form_id: string;
       title: string;
@@ -527,12 +551,15 @@ export class LeafCompanyFormSync {
       schema_hash: string;
       source_read_at: Date | string;
     }>(
-      `SELECT group_id,thread_id,form_id,title,submission_count,schema_json,schema_hash,source_read_at
+      `SELECT group_id,form_group_id,thread_id,form_id,title,submission_count,schema_json,schema_hash,source_read_at
        FROM leaf_foundation.application_form_catalog
        WHERE tenant_id=$1 AND group_id=$2 AND active=true
        ORDER BY title,form_id`,
       [this.tenantId, groupId],
     );
+    // Unknown source ownership cannot establish a user's per-form visibility.
+    if (catalogResult.rows.some((row) => row.form_group_id === null))
+      throw new FoundationError('WIKI_FORM_VISIBILITY_NOT_VERIFIED');
     const catalog: CompanyFormCatalogEntry[] = catalogResult.rows.map((row) => {
       const sourceReadAt = isoTimestamp(row.source_read_at);
       let schema: unknown;
@@ -551,6 +578,7 @@ export class LeafCompanyFormSync {
         throw new FoundationError('INVALID_STORED_WIKI_FORM');
       return {
         groupId: row.group_id,
+        formGroupId: row.form_group_id,
         threadId: row.thread_id,
         formId: row.form_id,
         title: row.title,
@@ -561,6 +589,7 @@ export class LeafCompanyFormSync {
     });
     const formsResult = await db.query<{
       group_id: string;
+      form_group_id: string | null;
       thread_id: string;
       form_id: string;
       title: string;
@@ -570,7 +599,7 @@ export class LeafCompanyFormSync {
       schema_hash: string;
       source_read_at: Date | string;
     }>(
-      `SELECT group_id,thread_id,form_id,title,form_kind,submission_count,
+      `SELECT group_id,form_group_id,thread_id,form_id,title,form_kind,submission_count,
          schema_json,schema_hash,source_read_at
        FROM leaf_foundation.application_forms
        WHERE tenant_id=$1 AND group_id=$2 AND active=true
@@ -595,6 +624,7 @@ export class LeafCompanyFormSync {
         throw new FoundationError('INVALID_STORED_WIKI_FORM');
       return {
         groupId: row.group_id,
+        formGroupId: row.form_group_id,
         threadId: row.thread_id,
         formId: row.form_id,
         title: row.title,
@@ -606,6 +636,7 @@ export class LeafCompanyFormSync {
     });
     const result = await db.query<{
       group_id: string;
+      form_group_id: string | null;
       thread_id: string;
       form_id: string;
       submission_id: string;
@@ -619,7 +650,7 @@ export class LeafCompanyFormSync {
       source_hash: string;
       source_read_at: Date | string;
     }>(
-      `SELECT group_id,thread_id,form_id,submission_id,form_title,form_kind,
+      `SELECT group_id,form_group_id,thread_id,form_id,submission_id,form_title,form_kind,
          submitted_at,source,platform,record_status,data_json,source_hash,source_read_at
        FROM leaf_foundation.application_form_submissions
        WHERE tenant_id=$1 AND group_id=$2 AND active=true
@@ -646,23 +677,24 @@ export class LeafCompanyFormSync {
           (form) =>
             form.threadId === row.thread_id &&
             form.formId === row.form_id &&
+            form.formGroupId === row.form_group_id &&
             form.kind === row.form_kind &&
             form.title === row.form_title,
         ) ||
         isPreview(row.source, row.platform) !== (row.record_status === 'preview') ||
-        digest(
-          JSON.stringify({
-            submittedAt,
-            source: row.source,
-            platform: row.platform,
-            recordStatus: row.record_status,
-            data,
-          }),
-        ) !== row.source_hash
+        submissionHash({
+          formGroupId: row.form_group_id,
+          submittedAt,
+          source: row.source,
+          platform: row.platform,
+          recordStatus: recordStatus.data,
+          data,
+        }) !== row.source_hash
       )
         throw new FoundationError('INVALID_STORED_WIKI_FORM');
       return {
         groupId: row.group_id,
+        formGroupId: row.form_group_id,
         threadId: row.thread_id,
         formId: row.form_id,
         submissionId: row.submission_id,

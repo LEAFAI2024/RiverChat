@@ -2,6 +2,7 @@ export type CompanyFormKind = 'business_operating_hours' | 'vendor_registration'
 
 export interface CompanyFormDefinition {
   groupId: string;
+  formGroupId: string | null;
   threadId: string;
   formId: string;
   title: string;
@@ -13,6 +14,7 @@ export interface CompanyFormDefinition {
 
 export interface CompanyFormCatalogEntry {
   groupId: string;
+  formGroupId: string | null;
   threadId: string;
   formId: string;
   title: string;
@@ -23,6 +25,7 @@ export interface CompanyFormCatalogEntry {
 
 export interface CompanyFormSubmission {
   groupId: string;
+  formGroupId: string | null;
   threadId: string;
   formId: string;
   submissionId: string;
@@ -45,4 +48,4 @@ export interface CompanyFormSnapshot {
   observedAt: string;
 }
 
-export interface CompanyFormSqlRow extends CompanyFormSubmission {}
+export type CompanyFormSqlRow = CompanyFormSubmission;

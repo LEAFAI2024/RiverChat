@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Pool, PoolClient } from 'pg';
+import type { Pool } from 'pg';
 import type { CompanyFormSnapshot } from './types';
 import { FoundationError } from '../foundation/types';
 import { LeafCompanyFormSync } from './system-sync';
@@ -16,6 +16,7 @@ function snapshot(
     catalog: [
       {
         groupId: '764',
+        formGroupId: '764',
         threadId: 'hours-thread',
         formId: 'hours-form',
         title: 'Business Operating Hours Form',
@@ -25,6 +26,7 @@ function snapshot(
       },
       {
         groupId: '764',
+        formGroupId: '764',
         threadId: 'vendor-thread',
         formId: 'vendor-form',
         title: 'Vendor Staff Registration Form',
@@ -34,6 +36,7 @@ function snapshot(
       },
       {
         groupId: '764',
+        formGroupId: '764',
         threadId: 'blank-thread',
         formId: 'blank-form',
         title: 'Blank Form',
@@ -45,6 +48,7 @@ function snapshot(
     forms: [
       {
         groupId: '764',
+        formGroupId: '764',
         threadId: 'hours-thread',
         formId: 'hours-form',
         title: 'Business Operating Hours Form',
@@ -55,6 +59,7 @@ function snapshot(
       },
       {
         groupId: '764',
+        formGroupId: '764',
         threadId: 'vendor-thread',
         formId: 'vendor-form',
         title: 'Vendor Staff Registration Form',
@@ -67,6 +72,7 @@ function snapshot(
     submissions: [
       {
         groupId: '764',
+        formGroupId: '764',
         threadId: 'hours-thread',
         formId: 'hours-form',
         submissionId: 'hours-1',
@@ -81,6 +87,7 @@ function snapshot(
       },
       {
         groupId: '764',
+        formGroupId: '764',
         threadId: 'vendor-thread',
         formId: 'vendor-form',
         submissionId: 'vendor-preview',
@@ -118,6 +125,35 @@ function createFixture(sourceSnapshot = snapshot()) {
 }
 
 describe('system-owned Wiki application form sync', () => {
+  test('stores an unknown source owner without replacing it with the query Group', async () => {
+    const data = snapshot();
+    data.catalog.forEach((row) => {
+      row.formGroupId = null;
+    });
+    data.forms.forEach((row) => {
+      row.formGroupId = null;
+    });
+    data.submissions.forEach((row) => {
+      row.formGroupId = null;
+    });
+    const { sync, queries } = createFixture(data);
+
+    await expect(sync.syncGroup('764')).resolves.toBe('completed');
+    const inserts = queries.filter(({ sql }) =>
+      /INSERT INTO leaf_foundation\.application_form(?:_catalog|_submissions|s)/.test(sql),
+    );
+    expect(inserts.length).toBeGreaterThan(0);
+    expect(inserts.every(({ values }) => values?.[1] === '764' && values?.[4] === null)).toBe(true);
+  });
+
+  test('does not export a catalog with an unknown source owner before visibility is verified', async () => {
+    const query = jest.fn().mockResolvedValue({ rows: [{ form_group_id: null }] });
+    const sync = new LeafCompanyFormSync({ query } as unknown as Pool, 'tenant-1', {} as never);
+    await expect(sync.exportForSql('764')).rejects.toMatchObject({
+      code: 'WIKI_FORM_VISIBILITY_NOT_VERIFIED',
+    });
+  });
+
   test('persists verified Group forms and submissions, including explicitly tagged previews', async () => {
     const { sync, queries } = createFixture();
 
