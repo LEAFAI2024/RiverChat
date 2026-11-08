@@ -7,7 +7,11 @@ import Workspace from './Workspace';
 let mockToken = 'first-host-jwt';
 let mockReady = true;
 let mockOpenedPath = 'Documents://764/report.pdf';
-jest.mock('../Nextcloud/Preview', () => ({
+let mockWrappedEvent = false;
+let mockContextError = false;
+let mockLocked = false;
+const mockRefetchContext = jest.fn();
+jest.mock('./Preview', () => ({
   __esModule: true,
   default: ({ selection }: { selection: { path: string } }) => (
     <div data-testid="host-preview">{selection.path}</div>
@@ -22,7 +26,9 @@ jest.mock('~/hooks', () => ({
 }));
 jest.mock('~/data-provider/Leaf/hooks', () => ({
   useLeafContext: () => ({
-    locked: false,
+    locked: mockLocked,
+    isError: mockContextError,
+    refetch: mockRefetchContext,
     data: {
       groups: [{ groupId: '764', snapshot: {}, state: 'FRESH' }],
       room: { type: 'single', groupIds: ['764'], state: mockReady ? 'READY' : 'LOCKED' },
@@ -46,7 +52,9 @@ jest.mock('@brftech/filex-react', () => {
         onDoubleClick: () =>
           onFileOpened?.(
             new CustomEvent('file-opened', {
-              detail: { path: mockOpenedPath, basename: 'report.pdf' },
+              detail: mockWrappedEvent
+                ? [{ path: mockOpenedPath, basename: 'report.pdf' }]
+                : { path: mockOpenedPath, basename: 'report.pdf' },
             }),
           ),
         'data-testid': 'native-filex',
@@ -70,6 +78,10 @@ beforeEach(() => {
   mockToken = 'first-host-jwt';
   mockReady = true;
   mockOpenedPath = 'Documents://764/report.pdf';
+  mockWrappedEvent = false;
+  mockContextError = false;
+  mockLocked = false;
+  mockRefetchContext.mockReset().mockResolvedValue({ isSuccess: true });
   jest.spyOn(dataService, 'getFilexNativeSession').mockResolvedValue({
     resourceId: 'company:1',
     groupId: '764',
@@ -109,6 +121,18 @@ it('uses the authenticated host preview for a file in the bound root', async () 
   expect(screen.getByTestId('host-preview')).toHaveTextContent('report.pdf');
 });
 
+it.each(['Documents://764/report.pdf', 'brf://Documents/764/report.pdf'])(
+  'accepts the published Vue custom-event envelope for %s',
+  async (path) => {
+    mockOpenedPath = path;
+    mockWrappedEvent = true;
+    mount();
+    await screen.findByTestId('native-filex');
+    fireEvent.doubleClick(screen.getByTestId('native-filex'));
+    expect(screen.getByTestId('host-preview')).toHaveTextContent('report.pdf');
+  },
+);
+
 it('refuses a host-open event for another root', async () => {
   mockOpenedPath = 'Other://315/report.pdf';
   mount();
@@ -132,5 +156,23 @@ it('asks for a ready Group instead of remaining in an endless disabled-query loa
   mockReady = false;
   mount();
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_files_project_required');
+  expect(dataService.getFilexNativeSession).not.toHaveBeenCalled();
+});
+
+it('rechecks Group access explicitly after a context request failure without exposing file data', async () => {
+  mockContextError = true;
+  mount();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_group_load_failed');
+  expect(screen.queryByTestId('native-filex')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('com_ui_retry'));
+  await waitFor(() => expect(mockRefetchContext).toHaveBeenCalledTimes(1));
+  expect(screen.queryByTestId('native-filex')).not.toBeInTheDocument();
+});
+
+it('does not retry a locked login session or expose its files', () => {
+  mockLocked = true;
+  mount();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_group_load_failed');
+  expect(screen.queryByText('com_ui_retry')).not.toBeInTheDocument();
   expect(dataService.getFilexNativeSession).not.toHaveBeenCalled();
 });

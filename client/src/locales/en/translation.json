@@ -1,4 +1,5 @@
 {
+  "com_ui_filex_back_to_chat": "Back to chat",
   "com_ui_email_settings_title": "Connect your email",
   "com_ui_email_settings_description": "Manage personal and shared company mailboxes separately.",
   "com_ui_email_access_required": "Your role needs Email USE and READ access. Ask an administrator to enable both permissions in General settings.",

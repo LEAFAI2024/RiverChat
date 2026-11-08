@@ -5,10 +5,10 @@ import { useSearchParams } from 'react-router-dom';
 import { FileManager } from '@brftech/filex-react';
 import { dataService, filexNativeBase, QueryKeys } from 'librechat-data-provider';
 import type { ExplorerConfig } from '@brftech/filex-react';
-import type { FileSelection } from '../Nextcloud/Preview';
+import type { FileSelection } from './Preview';
 import { useLeafContext, useLeafConversationRoom } from '~/data-provider/Leaf/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
-import Preview from '../Nextcloud/Preview';
+import Preview from './Preview';
 
 /** Native FileX UI, backed by RiverChat authentication and the employee's confined credential. */
 export default function FilexWorkspace() {
@@ -20,6 +20,7 @@ export default function FilexWorkspace() {
   const [failed, setFailed] = useState(false);
   const [mount, setMount] = useState(0);
   const [selection, setSelection] = useState<FileSelection | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const conversationId = params.get('conversationId') ?? undefined;
   const bound = !!conversationId && conversationId !== 'new';
   const context = useLeafContext(user?.id ?? '');
@@ -44,7 +45,13 @@ export default function FilexWorkspace() {
       return dataService.getFilexNativeSession(groupId);
     },
     {
-      enabled: !!user?.id && !!token && ready && !context.locked,
+      enabled:
+        !!user?.id &&
+        !!token &&
+        ready &&
+        !context.locked &&
+        !context.isError &&
+        !(bound && roomQuery.isError),
       retry: false,
       cacheTime: 0,
       refetchOnWindowFocus: true,
@@ -86,7 +93,25 @@ export default function FilexWorkspace() {
   if (context.locked || context.isError || (bound && roomQuery.isError))
     return (
       <Alert variant="error" className="m-4">
-        {localize('com_ui_nextcloud_group_load_failed')}
+        <p>{localize('com_ui_nextcloud_group_load_failed')}</p>
+        {!context.locked && (
+          <Button
+            variant="outline"
+            className="mt-2"
+            disabled={retrying}
+            onClick={async () => {
+              setRetrying(true);
+              try {
+                const result = await context.refetch();
+                if (result.isSuccess && bound) await roomQuery.refetch();
+              } finally {
+                setRetrying(false);
+              }
+            }}
+          >
+            {localize('com_ui_retry')}
+          </Button>
+        )}
       </Alert>
     );
   if (context.isLoading || (bound && roomQuery.isLoading))
@@ -141,13 +166,29 @@ export default function FilexWorkspace() {
         onError={() => setFailed(true)}
         onFileOpened={(event) => {
           if (!(event instanceof CustomEvent) || !session.data || !user || !groupId) return;
-          const detail: { path?: unknown; basename?: unknown } = event.detail;
+          // Vue custom elements dispatch emitted arguments as a one-item detail array.
+          const payload: unknown = event.detail;
+          const detail: unknown =
+            Array.isArray(payload) && payload.length === 1 ? payload[0] : payload;
           const prefix = `${session.data.rootPath.replace(/\/$/, '')}/`;
           if (
-            typeof detail?.path !== 'string' ||
-            typeof detail.basename !== 'string' ||
-            !detail.path.startsWith(prefix)
+            typeof detail !== 'object' ||
+            detail === null ||
+            !('path' in detail) ||
+            typeof detail.path !== 'string' ||
+            !('basename' in detail) ||
+            typeof detail.basename !== 'string'
           ) {
+            setFailed(true);
+            return;
+          }
+          const rootParts = session.data.rootPath.split('://');
+          const nativePrefix = `brf://${rootParts[0]}/${rootParts[1].replace(/\/$/, '')}/`;
+          let relative: string | null = null;
+          if (detail.path.startsWith(prefix)) relative = detail.path.slice(prefix.length);
+          else if (detail.path.startsWith(nativePrefix))
+            relative = detail.path.slice(nativePrefix.length);
+          if (!relative) {
             setFailed(true);
             return;
           }
@@ -155,7 +196,7 @@ export default function FilexWorkspace() {
             userId: user.id,
             projectId: groupId,
             resourceId: session.data.resourceId,
-            path: detail.path.slice(prefix.length),
+            path: relative,
             name: detail.basename,
           });
         }}
@@ -164,7 +205,7 @@ export default function FilexWorkspace() {
         selection.userId === user?.id &&
         selection.projectId === groupId &&
         selection.resourceId === session.data?.resourceId && (
-          <Preview selection={selection} provider="filex" onClose={() => setSelection(null)} />
+          <Preview selection={selection} onClose={() => setSelection(null)} />
         )}
     </div>
   );
