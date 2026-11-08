@@ -26,6 +26,7 @@ const binding = {
   projectId: 'project-a',
   sourceUserId: 'user-a',
   storageOwnerId: 'native-owner-a',
+  creationToken: null,
 };
 const request = { get: (name: string) => (name === 'X-LEAF-RC-ID' ? 'rc-a' : '1') } as Request;
 const requestWithoutSelection = { get: () => undefined } as unknown as Request;
