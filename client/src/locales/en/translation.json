@@ -4608,6 +4608,7 @@
   "com_ui_wo_photo_invalid": "Only JPG and PNG photos up to 15 MB each are supported.",
   "com_ui_wo_remove_photo": "Remove {{name}}",
   "com_ui_wo_remark_not_submitted": "These Findings / Summary and Remark drafts are local only and will not be sent to PMS yet.",
+  "com_ui_leaf_task_remark_draft_only": "This Remark / Comment is a local draft and is not sent to PMS yet.",
   "com_ui_wo_evidence_not_supported": "PMS cannot save these Findings / Summary, remarks, selected photos, Category, Asset, Location, or Area changes yet. Add or change a supported Work Order field to update it; these drafts will remain local.",
   "com_ui_wo_add_finding": "Add more",
   "com_ui_wo_remove_finding": "Remove finding",

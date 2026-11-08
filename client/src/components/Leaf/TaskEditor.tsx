@@ -170,6 +170,8 @@ function TaskEditorSurface({
   const [action, setAction] = useState('');
   const [approval, setApproval] = useState('');
   const [name, setName] = useState('');
+  const [comment, setComment] = useState('');
+  const [commentDirty, setCommentDirty] = useState(false);
   const [outcomeUnknown, setOutcomeUnknown] = useState(false);
   const autoOpened = useRef(false);
   const saving = useRef(false);
@@ -198,6 +200,8 @@ function TaskEditorSurface({
     setAction(typeof payload?.action === 'string' ? payload.action : '');
     setApproval(typeof payload?.approval === 'string' ? payload.approval : '');
     setName(task.name ?? '');
+    setComment('');
+    setCommentDirty(false);
     resetUpdate();
     setOpen(true);
   }, [payload, task.name, resetUpdate, onDirtyChange, readOnly]);
@@ -251,7 +255,7 @@ function TaskEditorSurface({
       await update.mutateAsync({ ...(isSubtask ? { subtaskId } : {}), data });
       setDirty(false);
       setChanged(new Set());
-      onDirtyChange?.(false);
+      onDirtyChange?.(commentDirty);
     } catch (error) {
       setOutcomeUnknown(writeOutcomeUnknown(error));
     } finally {
@@ -354,6 +358,11 @@ function TaskEditorSurface({
           if (fields.approval !== undefined) {
             setApproval(fields.approval);
             markDirty('approval');
+          }
+          if (fields.comment !== undefined) {
+            setComment(fields.comment);
+            setCommentDirty(true);
+            onDirtyChange?.(true);
           }
         }}
       />
@@ -469,6 +478,24 @@ function TaskEditorSurface({
           </div>
         </>
       )}
+      <div className="space-y-1">
+        <Label htmlFor={`${inputPrefix}-comment`}>{localize('com_ui_wo_comment')}</Label>
+        <Textarea
+          id={`${inputPrefix}-comment`}
+          rows={3}
+          value={comment}
+          onChange={(event) => {
+            setComment(event.target.value);
+            setCommentDirty(true);
+            onDirtyChange?.(true);
+          }}
+        />
+        {(commentDirty || comment.trim() !== '') && (
+          <p className="text-text-secondary text-sm">
+            {localize('com_ui_leaf_task_remark_draft_only')}
+          </p>
+        )}
+      </div>
       <TaskEvidenceDraft />
       {(update.isError || outcomeUnknown) && (
         <p role="alert">

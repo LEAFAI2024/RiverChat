@@ -115,6 +115,56 @@ test('submits only the changed Task field without clearing missing source fields
   expect(await screen.findByRole('status')).toHaveTextContent('com_ui_leaf_task_update_success');
 });
 
+test.each([undefined, 9275])(
+  'keeps AI Remark / Comment visible as an unsubmitted draft for target %s',
+  async (subtaskId) => {
+    const updateTask = jest.spyOn(dataService, 'updateLeafWorkTask').mockResolvedValue({
+      submitted: true,
+      sourceTool: 'update_ai_task',
+      snapshotRefreshed: true,
+    });
+    const updateSubtask = jest.spyOn(dataService, 'updateLeafWorkSubtask').mockResolvedValue({
+      submitted: true,
+      sourceTool: 'update_ai_subtask',
+      snapshotRefreshed: true,
+    });
+    const target: DraftTarget =
+      subtaskId === undefined
+        ? { kind: 'task', groupId: '764', id: 2032 }
+        : { kind: 'subtask', groupId: '764', id: subtaskId, taskId: 2032 };
+    editor({ ...(subtaskId === undefined ? {} : { subtaskId }) }, [
+      workDraftMessage(target, { comment: 'Inspected the site; evidence is ready.' }),
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_draft_apply' }));
+    expect(screen.getByLabelText('com_ui_wo_comment')).toHaveValue(
+      'Inspected the site; evidence is ready.',
+    );
+    expect(screen.getByText('com_ui_leaf_task_remark_draft_only')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+    expect(updateTask).not.toHaveBeenCalled();
+    expect(updateSubtask).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('com_ui_leaf_tasks_column_status'), {
+      target: { value: 'completed' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+    if (subtaskId === undefined) {
+      await waitFor(() =>
+        expect(updateTask).toHaveBeenCalledWith('764', 2032, { status: 'completed' }),
+      );
+    } else {
+      await waitFor(() =>
+        expect(updateSubtask).toHaveBeenCalledWith('764', 2032, 9275, { status: 'completed' }),
+      );
+    }
+    expect(screen.getByLabelText('com_ui_wo_comment')).toHaveValue(
+      'Inspected the site; evidence is ready.',
+    );
+    expect(screen.getByText('com_ui_leaf_task_remark_draft_only')).toBeVisible();
+  },
+);
+
 test('offers multi-photo and mobile camera evidence drafts without submitting them to PMS', async () => {
   Object.defineProperty(URL, 'createObjectURL', {
     configurable: true,

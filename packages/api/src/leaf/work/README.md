@@ -20,6 +20,10 @@ Invalid calendar dates and reversed proposed ranges are rejected. A partial date
 also checked against the other existing date when saving. Task and Subtask proposals do not
 accept schedule fields because their current update contracts do not support them.
 
+Task, Subtask, and Work Order proposals may include a `comment` for the matching Remark / Comment
+editor field. It remains a local draft: current PMS update contracts do not accept progress remarks,
+so Save never sends it and the editor labels it as not submitted.
+
 Task and Subtask edits use `PATCH /work/tasks/:groupId/:taskId` and
 `PATCH /work/tasks/:groupId/:taskId/subtasks/:subtaskId` under `/api/auth/leaf`.
 The native feature gate requires Task UPDATE. The mutation service independently refreshes

@@ -22,6 +22,7 @@ const task = z
   .object({
     name: z.string().trim().min(1).max(500).optional(),
     description: z.string().max(10000).optional(),
+    comment: z.string().max(10000).optional(),
     priority,
     status,
   })
@@ -29,6 +30,7 @@ const task = z
 const subtask = z
   .object({
     action: z.string().max(10000).optional(),
+    comment: z.string().max(10000).optional(),
     priority,
     status: z.enum(['pending', 'inprogress', 'require_approval', 'completed', 'failed']).optional(),
     approval: z.enum(['review', 'approved', 'rejected']).optional(),

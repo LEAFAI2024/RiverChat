@@ -55,7 +55,7 @@ test.each([
   expect(parseLeafWorkDraft({ target, fields })).toEqual({ target, fields });
 });
 
-test('accepts a Work Order progress remark proposal but keeps it out of Task proposals', () => {
+test('accepts progress remark proposals for Tasks, Subtasks, and Work Orders', () => {
   expect(
     parseLeafWorkDraft({
       target: { kind: 'work_order', groupId: '764', id: 1164 },
@@ -65,9 +65,15 @@ test('accepts a Work Order progress remark proposal but keeps it out of Task pro
   expect(
     parseLeafWorkDraft({
       target: { kind: 'task', groupId: '764', id: 2032 },
-      fields: { comment: 'Inspected the site; photos are attached.' },
-    }),
-  ).toBeNull();
+      fields: { comment: 'Inspected the site; evidence is ready.' },
+    })?.fields,
+  ).toEqual({ comment: 'Inspected the site; evidence is ready.' });
+  expect(
+    parseLeafWorkDraft({
+      target,
+      fields: { comment: 'Inspected the site; evidence is ready.' },
+    })?.fields,
+  ).toEqual({ comment: 'Inspected the site; evidence is ready.' });
 });
 
 test.each([
