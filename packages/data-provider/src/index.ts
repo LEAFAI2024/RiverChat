@@ -124,6 +124,8 @@ export * from './workorders';
 export * from './workdraft';
 export * from './company-mailboxes';
 export * from './nextcloud-files';
+export * from './filex';
+export { filexNativeBase } from './api-endpoints';
 export * from './contacts';
 export * from './whatsappCompanyContacts';
 export * from './communitycontacts';

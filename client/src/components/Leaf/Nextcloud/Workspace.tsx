@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Alert, Button } from '@librechat/client';
 import { CalendarDays, Files } from 'lucide-react';
@@ -9,6 +10,9 @@ import { useAuthContext, useLocalize } from '~/hooks';
 import { useGetStartupConfig } from '~/data-provider';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import FilesWorkspace from './FilesWorkspace';
+
+// Keep the upstream Explorer out of ordinary chat startup.
+const FilexWorkspace = lazy(() => import('../Filex/Workspace'));
 
 const appByPath = {
   '/files': {
@@ -106,9 +110,19 @@ export default function NextcloudWorkspace({
     return (
       <main className="flex h-full min-h-0 flex-col">
         <WorkspaceHeader title={app.titleKey} icon={AppIcon} localize={localize} />
-        <FilesWorkspace
-          provider={location.pathname.replace(/\/+$/, '') === '/files' ? 'filex' : 'nextcloud'}
-        />
+        {location.pathname.replace(/\/+$/, '') === '/files' ? (
+          <Suspense
+            fallback={
+              <p role="status" className="p-4">
+                {localize('com_ui_loading')}
+              </p>
+            }
+          >
+            <FilexWorkspace />
+          </Suspense>
+        ) : (
+          <FilesWorkspace />
+        )}
       </main>
     );
   }

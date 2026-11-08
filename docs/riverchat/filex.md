@@ -1,6 +1,8 @@
 # FileX read integration
 
-Status: implemented locally; deployment and real-user acceptance are pending.
+Status: the read bridge and PDF preview have been deployed and verified in visible Chrome
+for the first Hillcrest employee binding. The native Explorer and assistant tools are
+follow-up batches; their implementation does not imply deployed chat/UI acceptance.
 
 ## Entry and authority
 
@@ -11,8 +13,32 @@ policy, and current LEAF project membership. Both providers temporarily use the 
 permission policy. Company Email configuration is not involved.
 
 These endpoints are read-only. They do not implement FileX account administration, upload,
-write, sharing, sync, or its complete embedded Explorer. Those operations are not implied
-by a successful file read.
+write, sharing or sync. Those operations are not implied by a successful file read.
+
+## Native Explorer candidate
+
+The `/files` candidate mounts the published `@brftech/filex-react` FileManager at the same
+0.59.0 version as the service, using the original UI rather than another custom file table.
+It is loaded only on the Files route. The dedicated `filex` asset is not precached as part
+of the offline chat shell; no global asset-size budget is increased. Live file access still
+requires a reachable provider and current authentication.
+
+`GET /api/filex/native-session?projectId=` supplies the non-secret binding/root.
+`GET /api/filex/native/{projectId}/api/...` proxies an explicit allow-list of native read
+endpoints. The browser supplies its RiverChat JWT; the server injects the employee's FileX
+credential/root and rechecks authority before returning bytes. Native UI globals do not
+override the server's read-only boundary. Administration, credential management, writes,
+public shares, WebSocket tickets and arbitrary proxy targets are not exposed.
+Global storage IDs in FileX 0.59 capabilities are removed before reaching this confined UI.
+The ordinary native viewer handles preview; permission failure unmounts the Explorer to
+clear visible data. Connections/global sidebar/trash are disabled for this folder embed.
+
+This candidate requires deployment and visible Chrome verification of initial load,
+folder navigation, file/PDF preview, denied access, retry and restored login. A successful
+local build or mocked endpoint test does not establish this acceptance.
+
+Assistant discovery/permission/schema wiring is documented separately in
+[FileX documents capabilities](capabilities/filex-documents.md).
 
 ## Company identity
 

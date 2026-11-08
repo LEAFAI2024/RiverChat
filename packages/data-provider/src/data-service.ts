@@ -1,4 +1,5 @@
 import type { AxiosResponse } from 'axios';
+import type { FilexNativeSession } from './filex';
 export { getActionLog } from './actionLog';
 
 import type {
@@ -2564,6 +2565,9 @@ export function revokeScheduleMCPConsent(id: string, expectedRevision: string): 
 
 export function listFilexFiles(projectId: string, path = ''): Promise<NextcloudFilesPage> {
   return request.get(endpoints.filexEntries(projectId, path));
+}
+export function getFilexNativeSession(projectId: string): Promise<FilexNativeSession> {
+  return request.get(endpoints.filexNativeSession(projectId));
 }
 export function getFilexFileContent(
   projectId: string,

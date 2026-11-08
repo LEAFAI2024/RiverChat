@@ -1,0 +1,137 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Alert, Button } from '@librechat/client';
+import { useSearchParams } from 'react-router-dom';
+import { FileManager } from '@brftech/filex-react';
+import { dataService, filexNativeBase, QueryKeys } from 'librechat-data-provider';
+import type { ExplorerConfig } from '@brftech/filex-react';
+import { useLeafContext, useLeafConversationRoom } from '~/data-provider/Leaf/hooks';
+import { useAuthContext, useLocalize } from '~/hooks';
+
+/** Native FileX UI, backed by RiverChat authentication and the employee's confined credential. */
+export default function FilexWorkspace() {
+  const localize = useLocalize();
+  const { user, token } = useAuthContext();
+  const currentToken = useRef(token);
+  currentToken.current = token;
+  const [params] = useSearchParams();
+  const [failed, setFailed] = useState(false);
+  const [mount, setMount] = useState(0);
+  const conversationId = params.get('conversationId') ?? undefined;
+  const bound = !!conversationId && conversationId !== 'new';
+  const context = useLeafContext(user?.id ?? '');
+  const roomQuery = useLeafConversationRoom(
+    user?.id ?? '',
+    conversationId,
+    !!context.data && !context.locked,
+  );
+  const room = bound ? roomQuery.data : context.data?.room;
+  const groupId = room?.type === 'single' ? room.groupIds[0] : undefined;
+  const group = context.data?.groups.find((item) => item.groupId === groupId);
+  useEffect(() => {
+    setFailed(false);
+  }, [groupId, user?.id]);
+  const ready =
+    !!group?.snapshot && ['FRESH', 'CACHED'].includes(group.state) && room?.state === 'READY';
+  const session = useQuery(
+    [QueryKeys.filexNativeSession, user?.id, groupId],
+    () => {
+      if (!groupId) throw new Error('FILEX_GROUP_REQUIRED');
+      return dataService.getFilexNativeSession(groupId);
+    },
+    {
+      enabled: !!user?.id && !!token && ready && !context.locked,
+      retry: false,
+      cacheTime: 0,
+      refetchOnWindowFocus: true,
+    },
+  );
+  const config = useMemo<ExplorerConfig | undefined>(() => {
+    if (!session.data || !groupId || !token || !user) return undefined;
+    const base = filexNativeBase(groupId);
+    return {
+      // Explicit native endpoints leave unsupported job polling/WebSockets unconfigured.
+      endpoint: `${base}/api/files/manager?uiBase=${encodeURIComponent(new URL(base, window.location.origin).pathname)}`,
+      capabilities: `${base}/api/files/capabilities`,
+      limits: `${base}/api/files/limits`,
+      me: `${base}/api/auth/me`,
+      pdfPreview: `${base}/api/files/pdf`,
+      // This is the host's first-party JWT. FileX credentials stay behind the proxy.
+      auth: {
+        kind: 'bearer',
+        token: () => {
+          if (!currentToken.current) throw new Error('AUTHENTICATED_ACTOR_REQUIRED');
+          return currentToken.current;
+        },
+      },
+      rootPath: session.data.rootPath,
+      initialPath: session.data.rootPath,
+      userName: user.name,
+      theme: 'auto',
+      locale: 'en',
+      connections: false,
+      plugins: false,
+      sideNav: false,
+      trashVisible: false,
+    };
+  }, [session.data, groupId, token, user]);
+  if (context.locked || context.isError || (bound && roomQuery.isError))
+    return (
+      <Alert variant="error" className="m-4">
+        {localize('com_ui_nextcloud_group_load_failed')}
+      </Alert>
+    );
+  if (context.isLoading || (bound && roomQuery.isLoading))
+    return (
+      <p role="status" className="p-4">
+        {localize('com_ui_loading')}
+      </p>
+    );
+  if (!ready || !groupId)
+    return (
+      <Alert variant="warning" className="m-4">
+        {localize('com_ui_nextcloud_files_project_required')}
+      </Alert>
+    );
+  if (session.isLoading)
+    return (
+      <p role="status" className="p-4">
+        {localize('com_ui_loading')}
+      </p>
+    );
+  if (session.isError || failed)
+    return (
+      <Alert variant="error" className="m-4">
+        <p>{localize('com_ui_filex_unavailable')}</p>
+        <Button
+          variant="outline"
+          className="mt-2"
+          onClick={() => {
+            setFailed(false);
+            setMount((value) => value + 1);
+            void session.refetch();
+          }}
+        >
+          {localize('com_ui_retry')}
+        </Button>
+      </Alert>
+    );
+  if (!config)
+    return (
+      <p role="status" className="p-4">
+        {localize('com_ui_loading')}
+      </p>
+    );
+  return (
+    <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+      <FileManager
+        key={`${user?.id}:${groupId}:${session.data?.resourceId}:${mount}`}
+        className="block h-full w-full"
+        ref={(element) => {
+          if (element) Object.assign(element, { config });
+        }}
+        onError={() => setFailed(true)}
+      />
+    </div>
+  );
+}

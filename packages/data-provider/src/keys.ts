@@ -120,6 +120,7 @@ export enum QueryKeys {
   adminNextcloudFilesProjects = 'adminNextcloudFilesProjects',
   nextcloudFiles = 'nextcloudFiles',
   filexFiles = 'filexFiles',
+  filexNativeSession = 'filexNativeSession',
   conversationTags = 'conversationTags',
   health = 'health',
   userTerms = 'userTerms',

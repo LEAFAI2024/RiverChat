@@ -32,3 +32,4 @@ export type {
   FilexReadOperation,
   FilexDocumentParser,
 } from './filex/tools';
+export { createFilexNativeHandlers } from './filex/native';

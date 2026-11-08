@@ -21,12 +21,15 @@ const require = createRequire(import.meta.url);
  * the shim specifiers to absolute paths via CJS require.resolve anchored to the client directory.
  */
 const NODE_POLYFILL_SHIMS: Record<string, string> = {
-  'vite-plugin-node-polyfills/shims/process':
-    require.resolve('vite-plugin-node-polyfills/shims/process'),
-  'vite-plugin-node-polyfills/shims/buffer':
-    require.resolve('vite-plugin-node-polyfills/shims/buffer'),
-  'vite-plugin-node-polyfills/shims/global':
-    require.resolve('vite-plugin-node-polyfills/shims/global'),
+  'vite-plugin-node-polyfills/shims/process': require.resolve(
+    'vite-plugin-node-polyfills/shims/process',
+  ),
+  'vite-plugin-node-polyfills/shims/buffer': require.resolve(
+    'vite-plugin-node-polyfills/shims/buffer',
+  ),
+  'vite-plugin-node-polyfills/shims/global': require.resolve(
+    'vite-plugin-node-polyfills/shims/global',
+  ),
 };
 
 // https://vitejs.dev/config/
@@ -116,6 +119,8 @@ export default defineConfig(({ command }) => ({
           'assets/rum.*.js',
           'assets/locale-*.js',
           'assets/query-devtools*.js',
+          // Optional Explorer UI is not part of the offline chat shell.
+          'assets/filex.*.js',
         ],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         /**
@@ -243,6 +248,7 @@ export default defineConfig(({ command }) => ({
               name(id: string) {
                 const normalizedId = id.replace(/\\/g, '/');
                 if (normalizedId.includes('node_modules')) {
+                  if (normalizedId.includes('/node_modules/@brftech/')) return 'filex';
                   if (normalizedId.includes('/node_modules/regenerator-runtime/')) {
                     return 'polyfills';
                   }

@@ -1,5 +1,5 @@
 const express = require('express');
-const { createFilexHandlers } = require('@librechat/api');
+const { createFilexHandlers, createFilexNativeHandlers } = require('@librechat/api');
 const { configSchema } = require('librechat-data-provider');
 const { logger, tenantStorage } = require('@librechat/data-schemas');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -8,7 +8,7 @@ const leaf = require('~/server/services/leaf');
 const db = require('~/models');
 
 const router = express.Router();
-const handlers = createFilexHandlers({
+const dependencies = {
   withTenantContext: (tenantId, next) => tenantStorage.run({ tenantId }, next),
   getConfig: async () =>
     configSchema.shape.filex.parse((await getAppConfig({ baseOnly: true })).config?.filex),
@@ -16,8 +16,12 @@ const handlers = createFilexHandlers({
   getRoleByName: db.getRoleByName,
   isProjectMember: leaf.isNextcloudProjectMember,
   logError: (message, metadata) => logger.error(message, metadata),
-});
+};
+const handlers = createFilexHandlers(dependencies);
+const native = createFilexNativeHandlers(dependencies);
 router.use(requireJwtAuth, handlers.tenantContext);
 router.get('/entries', handlers.listEntries);
 router.get('/content', handlers.readFile);
+router.get('/native-session', native.session);
+router.get(/^\/native\/([1-9]\d{0,15})\/(api\/.*)$/, native.read);
 module.exports = router;
