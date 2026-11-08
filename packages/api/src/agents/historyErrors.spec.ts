@@ -28,7 +28,7 @@ it('keeps failed assistant error text out of the SDK model input', () => {
     { sender: 'User', text: 'Next question', isCreatedByUser: true },
   ];
   const payload = selectModelHistory(history).map((message) => formatMessage({ message }));
-  const { messages } = formatAgentMessages(payload);
+  const { messages } = formatAgentMessages(payload as never);
   expect(JSON.stringify(messages)).not.toContain('TEST_FAILURE');
   expect(JSON.stringify(messages)).toContain('Next question');
 });
