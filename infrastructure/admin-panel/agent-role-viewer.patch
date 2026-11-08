@@ -1,0 +1,194 @@
+--- a/src/server/agents.ts
++++ b/src/server/agents.ts
+@@ -198,0 +199,45 @@
++
++async function readOrdinaryRoleViewer(resourceId: string, userAgent: string | undefined) {
++  const response = await apiFetch(`/api/permissions/agent/${encodeURIComponent(resourceId)}`, {
++    headers: viewerRequestHeaders(userAgent),
++  });
++  if (!response.ok) throw new Error('AGENT_VIEWERS_UNAVAILABLE');
++  const principal = viewerList
++    .parse(await response.json())
++    .principals.find((item) => item.type === 'role' && item.id === 'USER');
++  if (principal && principal.accessRoleId !== 'agent_viewer')
++    throw new Error('AGENT_ROLE_ACCESS_UNSUPPORTED');
++  return principal !== undefined;
++}
++
++export const getAgentOrdinaryRoleFn = createServerFn({ method: 'GET' })
++  .inputValidator(z.object({ resourceId: viewerInput.shape.resourceId }).strict())
++  .handler(async ({ data }) =>
++    readOrdinaryRoleViewer(data.resourceId, getRequestHeader('user-agent')),
++  );
++
++export const setAgentOrdinaryRoleFn = createServerFn({ method: 'POST' })
++  .inputValidator(
++    z.object({ resourceId: viewerInput.shape.resourceId, enabled: z.boolean() }).strict(),
++  )
++  .handler(async ({ data }) => {
++    const userAgent = getRequestHeader('user-agent');
++    const headers = viewerRequestHeaders(userAgent);
++    const principal = { type: 'role', id: 'USER' };
++    const response = await apiFetch(
++      `/api/permissions/agent/${encodeURIComponent(data.resourceId)}`,
++      {
++        method: 'PUT',
++        headers,
++        body: JSON.stringify(
++          data.enabled
++            ? { updated: [{ ...principal, accessRoleId: 'agent_viewer' }], removed: [] }
++            : { updated: [], removed: [principal] },
++        ),
++      },
++    );
++    if (!response.ok) throw new Error('AGENT_VIEWER_UPDATE_FAILED');
++    const enabled = await readOrdinaryRoleViewer(data.resourceId, userAgent);
++    if (enabled !== data.enabled) throw new Error('AGENT_VIEWER_UPDATE_UNCONFIRMED');
++    return enabled;
++  });
+--- a/src/server/agent-viewer.test.ts
++++ b/src/server/agent-viewer.test.ts
+@@ -19 +19,7 @@
+-import { readViewers, updateAgentViewerFn, viewerRequestHeaders } from './agents';
++import {
++  readViewers,
++  updateAgentViewerFn,
++  getAgentOrdinaryRoleFn,
++  setAgentOrdinaryRoleFn,
++  viewerRequestHeaders,
++} from './agents';
+@@ -24,0 +31,38 @@
++  });
++  it('does not represent an existing higher role as an absent viewer', async () => {
++    getRequestHeader.mockReturnValue('Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36');
++    apiFetch.mockResolvedValue(
++      new Response(
++        JSON.stringify({
++          principals: [{ type: 'role', id: 'USER', accessRoleId: 'agent_editor' }],
++        }),
++        { status: 200 },
++      ),
++    );
++    await expect(
++      getAgentOrdinaryRoleFn({ data: { resourceId: '507f1f77bcf86cd799439011' } }),
++    ).rejects.toThrow('AGENT_ROLE_ACCESS_UNSUPPORTED');
++  });
++  it('checks the role grant after the request using the actual browser agent', async () => {
++    const resourceId = '507f1f77bcf86cd799439011';
++    const browserAgent = 'Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36';
++    getRequestHeader.mockReturnValue(browserAgent);
++    apiFetch.mockResolvedValueOnce(new Response('{}', { status: 200 })).mockResolvedValueOnce(
++      new Response(
++        JSON.stringify({
++          principals: [{ type: 'role', id: 'USER', accessRoleId: 'agent_viewer' }],
++        }),
++        { status: 200 },
++      ),
++    );
++    await expect(setAgentOrdinaryRoleFn({ data: { resourceId, enabled: true } })).resolves.toBe(
++      true,
++    );
++    expect(apiFetch.mock.calls[0][1]).toMatchObject({
++      method: 'PUT',
++      headers: { 'User-Agent': browserAgent },
++    });
++    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({
++      updated: [{ type: 'role', id: 'USER', accessRoleId: 'agent_viewer' }],
++      removed: [],
++    });
+@@ -40,10 +84,8 @@
+-    apiFetch
+-      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+-      .mockResolvedValueOnce(
+-        new Response(
+-          JSON.stringify({
+-            principals: [{ type: 'user', id: userId, accessRoleId: 'agent_viewer' }],
+-          }),
+-          { status: 200 },
+-        ),
+-      );
++    apiFetch.mockResolvedValueOnce(new Response('{}', { status: 200 })).mockResolvedValueOnce(
++      new Response(
++        JSON.stringify({
++          principals: [{ type: 'user', id: userId, accessRoleId: 'agent_viewer' }],
++        }),
++        { status: 200 },
++      ),
++    );
+--- a/src/routes/_app/agents.tsx
++++ b/src/routes/_app/agents.tsx
+@@ -13,0 +14,2 @@
++  getAgentOrdinaryRoleFn,
++  setAgentOrdinaryRoleFn,
+@@ -384,0 +387,9 @@
++  const roleViewer = useQuery({
++    queryKey: ['agent-role-viewer', resourceId],
++    queryFn: () => getAgentOrdinaryRoleFn({ data: { resourceId } }),
++    retry: false,
++  });
++  const updateRole = useMutation({
++    mutationFn: (enabled: boolean) => setAgentOrdinaryRoleFn({ data: { resourceId, enabled } }),
++    onSuccess: (enabled) => queryClient.setQueryData(['agent-role-viewer', resourceId], enabled),
++  });
+@@ -406,0 +418,21 @@
++      <div className="flex flex-wrap items-center justify-between gap-2">
++        <span>{localize('com_agents_tenant_viewers')}</span>
++        {roleViewer.isPending && <span role="status">{localize('com_agents_loading')}</span>}
++        {roleViewer.isError && <span role="alert">{localize('com_agents_viewers_error')}</span>}
++        {roleViewer.data !== undefined && (
++          <button
++            type="button"
++            className={secondaryButton}
++            disabled={updateRole.isPending}
++            aria-label={localize(
++              roleViewer.data
++                ? 'com_agents_revoke_tenant_viewers'
++                : 'com_agents_grant_tenant_viewers',
++            )}
++            onClick={() => updateRole.mutate(!roleViewer.data)}
++          >
++            {localize(roleViewer.data ? 'com_agents_revoke_viewer' : 'com_agents_grant_viewer')}
++          </button>
++        )}
++      </div>
++      {updateRole.isError && <p role="alert">{localize('com_agents_viewer_update_error')}</p>}
+--- a/src/routes/_app/-agents.test.tsx
++++ b/src/routes/_app/-agents.test.tsx
+@@ -8,0 +9,2 @@
++  getAgentOrdinaryRoleFn,
++  setAgentOrdinaryRoleFn,
+@@ -48,0 +51,2 @@
++  getAgentOrdinaryRoleFn: vi.fn(),
++  setAgentOrdinaryRoleFn: vi.fn(),
+@@ -72,0 +77 @@
++  vi.mocked(getAgentOrdinaryRoleFn).mockResolvedValue(false);
+@@ -79,0 +85,23 @@
++  it('grants and revokes tenant user role access', async () => {
++    state.canManage = true;
++    const resourceId = '507f1f77bcf86cd799439011';
++    vi.mocked(listAgentsFn).mockResolvedValue({
++      data: [{ id: 'agent-1', resourceId, name: 'Master' }],
++      has_more: false,
++      after: null,
++    });
++    vi.mocked(listAgentViewersFn).mockResolvedValue([]);
++    vi.mocked(setAgentOrdinaryRoleFn).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
++    renderPage();
++    fireEvent.click(await screen.findByRole('button', { name: 'com_agents_manage_viewers' }));
++    fireEvent.click(await screen.findByRole('button', { name: 'com_agents_grant_tenant_viewers' }));
++    await waitFor(() =>
++      expect(setAgentOrdinaryRoleFn).toHaveBeenCalledWith({ data: { resourceId, enabled: true } }),
++    );
++    fireEvent.click(
++      await screen.findByRole('button', { name: 'com_agents_revoke_tenant_viewers' }),
++    );
++    await waitFor(() =>
++      expect(setAgentOrdinaryRoleFn).toHaveBeenCalledWith({ data: { resourceId, enabled: false } }),
++    );
++  });
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -1682,0 +1683,3 @@
++  "com_agents_tenant_viewers": "All ordinary users in this company",
++  "com_agents_grant_tenant_viewers": "Give all ordinary company users access",
++  "com_agents_revoke_tenant_viewers": "Remove access for all ordinary company users",

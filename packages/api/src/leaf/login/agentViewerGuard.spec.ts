@@ -14,7 +14,9 @@ describe('deployment-scoped agent viewer guard', () => {
     res.locals.leafDeploymentAgentAdmin = true;
     next();
   });
-  app.put('/', createLeafAgentViewerGuard({ findUser }), (_req, res) => res.sendStatus(204));
+  app.put('/', createLeafAgentViewerGuard({ findUser }), (_req, res) => {
+    res.sendStatus(204);
+  });
 
   beforeEach(() => findUser.mockReset());
 
@@ -44,10 +46,23 @@ describe('deployment-scoped agent viewer guard', () => {
     expect(response.text).not.toContain('private details');
   });
 
-  it('rejects public, role, elevated, and bulk grants', async () => {
+  it('allows a single ordinary-user role viewer grant and revocation', async () => {
+    await request(app)
+      .put('/')
+      .send({ updated: [{ type: 'role', id: 'USER', accessRoleId: 'agent_viewer' }] })
+      .expect(204);
+    await request(app)
+      .put('/')
+      .send({ removed: [{ type: 'role', id: 'USER' }] })
+      .expect(204);
+    expect(findUser).not.toHaveBeenCalled();
+  });
+
+  it('rejects public, other roles, elevated, and bulk grants', async () => {
     for (const input of [
       { public: true, publicAccessRoleId: 'agent_viewer' },
-      { updated: [{ type: 'role', id: 'USER', accessRoleId: 'agent_viewer' }] },
+      { updated: [{ type: 'role', id: 'ADMIN', accessRoleId: 'agent_viewer' }] },
+      { updated: [{ type: 'role', id: 'USER', accessRoleId: 'agent_owner' }] },
       { updated: [{ ...viewer, accessRoleId: 'agent_owner' }] },
       { updated: [viewer, viewer] },
     ]) {
