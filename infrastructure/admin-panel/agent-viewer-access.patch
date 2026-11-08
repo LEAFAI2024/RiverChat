@@ -1,0 +1,552 @@
+--- a/src/server/agents.ts
++++ b/src/server/agents.ts
+@@ -4,6 +4,10 @@
+ 
+ const agentSchema = z.object({
+   id: z.string().min(1),
++  resourceId: z
++    .string()
++    .regex(/^[a-f\d]{24}$/i)
++    .optional(),
+   name: z.string().nullish(),
+   description: z.string().nullish(),
+ });
+@@ -31,19 +35,21 @@
+     return readAgentPage(await apiFetch(`/api/admin/agents${suffix ? `?${suffix}` : ''}`));
+   });
+ 
+-const advancedSchema = z.object({
+-  model_parameters: z.record(z.string(), z.json()).optional(),
+-  tools: z.array(z.string()).optional(),
+-  tool_options: z.record(z.string(), z.json()).optional(),
+-  skills: z.array(z.string()).optional(),
+-  skills_enabled: z.boolean().optional(),
+-  skills_scope: z.string().optional(),
+-  memory_scope: z.string().optional(),
+-  recursion_limit: z.number().optional(),
+-  conversation_starters: z.array(z.string()).optional(),
+-  support_contact: z.record(z.string(), z.json()).optional(),
+-  subagents: z.record(z.string(), z.json()).optional(),
+-}).strict();
++const advancedSchema = z
++  .object({
++    model_parameters: z.record(z.string(), z.json()).optional(),
++    tools: z.array(z.string()).optional(),
++    tool_options: z.record(z.string(), z.json()).optional(),
++    skills: z.array(z.string()).optional(),
++    skills_enabled: z.boolean().optional(),
++    skills_scope: z.string().optional(),
++    memory_scope: z.string().optional(),
++    recursion_limit: z.number().optional(),
++    conversation_starters: z.array(z.string()).optional(),
++    support_contact: z.record(z.string(), z.json()).optional(),
++    subagents: z.record(z.string(), z.json()).optional(),
++  })
++  .strict();
+ 
+ const detailsSchema = agentSchema.merge(advancedSchema).strip().extend({
+   instructions: z.string().nullish(),
+@@ -124,7 +130,58 @@
+ export const setMasterAgentFn = createServerFn({ method: 'POST' })
+   .inputValidator(z.object({ agentId: z.string().trim().min(1) }).strict())
+   .handler(async ({ data }) =>
+-    readMasterSettings(await apiFetch('/api/admin/agents/master', {
+-      method: 'PUT', body: JSON.stringify(data),
+-    })),
++    readMasterSettings(
++      await apiFetch('/api/admin/agents/master', {
++        method: 'PUT',
++        body: JSON.stringify(data),
++      }),
++    ),
+   );
++
++const viewerPrincipal = z.object({
++  type: z.string(),
++  id: z.string(),
++  accessRoleId: z.string(),
++  name: z.string().optional(),
++  email: z.string().optional(),
++});
++const viewerList = z.object({ principals: z.array(viewerPrincipal) });
++const viewerInput = z
++  .object({
++    resourceId: z.string().regex(/^[a-f\d]{24}$/i),
++    userId: z.string().regex(/^[a-f\d]{24}$/i),
++    revoke: z.boolean(),
++  })
++  .strict();
++
++async function readViewers(resourceId: string) {
++  const response = await apiFetch(`/api/permissions/agent/${encodeURIComponent(resourceId)}`);
++  if (!response.ok) throw new Error('AGENT_VIEWERS_UNAVAILABLE');
++  return viewerList
++    .parse(await response.json())
++    .principals.filter((item) => item.type === 'user' && item.accessRoleId === 'agent_viewer');
++}
++export const listAgentViewersFn = createServerFn({ method: 'GET' })
++  .inputValidator(z.object({ resourceId: viewerInput.shape.resourceId }).strict())
++  .handler(async ({ data }) => readViewers(data.resourceId));
++export const updateAgentViewerFn = createServerFn({ method: 'POST' })
++  .inputValidator(viewerInput)
++  .handler(async ({ data }) => {
++    const principal = { type: 'user', id: data.userId };
++    const response = await apiFetch(
++      `/api/permissions/agent/${encodeURIComponent(data.resourceId)}`,
++      {
++        method: 'PUT',
++        body: JSON.stringify(
++          data.revoke
++            ? { updated: [], removed: [principal] }
++            : { updated: [{ ...principal, accessRoleId: 'agent_viewer' }], removed: [] },
++        ),
++      },
++    );
++    if (!response.ok) throw new Error('AGENT_VIEWER_UPDATE_FAILED');
++    const viewers = await readViewers(data.resourceId);
++    if (viewers.some((item) => item.id === data.userId) === data.revoke)
++      throw new Error('AGENT_VIEWER_UPDATE_UNCONFIRMED');
++    return viewers;
++  });
+--- a/src/routes/_app/agents.tsx
++++ b/src/routes/_app/agents.tsx
+@@ -10,10 +10,13 @@
+   getMasterAgentFn,
+   setMasterAgentFn,
+   listAgentsFn,
++  listAgentViewersFn,
++  updateAgentViewerFn,
+   parseAdvancedAgentSettings,
+   readAdvancedAgentSettings,
+   updateAgentFn,
+ } from '@/server/agents';
++import { searchUsersFn } from '@/server/users';
+ 
+ export const Route = createFileRoute('/_app/agents')({ component: AgentsRoute });
+ const parentRoute = getRouteApi('/_app');
+@@ -46,6 +49,7 @@
+   const localize = useLocalize();
+   const [cursors, setCursors] = useState<(string | null)[]>([null]);
+   const [editor, setEditor] = useState<{ id?: string }>();
++  const [viewersFor, setViewersFor] = useState<string>();
+   const cursor = cursors[cursors.length - 1];
+   const list = useQuery({
+     queryKey: ['admin-agents', accountId, cursor],
+@@ -66,7 +70,7 @@
+   const nextCursor = !list.isError && list.data?.has_more ? list.data.after : null;
+   return (
+     <main className="mx-auto w-full max-w-6xl space-y-6 p-4 sm:p-6">
+-      <header className="border-(--cui-color-stroke-default) flex flex-wrap items-center justify-between gap-3 border-b pb-4">
++      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-(--cui-color-stroke-default) pb-4">
+         <h1 className="text-xl font-semibold">{localize('com_agents_title')}</h1>
+         {canManage && (
+           <button type="button" className={primaryButton} onClick={() => setEditor({})}>
+@@ -89,6 +93,9 @@
+           }}
+         />
+       )}
++      {canManage && viewersFor && (
++        <AgentViewers resourceId={viewersFor} onClose={() => setViewersFor(undefined)} />
++      )}
+       {canManage && master.isError && (
+         <p role="alert">{localize('com_agents_master_load_error')}</p>
+       )}
+@@ -97,7 +104,7 @@
+       )}
+       {canManage && <p className="text-sm">{localize('com_agents_master_access_help')}</p>}
+       {list.isPending && (
+-        <p role="status" className="text-(--cui-color-text-muted) text-sm">
++        <p role="status" className="text-sm text-(--cui-color-text-muted)">
+           {localize('com_agents_loading')}
+         </p>
+       )}
+@@ -113,7 +120,7 @@
+         list.data &&
+         (list.data.data.length === 0 ? (
+           <p
+-            className={`${panelClass} text-(--cui-color-text-muted) px-5 py-10 text-center text-sm`}
++            className={`${panelClass} px-5 py-10 text-center text-sm text-(--cui-color-text-muted)`}
+           >
+             {localize('com_agents_empty')}
+           </p>
+@@ -124,11 +131,11 @@
+                 key={agent.id}
+                 className={`${panelClass} flex min-w-0 flex-col items-start gap-3 p-4`}
+               >
+-                <h2 className="wrap-break-word max-w-full font-semibold">
++                <h2 className="max-w-full font-semibold wrap-break-word">
+                   {agent.name || agent.id}
+                 </h2>
+                 {agent.description && (
+-                  <p className="wrap-break-word text-(--cui-color-text-muted) max-w-full text-sm">
++                  <p className="max-w-full text-sm wrap-break-word text-(--cui-color-text-muted)">
+                     {agent.description}
+                   </p>
+                 )}
+@@ -139,7 +146,21 @@
+                     disabled={setMaster.isPending || master.data?.agentId === agent.id}
+                     onClick={() => setMaster.mutate(agent.id)}
+                   >
+-                    {localize(master.data?.agentId === agent.id ? 'com_agents_is_master' : 'com_agents_set_master')}
++                    {localize(
++                      master.data?.agentId === agent.id
++                        ? 'com_agents_is_master'
++                        : 'com_agents_set_master',
++                    )}
++                  </button>
++                )}
++                {canManage && (
++                  <button
++                    type="button"
++                    className={secondaryButton}
++                    disabled={!agent.resourceId}
++                    onClick={() => setViewersFor(agent.resourceId)}
++                  >
++                    {localize('com_agents_manage_viewers')}
+                   </button>
+                 )}
+                 {canManage && (
+@@ -237,12 +258,12 @@
+     <section aria-labelledby="agent-editor-title" className={`${panelClass} space-y-4 p-4 sm:p-6`}>
+       <h2
+         id="agent-editor-title"
+-        className="border-(--cui-color-stroke-default) border-b pb-4 text-lg font-semibold"
++        className="border-b border-(--cui-color-stroke-default) pb-4 text-lg font-semibold"
+       >
+         {localize(id ? 'com_agents_edit' : 'com_agents_create')}
+       </h2>
+       {id && details.isPending && (
+-        <p role="status" className="text-(--cui-color-text-muted) text-sm">
++        <p role="status" className="text-sm text-(--cui-color-text-muted)">
+           {localize('com_agents_loading')}
+         </p>
+       )}
+@@ -316,11 +337,11 @@
+                 defaultValue={details.data?.instructions ?? ''}
+               />
+             </label>
+-            <details className="border-(--cui-color-stroke-default) bg-(--cui-color-background-muted) rounded-md border sm:col-span-2">
++            <details className="rounded-md border border-(--cui-color-stroke-default) bg-(--cui-color-background-muted) sm:col-span-2">
+               <summary className="cursor-pointer rounded-md px-4 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2">
+                 {localize('com_agents_advanced')}
+               </summary>
+-              <label className="border-(--cui-color-stroke-default) grid min-w-0 gap-1.5 border-t p-4 text-sm font-medium">
++              <label className="grid min-w-0 gap-1.5 border-t border-(--cui-color-stroke-default) p-4 text-sm font-medium">
+                 {localize('com_agents_advanced_settings')}
+                 <textarea
+                   className={`${fieldClass} font-mono`}
+@@ -330,7 +351,7 @@
+                 />
+               </label>
+             </details>
+-            <div className="border-(--cui-color-stroke-default) flex flex-wrap justify-end gap-2 border-t pt-4 sm:col-span-2">
++            <div className="flex flex-wrap justify-end gap-2 border-t border-(--cui-color-stroke-default) pt-4 sm:col-span-2">
+               <button type="button" className={secondaryButton} onClick={onClose}>
+                 {localize('com_agents_cancel')}
+               </button>
+@@ -350,3 +371,112 @@
+     </section>
+   );
+ }
++
++function AgentViewers({ resourceId, onClose }: { resourceId: string; onClose: () => void }) {
++  const localize = useLocalize();
++  const queryClient = useQueryClient();
++  const [search, setSearch] = useState('');
++  const [query, setQuery] = useState('');
++  const viewers = useQuery({
++    queryKey: ['agent-viewers', resourceId],
++    queryFn: () => listAgentViewersFn({ data: { resourceId } }),
++    retry: false,
++  });
++  const users = useQuery({
++    queryKey: ['agent-viewer-search', query],
++    queryFn: () => searchUsersFn({ data: { query } }),
++    enabled: query.length > 0,
++    retry: false,
++  });
++  const update = useMutation({
++    mutationFn: ({ userId, revoke }: { userId: string; revoke: boolean }) =>
++      updateAgentViewerFn({ data: { resourceId, userId, revoke } }),
++    onSuccess: (data) => queryClient.setQueryData(['agent-viewers', resourceId], data),
++  });
++  return (
++    <section
++      className={`${panelClass} space-y-4 p-4`}
++      aria-label={localize('com_agents_manage_viewers')}
++    >
++      <div className="flex items-center justify-between gap-2">
++        <h2 className="font-semibold">{localize('com_agents_manage_viewers')}</h2>
++        <button type="button" className={secondaryButton} onClick={onClose}>
++          {localize('com_agents_cancel')}
++        </button>
++      </div>
++      <form
++        className="flex gap-2"
++        onSubmit={(event) => {
++          event.preventDefault();
++          setQuery(search.trim());
++        }}
++      >
++        <label className="sr-only" htmlFor="agent-user-search">
++          {localize('com_agents_search_user')}
++        </label>
++        <input
++          id="agent-user-search"
++          className={fieldClass}
++          value={search}
++          onChange={(event) => setSearch(event.target.value)}
++          placeholder={localize('com_agents_search_user')}
++          required
++        />
++        <button className={secondaryButton} type="submit">
++          {localize('com_agents_search')}
++        </button>
++      </form>
++      {users.isFetching && <p role="status">{localize('com_agents_loading')}</p>}
++      {users.isError && <p role="alert">{localize('com_agents_user_search_error')}</p>}
++      {query && users.data && users.data.users.length === 0 && (
++        <p>{localize('com_agents_no_users')}</p>
++      )}
++      {users.data && (
++        <ul>
++          {users.data.users.map((user) => (
++            <li key={user.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
++              <span>
++                {user.name} ({user.email})
++              </span>
++              <button
++                type="button"
++                className={secondaryButton}
++                disabled={
++                  update.isPending ||
++                  !viewers.data ||
++                  viewers.data.some((item) => item.id === user.id)
++                }
++                onClick={() => update.mutate({ userId: user.id, revoke: false })}
++              >
++                {localize('com_agents_grant_viewer')}
++              </button>
++            </li>
++          ))}
++        </ul>
++      )}
++      <h3 className="font-medium">{localize('com_agents_current_viewers')}</h3>
++      {viewers.isPending && <p role="status">{localize('com_agents_loading')}</p>}
++      {viewers.isError && <p role="alert">{localize('com_agents_viewers_error')}</p>}
++      {viewers.data && viewers.data.length === 0 && <p>{localize('com_agents_no_viewers')}</p>}
++      {viewers.data && (
++        <ul>
++          {viewers.data.map((user) => (
++            <li key={user.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
++              <span>{user.name || user.email || user.id}</span>
++              <button
++                type="button"
++                className={secondaryButton}
++                disabled={update.isPending}
++                onClick={() => update.mutate({ userId: user.id, revoke: true })}
++              >
++                {localize('com_agents_revoke_viewer')}
++              </button>
++            </li>
++          ))}
++        </ul>
++      )}
++      {update.isError && <p role="alert">{localize('com_agents_viewer_update_error')}</p>}
++      {update.isSuccess && <p role="status">{localize('com_agents_viewer_updated')}</p>}
++    </section>
++  );
++}
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -1672,5 +1672,17 @@
+   "com_whatsapp_access_save_failed": "Group access could not be saved. Refresh and try again.",
+   "com_whatsapp_no_groups": "No LEAF Groups are available for new assignments.",
+   "com_whatsapp_line_name": "Internal label (optional)",
+-  "com_whatsapp_create_failed": "The company number could not be created. Refresh and try again."
++  "com_whatsapp_create_failed": "The company number could not be created. Refresh and try again.",
++  "com_agents_manage_viewers": "Manage user access",
++  "com_agents_search_user": "Search user by name or email",
++  "com_agents_search": "Search",
++  "com_agents_user_search_error": "Unable to search users.",
++  "com_agents_no_users": "No matching users.",
++  "com_agents_grant_viewer": "Grant access",
++  "com_agents_current_viewers": "Users with viewer access",
++  "com_agents_viewers_error": "Unable to load user access.",
++  "com_agents_no_viewers": "No users have viewer access.",
++  "com_agents_revoke_viewer": "Revoke access",
++  "com_agents_viewer_update_error": "Access could not be confirmed. Please retry.",
++  "com_agents_viewer_updated": "User access updated."
+ }
+--- a/src/routes/_app/-agents.test.tsx
++++ b/src/routes/_app/-agents.test.tsx
+@@ -2,7 +2,17 @@
+ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+ import { AgentsRoute } from './agents';
+-import { createAgentFn, getAgentFn, getMasterAgentFn, setMasterAgentFn, listAgentsFn, updateAgentFn } from '@/server/agents';
++import { searchUsersFn } from '@/server/users';
++import {
++  listAgentViewersFn,
++  updateAgentViewerFn,
++  createAgentFn,
++  getAgentFn,
++  getMasterAgentFn,
++  setMasterAgentFn,
++  listAgentsFn,
++  updateAgentFn,
++} from '@/server/agents';
+ 
+ const state = vi.hoisted(() => ({
+   accountId: 'account-a',
+@@ -18,18 +28,24 @@
+   AccessDenied: () => <p>Access denied</p>,
+   PermissionsUnavailable: () => <p>Permissions unavailable</p>,
+ }));
+-vi.mock('@/constants', () => ({ SystemCapabilities: { READ_AGENTS: 'READ_AGENTS', MANAGE_AGENTS: 'MANAGE_AGENTS' } }));
++vi.mock('@/constants', () => ({
++  SystemCapabilities: { READ_AGENTS: 'READ_AGENTS', MANAGE_AGENTS: 'MANAGE_AGENTS' },
++}));
+ vi.mock('@/hooks', () => ({
+   useCapabilities: () => ({
+-    hasCapability: (capability: string) => capability === 'MANAGE_AGENTS' ? state.canManage : state.canRead,
++    hasCapability: (capability: string) =>
++      capability === 'MANAGE_AGENTS' ? state.canManage : state.canRead,
+     isLoading: false,
+     isError: state.permissionsError,
+   }),
+   useLocalize: () => (key: string) => key,
+ }));
++vi.mock('@/server/users', () => ({ searchUsersFn: vi.fn() }));
+ vi.mock('@/server/agents', async (importOriginal) => ({
+   ...(await importOriginal<typeof import('@/server/agents')>()),
+   listAgentsFn: vi.fn(),
++  listAgentViewersFn: vi.fn(),
++  updateAgentViewerFn: vi.fn(),
+   getAgentFn: vi.fn(),
+   getMasterAgentFn: vi.fn(),
+   setMasterAgentFn: vi.fn(),
+@@ -61,14 +77,83 @@
+ });
+ 
+ describe('AI Agents admin page', () => {
++  it('grants and revokes viewer access for a selected user', async () => {
++    state.canManage = true;
++    const resourceId = '507f1f77bcf86cd799439011';
++    const userId = '507f1f77bcf86cd799439012';
++    vi.mocked(listAgentsFn).mockResolvedValue({
++      data: [{ id: 'agent-1', resourceId, name: 'Master' }],
++      has_more: false,
++      after: null,
++    });
++    vi.mocked(listAgentViewersFn).mockResolvedValue([]);
++    vi.mocked(searchUsersFn).mockResolvedValue({
++      users: [{ id: userId, name: 'Alice', email: 'a@example.test' }],
++    });
++    vi.mocked(updateAgentViewerFn)
++      .mockResolvedValueOnce([
++        { id: userId, type: 'user', accessRoleId: 'agent_viewer', name: 'Alice' },
++      ])
++      .mockResolvedValueOnce([]);
++    renderPage();
++    fireEvent.click(await screen.findByRole('button', { name: 'com_agents_manage_viewers' }));
++    fireEvent.change(screen.getByRole('textbox', { name: 'com_agents_search_user' }), {
++      target: { value: 'Alice' },
++    });
++    fireEvent.click(screen.getByRole('button', { name: 'com_agents_search' }));
++    fireEvent.click(await screen.findByRole('button', { name: 'com_agents_grant_viewer' }));
++    await waitFor(() =>
++      expect(updateAgentViewerFn).toHaveBeenCalledWith({
++        data: { resourceId, userId, revoke: false },
++      }),
++    );
++    fireEvent.click(await screen.findByRole('button', { name: 'com_agents_revoke_viewer' }));
++    await waitFor(() =>
++      expect(updateAgentViewerFn).toHaveBeenCalledWith({
++        data: { resourceId, userId, revoke: true },
++      }),
++    );
++  });
++
+   it('lets a manager designate an existing Agent as Master', async () => {
+     state.canManage = true;
+-    vi.mocked(listAgentsFn).mockResolvedValue({ data: [{ id: 'agent-1', name: 'Office' }], has_more: false, after: null });
++    vi.mocked(listAgentsFn).mockResolvedValue({
++      data: [{ id: 'agent-1', name: 'Office' }],
++      has_more: false,
++      after: null,
++    });
+     vi.mocked(setMasterAgentFn).mockResolvedValue({ agentId: 'agent-1' });
+     renderPage();
+     fireEvent.click(await screen.findByRole('button', { name: 'com_agents_set_master' }));
+-    await waitFor(() => expect(setMasterAgentFn).toHaveBeenCalledWith({ data: { agentId: 'agent-1' } }));
+-  });
++    await waitFor(() =>
++      expect(setMasterAgentFn).toHaveBeenCalledWith({ data: { agentId: 'agent-1' } }),
++    );
++  });
++  it('shows an error when the viewer grant cannot be confirmed', async () => {
++    state.canManage = true;
++    const resourceId = '507f1f77bcf86cd799439011';
++    const userId = '507f1f77bcf86cd799439012';
++    vi.mocked(listAgentsFn).mockResolvedValue({
++      data: [{ id: 'agent-1', resourceId, name: 'Master' }],
++      has_more: false,
++      after: null,
++    });
++    vi.mocked(listAgentViewersFn).mockResolvedValue([]);
++    vi.mocked(searchUsersFn).mockResolvedValue({
++      users: [{ id: userId, name: 'Alice', email: 'a@example.test' }],
++    });
++    vi.mocked(updateAgentViewerFn).mockRejectedValue(new Error('unconfirmed'));
++    renderPage();
++    fireEvent.click(await screen.findByRole('button', { name: 'com_agents_manage_viewers' }));
++    fireEvent.change(screen.getByRole('textbox', { name: 'com_agents_search_user' }), {
++      target: { value: 'Alice' },
++    });
++    fireEvent.click(screen.getByRole('button', { name: 'com_agents_search' }));
++    fireEvent.click(await screen.findByRole('button', { name: 'com_agents_grant_viewer' }));
++    expect(await screen.findByRole('alert')).toHaveTextContent('com_agents_viewer_update_error');
++    expect(screen.queryByText('com_agents_viewer_updated')).not.toBeInTheDocument();
++  });
++
+   it('denies access and does not fetch agents without permission', () => {
+     state.canRead = false;
+     renderPage();
+@@ -151,16 +236,26 @@
+     fireEvent.change(screen.getByLabelText('com_agents_name'), { target: { value: agent.name } });
+     fireEvent.change(screen.getByLabelText('com_agents_provider'), { target: { value: 'openai' } });
+     fireEvent.change(screen.getByLabelText('com_agents_model'), { target: { value: 'gpt-4' } });
+-    fireEvent.change(screen.getByLabelText('com_agents_category'), { target: { value: 'operations' } });
++    fireEvent.change(screen.getByLabelText('com_agents_category'), {
++      target: { value: 'operations' },
++    });
+     fireEvent.change(screen.getByLabelText('com_agents_advanced_settings'), {
+-      target: { value: JSON.stringify({ model_parameters: { temperature: 0.3 }, tools: ['calculator'] }) },
++      target: {
++        value: JSON.stringify({ model_parameters: { temperature: 0.3 }, tools: ['calculator'] }),
++      },
+     });
+     fireEvent.click(screen.getByRole('button', { name: 'com_agents_save' }));
+     await screen.findByText(agent.name);
+     expect(createAgentFn).toHaveBeenCalledWith({
+       data: {
+-        name: agent.name, description: '', instructions: '', provider: 'openai', model: 'gpt-4',
+-        category: 'operations', model_parameters: { temperature: 0.3 }, tools: ['calculator'],
++        name: agent.name,
++        description: '',
++        instructions: '',
++        provider: 'openai',
++        model: 'gpt-4',
++        category: 'operations',
++        model_parameters: { temperature: 0.3 },
++        tools: ['calculator'],
+       },
+     });
+   });
+@@ -179,5 +274,4 @@
+     expect(await screen.findByRole('alert')).toHaveTextContent('com_agents_save_error');
+     expect(screen.getByLabelText('com_agents_name')).toHaveValue('New name');
+   });
+-
+ });

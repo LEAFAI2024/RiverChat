@@ -1,5 +1,15 @@
 # RiverChat module permissions in the admin panel
 
+## Agent viewer access
+
+Apply `agent-viewer-access.patch` after `master-agent-settings.patch` to the same
+Admin source. The matching API must include the admin Agent list `resourceId`
+projection and deployment-scoped viewer guard. Managers can search for a user,
+grant or revoke individual viewer access, and see the resulting access list. The
+page re-reads permissions after each change and reports an error if the change
+cannot be confirmed. The server remains responsible for tenant and permission
+checks; a visible Agent or search result alone does not authorize a grant.
+
 This patch targets ClickHouse/librechat-admin-panel commit
 `64bc4b6151894b080694f5953f7b31aa99bc2cc4`, the revision reported by the installed
 admin-panel image on 2026-10-08. The patches include their source tests.

@@ -118,7 +118,13 @@ beforeEach(() => {
   db.findAccessibleResources.mockResolvedValue(['acl-agent']);
   db.getListAgentsByAccess.mockResolvedValue({
     data: [
-      { id: 'public-id', name: 'Visible agent', description: 'Summary', support_contact: 'hidden' },
+      {
+        id: 'public-id',
+        _id: '507f1f77bcf86cd799439011',
+        name: 'Visible agent',
+        description: 'Summary',
+        support_contact: 'hidden',
+      },
     ],
     has_more: true,
     after: 'next',
@@ -178,7 +184,14 @@ describe('admin Agent list', () => {
     await call('get', path + '?limit=1&cursor=page%2B2&tenantId=other&requiredPermission=2')
       .expect('Cache-Control', 'private, no-store')
       .expect(200, {
-        data: [{ id: 'public-id', name: 'Visible agent', description: 'Summary' }],
+        data: [
+          {
+            id: 'public-id',
+            resourceId: '507f1f77bcf86cd799439011',
+            name: 'Visible agent',
+            description: 'Summary',
+          },
+        ],
         has_more: true,
         after: 'next',
       });

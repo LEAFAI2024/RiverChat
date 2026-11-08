@@ -122,7 +122,12 @@ router.get(
       });
       res.set('Cache-Control', 'private, no-store');
       return res.json({
-        data: data.map(({ id, name, description }) => ({ id, name, description })),
+        data: data.map(({ id, _id, name, description }) => ({
+          id,
+          resourceId: _id?.toString(),
+          name,
+          description,
+        })),
         has_more,
         after,
       });
