@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
-import { v4 } from 'uuid';
 import { cloneDeep } from 'lodash';
 import { useStore, useSetAtom } from 'jotai';
 import { useNavigate } from 'react-router-dom';
@@ -37,6 +36,7 @@ import {
 } from '~/hooks/Agents/codeDecision';
 import { logger, requestChatFocus, markPasteSubmitted, isSubmittableMessage } from '~/utils';
 import { activeUsageResponseIdFamily } from '~/components/Chat/Input/TokenUsage/store';
+import { emailIntentAtom, matchesEmailIntent } from '~/components/Leaf/Email/intent';
 import useFocusRegeneratedResponse from '~/hooks/Chat/useFocusRegeneratedResponse';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import useCodeApprovalMode from '~/hooks/Agents/useCodeApprovalMode';
@@ -45,6 +45,7 @@ import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import useCodeWorkspace from '~/hooks/Agents/useCodeWorkspace';
 import useGetSender from '~/hooks/Conversations/useGetSender';
+import { getNewConversationDraftToken } from '~/utils/drafts';
 import { resolveSubmittedReasoning } from './ask/reasoning';
 import { createRegenerate } from './ask/regenerate';
 import useUserKey from '~/hooks/Input/useUserKey';
@@ -436,6 +437,12 @@ export default function useChatFunctions({
     }
 
     const turn = buildTurn({
+      privateEmailIntent: matchesEmailIntent(
+        reasoningStore.get(emailIntentAtom),
+        auth.user?.id,
+        index,
+        getNewConversationDraftToken(index),
+      ),
       text,
       params: { text, overrideConvoId, overrideUserMessageId, parentMessageId, messageId },
       options: {

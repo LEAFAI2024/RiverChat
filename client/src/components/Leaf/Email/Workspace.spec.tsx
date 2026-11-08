@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import EmailWorkspace from './Workspace';
 
 let mockIsAuthenticated = true;
@@ -19,6 +20,21 @@ let mockStartupQuery: {
   refetch: jest.Mock;
 };
 const mockNavigate = jest.fn();
+const mockNewConversation = jest.fn();
+let mockConversation = {
+  endpoint: 'agents',
+  agent_id: 'selected-agent',
+  spec: undefined as string | undefined,
+  chatProjectId: 'a'.repeat(24),
+};
+jest.mock('~/hooks/useNewConvo', () => ({
+  __esModule: true,
+  default: () => ({ newConversation: mockNewConversation }),
+}));
+jest.mock('~/hooks/Conversations/useGetConversation', () => ({
+  __esModule: true,
+  default: () => () => mockConversation,
+}));
 const mockSignInTicket = jest.fn();
 const mockSubmittedForms: Array<{
   document: Document;
@@ -106,6 +122,14 @@ async function announceRoundcube(message: Record<string, unknown>, origin = roun
 }
 
 beforeEach(() => {
+  beginLeafSession('user-a');
+  mockNewConversation.mockReset();
+  mockConversation = {
+    endpoint: 'agents',
+    agent_id: 'selected-agent',
+    spec: undefined,
+    chatProjectId: 'a'.repeat(24),
+  };
   jest.restoreAllMocks();
   mockSubmittedForms.length = 0;
   mockSignInTicket.mockResolvedValue({
@@ -129,6 +153,34 @@ beforeEach(() => {
     isError: false,
     refetch: jest.fn(),
   };
+});
+
+it('starts a new Email AI chat with the current agent and project, without sending mail', () => {
+  renderConnectedMailbox();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
+  expect(mockNewConversation).toHaveBeenCalledWith(
+    expect.objectContaining({
+      privateEmailIntent: expect.objectContaining({ accountId: 'user-a' }),
+      buildDefault: false,
+      template: expect.objectContaining({
+        conversationId: 'new',
+        agent_id: 'selected-agent',
+        chatProjectId: 'a'.repeat(24),
+      }),
+    }),
+  );
+  expect(mockNavigate).not.toHaveBeenCalled();
+});
+
+it('does not start Email AI chat for a retired session or non-agent selection', () => {
+  renderConnectedMailbox();
+  mockConversation.endpoint = 'openAI';
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_ai_chat_unavailable');
+  mockConversation.endpoint = 'agents';
+  act(() => lockActiveLeafSession());
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
+  expect(mockNewConversation).not.toHaveBeenCalled();
 });
 
 it('guides a user without a mailbox to Email settings and does not show Roundcube login', () => {

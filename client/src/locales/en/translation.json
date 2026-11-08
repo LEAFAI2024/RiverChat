@@ -3915,6 +3915,8 @@
   "com_ui_leaf_roles_load_failed": "Feature permissions could not be loaded. Please try again.",
   "com_ui_contacts_title": "Contacts",
   "com_ui_email_title": "Email",
+  "com_ui_email_ai_chat": "AI assistance",
+  "com_ui_email_ai_chat_unavailable": "Select an agent in chat and sign in again if your session has expired, then try AI assistance again.",
   "com_ui_email_switch_account": "Switch account",
   "com_ui_email_checking_session": "Checking the Roundcube session...",
   "com_ui_email_logging_out": "Signing out of the previous mailbox...",

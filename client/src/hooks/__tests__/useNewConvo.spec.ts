@@ -6,6 +6,9 @@ import type { TConversation } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
 
 const mockDeleteFiles = jest.fn();
+const mockSwitchConversation = jest.fn();
+const mockApplySpecEffects = jest.fn();
+const mockReadConversation = jest.fn((): TConversation | null => null);
 const mockRemoveTabAttachmentPresence = jest.fn();
 const mockCollectForeignAttachmentClaims = jest.fn(
   (_excludeDraftIds: string[], _excludeOwnPane?: number | 'tab') => new Set(mockForeignClaims),
@@ -47,7 +50,7 @@ jest.mock('recoil', () => ({
     return null;
   },
   useSetRecoilState: () => jest.fn(),
-  useRecoilCallback: () => jest.fn(),
+  useRecoilCallback: () => mockSwitchConversation,
 }));
 jest.mock('librechat-data-provider/react-query', () => ({
   useGetModelsQuery: () => ({ data: {} }),
@@ -92,14 +95,14 @@ jest.mock('../Conversations/useNavigateToConvo', () => ({
 }));
 jest.mock('../Conversations/useGetConversation', () => ({
   __esModule: true,
-  default: () => () => null,
+  default: () => mockReadConversation,
 }));
 jest.mock('../Assistants/useAssistantListMap', () => ({
   __esModule: true,
   default: () => ({}),
 }));
 jest.mock('../Files/useFileHandling', () => ({ clearUploadRecovery: jest.fn() }));
-jest.mock('../Agents', () => ({ useApplyModelSpecEffects: () => jest.fn() }));
+jest.mock('../Agents', () => ({ useApplyModelSpecEffects: () => mockApplySpecEffects }));
 jest.mock('../Audio', () => ({ usePauseGlobalAudio: () => ({ pauseGlobalAudio: jest.fn() }) }));
 jest.mock('~/Providers', () => ({ useAgentsMapContext: () => ({}) }));
 jest.mock('~/hooks', () => ({ useHasAccess: () => true }));
@@ -114,6 +117,98 @@ jest.mock('~/store', () => ({
 }));
 
 import useNewConvo, { clearInheritedAgentWorkspace } from '../useNewConvo';
+import { emailIntentAtom } from '~/components/Leaf/Email/intent';
+import {
+  beginLeafSession,
+  captureLeafSession,
+  lockActiveLeafSession,
+} from '~/data-provider/Leaf/session';
+import { getNewConversationDraftToken } from '~/utils/drafts';
+
+it('keeps Email intent through default initialization and clears it for an explicit ordinary new chat', () => {
+  beginLeafSession('email-user');
+  const { result, unmount } = renderHook(() => useNewConvo());
+  const store = getDefaultStore();
+  act(() =>
+    result.current.newConversation({ privateEmailIntent: captureLeafSession('email-user') }),
+  );
+  const intent = store.get(emailIntentAtom);
+  mockReadConversation.mockReturnValue({ conversationId: 'new' } as TConversation);
+  expect(intent).toEqual(
+    expect.objectContaining({
+      accountId: 'email-user',
+      draftToken: getNewConversationDraftToken(),
+    }),
+  );
+  act(() => result.current.newConversation({ modelsData: {} }));
+  expect(store.get(emailIntentAtom)).toBe(intent);
+  act(() => result.current.newConversation());
+  expect(store.get(emailIntentAtom)).toBeNull();
+  unmount();
+  mockReadConversation.mockReturnValue(null);
+  lockActiveLeafSession();
+});
+
+it('preserves Email selection, recovers its first-turn intent, and permits history loading', () => {
+  beginLeafSession('email-user');
+  const store = getDefaultStore();
+  store.set(emailIntentAtom, null);
+  const { result, unmount } = renderHook(() => useNewConvo());
+  const selection = {
+    endpoint: EModelEndpoint.agents,
+    agent_id: 'chosen-agent',
+    spec: 'chosen-spec',
+    model: 'chosen-model',
+    chatProjectId: 'a'.repeat(24),
+    conversationId: 'new',
+  };
+  act(() =>
+    result.current.newConversation({
+      template: selection,
+      privateEmailIntent: captureLeafSession('email-user'),
+      buildDefault: false,
+    }),
+  );
+  expect(mockSwitchConversation.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining(selection));
+  expect(mockApplySpecEffects).toHaveBeenLastCalledWith(
+    expect.objectContaining({ specName: 'chosen-spec' }),
+  );
+  act(() =>
+    result.current.newConversation({ template: { ...selection, conversationId: '_failed' } }),
+  );
+  expect(store.get(emailIntentAtom)).toEqual(
+    expect.objectContaining({
+      accountId: 'email-user',
+      draftToken: getNewConversationDraftToken(),
+    }),
+  );
+  act(() =>
+    result.current.newConversation({ template: { conversationId: 'saved-chat' }, modelsData: {} }),
+  );
+  expect(mockSwitchConversation.mock.calls.at(-1)?.[0]).toEqual(
+    expect.objectContaining({ conversationId: 'saved-chat' }),
+  );
+  expect(store.get(emailIntentAtom)).toBeNull();
+  unmount();
+  lockActiveLeafSession();
+});
+
+it('does not suppress new-route initialization after the active conversation changes through history', () => {
+  beginLeafSession('email-user');
+  const { result, unmount } = renderHook(() => useNewConvo());
+  const store = getDefaultStore();
+  act(() =>
+    result.current.newConversation({ privateEmailIntent: captureLeafSession('email-user') }),
+  );
+  mockReadConversation.mockReturnValue({ conversationId: 'history-selection' } as TConversation);
+  const calls = mockSwitchConversation.mock.calls.length;
+  act(() => result.current.newConversation({ modelsData: {} }));
+  expect(mockSwitchConversation.mock.calls.length).toBe(calls + 1);
+  expect(store.get(emailIntentAtom)).toBeNull();
+  unmount();
+  mockReadConversation.mockReturnValue(null);
+  lockActiveLeafSession();
+});
 
 describe('clearInheritedAgentWorkspace', () => {
   const workspaceBinding = [{ environmentId: 'machine-a', workspaceId: 'project-a' }];

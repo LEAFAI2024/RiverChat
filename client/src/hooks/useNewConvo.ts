@@ -51,11 +51,13 @@ import {
   setDocumentTitle,
 } from '~/utils';
 import { useDeleteFilesMutation, useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
+import { emailIntentAtom, matchesEmailIntent } from '~/components/Leaf/Email/intent';
 import { supersedeNavigation } from './Conversations/useNavigateToConvo';
 import useGetConversation from './Conversations/useGetConversation';
 import useAssistantListMap from './Assistants/useAssistantListMap';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { clearUploadRecovery } from './Files/useFileHandling';
+import { getNewConversationDraftToken } from '~/utils/drafts';
 import { useApplyModelSpecEffects } from './Agents';
 import { useAgentsMapContext } from '~/Providers';
 import { usePauseGlobalAudio } from './Audio';
@@ -86,6 +88,7 @@ const useNewConvo = (index = 0) => {
   const defaultPreset = useRecoilValue(store.defaultPreset);
   const { setConversation } = store.useSetConversationAtom(index);
   const [files, setFiles] = useAtom(filesFamily(index));
+  const [emailIntent, setEmailIntent] = useAtom(emailIntentAtom);
   const setSubmission = useSetAtom(submissionByIndex(index));
   const { data: endpointsConfig = {} as TEndpointsConfig } = useGetEndpointsQuery();
   const agentsMap = useAgentsMapContext();
@@ -329,8 +332,31 @@ const useNewConvo = (index = 0) => {
       keepAddedConvos = false,
       keepComposerState = false,
       disableParams,
+      privateEmailIntent,
     }: NewConversationOptions = {}) {
       const nextConversationId = _template.conversationId ?? '';
+      const pendingEmail = matchesEmailIntent(
+        emailIntent,
+        emailIntent?.accountId,
+        index,
+        getNewConversationDraftToken(index),
+      );
+      const recoveringEmail = pendingEmail && nextConversationId.startsWith('_');
+      // Late default-preset initialization must not replace the explicit Email agent/draft.
+      if (
+        modelsData &&
+        pendingEmail &&
+        getConversation()?.conversationId === Constants.NEW_CONVO &&
+        (nextConversationId === '' || nextConversationId === Constants.NEW_CONVO)
+      )
+        return;
+      if (
+        index === 0 &&
+        nextConversationId !== '' &&
+        nextConversationId !== Constants.NEW_CONVO &&
+        !nextConversationId.startsWith('_')
+      )
+        setEmailIntent(null);
       const keepsExistingDraft =
         keepComposerState ||
         (nextConversationId !== '' &&
@@ -338,6 +364,11 @@ const useNewConvo = (index = 0) => {
           !nextConversationId.startsWith('_'));
       if (!keepsExistingDraft) {
         renewNewConversationDraftToken(index);
+        const intent = privateEmailIntent ?? (recoveringEmail ? emailIntent : null);
+        if (index === 0)
+          setEmailIntent(
+            intent ? { ...intent, index, draftToken: getNewConversationDraftToken(index) } : null,
+          );
       }
       pauseGlobalAudio();
 
@@ -346,7 +377,10 @@ const useNewConvo = (index = 0) => {
         isParamEndpoint(_template.endpoint ?? '', _template.endpointType ?? '') === true ||
         isParamEndpoint(_preset?.endpoint ?? '', _preset?.endpointType ?? '');
       const template =
-        paramEndpoint === true && templateConvoId && templateConvoId === Constants.NEW_CONVO
+        !privateEmailIntent &&
+        paramEndpoint === true &&
+        templateConvoId &&
+        templateConvoId === Constants.NEW_CONVO
           ? { endpoint: _template.endpoint, chatProjectId: _template.chatProjectId }
           : _template;
 
@@ -369,7 +403,14 @@ const useNewConvo = (index = 0) => {
             (startupConfig?.interface?.modelSelect ?? true) !== true ||
             (result?.last != null &&
               Object.keys(_template).filter((key) => key !== 'chatProjectId').length === 0);
-      if (!preset && startupConfig && shouldApplyModelSpec && defaultModelSpec) {
+      if (
+        !privateEmailIntent &&
+        !recoveringEmail &&
+        !preset &&
+        startupConfig &&
+        shouldApplyModelSpec &&
+        defaultModelSpec
+      ) {
         preset = getModelSpecPreset(defaultModelSpec);
       }
 
@@ -377,7 +418,10 @@ const useNewConvo = (index = 0) => {
       conversation = clearInheritedAgentWorkspace(conversation, prevConversation);
       applyModelSpecEffects({
         startupConfig,
-        specName: preset?.spec,
+        specName:
+          privateEmailIntent || recoveringEmail
+            ? (preset?.spec ?? conversation.spec)
+            : preset?.spec,
         convoId: conversation.conversationId,
         prevConvoId: prevConversation?.conversationId,
         prevSpecName: prevConversation?.spec,
@@ -514,6 +558,8 @@ const useNewConvo = (index = 0) => {
     [
       index,
       files,
+      emailIntent,
+      setEmailIntent,
       setFiles,
       agentsMap,
       saveDrafts,

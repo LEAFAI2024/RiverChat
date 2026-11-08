@@ -72,5 +72,18 @@ export default function createPayload(submission: t.TSubmission) {
     expectedPredecessorCreatedAt,
   };
 
+  delete payload.privateEmailIntent;
+  if (
+    submission.privateEmailIntent === true &&
+    endpoint === s.EModelEndpoint.agents &&
+    conversationId === null &&
+    !isEdited &&
+    !isContinued &&
+    !isRegenerate &&
+    !compact
+  ) {
+    payload.privateEmailIntent = true;
+  }
+
   return { server, payload };
 }

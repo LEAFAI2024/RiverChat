@@ -31,12 +31,15 @@ import type {
   Artifact,
   PtcTrace,
 } from '~/common';
+import type { LeafSessionLifetime } from '~/data-provider/Leaf/session';
 import type { MessagesEditing } from '~/Providers/MessagesViewContext';
 import type { PendingSteer } from './queue';
 
 /** Options accepted by {@link ChatConversationContract.newConversation}: the shared params plus
  *  the two flags only the root pane's generator honors. */
 export type NewConversationOptions = NewConversationParams & {
+  /** Explicit Email entry; never inferred from ordinary chat text. */
+  privateEmailIntent?: LeafSessionLifetime;
   /** Skips focusing the composer after the new conversation renders. */
   disableFocus?: boolean;
   /** Set when the call re-renders a composer an earlier call already opened, such as agent

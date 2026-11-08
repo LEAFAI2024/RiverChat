@@ -1,4 +1,4 @@
-import { EModelEndpoint, createPayload } from 'librechat-data-provider';
+import { Constants, EModelEndpoint, createPayload } from 'librechat-data-provider';
 import type { TConversation, TUser } from 'librechat-data-provider';
 import { buildTurn } from './turn';
 
@@ -51,4 +51,31 @@ it('preserves explicit agent selection for other users and conversations', () =>
   expect(createPayload(buildTurn(input('leaf', undefined)).submission).payload.agent_id).toBe(
     'agent_master',
   );
+});
+
+it('marks only the first explicit Email agent turn and preserves its selection', () => {
+  const first = {
+    ...input('leaf', undefined),
+    conversationId: String(Constants.NEW_CONVO),
+    privateEmailIntent: true,
+  };
+  const turn = buildTurn(first);
+  expect(turn.submission.privateEmailIntent).toBe(true);
+  expect(turn.submission.endpointOption.agent_id).toBe('agent_master');
+  expect(
+    buildTurn({ ...first, privateEmailIntent: false }).submission.privateEmailIntent,
+  ).toBeUndefined();
+  expect(
+    buildTurn({ ...first, conversationId: 'existing' }).submission.privateEmailIntent,
+  ).toBeUndefined();
+  expect(
+    buildTurn({ ...first, options: { isRegenerate: true } }).submission.privateEmailIntent,
+  ).toBeUndefined();
+  expect(buildTurn({ ...first, index: 1 }).submission.privateEmailIntent).toBeUndefined();
+  expect(
+    buildTurn({
+      ...first,
+      conversation: { ...first.conversation, endpoint: EModelEndpoint.openAI },
+    }).submission.privateEmailIntent,
+  ).toBeUndefined();
 });

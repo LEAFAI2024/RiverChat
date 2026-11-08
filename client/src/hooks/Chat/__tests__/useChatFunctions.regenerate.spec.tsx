@@ -22,6 +22,7 @@ import type {
   TSubmission,
   TReasoningOverride,
   TEphemeralAgent,
+  TUser,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ExtendedFile } from '~/common';
@@ -29,8 +30,15 @@ import {
   activeUsageResponseIdFamily,
   pendingUsageFamily,
 } from '~/components/Chat/Input/TokenUsage/store';
+import {
+  beginLeafSession,
+  captureLeafSession,
+  lockActiveLeafSession,
+} from '~/data-provider/Leaf/session';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { pendingReasoningOverrideFamily } from '~/components/Chat/Input/Composer/state';
+import { emailIntentAtom } from '~/components/Leaf/Email/intent';
+import { getNewConversationDraftToken } from '~/utils/drafts';
 import useChatFunctions from '../useChatFunctions';
 import { isPasteSubmitted } from '~/utils';
 
@@ -192,6 +200,7 @@ function renderAsk(
     reasoningOverride?: TReasoningOverride;
     agentId?: string;
     files?: Map<string, ExtendedFile>;
+    user?: TUser;
   } = {},
 ) {
   const setMessages = jest.fn();
@@ -213,7 +222,11 @@ function renderAsk(
   let currentIsSubmitting = options.isSubmitting ?? false;
   const wrapper = ({ children }: { children: ReactNode }) => (
     <ChatSettingsContext.Provider
-      value={{ ...defaultChatSettings, getEphemeralAgent: mockGetEphemeralAgent }}
+      value={{
+        ...defaultChatSettings,
+        auth: { user: options.user },
+        getEphemeralAgent: mockGetEphemeralAgent,
+      }}
     >
       <JotaiProvider store={reasoningStore}>{children}</JotaiProvider>
     </ChatSettingsContext.Provider>
@@ -249,6 +262,22 @@ function renderAsk(
 }
 
 describe('useChatFunctions ask', () => {
+  it('carries the explicit Email draft intent through the real ask submission', () => {
+    beginLeafSession('email-user');
+    const { result, reasoningStore, setSubmission, unmount } = renderAsk([], 'new', {
+      user: { id: 'email-user', provider: 'leaf' } as TUser,
+    });
+    reasoningStore.set(emailIntentAtom, {
+      ...captureLeafSession('email-user'),
+      index: 0,
+      draftToken: getNewConversationDraftToken(),
+    });
+    act(() => result.current.ask({ text: 'Help with my inbox' }));
+    const submission = setSubmission.mock.calls.at(-1)?.[0] as TSubmission;
+    expect(createPayload(submission).payload.privateEmailIntent).toBe(true);
+    unmount();
+    lockActiveLeafSession();
+  });
   beforeEach(() => {
     mockEndpointsQueryData.current = undefined;
     mockCapabilitiesData.current = undefined;

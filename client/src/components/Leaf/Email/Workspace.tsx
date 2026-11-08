@@ -2,14 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@librechat/client';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { Constants, EModelEndpoint, resolveModelSpecEndpoint } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import {
   usePrivateEmailMailboxes,
   usePrivateEmailSignInTicket,
 } from '~/data-provider/Leaf/privateEmail';
+import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
+import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
+import useNewConvo from '~/hooks/useNewConvo';
 import { getResponseStatus } from '~/utils';
 
 type RoundcubeFrameState =
@@ -115,6 +119,8 @@ function EmailWorkspaceContent() {
   const { isAuthenticated, user } = useAuthContext();
   const userId = user?.id;
   const startupConfig = useGetStartupConfig();
+  const { newConversation } = useNewConvo();
+  const getConversation = useGetConversation();
   const mailboxes = usePrivateEmailMailboxes(userId, isAuthenticated && user?.provider === 'leaf');
   const signInTicket = usePrivateEmailSignInTicket();
   const signInWithTicket = signInTicket.mutateAsync;
@@ -145,6 +151,7 @@ function EmailWorkspaceContent() {
   ]);
   const [frameState, setFrameState] = useState<RoundcubeFrameState>({ status: 'loading' });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aiEntryError, setAiEntryError] = useState(false);
 
   useEffect(() => {
     setFrameState({ status: 'loading' });
@@ -381,7 +388,54 @@ function EmailWorkspaceContent() {
         <h1 className="text-text-primary truncate text-lg font-semibold">
           {localize('com_ui_email_title')}
         </h1>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={
+            mailboxes.isLoading ||
+            mailboxes.isError ||
+            !mailbox ||
+            mailboxes.data?.mailboxes.length !== 1
+          }
+          onClick={() => {
+            const session = captureLeafSession(userId);
+            if (!isLeafSessionCurrent(session)) {
+              setAiEntryError(true);
+              return;
+            }
+            const current = getConversation();
+            const spec = startupConfig.data?.modelSpecs?.list?.find(
+              (entry) => entry.name === current?.spec,
+            );
+            if ((resolveModelSpecEndpoint(spec) ?? current?.endpoint) !== EModelEndpoint.agents) {
+              setAiEntryError(true);
+              return;
+            }
+            setAiEntryError(false);
+            newConversation({
+              privateEmailIntent: session,
+              buildDefault: false,
+              template: {
+                conversationId: String(Constants.NEW_CONVO),
+                endpoint: current?.endpoint,
+                endpointType: current?.endpointType,
+                model: current?.model,
+                agent_id: current?.agent_id,
+                spec: current?.spec,
+                chatProjectId: current?.chatProjectId,
+              },
+            });
+          }}
+        >
+          {localize('com_ui_email_ai_chat')}
+        </Button>
       </header>
+      {aiEntryError && (
+        <p role="alert" className="text-text-secondary px-4 py-2 text-sm">
+          {localize('com_ui_email_ai_chat_unavailable')}
+        </p>
+      )}
       {content}
       {settingsOpen && (
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} initialTab="email" />

@@ -151,6 +151,7 @@ export type TPayload = Partial<TMessage> &
      *  and end without a reply. No user message is created. */
     compact?: boolean;
     conversationId: string | null;
+    privateEmailIntent?: true;
     /** Client selection intent only; the server validates cached memberships before first binding. */
     leafRoom?: import('./leaf').LeafRoomRequest;
     messages?: TMessages;
@@ -205,6 +206,7 @@ export type TEditedContent =
 
 export type TSubmission = {
   userMessage: TMessage;
+  privateEmailIntent?: true;
   isEdited?: boolean;
   isContinued?: boolean;
   isTemporary: boolean;

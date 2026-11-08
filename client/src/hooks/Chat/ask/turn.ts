@@ -36,6 +36,7 @@ import { getRouteChatProjectId, logger } from '~/utils';
 
 /** What `ask` hands the turn builder once it has decided the send may go ahead. */
 export type BuildTurnInput = {
+  privateEmailIntent?: boolean;
   text: string;
   params: TAskProps;
   options: TOptions;
@@ -108,6 +109,7 @@ const logChatRequest = (request: Record<string, unknown>) => {
  * result names.
  */
 export function buildTurn({
+  privateEmailIntent,
   text,
   params,
   options,
@@ -455,6 +457,12 @@ export function buildTurn({
 
   logger.log('message_state', initialResponse);
   const submission: TSubmission = {
+    ...(privateEmailIntent === true &&
+      resolvedConversationId === Constants.NEW_CONVO &&
+      index === 0 &&
+      endpoint === EModelEndpoint.agents &&
+      !regenerateShaped &&
+      !isEditOrContinue && { privateEmailIntent: true as const }),
     conversation: {
       ...conversation,
       ...(chatProjectId ? { chatProjectId } : {}),
