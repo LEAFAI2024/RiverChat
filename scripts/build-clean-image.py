@@ -129,7 +129,7 @@ def measure_build_budget():
     return current, free, current + growth
 
 
-def cleanup_candidate(tag):
+def cleanup_candidate(tag, builder):
     """Remove only this run's tag, if it exists and no container references it."""
     tags = docker_output("image", "ls", "--format", "{{.Repository}}:{{.Tag}}").splitlines()
     if tag not in tags:
@@ -137,6 +137,9 @@ def cleanup_candidate(tag):
     image_id = docker_output("image", "inspect", "--format", "{{.Id}}", tag)
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
         raise RuntimeError("candidate image identity invalid")
+    owner = docker_output("image", "inspect", "--format", '{{index .Config.Labels "org.leaf.release.builder"}}', tag)
+    if owner != builder:
+        raise RuntimeError("candidate image is not owned by this build")
     ids = docker_output("ps", "-aq").splitlines()
     if ids:
         refs = docker_output("inspect", "--format", "{{.Image}}", *ids).splitlines()
@@ -383,13 +386,11 @@ def main():
             except BaseException as exc:
                 load_error = exc
                 receipt['partialLoadLayers'] = 'unverified'
-        if not build_succeeded and build_started and receipt["cacheCleanup"] == "removed":
+        if not build_succeeded and build_started:
             try:
-                receipt["candidateCleanup"] = cleanup_candidate(args.tag)
+                receipt["candidateCleanup"] = cleanup_candidate(args.tag, builder)
             except (RuntimeError, subprocess.SubprocessError, OSError):
                 receipt["candidateCleanup"] = "failed"
-        elif not build_succeeded and build_started:
-            receipt["candidateCleanup"] = "pending"
         elif not build_succeeded:
             receipt["candidateCleanup"] = "not-started"
         try:
@@ -437,6 +438,7 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
         "--build-arg", "BUILD_COMMIT=" + args.commit,
         "--build-arg", "BUILD_SHUTDOWN_SOURCE_SHA256=" + shutdown_sha256,
         "--label", "org.opencontainers.image.revision=" + args.commit,
+        "--label", "org.leaf.release.builder=" + builder,
         "--label", "org.leaf.release.whatsapp-camera=" + CAMERA_COMMIT,
         "-",
         ], stdin=subprocess.PIPE, stdout=subprocess.PIPE if export_path is not None else None)

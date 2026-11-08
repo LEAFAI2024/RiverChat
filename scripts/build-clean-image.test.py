@@ -61,6 +61,40 @@ class CameraPreflightTests(unittest.TestCase):
             module.camera_picker_source(CAMERA_SOURCE.replace(b'import CameraCaptureDialog', b'import OtherDialog'))
 
 
+class CandidateCleanupTests(unittest.TestCase):
+    def run_cleanup(self, owner='builder-1', references=''):
+        calls = []
+
+        def docker(*args):
+            calls.append(args)
+            if args[:2] == ('image', 'ls'):
+                return TAG
+            if args[:2] == ('image', 'inspect'):
+                return owner if 'org.leaf.release.builder' in args[3] else IMAGE
+            if args[:2] == ('ps', '-aq'):
+                return 'container-1' if references else ''
+            if args[0] == 'inspect':
+                return references
+            return ''
+
+        with patch.object(module, 'docker_output', side_effect=docker):
+            result = module.cleanup_candidate(TAG, 'builder-1')
+        return result, calls
+
+    def test_removes_only_owned_unreferenced_candidate(self):
+        result, calls = self.run_cleanup()
+        self.assertEqual(result, 'removed')
+        self.assertIn(('image', 'rm', TAG), calls)
+
+    def test_rejects_candidate_owned_by_another_build(self):
+        with self.assertRaisesRegex(RuntimeError, 'not owned'):
+            self.run_cleanup(owner='builder-2')
+
+    def test_rejects_candidate_used_by_container(self):
+        with self.assertRaisesRegex(RuntimeError, 'referenced'):
+            self.run_cleanup(references=IMAGE)
+
+
 class BuildLifecycleTests(unittest.TestCase):
     def run_case(self, failure=None, create_failure=None, orphan=False, container_failure=None, load_failure=None, bad_label=False, staged=True):
         calls = []
@@ -164,6 +198,7 @@ class BuildLifecycleTests(unittest.TestCase):
                 self.assertTrue(any(str(value).startswith('riverchat.release.owner=') for value in provision))
             if orphan:
                 self.assertEqual(receipt['unverifiedBuildkitContainers'], ['container-id'])
+                self.assertEqual(receipt['candidateCleanup'], 'absent')
             elif create_failure or container_failure:
                 self.assertEqual(receipt['status'], 'failed')
                 self.assertEqual(receipt['candidateCleanup'], 'not-started')
