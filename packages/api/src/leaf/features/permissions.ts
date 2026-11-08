@@ -155,6 +155,8 @@ export function leafFeatureAction(method: string, path: string): LeafFeatureActi
   if (method === 'PATCH' || method === 'PUT') return 'UPDATE';
   if (method === 'DELETE') return 'DELETE';
   if (method !== 'POST') throw new LeafFeatureError('LEAF_FEATURE_METHOD_DENIED', 403);
+  if (route === '/email/private/source-references' || route === '/email/private/source-detail')
+    return 'READ';
   if (/(?:^|\/)(?:read|search|preview|forward-preview)$/.test(route)) return 'READ';
   if (/\/messages\/[^/]+\/media$/.test(route)) return 'READ';
   if (

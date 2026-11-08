@@ -221,3 +221,25 @@ it('uses normal authorization without pilot configuration', async () => {
     'EMAIL_PROJECT_PILOT_CONFIG_INVALID',
   );
 });
+
+it('includes source detail in the same Project grant and still rejects a different principal or Project', async () => {
+  const { app, verifyUserGroupAccess } = fixture();
+  expect(
+    (
+      await request(app)
+        .post('/email/private/source-detail')
+        .set('x-fixture-user', context.leafUserId)
+    ).status,
+  ).toBe(204);
+  expect(
+    (await request(app).post('/email/private/source-detail').set('x-fixture-user', '999')).status,
+  ).toBe(403);
+  verifyUserGroupAccess.mockResolvedValue(false);
+  expect(
+    (
+      await request(app)
+        .post('/email/private/source-detail')
+        .set('x-fixture-user', context.leafUserId)
+    ).status,
+  ).toBe(403);
+});
