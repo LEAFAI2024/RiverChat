@@ -149,6 +149,31 @@ describe('getAssistantToolDefinitions', () => {
     );
   });
 
+  it('loads Codex MCP definitions for an agent that selects the authorized Codex server', async () => {
+    const codexToolKey = `codex_execute${Constants.mcp_delimiter}codex`;
+    const codexDefinition = {
+      type: 'function',
+      function: { name: codexToolKey, description: 'Run an isolated Codex task' },
+    };
+    const codexConfig = { type: 'streamable-http', url: 'http://codex-mcp:3210/mcp' };
+    getCachedTools.mockResolvedValue({});
+    getAppConfig.mockResolvedValue({ mcpConfig: {} });
+    mockRegistry.ensureConfigServers.mockResolvedValue({});
+    mockRegistry.getAllServerConfigs.mockResolvedValue({ codex: codexConfig });
+    getMCPServerTools.mockResolvedValue({ [codexToolKey]: codexDefinition });
+
+    await expect(getAssistantToolDefinitions({ req, tools: [codexToolKey] })).resolves.toEqual({
+      toolDefinitions: { [codexToolKey]: codexDefinition },
+      accessibleServerNames: ['codex'],
+    });
+    expect(getMCPServerTools).toHaveBeenCalledWith(
+      'u1',
+      'codex',
+      codexConfig,
+      STANDARD_MCP_CAPABILITY_PROFILE,
+    );
+  });
+
   it('recovers and re-caches a referenced server when its slice is missing', async () => {
     getCachedTools.mockResolvedValue({});
     getAppConfig.mockResolvedValue({ mcpConfig: {} });

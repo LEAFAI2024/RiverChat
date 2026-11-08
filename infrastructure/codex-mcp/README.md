@@ -40,6 +40,12 @@ Configure the URL and paste the actual generated bearer token into RiverChat's M
 
 In Access management, grant the intended administrator role/group `MCP_SERVERS.USE`; keep it disabled for maintenance roles if they must not use any MCP. Then share only the `codex` MCP server with the intended principal using its Viewer permission, which allows viewing and calling that one server. Do not grant public access. This combines the global role/group switch with a server-specific ACL rather than treating a model-supplied user/group argument as authorization.
 
+## Enable for AI agents
+
+After the `codex` server is registered and shared with an authorized user/group/role, add that MCP server (or its individual tools) to the Agent's tool selection. The regular Agent loader resolves the selected server's current MCP catalog and passes the returned function definitions to the model; the model may then choose `codex_execute`, `codex_status`, or `codex_cancel` when useful. Agents that do not select the server do not receive these tools. Every invocation rechecks `MCP_SERVERS.USE` and the caller's direct `codex` server ACL, so configuring a tool on an Agent does not grant access to otherwise unauthorized users. The service credentials are never exposed as model arguments.
+
+To verify the Agent path, use an account granted both permissions, select the Codex tools on a test Agent, and ask it to run a small synthetic calculation. Confirm that the Agent emits a Codex tool call and receives its result. Repeat with a user lacking either permission and confirm the call is denied. A listed tool or successful server connection alone is not proof of execution.
+
 ## Current boundary
 
 The existing Chat Projects model in this checkout is owner-private and has no project-level MCP grant/settings. Project conversations therefore inherit the owning user's role/group and `codex` server ACL; this service does not create a new project ACL system. A future project-sharing feature must pass a server-verified project identity and enforce it server-side before allowing shared project members to execute tasks.
