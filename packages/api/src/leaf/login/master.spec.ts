@@ -1,11 +1,19 @@
 import type { Pool } from 'pg';
-import { LeafMasterSettingsStore } from './master';
+import { LeafMasterSettingsStore, matchesMasterTenant } from './master';
 
 describe('Master deployment settings', () => {
   const query = jest.fn();
   const settings = new LeafMasterSettingsStore({ query } as unknown as Pool);
 
   beforeEach(() => query.mockReset());
+
+  it('matches only the exact configured tenant, never an absent or different one', () => {
+    expect(matchesMasterTenant('deployment-a', 'deployment-a')).toBe(true);
+    expect(matchesMasterTenant('deployment-a', 'deployment-b')).toBe(false);
+    expect(matchesMasterTenant('deployment-a', undefined)).toBe(false);
+    expect(matchesMasterTenant('deployment-a', ' deployment-a')).toBe(false);
+    expect(matchesMasterTenant('', '')).toBe(false);
+  });
 
   it('returns an existing Agent reference for the exact deployment', async () => {
     query.mockResolvedValueOnce({ rows: [{ agent_id: 'agent_master' }] });

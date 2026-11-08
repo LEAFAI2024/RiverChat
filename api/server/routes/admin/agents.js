@@ -57,6 +57,7 @@ const masterSettings = createMasterAdminHandlers({
   save: leaf.saveMasterAgentSetting,
   canConfigureAgent: async (req, id) => {
     const tenantId = req.user.tenantId ?? null;
+    if (!leaf.matchesMasterAgentTenant(tenantId)) return false;
     return (await db.getAgentWithVersionCount({ id, tenantId })) != null;
   },
   reportFailure: () => logger.error('[/Admin/Agents] Master settings unavailable'),

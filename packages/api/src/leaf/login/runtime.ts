@@ -157,7 +157,7 @@ import { AccessRightClient } from '../foundation/client';
 import { LeafSystemWorkSync } from '../work/system-sync';
 import { WorkOrderService } from '../workorders/service';
 import { LeafConversationStore } from './conversations';
-import { LeafMasterSettingsStore } from './master';
+import { LeafMasterSettingsStore, matchesMasterTenant } from './master';
 import { createContactsRouter } from '../contacts/http';
 import { LeafFoundation } from '../foundation/service';
 import { executeAuthorizedWorkSql } from '../work/sql';
@@ -339,6 +339,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   voiceAdminRouter: Router;
   readMasterAgentSetting: () => Promise<string | null>;
   saveMasterAgentSetting: (agentId: string) => Promise<void>;
+  matchesMasterAgentTenant: (tenantId: unknown) => boolean;
   whatsappCompanyLineAdminRouter: Router;
   listNextcloudProjects: (tenantId: string) => Promise<Array<{ groupId: string; name: string }>>;
   listNextcloudProjectMembers: (
@@ -407,6 +408,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       saveMasterAgentSetting: async () => {
         throw new FoundationError('MASTER_SETTINGS_UNAVAILABLE');
       },
+      matchesMasterAgentTenant: () => false,
       whatsappCompanyLineAdminRouter: Router(),
       listNextcloudProjects: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
@@ -2309,6 +2311,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       await ready;
       await masterSettings.set(required('LEAF_TENANT_ID'), agentId);
     },
+    matchesMasterAgentTenant: (tenantId) =>
+      matchesMasterTenant(required('LEAF_TENANT_ID'), tenantId),
     voiceAdminRouter: createVoiceAdminRouter({
       ready: voiceReady,
       tenantId: required('LEAF_TENANT_ID'),

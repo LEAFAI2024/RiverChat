@@ -5,6 +5,19 @@ import { FoundationError } from '../foundation/types';
 const tenantIdSchema = z.string().trim().min(1).max(128);
 const agentIdSchema = z.string().trim().min(1).max(256);
 
+/** Only the deployment's verified tenant can select its Master Agent. */
+export function matchesMasterTenant(configuredTenant: string, userTenant: unknown): boolean {
+  const configured = tenantIdSchema.safeParse(configuredTenant);
+  const user = tenantIdSchema.safeParse(userTenant);
+  return (
+    configured.success &&
+    user.success &&
+    configured.data === configuredTenant &&
+    user.data === userTenant &&
+    configured.data === user.data
+  );
+}
+
 /** Deployment settings reference an existing native Agent; user chats remain independently bound. */
 export class LeafMasterSettingsStore {
   constructor(private readonly pool: Pool) {}

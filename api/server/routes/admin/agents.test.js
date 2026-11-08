@@ -33,10 +33,10 @@ jest.mock(
       res.status(201).json({ tenant: req.user.tenantId, configured: req.configured }),
     createAgentManagementUpdateHandler: () => (req, res) =>
       res.json({ id: req.params.id, tenant: req.user.tenantId, configured: req.configured }),
-    createMasterAdminHandlers: () => ({
+    createMasterAdminHandlers: jest.fn(() => ({
       read: (_req, res) => res.json({ agentId: 'agent_master' }),
       save: (_req, res) => res.json({ agentId: 'agent_master' }),
-    }),
+    })),
     generateCheckAccess:
       ({ permissionType, permissions }) =>
       (req, res, next) =>
@@ -75,6 +75,7 @@ jest.mock('~/server/controllers/agents/v1', () => ({
 jest.mock('~/server/services/leaf', () => ({
   readMasterAgentSetting: jest.fn(),
   saveMasterAgentSetting: jest.fn(),
+  matchesMasterAgentTenant: jest.fn(),
 }));
 jest.mock('~/server/middleware/roles/capabilities', () => ({
   hasCapability: jest.fn(),
@@ -88,12 +89,16 @@ jest.mock('~/models', () => ({
   getUserPrincipals: jest.fn(),
   findAccessibleResources: jest.fn(),
   getListAgentsByAccess: jest.fn(),
+  getAgentWithVersionCount: jest.fn(),
 }));
 
 const db = require('~/models');
+const leaf = require('~/server/services/leaf');
+const { createMasterAdminHandlers } = require('@librechat/api');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const app = express();
 app.use('/api/admin/agents', require('./agents'));
+const masterAdminDeps = createMasterAdminHandlers.mock.calls[0][0];
 
 const path = '/api/admin/agents';
 const call = (method = 'get', target = path, capabilities = 'access:admin,read:agents') =>
@@ -118,6 +123,23 @@ beforeEach(() => {
 });
 
 describe('admin Agent list', () => {
+  it('only lets the deployment tenant designate its own Agent as Master', async () => {
+    const { canConfigureAgent } = masterAdminDeps;
+    leaf.matchesMasterAgentTenant.mockImplementation((tenant) => tenant === 'tenant-a');
+    db.getAgentWithVersionCount.mockResolvedValue({ id: 'agent-1' });
+    await expect(canConfigureAgent({ user: { tenantId: 'tenant-b' } }, 'agent-1')).resolves.toBe(
+      false,
+    );
+    await expect(canConfigureAgent({ user: {} }, 'agent-1')).resolves.toBe(false);
+    expect(db.getAgentWithVersionCount).not.toHaveBeenCalled();
+    await expect(canConfigureAgent({ user: { tenantId: 'tenant-a' } }, 'agent-1')).resolves.toBe(
+      true,
+    );
+    expect(db.getAgentWithVersionCount).toHaveBeenCalledWith({
+      id: 'agent-1',
+      tenantId: 'tenant-a',
+    });
+  });
   it('limits Master settings to authenticated Agent managers', async () => {
     await request(app)
       .get(path + '/master')
