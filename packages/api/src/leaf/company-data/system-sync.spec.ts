@@ -16,6 +16,7 @@ function snapshot(
     catalog: [
       {
         groupId: '764',
+        formGroupId: '764',
         threadId: 'hours-thread',
         formId: 'hours-form',
         title: 'Business Operating Hours Form',
@@ -25,6 +26,7 @@ function snapshot(
       },
       {
         groupId: '764',
+        formGroupId: null,
         threadId: 'vendor-thread',
         formId: 'vendor-form',
         title: 'Vendor Staff Registration Form',
@@ -34,6 +36,7 @@ function snapshot(
       },
       {
         groupId: '764',
+        formGroupId: null,
         threadId: 'blank-thread',
         formId: 'blank-form',
         title: 'Blank Form',
@@ -45,6 +48,7 @@ function snapshot(
     forms: [
       {
         groupId: '764',
+        formGroupId: '764',
         threadId: 'hours-thread',
         formId: 'hours-form',
         title: 'Business Operating Hours Form',
@@ -55,6 +59,7 @@ function snapshot(
       },
       {
         groupId: '764',
+        formGroupId: null,
         threadId: 'vendor-thread',
         formId: 'vendor-form',
         title: 'Vendor Staff Registration Form',
@@ -67,6 +72,7 @@ function snapshot(
     submissions: [
       {
         groupId: '764',
+        formGroupId: '764',
         threadId: 'hours-thread',
         formId: 'hours-form',
         submissionId: 'hours-1',
@@ -92,6 +98,7 @@ function snapshot(
       },
       {
         groupId: '764',
+        formGroupId: null,
         threadId: 'vendor-thread',
         formId: 'vendor-form',
         submissionId: 'vendor-preview',
@@ -156,6 +163,7 @@ describe('system-owned Wiki application form sync', () => {
     );
     expect(contactsView?.sql).toContain('FROM leaf_foundation.company_profiles');
     expect(contactsView?.sql).toContain('FROM leaf_foundation.vendor_staff_contacts');
+    expect(contactsView?.sql.match(/form_group_id IS NOT NULL/g)).toHaveLength(3);
     expect(contactsView?.sql).not.toContain('data_json');
 
     const insertForms = queries.filter(({ sql }) =>
@@ -223,6 +231,13 @@ describe('system-owned Wiki application form sync', () => {
       ]),
     );
     expect(normalizedContact?.values).toHaveLength(18);
+    expect(
+      queries.some(
+        ({ sql, values }) =>
+          sql.includes('UPDATE leaf_foundation.vendor_staff_contacts SET form_group_id=$6') &&
+          values?.at(-1) === null,
+      ),
+    ).toBe(true);
     expect(normalizedContact?.values).not.toContain('Unknown');
     expect(
       queries.some(

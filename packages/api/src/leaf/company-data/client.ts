@@ -51,18 +51,6 @@ function formOwnerGroup(value: unknown): string | null | undefined {
   return isBlankGroup(value) ? null : sourceGroupId(value);
 }
 
-function visibleToGroup(form: Record<string, unknown>, groupId: string): boolean {
-  if (sourceGroupId(form.group_id) === groupId) return true;
-  if (!isBlankGroup(form.group_id) && !Array.isArray(form.shared_with_groups)) return false;
-  if (!Array.isArray(form.shared_with_groups)) return isBlankGroup(form.group_id);
-  return form.shared_with_groups.some((value) => {
-    if (typeof value === 'string' || typeof value === 'number')
-      return sourceGroupId(value) === groupId;
-    const sharedGroup = objectSchema.safeParse(value);
-    return sharedGroup.success && sourceGroupId(sharedGroup.data.id) === groupId;
-  });
-}
-
 function sourceId(value: unknown): string | undefined {
   if (typeof value === 'number')
     return Number.isSafeInteger(value) && value > 0 ? String(value) : undefined;
@@ -125,13 +113,29 @@ function sourceRows(value: unknown): Record<string, unknown>[] | undefined {
   return output;
 }
 
-function validGroupEnvelope(row: Record<string, unknown>, groupId: string): boolean {
+function validEnvelope(row: Record<string, unknown>, groupId: string): boolean {
   return row.ok === true && row.status === 200 && sourceGroupId(row.group_id) === groupId;
+}
+
+function visibleToGroup(form: Record<string, unknown>, groupId: string): boolean {
+  if (sourceGroupId(form.group_id) === groupId) return true;
+  if (!isBlankGroup(form.group_id) && !Array.isArray(form.shared_with_groups)) return false;
+  if (!Array.isArray(form.shared_with_groups)) return isBlankGroup(form.group_id);
+  return form.shared_with_groups.some((value) => {
+    if (typeof value === 'string' || typeof value === 'number')
+      return sourceGroupId(value) === groupId;
+    const sharedGroup = objectSchema.safeParse(value);
+    return sharedGroup.success && sourceGroupId(sharedGroup.data.id) === groupId;
+  });
 }
 
 function kindForTitle(title: string): CompanyFormKind | undefined {
   const normalized = title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
-  if (normalized === 'business operating hours form') return 'business_operating_hours';
+  if (
+    normalized === 'business operating hours form' ||
+    normalized === 'company profile & operating details'
+  )
+    return 'business_operating_hours';
   if (normalized === 'vendor staff registration form') return 'vendor_registration';
   return undefined;
 }
@@ -253,7 +257,7 @@ export class LeafCompanyFormClient {
       with_counts: true,
       limit: formLimit,
     });
-    if (listResponse.length !== 1 || !validGroupEnvelope(listResponse[0], groupId))
+    if (listResponse.length !== 1 || !validEnvelope(listResponse[0], groupId))
       throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
     const listEnvelope = listResponse[0];
     const listedForms = sourceRows(listEnvelope.forms);
@@ -287,17 +291,17 @@ export class LeafCompanyFormClient {
         thread_id: threadId,
         form_id: formId,
       });
-      const detail = detailResponse.length === 1 ? detailResponse[0] : undefined;
+      const detailRow = detailResponse.length === 1 ? detailResponse[0] : undefined;
       if (
-        !detail ||
-        detail.ok !== true ||
-        detail.status !== 200 ||
-        sourceId(detail.thread_id) !== threadId ||
-        sourceId(detail.form_id) !== formId ||
-        (detail.group_id !== undefined && formOwnerGroup(detail.group_id) !== formGroupId)
+        !detailRow ||
+        detailRow.ok !== true ||
+        detailRow.status !== 200 ||
+        sourceId(detailRow.thread_id) !== threadId ||
+        sourceId(detailRow.form_id) !== formId ||
+        (detailRow.group_id !== undefined && formOwnerGroup(detailRow.group_id) !== formGroupId)
       )
         throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
-      const schemaJson = serialize(detail);
+      const schemaJson = serialize(detailRow);
       catalog.push({
         groupId,
         formGroupId,
@@ -382,9 +386,27 @@ export class LeafCompanyFormClient {
         seenIds.add(submissionId);
         const source = stringOrNull(row.source);
         const platform = stringOrNull(row.platform);
+        const sourceStatus = requiredText(row.status)?.normalize('NFKC').trim().toLowerCase();
+        const archivedAt =
+          row.archived_at === null || row.archived_at === undefined
+            ? null
+            : requiredText(row.archived_at);
         const isPreview = [source, platform].some(
           (value) => value?.normalize('NFKC').trim().toLowerCase() === 'form-preview',
         );
+        if (
+          (row.archived_at !== null && row.archived_at !== undefined && !archivedAt) ||
+          (archivedAt !== null &&
+            archivedAt !== undefined &&
+            !Number.isFinite(Date.parse(archivedAt))) ||
+          (sourceStatus === 'active' && archivedAt !== null)
+        )
+          throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
+        let recordStatus: CompanyFormSubmission['recordStatus'];
+        if (sourceStatus === 'archived') recordStatus = 'archived';
+        else if (isPreview) recordStatus = 'preview';
+        else if (sourceStatus === 'active') recordStatus = 'submitted';
+        else recordStatus = 'unverified';
         submissions.push({
           groupId,
           formGroupId: form.formGroupId,
@@ -396,7 +418,8 @@ export class LeafCompanyFormClient {
           submittedAt,
           source,
           platform,
-          recordStatus: isPreview ? 'preview' : 'submitted',
+          recordStatus,
+          archivedAt: archivedAt ?? null,
           dataJson: serialize(data.data),
           sourceReadAt: observedAt,
         });

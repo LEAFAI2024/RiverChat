@@ -132,10 +132,12 @@ describe('LeafCompanyFormClient', () => {
       'Other Form',
     ]);
     expect(snapshot.catalog[2]).toMatchObject({ submissionCount: 0, formId: 'other' });
+    expect(snapshot.catalog.map(({ formGroupId }) => formGroupId)).toEqual([null, null, null]);
     expect(snapshot.submissions.map(({ recordStatus }) => recordStatus)).toEqual([
       'preview',
       'submitted',
     ]);
+    expect(snapshot.submissions.map(({ formGroupId }) => formGroupId)).toEqual([null, null]);
     expect(JSON.parse(snapshot.submissions[0].dataJson)).toEqual({
       opening: '09:00',
       closing: '18:00',
@@ -217,6 +219,49 @@ describe('LeafCompanyFormClient', () => {
         .filter(({ name }) => name === 'sop_smartio_list_submissions')
         .every(({ args }) => args.group_id === '764'),
     ).toBe(true);
+  });
+
+  test('preserves source form ownership separately from the queried shared Group', async () => {
+    const { fetchImpl } = createFetch([
+      formsEnvelope([
+        {
+          group_id: '765',
+          shared_with_groups: [{ id: '764' }],
+          thread_id: 'hours-thread',
+          form_id: 'hours-form',
+          label: 'Business Operating Hours Form',
+          submission_count: 1,
+        },
+      ]),
+      {
+        ok: true,
+        status: 200,
+        group_id: 765,
+        thread_id: 'hours-thread',
+        form_id: 'hours-form',
+        fields: [],
+      },
+      submissionsEnvelope([
+        {
+          group_id: '764',
+          form_group_id: '765',
+          id: 'hours-shared-submission',
+          submitted_at: '2026-10-20T09:00:00Z',
+          data: { opening: '09:00' },
+        },
+      ]),
+    ]);
+    const client = new LeafCompanyFormClient(
+      'https://doc.leaf.com.my/api/ai/sop/mcp',
+      () => 'test-token',
+      fetchImpl,
+    );
+
+    await expect(client.readGroup('764')).resolves.toMatchObject({
+      groupId: '764',
+      forms: [{ groupId: '764', formGroupId: '765' }],
+      submissions: [{ groupId: '764', formGroupId: '765' }],
+    });
   });
 
   test('does not treat a capped submission list as a complete snapshot', async () => {

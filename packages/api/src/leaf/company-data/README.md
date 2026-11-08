@@ -11,6 +11,14 @@ timestamp, source/platform tags, schema or answer JSON, and integrity hash. The
 sync removes rows no longer in the source only after a complete source read; a
 partial or failed read keeps prior rows and cannot become a complete zero.
 
+`group_id` is the Group selected for the query and local snapshot. The Wiki
+form's owning Group is stored separately as `form_group_id`; a shared form can
+therefore be queried from another Group without rewriting its source ownership.
+Rows whose source owner is absent remain in the restricted raw mirror for
+traceability, but are excluded from AI and Contacts views until ownership can
+be established. Existing rows are not assigned an inferred owner during
+bootstrap.
+
 The assistant uses the existing `leaf_query_local_work_sql` entry point with
 `sources: ["company_data"]`; this does not add one MCP tool per form. PostgreSQL
 retains the raw submissions and also materializes them into persistent
