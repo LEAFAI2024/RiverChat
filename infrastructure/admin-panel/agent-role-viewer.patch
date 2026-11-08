@@ -1,6 +1,8 @@
 --- a/src/server/agents.ts
 +++ b/src/server/agents.ts
-@@ -198,0 +199,45 @@
+@@ -197,2 +197,47 @@
+     return viewers;
+   });
 +
 +async function readOrdinaryRoleViewer(resourceId: string, userAgent: string | undefined) {
 +  const response = await apiFetch(`/api/permissions/agent/${encodeURIComponent(resourceId)}`, {
@@ -48,7 +50,9 @@
 +  });
 --- a/src/server/agent-viewer.test.ts
 +++ b/src/server/agent-viewer.test.ts
-@@ -19 +19,7 @@
+@@ -17,5 +17,11 @@
+ vi.mock('@tanstack/react-start/server', () => ({ getRequestHeader }));
+ vi.mock('./utils/api', () => ({ apiFetch }));
 -import { readViewers, updateAgentViewerFn, viewerRequestHeaders } from './agents';
 +import {
 +  readViewers,
@@ -57,7 +61,11 @@
 +  setAgentOrdinaryRoleFn,
 +  viewerRequestHeaders,
 +} from './agents';
-@@ -24,0 +31,38 @@
+
+ describe('Agent viewer requests', () => {
+@@ -23,4 +29,42 @@
+     apiFetch.mockReset();
+     getRequestHeader.mockReset();
 +  });
 +  it('does not represent an existing higher role as an absent viewer', async () => {
 +    getRequestHeader.mockReturnValue('Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36');
@@ -96,7 +104,11 @@
 +      updated: [{ type: 'role', id: 'USER', accessRoleId: 'agent_viewer' }],
 +      removed: [],
 +    });
-@@ -40,10 +84,8 @@
+   });
+   it('passes the actual browser agent to the permissions endpoint', async () => {
+@@ -38,14 +82,12 @@
+     const userId = '507f1f77bcf86cd799439012';
+     getRequestHeader.mockReturnValue(browserAgent);
 -    apiFetch
 -      .mockResolvedValueOnce(new Response('{}', { status: 200 }))
 -      .mockResolvedValueOnce(
@@ -115,12 +127,20 @@
 +        { status: 200 },
 +      ),
 +    );
+     await updateAgentViewerFn({ data: { resourceId: id, userId, revoke: false } });
+     expect(apiFetch).toHaveBeenCalledTimes(2);
 --- a/src/routes/_app/agents.tsx
 +++ b/src/routes/_app/agents.tsx
-@@ -13,0 +14,2 @@
+@@ -12,4 +12,6 @@
+   listAgentsFn,
+   listAgentViewersFn,
 +  getAgentOrdinaryRoleFn,
 +  setAgentOrdinaryRoleFn,
-@@ -384,0 +387,9 @@
+   updateAgentViewerFn,
+   parseAdvancedAgentSettings,
+@@ -383,4 +385,13 @@
+     retry: false,
+   });
 +  const roleViewer = useQuery({
 +    queryKey: ['agent-role-viewer', resourceId],
 +    queryFn: () => getAgentOrdinaryRoleFn({ data: { resourceId } }),
@@ -130,7 +150,11 @@
 +    mutationFn: (enabled: boolean) => setAgentOrdinaryRoleFn({ data: { resourceId, enabled } }),
 +    onSuccess: (enabled) => queryClient.setQueryData(['agent-role-viewer', resourceId], enabled),
 +  });
-@@ -406,0 +418,21 @@
+   const users = useQuery({
+     queryKey: ['agent-viewer-search', query],
+@@ -405,4 +416,25 @@
+         </button>
+       </div>
 +      <div className="flex flex-wrap items-center justify-between gap-2">
 +        <span>{localize('com_agents_tenant_viewers')}</span>
 +        {roleViewer.isPending && <span role="status">{localize('com_agents_loading')}</span>}
@@ -152,17 +176,33 @@
 +        )}
 +      </div>
 +      {updateRole.isError && <p role="alert">{localize('com_agents_viewer_update_error')}</p>}
+       <form
+         className="flex gap-2"
 --- a/src/routes/_app/-agents.test.tsx
 +++ b/src/routes/_app/-agents.test.tsx
-@@ -8,0 +9,2 @@
+@@ -7,4 +7,6 @@
+   listAgentViewersFn,
+   updateAgentViewerFn,
 +  getAgentOrdinaryRoleFn,
 +  setAgentOrdinaryRoleFn,
-@@ -48,0 +51,2 @@
+   createAgentFn,
+   getAgentFn,
+@@ -47,4 +49,6 @@
+   listAgentViewersFn: vi.fn(),
+   updateAgentViewerFn: vi.fn(),
 +  getAgentOrdinaryRoleFn: vi.fn(),
 +  setAgentOrdinaryRoleFn: vi.fn(),
-@@ -72,0 +77 @@
+   getAgentFn: vi.fn(),
+   getMasterAgentFn: vi.fn(),
+@@ -71,4 +75,5 @@
+   state.permissionsError = false;
+   vi.mocked(getMasterAgentFn).mockResolvedValue({ agentId: null });
 +  vi.mocked(getAgentOrdinaryRoleFn).mockResolvedValue(false);
-@@ -79,0 +85,23 @@
+ });
+ afterEach(() => {
+@@ -78,4 +83,27 @@
+
+ describe('AI Agents admin page', () => {
 +  it('grants and revokes tenant user role access', async () => {
 +    state.canManage = true;
 +    const resourceId = '507f1f77bcf86cd799439011';
@@ -186,9 +226,15 @@
 +      expect(setAgentOrdinaryRoleFn).toHaveBeenCalledWith({ data: { resourceId, enabled: false } }),
 +    );
 +  });
+   it('grants and revokes viewer access for a selected user', async () => {
+     state.canManage = true;
 --- a/src/locales/en/translation.json
 +++ b/src/locales/en/translation.json
-@@ -1682,0 +1683,3 @@
+@@ -1681,4 +1681,7 @@
+   "com_agents_grant_viewer": "Grant access",
+   "com_agents_current_viewers": "Users with viewer access",
 +  "com_agents_tenant_viewers": "All ordinary users in this company",
 +  "com_agents_grant_tenant_viewers": "Give all ordinary company users access",
 +  "com_agents_revoke_tenant_viewers": "Remove access for all ordinary company users",
+   "com_agents_viewers_error": "Unable to load user access.",
+   "com_agents_no_viewers": "No users have viewer access.",
