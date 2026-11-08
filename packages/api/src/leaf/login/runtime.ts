@@ -1225,6 +1225,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       });
       res.locals.leafMasterConversation = masterBinding.isMaster;
       res.locals.leafMasterAgentId = masterBinding.agentId;
+      res.locals.leafMasterTenantId = owner.tenantId;
       bindLeafGroupIds(res.locals.leafScope.groupIds);
       return true;
     } catch (error) {

@@ -1,5 +1,19 @@
 import type { Agent } from 'librechat-data-provider';
-import { resolveLeafMasterAgent, resolveLeafMasterEndpoint } from './leafMaster';
+import {
+  resolveLeafMasterAgent,
+  resolveLeafMasterEndpoint,
+  leafMasterAgentFilter,
+} from './leafMaster';
+
+it('uses the admitted tenant to load the Master and rejects a missing tenant', () => {
+  expect(leafMasterAgentFilter('agent_master', 'company-a')).toEqual({
+    id: 'agent_master',
+    tenantId: 'company-a',
+  });
+  expect(() => leafMasterAgentFilter('agent_master', undefined)).toThrow(
+    'MASTER_TENANT_UNAVAILABLE',
+  );
+});
 
 it('keeps a verified Master identity separate from its platform model endpoint', () => {
   const options = {

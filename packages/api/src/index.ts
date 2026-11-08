@@ -173,7 +173,11 @@ export {
   createLeafAgentRolesHandler,
   createLeafAgentViewerGuard,
 } from './leaf/login/agentViewerGuard';
-export { resolveLeafMasterAgent, resolveLeafMasterEndpoint } from './agents/leafMaster';
+export {
+  resolveLeafMasterAgent,
+  resolveLeafMasterEndpoint,
+  leafMasterAgentFilter,
+} from './agents/leafMaster';
 export type {
   DailyLogInput,
   DailyLogResult,

@@ -7,6 +7,15 @@ export interface LeafMasterResolution {
   load: (id: string) => Promise<Agent | null>;
 }
 
+/** The tenant comes from the admitted LEAF session, never the client or an optional user field. */
+export function leafMasterAgentFilter(
+  id: string,
+  tenantId: string | undefined,
+): { id: string; tenantId: string } {
+  if (!tenantId) throw new Error('MASTER_TENANT_UNAVAILABLE');
+  return { id, tenantId };
+}
+
 /** A verified Master's identity does not determine the platform model transport. */
 export function resolveLeafMasterEndpoint(options: {
   isMaster: boolean;

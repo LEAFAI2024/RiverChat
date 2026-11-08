@@ -10,6 +10,7 @@ const {
   resolveInitializationProjectContext,
   initializeAgent,
   resolveLeafMasterAgent,
+  leafMasterAgentFilter,
   resolveLeafMasterEndpoint,
   primeInvokedSkillsForProfiles,
   validateAgentModel,
@@ -412,7 +413,8 @@ const initializeClientWithProvider = async ({
             agentId: id,
             endpoint: 'agents',
           }),
-        load: (id) => db.getAgentWithVersionCount({ id, tenantId: req.user?.tenantId ?? null }),
+        load: (id) =>
+          db.getAgentWithVersionCount(leafMasterAgentFilter(id, res.locals.leafMasterTenantId)),
       });
 
       const validationResult = await validateAgentModel({
