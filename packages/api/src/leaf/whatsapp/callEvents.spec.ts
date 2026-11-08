@@ -85,6 +85,7 @@ describe('projectCallEvents', () => {
         callId: 'call-1',
         timestamp: 101,
         eventType: 'call_log',
+        direction: 'inbound',
         outcome: 'missed',
         media: 'audio',
       },
@@ -112,6 +113,36 @@ describe('projectCallEvents', () => {
     expect(
       projectCallEvents([event(), event({ event_type: 'terminate', ts: 110, duration_secs: 0 })]),
     ).toEqual([{ chatId: 'chat-a', callId: 'call-1', timestamp: 110, eventType: 'terminate' }]);
+  });
+
+  it('preserves call type from an earlier event without inventing an outcome or duration', () => {
+    expect(
+      projectCallEvents([
+        event({ direction: 'inbound', media: 'audio' }),
+        event({ event_type: 'terminate', ts: 110, direction: 'inbound', duration_secs: 0 }),
+        event({ chat_jid: 'chat-b', ts: 111 }),
+      ]),
+    ).toEqual([
+      {
+        chatId: 'chat-a',
+        callId: 'call-1',
+        timestamp: 110,
+        eventType: 'terminate',
+        direction: 'inbound',
+        media: 'audio',
+      },
+      { chatId: 'chat-b', callId: 'call-1', timestamp: 111, eventType: 'offer' },
+    ]);
+  });
+
+  it('does not select conflicting direction or media based on event order', () => {
+    const rows = [
+      event({ direction: 'inbound', media: 'audio' }),
+      event({ ts: 110, direction: 'outbound', media: 'video' }),
+    ];
+    const expected = [{ chatId: 'chat-a', callId: 'call-1', timestamp: 110, eventType: 'offer' }];
+    expect(projectCallEvents(rows)).toEqual(expected);
+    expect(projectCallEvents([...rows].reverse())).toEqual(expected);
   });
 
   it('keeps matching call IDs in different chats separate and retains explicit duration', () => {

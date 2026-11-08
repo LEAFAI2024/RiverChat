@@ -52,10 +52,18 @@ const explicit = (value: string | null | undefined): value is string =>
 export function projectCallEvents(input: Iterable<unknown>): ProjectedCallEvent[] {
   const chats = new Map<string, Map<string, CallEventRow>>();
   const names = new Map<string, { name: string; timestamp: number }>();
+  const metadata = new Map<string, { directions: Set<string>; media: Set<string> }>();
 
   for (const item of input) {
     const row = callEventSchema.parse(item);
     const key = JSON.stringify([row.chat_jid, row.call_id]);
+    let observed = metadata.get(key);
+    if (!observed) {
+      observed = { directions: new Set(), media: new Set() };
+      metadata.set(key, observed);
+    }
+    if (explicit(row.direction)) observed.directions.add(row.direction);
+    if (explicit(row.media)) observed.media.add(row.media);
     const name = names.get(key);
     if (
       explicit(row.chat_name) &&
@@ -87,14 +95,17 @@ export function projectCallEvents(input: Iterable<unknown>): ProjectedCallEvent[
   for (const calls of chats.values()) {
     for (const row of calls.values()) {
       const name = names.get(JSON.stringify([row.chat_jid, row.call_id]));
+      const observed = metadata.get(JSON.stringify([row.chat_jid, row.call_id]));
+      const direction = observed?.directions.size === 1 ? [...observed.directions][0] : undefined;
+      const media = observed?.media.size === 1 ? [...observed.media][0] : undefined;
       projected.push({
         chatId: row.chat_jid,
         ...(name ? { chatName: name.name } : {}),
         callId: row.call_id,
         timestamp: row.ts,
         eventType: row.event_type,
-        ...(explicit(row.direction) ? { direction: row.direction } : {}),
-        ...(explicit(row.media) ? { media: row.media } : {}),
+        ...(direction ? { direction } : {}),
+        ...(media ? { media } : {}),
         ...(explicit(row.outcome) ? { outcome: row.outcome } : {}),
         ...(row.duration_secs != null && row.duration_secs > 0
           ? { durationSeconds: row.duration_secs }
