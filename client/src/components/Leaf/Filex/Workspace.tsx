@@ -66,6 +66,7 @@ export default function FilexWorkspace() {
       },
       rootPath: session.data.rootPath,
       initialPath: session.data.rootPath,
+      pathPersist: 'none',
       userName: user.name,
       theme: 'auto',
       locale: 'en',

@@ -147,6 +147,26 @@ it('withholds the native listing if membership is revoked while reading', async 
   expect(t.send).not.toHaveBeenCalled();
 });
 
+it('returns measured storage usage only for the assigned company drive', async () => {
+  const t = setup();
+  t.req.params[1] = 'api/files/quota/storages';
+  t.fetcher
+    .mockReset()
+    .mockResolvedValueOnce(Response.json({ user: { id: 2, role: 'viewer' }, realm: 'hillcrest' }))
+    .mockResolvedValueOnce(
+      Response.json({
+        storages: [
+          { name: 'Documents', used_bytes: 20 },
+          { name: 'Other company', used_bytes: 99 },
+        ],
+      }),
+    );
+  await t.handlers.read(t.req, t.res);
+  expect(JSON.parse(t.send.mock.calls[0][0].toString())).toEqual({
+    storages: [{ name: 'Documents', used_bytes: 20 }],
+  });
+});
+
 it('preserves null thumbnails and rewrites direct and folder-preview thumbnails for a subdirectory host', async () => {
   const t = setup();
   t.req.query.uiBase = '/chat/api/filex/native/764';

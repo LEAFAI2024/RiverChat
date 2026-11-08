@@ -76,6 +76,7 @@ it('keeps the captured native token getter current after host JWT refresh and le
   expect(capturedGetter()).toBe('refreshed-host-jwt');
   expect(config.apiBase).toBeUndefined();
   expect(config.opsList).toBeUndefined();
+  expect(config.pathPersist).toBe('none');
   expect(config.endpoint).toContain('/api/filex/native/764/api/files/manager');
 });
 

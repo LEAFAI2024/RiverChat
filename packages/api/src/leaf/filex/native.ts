@@ -16,6 +16,7 @@ const routes = new Set([
   '/api/files/activity',
   '/api/files/tags',
   '/api/files/quota/me',
+  '/api/files/quota/storages',
 ]);
 
 /** Only the native Explorer's read surface is exposed; identity and root stay server-owned. */
@@ -130,6 +131,14 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
                 for (const item of file.preview ?? []) rewrite(item);
               }
               return { bytes: Buffer.from(JSON.stringify(listing)), mime: 'application/json' };
+            }
+            if (endpoint === '/api/files/quota/storages') {
+              const usage = z
+                .object({ storages: z.array(z.object({ name: z.string() }).passthrough()) })
+                .parse(JSON.parse(bytes.toString('utf8')));
+              // Preserve provider measurements only for this assigned drive.
+              usage.storages = usage.storages.filter((item) => item.name === storage);
+              return { bytes: Buffer.from(JSON.stringify(usage)), mime: 'application/json' };
             }
             if (endpoint !== '/api/files/capabilities')
               return { bytes, mime: response.headers.get('content-type') };
