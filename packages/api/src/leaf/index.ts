@@ -19,4 +19,16 @@ export * from './login';
 export { rejectUnsupportedLeafGeneration } from './login/guards';
 export * from './whatsapp-company-lines';
 
-export { createFilexHandlers } from './filex';
+export { createFilexHandlers, createFilexAccess, FilexAccessError } from './filex';
+export type { FilexDependencies, FilexActorRequest, FilexSession } from './filex';
+export {
+  createFilexAssistantReader,
+  createFilexAssistantTools,
+  filexReadCapabilities,
+} from './filex/tools';
+export type {
+  FilexReadPort,
+  FilexReadInput,
+  FilexReadOperation,
+  FilexDocumentParser,
+} from './filex/tools';

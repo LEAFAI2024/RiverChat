@@ -7,7 +7,7 @@ import { createSSRFSafeUndiciConnect } from '~/auth/agent';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveHostnameSSRF } from '~/auth/domain';
 
-type ActorRequest = Request & {
+export type FilexActorRequest = Request & {
   user?: { _id?: { toString(): string }; tenantId?: string; role?: string };
 };
 type FilexConfig = z.infer<typeof configSchema.shape.filex>;
@@ -20,7 +20,7 @@ export interface FilexDependencies {
     permissions?: Partial<Record<PermissionTypes, Partial<Record<Permissions, boolean>>>>;
   } | null>;
   isProjectMember: (
-    req: ActorRequest,
+    req: FilexActorRequest,
     tenantId: string,
     groupId: string,
     actorId: string,
@@ -58,7 +58,7 @@ function scopedPath(root: string, path: string) {
   return `${parts.storage}://${[parts.path, path].filter(Boolean).join('/')}`;
 }
 
-function relativePath(root: string, path: string) {
+export function filexRelativePath(root: string, path: string): string {
   const base = scopedPath(root, '');
   if (path === base || path === `${base}/`) return '';
   const prefix = `${base.replace(/\/$/, '')}/`;
@@ -68,7 +68,10 @@ function relativePath(root: string, path: string) {
   return relative;
 }
 
-async function boundedBytes(response: globalThis.Response, limit: number) {
+export async function readFilexBytes(
+  response: globalThis.Response,
+  limit: number,
+): Promise<Buffer> {
   if (!response.body) throw new Error('FILEX_RESPONSE_MISSING');
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -90,8 +93,33 @@ async function boundedBytes(response: globalThis.Response, limit: number) {
   return Buffer.concat(chunks);
 }
 
-export function createFilexHandlers(deps: FilexDependencies) {
-  async function authorized(req: ActorRequest, groupId: string) {
+export class FilexAccessError extends Error {
+  constructor(
+    public readonly code: string,
+    public readonly status: number,
+  ) {
+    super(code);
+    this.name = 'FilexAccessError';
+  }
+}
+
+export interface FilexSession {
+  resource: FilexConfig['resources'][number];
+  config: FilexConfig;
+  request: (endpoint: string, params?: Record<string, string>) => Promise<globalThis.Response>;
+  revalidate: () => Promise<void>;
+}
+
+export type FilexAccess = <T>(
+  req: FilexActorRequest,
+  groupId: string,
+  run: (session: FilexSession) => Promise<T>,
+  expectedResourceId?: string,
+) => Promise<T>;
+
+/** The caller supplies the authenticated request; model inputs never supply identity or credentials. */
+export function createFilexAccess(deps: FilexDependencies): FilexAccess {
+  async function authorized(req: FilexActorRequest, groupId: string) {
     const actorId = req.user?._id?.toString();
     const tenantId = req.user?.tenantId;
     const roleName = req.user?.role;
@@ -106,32 +134,29 @@ export function createFilexHandlers(deps: FilexDependencies) {
     );
   }
 
-  async function handle(req: ActorRequest, res: Response, content: boolean) {
-    res.setHeader('Cache-Control', 'no-store');
-    const groupId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
-    const path = typeof req.query.path === 'string' ? req.query.path : '';
-    if (!/^[1-9]\d{0,15}$/.test(groupId) || !isSafeNextcloudPath(path) || (content && !path))
-      return res.status(400).json({ success: false, error_code: 'FILEX_INVALID_REQUEST' });
+  return async function withFilexAccess<T>(
+    req: FilexActorRequest,
+    groupId: string,
+    run: (session: FilexSession) => Promise<T>,
+    expectedResourceId?: string,
+  ): Promise<T> {
+    if (!/^[1-9]\d{0,15}$/.test(groupId)) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
     if (!req.user?._id || !req.user.tenantId)
-      return res.status(401).json({ success: false, error_code: 'AUTHENTICATED_ACTOR_REQUIRED' });
+      throw new FilexAccessError('AUTHENTICATED_ACTOR_REQUIRED', 401);
     let dispatcher: Agent | undefined;
     try {
-      if (!(await authorized(req, groupId)))
-        return res.status(403).json({ success: false, error_code: 'FILEX_ACCESS_DENIED' });
+      if (!(await authorized(req, groupId))) throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
       const config = await deps.getConfig();
       const resource = config.resources.find(
         (entry) => entry.tenantId === req.user?.tenantId && entry.groupId === groupId,
       );
-      if (!resource)
-        return res.status(404).json({ success: false, error_code: 'FILEX_RESOURCE_UNASSIGNED' });
-      const resourceId = `${resource.id}:${resource.revision}`;
-      if (content && req.query.resourceId !== resourceId)
-        return res.status(409).json({ success: false, error_code: 'FILEX_RESOURCE_CHANGED' });
+      if (!resource) throw new FilexAccessError('FILEX_RESOURCE_UNASSIGNED', 404);
+      if (expectedResourceId && expectedResourceId !== `${resource.id}:${resource.revision}`)
+        throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
       const binding = resource.identities.find(
         (identity) => identity.riverUserId === req.user?._id?.toString(),
       );
-      if (!binding)
-        return res.status(403).json({ success: false, error_code: 'FILEX_IDENTITY_UNASSIGNED' });
+      if (!binding) throw new FilexAccessError('FILEX_IDENTITY_UNASSIGNED', 403);
       rootParts(resource.rootPath);
       const token = deps.getSecret(binding.tokenEnv);
       if (!token || hasControlCharacters(token)) throw new Error('FILEX_CREDENTIAL_MISSING');
@@ -162,91 +187,132 @@ export function createFilexHandlers(deps: FilexDependencies) {
       if (!identityResponse.ok) throw new Error('FILEX_IDENTITY_FAILED');
       const identity = identitySchema.parse(
         JSON.parse(
-          (await boundedBytes(identityResponse, config.maxDirectoryResponseBytes)).toString('utf8'),
+          (await readFilexBytes(identityResponse, config.maxDirectoryResponseBytes)).toString(
+            'utf8',
+          ),
         ),
       );
       if (identity.realm !== resource.realm || identity.user.id !== binding.filexUserId)
         throw new Error('FILEX_REALM_MISMATCH');
-      const response = await request('/api/files/manager', {
-        action: content ? 'preview' : 'index',
-        path: scopedPath(resource.rootPath, path),
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        return res
-          .status(response.status === 403 ? 403 : 502)
-          .json({ success: false, error_code: 'FILEX_READ_FAILED' });
-      }
-      const bytes = await boundedBytes(
-        response,
-        content ? config.maxFileBytes : config.maxDirectoryResponseBytes,
+
+      const revalidate = async (): Promise<void> => {
+        if (!(await authorized(req, groupId)))
+          throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+        const latest = (await deps.getConfig()).resources.find((entry) => entry.id === resource.id);
+        if (
+          !latest ||
+          JSON.stringify(latest) !== JSON.stringify(resource) ||
+          deps.getSecret(binding.tokenEnv) !== token
+        )
+          throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
+      };
+      const value = await run({ resource, config, request, revalidate });
+      await revalidate();
+      return value;
+    } finally {
+      await dispatcher?.close();
+    }
+  };
+}
+
+export function createFilexHandlers(deps: FilexDependencies) {
+  const access = createFilexAccess(deps);
+
+  async function handle(req: FilexActorRequest, res: Response, content: boolean) {
+    res.setHeader('Cache-Control', 'no-store');
+    const groupId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
+    const path = typeof req.query.path === 'string' ? req.query.path : '';
+    if (!/^[1-9]\d{0,15}$/.test(groupId) || !isSafeNextcloudPath(path) || (content && !path))
+      return res.status(400).json({ success: false, error_code: 'FILEX_INVALID_REQUEST' });
+    if (!req.user?._id || !req.user.tenantId)
+      return res.status(401).json({ success: false, error_code: 'AUTHENTICATED_ACTOR_REQUIRED' });
+    try {
+      const result = await access(
+        req,
+        groupId,
+        async ({ resource, config, request }) => {
+          const resourceId = `${resource.id}:${resource.revision}`;
+          if (content && req.query.resourceId !== resourceId)
+            throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
+          const response = await request('/api/files/manager', {
+            action: content ? 'preview' : 'index',
+            path: scopedPath(resource.rootPath, path),
+          });
+          if (!response.ok) {
+            await response.body?.cancel();
+            throw new FilexAccessError('FILEX_READ_FAILED', response.status === 403 ? 403 : 502);
+          }
+          const bytes = await readFilexBytes(
+            response,
+            content ? config.maxFileBytes : config.maxDirectoryResponseBytes,
+          );
+
+          if (content) return { content: bytes, contentType: response.headers.get('content-type') };
+          const listing = listingSchema.parse(JSON.parse(bytes.toString('utf8')));
+          if (filexRelativePath(resource.rootPath, listing.dirname) !== path)
+            throw new Error('FILEX_DIRECTORY_MISMATCH');
+          const seen = new Set<string>();
+          const entries = listing.files.map((file) => {
+            const relative = filexRelativePath(resource.rootPath, file.path);
+            const parent = relative.includes('/')
+              ? relative.slice(0, relative.lastIndexOf('/'))
+              : '';
+            if (
+              parent !== path ||
+              seen.has(relative) ||
+              relative.split('/').slice(-1)[0] !== file.basename
+            )
+              throw new Error('FILEX_ENTRY_INVALID');
+            seen.add(relative);
+            return {
+              name: file.basename,
+              path: relative,
+              directory: file.type === 'dir',
+              modified:
+                file.last_modified === undefined
+                  ? null
+                  : new Date(file.last_modified).toISOString(),
+              size: file.size ?? null,
+              contentType: file.mime_type ?? null,
+              unsupported: false,
+            };
+          });
+          return {
+            page: {
+              resource: { id: resourceId, projectId: groupId, displayName: resource.displayName },
+              path,
+              entries,
+            },
+          };
+        },
+        content && typeof req.query.resourceId === 'string' ? req.query.resourceId : undefined,
       );
-      if (!(await authorized(req, groupId)))
-        return res.status(403).json({ success: false, error_code: 'FILEX_ACCESS_DENIED' });
-      const latest = (await deps.getConfig()).resources.find((entry) => entry.id === resource.id);
-      if (
-        !latest ||
-        JSON.stringify(latest) !== JSON.stringify(resource) ||
-        deps.getSecret(binding.tokenEnv) !== token
-      )
-        return res.status(409).json({ success: false, error_code: 'FILEX_RESOURCE_CHANGED' });
-      if (content) {
-        res.setHeader(
-          'Content-Type',
-          response.headers.get('content-type') ?? 'application/octet-stream',
-        );
+      if ('content' in result) {
+        res.setHeader('Content-Type', result.contentType ?? 'application/octet-stream');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Disposition', 'attachment');
-        return res.status(200).send(bytes);
+        return res.status(200).send(result.content);
       }
-      const listing = listingSchema.parse(JSON.parse(bytes.toString('utf8')));
-      if (relativePath(resource.rootPath, listing.dirname) !== path)
-        throw new Error('FILEX_DIRECTORY_MISMATCH');
-      const seen = new Set<string>();
-      const entries = listing.files.map((file) => {
-        const relative = relativePath(resource.rootPath, file.path);
-        const parent = relative.includes('/') ? relative.slice(0, relative.lastIndexOf('/')) : '';
-        if (
-          parent !== path ||
-          seen.has(relative) ||
-          relative.split('/').slice(-1)[0] !== file.basename
-        )
-          throw new Error('FILEX_ENTRY_INVALID');
-        seen.add(relative);
-        return {
-          name: file.basename,
-          path: relative,
-          directory: file.type === 'dir',
-          modified:
-            file.last_modified === undefined ? null : new Date(file.last_modified).toISOString(),
-          size: file.size ?? null,
-          contentType: file.mime_type ?? null,
-          unsupported: false,
-        };
-      });
-      return res.status(200).json({
-        resource: { id: resourceId, projectId: groupId, displayName: resource.displayName },
-        path,
-        entries,
-      });
+      return res.status(200).json(result.page);
     } catch (error) {
       deps.logError('[filex] Read failed', getSafeErrorMetadata(error));
+      if (error instanceof FilexAccessError)
+        return res.status(error.status).json({ success: false, error_code: error.code });
       const large = error instanceof Error && error.message === 'FILEX_RESPONSE_TOO_LARGE';
       return res.status(large ? 413 : 503).json({
         success: false,
         error_code: large ? 'FILEX_RESPONSE_TOO_LARGE' : 'FILEX_UNAVAILABLE',
       });
-    } finally {
-      await dispatcher?.close();
     }
   }
   return {
-    tenantContext: (req: ActorRequest, res: Response, next: NextFunction): unknown => {
+    tenantContext: (req: FilexActorRequest, res: Response, next: NextFunction): unknown => {
       if (!req.user?.tenantId)
         return res.status(403).json({ success: false, error_code: 'TENANT_CONTEXT_REQUIRED' });
       return deps.withTenantContext(req.user.tenantId, next);
     },
-    listEntries: (req: ActorRequest, res: Response): Promise<unknown> => handle(req, res, false),
-    readFile: (req: ActorRequest, res: Response): Promise<unknown> => handle(req, res, true),
+    listEntries: (req: FilexActorRequest, res: Response): Promise<unknown> =>
+      handle(req, res, false),
+    readFile: (req: FilexActorRequest, res: Response): Promise<unknown> => handle(req, res, true),
   };
 }
