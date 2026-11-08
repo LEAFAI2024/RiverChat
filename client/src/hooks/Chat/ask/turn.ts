@@ -1,6 +1,14 @@
 import { v4 } from 'uuid';
 import { cloneDeep } from 'lodash';
 import {
+  createDualMessageContent,
+  stripStreamedIndexStamps,
+  getAppendParentMessageId,
+  getRegenerateTargetResponseMessage,
+  getRegenerateSubmissionMessages,
+  getPreliminaryRegenerateResponseMessageId,
+} from '@librechat/chat';
+import {
   Constants,
   ContentTypes,
   EModelEndpoint,
@@ -10,15 +18,8 @@ import {
   parseCompactConvo,
   replaceSpecialVars,
   isAssistantsEndpoint,
+  resolveModelSpecEndpoint,
 } from 'librechat-data-provider';
-import {
-  createDualMessageContent,
-  stripStreamedIndexStamps,
-  getAppendParentMessageId,
-  getRegenerateTargetResponseMessage,
-  getRegenerateSubmissionMessages,
-  getPreliminaryRegenerateResponseMessageId,
-} from '@librechat/chat';
 import type {
   TUser,
   TMessage,
@@ -150,7 +151,11 @@ export function buildTurn({
   } = options;
   const regenerateShaped = isRegenerate || compact;
   const isEditOrContinue = isEdited || isContinued;
-  const endpoint = conversation?.endpoint;
+  const savedSpec =
+    user?.provider === 'leaf' && conversation?.spec
+      ? modelSpecs?.find((spec) => spec.name === conversation.spec)
+      : undefined;
+  const endpoint = resolveModelSpecEndpoint(savedSpec) ?? conversation?.endpoint;
   const endpointType = getEndpointField(endpointsConfig, endpoint, 'type');
   const defaultParamsEndpoint = getDefaultParamsEndpoint(endpointsConfig, endpoint);
   const { latestApprovalMode: latestCodeApprovalMode } = code;
@@ -256,7 +261,7 @@ export function buildTurn({
   ) as TEndpointOption;
   // LEAF model specs resolve the Master on the server; a persisted saved-agent id
   // must not turn the next request into an explicit client-side agent selection.
-  if (user?.provider === 'leaf' && conversation?.spec && endpoint === EModelEndpoint.agents) {
+  if (user?.provider === 'leaf' && conversation?.spec) {
     delete endpointOption.agent_id;
   }
   if (endpoint !== EModelEndpoint.agents) {

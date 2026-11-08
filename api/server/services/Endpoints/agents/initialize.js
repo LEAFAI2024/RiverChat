@@ -10,6 +10,7 @@ const {
   resolveInitializationProjectContext,
   initializeAgent,
   resolveLeafMasterAgent,
+  resolveLeafMasterEndpoint,
   primeInvokedSkillsForProfiles,
   validateAgentModel,
   extractManualSkills,
@@ -2118,7 +2119,15 @@ const initializeClientWithProvider = async ({
     resendFiles: primaryConfig.resendFiles ?? true,
     imageDetail: primaryConfig.imageDetail,
     maxContextTokens: primaryConfig.maxContextTokens,
-    endpoint: isEphemeralAgentId(primaryConfig.id) ? primaryConfig.endpoint : EModelEndpoint.agents,
+    endpoint: resolveLeafMasterEndpoint({
+      isMaster: req.user?.provider === 'leaf' && res.locals?.leafMasterConversation === true,
+      configuredAgentId: res.locals?.leafMasterAgentId,
+      agentId: primaryConfig.id,
+      modelEndpoint: endpointOption.endpoint,
+      defaultEndpoint: isEphemeralAgentId(primaryConfig.id)
+        ? primaryConfig.endpoint
+        : EModelEndpoint.agents,
+    }),
     subagentAggregatorsByToolCallId,
     subagentTasks,
     runFiles: runFileBindings.session,

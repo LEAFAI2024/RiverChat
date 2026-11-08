@@ -7,6 +7,25 @@ export interface LeafMasterResolution {
   load: (id: string) => Promise<Agent | null>;
 }
 
+/** A verified Master's identity does not determine the platform model transport. */
+export function resolveLeafMasterEndpoint(options: {
+  isMaster: boolean;
+  configuredAgentId: string | null | undefined;
+  agentId: string;
+  modelEndpoint: string | undefined;
+  defaultEndpoint: string;
+}): string {
+  if (!options.isMaster || !options.configuredAgentId) return options.defaultEndpoint;
+  if (
+    options.agentId !== options.configuredAgentId ||
+    !options.modelEndpoint ||
+    options.modelEndpoint === 'agents'
+  ) {
+    throw new Error('MASTER_MODEL_ENDPOINT_INVALID');
+  }
+  return options.modelEndpoint;
+}
+
 /** Apply the administrator's saved definition only to a server-verified fixed Master chat. */
 export async function resolveLeafMasterAgent(
   base: Agent,

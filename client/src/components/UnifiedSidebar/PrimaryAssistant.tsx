@@ -284,11 +284,6 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
         ) : (
           <div className="group flex h-12 items-center gap-1 md:h-11">
             {chatEntry}
-            {openError && (
-              <span role="alert" className="text-text-secondary text-xs">
-                {localize('com_ui_leaf_master_open_failed')}
-              </span>
-            )}
             <DropdownPopup
               menuId={menuId}
               portal={true}
@@ -371,6 +366,11 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
               ]}
             />
           </div>
+        )}
+        {openError && !isEditing && (
+          <p role="alert" className="text-text-secondary px-2.5 pb-1 text-xs">
+            {localize('com_ui_leaf_master_open_failed')}
+          </p>
         )}
       </div>
     );

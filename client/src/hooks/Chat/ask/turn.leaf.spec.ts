@@ -17,6 +17,13 @@ const input = (provider: string, spec: string | undefined) => ({
   } as TConversation,
   latestMessage: null,
   canClearFiles: false,
+  modelSpecs: [
+    {
+      name: 'leaf-assistant',
+      label: 'LEAF Assistant',
+      preset: { endpoint: EModelEndpoint.openAI, model: 'model' },
+    },
+  ],
   user: { id: 'user-1', provider } as TUser,
   isTemporary: false,
   ephemeralAgent: null,
@@ -32,6 +39,7 @@ it('continues a LEAF model-spec chat without sending its saved agent as a select
   const turn = buildTurn(input('leaf', 'leaf-assistant'));
   const { payload } = createPayload(turn.submission);
   expect(payload.spec).toBe('leaf-assistant');
+  expect(payload.endpoint).toBe(EModelEndpoint.openAI);
   expect(payload.agent_id).toBeUndefined();
   expect(turn.submission.conversation?.agent_id).toBe('agent_master');
 });

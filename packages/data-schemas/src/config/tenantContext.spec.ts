@@ -47,6 +47,20 @@ describe('scopedCacheKey', () => {
     expect(getLeafGroupIds()).toBeUndefined();
   });
 
+  it('binds verified Group scope for an authenticated user with an explicitly absent native tenant', async () => {
+    await tenantStorage.run({ userId: 'user-1', nativeDataScope: { kind: 'absent' } }, async () => {
+      bindLeafGroupIds(['764']);
+      expect(getLeafGroupIds()).toEqual(['764']);
+    });
+    expect(getLeafGroupIds()).toBeUndefined();
+  });
+
+  it('rejects missing tenant context without an explicit verified native scope', async () => {
+    await tenantStorage.run({ userId: 'user-1' }, async () => {
+      expect(() => bindLeafGroupIds(['764'])).toThrow('LEAF_GROUP_SCOPE_REQUEST_CONTEXT_REQUIRED');
+    });
+  });
+
   it.each([
     { groupIds: [] },
     { groupIds: ['0'] },

@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'async_hooks';
 
 export type NativeDataScope =
-  { readonly kind: 'absent' } | { readonly kind: 'tenant'; readonly tenantId: string };
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'tenant'; readonly tenantId: string };
 
 export interface TenantContext {
   /** Bound only by verified server authority; independent of the identity tenant. */
@@ -75,7 +76,11 @@ export function getLeafGroupIds(): readonly string[] | undefined {
  */
 export function bindLeafGroupIds(groupIds: readonly string[]): void {
   const current = tenantStorage.getStore();
-  if (!current?.tenantId || current.tenantId === SYSTEM_TENANT_ID || !current.userId) {
+  if (
+    !current?.userId ||
+    current.tenantId === SYSTEM_TENANT_ID ||
+    (!current.tenantId && current.nativeDataScope?.kind !== 'absent')
+  ) {
     throw new Error('LEAF_GROUP_SCOPE_REQUEST_CONTEXT_REQUIRED');
   }
   if (

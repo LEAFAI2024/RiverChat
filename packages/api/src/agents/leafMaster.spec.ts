@@ -1,5 +1,23 @@
 import type { Agent } from 'librechat-data-provider';
-import { resolveLeafMasterAgent } from './leafMaster';
+import { resolveLeafMasterAgent, resolveLeafMasterEndpoint } from './leafMaster';
+
+it('keeps a verified Master identity separate from its platform model endpoint', () => {
+  const options = {
+    isMaster: true,
+    configuredAgentId: 'agent_master',
+    agentId: 'agent_master',
+    modelEndpoint: 'openAI',
+    defaultEndpoint: 'agents',
+  };
+  expect(resolveLeafMasterEndpoint(options)).toBe('openAI');
+  expect(resolveLeafMasterEndpoint({ ...options, isMaster: false })).toBe('agents');
+  expect(() => resolveLeafMasterEndpoint({ ...options, agentId: 'other' })).toThrow(
+    'MASTER_MODEL_ENDPOINT_INVALID',
+  );
+  expect(() => resolveLeafMasterEndpoint({ ...options, modelEndpoint: 'agents' })).toThrow(
+    'MASTER_MODEL_ENDPOINT_INVALID',
+  );
+});
 
 const base = {
   id: 'ephemeral',
