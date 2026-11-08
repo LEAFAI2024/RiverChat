@@ -8,10 +8,10 @@ import type { PrivateEmailSendAssistantPort } from './sendMcp';
 import type { PrivateEmailToolInput } from './input';
 import { createPrivateEmailAssistantReadTool } from './assistantTools';
 import { createPrivateEmailAssistantDraftTool } from './draftMcp';
+import { safeText, imapIdentity, emailSearchDate } from './input';
 import { createPrivateEmailAssistantSendTool } from './sendMcp';
 import { FoundationError } from '../foundation/types';
 import { privateEmailDraftSchema } from './draft';
-import { safeText, imapIdentity } from './input';
 
 export const privateEmailSearchCapabilityId = 'rc.email.message.search';
 export const privateEmailReadCapabilityId = 'rc.email.message.read';
@@ -65,10 +65,12 @@ export function createPrivateEmailReadCapabilities(options: {
   const searchTool = tool(async (input) => execute({ operation: 'search', ...input }), {
     name: 'leaf_private_email_search',
     description:
-      'Search the current user’s private mailbox. Report searchSummary.returnedCount as the number returned and searchSummary.hasMore for additional matches; do not recount the messages or claim a total when hasMore is true.',
+      'Search the current user’s private mailbox by optional text and/or calendar dates. Use since (inclusive) and before (exclusive), both YYYY-MM-DD, for last week or any date range; omit query for all mail in that range. Never put date operators into query: it is literal subject/sender/body text. To identify important mail, search the date range then read relevant messages; importance is an analysis, not a required keyword. Report searchSummary.returnedCount and searchSummary.hasMore; do not recount or claim a total when hasMore is true.',
     schema: z.strictObject({
       folder: safeText(255),
-      query: safeText(256),
+      query: safeText(256).optional(),
+      since: emailSearchDate.optional(),
+      before: emailSearchDate.optional(),
     }),
   });
   const messageTool = tool(async (input) => execute({ operation: 'read', ...input }), {
@@ -115,7 +117,7 @@ export function createPrivateEmailReadCapabilities(options: {
       if (!(await options.isGroupAllowed(scope))) throw new FoundationError('LEAF_FEATURE_DENIED');
       return {
         id,
-        revision: id === privateEmailSearchCapabilityId ? 2 : 1,
+        revision: id === privateEmailSearchCapabilityId ? 3 : 1,
         source: 'private-email:mcp',
         groupId,
         tool: selectedTool.name,

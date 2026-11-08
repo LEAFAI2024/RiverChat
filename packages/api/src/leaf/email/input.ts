@@ -20,6 +20,8 @@ export type PrivateEmailToolInput = {
   operation: 'folders' | 'list' | 'search' | 'read';
   folder?: string;
   query?: string;
+  since?: string;
+  before?: string;
   uid?: string;
   includeSourceIdentity?: true;
 };
@@ -29,11 +31,22 @@ export const imapIdentity: z.ZodType<string> = z
   .regex(/^[1-9]\d{0,9}$/)
   .refine((value) => Number(value) <= 0xffffffff);
 
+/** Calendar dates for IMAP SINCE (inclusive) and BEFORE (exclusive). */
+export const emailSearchDate: z.ZodType<string> = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((value) => {
+    const date = new Date(`${value}T00:00:00Z`);
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+  });
+
 export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
   .object({
     operation: z.enum(['folders', 'list', 'search', 'read']),
     folder: safeText(255).optional(),
     query: safeText(256).optional(),
+    since: emailSearchDate.optional(),
+    before: emailSearchDate.optional(),
     includeSourceIdentity: z.literal(true).optional(),
     uid: imapIdentity.optional(),
   })
@@ -42,9 +55,17 @@ export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
     const valid =
       (value.operation === 'folders' && !value.folder && !value.query && !value.uid) ||
       (value.operation === 'list' && value.folder && !value.query && !value.uid) ||
-      (value.operation === 'search' && value.folder && value.query && !value.uid) ||
+      (value.operation === 'search' &&
+        value.folder &&
+        (value.query || value.since || value.before) &&
+        !value.uid) ||
       (value.operation === 'read' && value.folder && value.uid && !value.query);
-    if (!valid || (value.includeSourceIdentity && value.operation !== 'search'))
+    if (
+      !valid ||
+      (value.includeSourceIdentity && value.operation !== 'search') ||
+      ((value.since || value.before) && value.operation !== 'search') ||
+      (value.since && value.before && value.since >= value.before)
+    )
       ctx.addIssue({ code: 'custom', message: 'Invalid email operation arguments' });
   });
 

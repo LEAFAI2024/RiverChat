@@ -32,9 +32,13 @@ function setup(
   return { fetch, read, session };
 }
 
-it('sends validated search data in the body to the fixed origin and never in the URL', async () => {
+it.each([
+  { query: 'private terms' },
+  { since: '2026-11-02', before: '2026-11-09' },
+  { query: '合約', since: '2026-11-02' },
+])('sends validated search data only in the body: %j', async (filters) => {
   const { fetch, read } = setup();
-  const input = { operation: 'search' as const, folder: 'INBOX', query: 'private terms' };
+  const input = { operation: 'search' as const, folder: 'INBOX', ...filters };
   await expect(read('roundcube_sessid=synthetic', input)).resolves.toEqual({
     value: { folders: ['INBOX'] },
     setCookies: [],

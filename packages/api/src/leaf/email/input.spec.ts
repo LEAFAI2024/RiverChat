@@ -1,5 +1,45 @@
 import { privateEmailReadSchema, privateEmailResponses, privateEmailSourceResponse } from './input';
 
+it.each([
+  { since: '2026-11-02', before: '2026-11-09' },
+  { since: '2026-11-02' },
+  { before: '2026-11-09' },
+  { since: '2024-02-29', query: '合約' },
+])('accepts calendar search without requiring a keyword: %j', (filters) => {
+  const input = { operation: 'search', folder: 'INBOX', ...filters };
+  expect(privateEmailReadSchema.parse(input)).toEqual(input);
+});
+
+it.each([
+  {},
+  { since: '2026-02-29' },
+  { since: '2026-13-01' },
+  { since: '2026-11-02 BEFORE 2026-11-09' },
+  { since: '2026-11-09', before: '2026-11-02' },
+  { since: '2026-11-09', before: '2026-11-09' },
+  { before: null },
+  { since: '2026-11-02', query: '' },
+  { since: '2026-11-02', unknownFilter: true },
+])('rejects invalid calendar search: %j', (filters) => {
+  expect(
+    privateEmailReadSchema.safeParse({ operation: 'search', folder: 'INBOX', ...filters }).success,
+  ).toBe(false);
+});
+
+it.each(['list', 'read', 'folders'])(
+  'does not allow dates to change the %s contract',
+  (operation) => {
+    expect(
+      privateEmailReadSchema.safeParse({
+        operation,
+        folder: 'INBOX',
+        uid: '1',
+        since: '2026-11-02',
+      }).success,
+    ).toBe(false);
+  },
+);
+
 it('accepts a valid IMAP UID and rejects values outside the protocol range', () => {
   expect(
     privateEmailReadSchema.safeParse({ operation: 'read', folder: 'INBOX', uid: '4294967295' })

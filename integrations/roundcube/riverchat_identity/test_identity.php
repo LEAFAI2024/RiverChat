@@ -239,6 +239,30 @@ $plugin->input = json_encode([
 ]);
 $plugin->readEmail();
 check($plugin->response[0] === 200 && $plugin->response[1]['uidValidity'] === '13', 'search source epoch missing');
+$plugin->input = json_encode([
+    'operation' => 'search', 'folder' => 'INBOX', 'since' => '2026-11-02', 'before' => '2026-11-09',
+]);
+$plugin->readEmail();
+check($plugin->response[0] === 200
+    && rcmail::$instance->storage->searchCriteria === 'SINCE 02-Nov-2026 BEFORE 09-Nov-2026', 'date-only search criteria failed');
+$plugin->input = json_encode([
+    'operation' => 'search', 'folder' => 'INBOX', 'query' => '合約', 'since' => '2024-02-29',
+]);
+$plugin->readEmail();
+check($plugin->response[0] === 200
+    && strpos(rcmail::$instance->storage->searchCriteria, 'SINCE 29-Feb-2024 (OR SUBJECT ') === 0
+    && substr_count(rcmail::$instance->storage->searchCriteria, '合約') === 3, 'text and date criteria failed');
+foreach ([
+    [], ['since' => '2026-02-29'], ['since' => '2026-11-02 ALL'], ['since' => null],
+    ['since' => '2026-11-09', 'before' => '2026-11-02'],
+    ['since' => '2026-11-09', 'before' => '2026-11-09'],
+    ['since' => '2026-11-02', 'query' => ''],
+    ['since' => '2026-11-02', 'unknownFilter' => true],
+] as $filters) {
+    $plugin->input = json_encode(array_merge(['operation' => 'search', 'folder' => 'INBOX'], $filters));
+    $plugin->readEmail();
+    check($plugin->response[0] === 400, 'invalid date filter accepted');
+}
 rcmail::$instance->storage->conn->validity = [13, 13];
 rcmail::$instance->storage->message = new synthetic_header();
 $plugin->input = '{"operation":"read","folder":"INBOX","uid":"7"}';

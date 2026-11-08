@@ -72,7 +72,7 @@ it('registers search and read descriptors for the existing authorized MCP tool',
     expect(descriptor).toMatchObject({
       id,
       groupId: '123',
-      revision: index === 0 ? 2 : 1,
+      revision: index === 0 ? 3 : 1,
       tool: tools[index].name,
     });
     expect(descriptor?.parameters).toBeDefined();
@@ -264,27 +264,30 @@ it('does not advertise write operations without a connected host', () => {
   expect(capabilities.resolvers.has(privateEmailSendCapabilityId)).toBe(false);
 });
 
-it('executes only the selected operation through the authorized mailbox port', async () => {
-  const { tools, port } = setup();
-  jest.mocked(port.read).mockResolvedValueOnce({
-    ok: true,
-    value: { messages: [], truncated: false },
-    source: {
-      classification: 'private_personal',
-      tenantId: 'tenant',
-      ownerUserId: 'user',
-      mailboxId: 'mailbox',
-      mailboxRevision: 1,
-    },
-  });
-  expect(await tools[0].invoke({ folder: 'INBOX', query: '中文' })).toContain('messages');
-  expect(port.read).toHaveBeenCalledWith(actor, 'mailbox', {
-    operation: 'search',
-    folder: 'INBOX',
-    query: '中文',
-  });
-  expect(port.protectConversation).toHaveBeenCalledWith('private-project', 'conversation');
-});
+it.each([{ query: '中文' }, { since: '2026-11-02', before: '2026-11-09' }])(
+  'executes the selected search filters through the authorized mailbox port: %j',
+  async (filters) => {
+    const { tools, port } = setup();
+    jest.mocked(port.read).mockResolvedValueOnce({
+      ok: true,
+      value: { messages: [], truncated: false },
+      source: {
+        classification: 'private_personal',
+        tenantId: 'tenant',
+        ownerUserId: 'user',
+        mailboxId: 'mailbox',
+        mailboxRevision: 1,
+      },
+    });
+    expect(await tools[0].invoke({ folder: 'INBOX', ...filters })).toContain('messages');
+    expect(port.read).toHaveBeenCalledWith(actor, 'mailbox', {
+      operation: 'search',
+      folder: 'INBOX',
+      ...filters,
+    });
+    expect(port.protectConversation).toHaveBeenCalledWith('private-project', 'conversation');
+  },
+);
 
 it('does not return search results if the bound PMS group is revoked during the read', async () => {
   const { tools, port, isGroupAllowed } = setup();

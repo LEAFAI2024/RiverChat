@@ -52,9 +52,11 @@ class riverchat_identity extends rcube_plugin
         } elseif ($request['operation'] === 'list') {
             $shapeValid = count($request) === 2 && isset($request['folder']) && is_string($request['folder']);
         } elseif ($request['operation'] === 'search') {
-            $withIdentity = count($request) === 4 && ($request['includeSourceIdentity'] ?? null) === true;
-            $shapeValid = (count($request) === 3 || $withIdentity) && isset($request['folder'], $request['query'])
-                && is_string($request['folder']) && is_string($request['query']);
+            $shapeValid = isset($request['folder']) && is_string($request['folder'])
+                && !array_diff(array_keys($request), ['operation', 'folder', 'query', 'since', 'before', 'includeSourceIdentity'])
+                && (!array_key_exists('query', $request) || is_string($request['query']))
+                && (!array_key_exists('includeSourceIdentity', $request) || $request['includeSourceIdentity'] === true)
+                && (isset($request['query']) || isset($request['since']) || isset($request['before']));
         } elseif (in_array($request['operation'], ['read', 'source'], true)) {
             $sourceRead = $request['operation'] === 'source';
             $shapeValid = count($request) === ($sourceRead ? 4 : 3)
@@ -94,19 +96,33 @@ class riverchat_identity extends rcube_plugin
                     return;
                 }
                 if ($request['operation'] === 'search') {
-                    $query = trim($request['query']);
-                    if ($query === '' || strlen($query) > 512 || !preg_match('//u', $query)
-                        || preg_match('/[\x00-\x1f\x7f]/', $query)
-                    ) {
+                    $criteria = [];
+                    foreach (['since' => 'SINCE', 'before' => 'BEFORE'] as $field => $operator) {
+                        if (!array_key_exists($field, $request)) continue;
+                        $date = is_string($request[$field])
+                            ? DateTimeImmutable::createFromFormat('!Y-m-d', $request[$field]) : false;
+                        if (!$date || !preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/D', $request[$field])
+                            || $date->format('Y-m-d') !== $request[$field]) {
+                            throw new InvalidArgumentException('EMAIL_QUERY_INVALID');
+                        }
+                        $criteria[] = $operator . ' ' . $date->format('d-M-Y');
+                    }
+                    if (isset($request['since'], $request['before']) && $request['since'] >= $request['before'])
                         throw new InvalidArgumentException('EMAIL_QUERY_INVALID');
+                    if (array_key_exists('query', $request)) {
+                        $query = trim($request['query']);
+                        if ($query === '' || strlen($query) > 256 || !preg_match('//u', $query)
+                            || preg_match('/[\x00-\x1f\x7f]/', $query))
+                            throw new InvalidArgumentException('EMAIL_QUERY_INVALID');
+                        $quoted = $this->quoteImapSearch($query);
+                        $criteria[] = '(OR SUBJECT ' . $quoted . ' OR FROM ' . $quoted . ' BODY ' . $quoted . ')';
                     }
                     $uidValidity = ($request['includeSourceIdentity'] ?? false) === true
                         ? $this->sourceUidValidity($storage, $folder)
                         : null;
-                    $quoted = $this->quoteImapSearch($query);
                     $result = $storage->search(
                         $folder,
-                        'OR SUBJECT ' . $quoted . ' OR FROM ' . $quoted . ' BODY ' . $quoted,
+                        implode(' ', $criteria),
                         'UTF-8',
                         'date'
                     );
