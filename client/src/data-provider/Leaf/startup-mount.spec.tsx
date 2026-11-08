@@ -74,6 +74,7 @@ test('a consumer mounting during startup key import does not retire authenticate
     expect(read).toHaveBeenCalledTimes(1);
     await act(async () => {
       release.resolve();
+      await restoration;
     });
     const outcome = await restoration;
     expect(outcome).toHaveProperty('snapshot.accountId', 'A');
