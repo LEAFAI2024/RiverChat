@@ -47,6 +47,21 @@ it('does not load a saved Agent for other conversations', async () => {
   expect(load).not.toHaveBeenCalled();
 });
 
+it('keeps the existing Master behavior while no Agent has been configured', async () => {
+  const load = jest.fn(async () => saved);
+  const authorize = jest.fn(async () => true);
+  expect(
+    await resolveLeafMasterAgent(base, {
+      isMaster: true,
+      configuredAgentId: null,
+      authorize,
+      load,
+    }),
+  ).toBe(base);
+  expect(load).not.toHaveBeenCalled();
+  expect(authorize).not.toHaveBeenCalled();
+});
+
 it('does not hide a missing configured Agent', async () => {
   await expect(
     resolveLeafMasterAgent(base, {
