@@ -58,9 +58,10 @@ integration('WhatsApp search: real isolated PostgreSQL and synthetic-auth HTTP',
     fromMe: false,
     text: 'Synthetic isolated search fixture',
   });
-  const matching = Array.from({ length: 65 }, (_, index) =>
-    message(`match-${String(index).padStart(3, '0')}@g.us`, `Needle 中文 ${index}`),
-  );
+  const matching = Array.from({ length: 65 }, (_, index) => ({
+    ...message(`match-${String(index).padStart(3, '0')}@g.us`, `Needle 中文 ${index}`),
+    text: 'BodyPageOnly',
+  }));
   const distractors = Array.from({ length: 65 }, (_, index) =>
     message(
       `newer-${String(index).padStart(3, '0')}@g.us`,
@@ -156,6 +157,21 @@ integration('WhatsApp search: real isolated PostgreSQL and synthetic-auth HTTP',
     await seedLegacyChats(primary, [...distractors, ...matching, ...special]);
     await seedLegacyChats(primary, [
       { ...message('renamed@g.us', 'CurrentTitle', '2026-10-06T12:00:00.000Z'), id: 'rename' },
+      {
+        ...message('body-only@g.us', 'Maintenance', '2026-10-06T09:00:00.000Z'),
+        text: '水管漏水 LeakBodyOnly 50%_done',
+      },
+      {
+        ...message('body-only@g.us', 'Maintenance', '2026-10-06T09:01:00.000Z'),
+        id: 'newer-body',
+        text: 'Latest unrelated message',
+      },
+      {
+        ...message('caption-only@g.us', 'Photo discussion'),
+        media: { type: 'image', caption: '天花板滲水 CaptionOnly' },
+      },
+      { ...message('removed@g.us', 'RemovedTitle'), text: 'DeletedBodyOnly' },
+      { ...message('foreign-body@g.us', 'Local discussion'), text: 'Unrelated local content' },
     ]);
     await pool.query(
       `UPDATE leaf_whatsapp.messages SET removed=true,payload=NULL,source_timestamp=NULL
@@ -163,6 +179,13 @@ integration('WhatsApp search: real isolated PostgreSQL and synthetic-auth HTTP',
          AND chat_id='removed@g.us' AND message_id='synthetic-message-removed@g.us'`,
       [primary.tenantId, primary.riverUserId, primary.accountId],
     );
+    await seedLegacyChats(primary, [
+      {
+        ...message('removed@g.us', 'Retained discussion', '2026-10-06T09:00:00.000Z'),
+        id: 'retained-after-removal',
+        text: 'Unrelated retained message',
+      },
+    ]);
     for (const binding of [sibling, otherUser, otherTenant]) {
       await seedLegacyChats(binding, [
         ...Array.from({ length: 60 }, (_, index) =>
@@ -173,6 +196,7 @@ integration('WhatsApp search: real isolated PostgreSQL and synthetic-auth HTTP',
           ),
         ),
         message('foreign-secret@g.us', `Private ${binding.accountId}`),
+        { ...message('foreign-body@g.us', 'Private body'), text: 'ForeignBodyOnly' },
       ]);
     }
     app = express();
@@ -264,6 +288,42 @@ integration('WhatsApp search: real isolated PostgreSQL and synthetic-auth HTTP',
   });
 
   test.each([
+    ['水管漏水', 'body-only@g.us'],
+    ['leakbodyonly', 'body-only@g.us'],
+    ['天花板滲水', 'caption-only@g.us'],
+    ['captiononly', 'caption-only@g.us'],
+    ['50%_done', 'body-only@g.us'],
+  ])('finds captured message text or captions, including older messages: %s', async (term, id) => {
+    expect(ids(await read(term))).toContain(id);
+    const response = await http(`search=${encodeURIComponent(term)}`);
+    expect(response.status).toBe(200);
+    expect(ids(response.body)).toContain(id);
+  });
+
+  test('does not return removed content or message matches from another account, user or tenant', async () => {
+    expect(ids(await read('DeletedBodyOnly'))).toEqual([]);
+    expect(ids(await read('ForeignBodyOnly'))).toEqual([]);
+    expect(ids(await read('ForeignBodyOnly', undefined, sibling))).toEqual(['foreign-body@g.us']);
+  });
+
+  test('paginates message-content matches without gaps or duplicate conversations', async () => {
+    const first = await read('BodyPageOnly');
+    const second = await read('BodyPageOnly', requireCursor(first));
+    expect(ids(first)).toEqual(expectedMatches.slice(0, 50));
+    expect(ids(second)).toEqual(expectedMatches.slice(50));
+    expect(second.nextCursor).toBeNull();
+  });
+
+  test('also finds message-content matches through the preferred chat endpoint', async () => {
+    const response = await request(app)
+      .get(`${route()}/preferred?search=LeakBodyOnly`)
+      .set('x-synthetic-search-tenant', primary.tenantId)
+      .set('x-synthetic-search-user', primary.riverUserId);
+    expect(response.status).toBe(200);
+    expect(ids(response.body)).toEqual(['body-only@g.us']);
+  });
+
+  test.each([
     ['mIxEd CaSe', 'mixed-title@g.us'],
     ['prefix-mixed-id', 'PREFIX-MiXeD-ID@s.whatsapp.net'],
     ['中文', 'match-064@g.us'],
@@ -297,7 +357,11 @@ integration('WhatsApp search: real isolated PostgreSQL and synthetic-auth HTTP',
   test.each(['%', '_', '%_'])(
     'treats SQL LIKE wildcard %s literally in title and chat ID',
     async (term) => {
-      expect(ids(await read(term))).toEqual(['literal-title@g.us', 'identifier%_tag@g.us']);
+      expect(ids(await read(term))).toEqual([
+        'literal-title@g.us',
+        'identifier%_tag@g.us',
+        'body-only@g.us',
+      ]);
     },
   );
 

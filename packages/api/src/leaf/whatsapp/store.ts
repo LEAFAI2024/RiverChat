@@ -1087,7 +1087,13 @@ export class WhatsAppStore {
     const phone = /^[+\d\s().-]+$/.test(term) ? term.replace(/\D/g, '') : '';
     const currentNameSearch = binding !== undefined && term.length > 0 && kind !== 'group';
     const searchScope = term
-      ? [...values, 'search', term, ...(currentNameSearch ? ['current_contact_names_v1'] : [])]
+      ? [
+          ...values,
+          'search',
+          term,
+          'message_content_v1',
+          ...(currentNameSearch ? ['current_contact_names_v1'] : []),
+        ]
       : values;
     const filterScope = kind === 'all' ? searchScope : [...searchScope, 'filter', kind];
     const scope = cursorScope(
@@ -1130,7 +1136,14 @@ export class WhatsAppStore {
           OR (c.chat_id ~ '^[0-9]+@lid$' AND lower(c.chat_id)=lower($6))
           OR (c.chat_id !~ '^[0-9]+@lid$' AND strpos(lower(c.chat_id),lower($6)) > 0)
           OR ($7::text <> '' AND c.chat_id ~ '^[0-9]+@s[.]whatsapp[.]net$'
-            AND strpos(split_part(c.chat_id,'@',1),$7) > 0))
+            AND strpos(split_part(c.chat_id,'@',1),$7) > 0)
+          OR EXISTS (
+            SELECT 1 FROM leaf_whatsapp.messages searched
+            WHERE searched.tenant_id=c.tenant_id AND searched.river_user_id=c.river_user_id
+              AND searched.account_id=c.account_id AND searched.chat_id=c.chat_id
+              AND NOT searched.removed
+              AND (strpos(lower(searched.payload->>'text'),lower($6)) > 0
+                OR strpos(lower(searched.payload->'media'->>'caption'),lower($6)) > 0)))
         ${
           includePreferences
             ? `AND (NOT $9::boolean OR (a.source_cursor >= 0 AND unread.count > 0))
