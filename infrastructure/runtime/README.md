@@ -158,6 +158,17 @@ digest, not the mutable build tag. Build the administration image from its
 documented pinned upstream revision and patch; its permissions contract must
 be tested against the same API before activation.
 
+For a release-candidate build using the dedicated BuildKit/export workflow,
+invoke `python scripts/build-clean-image.py --help` for the required commit,
+unique candidate tag, pinned input images and receipt directory. The helper
+performs preflight unless `--build` is explicitly supplied. On failure it
+independently checks and removes only an unreferenced candidate bearing that
+run's builder label; its receipt records candidate and builder cleanup
+separately. An incomplete cleanup remains a failure for the operator to
+resolve. This helper is a separate entry point: `docker-build.sh` above does
+not invoke it and may use an existing image tag, which must not be removed
+merely because a build failed.
+
 ## Private configuration
 
 Prepare `private/release.env`, `private/api.env`, `private/librechat.yaml` and
