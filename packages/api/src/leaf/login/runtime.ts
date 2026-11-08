@@ -105,6 +105,7 @@ import {
 import {
   createLeafReportGenerationTool,
   isLeafReportGenerationConfigured,
+  isLeafReportGenerationTestConfigured,
 } from '../mcp/report-generation';
 import {
   workOrderAssigneeReadPermission,
@@ -1389,7 +1390,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           serviceUrl: options.env.LEAF_REPORT_GENERATION_URL,
           serviceToken: options.env.LEAF_REPORT_GENERATION_TOKEN,
         };
-        if (isLeafReportGenerationConfigured(reportConfig)) {
+        const reportConfigured = isLeafReportGenerationConfigured(reportConfig);
+        const useReportTestApi =
+          !reportConfigured &&
+          isLeafReportGenerationTestConfigured({
+            serviceUrl: options.env.LEAF_REPORT_GENERATION_URL,
+            nodeEnv: options.env.NODE_ENV,
+            enabled: options.env.LEAF_REPORT_GENERATION_TEST_HTTP === 'true',
+          });
+        if (reportConfigured || useReportTestApi) {
           const authorizeReport = async (groupId: string) => {
             await ready;
             await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
@@ -1406,6 +1415,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             reportConfig.serviceToken,
             authorizeReport,
             undefined,
+            useReportTestApi ? { allowInsecureTestApi: true } : undefined,
           );
           assistantTools.push(reportTool);
           capabilityResolvers.set(reportGenerationCapabilityId, async (groupId) => {

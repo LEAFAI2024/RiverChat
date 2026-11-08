@@ -75,6 +75,21 @@ const jobStatus = z.object({
     .nullish(),
 });
 
+const testJobCreation = z.object({
+  job_id: z.string().uuid(),
+  status: z.string().min(1),
+  report_type: z.enum(reportTypes),
+});
+
+const testJobStatus = z.object({
+  job_id: z.string().uuid(),
+  status: z.string().min(1),
+  report_type: z.string().optional(),
+  report_period: z.string().optional(),
+  markdown_file_url: z.string().min(1).nullish(),
+  pdf_file_url: z.string().min(1).nullish(),
+});
+
 const pollIntervalMs = 3000;
 const maxStatusReadAttempts = 3;
 const maxPollDurationMs = 310_000;
@@ -111,6 +126,26 @@ export function isLeafReportGenerationConfigured(config: {
   }
 }
 
+export function isLeafReportGenerationTestConfigured(config: {
+  serviceUrl?: string;
+  nodeEnv?: string;
+  enabled?: boolean;
+}): config is { serviceUrl: string; nodeEnv?: string; enabled: true } {
+  if (
+    !config.serviceUrl ||
+    config.enabled !== true ||
+    !['development', 'test'].includes(config.nodeEnv ?? '')
+  ) {
+    return false;
+  }
+  try {
+    reportTestServiceOrigin(config.serviceUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function reportServiceOrigin(value: string): URL {
   let url: URL;
   try {
@@ -120,6 +155,28 @@ function reportServiceOrigin(value: string): URL {
   }
   if (
     url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.pathname !== '/' ||
+    url.search ||
+    url.hash
+  ) {
+    throw new ReportGenerationError('REPORT_API_URL_INVALID');
+  }
+  return url;
+}
+
+function reportTestServiceOrigin(value: string): URL {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new ReportGenerationError('REPORT_API_URL_INVALID');
+  }
+  if (
+    url.protocol !== 'http:' ||
+    url.hostname !== '54.218.143.104' ||
+    url.port !== '8081' ||
     url.username ||
     url.password ||
     url.pathname !== '/' ||
@@ -185,6 +242,30 @@ function artifactUrl(
   return resolved.toString();
 }
 
+function testArtifactUrl(origin: URL, value: string, jobId: string, format: 'md' | 'pdf'): string {
+  let resolved: URL;
+  try {
+    resolved = new URL(value, origin);
+  } catch {
+    throw new ReportGenerationError('REPORT_ARTIFACT_URL_INVALID');
+  }
+  if (
+    resolved.origin !== origin.origin ||
+    resolved.username ||
+    resolved.password ||
+    resolved.pathname !== `/report-generation/jobs/${jobId}/file` ||
+    resolved.searchParams.get('format') !== format ||
+    [...resolved.searchParams.keys()].some((key) => !['format', 'download'].includes(key)) ||
+    resolved.searchParams.getAll('format').length !== 1 ||
+    resolved.searchParams.getAll('download').length > 1 ||
+    (resolved.searchParams.has('download') &&
+      !['0', '1'].includes(resolved.searchParams.get('download') ?? ''))
+  ) {
+    throw new ReportGenerationError('REPORT_ARTIFACT_URL_INVALID');
+  }
+  return resolved.toString();
+}
+
 async function readMarkdown(response: Response): Promise<string> {
   if (!response.body) throw new ReportGenerationError('REPORT_MARKDOWN_FETCH_FAILED');
   const reader = response.body.getReader();
@@ -219,12 +300,14 @@ export function createLeafReportGenerationTool(
   serviceToken: string | undefined,
   authorizeGroup: (groupId: string) => Promise<void>,
   fetchImpl: typeof fetch = fetch,
+  options: { allowInsecureTestApi?: boolean } = {},
 ): DynamicStructuredTool {
-  const origin = reportServiceOrigin(serviceUrl);
-  if (!serviceToken || serviceToken.trim().length < 32)
+  const testApi = options.allowInsecureTestApi === true;
+  const origin = testApi ? reportTestServiceOrigin(serviceUrl) : reportServiceOrigin(serviceUrl);
+  if (!testApi && (!serviceToken || serviceToken.trim().length < 32))
     throw new ReportGenerationError('REPORT_API_TOKEN_NOT_CONFIGURED');
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${serviceToken}`,
+    ...(testApi ? {} : { Authorization: `Bearer ${serviceToken}` }),
     Accept: 'application/json',
   };
 
@@ -234,6 +317,9 @@ export function createLeafReportGenerationTool(
       'Generate a source report for an authorized Group using inclusive ISO dates (YYYY-MM-DD) and an explicit report type.',
       'Use ai_manager_daily_operations_report for daily reports and ai_manager_weekly_operations_report for weekly reports.',
       'Hillcrest monthly reports are limited to Group 764 and an exact calendar month; choose either hillcrest_monthly_management_summary or hillcrest_monthly_complete_operations_report.',
+      ...(testApi
+        ? ['The test-console selects the report type from the requested dates; a mismatched source type is rejected.']
+        : []),
       'Returns Markdown and the API-provided PDF and Markdown links.',
     ].join(' '),
     schema: reportInput,
@@ -244,26 +330,36 @@ export function createLeafReportGenerationTool(
         return JSON.stringify({ success: false, code: 'REPORT_ACCESS_DENIED' });
       }
 
-      let created: z.infer<typeof jobCreation>;
+      let created: z.infer<typeof jobCreation> | z.infer<typeof testJobCreation>;
       try {
-        const response = await fetchImpl(new URL('/report-jobs', origin), {
-          method: 'POST',
-          redirect: 'error',
-          signal: AbortSignal.timeout(15_000),
-          headers: { ...headers, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id_group: groupId,
-            date_from: dateFrom,
-            date_to: dateTo,
-            report_type: reportType,
-            callback_enabled: false,
-            options: { disable_s3: true },
-          }),
-        });
+        const response = await fetchImpl(
+          new URL(testApi ? '/report-generation/jobs' : '/report-jobs', origin),
+          {
+            method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(15_000),
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify(
+              testApi
+                ? { id_group: Number(groupId), date_from: dateFrom, date_to: dateTo }
+                : {
+                    id_group: groupId,
+                    date_from: dateFrom,
+                    date_to: dateTo,
+                    report_type: reportType,
+                    callback_enabled: false,
+                    options: { disable_s3: true },
+                  },
+            ),
+          },
+        );
         const payload = await responseJson(response);
-        created = jobCreation.parse(payload);
-        if (created.id_group !== groupId) {
+        created = testApi ? testJobCreation.parse(payload) : jobCreation.parse(payload);
+        if (!testApi && (created as z.infer<typeof jobCreation>).id_group !== groupId) {
           throw new ReportGenerationError('REPORT_GROUP_ID_MISMATCH');
+        }
+        if (testApi && (created as z.infer<typeof testJobCreation>).report_type !== reportType) {
+          throw new ReportGenerationError('REPORT_TYPE_MISMATCH');
         }
       } catch (error) {
         return JSON.stringify({
@@ -273,13 +369,16 @@ export function createLeafReportGenerationTool(
       }
 
       const deadline = Date.now() + maxPollDurationMs;
-      let status: z.infer<typeof jobStatus> | undefined;
+      let status: z.infer<typeof jobStatus> | z.infer<typeof testJobStatus> | undefined;
       let statusReadFailures = 0;
       while (Date.now() < deadline) {
         try {
           const response = await fetchImpl(
             new URL(
-              `/report-jobs/${encodeURIComponent(created.job_id)}?id_group=${encodeURIComponent(groupId)}`,
+              testApi
+                ? `/report-generation/jobs/${encodeURIComponent(created.job_id)}`
+                : `/report-jobs/${encodeURIComponent(created.job_id)}` +
+                  `?id_group=${encodeURIComponent(groupId)}`,
               origin,
             ),
             {
@@ -290,11 +389,11 @@ export function createLeafReportGenerationTool(
             },
           );
           const payload = await responseJson(response);
-          const receivedStatus = jobStatus.parse(payload);
+          const receivedStatus = testApi ? testJobStatus.parse(payload) : jobStatus.parse(payload);
           if (receivedStatus.job_id !== created.job_id) {
             throw new ReportGenerationError('REPORT_JOB_ID_MISMATCH');
           }
-          if (receivedStatus.id_group !== groupId) {
+          if (!testApi && (receivedStatus as z.infer<typeof jobStatus>).id_group !== groupId) {
             throw new ReportGenerationError('REPORT_GROUP_ID_MISMATCH');
           }
           status = receivedStatus;
@@ -329,7 +428,11 @@ export function createLeafReportGenerationTool(
         await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
       }
 
-      if (!status || status.status !== 'succeeded' || !status.artifact_urls) {
+      if (
+        !status ||
+        status.status !== 'succeeded' ||
+        (!testApi && !('artifact_urls' in status && status.artifact_urls))
+      ) {
         return JSON.stringify({
           success: false,
           jobId: created.job_id,
@@ -344,24 +447,47 @@ export function createLeafReportGenerationTool(
       let markdownUrl: string;
       let pdfUrl: string;
       try {
-        const signedArtifacts = status.artifact_urls;
-        if (!signedArtifacts?.markdown || !signedArtifacts.pdf) {
-          throw new ReportGenerationError('REPORT_ARTIFACTS_UNAVAILABLE');
+        if (testApi) {
+          const sourceStatus = status as z.infer<typeof testJobStatus>;
+          if (!sourceStatus.markdown_file_url || !sourceStatus.pdf_file_url) {
+            throw new ReportGenerationError('REPORT_ARTIFACTS_UNAVAILABLE');
+          }
+          markdownUrl = testArtifactUrl(
+            origin,
+            sourceStatus.markdown_file_url,
+            created.job_id,
+            'md',
+          );
+          pdfUrl = testArtifactUrl(origin, sourceStatus.pdf_file_url, created.job_id, 'pdf');
+        } else {
+          const sourceStatus = status as z.infer<typeof jobStatus>;
+          const signedArtifacts = sourceStatus.artifact_urls;
+          if (!signedArtifacts?.markdown || !signedArtifacts.pdf) {
+            throw new ReportGenerationError('REPORT_ARTIFACTS_UNAVAILABLE');
+          }
+          markdownUrl = artifactUrl(
+            origin,
+            signedArtifacts.markdown,
+            created.job_id,
+            groupId,
+            'markdown',
+          );
+          pdfUrl = artifactUrl(origin, signedArtifacts.pdf, created.job_id, groupId, 'pdf');
         }
-        markdownUrl = artifactUrl(
-          origin,
-          signedArtifacts.markdown,
-          created.job_id,
-          groupId,
-          'markdown',
-        );
-        pdfUrl = artifactUrl(origin, signedArtifacts.pdf, created.job_id, groupId, 'pdf');
       } catch (error) {
         return JSON.stringify({
           success: false,
           jobId: created.job_id,
           status: status.status,
           code: error instanceof ReportGenerationError ? error.code : 'REPORT_ARTIFACT_URL_INVALID',
+        });
+      }
+
+      if (testApi && status.report_type && status.report_type !== reportType) {
+        return JSON.stringify({
+          success: false,
+          jobId: created.job_id,
+          code: 'REPORT_TYPE_MISMATCH',
         });
       }
 
@@ -385,7 +511,12 @@ export function createLeafReportGenerationTool(
           success: true,
           jobId: created.job_id,
           status: status.status,
-          reportType: status.report_type,
+          reportType: testApi
+            ? (created as z.infer<typeof testJobCreation>).report_type
+            : status.report_type,
+          reportPeriod: testApi
+            ? (status as z.infer<typeof testJobStatus>).report_period
+            : undefined,
           dateFrom,
           dateTo,
           markdown,

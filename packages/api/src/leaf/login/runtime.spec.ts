@@ -229,6 +229,8 @@ async function createWorkRuntimeFixture(
     companyRefreshResult?: 'completed' | 'partial' | 'failed' | 'skipped';
     companyRefreshError?: Error;
     workSourceEnabled?: boolean;
+    reportTestHttpEnabled?: boolean;
+    nodeEnv?: string;
     hubDiscovery?: {
       workOrderReadAllowed: boolean;
       reportConfigured?: boolean;
@@ -476,7 +478,9 @@ async function createWorkRuntimeFixture(
     ...(options.workSourceEnabled === false
       ? {}
       : { LEAF_WORK_MCP_URL: 'https://example.invalid/pms/mcp/ai-tools' }),
-    ...(options.hubDiscovery?.reportConfigured || options.hubDiscovery?.categoryConfigured
+    ...(options.hubDiscovery?.reportConfigured ||
+    options.hubDiscovery?.categoryConfigured ||
+    options.reportTestHttpEnabled
       ? {
           LEAF_ALL_MCP_TOOLS: 'true',
           ...(options.hubDiscovery?.reportConfigured
@@ -485,6 +489,13 @@ async function createWorkRuntimeFixture(
                 LEAF_REPORT_GENERATION_TOKEN: 'unit-test-report-token-longer-than-32',
               }
             : {}),
+        }
+      : {}),
+    ...(options.reportTestHttpEnabled
+      ? {
+          LEAF_REPORT_GENERATION_URL: 'http://54.218.143.104:8081',
+          LEAF_REPORT_GENERATION_TEST_HTTP: 'true',
+          NODE_ENV: options.nodeEnv ?? 'test',
         }
       : {}),
     ...(options.wikiSyncEnabled ? { AI_SOP_MCP_TOKEN: 'unit-test-wiki-token' } : {}),
@@ -605,6 +616,47 @@ async function createWorkRuntimeFixture(
     workPushBootstrap,
   };
 }
+
+describe('report generation test-console runtime configuration', () => {
+  it('registers the explicit test adapter in the Capability Hub and still checks Group scope', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      workSourceEnabled: false,
+      reportTestHttpEnabled: true,
+      nodeEnv: 'test',
+    });
+    try {
+      const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
+      const reportTool = tools.find(({ name }) => name === 'leaf_generate_report');
+      expect(reportTool).toBeDefined();
+
+      const result = JSON.parse(
+        await reportTool!.invoke({
+          groupId: '902',
+          dateFrom: '2026-11-02',
+          dateTo: '2026-11-08',
+          reportType: 'ai_manager_weekly_operations_report',
+        }),
+      );
+      expect(result).toEqual({ success: false, code: 'REPORT_ACCESS_DENIED' });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('does not register the test-console adapter for production runtime', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      workSourceEnabled: false,
+      reportTestHttpEnabled: true,
+      nodeEnv: 'production',
+    });
+    try {
+      const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
+      expect(tools.some(({ name }) => name === 'leaf_generate_report')).toBe(false);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+});
 
 describe('Nextcloud Files project access', () => {
   it('binds the request to the LEAF session and verifies current access', async () => {
