@@ -1,7 +1,13 @@
 import axios from 'axios';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { beginLeafSession, lockActiveLeafSession } from '../../../../data-provider/Leaf/session';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  beginLeafSession,
+  captureLeafSession,
+  lockActiveLeafSession,
+} from '../../../../data-provider/Leaf/session';
 import EmailSearch from './EmailSearch';
 
 jest.mock('../../../../hooks/useLocalize', () => ({
@@ -10,6 +16,136 @@ jest.mock('../../../../hooks/useLocalize', () => ({
 }));
 
 const mailboxId = 'a'.repeat(24);
+const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(
+  HTMLElement.prototype,
+  'scrollIntoView',
+);
+beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: jest.fn(),
+  });
+});
+afterAll(() => {
+  if (scrollIntoViewDescriptor) {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scrollIntoViewDescriptor);
+  } else {
+    Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+  }
+});
+const otherMailboxId = 'b'.repeat(24);
+const mailbox = (id: string, emailAddress: string) => ({
+  id,
+  emailAddress,
+  active: true,
+  revision: 1,
+});
+const searchResponse = (subject: string) => ({
+  data: {
+    data: {
+      messages: [{ uid: '42', subject, from: 'sender@example.test', date: '' }],
+      truncated: false,
+    },
+  },
+});
+
+function mountSearch() {
+  beginLeafSession('user-1');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <EmailSearch userId="user-1" query="維修" />
+    </QueryClientProvider>,
+  );
+  return {
+    client,
+    view,
+    cleanup: () => {
+      view.unmount();
+      client.clear();
+      lockActiveLeafSession();
+    },
+  };
+}
+
+async function chooseMailbox(emailAddress: string) {
+  const user = userEvent.setup();
+  const picker = await screen.findByRole('combobox', { name: 'com_ui_leaf_search_email_mailbox' });
+  await waitFor(() => expect(picker).toBeEnabled());
+  fireEvent.keyDown(picker, { key: 'ArrowDown' });
+  await user.click(await screen.findByRole('option', { name: emailAddress }));
+}
+
+it('requires an explicit choice when a selected mailbox disappears instead of searching another mailbox', async () => {
+  const a = mailbox(mailboxId, 'first@example.test');
+  const b = mailbox(otherMailboxId, 'second@example.test');
+  jest.spyOn(axios, 'get').mockResolvedValue({ data: { mailboxes: [a, b] } });
+  const post = jest
+    .spyOn(axios, 'post')
+    .mockResolvedValueOnce({ data: { data: { folders: ['INBOX'] } } })
+    .mockResolvedValueOnce(searchResponse('First mailbox result'))
+    .mockResolvedValueOnce({ data: { data: { folders: ['INBOX'] } } })
+    .mockResolvedValueOnce(searchResponse('Second mailbox result'));
+  const { client, cleanup } = mountSearch();
+  try {
+    await chooseMailbox(a.emailAddress);
+    expect(await screen.findByText('First mailbox result')).toBeVisible();
+    const { generation } = captureLeafSession('user-1');
+    await act(async () => {
+      client.setQueryData(
+        [QueryKeys.leafPrivateEmailSearch, 'user-1', generation, 'mailboxes'],
+        [b],
+      );
+    });
+    await waitFor(() => expect(screen.queryByText('First mailbox result')).not.toBeInTheDocument());
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(
+      screen.getByRole('combobox', { name: 'com_ui_leaf_search_email_mailbox' }),
+    ).toHaveTextContent('com_ui_leaf_search_email_mailbox');
+    await chooseMailbox(b.emailAddress);
+    expect(await screen.findByText('Second mailbox result')).toBeVisible();
+    expect(post).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.any(String),
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'X-Leaf-Private-Mailbox-Id': otherMailboxId }),
+      }),
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+it('does not display a late result from the previous mailbox after switching accounts', async () => {
+  const a = mailbox(mailboxId, 'first@example.test');
+  const b = mailbox(otherMailboxId, 'second@example.test');
+  jest.spyOn(axios, 'get').mockResolvedValue({ data: { mailboxes: [a, b] } });
+  let completeFirst!: (response: ReturnType<typeof searchResponse>) => void;
+  const post = jest
+    .spyOn(axios, 'post')
+    .mockResolvedValueOnce({ data: { data: { folders: ['INBOX'] } } })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          completeFirst = resolve;
+        }),
+    )
+    .mockResolvedValueOnce({ data: { data: { folders: ['INBOX'] } } })
+    .mockResolvedValueOnce(searchResponse('Current mailbox result'));
+  const { cleanup } = mountSearch();
+  try {
+    await chooseMailbox(a.emailAddress);
+    await screen.findByText('com_ui_loading');
+    expect(post).toHaveBeenCalledTimes(2);
+    await chooseMailbox(b.emailAddress);
+    expect(await screen.findByText('Current mailbox result')).toBeVisible();
+    await act(async () => completeFirst(searchResponse('Retired mailbox result')));
+    expect(screen.queryByText('Retired mailbox result')).not.toBeInTheDocument();
+    expect(screen.getByText('Current mailbox result')).toBeVisible();
+  } finally {
+    cleanup();
+  }
+});
 
 it('searches the authorized folder in UTF-8 and retires results when the session locks', async () => {
   beginLeafSession('user-1');

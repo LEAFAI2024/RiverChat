@@ -80,10 +80,11 @@ function MailboxSearch({
     ({ signal }) => guarded(() => listPrivateEmailSearchMailboxes(signal)),
     options,
   );
-  const mailbox = mailboxes.isError
-    ? undefined
-    : (mailboxes.data?.find((entry) => entry.id === mailboxChoice) ??
-      (mailboxes.data?.length === 1 ? mailboxes.data[0] : undefined));
+  const soleMailbox = mailboxes.data?.length === 1 ? mailboxes.data[0] : undefined;
+  const selectedMailbox = mailboxChoice
+    ? mailboxes.data?.find((entry) => entry.id === mailboxChoice)
+    : soleMailbox;
+  const mailbox = mailboxes.isError ? undefined : selectedMailbox;
   const folders = useQuery(
     [...key, 'folders', mailbox?.id, mailbox?.revision],
     ({ signal }) => {
