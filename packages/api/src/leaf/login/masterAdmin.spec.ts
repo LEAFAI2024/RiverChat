@@ -6,14 +6,33 @@ describe('Master Agent management settings', () => {
   const read = jest.fn();
   const save = jest.fn();
   const canConfigureAgent = jest.fn();
+  const canManageSettings = jest.fn();
   const reportFailure = jest.fn();
   const app = express();
   app.use(express.json());
-  const handlers = createMasterAdminHandlers({ read, save, canConfigureAgent, reportFailure });
+  const handlers = createMasterAdminHandlers({
+    read,
+    save,
+    canConfigureAgent,
+    canManageSettings,
+    reportFailure,
+  });
   app.get('/master', handlers.read);
   app.put('/master', handlers.save);
 
-  beforeEach(() => jest.resetAllMocks());
+  beforeEach(() => {
+    jest.resetAllMocks();
+    canManageSettings.mockReturnValue(true);
+  });
+
+  it('does not expose or change Master settings outside the authorized deployment', async () => {
+    canManageSettings.mockReturnValue(false);
+    expect((await request(app).get('/master')).status).toBe(403);
+    expect((await request(app).put('/master').send({ agentId: 'agent_master' })).status).toBe(403);
+    expect(read).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(canConfigureAgent).not.toHaveBeenCalled();
+  });
 
   it('reads the configured identity without caching it', async () => {
     read.mockResolvedValueOnce('agent_master');

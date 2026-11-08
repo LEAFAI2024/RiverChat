@@ -6,6 +6,7 @@ const bodySchema = z.object({ agentId: z.string().trim().min(1).max(256) }).stri
 export interface MasterAdminDependencies {
   read: () => Promise<string | null>;
   save: (agentId: string) => Promise<void>;
+  canManageSettings: (req: Request) => boolean;
   canConfigureAgent: (req: Request, agentId: string) => Promise<boolean>;
   reportFailure: () => void;
 }
@@ -16,8 +17,12 @@ export function createMasterAdminHandlers(deps: MasterAdminDependencies): {
   save: RequestHandler;
 } {
   return {
-    read: async (_req, res) => {
+    read: async (req, res) => {
       try {
+        if (!deps.canManageSettings(req)) {
+          res.sendStatus(403);
+          return;
+        }
         res.set('Cache-Control', 'private, no-store');
         res.json({ agentId: await deps.read() });
       } catch {
@@ -32,6 +37,10 @@ export function createMasterAdminHandlers(deps: MasterAdminDependencies): {
         return;
       }
       try {
+        if (!deps.canManageSettings(req)) {
+          res.sendStatus(403);
+          return;
+        }
         if (!(await deps.canConfigureAgent(req, parsed.data.agentId))) {
           res.status(404).json({ error_code: 'MASTER_AGENT_NOT_FOUND' });
           return;

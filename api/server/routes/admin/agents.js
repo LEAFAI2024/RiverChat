@@ -56,6 +56,7 @@ const preventCaching = (_req, res, next) => {
 const masterSettings = createMasterAdminHandlers({
   read: leaf.readMasterAgentSetting,
   save: leaf.saveMasterAgentSetting,
+  canManageSettings: (req) => leaf.matchesMasterAgentTenant(req.user.tenantId),
   canConfigureAgent: async (req, id) => {
     const tenantId = req.user.tenantId ?? null;
     if (!leaf.matchesMasterAgentTenant(tenantId)) return false;
