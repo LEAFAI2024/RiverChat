@@ -10,6 +10,7 @@ import { nodePolyfills } from 'vite-plugin-node-polyfills';
 import { compression, defineAlgorithm } from 'vite-plugin-compression2';
 import type { Plugin } from 'vite';
 import { bundledThemeBoot, injectThemeCacheVersion } from './src/Providers/bootVersion.ts';
+import filexPreviews from './config/filex.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -72,6 +73,7 @@ export default defineConfig(({ command }) => ({
   envDir: '../',
   envPrefix: ['VITE_', 'SCRIPT_', 'DOMAIN_', 'ALLOW_', 'REACT_APP_THEME_'],
   plugins: [
+    filexPreviews(),
     react(),
     {
       name: 'node-polyfills-shims-resolver',
@@ -211,6 +213,7 @@ export default defineConfig(({ command }) => ({
     }),
   ],
   optimizeDeps: {
+    exclude: ['@brftech/filex-react', '@brftech/filex'],
     include: [
       'vite-plugin-node-polyfills/shims/buffer',
       'vite-plugin-node-polyfills/shims/process',

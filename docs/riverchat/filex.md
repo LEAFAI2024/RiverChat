@@ -45,6 +45,26 @@ local build or mocked endpoint test does not establish this acceptance.
 Assistant discovery/permission/schema wiring is documented separately in
 [FileX documents capabilities](capabilities/filex-documents.md).
 
+## Native preview adapter (0.59.0)
+
+`openInHost` in the published SDK covers Open, but not right-click Preview or
+Space quick-look. Those native media URLs cannot carry RiverChat's bearer header.
+`client/config/filex.mjs` extends these two entry points to the existing host-open
+flow, after the SDK's encryption guards. The authenticated host dialog retains the
+RiverChat shell; Close/Escape returns to the explorer. Space opens this dialog;
+the native quick-look arrow navigation and Space-to-close are not transferred.
+
+This is a local compatibility adapter, not an upstream hook. It transforms the
+published readable bundle at Vite serve/build time without editing node_modules
+or creating a second explorer. The exact normalized SHA-256 and two unique anchors
+are checked; a changed SDK fails the build and requires source review. Dependency
+prebundling excludes the wrapper/custom element so development uses the same adapter.
+Remove this adapter when upstream provides a supported host-preview hook.
+
+Verification: `node --test client/config/filex.test.mjs` executes the actual SDK
+entry functions, including host/native routing, encryption guards, empty selection,
+and rejection of a changed dependency. This does not replace Chrome acceptance.
+
 ## Company identity
 
 The user defines each LEAF Group/Project as one company. RiverChat tenantId is an

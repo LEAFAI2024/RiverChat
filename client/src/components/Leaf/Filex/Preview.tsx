@@ -10,6 +10,7 @@ import {
   OGDialogHeader,
   OGDialogContent,
 } from '@librechat/client';
+import type { RefObject } from 'react';
 import { useLocalize } from '~/hooks';
 
 const previewTypes = new Set([
@@ -33,9 +34,11 @@ export type FileSelection = {
 export default function Preview({
   selection,
   onClose,
+  returnFocus,
 }: {
   selection: FileSelection;
   onClose: () => void;
+  returnFocus?: RefObject<HTMLElement | null>;
 }) {
   const localize = useLocalize();
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
@@ -84,6 +87,11 @@ export default function Preview({
         className="flex h-[90vh] w-11/12 max-w-6xl flex-col overflow-hidden p-4"
         showCloseButton={false}
         aria-describedby={undefined}
+        onCloseAutoFocus={(event) => {
+          if (!returnFocus?.current?.isConnected) return;
+          event.preventDefault();
+          returnFocus.current.focus();
+        }}
       >
         <OGDialogHeader className="flex-row items-center justify-between gap-3">
           <OGDialogTitle className="min-w-0 truncate">{selection.name}</OGDialogTitle>

@@ -16,6 +16,7 @@ export default function FilexWorkspace() {
   const localize = useLocalize();
   const { user, token } = useAuthContext();
   const currentToken = useRef(token);
+  const explorerRef = useRef<HTMLElement | null>(null);
   currentToken.current = token;
   const [params] = useSearchParams();
   const [failed, setFailed] = useState(false);
@@ -193,9 +194,11 @@ export default function FilexWorkspace() {
           />
         )}
       <FileManager
+        tabIndex={-1}
         key={`${user?.id}:${groupId}:${session.data?.resourceId}:${mount}`}
         className="block min-h-0 w-full flex-1"
         ref={(element) => {
+          explorerRef.current = element;
           if (element) Object.assign(element, { config });
         }}
         onError={() => setFailed(true)}
@@ -240,7 +243,11 @@ export default function FilexWorkspace() {
         selection.userId === user?.id &&
         selection.projectId === groupId &&
         selection.resourceId === session.data?.resourceId && (
-          <Preview selection={selection} onClose={() => setSelection(null)} />
+          <Preview
+            selection={selection}
+            onClose={() => setSelection(null)}
+            returnFocus={explorerRef}
+          />
         )}
     </div>
   );
