@@ -215,6 +215,29 @@ describe('Access permissions share policy', () => {
     expect(updateResourcePermissions).not.toHaveBeenCalled();
   });
 
+  it('scopes ordinary-user role sharing to the deployment and rejects a foreign Agent', async () => {
+    leaf.agentAdminDeploymentTenant.mockReturnValue('tenant-a');
+    hasCapability.mockResolvedValue(true);
+    getAgent.mockResolvedValueOnce({ _id: resourceId }).mockResolvedValueOnce(null);
+    updateResourcePermissions.mockImplementationOnce((req, res) =>
+      res.json({ tenant: tenantStorage.getStore()?.tenantId, principal: req.body.updated[0] }),
+    );
+    const payload = { updated: [{ type: 'role', id: 'USER', accessRoleId: 'agent_viewer' }] };
+    const response = await request(app)
+      .put(`/api/permissions/${ResourceType.AGENT}/${resourceId}`)
+      .set('x-platform-admin', 'yes')
+      .send(payload);
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ tenant: 'tenant-a', principal: payload.updated[0] });
+    expect(getAgent).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant-a' }), '_id');
+    await request(app)
+      .put(`/api/permissions/${ResourceType.AGENT}/${resourceId}`)
+      .set('x-platform-admin', 'yes')
+      .send(payload)
+      .expect(404);
+    expect(updateResourcePermissions).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects a tenantless admin without platform management authority before reading the Agent', async () => {
     leaf.agentAdminDeploymentTenant.mockReturnValue('tenant-a');
     hasCapability.mockResolvedValue(false);
