@@ -281,8 +281,8 @@ function useWhatsAppPages<T extends { id: string }>(
     ready &&
     validString(accountId) &&
     (kind === 'chats' || (chatId !== undefined && validString(chatId)));
-  const current = useRef({ identity, readable });
-  current.current = { identity, readable };
+  const current = useRef({ identity, readable, live });
+  current.current = { identity, readable, live };
   const visible = useSyncExternalStore(subscribeVisibility, pageVisible);
   let url: string | undefined;
   if (kind === 'chats') url = `${accountUrl(accountId)}/chats`;
@@ -356,8 +356,7 @@ function useWhatsAppPages<T extends { id: string }>(
         next = older.nextCursor;
       }
       if (next === null) return { ...page, items: [...fresh.values()], nextCursor: null };
-      for (const item of previous.items) if (!fresh.has(item.id)) fresh.set(item.id, item);
-      return { ...page, items: [...fresh.values()], nextCursor: previous.nextCursor };
+      return { ...page, items: [...fresh.values()], nextCursor: next };
     },
     {
       ...queryOptions,
@@ -379,22 +378,43 @@ function useWhatsAppPages<T extends { id: string }>(
     // becoming live must not cancel the same captured-history request. Losing
     // a verified live connection must still abort an outstanding live poll.
   }, [queryClient, queryKey, readable, live]);
-  const { refetch, isError } = query;
+  const { refetch, fetchNextPage, isError } = query;
   useEffect(() => {
     if (live !== true || !readable || !visible || isError) return;
     const timer = window.setInterval(() => {
       if (!pageVisible() || !current.current.readable || current.current.identity !== identity)
         return;
       if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') return;
-      void refetch({
-        ...(kind === 'chats'
-          ? {}
-          : { refetchPage: (_page: WhatsAppPage<T>, index: number) => index === 0 }),
-        cancelRefetch: false,
+      const previous = queryClient.getQueryData<InfiniteData<WhatsAppPage<T>>>(queryKey);
+      const lastItem = previous?.pages.at(-1)?.items.at(-1);
+      void refetch({ cancelRefetch: false }).then((result) => {
+        const lastPage = result.data?.pages.at(-1);
+        if (kind === 'chats' || !lastItem || result.isError || !lastPage?.nextCursor) return;
+        if (
+          !pageVisible() ||
+          !current.current.readable ||
+          current.current.live !== true ||
+          current.current.identity !== identity
+        )
+          return;
+        if (result.data?.pages.some((page) => page.items.some((item) => item.id === lastItem.id)))
+          return;
+        void fetchNextPage({ cancelRefetch: false });
       });
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [live, readable, visible, isError, refetch, identity, queryClient, queryKey, kind]);
+  }, [
+    live,
+    readable,
+    visible,
+    isError,
+    refetch,
+    fetchNextPage,
+    identity,
+    queryClient,
+    queryKey,
+    kind,
+  ]);
   return { ...query, data: readable ? query.data : undefined };
 }
 

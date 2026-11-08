@@ -1,10 +1,14 @@
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { webcrypto } from 'node:crypto';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { WhatsAppChat, WhatsAppMessage, WhatsAppPage } from 'librechat-data-provider';
-import { useWhatsAppChats, useWhatsAppMessages } from '~/data-provider/Leaf/whatsapp';
+import type { ReactNode } from 'react';
+import {
+  useWhatsAppChats,
+  useWhatsAppMessages,
+  useWhatsAppTimeline,
+} from '~/data-provider/Leaf/whatsapp';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
@@ -295,7 +299,7 @@ test.each([404, 500])(
   },
 );
 
-test('burst catch-up bridges multiple fresh pages, preserves every loaded older page and original cursor', async () => {
+test('burst catch-up bridges fresh pages and refreshes loaded history using the new cursor', async () => {
   const get = jest
     .spyOn(axios, 'get')
     .mockResolvedValueOnce({ data: page([message('m4'), message('m3')], 'older-1') })
@@ -305,7 +309,8 @@ test('burst catch-up bridges multiple fresh pages, preserves every loaded older 
     .mockResolvedValueOnce({
       data: page([message('m4'), message('m3'), message('m2')], 'shifted-cursor'),
     })
-    .mockResolvedValueOnce({ data: page([message('m1'), message('m0')]) });
+    .mockResolvedValueOnce({ data: page([message('m1')], 'older-2') })
+    .mockResolvedValueOnce({ data: page([message('m0')]) });
   const { wrapper } = setup();
   const { result } = renderHook(() => useWhatsAppMessages('user-A', 'personal/a', chatId, true), {
     wrapper,
@@ -316,7 +321,7 @@ test('burst catch-up bridges multiple fresh pages, preserves every loaded older 
   });
   await waitFor(() => expect(result.current.data?.pages).toHaveLength(2));
   await tick();
-  expect(get).toHaveBeenCalledTimes(5);
+  expect(get).toHaveBeenCalledTimes(6);
   expect(result.current.data?.pages.flatMap((part) => part.items.map((item) => item.id))).toEqual([
     'm8',
     'm7',
@@ -327,12 +332,12 @@ test('burst catch-up bridges multiple fresh pages, preserves every loaded older 
     'm2',
     'm1',
   ]);
-  expect(result.current.data?.pageParams).toEqual([undefined, 'older-1']);
+  expect(result.current.data?.pageParams).toEqual([undefined, 'shifted-cursor']);
   expect(result.current.data?.pages[1].nextCursor).toBe('older-2');
   await act(async () => {
     await result.current.fetchNextPage();
   });
-  expect(get.mock.calls[5][0]).toContain('?cursor=older-2');
+  expect(get.mock.calls[6][0]).toContain('?cursor=older-2');
   await waitFor(() => expect(result.current.data?.pages).toHaveLength(3));
   expect(result.current.data?.pages.flatMap((part) => part.items.map((item) => item.id))).toEqual([
     'm8',
@@ -424,6 +429,58 @@ test.each([{ items: [] }, { items: [message('kept')] }])(
     expect(get).toHaveBeenCalledTimes(3);
   },
 );
+
+test('live timeline removes revoked messages from the head and loaded older page', async () => {
+  const entry = (id: string) => ({ kind: 'message', message: message(id) });
+  const get = jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({ data: page([entry('head-kept'), entry('head-revoked')], 'older') })
+    .mockResolvedValueOnce({ data: page([entry('tail-revoked'), entry('tail-kept')], 'more') })
+    .mockResolvedValueOnce({ data: page([entry('head-kept')], 'new-older') })
+    .mockResolvedValueOnce({ data: page([entry('tail-kept')], 'more') });
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useWhatsAppTimeline('user-A', 'personal/a', chatId, true), {
+    wrapper,
+  });
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  await act(async () => {
+    await result.current.fetchNextPage();
+  });
+  await waitFor(() => expect(result.current.data?.pages).toHaveLength(2));
+  await tick();
+  expect(result.current.data?.pages.flatMap((value) => value.items.map((item) => item.id))).toEqual(
+    ['message:head-kept', 'message:tail-kept'],
+  );
+  expect(get.mock.calls[3][0]).toContain('cursor=new-older');
+});
+
+test('new messages do not displace the oldest loaded message from the timeline', async () => {
+  const entry = (id: string) => ({ kind: 'message', message: message(id) });
+  jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({ data: page([entry('m4'), entry('m3')], 'older') })
+    .mockResolvedValueOnce({ data: page([entry('m2'), entry('m1')], 'more') })
+    .mockResolvedValueOnce({ data: page([entry('m5'), entry('m4')], 'shifted') })
+    .mockResolvedValueOnce({ data: page([entry('m3'), entry('m2')], 'shifted-more') })
+    .mockResolvedValueOnce({ data: page([entry('m1'), entry('m0')]) });
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useWhatsAppTimeline('user-A', 'personal/a', chatId, true), {
+    wrapper,
+  });
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  await act(async () => {
+    await result.current.fetchNextPage();
+  });
+  await tick();
+  await waitFor(() =>
+    expect(
+      result.current.data?.pages.flatMap((value) => value.items.map((item) => item.id)),
+    ).toContain('message:m1'),
+  );
+  expect(result.current.data?.pages.flatMap((value) => value.items.map((item) => item.id))).toEqual(
+    ['message:m5', 'message:m4', 'message:m3', 'message:m2', 'message:m1', 'message:m0'],
+  );
+});
 
 test('complete empty chat snapshot cannot resurrect an obsolete tail on later partial results', async () => {
   const get = jest

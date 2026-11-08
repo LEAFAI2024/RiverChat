@@ -64,6 +64,65 @@ afterAll(() => {
   else Reflect.deleteProperty(globalThis, 'crypto');
 });
 
+test('incoming revoke disappears from the open conversation without a page refresh', async () => {
+  const revoked = { ...messages[0], id: 'revoked-image', text: 'Synthetic incoming image' };
+  let timelineReads = 0;
+  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    const path = String(url);
+    if (path.endsWith('/features'))
+      return { data: { connections: true, dailySummary: false, manualSend: true } };
+    if (path.endsWith('/connection'))
+      return {
+        data: {
+          connection: {
+            accountId,
+            phase: 'connected',
+            desiredRunning: true,
+            verifiedConnected: true,
+          },
+        },
+      };
+    if (path.includes('/failed-sends?')) return { data: { items: [], nextCursor: null } };
+    if (path.endsWith(messagesPath)) {
+      timelineReads += 1;
+      return {
+        data: {
+          items: (timelineReads === 1 ? [revoked, messages[0]] : [messages[0]]).map((message) => ({
+            kind: 'message',
+            message,
+          })),
+          nextCursor: 'older',
+        },
+      };
+    }
+    throw new Error('UNEXPECTED_GET');
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  clients.add(client);
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <Conversation
+          userId={userId}
+          accountId={accountId}
+          live
+          chat={{ id: chatId, title: 'Chat', lastMessageAt: messages[0].timestamp, mode: null }}
+          back={() => undefined}
+        />
+      </QueryClientProvider>
+    </I18nextProvider>,
+  );
+  expect(await screen.findByText('Synthetic incoming image')).toBeInTheDocument();
+  await waitFor(
+    () => expect(screen.queryByText('Synthetic incoming image')).not.toBeInTheDocument(),
+    { timeout: 6500 },
+  );
+  expect(screen.getByText('Existing message')).toBeInTheDocument();
+});
+
 test.each([true, false])(
   'updates the selected message only when deletion is confirmed: %s',
   async (confirmed) => {
