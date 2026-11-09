@@ -53,7 +53,10 @@ it('selects a dropped file without uploading until confirmed', async () => {
   const t = mount();
   const dropZone = screen.getByText('com_ui_filex_drop_hint').parentElement!;
   fireEvent.drop(dropZone, {
-    dataTransfer: { files: [new File(['abc'], 'evidence.txt')], items: [] },
+    dataTransfer: {
+      files: [new File(['abc'], 'evidence.txt')],
+      items: [{ kind: 'file', webkitGetAsEntry: () => ({ isFile: true }) }],
+    },
   });
   expect(screen.getByText('evidence.txt')).toBeInTheDocument();
   expect(upload).not.toHaveBeenCalled();
@@ -67,12 +70,33 @@ it('rejects a dropped directory or multiple files', () => {
   fireEvent.drop(dropZone, {
     dataTransfer: {
       files: [new File(['abc'], 'folder')],
-      items: [{ webkitGetAsEntry: () => ({ isDirectory: true }) }],
+      items: [{ kind: 'file', webkitGetAsEntry: () => ({ isFile: false, isDirectory: true }) }],
     },
   });
   expect(screen.getByText('com_ui_filex_drop_invalid')).toBeInTheDocument();
   fireEvent.drop(dropZone, {
     dataTransfer: { files: [new File(['a'], 'a'), new File(['b'], 'b')], items: [] },
+  });
+  expect(screen.getByText('com_ui_filex_drop_invalid')).toBeInTheDocument();
+});
+
+it('clears selected file and completed state when reopened', async () => {
+  jest.spyOn(dataService, 'uploadFilexFile').mockResolvedValue(receipt);
+  const t = mount();
+  t.submit();
+  await screen.findByText('com_ui_filex_upload_confirmed');
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_filex_upload' }));
+  expect(screen.queryByText('com_ui_filex_upload_confirmed')).not.toBeInTheDocument();
+  expect(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'com_ui_filex_upload' }),
+  ).toBeDisabled();
+});
+
+it('rejects a drop whose file type cannot be verified', () => {
+  mount();
+  fireEvent.drop(screen.getByText('com_ui_filex_drop_hint').parentElement!, {
+    dataTransfer: { files: [new File(['a'], 'a')], items: [{ kind: 'file' }] },
   });
   expect(screen.getByText('com_ui_filex_drop_invalid')).toBeInTheDocument();
 });

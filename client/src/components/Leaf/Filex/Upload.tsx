@@ -70,7 +70,13 @@ export default function Upload({
     if (upload.isLoading) {
       setStopped(true);
       controller.current?.abort();
-    } else setOpen(false);
+    } else {
+      setOpen(false);
+      setFile(null);
+      setDropError(false);
+      setStopped(false);
+      upload.reset();
+    }
   };
   return (
     <>
@@ -100,8 +106,11 @@ export default function Upload({
               if (upload.isLoading) return;
               const files = event.dataTransfer.files;
               const items = Array.from(event.dataTransfer.items ?? []);
-              const hasDirectory = items.some((item) => item.webkitGetAsEntry?.()?.isDirectory);
-              const invalid = files.length !== 1 || hasDirectory;
+              const entry =
+                items.length === 1 && items[0].kind === 'file'
+                  ? items[0].webkitGetAsEntry?.()
+                  : null;
+              const invalid = files.length !== 1 || !entry?.isFile;
               setDropError(invalid);
               setFile(invalid ? null : files[0]);
               setStopped(false);
