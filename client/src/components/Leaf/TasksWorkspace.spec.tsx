@@ -250,6 +250,42 @@ beforeEach(() => {
   });
 });
 
+test('empty assigned-to-me results do not claim the Group has no Tasks', () => {
+  mockTasks.mockReturnValue({
+    data: {
+      tasks: [],
+      sourceCompleteness: 'complete',
+      page: { unit: 'tasks', limit: 25, offset: 0, total: 0, hasMore: false },
+    },
+    isLoading: false,
+    isError: false,
+  });
+  render(<TasksWorkspace />);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
+  expect(screen.getByText('com_ui_leaf_group_work_empty_filtered')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_leaf_tasks_assignment_unverified')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_leaf_group_work_empty')).toBeNull();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Assignment' }), {
+    target: { value: 'all' },
+  });
+  expect(screen.queryByText('com_ui_leaf_tasks_assignment_unverified')).toBeNull();
+});
+
+test('warns that assignment coverage may be incomplete even when matching Tasks exist', () => {
+  render(<TasksWorkspace />);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
+  expect(screen.getByText('Repair')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_leaf_tasks_assignment_unverified')).toBeInTheDocument();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Assignment' }), {
+    target: { value: 'all' },
+  });
+  expect(screen.queryByText('com_ui_leaf_tasks_assignment_unverified')).toBeNull();
+});
+
 test('requires explicit Group selection before listing the shared Task snapshot', () => {
   render(<TasksWorkspace />);
   expect(mockTasks).not.toHaveBeenCalled();
@@ -547,6 +583,21 @@ test('Task filter submission sends search and source status together, resets pag
   expect(mockTasks).toHaveBeenLastCalledWith('A', '764', 'valve', 0, undefined, 'mine');
 });
 
+test('Task index does not show an assignment coverage result while loading', () => {
+  mockTasks.mockReturnValue({
+    data: undefined,
+    isLoading: true,
+    isError: false,
+    refetch: jest.fn(),
+  });
+  render(<TasksWorkspace />);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: '764' },
+  });
+  expect(screen.getByText('com_ui_loading')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_leaf_tasks_assignment_unverified')).toBeNull();
+});
+
 test('Task index hides cached rows and pagination after a failed read instead of showing an authorized-looking table', () => {
   mockTasks.mockReturnValue({
     data: {
@@ -564,6 +615,7 @@ test('Task index hides cached rows and pagination after a failed read instead of
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_work_error');
   expect(screen.queryByRole('table')).toBeNull();
   expect(screen.queryByText('Repair')).toBeNull();
+  expect(screen.queryByText('com_ui_leaf_tasks_assignment_unverified')).toBeNull();
   expect(screen.queryByRole('button', { name: 'com_ui_leaf_work_next' })).toBeNull();
 });
 

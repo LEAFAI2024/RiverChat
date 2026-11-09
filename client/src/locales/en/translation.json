@@ -4571,6 +4571,8 @@
   "com_ui_leaf_group_work_coverage_unverified": "The Group snapshot is available, but complete PMS Task coverage has not been confirmed. Results are the records currently in the shared snapshot.",
   "com_ui_leaf_group_work_coverage_complete": "The latest completed sync confirms full Task coverage for this Group snapshot.",
   "com_ui_leaf_group_work_empty": "No Tasks were found in the complete Group snapshot.",
+  "com_ui_leaf_group_work_empty_filtered": "No Tasks match the current filters.",
+  "com_ui_leaf_tasks_assignment_unverified": "Assignment details may be incomplete, so some tasks assigned to you may not appear.",
   "com_ui_leaf_group_work_empty_unverified": "No Tasks are currently in the Group snapshot. Its coverage is not confirmed, so this does not establish that the Group has no Tasks.",
   "com_ui_leaf_group_tasks_index_scope": "Group-shared PMS Task snapshot. This list is not limited to your personal capture history.",
   "com_ui_leaf_group_snapshot_source": "Group-shared PMS snapshot, read {{time}}.",

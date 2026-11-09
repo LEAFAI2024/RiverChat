@@ -86,6 +86,10 @@ function TaskIndex({
   const result = useLeafSystemWorkTasks(accountId, groupId, query, offset, status, assignment);
   const attempts = useLeafWorkAttempts(accountId, groupId);
   const tasks = result.isError ? undefined : result.data?.tasks;
+  const unfilteredEmptyLabel =
+    result.data?.sourceCompleteness === 'complete'
+      ? localize('com_ui_leaf_group_work_empty')
+      : localize('com_ui_leaf_group_work_empty_unverified');
   const page = result.isError ? undefined : result.data?.page;
   const open = (task: LeafTaskEditorValue, details = false) => {
     const params = new URLSearchParams();
@@ -183,11 +187,16 @@ function TaskIndex({
           retry={() => void result.refetch()}
         />
       )}
+      {assignment === 'mine' && tasks !== undefined && (
+        <p role="status" className="text-text-secondary text-sm">
+          {localize('com_ui_leaf_tasks_assignment_unverified')}
+        </p>
+      )}
       {tasks?.length === 0 && (
         <p role="status">
-          {result.data?.sourceCompleteness === 'complete'
-            ? localize('com_ui_leaf_group_work_empty')
-            : localize('com_ui_leaf_group_work_empty_unverified')}
+          {assignment === 'mine' || query || status || offset > 0
+            ? localize('com_ui_leaf_group_work_empty_filtered')
+            : unfilteredEmptyLabel}
         </p>
       )}
       {tasks && (
