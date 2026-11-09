@@ -770,7 +770,7 @@ describe('useMessageScrolling navigation landing', () => {
 
   const harness = (
     store: ReturnType<typeof createStore>,
-    conversationId: string,
+    conversationId: string | null,
     messagesTree: TMessage[] | null,
   ) => (
     <RecoilRoot>
@@ -798,7 +798,7 @@ describe('useMessageScrolling navigation landing', () => {
     const view = render(harness(store, conversationId, messagesTree));
     return {
       ...view,
-      rerenderWith: (nextId: string, nextTree: TMessage[] | null) =>
+      rerenderWith: (nextId: string | null, nextTree: TMessage[] | null) =>
         view.rerender(harness(store, nextId, nextTree)),
     };
   }
