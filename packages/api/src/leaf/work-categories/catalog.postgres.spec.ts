@@ -9,6 +9,7 @@ import { LeafWorkCategoryCatalog } from './catalog';
 
 const databaseUrl = getIsolatedPostgresTestDatabaseURL(
   process.env.LEAF_WORK_CATEGORY_PG_DATABASE_URL,
+  '55440',
 );
 const enabled = process.env.LEAF_WORK_CATEGORY_PG_TEST === '1';
 if (enabled && !databaseUrl) throw new Error('CATEGORY_TEST_REQUIRES_ISOLATED_POSTGRES_URL');
