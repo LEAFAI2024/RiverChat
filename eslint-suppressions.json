@@ -9,7 +9,7 @@
       "count": 1
     },
     "shadcn/no-restyle": {
-      "count": 10
+      "count": 8
     }
   },
   "client/src/components/Agents/Marketplace.tsx": {

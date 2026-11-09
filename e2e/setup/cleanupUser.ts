@@ -54,7 +54,7 @@ export default async function cleanupUser(user: TUser) {
     console.log('🤖:  ✅  Found user in Database');
 
     // Delete all conversations & associated messages
-    const { deletedCount, messages } = await deleteConvos(userId, {}).catch((error) => {
+    const { deletedCount, messages } = await deleteConvos(userId.toString(), {}).catch((error) => {
       if (error instanceof Error && error.message.includes('Conversation not found')) {
         console.log('🤖:  ⚠️  No conversations found for user');
         return { deletedCount: 0, messages: { deletedCount: 0 } };
