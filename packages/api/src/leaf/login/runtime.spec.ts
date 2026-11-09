@@ -226,6 +226,7 @@ async function createWorkRuntimeFixture(
     dailySyncFailures?: string[];
     wikiReadAllowed?: boolean;
     wikiSyncEnabled?: boolean;
+    companyFormSyncGroupIds?: string[];
     companyFormSyncError?: Error;
     companyRefreshResult?: 'completed' | 'partial' | 'failed' | 'skipped';
     companyRefreshError?: Error;
@@ -310,6 +311,9 @@ async function createWorkRuntimeFixture(
           : Promise.resolve(),
       ),
   );
+  const companyFormSyncRuntimeConfig = jest.fn(async () => ({
+    config: { leafCompanyForms: { syncGroupIds: options.companyFormSyncGroupIds } },
+  }));
   const companySyncGroup = track(
     jest.spyOn(LeafCompanyFormSync.prototype, 'syncGroup').mockImplementation(async () => {
       if (options.companyRefreshError) throw options.companyRefreshError;
@@ -574,6 +578,7 @@ async function createWorkRuntimeFixture(
     invalidateNativeUser: async () => undefined,
     issueNativeSession: async () => undefined,
     getRoleByName: roleLookup as never,
+    getCompanyFormsRuntimeConfig: companyFormSyncRuntimeConfig,
     reportFailure,
   });
 
@@ -2138,16 +2143,36 @@ describe('authenticated Wiki company-data SQL access', () => {
     }
   });
 
-  it('runs the periodic Wiki mirror sync only when its credential is configured', async () => {
+  it('runs the periodic Wiki mirror sync for the configured Groups when credentialed', async () => {
     const fixture = await createWorkRuntimeFixture(() => false, {
       wikiReadAllowed: true,
       wikiSyncEnabled: true,
+      companyFormSyncGroupIds: ['764'],
       workSourceEnabled: false,
     });
     try {
       await invoke(fixture);
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(fixture.companySyncDueGroups).toHaveBeenCalled();
+      expect(fixture.runtime.getReadiness()).toBe('ready');
+      expect(fixture.reportFailure.mock.calls).toEqual([]);
+      expect(fixture.companySyncDueGroups).toHaveBeenCalledWith(['764']);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('does not run the periodic Wiki mirror sync without its credential', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      wikiReadAllowed: true,
+      companyFormSyncGroupIds: ['764'],
+      workSourceEnabled: false,
+    });
+    try {
+      await invoke(fixture);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(fixture.runtime.getReadiness()).toBe('ready');
+      expect(fixture.reportFailure.mock.calls).toEqual([]);
+      expect(fixture.companySyncDueGroups).not.toHaveBeenCalled();
     } finally {
       await fixture.dispose();
     }
