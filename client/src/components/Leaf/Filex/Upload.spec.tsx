@@ -42,33 +42,39 @@ function mount() {
     refresh,
     submit: () =>
       fireEvent.click(
-        within(screen.getByRole('region', { name: 'com_ui_filex_upload' })).getByRole('button', {
-          name: 'com_ui_filex_upload',
-        }),
+        within(screen.getByRole('dialog')).getByRole('button', { name: 'com_ui_filex_upload' }),
       ),
   };
 }
 afterEach(() => jest.restoreAllMocks());
 
-it('keeps the file input in the workspace without a modal focus or pointer lock', () => {
-  mount();
-  const region = screen.getByRole('region', { name: 'com_ui_filex_upload' });
-  expect(within(region).getByLabelText('com_ui_filex_upload_choose')).toBeEnabled();
-  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  expect(document.body.style.pointerEvents).not.toBe('none');
+it('selects a dropped file without uploading until confirmed', async () => {
+  const upload = jest.spyOn(dataService, 'uploadFilexFile').mockResolvedValue(receipt);
+  const t = mount();
+  const dropZone = screen.getByText('com_ui_filex_drop_hint').parentElement!;
+  fireEvent.drop(dropZone, {
+    dataTransfer: { files: [new File(['abc'], 'evidence.txt')], items: [] },
+  });
+  expect(screen.getByText('evidence.txt')).toBeInTheDocument();
+  expect(upload).not.toHaveBeenCalled();
+  t.submit();
+  await screen.findByText('com_ui_filex_upload_confirmed');
 });
 
-it('clears the previous selection and receipt when the upload panel is reopened', () => {
+it('rejects a dropped directory or multiple files', () => {
   mount();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
-  expect(screen.getByRole('button', { name: 'com_ui_filex_upload' })).toHaveFocus();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_filex_upload' }));
-  expect(screen.getByLabelText('com_ui_filex_upload_choose')).toHaveValue('');
-  expect(
-    within(screen.getByRole('region', { name: 'com_ui_filex_upload' })).getByRole('button', {
-      name: 'com_ui_filex_upload',
-    }),
-  ).toBeDisabled();
+  const dropZone = screen.getByText('com_ui_filex_drop_hint').parentElement!;
+  fireEvent.drop(dropZone, {
+    dataTransfer: {
+      files: [new File(['abc'], 'folder')],
+      items: [{ webkitGetAsEntry: () => ({ isDirectory: true }) }],
+    },
+  });
+  expect(screen.getByText('com_ui_filex_drop_invalid')).toBeInTheDocument();
+  fireEvent.drop(dropZone, {
+    dataTransfer: { files: [new File(['a'], 'a'), new File(['b'], 'b')], items: [] },
+  });
+  expect(screen.getByText('com_ui_filex_drop_invalid')).toBeInTheDocument();
 });
 
 it('reports completion only after the verified receipt and refreshes the original file view', async () => {

@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button } from '@librechat/client';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
+import {
+  Alert,
+  Button,
+  OGDialog,
+  OGDialogTitle,
+  OGDialogHeader,
+  OGDialogContent,
+} from '@librechat/client';
 import type { FilexNativeSession } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
 
@@ -21,10 +28,10 @@ export default function Upload({
   const localize = useLocalize();
   const client = useQueryClient();
   const controller = useRef<AbortController>();
-  const trigger = useRef<HTMLButtonElement>(null);
   const mounted = useRef(true);
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
+  const [dropError, setDropError] = useState(false);
   const [stopped, setStopped] = useState(false);
   useEffect(() => {
     mounted.current = true;
@@ -63,53 +70,61 @@ export default function Upload({
     if (upload.isLoading) {
       setStopped(true);
       controller.current?.abort();
-    } else {
-      setOpen(false);
-      setFile(null);
-      setStopped(false);
-      upload.reset();
-      trigger.current?.focus();
-    }
+    } else setOpen(false);
   };
   return (
     <>
       <div className="border-border-light flex shrink-0 justify-end border-b px-4 py-2">
-        <Button
-          ref={trigger}
-          variant="outline"
-          aria-expanded={open}
-          aria-controls="filex-upload-panel"
-          onClick={() => setOpen(true)}
-        >
+        <Button variant="outline" onClick={() => setOpen(true)}>
           {localize('com_ui_filex_upload')}
         </Button>
       </div>
-      {open && (
-        <section
-          id="filex-upload-panel"
-          aria-labelledby="filex-upload-title"
+      <OGDialog open={open} onOpenChange={(next) => (next ? setOpen(true) : close())}>
+        <OGDialogContent
+          showCloseButton={false}
           aria-describedby="filex-upload-destination"
-          className="border-border-light flex max-h-[60dvh] shrink-0 flex-col gap-4 overflow-y-auto border-b p-4"
+          className="w-11/12 max-w-lg p-5"
         >
-          <h2 id="filex-upload-title" className="text-lg font-semibold">
-            {localize('com_ui_filex_upload')}
-          </h2>
+          <OGDialogHeader>
+            <OGDialogTitle>{localize('com_ui_filex_upload')}</OGDialogTitle>
+          </OGDialogHeader>
           <p id="filex-upload-destination">
             {localize('com_ui_filex_upload_destination')}: {session.displayName}
           </p>
           <p>{localize('com_ui_filex_upload_limit', { bytes: maxUploadBytes.toLocaleString() })}</p>
-          <label className="flex flex-col gap-2">
-            {localize('com_ui_filex_upload_choose')}
-            <input
-              type="file"
-              disabled={upload.isLoading}
-              onChange={(event) => {
-                setFile(event.target.files?.[0] ?? null);
-                setStopped(false);
-                upload.reset();
-              }}
-            />
-          </label>
+          <div
+            className="border-border-medium rounded border p-3"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault();
+              if (upload.isLoading) return;
+              const files = event.dataTransfer.files;
+              const items = Array.from(event.dataTransfer.items ?? []);
+              const hasDirectory = items.some((item) => item.webkitGetAsEntry?.()?.isDirectory);
+              const invalid = files.length !== 1 || hasDirectory;
+              setDropError(invalid);
+              setFile(invalid ? null : files[0]);
+              setStopped(false);
+              upload.reset();
+            }}
+          >
+            <p>{localize('com_ui_filex_drop_hint')}</p>
+            <label className="flex flex-col gap-2">
+              {localize('com_ui_filex_upload_choose')}
+              <input
+                type="file"
+                disabled={upload.isLoading}
+                onChange={(event) => {
+                  setFile(event.target.files?.[0] ?? null);
+                  setDropError(false);
+                  setStopped(false);
+                  upload.reset();
+                }}
+              />
+            </label>
+            {file && <p>{file.name}</p>}
+            {dropError && <Alert variant="error">{localize('com_ui_filex_drop_invalid')}</Alert>}
+          </div>
           {file && file.size > maxUploadBytes && (
             <Alert variant="error">{localize('com_ui_nextcloud_file_too_large')}</Alert>
           )}
@@ -141,8 +156,8 @@ export default function Upload({
               {localize('com_ui_filex_upload')}
             </Button>
           </div>
-        </section>
-      )}
+        </OGDialogContent>
+      </OGDialog>
     </>
   );
 }

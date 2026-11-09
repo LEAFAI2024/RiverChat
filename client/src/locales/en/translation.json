@@ -5346,6 +5346,8 @@
   "com_ui_filex_upload_destination": "Upload to the project documents folder",
   "com_ui_filex_upload_limit": "Maximum file size: {{bytes}} bytes",
   "com_ui_filex_upload_choose": "Choose a document or photo",
+  "com_ui_filex_drop_hint": "Drag one file here, or choose a file below",
+  "com_ui_filex_drop_invalid": "Choose one file; folders and multiple files are not supported.",
   "com_ui_filex_upload_busy": "Uploading and confirming the stored file…",
   "com_ui_filex_upload_confirmed": "Upload confirmed. The stored file matches your selected file.",
   "com_ui_filex_upload_stop": "Stop transfer",
