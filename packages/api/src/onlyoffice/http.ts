@@ -28,6 +28,7 @@ export interface OnlyOfficeSessionRecord {
   sourceUpdatedAt: Date;
   sourceBytes: number;
   sourceFilename: string;
+  mode?: 'view' | 'edit';
   expiresAt: Date;
   state: 'open' | 'saved' | 'revoked';
   resultFileId?: string;
@@ -67,7 +68,11 @@ export interface OnlyOfficeHttpOptions {
 }
 
 const createSessionBody = z
-  .object({ fileId: z.string().min(1).max(256), conversationId: z.string().min(1).max(256) })
+  .object({
+    fileId: z.string().min(1).max(256),
+    conversationId: z.string().min(1).max(256),
+    mode: z.enum(['view', 'edit']).default('edit'),
+  })
   .strict();
 
 const callbackBody = z
@@ -213,6 +218,7 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         accessScopeId: userScope.accessScopeId,
         conversationId: body.data.conversationId,
         sourceFileId: body.data.fileId,
+        mode: body.data.mode,
         maxFileBytes: config.maxFileBytes,
         ttlSeconds: config.sessionTtlSeconds,
       });
@@ -359,6 +365,10 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
       }
       if (![2, 6].includes(claims.status) || !claims.url) {
         httpError(response, 400, 'ONLYOFFICE_CALLBACK_INVALID');
+        return;
+      }
+      if (session.mode === 'view') {
+        response.json({ error: 0 });
         return;
       }
       if (session.state !== 'open') {

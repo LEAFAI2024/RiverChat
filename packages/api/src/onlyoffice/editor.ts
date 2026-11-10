@@ -13,6 +13,7 @@ export interface OnlyOfficeEditorSession {
   documentKey: string;
   sourceFilename: string;
   expiresAt: Date;
+  mode?: 'view' | 'edit';
 }
 
 export interface CreateOnlyOfficeEditorConfigInput {
@@ -30,11 +31,11 @@ export interface OnlyOfficeEditorConfig {
     key: string;
     title: string;
     url: string;
-    permissions: { edit: true; download: true; print: true };
+    permissions: { edit: boolean; download: true; print: true };
   };
   editorConfig: {
     callbackUrl: string;
-    mode: 'edit';
+    mode: 'view' | 'edit';
     user: { id: string; name: string };
   };
   height: '100%';
@@ -86,6 +87,7 @@ export function createOnlyOfficeEditorConfig(
   }
 
   const fileType = resolveOfficeExtension(session.sourceFilename);
+  const mode = session.mode ?? 'edit';
   const unsignedConfig = {
     documentType: OFFICE_DOCUMENT_TYPES[fileType],
     document: {
@@ -93,11 +95,11 @@ export function createOnlyOfficeEditorConfig(
       key: session.documentKey,
       title: session.sourceFilename,
       url: buildSessionUrl(input.riverChatUrl, session.sessionId, 'document', session.documentKey),
-      permissions: { edit: true as const, download: true as const, print: true as const },
+      permissions: { edit: mode === 'edit', download: true as const, print: true as const },
     },
     editorConfig: {
       callbackUrl: buildSessionUrl(input.riverChatUrl, session.sessionId, 'callback'),
-      mode: 'edit' as const,
+      mode,
       user: { id: user.id, name: user.name },
     },
     height: '100%' as const,

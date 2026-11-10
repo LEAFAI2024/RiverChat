@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, ExternalLink, LoaderCircle } from 'lucide-react';
 import { Button } from '@librechat/client';
+import { Download, LoaderCircle } from 'lucide-react';
 import { useFileDownload, useCreateOnlyOfficeSession, useOnlyOfficeSession } from '~/data-provider';
-import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
-import { useLocalize } from '~/hooks';
+import { useAuthContext, useLocalize } from '~/hooks';
 
 interface OnlyOfficeEditorInstance {
   destroyEditor?: () => void;
@@ -23,6 +22,7 @@ interface OnlyOfficeEditorProps {
   fileId: string;
   conversationId: string;
   fileName: string;
+  mode: 'view' | 'edit';
 }
 
 function loadDocsApi(documentServerUrl: string): Promise<void> {
@@ -33,8 +33,8 @@ function loadDocsApi(documentServerUrl: string): Promise<void> {
       `script[data-onlyoffice-api="${source}"]`,
     );
     if (script?.dataset.loaded === 'true') {
-      reject(new Error('ONLYOFFICE_API_LOAD_FAILED'));
-      return;
+      script.remove();
+      script = null;
     }
     let shouldAppend = false;
     if (!script) {
@@ -47,9 +47,13 @@ function loadDocsApi(documentServerUrl: string): Promise<void> {
     script.addEventListener(
       'load',
       () => {
-        script!.dataset.loaded = 'true';
-        if (window.DocsAPI) resolve();
-        else reject(new Error('ONLYOFFICE_API_LOAD_FAILED'));
+        if (window.DocsAPI) {
+          script!.dataset.loaded = 'true';
+          resolve();
+        } else {
+          script?.remove();
+          reject(new Error('ONLYOFFICE_API_LOAD_FAILED'));
+        }
       },
       { once: true },
     );
@@ -69,20 +73,29 @@ export default function OnlyOfficeEditor({
   fileId,
   conversationId,
   fileName,
+  mode,
 }: OnlyOfficeEditorProps) {
   const localize = useLocalize();
-  const { useUser } = useMessagePartsHost();
-  const user = useUser();
+  const { user } = useAuthContext();
   const mountRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<OnlyOfficeEditorInstance | null>(null);
+  const sessionStartedRef = useRef(false);
   const [editorLoadFailed, setEditorLoadFailed] = useState(false);
   const createSession = useCreateOnlyOfficeSession();
-  const session = useOnlyOfficeSession(createSession.data?.sessionId);
+  const session = useOnlyOfficeSession(createSession.data?.sessionId, {
+    pollWhileOpen: mode === 'edit',
+  });
   const { refetch: downloadSavedCopy } = useFileDownload(
     user?.id ?? '',
     session.data?.resultFileId,
     { direct: false },
   );
+
+  useEffect(() => {
+    if (sessionStartedRef.current) return;
+    sessionStartedRef.current = true;
+    createSession.mutate({ fileId, conversationId, mode });
+  }, [conversationId, createSession, fileId, mode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -107,10 +120,6 @@ export default function OnlyOfficeEditor({
     };
   }, [createSession.data]);
 
-  const openEditor = useCallback(() => {
-    createSession.mutate({ fileId, conversationId });
-  }, [conversationId, createSession, fileId]);
-
   const saveCopy = useCallback(async () => {
     const result = await downloadSavedCopy();
     if (!result.data) return;
@@ -120,60 +129,74 @@ export default function OnlyOfficeEditor({
     anchor.click();
   }, [downloadSavedCopy, fileName, session.data?.filename]);
 
-  const sessionStarted = !!createSession.data;
-  const editorError = createSession.isError || editorLoadFailed;
+  const retry = useCallback(() => {
+    editorRef.current?.destroyEditor?.();
+    editorRef.current = null;
+    setEditorLoadFailed(false);
+    sessionStartedRef.current = true;
+    createSession.reset();
+    createSession.mutate({ fileId, conversationId, mode });
+  }, [conversationId, createSession, fileId, mode]);
+
+  if (createSession.isLoading && !createSession.data) {
+    return (
+      <div className="bg-surface-secondary flex min-h-56 flex-1 items-center justify-center gap-3 rounded-lg p-6">
+        <LoaderCircle className="text-text-secondary size-5 animate-spin" aria-hidden="true" />
+        <span className="text-text-secondary text-sm">{localize('com_ui_loading')}</span>
+      </div>
+    );
+  }
+
+  if (createSession.isError) {
+    return (
+      <div className="bg-surface-secondary flex min-h-56 flex-1 flex-col items-center justify-center gap-3 rounded-lg p-6">
+        <p className="text-text-secondary text-sm" role="alert">
+          {localize('com_ui_onlyoffice_failed')}
+        </p>
+        <Button type="button" variant="outline" onClick={retry}>
+          {localize('com_ui_retry')}
+        </Button>
+      </div>
+    );
+  }
+
+  if (!createSession.data) return null;
+
+  let statusMessage: string;
+  if (mode === 'view') {
+    statusMessage = localize('com_ui_onlyoffice_preview_mode');
+  } else if (session.data?.state === 'saved') {
+    statusMessage = localize('com_ui_onlyoffice_saved');
+  } else {
+    statusMessage = localize('com_ui_onlyoffice_save_hint');
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      {!sessionStarted ? (
-        <div className="bg-surface-secondary flex min-h-56 flex-1 flex-col items-center justify-center gap-3 rounded-lg p-6">
-          <p className="text-text-secondary text-sm">{localize('com_ui_onlyoffice_ready')}</p>
-          <Button
-            type="button"
-            onClick={openEditor}
-            disabled={createSession.isLoading}
-            className="inline-flex items-center gap-2"
-          >
-            {createSession.isLoading ? (
-              <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <ExternalLink className="size-4" aria-hidden="true" />
-            )}
-            {localize('com_ui_onlyoffice_open')}
+      <div className="flex shrink-0 items-center justify-between gap-3">
+        <p className="text-text-secondary text-sm" aria-live="polite">
+          {statusMessage}
+        </p>
+        {mode === 'edit' && session.data?.state === 'saved' && session.data.resultFileId && (
+          <Button type="button" variant="outline" size="sm" onClick={() => void saveCopy()}>
+            <Download className="mr-2 size-4" aria-hidden="true" />
+            {localize('com_ui_onlyoffice_download_copy')}
           </Button>
-          {createSession.isError && (
-            <p className="text-text-secondary text-sm" role="alert">
-              {localize('com_ui_onlyoffice_failed')}
-            </p>
-          )}
+        )}
+      </div>
+      {editorLoadFailed && (
+        <div className="flex items-center gap-3" role="alert">
+          <p className="text-text-secondary text-sm">{localize('com_ui_onlyoffice_failed')}</p>
+          <Button type="button" variant="outline" size="sm" onClick={retry}>
+            {localize('com_ui_retry')}
+          </Button>
         </div>
-      ) : (
-        <>
-          <div className="flex shrink-0 items-center justify-between gap-3">
-            <p className="text-text-secondary text-sm" aria-live="polite">
-              {session.data?.state === 'saved'
-                ? localize('com_ui_onlyoffice_saved')
-                : localize('com_ui_onlyoffice_save_hint')}
-            </p>
-            {session.data?.state === 'saved' && session.data.resultFileId && (
-              <Button type="button" variant="outline" size="sm" onClick={() => void saveCopy()}>
-                <Download className="mr-2 size-4" aria-hidden="true" />
-                {localize('com_ui_onlyoffice_download_copy')}
-              </Button>
-            )}
-          </div>
-          {editorError && (
-            <p className="text-text-secondary text-sm" role="alert">
-              {localize('com_ui_onlyoffice_failed')}
-            </p>
-          )}
-          <div
-            id={`onlyoffice-editor-${createSession.data.sessionId}`}
-            ref={mountRef}
-            className="border-border-light min-h-0 flex-1 overflow-hidden rounded-lg border"
-          />
-        </>
       )}
+      <div
+        id={`onlyoffice-editor-${createSession.data.sessionId}`}
+        ref={mountRef}
+        className="border-border-light min-h-0 flex-1 overflow-hidden rounded-lg border"
+      />
     </div>
   );
 }

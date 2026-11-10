@@ -153,6 +153,30 @@ describe('FilePreviewDialog lifecycle', () => {
     );
   });
 
+  it('opens Office previews in a separate near-fullscreen window', () => {
+    const open = jest.spyOn(window, 'open').mockReturnValue(null);
+    render(
+      <FilePreviewDialog
+        {...props}
+        fileName="report.docx"
+        fileType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        conversationId="conversation-1"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_preview' }));
+    expect(open).toHaveBeenCalledTimes(1);
+    const [rawUrl, target, features] = open.mock.calls[0];
+    const url = new URL(rawUrl as string);
+    expect(target).toBe('_blank');
+    expect(url.pathname).toBe('/office-preview');
+    expect(url.searchParams.get('fileId')).toBe('f1');
+    expect(url.searchParams.get('conversationId')).toBe('conversation-1');
+    expect(features).toContain('popup=yes');
+    expect(features).toContain('noopener');
+    open.mockRestore();
+  });
+
   it('handles pending, polling failure, retry, and empty success', () => {
     mockPreview = { file_id: 'f1', status: 'pending' };
     const view = render(<FilePreviewDialog {...props} deliveryPath="text" />);

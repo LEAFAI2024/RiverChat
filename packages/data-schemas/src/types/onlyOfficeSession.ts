@@ -1,6 +1,7 @@
 import type { Document } from 'mongoose';
 
 export type OnlyOfficeSessionState = 'open' | 'saved' | 'revoked';
+export type OnlyOfficeMode = 'view' | 'edit';
 
 export interface IOnlyOfficeSession extends Document {
   sessionId: string;
@@ -13,6 +14,7 @@ export interface IOnlyOfficeSession extends Document {
   sourceUpdatedAt: Date;
   sourceBytes: number;
   sourceFilename: string;
+  mode: OnlyOfficeMode;
   expiresAt: Date;
   state: OnlyOfficeSessionState;
   saveReceiptIds: string[];
@@ -30,6 +32,7 @@ export interface CreateOnlyOfficeSessionInput {
   accessScopeId: string;
   conversationId: string;
   sourceFileId: string;
+  mode?: OnlyOfficeMode;
   ttlSeconds: number;
   maxFileBytes: number;
 }

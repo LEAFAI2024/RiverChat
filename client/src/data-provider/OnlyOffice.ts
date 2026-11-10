@@ -14,12 +14,16 @@ export function useCreateOnlyOfficeSession() {
   });
 }
 
-export function useOnlyOfficeSession(sessionId?: string) {
+export function useOnlyOfficeSession(
+  sessionId?: string,
+  options: { pollWhileOpen?: boolean } = {},
+) {
   return useQuery({
     queryKey: [QueryKeys.onlyOfficeSession, sessionId],
     queryFn: () => getOnlyOfficeSession(sessionId ?? ''),
     enabled: !!sessionId,
-    refetchInterval: (data) => (data?.state === 'open' ? 1_500 : false),
+    refetchInterval: (data) =>
+      (options.pollWhileOpen ?? true) && data?.state === 'open' ? 1_500 : false,
     refetchOnWindowFocus: false,
     staleTime: 0,
   });
@@ -36,7 +40,7 @@ export function useOnlyOfficeEditedCopies(
     queryFn: () => getOnlyOfficeEditedCopies(sourceFileId ?? '', conversationId ?? ''),
     enabled: !!userId && !!sourceFileId && !!conversationId && (options.enabled ?? true),
     refetchInterval: options.refetchInterval ?? false,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
     refetchOnMount: 'always',
     staleTime: 0,
   });

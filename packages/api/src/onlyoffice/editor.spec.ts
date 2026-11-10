@@ -26,6 +26,7 @@ describe('createOnlyOfficeEditorConfig', () => {
 
     expect(config.documentType).toBe(documentType);
     expect(config.document.fileType).toBe(sourceFilename.split('.').pop()?.toLowerCase());
+    expect(config.document.permissions).toEqual({ edit: true, download: true, print: true });
     expect(config.document.url).toContain(
       '/api/onlyoffice/sessions/session-1/document?key=document-1',
     );
@@ -35,6 +36,23 @@ describe('createOnlyOfficeEditorConfig', () => {
     expect(jwt.verify(config.token, signingSecret, { algorithms: ['HS256'] })).toMatchObject({
       document: { key: 'document-1', title: sourceFilename },
       editorConfig: { user: { id: 'user-1', name: 'Test User' } },
+    });
+  });
+
+  it('creates a read-only document preview when the session is in view mode', () => {
+    const config = createOnlyOfficeEditorConfig({
+      session: { ...session, mode: 'view' },
+      user: { id: 'user-1', name: 'Test User' },
+      riverChatUrl: 'http://127.0.0.1:33080',
+      signingSecret,
+      now: new Date('2026-11-10T12:00:00.000Z'),
+    });
+
+    expect(config.document.permissions.edit).toBe(false);
+    expect(config.editorConfig.mode).toBe('view');
+    expect(jwt.verify(config.token, signingSecret, { algorithms: ['HS256'] })).toMatchObject({
+      document: { permissions: { edit: false } },
+      editorConfig: { mode: 'view' },
     });
   });
 

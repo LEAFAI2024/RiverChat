@@ -13,6 +13,7 @@ const onlyOfficeSessionSchema: Schema<IOnlyOfficeSession> = new Schema<IOnlyOffi
     sourceUpdatedAt: { type: Date, required: true },
     sourceBytes: { type: Number, required: true, min: 0 },
     sourceFilename: { type: String, required: true, maxlength: 255 },
+    mode: { type: String, enum: ['view', 'edit'], required: true, default: 'edit' },
     expiresAt: { type: Date, required: true },
     state: { type: String, enum: ['open', 'saved', 'revoked'], required: true, default: 'open' },
     saveReceiptIds: { type: [String], default: [] },

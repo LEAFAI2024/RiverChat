@@ -16,6 +16,7 @@ import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import FeatureAccess from '~/components/Leaf/FeatureAccess';
 import EmailPage from '~/components/Leaf/Email/Workspace';
 import AdminErrorLogs from '~/components/Admin/ErrorLogs';
+import OnlyOfficeWorkspace from './OnlyOfficeWorkspace';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import RouteErrorBoundary from './RouteErrorBoundary';
 import FilesPage from '~/components/Leaf/Filex/Page';
@@ -133,6 +134,11 @@ export const router = createBrowserRouter(
               ],
             },
             dashboardRoutes,
+            {
+              path: 'office-preview',
+              element: <OnlyOfficeWorkspace />,
+              errorElement: <RouteErrorBoundary />,
+            },
             {
               path: '/',
               element: <Root />,

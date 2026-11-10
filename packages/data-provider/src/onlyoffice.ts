@@ -41,6 +41,7 @@ export type OnlyOfficeEditedCopy = z.infer<typeof editedCopiesSchema>['files'][n
 export function createOnlyOfficeSession(input: {
   fileId: string;
   conversationId: string;
+  mode?: 'view' | 'edit';
 }): Promise<OnlyOfficeSessionResponse> {
   return request
     .post(`${apiBaseUrl()}/api/onlyoffice/sessions`, input)

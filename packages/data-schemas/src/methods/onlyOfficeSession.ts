@@ -108,6 +108,7 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
       sourceUpdatedAt: file.updatedAt,
       sourceBytes: file.bytes,
       sourceFilename: file.filename,
+      mode: input.mode ?? 'edit',
       expiresAt: new Date(now.getTime() + input.ttlSeconds * 1000),
       state: 'open',
       saveReceiptIds: [],
