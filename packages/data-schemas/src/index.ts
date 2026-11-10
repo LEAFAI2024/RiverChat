@@ -6,6 +6,14 @@ export * from './schema';
 export * from './utils';
 export { createSocialInboxV2Methods } from './methods/socialInboxV2';
 export type { SocialInboxV2Input, SocialInboxV2Scope } from './methods/socialInboxV2';
+export { createSocialMethods } from './methods/social';
+export type {
+  SocialMethods,
+  SocialHubAddressRecord,
+  SocialIdentityRecord,
+  SocialRoomRecord,
+  SocialRoomMemberRecord,
+} from './methods/social';
 export { createPrivateMailboxModel } from './models/privateMailbox';
 export { createMailboxAddressClaimModel } from './models/mailboxAddressClaim';
 export { createMailboxWriteFenceModel } from './models/mailboxWriteFence';
