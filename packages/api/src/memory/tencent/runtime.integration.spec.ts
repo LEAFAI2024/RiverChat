@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, createMemoryCoreMethods } from '@librechat/data-schemas';
+import type { MemoryCoreRuntimeIdentity } from './runtime';
 import type { ServerRequest } from '../../types';
 import type { MemoryCoreClient } from './client';
 import { createTencentMemoryRuntime } from './runtime';
@@ -8,7 +9,7 @@ import { createTencentMemoryHost } from './host';
 import { TencentMemoryError } from './scope';
 
 let mongo: MongoMemoryServer;
-const identity = { userId: 'synthetic-owner' };
+const identity = { userId: 'synthetic-owner', tenantId: 'tenant-one' };
 const refs = { conversationId: 'chat-one', userMessageId: 'u-one', responseMessageId: 'a-one' };
 const config = {
   enabled: true,
@@ -37,6 +38,7 @@ beforeEach(async () => {
   await mongoose.models.Conversation.create({
     conversationId: refs.conversationId,
     user: identity.userId,
+    tenantId: identity.tenantId,
     endpoint: 'agents',
   });
   await mongoose.models.Message.create(
@@ -51,6 +53,7 @@ beforeEach(async () => {
     ].map((message) => ({
       ...message,
       user: identity.userId,
+      tenantId: identity.tenantId,
       conversationId: refs.conversationId,
     })),
   );
@@ -60,7 +63,7 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
-function setup() {
+function setup(ownerIdentity: MemoryCoreRuntimeIdentity = identity) {
   const repository = createMemoryCoreMethods(mongoose);
   const authorize = jest.fn().mockResolvedValue(true);
   const remote: MemoryCoreClient = {
@@ -73,8 +76,8 @@ function setup() {
   };
   const runtime = createTencentMemoryRuntime({
     config,
-    identity,
-    turnId: 'trusted-server-turn-one',
+    identity: ownerIdentity,
+    turnId: `trusted-server-turn-${ownerIdentity.userId}`,
     repository,
     authorize,
     resolveSecret: (value) => value,
@@ -243,4 +246,18 @@ it('does not send a completed turn whose source became unfinished before deliver
   );
   await expect(runtime.drain()).rejects.toMatchObject({ code: 'MEMORY_SOURCE_UNAVAILABLE' });
   expect(remote.capture).not.toHaveBeenCalled();
+});
+
+it('rejects another account capturing a conversation it does not own', async () => {
+  const foreign = setup({ userId: 'synthetic-other-owner', tenantId: 'tenant-one' });
+
+  expect(await foreign.runtime.capture(refs)).toMatchObject({ status: 'ineligible' });
+  expect(await foreign.runtime.drain()).toEqual({ delivered: 0, failed: 0 });
+  expect(foreign.remote.capture).not.toHaveBeenCalled();
+  expect(await mongoose.models.MemoryCoreCapture.countDocuments({ userId: identity.userId })).toBe(
+    0,
+  );
+  expect(
+    await mongoose.models.MemoryCoreCapture.countDocuments({ userId: 'synthetic-other-owner' }),
+  ).toBe(0);
 });
