@@ -1542,6 +1542,56 @@ describe('useOlderMessages', () => {
     unmount();
   });
 
+  it.each(['streaming', 'active job'] as const)(
+    'loads older messages while a conversation has an active %s and preserves arriving messages',
+    async (activeState) => {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const cached = [message({ messageId: 'recent' })];
+      const request = deferred<ReturnType<typeof page>>();
+      queryClient.setQueryData([QueryKeys.messages, 'convo-id'], cached);
+      queryClient.setQueryData([QueryKeys.messagePageCursor, 'convo-id'], 'cursor-1');
+      if (activeState === 'active job') {
+        queryClient.setQueryData([QueryKeys.activeJobs], { activeJobIds: ['convo-id'] });
+      }
+      mockListMessages.mockReturnValue(request.promise);
+
+      const { result, rerender, unmount } = renderHook(
+        ({ streaming }) => useOlderMessages('convo-id', { isStreaming: streaming }),
+        {
+          initialProps: { streaming: activeState === 'streaming' },
+          wrapper: createWrapper(queryClient, '/c/convo-id'),
+        },
+      );
+
+      act(() => expect(result.current.loadOlder()).toBe(true));
+      await waitFor(() =>
+        expect(mockListMessages).toHaveBeenCalledWith(
+          { conversationId: 'convo-id', pageSize: 20, cursor: 'cursor-1' },
+          { toolPreviews: true },
+        ),
+      );
+
+      const liveMessage = message({ messageId: 'new-stream-message' });
+      act(() => {
+        if (activeState === 'streaming') rerender({ streaming: true });
+        queryClient.setQueryData([QueryKeys.messages, 'convo-id'], [...cached, liveMessage]);
+      });
+      await act(async () => {
+        request.resolve(page([message({ messageId: 'old' })], 'cursor-2'));
+        await request.promise;
+      });
+
+      expect(
+        queryClient
+          .getQueryData<TMessage[]>([QueryKeys.messages, 'convo-id'])
+          ?.map((item) => item.messageId),
+      ).toEqual(['old', 'recent', 'new-stream-message']);
+      expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe('cursor-2');
+      unmount();
+      queryClient.clear();
+    },
+  );
+
   it('keeps the cursor and shows a retry after a failed older-page read', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData([QueryKeys.messages, 'convo-id'], [message({ messageId: 'recent' })]);

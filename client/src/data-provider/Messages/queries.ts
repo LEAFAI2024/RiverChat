@@ -420,8 +420,6 @@ export function useOlderMessages(
         cursor.length > 0 &&
         !mutation.isLoading &&
         !latestMutation.isLoading &&
-        !isStreamingRef.current &&
-        !hasActiveJob(queryClient, conversationId) &&
         pendingPageRequest.current == null
       ) {
         const generation = ++requestGeneration.current;
