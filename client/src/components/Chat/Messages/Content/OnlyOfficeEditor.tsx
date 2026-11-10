@@ -162,28 +162,16 @@ export default function OnlyOfficeEditor({
 
   if (!createSession.data) return null;
 
-  let statusMessage: string;
-  if (mode === 'view') {
-    statusMessage = localize('com_ui_onlyoffice_preview_mode');
-  } else if (session.data?.state === 'saved') {
-    statusMessage = localize('com_ui_onlyoffice_saved');
-  } else {
-    statusMessage = localize('com_ui_onlyoffice_save_hint');
-  }
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="flex shrink-0 items-center justify-between gap-3">
-        <p className="text-text-secondary text-sm" aria-live="polite">
-          {statusMessage}
-        </p>
-        {mode === 'edit' && session.data?.state === 'saved' && session.data.resultFileId && (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {mode === 'edit' && session.data?.state === 'saved' && session.data.resultFileId && (
+        <div className="flex shrink-0 justify-end px-2 py-1">
           <Button type="button" variant="outline" size="sm" onClick={() => void saveCopy()}>
             <Download className="mr-2 size-4" aria-hidden="true" />
             {localize('com_ui_onlyoffice_download_copy')}
           </Button>
-        )}
-      </div>
+        </div>
+      )}
       {editorLoadFailed && (
         <div className="flex items-center gap-3" role="alert">
           <p className="text-text-secondary text-sm">{localize('com_ui_onlyoffice_failed')}</p>
@@ -195,7 +183,7 @@ export default function OnlyOfficeEditor({
       <div
         id={`onlyoffice-editor-${createSession.data.sessionId}`}
         ref={mountRef}
-        className="border-border-light min-h-0 flex-1 overflow-hidden rounded-lg border"
+        className="min-h-0 flex-1 overflow-hidden"
       />
     </div>
   );

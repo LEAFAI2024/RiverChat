@@ -3,6 +3,7 @@ import type { TFile, TMessage } from 'librechat-data-provider';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import FileContainer from '~/components/Chat/Input/Files/FileContainer';
 import { usesImagePreview, hydrateFileDeliveryMetadata } from '~/utils';
+import { isOnlyOfficeFile, openOnlyOfficePreview } from './preview';
 import FilePreviewDialog from './FilePreviewDialog';
 import { useShareContext } from '~/Providers';
 import Image from './Image';
@@ -37,7 +38,17 @@ const Files = ({ message }: { message?: TMessage }) => {
           <FileContainer
             key={file.file_id}
             file={file as TFile}
-            onClick={() => setSelectedFile(file)}
+            onClick={() => {
+              if (
+                isOnlyOfficeFile(file.filename ?? '') &&
+                file.file_id &&
+                message?.conversationId
+              ) {
+                openOnlyOfficePreview(file.file_id, message.conversationId, file.filename ?? '');
+                return;
+              }
+              setSelectedFile(file);
+            }}
           />
         ))}
       {imageFiles.length > 0 &&

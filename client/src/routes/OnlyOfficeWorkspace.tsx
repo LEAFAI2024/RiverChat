@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
+import { Pencil } from 'lucide-react';
 import { Button } from '@librechat/client';
-import { Eye, Pencil, X } from 'lucide-react';
 import { useSearchParams, Navigate } from 'react-router-dom';
 import OnlyOfficeEditor from '~/components/Chat/Messages/Content/OnlyOfficeEditor';
 import { AuthPending, useAuthContext } from '~/hooks/AuthContext';
@@ -34,42 +34,22 @@ export default function OnlyOfficeWorkspace() {
 
   return (
     <main className="bg-surface-primary text-text-primary flex h-screen min-h-0 flex-col">
-      <header className="border-border-light flex shrink-0 items-center justify-between gap-4 border-b px-4 py-3 sm:px-6">
-        <div className="min-w-0">
-          <h1 className="truncate text-base font-semibold">{fileName}</h1>
-          <p className="text-text-secondary flex items-center gap-2 text-sm">
-            {mode === 'view' ? (
-              <>
-                <Eye className="size-4" aria-hidden="true" />
-                {localize('com_ui_onlyoffice_preview_mode')}
-              </>
-            ) : (
-              <>
-                <Pencil className="size-4" aria-hidden="true" />
-                {localize('com_ui_onlyoffice_edit_mode')}
-              </>
-            )}
-          </p>
-        </div>
+      <header className="border-border-light flex h-12 shrink-0 items-center justify-between border-b px-4">
+        <span className="text-text-primary text-sm font-semibold tracking-[0.12em]">LEAF</span>
         <div className="flex shrink-0 items-center gap-2">
           {mode === 'view' && (
-            <Button type="button" onClick={() => setMode('edit')}>
+            <Button
+              type="button"
+              onClick={() => setMode('edit')}
+              aria-label={localize('com_ui_onlyoffice_edit')}
+            >
               <Pencil className="mr-2 size-4" aria-hidden="true" />
               {localize('com_ui_onlyoffice_edit')}
             </Button>
           )}
-          <Button
-            type="button"
-            variant="outline"
-            aria-label={localize('com_ui_onlyoffice_close_window')}
-            onClick={() => window.close()}
-          >
-            <X className="mr-2 size-4" aria-hidden="true" />
-            {localize('com_ui_onlyoffice_close_window')}
-          </Button>
         </div>
       </header>
-      <section className="flex min-h-0 flex-1 p-2 sm:p-4" aria-label={fileName}>
+      <section className="flex min-h-0 flex-1" aria-label={localize('com_ui_onlyoffice_workspace')}>
         <OnlyOfficeEditor
           key={`${fileId}:${mode}`}
           fileId={fileId}

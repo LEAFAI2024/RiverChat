@@ -35,6 +35,26 @@ export function getFileExtension(filename: string): string {
   return dot > 0 ? filename.slice(dot + 1).toLowerCase() : '';
 }
 
+const OFFICE_EXTENSIONS = new Set(['docx', 'xlsx', 'pptx']);
+
+export function isOnlyOfficeFile(filename: string): boolean {
+  return OFFICE_EXTENSIONS.has(getFileExtension(filename));
+}
+
+export function openOnlyOfficePreview(fileId: string, conversationId: string, fileName: string) {
+  const baseElement = document.querySelector('base');
+  const baseHref = baseElement?.getAttribute('href') || '/';
+  const url = new URL('office-preview', new URL(baseHref, window.location.origin));
+  url.searchParams.set('fileId', fileId);
+  url.searchParams.set('conversationId', conversationId);
+  url.searchParams.set('fileName', fileName);
+  window.open(
+    url.toString(),
+    '_blank',
+    `popup=yes,width=${window.screen.availWidth},height=${window.screen.availHeight},left=0,top=0,noopener,noreferrer`,
+  );
+}
+
 export function shouldUseSharedFileDownload(shareId?: string, fileId?: string): boolean {
   return !!shareId && !!fileId;
 }
