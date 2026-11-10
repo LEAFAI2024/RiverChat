@@ -7,6 +7,7 @@ const mockVerifyTOTP = jest.fn();
 const mockVerifyBackupCode = jest.fn();
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: { error: jest.fn(), warn: jest.fn() },
 }));
 
