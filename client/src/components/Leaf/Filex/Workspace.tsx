@@ -15,6 +15,14 @@ import { collectDroppedFiles } from './drop';
 import Preview from './Preview';
 import Upload from './Upload';
 
+type FilexDownloadErrorKey =
+  | 'com_ui_filex_download_failed'
+  | 'com_ui_filex_download_invalid_path'
+  | 'com_ui_filex_download_unauthorized'
+  | 'com_ui_filex_download_denied'
+  | 'com_ui_filex_download_resource_changed'
+  | 'com_ui_filex_download_too_large';
+
 /** Native FileX UI, backed by RiverChat authentication and the employee's confined credential. */
 export default function FilexWorkspace() {
   const localize = useLocalize();
@@ -26,6 +34,8 @@ export default function FilexWorkspace() {
   const [failed, setFailed] = useState(false);
   const [mount, setMount] = useState(0);
   const [selection, setSelection] = useState<FileSelection | null>(null);
+  const [downloadCount, setDownloadCount] = useState(0);
+  const [downloadError, setDownloadError] = useState<FilexDownloadErrorKey | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [droppedFiles, setDroppedFiles] = useState<{
     id: number;
@@ -99,6 +109,93 @@ export default function FilexWorkspace() {
   const canUpload =
     uploadCapability.data?.status === 'ready' &&
     uploadCapability.data.resourceId === session.data?.resourceId;
+
+  useEffect(() => {
+    setDownloadError(null);
+    setDownloadCount(0);
+    const nativeSession = session.data;
+    if (!groupId || !nativeSession) return;
+    const originalOpen = window.open;
+    const nativeBase = new URL(filexNativeBase(groupId), window.location.origin).pathname.replace(
+      /\/$/,
+      '',
+    );
+    const controllers = new Set<AbortController>();
+    const objectUrls = new Set<string>();
+    let mounted = true;
+    let activeDownloads = 0;
+
+    // FileX 0.59 opens download URLs with window.open, which cannot carry this host's Bearer token.
+    // Bridge only this group's native manager download to the already authorized content API.
+    const authenticatedOpen: typeof window.open = (url, target, features) => {
+      let destination: URL;
+      try {
+        destination = new URL(url?.toString() ?? '', window.location.href);
+      } catch {
+        return originalOpen.call(window, url, target, features);
+      }
+      if (
+        destination.origin !== window.location.origin ||
+        destination.pathname !== `${nativeBase}/api/files/manager` ||
+        destination.searchParams.get('action') !== 'download'
+      )
+        return originalOpen.call(window, url, target, features);
+
+      const relativePath = filexRelativePathFromManagerPath(
+        nativeSession.rootPath,
+        destination.searchParams.get('path'),
+      );
+      setDownloadError(relativePath ? null : 'com_ui_filex_download_invalid_path');
+      if (!relativePath) return null;
+
+      const controller = new AbortController();
+      controllers.add(controller);
+      activeDownloads += 1;
+      setDownloadCount(activeDownloads);
+      void dataService
+        .getFilexFileContent(groupId, relativePath, nativeSession.resourceId, controller.signal)
+        .then(({ data }) => {
+          if (!mounted) return;
+          if (!(data instanceof Blob)) throw new Error('FILEX_DOWNLOAD_RESPONSE_INVALID');
+          const objectUrl = URL.createObjectURL(data);
+          objectUrls.add(objectUrl);
+          const anchor = document.createElement('a');
+          anchor.href = objectUrl;
+          anchor.download = relativePath.split('/').at(-1) ?? '';
+          anchor.style.display = 'none';
+          document.body.append(anchor);
+          try {
+            anchor.click();
+          } finally {
+            anchor.remove();
+            window.setTimeout(() => {
+              URL.revokeObjectURL(objectUrl);
+              objectUrls.delete(objectUrl);
+            }, 30_000);
+          }
+        })
+        .catch((error: unknown) => {
+          if (!mounted || controller.signal.aborted) return;
+          setDownloadError(filexDownloadErrorKey(error));
+        })
+        .finally(() => {
+          controllers.delete(controller);
+          activeDownloads = Math.max(0, activeDownloads - 1);
+          if (mounted) setDownloadCount(activeDownloads);
+        });
+      return null;
+    };
+
+    window.open = authenticatedOpen;
+    return () => {
+      mounted = false;
+      if (window.open === authenticatedOpen) window.open = originalOpen;
+      for (const controller of controllers) controller.abort();
+      for (const objectUrl of objectUrls) URL.revokeObjectURL(objectUrl);
+      objectUrls.clear();
+    };
+  }, [groupId, session.data]);
+
   const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
     if (!Array.from(event.dataTransfer.types).includes('Files')) return;
     event.preventDefault();
@@ -254,6 +351,16 @@ export default function FilexWorkspace() {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {downloadCount > 0 && (
+        <p role="status" className="px-4 py-2">
+          {localize('com_ui_filex_download_in_progress')}
+        </p>
+      )}
+      {downloadError && (
+        <Alert variant="error" className="m-4">
+          {localize(downloadError)}
+        </Alert>
+      )}
       {dropError && (
         <Alert variant="error" className="m-4">
           {localize(
@@ -354,4 +461,29 @@ export default function FilexWorkspace() {
         )}
     </div>
   );
+}
+
+function filexRelativePathFromManagerPath(rootPath: string, path: string | null): string | null {
+  if (!path || path.includes('\\')) return null;
+  const separator = rootPath.indexOf('://');
+  if (separator <= 0) return null;
+  const storage = rootPath.slice(0, separator);
+  const root = rootPath.slice(separator + 3).replace(/^\/+|\/+$/g, '');
+  const prefixes = [`${rootPath.replace(/\/+$/, '')}/`, `brf://${storage}/${root}/`];
+  const prefix = prefixes.find((candidate) => path.startsWith(candidate));
+  if (!prefix) return null;
+  const relativePath = path.slice(prefix.length);
+  if (relativePath.split('/').some((segment) => !segment || segment === '.' || segment === '..'))
+    return null;
+  return relativePath;
+}
+
+function filexDownloadErrorKey(error: unknown): FilexDownloadErrorKey {
+  if (!isAxiosError(error)) return 'com_ui_filex_download_failed';
+  const status = error.response?.status;
+  if (status === 401) return 'com_ui_filex_download_unauthorized';
+  if (status === 403) return 'com_ui_filex_download_denied';
+  if (status === 409) return 'com_ui_filex_download_resource_changed';
+  if (status === 413) return 'com_ui_filex_download_too_large';
+  return 'com_ui_filex_download_failed';
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -10,6 +11,10 @@ let mockOpenedPath = 'Documents://764/report.pdf';
 let mockWrappedEvent = false;
 let mockContextError = false;
 let mockLocked = false;
+let mockNativeDownloadUrl: string | null = null;
+const originalWindowOpen = window.open;
+const originalCreateObjectURL = URL.createObjectURL;
+const originalRevokeObjectURL = URL.revokeObjectURL;
 const mockRefetchContext = jest.fn();
 jest.mock('./Preview', () => ({
   __esModule: true,
@@ -48,7 +53,13 @@ jest.mock('@brftech/filex-react', () => {
     >(({ onError, onFileOpened }, ref) =>
       React.createElement('div', {
         ref,
-        onClick: onError,
+        onClick: () => {
+          if (mockNativeDownloadUrl) {
+            globalThis.open(mockNativeDownloadUrl, '_blank');
+            return;
+          }
+          onError?.();
+        },
         onDoubleClick: () =>
           onFileOpened?.(
             new CustomEvent('file-opened', {
@@ -81,6 +92,7 @@ beforeEach(() => {
   mockWrappedEvent = false;
   mockContextError = false;
   mockLocked = false;
+  mockNativeDownloadUrl = null;
   mockRefetchContext.mockReset().mockResolvedValue({ isSuccess: true });
   jest.spyOn(dataService, 'getFilexNativeSession').mockResolvedValue({
     resourceId: 'company:1',
@@ -90,7 +102,33 @@ beforeEach(() => {
   });
   jest.spyOn(dataService, 'getFilexUploadCapability').mockResolvedValue({ status: 'disabled' });
 });
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  window.open = originalWindowOpen;
+  URL.createObjectURL = originalCreateObjectURL;
+  URL.revokeObjectURL = originalRevokeObjectURL;
+  jest.restoreAllMocks();
+});
+
+function nativeDownloadUrl(path: string): string {
+  const endpoint = configuration().endpoint;
+  if (!endpoint) throw new Error('Native FileX endpoint is required');
+  const url = new URL(endpoint, window.location.origin);
+  url.searchParams.set('action', 'download');
+  url.searchParams.set('path', path);
+  return url.href;
+}
+
+function readBlobBytes(blob: Blob): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener('load', () => {
+      if (reader.result instanceof ArrayBuffer) resolve(reader.result);
+      else reject(new Error('FileX download blob did not return bytes'));
+    });
+    reader.addEventListener('error', () => reject(reader.error ?? new Error('File read failed')));
+    reader.readAsArrayBuffer(blob);
+  });
+}
 
 it('keeps the captured native token getter current after host JWT refresh and leaves jobs unconfigured', async () => {
   const page = mount();
@@ -117,6 +155,88 @@ it('keeps the captured native token getter current after host JWT refresh and le
   expect(config.openInHost).toBe(true);
   expect(config.endpoint).toContain('/api/filex/native/764/api/files/manager');
 });
+
+it('downloads native FileX bytes through the authenticated host API and preserves the file hash', async () => {
+  const open = jest.spyOn(window, 'open').mockReturnValue(null);
+  const content = 'synthetic FileX download bytes';
+  const blob = new Blob([content], { type: 'text/plain' });
+  let downloadedBlob: Blob | undefined;
+  URL.createObjectURL = jest.fn((value) => {
+    downloadedBlob = value instanceof Blob ? value : undefined;
+    return 'blob:filex-download';
+  });
+  URL.revokeObjectURL = jest.fn();
+  const click = jest
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(() => undefined);
+  const getContent = jest.spyOn(dataService, 'getFilexFileContent').mockResolvedValue({
+    data: blob,
+  } as never);
+  mount();
+  const explorer = await screen.findByTestId('native-filex');
+  mockNativeDownloadUrl = nativeDownloadUrl('brf://Documents/764/reports/report.txt');
+
+  fireEvent.click(explorer);
+
+  await waitFor(() =>
+    expect(getContent).toHaveBeenCalledWith(
+      '764',
+      'reports/report.txt',
+      'company:1',
+      expect.any(AbortSignal),
+    ),
+  );
+  await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+  expect(open).not.toHaveBeenCalled();
+  expect(URL.createObjectURL).toHaveBeenCalledWith(blob);
+  expect(downloadedBlob).toBe(blob);
+  const actualHash = createHash('sha256')
+    .update(Buffer.from(await readBlobBytes(downloadedBlob!)))
+    .digest('hex');
+  const expectedHash = createHash('sha256').update(content).digest('hex');
+  expect(actualHash).toBe(expectedHash);
+});
+
+it('blocks a native download path outside the assigned project root', async () => {
+  const open = jest.spyOn(window, 'open').mockReturnValue(null);
+  const getContent = jest.spyOn(dataService, 'getFilexFileContent');
+  mount();
+  const explorer = await screen.findByTestId('native-filex');
+  mockNativeDownloadUrl = nativeDownloadUrl('brf://Other/764/private.txt');
+
+  fireEvent.click(explorer);
+
+  expect(await screen.findByText('com_ui_filex_download_invalid_path')).toBeInTheDocument();
+  expect(getContent).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+});
+
+it.each([
+  [401, 'com_ui_filex_download_unauthorized'],
+  [403, 'com_ui_filex_download_denied'],
+  [409, 'com_ui_filex_download_resource_changed'],
+  [413, 'com_ui_filex_download_too_large'],
+  [503, 'com_ui_filex_download_failed'],
+] as const)(
+  'reports FileX download failure %s without opening an unauthenticated URL',
+  async (status, message) => {
+    const open = jest.spyOn(window, 'open').mockReturnValue(null);
+    jest.spyOn(dataService, 'getFilexFileContent').mockRejectedValue(
+      Object.assign(new Error('request failed'), {
+        isAxiosError: true,
+        response: { status },
+      }),
+    );
+    mount();
+    const explorer = await screen.findByTestId('native-filex');
+    mockNativeDownloadUrl = nativeDownloadUrl('Documents://764/report.pdf');
+
+    fireEvent.click(explorer);
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(open).not.toHaveBeenCalled();
+  },
+);
 
 it('offers the verified host upload action without enabling native staged upload', async () => {
   jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
