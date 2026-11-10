@@ -347,7 +347,7 @@ export default function SearchAndAttachDialog({
         >
           <div
             hidden={!!sourcePreview}
-            className={`bg-surface-dialog border-border-light high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none rounded-theme-surface max-h-[calc(100dvh-1rem)] w-full flex-col gap-3 overflow-hidden border-(length:--theme-dialog-stroke) p-4 shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:p-5 ${sourcePreview ? 'hidden' : 'flex'}`}
+            className={`bg-surface-dialog text-text-primary border-border-light high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none rounded-theme-surface max-h-[calc(100dvh-1rem)] w-full flex-col gap-3 overflow-hidden border-(length:--theme-dialog-stroke) p-4 shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:p-5 ${sourcePreview ? 'hidden' : 'flex'}`}
           >
             <div className="border-border-light flex items-center justify-between gap-3 border-b pb-3">
               <div className="flex items-center gap-2.5">

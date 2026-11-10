@@ -143,7 +143,7 @@ export default function CameraCaptureDialog({
         showCloseButton={false}
         className="w-[calc(100vw-1rem)] max-w-2xl overflow-hidden p-0 sm:w-[calc(100vw-2rem)]"
       >
-        <div className="bg-surface-dialog border-border-light rounded-theme-surface flex w-full flex-col overflow-hidden border-(length:--theme-dialog-stroke)">
+        <div className="bg-surface-dialog text-text-primary border-border-light rounded-theme-surface flex w-full flex-col overflow-hidden border-(length:--theme-dialog-stroke)">
           <header className="border-border-medium flex items-center justify-between gap-3 border-b p-4">
             <DialogTitle>{localize('com_ui_camera_title')}</DialogTitle>
             <Button

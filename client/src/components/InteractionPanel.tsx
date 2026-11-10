@@ -74,7 +74,7 @@ export default function InteractionPanel({
         bottom: composerClearance,
         maxHeight: `max(0px, calc(100dvh - ${composerClearance + 16}px))`,
       }}
-      className={`bg-surface-dialog border-border-medium fixed right-4 w-[min(42rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border shadow-lg ${surface.visible ? 'flex' : 'hidden'}`}
+      className={`bg-surface-dialog text-text-primary border-border-medium fixed right-4 w-[min(42rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border shadow-lg ${surface.visible ? 'flex' : 'hidden'}`}
     >
       <InteractionTabs surface={surface} />
       <header className="border-border-medium flex shrink-0 items-start justify-between gap-4 border-b px-4 py-3">

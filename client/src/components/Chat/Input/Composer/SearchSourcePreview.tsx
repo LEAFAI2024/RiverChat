@@ -49,7 +49,7 @@ export default function SearchSourcePreview({
       break;
   }
   return (
-    <div className="bg-surface-dialog border-border-light high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none rounded-theme-surface flex h-full w-full flex-col overflow-hidden border-(length:--theme-dialog-stroke) shadow-2xl">
+    <div className="bg-surface-dialog text-text-primary border-border-light high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none rounded-theme-surface flex h-full w-full flex-col overflow-hidden border-(length:--theme-dialog-stroke) shadow-2xl">
       <header className="border-border-medium flex shrink-0 items-center justify-between gap-3 border-b p-3 sm:p-4">
         <div className="flex min-w-0 items-center gap-2">
           <Button

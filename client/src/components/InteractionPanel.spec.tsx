@@ -87,6 +87,7 @@ describe('InteractionPanel', () => {
     expect(targetId).not.toBeNull();
     expect(document.getElementById(targetId!)).toHaveTextContent('Task #2124');
     expect(panel).toHaveAttribute('data-chat-interaction-panel', 'true');
+    expect(panel).toHaveClass('text-text-primary');
     expect(panel).toHaveClass('w-[min(42rem,calc(100vw-2rem))]');
     expect(screen.getByTestId('chat-composer')).toBeInTheDocument();
     expect(screen.getByRole('textbox')).toBeInTheDocument();
