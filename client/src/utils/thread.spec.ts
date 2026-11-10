@@ -1,3 +1,4 @@
+import { Constants } from 'librechat-data-provider';
 import type { TFile, TMessage } from 'librechat-data-provider';
 import {
   ROOT_KEY,
@@ -7,9 +8,9 @@ import {
   resolveThreadRows,
 } from './thread';
 
-const ROOT = '00000000-0000-0000-0000-000000000000';
+const ROOT = Constants.NO_PARENT;
 
-function message(messageId: string, parentMessageId: string, text = messageId): TMessage {
+function message(messageId: string, parentMessageId: string | null, text = messageId): TMessage {
   return {
     messageId,
     parentMessageId,
@@ -39,6 +40,18 @@ describe('buildThreadIndex', () => {
     expect(index.branchParentKeys).toEqual(['u2']);
   });
 
+  it('treats both null and the canonical no-parent id as ordinary root branches', () => {
+    const index = buildThreadIndex([
+      message('canonical-root', Constants.NO_PARENT),
+      message('null-root', null),
+    ]);
+
+    expect(index.children.get(ROOT_KEY)).toEqual(['canonical-root', 'null-root']);
+    expect(index.orphanRootKeys).toEqual([]);
+    const rows = resolveThreadRows(index, 'c', () => 0, null);
+    expect(rows.map((row) => row.source.messageId)).toEqual(['null-root']);
+  });
+
   it('is memoized per array identity', () => {
     const messages = fixture();
     expect(buildThreadIndex(messages)).toBe(buildThreadIndex(messages));
@@ -52,7 +65,9 @@ describe('buildThreadIndex', () => {
       message('x', 'gone'),
     ]);
     expect(index.children.get('u1')).toEqual(['a1']);
-    expect(index.children.get(ROOT_KEY)).toEqual(['u1', 'x']);
+    expect(index.children.get(ROOT_KEY)).toEqual(['u1']);
+    expect(index.orphanRootKeys).toHaveLength(1);
+    expect(index.children.get(index.orphanRootKeys[0])).toEqual(['x']);
   });
 
   it('breaks a parent cycle by resurfacing it as a root', () => {
@@ -66,6 +81,34 @@ describe('buildThreadIndex', () => {
 });
 
 describe('resolveThreadRows', () => {
+  it('keeps a detached newer chain visible after the normal conversation branch', () => {
+    const oldMessages: TMessage[] = [];
+    let parent = ROOT;
+    for (let i = 0; i < 28; i += 1) {
+      const id = `old-${i}`;
+      oldMessages.push(message(id, parent));
+      parent = id;
+    }
+    const detachedMessages = [
+      message('new-0', 'missing-parent'),
+      message('new-1', 'new-0'),
+      message('new-2', 'new-1'),
+    ];
+    const rows = resolveThreadRows(
+      buildThreadIndex([...oldMessages, ...detachedMessages]),
+      'c',
+      () => 0,
+      null,
+    );
+
+    expect(rows.map((row) => row.source.messageId)).toEqual([
+      ...oldMessages.map(({ messageId }) => messageId),
+      'new-0',
+      'new-1',
+      'new-2',
+    ]);
+  });
+
   it('follows the newest sibling by default and reports tree fields', () => {
     const rows = resolveThreadRows(buildThreadIndex(fixture()), 'c', () => 0, null);
     expect(rows.map((row) => row.source.messageId)).toEqual(['u1', 'a1', 'u2', 'a2', 'u3']);

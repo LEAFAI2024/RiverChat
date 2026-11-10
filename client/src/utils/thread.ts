@@ -1,7 +1,12 @@
-import type { TFile, TMessage } from 'librechat-data-provider';
+import { Constants, type TFile, type TMessage } from 'librechat-data-provider';
 
 /** Parent key under which parentless (and self-parented) messages are filed. */
 export const ROOT_KEY = '';
+const ORPHAN_ROOT_PREFIX = '__orphan_root__:';
+
+function orphanRootKey(missingParentId: string): string {
+  return `${ORPHAN_ROOT_PREFIX}${missingParentId}`;
+}
 
 /**
  * Keyed view of the flat messages array. Nodes reference the cached message
@@ -16,6 +21,8 @@ export type ThreadIndex = {
   children: Map<string, string[]>;
   /** Parent keys with more than one child: the only levels whose selection matters. */
   branchParentKeys: string[];
+  /** Groups of messages whose parent is not present in the loaded conversation. */
+  orphanRootKeys: string[];
   /** Applied to `files` when a row is built, so a hydrated copy never replaces the raw identity. */
   fileMap?: Record<string, TFile>;
 };
@@ -59,7 +66,7 @@ function hydrateFiles(message: TMessage, fileMap?: Record<string, TFile>): TMess
 
 function parentKeyOf(message: TMessage): string {
   const parentId = message.parentMessageId;
-  if (parentId == null || parentId === message.messageId) {
+  if (parentId == null || parentId === Constants.NO_PARENT || parentId === message.messageId) {
     return ROOT_KEY;
   }
   return parentId;
@@ -85,6 +92,7 @@ function indexMessages(
   }
 
   const children = new Map<string, string[]>();
+  const orphanRootKeys: string[] = [];
   const link = (parentKey: string, id: string) => {
     const list = children.get(parentKey);
     if (list) {
@@ -95,7 +103,22 @@ function indexMessages(
   };
   for (const message of ordered) {
     const parentKey = parentKeyOf(message);
-    link(parentKey !== ROOT_KEY && byId.has(parentKey) ? parentKey : ROOT_KEY, message.messageId);
+    if (parentKey !== ROOT_KEY && byId.has(parentKey)) {
+      link(parentKey, message.messageId);
+    } else if (
+      message.parentMessageId != null &&
+      message.parentMessageId !== Constants.NO_PARENT &&
+      message.parentMessageId !== message.messageId &&
+      !byId.has(message.parentMessageId)
+    ) {
+      const key = orphanRootKey(message.parentMessageId);
+      if (!children.has(key)) {
+        orphanRootKeys.push(key);
+      }
+      link(key, message.messageId);
+    } else {
+      link(ROOT_KEY, message.messageId);
+    }
   }
 
   /** Every node has one parent, so a roots-down walk reaches each node once;
@@ -123,7 +146,10 @@ function indexMessages(
       }
     }
   };
-  walk(children.get(ROOT_KEY) ?? []);
+  walk([
+    ...(children.get(ROOT_KEY) ?? []),
+    ...orphanRootKeys.flatMap((key) => children.get(key) ?? []),
+  ]);
   if (visited.size !== ordered.length) {
     for (const message of ordered) {
       if (!visited.has(message.messageId)) {
@@ -139,7 +165,7 @@ function indexMessages(
       branchParentKeys.push(parentKey);
     }
   }
-  return { messages: byId, children, branchParentKeys, fileMap };
+  return { messages: byId, children, branchParentKeys, orphanRootKeys, fileMap };
 }
 
 /** Memoized per messages-array identity, with one extra slot for the latest fileMap. */
@@ -217,50 +243,57 @@ export function resolveThreadRows(
 
   const rows: ThreadRow[] = [];
   let reusedAll = previousRows != null;
-  let siblings = index.children.get(ROOT_KEY) ?? [];
-  let parentKey = rootKey;
-  let atomKey = rootKey;
-  let depth = 0;
+  const appendPath = (rootIds: string[], selectionKey: string, topParentKey: string) => {
+    let siblings = rootIds;
+    let parentKey = topParentKey;
+    let atomKey = selectionKey;
+    let depth = 0;
 
-  while (siblings.length > 0) {
-    const siblingCount = siblings.length;
-    const siblingIdx = clampSiblingIdx(getSiblingIdx(atomKey), siblingCount);
-    const id = siblings[siblingCount - siblingIdx - 1];
-    const source = index.messages.get(id);
-    if (!source) {
-      break;
+    while (siblings.length > 0) {
+      const siblingCount = siblings.length;
+      const siblingIdx = clampSiblingIdx(getSiblingIdx(atomKey), siblingCount);
+      const id = siblings[siblingCount - siblingIdx - 1];
+      const source = index.messages.get(id);
+      if (!source) {
+        break;
+      }
+      const childIds = index.children.get(id) ?? [];
+      const childCount = childIds.length;
+      const previous = previousById.get(id);
+      if (
+        previous &&
+        rowsEqual(previous, index, source, depth, siblingIdx, siblingCount, childCount)
+      ) {
+        rows.push(previous);
+      } else {
+        reusedAll = false;
+        const children =
+          childCount === 0
+            ? NO_CHILDREN
+            : childIds
+                .map((childId) => index.messages.get(childId))
+                .filter((child): child is TMessage => child != null);
+        rows.push({
+          source,
+          message: { ...hydrateFiles(source, index.fileMap), depth, children },
+          fileMap: index.fileMap,
+          parentKey,
+          depth,
+          siblingIdx,
+          siblingCount,
+          childCount,
+        });
+      }
+      parentKey = id;
+      atomKey = id;
+      siblings = childIds;
+      depth += 1;
     }
-    const childIds = index.children.get(id) ?? [];
-    const childCount = childIds.length;
-    const previous = previousById.get(id);
-    if (
-      previous &&
-      rowsEqual(previous, index, source, depth, siblingIdx, siblingCount, childCount)
-    ) {
-      rows.push(previous);
-    } else {
-      reusedAll = false;
-      const children =
-        childCount === 0
-          ? NO_CHILDREN
-          : childIds
-              .map((childId) => index.messages.get(childId))
-              .filter((child): child is TMessage => child != null);
-      rows.push({
-        source,
-        message: { ...hydrateFiles(source, index.fileMap), depth, children },
-        fileMap: index.fileMap,
-        parentKey,
-        depth,
-        siblingIdx,
-        siblingCount,
-        childCount,
-      });
-    }
-    parentKey = id;
-    atomKey = id;
-    siblings = childIds;
-    depth += 1;
+  };
+
+  appendPath(index.children.get(ROOT_KEY) ?? [], rootKey, rootKey);
+  for (const key of index.orphanRootKeys) {
+    appendPath(index.children.get(key) ?? [], key, key);
   }
 
   if (reusedAll && previousRows && previousRows.length === rows.length) {
