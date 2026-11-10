@@ -79,10 +79,7 @@ export function resolveOnlyOfficeDownloadUrl(
 ): string {
   const callback = new URL(callbackUrl);
   const publicServer = new URL(documentServerUrl);
-  if (
-    callback.origin !== publicServer.origin ||
-    !['http:', 'https:'].includes(callback.protocol)
-  ) {
+  if (callback.origin !== publicServer.origin || !['http:', 'https:'].includes(callback.protocol)) {
     throw new Error('ONLYOFFICE_CALLBACK_URL_INVALID');
   }
   const downloadServer = documentServerInternalUrl
@@ -120,8 +117,7 @@ async function fetchEditedFile(
   );
   const downloadTarget = new URL(downloadUrl);
   const host = downloadTarget.hostname.replace(/^\[|\]$/g, '');
-  const port =
-    downloadTarget.port || (downloadTarget.protocol === 'https:' ? '443' : '80');
+  const port = downloadTarget.port || (downloadTarget.protocol === 'https:' ? '443' : '80');
   const requestConfig = applySSRFSafeAgentIfDirect(
     {
       responseType: 'arraybuffer',
@@ -191,6 +187,7 @@ export function createOnlyOfficeStorage(deps: OnlyOfficeStorageDependencies): On
           type: contentType,
           object: 'file',
           context: 'message_attachment',
+          metadata: { onlyOfficeSourceFileId: session.sourceFileId },
         },
         complete,
       );

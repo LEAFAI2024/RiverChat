@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { createHash } from 'crypto';
 import type {
   CreateOnlyOfficeSessionInput,
+  OnlyOfficeEditedCopyRecord,
   OnlyOfficeSaveReceiptInput,
   OnlyOfficeSessionScope,
 } from '@librechat/data-schemas';
@@ -43,6 +44,12 @@ export interface OnlyOfficeHttpOptions {
   getScopedSession: (scope: OnlyOfficeSessionScope) => Promise<OnlyOfficeSessionRecord | null>;
   hasSaveReceipt: (scope: OnlyOfficeSessionScope, receiptId: string) => Promise<boolean>;
   recordSaveReceipt: (input: OnlyOfficeSaveReceiptInput) => Promise<boolean>;
+  getEditedCopies: (scope: {
+    sourceFileId: string;
+    conversationId: string;
+    userId: string;
+    tenantId?: string;
+  }) => Promise<OnlyOfficeEditedCopyRecord[]>;
   readSource: (request: Request, session: OnlyOfficeSessionRecord) => Promise<Buffer>;
   fetchEditedFile: (
     url: string,
@@ -149,6 +156,33 @@ function httpError(res: Parameters<RequestHandler>[1], status: number, errorCode
 export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnType<typeof Router> {
   const router = Router();
 
+  router.get(
+    '/files/:sourceFileId/edited-copies',
+    options.requireAuth,
+    async (request, response) => {
+      const req = request as ServerRequest;
+      const params = request as Request<{ sourceFileId: string }>;
+      const scope = readUserScope(req);
+      const sourceFileId = params.params.sourceFileId;
+      const query = z.object({ conversationId: z.string().min(1).max(256) }).safeParse(req.query);
+      if (!scope || !sourceFileId || sourceFileId.length > 256 || !query.success) {
+        httpError(response, 400, 'ONLYOFFICE_EDITED_COPIES_REQUEST_INVALID');
+        return;
+      }
+      try {
+        const files = await options.getEditedCopies({
+          sourceFileId,
+          conversationId: query.data.conversationId,
+          userId: scope.userId,
+          ...(scope.tenantId ? { tenantId: scope.tenantId } : {}),
+        });
+        response.json({ files });
+      } catch {
+        httpError(response, 503, 'ONLYOFFICE_EDITED_COPIES_UNAVAILABLE');
+      }
+    },
+  );
+
   router.post('/sessions', options.requireAuth, async (request, response) => {
     const req = request as ServerRequest;
     const config = readConfig(req);
@@ -199,16 +233,13 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
       return;
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
-      const status =
-        code === 'ONLYOFFICE_SOURCE_FILE_NOT_FOUND'
-          ? 404
-          : code === 'ONLYOFFICE_FILE_TYPE_UNSUPPORTED'
-            ? 415
-            : code === 'ONLYOFFICE_SOURCE_FILE_TOO_LARGE'
-              ? 413
-              : code === 'ONLYOFFICE_SESSION_INPUT_INVALID'
-                ? 400
-                : 503;
+      const statusByCode: Record<string, number> = {
+        ONLYOFFICE_SOURCE_FILE_NOT_FOUND: 404,
+        ONLYOFFICE_FILE_TYPE_UNSUPPORTED: 415,
+        ONLYOFFICE_SOURCE_FILE_TOO_LARGE: 413,
+        ONLYOFFICE_SESSION_INPUT_INVALID: 400,
+      };
+      const status = statusByCode[code] ?? 503;
       httpError(response, status, status === 503 ? 'ONLYOFFICE_SESSION_CREATE_FAILED' : code);
       return;
     }

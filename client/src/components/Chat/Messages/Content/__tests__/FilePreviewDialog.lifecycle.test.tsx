@@ -14,6 +14,12 @@ const mockRetry = jest.fn();
 const mockRevoke = jest.fn();
 const mockTriggerDownload = jest.fn();
 const mockUseFilePreview = jest.fn();
+const mockDownloadEditedCopy = jest.fn();
+let mockEditedCopies: {
+  data?: { files: Array<{ fileId: string; filename: string }> };
+  isLoading: boolean;
+  isError: boolean;
+} = { isLoading: false, isError: false };
 
 jest.mock('recoil', () => ({ useRecoilValue: () => ({ id: 'owner' }) }));
 jest.mock('~/store', () => ({ user: {} }));
@@ -48,6 +54,10 @@ jest.mock('~/data-provider', () => ({
   useSharedFileDownload: (_share: string, _file: string, purpose?: string) => ({
     refetch: purpose === 'preview' ? mockSharedPreview : mockDownload,
   }),
+  useOnlyOfficeEditedCopies: (...args: unknown[]) => {
+    mockDownloadEditedCopy(...args);
+    return mockEditedCopies;
+  },
   revokeDownloadURL: (url: string) => mockRevoke(url),
 }));
 jest.mock('@librechat/client', () => ({
@@ -103,6 +113,7 @@ describe('FilePreviewDialog lifecycle', () => {
     mockOwnedPreview.mockResolvedValue({});
     mockSharedPreview.mockResolvedValue({});
     mockDownload.mockResolvedValue({ data: 'blob:original' });
+    mockEditedCopies = { isLoading: false, isError: false };
   });
 
   it('renders extracted text and downloads the original object', async () => {
@@ -112,6 +123,33 @@ describe('FilePreviewDialog lifecycle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_download report.pdf' }));
     await waitFor(() =>
       expect(mockTriggerDownload).toHaveBeenCalledWith('blob:original', 'report.pdf'),
+    );
+  });
+
+  it('shows and downloads saved ONLYOFFICE copies for the source chat attachment', async () => {
+    mockEditedCopies = {
+      data: { files: [{ fileId: 'edited-1', filename: 'Edited report.docx' }] },
+      isLoading: false,
+      isError: false,
+    };
+    mockDownload.mockResolvedValue({ data: 'blob:edited' });
+    render(
+      <FilePreviewDialog
+        {...props}
+        fileName="report.docx"
+        fileType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        conversationId="conversation-1"
+      />,
+    );
+
+    expect(screen.getByText('Edited report.docx')).toBeInTheDocument();
+    expect(mockDownloadEditedCopy).toHaveBeenCalledWith('f1', 'conversation-1', 'owner', {
+      enabled: true,
+      refetchInterval: false,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_download_copy' }));
+    await waitFor(() =>
+      expect(mockTriggerDownload).toHaveBeenCalledWith('blob:edited', 'Edited report.docx'),
     );
   });
 

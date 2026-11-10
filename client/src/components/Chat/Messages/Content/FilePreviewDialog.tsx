@@ -21,6 +21,7 @@ import {
   useFilePreviewBlob,
   useFileDownload,
   useSharedFileDownload,
+  useOnlyOfficeEditedCopies,
 } from '~/data-provider';
 import { getDownloadFilename, logger, sortPagesByRelevance, triggerDownload } from '~/utils';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
@@ -151,6 +152,10 @@ export default function FilePreviewDialog({
   const officeExtension = getFileExtension(fileName).toLowerCase();
   const canOpenInOffice =
     !shareId && !!fileId && !!conversationId && ['docx', 'xlsx', 'pptx'].includes(officeExtension);
+  const editedCopies = useOnlyOfficeEditedCopies(fileId, conversationId, user?.id, {
+    enabled: open && canOpenInOffice,
+    refetchInterval: officeOpen ? 1_500 : false,
+  });
   const downloadFilename = getDownloadFilename(fileName, fileId, fileSource);
   const displayedText = showExtractedText ? (extractedPreview?.text ?? null) : fileContent;
   const isLoading =
@@ -330,6 +335,42 @@ export default function FilePreviewDialog({
           ) : null}
           {!officeOpen && (
             <>
+              {canOpenInOffice && editedCopies.isLoading ? (
+                <p className="text-text-secondary mb-4 text-sm" role="status">
+                  {localize('com_ui_onlyoffice_copies_loading')}
+                </p>
+              ) : null}
+              {canOpenInOffice && editedCopies.isError ? (
+                <div
+                  className="text-text-secondary mb-4 flex items-center gap-2 text-sm"
+                  role="status"
+                >
+                  <span>{localize('com_ui_onlyoffice_copies_unavailable')}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void editedCopies.refetch()}
+                  >
+                    {localize('com_ui_retry')}
+                  </Button>
+                </div>
+              ) : null}
+              {canOpenInOffice && editedCopies.data?.files.length ? (
+                <section
+                  className="border-border-light mb-4 rounded-lg border p-3"
+                  aria-label={localize('com_ui_onlyoffice_edited_copies')}
+                >
+                  <h3 className="text-text-primary mb-2 text-sm font-medium">
+                    {localize('com_ui_onlyoffice_edited_copies')}
+                  </h3>
+                  <ul className="flex flex-col gap-2">
+                    {editedCopies.data.files.map((file) => (
+                      <EditedCopyRow key={file.fileId} userId={user?.id ?? ''} file={file} />
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
               {isLoading && (
                 <div className="bg-surface-secondary flex h-60 items-center justify-center rounded-lg">
                   <span className="shimmer text-text-secondary text-sm">
@@ -392,5 +433,40 @@ export default function FilePreviewDialog({
         </div>
       </OGDialogContent>
     </OGDialog>
+  );
+}
+
+function EditedCopyRow({
+  userId,
+  file,
+}: {
+  userId: string;
+  file: { fileId: string; filename: string };
+}) {
+  const localize = useLocalize();
+  const { refetch, isFetching } = useFileDownload(userId, file.fileId, { direct: false });
+
+  const handleDownload = useCallback(async () => {
+    const result = await refetch();
+    if (result.data) {
+      triggerDownload(result.data, file.filename);
+    }
+  }, [file.filename, refetch]);
+
+  return (
+    <li className="flex min-w-0 items-center justify-between gap-3">
+      <span className="text-text-secondary min-w-0 truncate text-sm">{file.filename}</span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="shrink-0"
+        disabled={isFetching || !userId}
+        onClick={() => void handleDownload()}
+      >
+        <Download className="mr-2 size-4" aria-hidden="true" />
+        {localize('com_ui_onlyoffice_download_copy')}
+      </Button>
+    </li>
   );
 }

@@ -132,6 +132,7 @@ export type {
 export { createModels } from './models';
 export { createOnlyOfficeSessionMethods } from './methods/onlyOfficeSession';
 export type { OnlyOfficeSessionMethods } from './methods/onlyOfficeSession';
+export type { OnlyOfficeEditedCopiesScope, OnlyOfficeEditedCopyRecord } from './methods/file';
 export type {
   CreateOnlyOfficeSessionInput,
   IOnlyOfficeSession,

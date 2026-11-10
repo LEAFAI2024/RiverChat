@@ -145,6 +145,7 @@ export interface IMongoFile extends Omit<Document, 'model'> {
   height?: number;
   metadata?: {
     runFile?: RunFileProvenance;
+    onlyOfficeSourceFileId?: string;
     /**
      * Code-environment cache pointer for files re-uploadable to
      * codeapi (chat attachments, agent tool resources, code-output

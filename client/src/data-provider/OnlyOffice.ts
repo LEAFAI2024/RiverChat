@@ -3,6 +3,7 @@ import {
   MutationKeys,
   QueryKeys,
   createOnlyOfficeSession,
+  getOnlyOfficeEditedCopies,
   getOnlyOfficeSession,
 } from 'librechat-data-provider';
 
@@ -20,6 +21,23 @@ export function useOnlyOfficeSession(sessionId?: string) {
     enabled: !!sessionId,
     refetchInterval: (data) => (data?.state === 'open' ? 1_500 : false),
     refetchOnWindowFocus: false,
+    staleTime: 0,
+  });
+}
+
+export function useOnlyOfficeEditedCopies(
+  sourceFileId?: string,
+  conversationId?: string,
+  userId?: string,
+  options: { enabled?: boolean; refetchInterval?: number | false } = {},
+) {
+  return useQuery({
+    queryKey: [QueryKeys.onlyOfficeEditedCopies, userId, sourceFileId, conversationId],
+    queryFn: () => getOnlyOfficeEditedCopies(sourceFileId ?? '', conversationId ?? ''),
+    enabled: !!userId && !!sourceFileId && !!conversationId && (options.enabled ?? true),
+    refetchInterval: options.refetchInterval ?? false,
+    refetchOnWindowFocus: false,
+    refetchOnMount: 'always',
     staleTime: 0,
   });
 }

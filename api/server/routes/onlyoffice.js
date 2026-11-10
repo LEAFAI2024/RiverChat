@@ -1,7 +1,4 @@
-const {
-  createOnlyOfficeRouter,
-  createOnlyOfficeStorage,
-} = require('@librechat/api');
+const { createOnlyOfficeRouter, createOnlyOfficeStorage } = require('@librechat/api');
 const db = require('~/models');
 const { requireJwtAuth } = require('~/server/middleware');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -22,5 +19,6 @@ module.exports = createOnlyOfficeRouter({
   getScopedSession: db.getScopedOnlyOfficeSession,
   hasSaveReceipt: db.hasOnlyOfficeSaveReceipt,
   recordSaveReceipt: db.recordOnlyOfficeSaveReceipt,
+  getEditedCopies: db.getOnlyOfficeEditedCopies,
   ...storage,
 });

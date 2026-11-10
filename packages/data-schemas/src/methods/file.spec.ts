@@ -47,6 +47,82 @@ describe('File Methods', () => {
     await File.deleteMany({});
   });
 
+  describe('getOnlyOfficeEditedCopies', () => {
+    it('returns only copies owned by the user in the same tenant and conversation', async () => {
+      const userId = new mongoose.Types.ObjectId();
+      const sourceFileId = uuidv4();
+      const addCopy = (input: {
+        fileId: string;
+        user: mongoose.Types.ObjectId;
+        tenantId: string;
+        conversationId: string;
+      }) =>
+        tenantStorage.run({ tenantId: input.tenantId }, async () =>
+          fileMethods.createFile(
+            {
+              file_id: input.fileId,
+              user: input.user,
+              tenantId: input.tenantId,
+              conversationId: input.conversationId,
+              filename: `Edited ${input.fileId}.docx`,
+              filepath: `/uploads/${input.fileId}.docx`,
+              type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+              bytes: 32,
+              context: FileContext.message_attachment,
+              metadata: { onlyOfficeSourceFileId: sourceFileId },
+            },
+            true,
+          ),
+        );
+
+      await addCopy({
+        fileId: 'owned-copy',
+        user: userId,
+        tenantId: 'tenant-a',
+        conversationId: 'conversation-a',
+      });
+      await addCopy({
+        fileId: 'other-conversation',
+        user: userId,
+        tenantId: 'tenant-a',
+        conversationId: 'conversation-b',
+      });
+      await addCopy({
+        fileId: 'other-tenant',
+        user: userId,
+        tenantId: 'tenant-b',
+        conversationId: 'conversation-a',
+      });
+      await addCopy({
+        fileId: 'other-user',
+        user: new mongoose.Types.ObjectId(),
+        tenantId: 'tenant-a',
+        conversationId: 'conversation-a',
+      });
+
+      await expect(
+        tenantStorage.run({ tenantId: 'tenant-a' }, async () =>
+          fileMethods.getOnlyOfficeEditedCopies({
+            userId: userId.toString(),
+            tenantId: 'tenant-a',
+            sourceFileId,
+            conversationId: 'conversation-a',
+          }),
+        ),
+      ).resolves.toMatchObject([{ fileId: 'owned-copy' }]);
+    });
+
+    it('rejects missing or oversized scope identifiers', async () => {
+      await expect(
+        fileMethods.getOnlyOfficeEditedCopies({
+          userId: '',
+          sourceFileId: 'source',
+          conversationId: 'conversation',
+        }),
+      ).rejects.toThrow('ONLYOFFICE_EDITED_COPIES_SCOPE_INVALID');
+    });
+  });
+
   describe('createFile', () => {
     it('should create a new file with TTL', async () => {
       const fileId = uuidv4();

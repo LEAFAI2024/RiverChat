@@ -203,6 +203,8 @@ export type TFile = {
   previewError?: string;
   metadata?: {
     runFile?: RunFileProvenance;
+    /** Original chat attachment id for a saved ONLYOFFICE editing copy. */
+    onlyOfficeSourceFileId?: string;
     fileIdentifier?: string;
     /**
      * Structured form of `fileIdentifier`. Persisted alongside the

@@ -178,6 +178,19 @@ export type FileOwnerScope = {
   tenantId?: string | null;
 };
 
+export type OnlyOfficeEditedCopiesScope = FileOwnerScope & {
+  sourceFileId: string;
+  conversationId: string;
+};
+
+export type OnlyOfficeEditedCopyRecord = {
+  fileId: string;
+  filename: string;
+  type: string;
+  bytes: number;
+  updatedAt?: Date;
+};
+
 export type ExpiredFileQueryOptions = {
   now?: Date;
 };
@@ -289,6 +302,9 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
   findRunArtifactFile: (scope: RunArtifactScope) => Promise<RunArtifactFile | null>;
   listRunArtifacts: (scope: RunArtifactRunScope) => Promise<RunArtifactFile[]>;
   findFileById: (file_id: string, options?: Record<string, unknown>) => Promise<IMongoFile | null>;
+  getOnlyOfficeEditedCopies: (
+    scope: OnlyOfficeEditedCopiesScope,
+  ) => Promise<OnlyOfficeEditedCopyRecord[]>;
   getFiles: (
     filter: FilterQuery<IMongoFile>,
     _sortOptions?: Record<string, SortOrder> | null,
@@ -517,6 +533,40 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
   ): Promise<IMongoFile | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
     return File.findOne({ file_id, ...options }).lean<IMongoFile>();
+  }
+
+  async function getOnlyOfficeEditedCopies(
+    scope: OnlyOfficeEditedCopiesScope,
+  ): Promise<OnlyOfficeEditedCopyRecord[]> {
+    if (
+      !scope.userId ||
+      !scope.sourceFileId ||
+      scope.sourceFileId.length > 256 ||
+      !scope.conversationId ||
+      scope.conversationId.length > 256
+    ) {
+      throw new Error('ONLYOFFICE_EDITED_COPIES_SCOPE_INVALID');
+    }
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const files = await File.find({
+      user: scope.userId,
+      tenantId: scope.tenantId ?? null,
+      conversationId: scope.conversationId,
+      context: FileContext.message_attachment,
+      'metadata.onlyOfficeSourceFileId': scope.sourceFileId,
+    })
+      .select({ file_id: 1, filename: 1, type: 1, bytes: 1, updatedAt: 1 })
+      .sort({ updatedAt: -1, _id: -1 })
+      .limit(20)
+      .lean<Pick<IMongoFile, 'file_id' | 'filename' | 'type' | 'bytes' | 'updatedAt'>[]>();
+
+    return files.map((file) => ({
+      fileId: file.file_id,
+      filename: file.filename,
+      type: file.type,
+      bytes: file.bytes,
+      ...(file.updatedAt ? { updatedAt: file.updatedAt } : {}),
+    }));
   }
 
   /** Select fields for query projection - 0 to exclude, 1 to include */
@@ -1553,6 +1603,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     findRunArtifactFile,
     listRunArtifacts,
     findFileById,
+    getOnlyOfficeEditedCopies,
     getFiles,
     getProjectFiles,
     getAvailableProjectFiles,

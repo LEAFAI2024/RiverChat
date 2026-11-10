@@ -1,6 +1,6 @@
+import { z } from 'zod';
 import { apiBaseUrl } from './api-endpoints';
 import request from './request';
-import { z } from 'zod';
 
 const sessionResponseSchema = z.object({
   sessionId: z.string().min(1),
@@ -11,6 +11,17 @@ const sessionStatusSchema = z.object({
   state: z.enum(['open', 'saved', 'revoked']),
   resultFileId: z.string().optional(),
   filename: z.string(),
+});
+const editedCopiesSchema = z.object({
+  files: z.array(
+    z.object({
+      fileId: z.string().min(1),
+      filename: z.string(),
+      type: z.string(),
+      bytes: z.number().nonnegative(),
+      updatedAt: z.union([z.string(), z.date()]).optional(),
+    }),
+  ),
 });
 
 export interface OnlyOfficeSessionResponse {
@@ -25,6 +36,8 @@ export interface OnlyOfficeSessionStatus {
   filename: string;
 }
 
+export type OnlyOfficeEditedCopy = z.infer<typeof editedCopiesSchema>['files'][number];
+
 export function createOnlyOfficeSession(input: {
   fileId: string;
   conversationId: string;
@@ -36,8 +49,17 @@ export function createOnlyOfficeSession(input: {
 
 export function getOnlyOfficeSession(sessionId: string): Promise<OnlyOfficeSessionStatus> {
   return request
-    .get(
-      `${apiBaseUrl()}/api/onlyoffice/sessions/${encodeURIComponent(sessionId)}`,
-    )
+    .get(`${apiBaseUrl()}/api/onlyoffice/sessions/${encodeURIComponent(sessionId)}`)
     .then((response) => sessionStatusSchema.parse(response));
+}
+
+export function getOnlyOfficeEditedCopies(
+  sourceFileId: string,
+  conversationId: string,
+): Promise<{ files: OnlyOfficeEditedCopy[] }> {
+  return request
+    .get(`${apiBaseUrl()}/api/onlyoffice/files/${encodeURIComponent(sourceFileId)}/edited-copies`, {
+      params: { conversationId },
+    })
+    .then((response) => editedCopiesSchema.parse(response));
 }
