@@ -69,7 +69,7 @@ export function createWorkCatalogTool(describe: LeafCapabilityHubPort, maxResult
     {
       name: 'leaf_capability_hub',
       description:
-        'Discover authorized capabilities for the selected Group. Set capabilityId to "list" for available IDs and revisions, or use a returned ID for its contract. Omit capabilityId for the Work Order query schema. Discovery does not run tools.',
+        'Discover authorized capabilities for the selected Group. Set capabilityId to "list" for available IDs and revisions, or use a returned ID for its contract. Omit capabilityId for the Work Order query schema. Discovery does not run tools. Request-scoped private Email tools are already available directly; invoke them without repeating Hub or tool_search discovery.',
       schema: z
         .object({
           groupId: groupIdSchema,

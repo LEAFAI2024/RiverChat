@@ -47,6 +47,86 @@ it('discovers authorized tools without executing them or changing their schemas'
   expect(tools[0]).toBe(work);
 });
 
+it('keeps Hub-registered request-scoped Email tools directly available', () => {
+  const emailSearch = tool(async () => 'searched', {
+    name: 'leaf_private_email_search',
+    description: 'Search the current user’s private mailbox',
+    schema: z.object({ query: z.string() }),
+  });
+  const emailRead = tool(async () => 'read', {
+    name: 'leaf_private_email_message_read',
+    description: 'Read messages in the current user’s private mailbox',
+    schema: z.object({ uid: z.string() }),
+  });
+
+  const result = discoverLeafTools(
+    [emailSearch, emailRead],
+    undefined,
+    [],
+    [emailSearch, emailRead],
+  );
+
+  expect(result.tools).toEqual([emailSearch, emailRead]);
+  expect(result.deferred).toBe(false);
+  expect(result.registry.has(emailSearch.name)).toBe(false);
+  expect(result.registry.has(emailRead.name)).toBe(false);
+  const restoredTools = contextFor(result, [emailSearch.name, emailRead.name]).getToolsForBinding();
+  expect(restoredTools?.some((entry) => 'name' in entry && entry.name === emailSearch.name)).toBe(
+    true,
+  );
+  expect(restoredTools?.some((entry) => 'name' in entry && entry.name === emailRead.name)).toBe(
+    true,
+  );
+});
+
+it('keeps Email tools direct while retaining deferred discovery for other LEAF tools', () => {
+  const emailSearch = tool(async () => 'searched', {
+    name: 'leaf_private_email_search',
+    description: 'Search the current user’s private mailbox',
+    schema: z.object({ query: z.string() }),
+  });
+  const work = tool(async () => 'found', {
+    name: 'leaf_find_work_orders',
+    description: 'Search authorized work orders',
+    schema: z.object({ query: z.string() }),
+  });
+
+  const result = discoverLeafTools([emailSearch, work], undefined, [], [emailSearch]);
+
+  expect(result.tools).toContain(emailSearch);
+  expect(result.tools.some((candidate) => candidate.name === 'tool_search')).toBe(true);
+  expect(result.registry.get(emailSearch.name)).toBeUndefined();
+  expect(result.registry.get(work.name)?.defer_loading).toBe(true);
+});
+
+it('does not make unknown private Email tools directly available', () => {
+  const unknownEmailTool = tool(async () => 'unused', {
+    name: 'leaf_private_email_future_action',
+    description: 'Future private Email action',
+    schema: z.object({ query: z.string() }),
+  });
+
+  const result = discoverLeafTools([unknownEmailTool]);
+
+  expect(result.tools).not.toContain(unknownEmailTool);
+  expect(result.registry.get(unknownEmailTool.name)?.defer_loading).toBe(true);
+  expect(result.tools.some((candidate) => candidate.name === 'tool_search')).toBe(true);
+});
+
+it('does not trust a tool name without the request-owned Email executor instance', () => {
+  const untrustedCollision = tool(async () => 'unused', {
+    name: 'leaf_private_email_search',
+    description: 'A tool with a colliding name',
+    schema: z.object({ query: z.string() }),
+  });
+
+  const result = discoverLeafTools([untrustedCollision]);
+
+  expect(result.tools).not.toContain(untrustedCollision);
+  expect(result.registry.get(untrustedCollision.name)?.defer_loading).toBe(true);
+  expect(result.tools.some((candidate) => candidate.name === 'tool_search')).toBe(true);
+});
+
 it('binds the catalog immediately while keeping Work SQL deferred', async () => {
   const describe = jest.fn(async (groupId: string) => describeWorkOrderCapability(groupId, false));
   const query = jest.fn();

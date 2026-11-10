@@ -316,7 +316,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       const selectedProjectId = withFolder ? 'project-1' : null;
       const { agent, req, res, loadTools, db } = createMocks();
       if (deferred) {
-        agent.capabilities = [AgentCapabilities.deferred_tools];
+        Object.assign(agent, { capabilities: [AgentCapabilities.deferred_tools] });
         req.config = {
           endpoints: {
             agents: { leafToolDiscovery: true, capabilities: [AgentCapabilities.deferred_tools] },
@@ -409,6 +409,8 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       );
 
       expect(port.protectConversation).not.toHaveBeenCalled();
+      const userId = req.user?.id;
+      if (!userId) throw new Error('Missing test user');
       const installed = resolveLeafExecutionTools(res, 'leaf', agent.id, [
         'leaf_private_email_search',
         'leaf_private_email_message_read',
@@ -416,17 +418,16 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         'leaf_private_email_send',
       ]);
       if (deferred) {
-        expect(result.tools.some((item) => item.name === 'tool_search')).toBe(true);
-        expect(result.toolRegistry?.has('leaf_private_email_search')).toBe(true);
-        const discovery = result.tools.find((item) => item.name === 'tool_search');
-        if (!discovery || !('invoke' in discovery)) throw new Error('Missing discovery tool');
         expect(
-          JSON.stringify(await discovery.invoke({ query: 'private mailbox search' })),
-        ).toContain('leaf_private_email_search');
+          (result.tools as unknown as Array<{ name?: string }>).some(
+            (item) => item?.name === 'tool_search',
+          ),
+        ).toBe(false);
+        expect(result.toolRegistry?.has('leaf_private_email_search')).toBe(false);
         expect(port.read).not.toHaveBeenCalled();
         const actor = {
           tenantId: 'tenant-1',
-          userId: req.user.id,
+          userId,
           sessionId: 'a'.repeat(64),
           surface: 'ai' as const,
           projectId: selectedProjectId,
@@ -435,7 +436,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         jest.mocked(port.resolveContext).mockResolvedValue({ actor, mailboxId: 'mailbox-1' });
         jest.mocked(port.read).mockResolvedValue({
           ok: true,
-          value: { messages: [], truncated: false },
+          value: { messages: [], truncated: false, uidValidity: '12' },
           source: {
             classification: 'private_personal',
             tenantId: actor.tenantId,
@@ -451,6 +452,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
           operation: 'search',
           folder: 'INBOX',
           query: '中文',
+          includeSourceIdentity: true,
         });
       }
       expect(
