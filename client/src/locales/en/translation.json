@@ -5369,6 +5369,7 @@
   "com_ui_filex_drop_reading": "Reading dropped files…",
   "com_ui_filex_drop_failed": "Could not read the dropped files. Try selecting them from the upload dialog.",
   "com_ui_filex_upload_selected": "Selected files",
+  "com_ui_filex_upload_checking_selection": "Checking selected files...",
   "com_ui_filex_upload_file_size": "{{bytes}} bytes",
   "com_ui_filex_upload_file_confirmed": "Uploaded and verified",
   "com_ui_filex_upload_file_uncertain": "Upload status could not be confirmed",

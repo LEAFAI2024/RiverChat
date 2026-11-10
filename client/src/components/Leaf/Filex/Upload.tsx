@@ -23,6 +23,37 @@ function pathKey(path: string): string {
   return path.toLocaleLowerCase('en');
 }
 
+async function hasSameContents(first: File, second: File): Promise<boolean> {
+  if (
+    first.size !== second.size ||
+    first.lastModified !== second.lastModified ||
+    first.type !== second.type
+  ) {
+    return false;
+  }
+
+  try {
+    const readFile = (file: File) =>
+      new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.addEventListener('load', () => {
+          if (reader.result instanceof ArrayBuffer) resolve(reader.result);
+          else reject(new Error('Unable to read file contents'));
+        });
+        reader.addEventListener('error', () =>
+          reject(reader.error ?? new Error('Unable to read file contents')),
+        );
+        reader.readAsArrayBuffer(file);
+      });
+    const [firstContents, secondContents] = await Promise.all([readFile(first), readFile(second)]);
+    const firstBytes = new Uint8Array(firstContents);
+    const secondBytes = new Uint8Array(secondContents);
+    return firstBytes.every((byte, index) => byte === secondBytes[index]);
+  } catch {
+    return false;
+  }
+}
+
 function isSafeRelativePath(value: string): boolean {
   return (
     Boolean(value) &&
@@ -55,12 +86,17 @@ export default function Upload({
   const cameraInput = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
   const nextSelectedFileId = useRef(0);
+  const selectionQueue = useRef(Promise.resolve());
+  const pendingSelections = useRef(0);
+  const selectionRevision = useRef(0);
+  const selectedFiles = useRef<SelectedFile[]>([]);
   const [open, setOpen] = useState(false);
   const [files, setFiles] = useState<SelectedFile[]>([]);
   const [confirmedFiles, setConfirmedFiles] = useState<string[]>([]);
   const [uncertainFiles, setUncertainFiles] = useState<string[]>([]);
   const [dropError, setDropError] = useState(false);
   const [readingDrop, setReadingDrop] = useState(false);
+  const [checkingSelection, setCheckingSelection] = useState(false);
   const [stopped, setStopped] = useState(false);
 
   useEffect(() => {
@@ -112,6 +148,9 @@ export default function Upload({
   });
 
   const resetSelection = () => {
+    selectionRevision.current += 1;
+    pendingSelections.current = 0;
+    selectedFiles.current = [];
     setFiles([]);
     nextSelectedFileId.current = 0;
     if (filesInput.current) filesInput.current.value = '';
@@ -121,6 +160,7 @@ export default function Upload({
     setUncertainFiles([]);
     setDropError(false);
     setReadingDrop(false);
+    setCheckingSelection(false);
     setStopped(false);
     upload.reset();
   };
@@ -134,14 +174,75 @@ export default function Upload({
     }
   };
   const acceptSelection = (incoming: Array<Omit<SelectedFile, 'id'>>) => {
-    const replacedPaths = new Set(incoming.map(({ relativePath }) => pathKey(relativePath)));
-    const additions = incoming.map((item) => ({ ...item, id: nextSelectedFileId.current++ }));
-    setFiles((current) => [...current, ...additions]);
-    setConfirmedFiles((paths) => paths.filter((path) => !replacedPaths.has(pathKey(path))));
-    setUncertainFiles((paths) => paths.filter((path) => !replacedPaths.has(pathKey(path))));
+    const revision = selectionRevision.current;
     setDropError(false);
-    setStopped(false);
-    upload.reset();
+    const commit = (additions: SelectedFile[]) => {
+      if (additions.length === 0) return;
+      const replacedPaths = new Set(additions.map(({ relativePath }) => pathKey(relativePath)));
+      selectedFiles.current = [...selectedFiles.current, ...additions];
+      setFiles(selectedFiles.current);
+      setConfirmedFiles((paths) => paths.filter((path) => !replacedPaths.has(pathKey(path))));
+      setUncertainFiles((paths) => paths.filter((path) => !replacedPaths.has(pathKey(path))));
+      setDropError(false);
+      setStopped(false);
+      upload.reset();
+    };
+    const seenPaths = new Set(
+      selectedFiles.current.map(({ relativePath }) => pathKey(relativePath)),
+    );
+    const hasPathCollision = incoming.some(({ relativePath }) => {
+      const key = pathKey(relativePath);
+      if (seenPaths.has(key)) return true;
+      seenPaths.add(key);
+      return false;
+    });
+
+    if (pendingSelections.current === 0 && !hasPathCollision) {
+      commit(incoming.map((item) => ({ ...item, id: nextSelectedFileId.current++ })));
+      return;
+    }
+
+    pendingSelections.current += 1;
+    setCheckingSelection(true);
+    const processSelection = async () => {
+      try {
+        if (!mounted.current || revision !== selectionRevision.current) return;
+
+        const additions: SelectedFile[] = [];
+        for (const item of incoming) {
+          const key = pathKey(item.relativePath);
+          const samePath = [...selectedFiles.current, ...additions].filter(
+            (selected) => pathKey(selected.relativePath) === key,
+          );
+          let alreadySelected = false;
+          for (const selected of samePath) {
+            if (await hasSameContents(item.file, selected.file)) {
+              alreadySelected = true;
+              break;
+            }
+            if (!mounted.current || revision !== selectionRevision.current) return;
+          }
+          if (!alreadySelected) {
+            additions.push({ ...item, id: nextSelectedFileId.current++ });
+          }
+        }
+
+        if (!mounted.current || revision !== selectionRevision.current) return;
+        commit(additions);
+      } finally {
+        if (revision === selectionRevision.current) {
+          pendingSelections.current = Math.max(0, pendingSelections.current - 1);
+          if (mounted.current) setCheckingSelection(pendingSelections.current > 0);
+        }
+      }
+    };
+    selectionQueue.current = selectionQueue.current
+      .then(processSelection, processSelection)
+      .catch(() => {
+        if (mounted.current && revision === selectionRevision.current) {
+          commit(incoming.map((item) => ({ ...item, id: nextSelectedFileId.current++ })));
+        }
+      });
   };
   useEffect(() => {
     if (!droppedFiles?.files.length || droppedFiles.resourceId !== session.resourceId) return;
@@ -322,7 +423,8 @@ export default function Upload({
                   disabled={upload.isLoading}
                   aria-label={localize('com_ui_filex_upload_remove', { name: relativePath })}
                   onClick={() => {
-                    setFiles((current) => current.filter((item) => item.id !== id));
+                    selectedFiles.current = selectedFiles.current.filter((item) => item.id !== id);
+                    setFiles(selectedFiles.current);
                     setConfirmedFiles((current) => current.filter((path) => path !== relativePath));
                     setUncertainFiles((current) => current.filter((path) => path !== relativePath));
                     upload.reset();
@@ -333,6 +435,9 @@ export default function Upload({
               </li>
             ))}
           </ul>
+        )}
+        {checkingSelection && (
+          <p role="status">{localize('com_ui_filex_upload_checking_selection')}</p>
         )}
         {tooLarge && <Alert variant="error">{localize('com_ui_filex_upload_too_large')}</Alert>}
         {hasUnsafePath && (
@@ -370,6 +475,7 @@ export default function Upload({
               tooLarge ||
               hasUnsafePath ||
               duplicatePaths ||
+              checkingSelection ||
               upload.isLoading ||
               uncertainFiles.some((path) =>
                 pendingFiles.some((item) => pathKey(item.relativePath) === pathKey(path)),

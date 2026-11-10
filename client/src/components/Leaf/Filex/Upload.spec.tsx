@@ -188,7 +188,7 @@ it('refreshes after a mismatched receipt without treating it as success', async 
   await waitFor(() => expect(t.refresh).toHaveBeenCalledTimes(1));
 });
 
-it('rejects duplicate names and files over the configured limit before uploading', () => {
+it('rejects duplicate names and files over the configured limit before uploading', async () => {
   const tooLarge = new File([new Uint8Array(101)], 'large.bin');
   const t = mount([files[0], tooLarge]);
   const upload = jest.spyOn(dataService, 'uploadFilexFile');
@@ -199,6 +199,7 @@ it('rejects duplicate names and files over the configured limit before uploading
   fireEvent.change(screen.getByLabelText('com_ui_filex_upload_choose_files'), {
     target: { files: [files[0], duplicate] },
   });
+  await screen.findByText('com_ui_filex_upload_duplicate_names');
   expect(screen.getByText('com_ui_filex_upload_duplicate_names')).toBeInTheDocument();
   expect(
     within(screen.getByRole('dialog', { name: 'com_ui_filex_upload' })).getByRole('button', {
@@ -207,10 +208,40 @@ it('rejects duplicate names and files over the configured limit before uploading
   ).toBeDisabled();
 });
 
-it('keeps repeated selections visible and removes only the selected duplicate', () => {
+it('ignores a repeated selection of the same file', async () => {
+  const file = new File(['same contents'], 'evidence.txt', { lastModified: 123 });
+  const t = mount([]);
+  const input = screen.getByLabelText('com_ui_filex_upload_choose_files');
+
+  fireEvent.change(input, { target: { files: [file] } });
+  await screen.findByRole('listitem');
+  const selectedList = screen.getByRole('list', { name: 'com_ui_filex_upload_selected' });
+  fireEvent.change(input, {
+    target: { files: [new File(['same contents'], 'evidence.txt', { lastModified: 123 })] },
+  });
+  await screen.findByText('com_ui_filex_upload_checking_selection');
+  await waitFor(() =>
+    expect(screen.queryByText('com_ui_filex_upload_checking_selection')).not.toBeInTheDocument(),
+  );
+
+  expect(within(selectedList).getAllByRole('listitem')).toHaveLength(1);
+  expect(screen.queryByText('com_ui_filex_upload_duplicate_names')).not.toBeInTheDocument();
+  expect(
+    within(screen.getByRole('dialog', { name: 'com_ui_filex_upload' })).getByRole('button', {
+      name: 'com_ui_filex_upload',
+    }),
+  ).toBeEnabled();
+  const upload = jest.spyOn(dataService, 'uploadFilexFile').mockResolvedValue(receipt(file));
+  t.submit();
+  await screen.findByText('com_ui_filex_upload_confirmed');
+  expect(upload).toHaveBeenCalledTimes(1);
+});
+
+it('keeps different files with the same path visible and removes only the selected duplicate', async () => {
   mount([files[0]]);
   const input = screen.getByLabelText('com_ui_filex_upload_choose_files');
   fireEvent.change(input, { target: { files: [new File(['duplicate'], 'EVIDENCE.TXT')] } });
+  await screen.findByText('com_ui_filex_upload_duplicate_names');
   expect(screen.getByText('com_ui_filex_upload_duplicate_names')).toBeInTheDocument();
   const selectedList = screen.getByRole('list', { name: 'com_ui_filex_upload_selected' });
   expect(within(selectedList).getAllByRole('listitem')).toHaveLength(2);
