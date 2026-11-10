@@ -37,6 +37,10 @@ export interface OnlyOfficeEditorConfig {
     callbackUrl: string;
     mode: 'view' | 'edit';
     user: { id: string; name: string };
+    customization: {
+      compactHeader: true;
+      toolbarHideFileName: true;
+    };
   };
   height: '100%';
   width: '100%';
@@ -101,6 +105,10 @@ export function createOnlyOfficeEditorConfig(
       callbackUrl: buildSessionUrl(input.riverChatUrl, session.sessionId, 'callback'),
       mode,
       user: { id: user.id, name: user.name },
+      customization: {
+        compactHeader: true as const,
+        toolbarHideFileName: true as const,
+      },
     },
     height: '100%' as const,
     width: '100%' as const,

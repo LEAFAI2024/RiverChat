@@ -27,6 +27,10 @@ describe('createOnlyOfficeEditorConfig', () => {
     expect(config.documentType).toBe(documentType);
     expect(config.document.fileType).toBe(sourceFilename.split('.').pop()?.toLowerCase());
     expect(config.document.permissions).toEqual({ edit: true, download: true, print: true });
+    expect(config.editorConfig.customization).toEqual({
+      compactHeader: true,
+      toolbarHideFileName: true,
+    });
     expect(config.document.url).toContain(
       '/api/onlyoffice/sessions/session-1/document?key=document-1',
     );
@@ -35,7 +39,10 @@ describe('createOnlyOfficeEditorConfig', () => {
     );
     expect(jwt.verify(config.token, signingSecret, { algorithms: ['HS256'] })).toMatchObject({
       document: { key: 'document-1', title: sourceFilename },
-      editorConfig: { user: { id: 'user-1', name: 'Test User' } },
+      editorConfig: {
+        user: { id: 'user-1', name: 'Test User' },
+        customization: { compactHeader: true, toolbarHideFileName: true },
+      },
     });
   });
 
