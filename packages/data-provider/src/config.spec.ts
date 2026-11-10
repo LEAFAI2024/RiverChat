@@ -131,6 +131,35 @@ describe('LEAF work handoff config', () => {
   });
 });
 
+describe('ONLYOFFICE config', () => {
+  it('accepts separate browser and API-container Docs URLs', () => {
+    expect(
+      configSchema.parse({
+        version: '1.0',
+        onlyOffice: {
+          enabled: true,
+          documentServerUrl: 'http://127.0.0.1:8092',
+          documentServerInternalUrl: 'http://host.docker.internal:8092',
+          riverChatUrl: 'http://127.0.0.1:33080',
+        },
+      }).onlyOffice,
+    ).toMatchObject({
+      documentServerUrl: 'http://127.0.0.1:8092',
+      documentServerInternalUrl: 'http://host.docker.internal:8092',
+      riverChatUrl: 'http://127.0.0.1:33080',
+    });
+  });
+
+  it('rejects internal URLs with credentials', () => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        onlyOffice: { documentServerInternalUrl: 'http://user:pass@docs:8092' },
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe('LEAF WhatsApp receiver config', () => {
   it('sets a bounded provider stale-socket threshold', () => {
     expect(configSchema.parse({ version: '1.0' }).leafWhatsApp).toEqual({

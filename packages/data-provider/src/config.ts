@@ -4447,6 +4447,8 @@ export const configSchema = z.object({
       enabled: z.boolean().default(false),
       /** URL loaded by the user's browser for the ONLYOFFICE Docs API script. */
       documentServerUrl: z.string().trim().url().optional(),
+      /** Optional API-container URL for fetching callback files from the same Docs service. */
+      documentServerInternalUrl: z.string().trim().url().optional(),
       /** Base URL the Document Server can use to reach RiverChat fetch/callback routes. */
       riverChatUrl: z.string().trim().url().optional(),
       maxFileBytes: z.number().int().min(1_048_576).max(104_857_600).default(52_428_800),
@@ -4460,7 +4462,11 @@ export const configSchema = z.object({
           message: 'Enabled ONLYOFFICE integration requires documentServerUrl and riverChatUrl',
         });
       }
-      for (const key of ['documentServerUrl', 'riverChatUrl'] as const) {
+      for (const key of [
+        'documentServerUrl',
+        'documentServerInternalUrl',
+        'riverChatUrl',
+      ] as const) {
         const value = config[key];
         if (!value) continue;
         try {

@@ -44,7 +44,12 @@ export interface OnlyOfficeHttpOptions {
   hasSaveReceipt: (scope: OnlyOfficeSessionScope, receiptId: string) => Promise<boolean>;
   recordSaveReceipt: (input: OnlyOfficeSaveReceiptInput) => Promise<boolean>;
   readSource: (request: Request, session: OnlyOfficeSessionRecord) => Promise<Buffer>;
-  fetchEditedFile: (url: string, maxBytes: number, documentServerUrl: string) => Promise<Buffer>;
+  fetchEditedFile: (
+    url: string,
+    maxBytes: number,
+    documentServerUrl: string,
+    documentServerInternalUrl?: string,
+  ) => Promise<Buffer>;
   saveEditedCopy: (
     request: Request,
     session: OnlyOfficeSessionRecord,
@@ -76,6 +81,7 @@ const OFFICE_MIME_TYPES: Record<string, string> = {
 interface ResolvedOnlyOfficeConfig {
   enabled: true;
   documentServerUrl: string;
+  documentServerInternalUrl?: string;
   riverChatUrl: string;
   maxFileBytes: number;
   sessionTtlSeconds: number;
@@ -87,6 +93,9 @@ function readConfig(request: ServerRequest): ResolvedOnlyOfficeConfig | null {
   return {
     enabled: true,
     documentServerUrl: config.documentServerUrl,
+    ...(config.documentServerInternalUrl
+      ? { documentServerInternalUrl: config.documentServerInternalUrl }
+      : {}),
     riverChatUrl: config.riverChatUrl,
     maxFileBytes: config.maxFileBytes ?? 52_428_800,
     sessionTtlSeconds: config.sessionTtlSeconds ?? 900,
@@ -350,6 +359,7 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         claims.url,
         config.maxFileBytes,
         config.documentServerUrl,
+        config.documentServerInternalUrl,
       );
       if (buffer.length === 0 || buffer.length > config.maxFileBytes || !isOfficeBuffer(buffer)) {
         httpError(response, 413, 'ONLYOFFICE_EDITED_FILE_INVALID');

@@ -1,11 +1,11 @@
-import { randomUUID } from 'crypto';
 import path from 'path';
 import axios from 'axios';
+import { randomUUID } from 'crypto';
+import type { OnlyOfficeSessionRecord } from './http';
 import type { ServerRequest } from '~/types';
 import { applySSRFSafeAgentIfDirect } from '~/auth/agent';
-import { resolveDownloadPath } from '~/storage/path';
 import { getStorageMetadata } from '~/storage/metadata';
-import type { OnlyOfficeSessionRecord } from './http';
+import { resolveDownloadPath } from '~/storage/path';
 
 interface StoredOfficeFile {
   file_id: string;
@@ -72,6 +72,32 @@ async function streamToBuffer(stream: NodeJS.ReadableStream, maxBytes: number): 
   return Buffer.concat(chunks, total);
 }
 
+export function resolveOnlyOfficeDownloadUrl(
+  callbackUrl: string,
+  documentServerUrl: string,
+  documentServerInternalUrl?: string,
+): string {
+  const callback = new URL(callbackUrl);
+  const publicServer = new URL(documentServerUrl);
+  if (
+    callback.origin !== publicServer.origin ||
+    !['http:', 'https:'].includes(callback.protocol)
+  ) {
+    throw new Error('ONLYOFFICE_CALLBACK_URL_INVALID');
+  }
+  const downloadServer = documentServerInternalUrl
+    ? new URL(documentServerInternalUrl)
+    : publicServer;
+  if (
+    !['http:', 'https:'].includes(downloadServer.protocol) ||
+    downloadServer.username ||
+    downloadServer.password
+  ) {
+    throw new Error('ONLYOFFICE_INTERNAL_URL_INVALID');
+  }
+  return new URL(`${callback.pathname}${callback.search}`, downloadServer).toString();
+}
+
 function sessionFileFilter(session: OnlyOfficeSessionRecord): Record<string, unknown> {
   return {
     user: session.userId,
@@ -85,14 +111,17 @@ async function fetchEditedFile(
   url: string,
   maxBytes: number,
   documentServerUrl: string,
+  documentServerInternalUrl?: string,
 ): Promise<Buffer> {
-  const target = new URL(url);
-  const server = new URL(documentServerUrl);
-  if (target.origin !== server.origin || !['http:', 'https:'].includes(target.protocol)) {
-    throw new Error('ONLYOFFICE_CALLBACK_URL_INVALID');
-  }
-  const host = server.hostname.replace(/^\[|\]$/g, '');
-  const port = server.port || (server.protocol === 'https:' ? '443' : '80');
+  const downloadUrl = resolveOnlyOfficeDownloadUrl(
+    url,
+    documentServerUrl,
+    documentServerInternalUrl,
+  );
+  const downloadTarget = new URL(downloadUrl);
+  const host = downloadTarget.hostname.replace(/^\[|\]$/g, '');
+  const port =
+    downloadTarget.port || (downloadTarget.protocol === 'https:' ? '443' : '80');
   const requestConfig = applySSRFSafeAgentIfDirect(
     {
       responseType: 'arraybuffer',
@@ -100,10 +129,10 @@ async function fetchEditedFile(
       maxContentLength: maxBytes,
       maxBodyLength: maxBytes,
     },
-    target.toString(),
+    downloadTarget.toString(),
     [`${host}:${port}`],
   );
-  const response = await axios.get(target.toString(), requestConfig);
+  const response = await axios.get(downloadTarget.toString(), requestConfig);
   const buffer = Buffer.from(response.data);
   if (buffer.length > maxBytes) throw new Error('ONLYOFFICE_FILE_TOO_LARGE');
   return buffer;
