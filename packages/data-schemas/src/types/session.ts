@@ -5,6 +5,7 @@ export interface ISession extends Document {
   expiration: Date;
   user: Types.ObjectId;
   tenantId?: string;
+  leafSessionHash?: string;
 }
 
 export interface CreateSessionOptions {

@@ -20,8 +20,10 @@ const sessionSchema: Schema<ISession> = new Schema({
     type: String,
     index: true,
   },
+  leafSessionHash: {
+    type: String,
+  },
 });
 
 sessionSchema.index({ user: 1, refreshTokenHash: 1 }, { unique: true });
-
 export default sessionSchema;
