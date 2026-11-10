@@ -104,7 +104,6 @@ function permissionBitsFor(role: AdminRole, type: string): string[] {
 
 function isPermissionEnableUnavailable(type: string, bit: string, value: boolean): boolean {
   if (value) return false;
-  if (type === PermissionTypes.LEAF_CALENDAR) return true;
   return type === PermissionTypes.LEAF_EMAIL && EMAIL_WRITE_PERMISSIONS.has(bit);
 }
 

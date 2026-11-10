@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { AxiosResponse } from 'axios';
 import type { FilexNativeSession, FilexUploadReceipt, FilexUploadCapability } from './filex';
 export { getActionLog } from './actionLog';
@@ -85,6 +86,7 @@ import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from
 import type { ScheduleMCPConsentView, ConfirmScheduleMCPConsent } from './types/scheduleConsent';
 import type { NotebookDailyInput, NotebookDailyResult } from './notebook';
 import type { TodoInput, TodoEdit, TodoItem, TodoPage } from './todo';
+import type { CalendarEventRecord, CalendarInput, CalendarPage } from './calendar';
 import type { WhatsAppCompanySetup } from './whatsappSetup';
 import type { WhatsAppFailedSendPage } from './whatsappSend';
 import type { TFileConfig } from './file-config';
@@ -102,6 +104,7 @@ import {
   notebookDailyProvenanceSchema,
 } from './notebook';
 import { todoInputSchema, todoEditSchema, todoItemResponseSchema, todoPageSchema } from './todo';
+import { calendarEventSchema, calendarInputSchema, calendarPageSchema } from './calendar';
 import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews';
 import { whatsappCompanySetupSchema } from './whatsappSetup';
 import * as permissions from './accessPermissions';
@@ -2405,6 +2408,57 @@ export const getTodos = async (cursor?: string): Promise<TodoPage> =>
       `${endpoints.todos()}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
     ),
   );
+export const getCalendarEvents = async (
+  from: string,
+  to: string,
+  cursor?: { start: string; id: string },
+): Promise<CalendarPage> => {
+  const query = new URLSearchParams({ from, to });
+  if (cursor) {
+    query.set('cursorStart', cursor.start);
+    query.set('cursorId', cursor.id);
+  }
+  return calendarPageSchema.parse(await request.get(`${endpoints.calendar()}?${query}`));
+};
+export const createCalendarEvent = async (
+  input: CalendarInput,
+  requestId: string,
+): Promise<CalendarEventRecord> =>
+  calendarEventSchema.parse(
+    await request.post(endpoints.calendar(), {
+      requestId: z.string().uuid().parse(requestId),
+      event: calendarInputSchema.parse(input),
+    }),
+  );
+export const updateCalendarEvent = async (
+  id: string,
+  revision: number,
+  event: CalendarInput,
+): Promise<CalendarEventRecord> => {
+  if (!z.string().uuid().safeParse(id).success || !Number.isSafeInteger(revision) || revision < 0)
+    throw new Error('INVALID_CALENDAR_EVENT');
+  const response = await request.patch(`${endpoints.calendar()}/${encodeURIComponent(id)}`, {
+    revision,
+    event: calendarInputSchema.parse(event),
+  });
+  const result = z
+    .object({ status: z.literal('updated'), record: calendarEventSchema })
+    .strict()
+    .parse(response).record;
+  if (result.id !== id) throw new Error('CALENDAR_RESPONSE_MISMATCH');
+  return result;
+};
+export const removeCalendarEvent = async (id: string, revision: number): Promise<void> => {
+  if (!z.string().uuid().safeParse(id).success || !Number.isSafeInteger(revision) || revision < 0)
+    throw new Error('INVALID_CALENDAR_EVENT');
+  z.object({ status: z.literal('deleted') })
+    .strict()
+    .parse(
+      await request.deleteWithOptions(`${endpoints.calendar()}/${encodeURIComponent(id)}`, {
+        data: { revision },
+      }),
+    );
+};
 export const getNotebook = async (
   kind: 'note' | 'daily_log',
   q: string,

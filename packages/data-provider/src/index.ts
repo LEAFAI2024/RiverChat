@@ -95,6 +95,7 @@ export * from './private-email';
 export * from './todo';
 export * from './notebook';
 export * from './onlyoffice';
+export * from './calendar';
 export { dataService };
 import * as dataService from './data-service';
 /* provider identity */

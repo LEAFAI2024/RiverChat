@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import { PermissionTypes } from 'librechat-data-provider';
 import { createBrowserRouter, Navigate } from 'react-router-dom';
 import {
@@ -10,6 +11,7 @@ import {
   RequestPasswordReset,
 } from '~/components/Auth';
 import WorkOrders, { LegacyWorkOrderRedirect } from '~/components/Leaf/WorkOrders';
+import { importWithRecovery, lazyWithRecovery } from '~/lib/assets/lazy';
 import WhatsAppWorkspace from '~/components/Leaf/WhatsApp/Workspace';
 import CalendarPage from '~/components/Leaf/Nextcloud/CalendarPage';
 import { OAuthSuccess, OAuthError } from '~/components/OAuth';
@@ -17,13 +19,13 @@ import FeatureAccess from '~/components/Leaf/FeatureAccess';
 import EmailPage from '~/components/Leaf/Email/Workspace';
 import AdminErrorLogs from '~/components/Admin/ErrorLogs';
 import OnlyOfficeWorkspace from './OnlyOfficeWorkspace';
-import { importWithRecovery } from '~/lib/assets/lazy';
 import RouteErrorBoundary from './RouteErrorBoundary';
 import FilesPage from '~/components/Leaf/Filex/Page';
 import { TasksWorkspace } from '~/components/Leaf';
 import Notebook from '~/components/Leaf/Notebook';
 import Contacts from '~/components/Leaf/Contacts';
 import Workspace from '~/components/Workspace';
+import useLocalize from '~/hooks/useLocalize';
 import StartupLayout from './Layouts/Startup';
 import MarketplaceRoute from './Marketplace';
 import Todos from '~/components/Leaf/Todos';
@@ -39,6 +41,16 @@ const loadInlinePromptsView = () =>
   importWithRecovery(() => import('~/components/Prompts/layouts/InlinePromptsView')).then((m) => ({
     Component: m.default,
   }));
+
+const CalendarWorkspace = lazyWithRecovery(() => import('~/components/Leaf/Calendar/Workspace'));
+function CalendarLoading() {
+  const localize = useLocalize();
+  return (
+    <p role="status" className="p-4">
+      {localize('com_ui_loading')}
+    </p>
+  );
+}
 
 const loadSkillsView = () =>
   importWithRecovery(() => import('~/components/Skills/layouts/SkillsView')).then((m) => ({
@@ -250,7 +262,9 @@ export const router = createBrowserRouter(
                   path: 'calendar',
                   element: (
                     <FeatureAccess permissionType={PermissionTypes.LEAF_CALENDAR}>
-                      {null}
+                      <Suspense fallback={<CalendarLoading />}>
+                        <CalendarWorkspace />
+                      </Suspense>
                     </FeatureAccess>
                   ),
                 },

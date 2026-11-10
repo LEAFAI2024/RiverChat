@@ -56,7 +56,7 @@ it.each(features)(
     expect(result.status).toBe(403);
     expect(result.body).toMatchObject({
       error_code:
-        feature === PermissionTypes.LEAF_CALENDAR || feature === PermissionTypes.LEAF_EMAIL
+        feature === PermissionTypes.LEAF_EMAIL
           ? 'LEAF_FEATURE_NOT_AVAILABLE'
           : 'LEAF_FEATURE_DENIED',
       write_allowed: false,
@@ -189,16 +189,27 @@ it('denies unauthenticated access and a missing server role dependency', async (
   ).rejects.toMatchObject({ status: 503 });
 });
 
-it.each([PermissionTypes.LEAF_CALENDAR] as const)(
-  'never opens planned %s even for a malicious enabled ADMIN role',
-  async (feature) => {
-    const getRoleByName = jest.fn(async () => role({ [feature]: enabled }));
-    const { app, business } = appFor(feature, getRoleByName);
-    expect((await request(app).post('/').set('X-Test-Role', 'ADMIN')).status).toBe(403);
-    expect(business).not.toHaveBeenCalled();
-    expect(getRoleByName).not.toHaveBeenCalled();
+it.each(['GET', 'POST', 'PATCH', 'DELETE'])(
+  'allows calendar %s only with the corresponding granted permission',
+  async (method) => {
+    const getRoleByName = jest.fn(async () => role({ LEAF_CALENDAR: enabled }));
+    const { app, business } = appFor(PermissionTypes.LEAF_CALENDAR, getRoleByName);
+    expect((await request(app)[method.toLowerCase() as 'get']('/')).status).toBe(200);
+    expect(business).toHaveBeenCalledTimes(1);
   },
 );
+
+it.each([
+  ['GET', 'READ'],
+  ['POST', 'CREATE'],
+  ['PATCH', 'UPDATE'],
+  ['DELETE', 'DELETE'],
+] as const)('denies calendar %s when %s is missing', async (method, bit) => {
+  const getRoleByName = jest.fn(async () => role({ LEAF_CALENDAR: { ...enabled, [bit]: false } }));
+  const { app, business } = appFor(PermissionTypes.LEAF_CALENDAR, getRoleByName);
+  expect((await request(app)[method.toLowerCase() as 'get']('/')).status).toBe(403);
+  expect(business).not.toHaveBeenCalled();
+});
 
 it('authorizes email reads only with USE and READ, and rejects old write grants', async () => {
   const getRoleByName = jest.fn(async () => role({ LEAF_EMAIL: enabled }));

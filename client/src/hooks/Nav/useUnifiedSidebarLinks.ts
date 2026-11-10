@@ -45,6 +45,7 @@ export default function useUnifiedSidebarLinks() {
   const hasNotebookAccess = useFeatureAccess(PermissionTypes.LEAF_NOTEBOOK);
   const hasWhatsAppAccess = useFeatureAccess(PermissionTypes.LEAF_WHATSAPP, true);
   const hasContactsAccess = useFeatureAccess(PermissionTypes.LEAF_CONTACTS, true);
+  const hasCalendarAccess = useFeatureAccess(PermissionTypes.LEAF_CALENDAR);
   const hasEmailAccess = useHasAccess({
     permissionType: PermissionTypes.LEAF_EMAIL,
     permission: Permissions.USE,
@@ -153,7 +154,18 @@ export default function useUnifiedSidebarLinks() {
             } satisfies NavLink,
           ]
         : []),
-      ...(hasNextcloudCalendarAccess && canReadNextcloudCalendar
+      ...(hasCalendarAccess
+        ? [
+            {
+              title: 'com_ui_calendar_title',
+              label: '',
+              icon: CalendarDays,
+              id: 'leaf-calendar',
+              onClick: () => navigate('/calendar'),
+            } satisfies NavLink,
+          ]
+        : []),
+      ...(!hasCalendarAccess && hasNextcloudCalendarAccess && canReadNextcloudCalendar
         ? [
             {
               title: 'com_ui_nextcloud_calendar',
@@ -270,6 +282,7 @@ export default function useUnifiedSidebarLinks() {
     hasNotebookAccess,
     hasWhatsAppAccess,
     hasContactsAccess,
+    hasCalendarAccess,
     hasEmailAccess,
     emailPreviewEnabled,
     hasFilexAccess,

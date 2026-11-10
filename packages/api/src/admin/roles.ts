@@ -54,12 +54,6 @@ function validateLeafPermissions(
     const parsed = leafFeaturePermissionPatchSchema.safeParse(block);
     if (!parsed.success) return `Invalid permissions for ${type}`;
     if (
-      type === PermissionTypes.LEAF_CALENDAR &&
-      Object.values(parsed.data).some((value) => value === true)
-    ) {
-      return `${type} is not available yet`;
-    }
-    if (
       type === PermissionTypes.LEAF_EMAIL &&
       (['CREATE', 'UPDATE', 'DELETE'] as const).some(
         (bit) => parsed.data[bit] === true && existing?.LEAF_EMAIL?.[bit] !== true,

@@ -128,6 +128,18 @@ it('shows email and file links from their separate role access', () => {
   expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-files');
 });
 
+it('uses the new calendar entry when the role has calendar access', () => {
+  const auth = authFor('MANAGER');
+  auth.roles.MANAGER.permissions[PermissionTypes.LEAF_CALENDAR] = { USE: true, READ: true };
+  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_CALENDAR] = { USE: true, READ: true };
+  mockAuthContext.mockReturnValue(auth);
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  expect(result.current.map(({ id }) => id)).toContain('leaf-calendar');
+  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-calendar');
+  result.current.find(({ id }) => id === 'leaf-calendar')?.onClick?.();
+  expect(mockNavigate).toHaveBeenCalledWith('/calendar');
+});
+
 it('shows Email to authenticated customers when Roundcube is configured, independent of role access', () => {
   mockAuthContext.mockReturnValue(authFor('USER', 'local'));
   mockStartupConfig = { interface: { roundcubeUrl: 'https://mail.example.com/' } };

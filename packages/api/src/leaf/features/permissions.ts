@@ -124,9 +124,8 @@ export function createLeafFeatureAuthorizer(
     const user = leafRequest.user;
     if (!user) throw new LeafFeatureError('LEAF_AUTH_REQUIRED', 401);
     if (
-      feature === PermissionTypes.LEAF_CALENDAR ||
-      (feature === PermissionTypes.LEAF_EMAIL &&
-        (actions.length === 0 || actions.some((action) => action !== 'READ')))
+      feature === PermissionTypes.LEAF_EMAIL &&
+      (actions.length === 0 || actions.some((action) => action !== 'READ'))
     )
       throw new LeafFeatureError('LEAF_FEATURE_NOT_AVAILABLE', 403);
     const role = await requestRole(leafRequest, deps);

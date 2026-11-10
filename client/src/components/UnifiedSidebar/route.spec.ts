@@ -10,6 +10,7 @@ it.each([
   ['/work-orders/764/1164', 'leaf-work-orders'],
   ['/contacts/', 'leaf-contacts'],
   ['/whatsapp', 'leaf-whatsapp'],
+  ['/calendar', 'leaf-calendar'],
   ['/c/new', undefined],
 ])('returns the active sidebar item for %s', (pathname, expected) => {
   expect(getActiveRouteLinkId(pathname)).toBe(expected);

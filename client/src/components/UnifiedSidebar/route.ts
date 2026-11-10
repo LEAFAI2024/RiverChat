@@ -2,6 +2,7 @@ export function getActiveRouteLinkId(pathname: string): string | undefined {
   const normalizedPath = pathname.replace(/\/+$/, '') || '/';
   if (normalizedPath === '/email') return 'leaf-email';
   if (normalizedPath === '/files') return 'filex-files';
+  if (normalizedPath === '/calendar') return 'leaf-calendar';
   if (normalizedPath === '/nextcloud/calendar') return 'nextcloud-calendar';
   if (normalizedPath === '/tasks' || normalizedPath.startsWith('/tasks/')) return 'leaf-tasks';
   if (normalizedPath === '/work-orders' || normalizedPath.startsWith('/work-orders/'))

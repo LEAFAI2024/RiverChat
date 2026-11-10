@@ -469,6 +469,7 @@ const startServer = async () => {
   app.use('/api/presets', routes.presets);
   app.use('/api/projects', routes.projects);
   app.use('/api/todos', routes.todos);
+  app.use('/api/calendar', routes.calendar);
   app.use('/api/workspace', routes.workspace);
   app.use('/api/notebook', routes.notebook);
   app.use('/api/prompts', routes.prompts);

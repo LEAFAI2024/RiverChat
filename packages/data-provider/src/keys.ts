@@ -33,6 +33,7 @@ export enum QueryKeys {
   leafSentHandoffResult = 'leafSentHandoffResult',
   notebook = 'notebook',
   todos = 'todos',
+  calendar = 'calendar',
   leafContext = 'leafContext',
   leafConversationRoom = 'leafConversationRoom',
   leafMasterConversation = 'leafMasterConversation',

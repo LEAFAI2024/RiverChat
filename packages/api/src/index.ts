@@ -157,6 +157,7 @@ export { createVerifiedLeafRoleScopeResolver } from './leaf/login/roleScope';
 export type { LeafRoleScopeDependencies } from './leaf/login/roleScope';
 export * from './leaf/features/permissions';
 export { createTodoHandlers } from './todo/handlers';
+export { createCalendarHandlers } from './calendar/handlers';
 export { createTodoExecutionRuntime } from './todo/runtime';
 export { createTodoWakeHost } from './todo/host';
 export { createUserErasureScopeResolver } from './user/erasureAuthority';

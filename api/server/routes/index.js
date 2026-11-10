@@ -31,6 +31,7 @@ const projects = require('./projects');
 const prompts = require('./prompts');
 const schedules = require('./schedules');
 const todos = require('./todos');
+const calendar = require('./calendar');
 const workspace = require('./workspace');
 const notebook = require('./notebook');
 const skills = require('./skills');
@@ -107,6 +108,7 @@ module.exports = {
   projects,
   schedules,
   todos,
+  calendar,
   workspace,
   notebook,
   skills,

@@ -27,6 +27,7 @@ import type {
 import type { ScheduleMCPConsentStorage } from './scheduleConsent';
 import type { NotebookMethods } from './notebook';
 import type { TodoMethods } from './todo';
+import type { CalendarMethods } from './calendar';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
 import { createScheduleMCPConsentStorage } from './scheduleConsent';
 import { createCompanyMailboxMethods } from './companyMailbox';
@@ -60,10 +61,7 @@ import {
   type OpenIDRefreshFlightMethods,
 } from './openidRefreshFlight';
 import { createResourceLockMethods, type ResourceLockMethods } from './resourceLock';
-import {
-  createOnlyOfficeSessionMethods,
-  type OnlyOfficeSessionMethods,
-} from './onlyOfficeSession';
+import { createOnlyOfficeSessionMethods, type OnlyOfficeSessionMethods } from './onlyOfficeSession';
 export {
   createMCPAuthorizationFenceRetryStorage,
   type MCPAuthorizationFenceRetryStorage,
@@ -219,6 +217,7 @@ import {
 import { createScheduleMethods, type ScheduleMethods } from './schedule';
 import { createNotebookMethods } from './notebook';
 import { createTodoMethods } from './todo';
+import { createCalendarMethods } from './calendar';
 import { createWorkHandoffMethods, type WorkHandoffMethods } from './handoff';
 import { createWorkHandoffDraftMethods, type WorkHandoffDraftMethods } from './handoffDraft';
 export type {
@@ -395,6 +394,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   CompanyMailboxMethods &
   MailboxAddressClaimMethods &
   TodoMethods &
+  CalendarMethods &
   WorkHandoffMethods &
   WorkHandoffDraftMethods &
   ScheduleMCPConsentStorage &
@@ -714,6 +714,7 @@ export function createMethods(
     ...agentQueuedTurnMethods,
     ...createNotebookMethods(mongoose),
     ...createTodoMethods(mongoose),
+    ...createCalendarMethods(mongoose),
     ...createWorkHandoffMethods(mongoose),
     ...createWorkHandoffDraftMethods(mongoose),
     ...createScheduleMethods(mongoose),

@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { PermissionTypes } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { LeafFeaturePermissionType } from 'librechat-data-provider';
 import { AuthContext } from '~/hooks/AuthContext';
 import FeatureAccess from './FeatureAccess';
@@ -42,6 +42,7 @@ jest.mock('~/components/Leaf/Todos', () => () => mockMount());
 jest.mock('~/components/Leaf/Notebook', () => () => mockMount());
 jest.mock('~/components/Leaf/WhatsApp/Workspace', () => () => mockMount());
 jest.mock('~/components/Leaf/Contacts', () => () => mockMount());
+jest.mock('~/components/Leaf/Calendar/Workspace', () => () => mockMount());
 
 const featureTypes = [
   PermissionTypes.LEAF_TASKS,
@@ -50,6 +51,7 @@ const featureTypes = [
   PermissionTypes.LEAF_NOTEBOOK,
   PermissionTypes.LEAF_WHATSAPP,
   PermissionTypes.LEAF_CONTACTS,
+  PermissionTypes.LEAF_CALENDAR,
 ] as const;
 
 const routes = [
@@ -62,6 +64,7 @@ const routes = [
   ['/notebook', PermissionTypes.LEAF_NOTEBOOK],
   ['/whatsapp', PermissionTypes.LEAF_WHATSAPP],
   ['/contacts', PermissionTypes.LEAF_CONTACTS],
+  ['/calendar', PermissionTypes.LEAF_CALENDAR],
 ] as const;
 
 function authFor(
@@ -218,7 +221,7 @@ it.each(routes)('does not mount the actual direct route %s without permissions',
   memoryRouter.dispose();
 });
 
-it.each(routes)('mounts the actual direct route %s with both permissions', (path, type) => {
+it.each(routes)('mounts the actual direct route %s with both permissions', async (path, type) => {
   const auth = authFor(type, { USE: true, READ: true });
   if (path === '/tasks/764/work-orders/1164') {
     auth.roles.STAFF.permissions[PermissionTypes.LEAF_WORK_ORDERS] = { USE: true, READ: true };
@@ -230,37 +233,10 @@ it.each(routes)('mounts the actual direct route %s with both permissions', (path
       <RouterProvider router={memoryRouter} />
     </AuthContext.Provider>,
   );
-  expect(mockMount).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(mockMount).toHaveBeenCalledTimes(1));
   view.unmount();
   memoryRouter.dispose();
 });
-
-it.each([['/calendar', PermissionTypes.LEAF_CALENDAR]] as const)(
-  'explicitly denies the planned %s route even with both permissions',
-  (path, type) => {
-    mockAuth.mockReturnValue(authFor(type, { USE: true, READ: true }));
-    const memoryRouter = createMemoryRouter(router.routes, { initialEntries: [path] });
-    const view = render(
-      <AuthContext.Provider value={mockAuth()}>
-        <RouterProvider router={memoryRouter} />
-      </AuthContext.Provider>,
-    );
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
-    expect(mockMount).not.toHaveBeenCalled();
-    view.unmount();
-    memoryRouter.dispose();
-  },
-);
-
-it.each([PermissionTypes.LEAF_CALENDAR] as const)(
-  'never mounts planned %s children even with granted bits',
-  (type) => {
-    mockAuth.mockReturnValue(authFor(type, { USE: true, READ: true }));
-    renderFeature(type);
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
-    expect(mockMount).not.toHaveBeenCalled();
-  },
-);
 
 it.each([
   [undefined, { USE: true, READ: true }],

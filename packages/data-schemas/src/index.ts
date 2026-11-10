@@ -382,6 +382,12 @@ export { createNotebookDailyOwnerMethods } from './methods/notebookOwners';
 export type { NotebookDailyOwner } from './methods/notebookOwners';
 
 export { createNotebookModels } from './models/journal';
+export type {
+  CalendarFields,
+  CalendarMethods,
+  CalendarRecord,
+  CalendarScope,
+} from './methods/calendar';
 
 export { runUserRoleMergeCli } from './migrations/userRoleCli';
 

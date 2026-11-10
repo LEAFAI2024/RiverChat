@@ -383,7 +383,6 @@ describe('createAdminRolesHandlers', () => {
     it.each([
       { LEAF_NOTEBOOK: { READ: 'true' } },
       { LEAF_NOTEBOOK: { OWNER_OVERRIDE: true } },
-      { LEAF_CALENDAR: { USE: true } },
       { LEAF_EMAIL: { CREATE: true } },
       { LEAF_EMAIL: { UPDATE: true } },
       { LEAF_EMAIL: { DELETE: true } },
@@ -422,6 +421,31 @@ describe('createAdminRolesHandlers', () => {
       expect(deps.updateAccessPermissions).toHaveBeenCalledWith(
         role.name,
         { LEAF_EMAIL: { USE: true, READ: true } },
+        role,
+      );
+    });
+
+    it('allows an administrator to grant calendar rights to the selected role', async () => {
+      const role = mockRole({
+        permissions: { LEAF_CALENDAR: { USE: false, READ: false } },
+      } as Partial<IRole>);
+      const updatedRole = mockRole({
+        ...role,
+        permissions: { LEAF_CALENDAR: { USE: true, READ: true } },
+      } as Partial<IRole>);
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValueOnce(role).mockResolvedValueOnce(updatedRole),
+        recordAuditEntry: jest.fn().mockResolvedValue(undefined),
+      });
+      const { req, res, status } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { permissions: { LEAF_CALENDAR: { USE: true, READ: true } } },
+      });
+      await createAdminRolesHandlers(deps).updateRolePermissionsById(req, res);
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.updateAccessPermissions).toHaveBeenCalledWith(
+        role.name,
+        { LEAF_CALENDAR: { USE: true, READ: true } },
         role,
       );
     });
