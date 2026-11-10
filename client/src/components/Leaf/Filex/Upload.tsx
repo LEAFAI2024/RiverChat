@@ -54,7 +54,6 @@ export default function Upload({
   const folderInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
-  const confirmedCount = useRef(0);
   const nextSelectedFileId = useRef(0);
   const [open, setOpen] = useState(false);
   const [files, setFiles] = useState<SelectedFile[]>([]);
@@ -76,7 +75,6 @@ export default function Upload({
     mutationKey: [MutationKeys.filexUpload, userId, projectId, session.resourceId],
     retry: false,
     mutationFn: async (selected: SelectedFile[]) => {
-      confirmedCount.current = 0;
       for (const { file, relativePath } of selected) {
         if (!controller.current || controller.current.signal.aborted) {
           if (mounted.current) setUncertainFiles((paths) => [...new Set([...paths, relativePath])]);
@@ -102,13 +100,12 @@ export default function Upload({
           if (mounted.current) setUncertainFiles((paths) => [...new Set([...paths, relativePath])]);
           throw error;
         }
-        confirmedCount.current += 1;
         if (mounted.current) setConfirmedFiles((paths) => [...new Set([...paths, relativePath])]);
       }
       return selected.map(({ relativePath }) => relativePath);
     },
     onSettled: async () => {
-      if (!mounted.current || confirmedCount.current === 0) return;
+      if (!mounted.current) return;
       await client.invalidateQueries([QueryKeys.filexFiles, userId, projectId]);
       if (mounted.current) onRefresh();
     },
@@ -124,7 +121,6 @@ export default function Upload({
     setUncertainFiles([]);
     setDropError(false);
     setReadingDrop(false);
-    confirmedCount.current = 0;
     setStopped(false);
     upload.reset();
   };
@@ -144,7 +140,6 @@ export default function Upload({
     setConfirmedFiles((paths) => paths.filter((path) => !replacedPaths.has(pathKey(path))));
     setUncertainFiles((paths) => paths.filter((path) => !replacedPaths.has(pathKey(path))));
     setDropError(false);
-    confirmedCount.current = 0;
     setStopped(false);
     upload.reset();
   };

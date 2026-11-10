@@ -177,7 +177,7 @@ it('keeps confirmed files visible and stops after a partial upload failure', asy
   expect(screen.queryByText('com_ui_filex_upload_confirmed')).not.toBeInTheDocument();
 });
 
-it('does not treat a mismatched receipt as success or continue the batch', async () => {
+it('refreshes after a mismatched receipt without treating it as success', async () => {
   const upload = jest
     .spyOn(dataService, 'uploadFilexFile')
     .mockResolvedValueOnce({ ...receipt(files[0]), size: 0 });
@@ -185,7 +185,7 @@ it('does not treat a mismatched receipt as success or continue the batch', async
   t.submit();
   await screen.findByText('com_ui_filex_upload_unconfirmed');
   expect(upload).toHaveBeenCalledTimes(1);
-  expect(t.refresh).not.toHaveBeenCalled();
+  await waitFor(() => expect(t.refresh).toHaveBeenCalledTimes(1));
 });
 
 it('rejects duplicate names and files over the configured limit before uploading', () => {
@@ -231,6 +231,7 @@ it('does not automatically retry an uncertain write', async () => {
   t.submit();
   await screen.findByText('com_ui_filex_upload_unconfirmed');
   expect(upload).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(t.refresh).toHaveBeenCalledTimes(1));
 });
 
 it('aborts the active file on Stop and marks its outcome unconfirmed', async () => {
