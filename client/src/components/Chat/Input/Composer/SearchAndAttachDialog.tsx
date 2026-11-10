@@ -3,6 +3,7 @@ import { isAxiosError } from 'axios';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
+  ChevronRight,
   Check,
   ListTodo,
   Mail,
@@ -82,6 +83,12 @@ export default function SearchAndAttachDialog({
       ? view.room.groupIds[0]
       : undefined;
   const [requestedTab, setTab] = useState<Tab>('all');
+  const tabsScroll = useRef<HTMLDivElement>(null);
+  const [hasMoreTabs, setHasMoreTabs] = useState(false);
+  const updateTabOverflow = useCallback(() => {
+    const element = tabsScroll.current;
+    setHasMoreTabs(!!element && element.scrollLeft + element.clientWidth < element.scrollWidth - 1);
+  }, []);
   const emailUserId = user?.provider === 'leaf' ? user.id : undefined;
   const tab = requestedTab === 'email' && !emailUserId ? 'all' : requestedTab;
   const [query, setQuery] = useState('');
@@ -312,6 +319,15 @@ export default function SearchAndAttachDialog({
   if (emailUserId) {
     tabs.push({ id: 'email', label: localize('com_ui_email_title'), Icon: Mail });
   }
+  useLayoutEffect(() => {
+    if (!open) return;
+    const element = tabsScroll.current;
+    if (!element) return;
+    updateTabOverflow();
+    const observer = new ResizeObserver(updateTabOverflow);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [open, emailUserId, updateTabOverflow]);
   return (
     <>
       <Dialog
@@ -361,44 +377,60 @@ export default function SearchAndAttachDialog({
                 onChange={(event) => setQuery(event.target.value)}
               />
             </div>
-            <div
-              className="flex gap-1 overflow-x-auto pb-1"
-              role="tablist"
-              aria-label={localize('com_ui_leaf_search_attach')}
-            >
-              {tabs.map(({ id, label, Icon }) => (
-                <button
-                  key={id}
-                  id={`${searchId}-tab-${id}`}
-                  ref={(element) => {
-                    tabButtons.current[id] = element;
-                  }}
+            <div className="relative min-w-0">
+              <div
+                ref={tabsScroll}
+                onScroll={updateTabOverflow}
+                className="flex gap-1 overflow-x-auto pb-1"
+                role="tablist"
+                aria-label={localize('com_ui_leaf_search_attach')}
+              >
+                {tabs.map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    id={`${searchId}-tab-${id}`}
+                    ref={(element) => {
+                      tabButtons.current[id] = element;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === id}
+                    aria-controls={`${searchId}-results`}
+                    tabIndex={tab === id ? 0 : -1}
+                    onClick={() => setTab(id)}
+                    onKeyDown={(event) => {
+                      const currentIndex = tabs.findIndex((entry) => entry.id === tab);
+                      let nextIndex: number | undefined;
+                      if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
+                      if (event.key === 'ArrowLeft')
+                        nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+                      if (event.key === 'Home') nextIndex = 0;
+                      if (event.key === 'End') nextIndex = tabs.length - 1;
+                      if (nextIndex === undefined) return;
+                      event.preventDefault();
+                      const nextTab = tabs[nextIndex].id;
+                      setTab(nextTab);
+                      tabButtons.current[nextTab]?.focus();
+                    }}
+                    className={`flex shrink-0 items-center gap-2 rounded-full px-3 py-1.5 text-sm transition-colors ${tab === id ? 'bg-surface-secondary text-text-primary font-medium' : 'text-text-secondary hover:bg-surface-hover'}`}
+                  >
+                    <Icon className="size-4" aria-hidden="true" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {hasMoreTabs && (
+                <Button
                   type="button"
-                  role="tab"
-                  aria-selected={tab === id}
-                  aria-controls={`${searchId}-results`}
-                  tabIndex={tab === id ? 0 : -1}
-                  onClick={() => setTab(id)}
-                  onKeyDown={(event) => {
-                    const currentIndex = tabs.findIndex((entry) => entry.id === tab);
-                    let nextIndex: number | undefined;
-                    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
-                    if (event.key === 'ArrowLeft')
-                      nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
-                    if (event.key === 'Home') nextIndex = 0;
-                    if (event.key === 'End') nextIndex = tabs.length - 1;
-                    if (nextIndex === undefined) return;
-                    event.preventDefault();
-                    const nextTab = tabs[nextIndex].id;
-                    setTab(nextTab);
-                    tabButtons.current[nextTab]?.focus();
-                  }}
-                  className={`flex shrink-0 items-center gap-2 rounded-full px-3 py-1.5 text-sm transition-colors ${tab === id ? 'bg-surface-secondary text-text-primary font-medium' : 'text-text-secondary hover:bg-surface-hover'}`}
+                  variant="outline"
+                  size="icon"
+                  aria-label={localize('com_ui_leaf_search_more_categories')}
+                  className="absolute top-0 right-0"
+                  onClick={() => tabsScroll.current?.scrollBy({ left: 180 })}
                 >
-                  <Icon className="size-4" aria-hidden="true" />
-                  {label}
-                </button>
-              ))}
+                  <ChevronRight className="size-4" aria-hidden="true" />
+                </Button>
+              )}
             </div>
             <div
               id={`${searchId}-results`}

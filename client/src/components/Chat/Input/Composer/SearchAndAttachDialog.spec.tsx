@@ -131,6 +131,24 @@ function setup(seed?: SelectedReference | SelectedReference[]) {
   return { ...view, onOpenChange, onReferencesSelected };
 }
 
+it('offers a more-categories control only while tabs extend beyond the visible area', () => {
+  setup();
+  const tabs = screen.getByRole('tablist');
+  Object.defineProperty(tabs, 'clientWidth', { configurable: true, value: 200 });
+  Object.defineProperty(tabs, 'scrollWidth', { configurable: true, value: 400 });
+  Object.defineProperty(tabs, 'scrollLeft', { configurable: true, writable: true, value: 0 });
+  const scrollBy = jest.fn();
+  Object.defineProperty(tabs, 'scrollBy', { configurable: true, value: scrollBy });
+
+  fireEvent.scroll(tabs);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_search_more_categories' }));
+  expect(scrollBy).toHaveBeenCalledWith({ left: 180 });
+
+  tabs.scrollLeft = 200;
+  fireEvent.scroll(tabs);
+  expect(screen.queryByRole('button', { name: 'com_ui_leaf_search_more_categories' })).toBeNull();
+});
+
 beforeEach(() => {
   mockAuth.mockReturnValue({ user: { id: 'user-1' } });
   mockLifecycle.mockReturnValue({
