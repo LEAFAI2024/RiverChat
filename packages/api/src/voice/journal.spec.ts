@@ -11,6 +11,23 @@ const owner = {
 };
 const sessionId = '12345678-1234-4234-8234-123456789abc';
 const conversationId = '906c17f1-c7ad-51d9-97ef-c1f40b9490d1';
+it('accepts network counters but rejects private addresses', () => {
+  const event = {
+    event_id: '12345678-1234-4234-8234-123456789abc',
+    event: 'network.sample',
+    timestamp: '2026-11-09T14:00:00.000Z',
+    elapsed_ms: 1000,
+    net_packets_received: 10,
+    net_packets_lost: 1,
+    net_jitter_ms: 12,
+    net_rtt_ms: 25,
+  };
+  const batch = { conversation_id: conversationId, events: [event] };
+  expect(voiceJournalBatch.safeParse(batch).success).toBe(true);
+  expect(
+    voiceJournalBatch.safeParse({ ...batch, events: [{ ...event, address: 'private' }] }).success,
+  ).toBe(false);
+});
 const event = {
   event_id: 'ddac9758-395b-4235-94f2-e5f94fe2b564',
   event: 'native.cancel_start',

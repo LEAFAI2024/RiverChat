@@ -12,6 +12,7 @@ import { createVoicePcmBenchmark } from './benchmark';
 import { voiceFailureDetails } from './diagnostics';
 import { createVoiceRecording } from './recording';
 import { createVoiceMedia } from './media';
+import { voiceNetworkStats } from './network';
 
 /** One owned Room per explicit foreground session; no work occurs at construction. */
 export function createVoiceRoom(
@@ -44,6 +45,8 @@ export function createVoiceRoom(
   let began = 0;
   let recording: ReturnType<typeof createVoiceRecording> | undefined;
   let benchmark: ReturnType<typeof createVoicePcmBenchmark> | undefined;
+  let networkTimer: ReturnType<typeof setInterval> | undefined;
+  let networkSampling = false;
   let recordingDestination: MediaStreamAudioDestinationNode | undefined;
   let openingStream:
     | { identity: string; reader: TextStreamReader; receive: () => void }
@@ -123,6 +126,12 @@ export function createVoiceRoom(
       sample_peak?: number;
       input_output_envelope_correlation?: number;
       input_output_lag_ms?: number;
+      net_packets_received?: number;
+      net_packets_lost?: number;
+      net_jitter_ms?: number;
+      net_rtt_ms?: number;
+      net_jitter_buffer_delay_ms?: number;
+      net_jitter_buffer_emitted?: number;
     },
   ) => {
     if (!identity || (closed && !allowClosed)) return;
@@ -273,6 +282,8 @@ export function createVoiceRoom(
       mark('room.dispose_start');
       if (room) snapshotMicrophoneSender('before_close', room);
       closed = true;
+      if (networkTimer !== undefined) clearInterval(networkTimer);
+      networkTimer = undefined;
       const failures: Array<{ stage: string; error: unknown }> = [];
       const attempt = (stage: string, cleanup: () => void) => {
         try {
@@ -528,7 +539,48 @@ export function createVoiceRoom(
           if (event === 'media.track_attached') {
             benchmark?.attach('remote', track);
             benchmark?.attachOutput(audio);
+            if (networkTimer === undefined) {
+              const sampleNetwork = () => {
+                if (closed || networkSampling) return;
+                const participant = owned.remoteParticipants.get(bridge?.getAgentIdentity() ?? '');
+                const remoteTrack = Array.from(participant?.audioTrackPublications.values() ?? [])
+                  .map((publication) => publication.track)
+                  .find((candidate) => candidate?.mediaStreamTrack === track);
+                if (!remoteTrack) {
+                  mark('network.stats_unavailable');
+                  return;
+                }
+                networkSampling = true;
+                void Promise.resolve()
+                  .then(() => remoteTrack.getRTCStatsReport())
+                  .then((stats) => {
+                    if (closed) return;
+                    const measurements = stats ? voiceNetworkStats(stats) : {};
+                    if (Object.keys(measurements).length === 0) {
+                      mark('network.stats_unavailable');
+                      return;
+                    }
+                    mark(
+                      'network.sample',
+                      undefined,
+                      10000,
+                      false,
+                      outputRequestId ?? activeRequestId,
+                      undefined,
+                      measurements,
+                    );
+                  })
+                  .catch(() => mark('network.stats_unavailable'))
+                  .finally(() => {
+                    networkSampling = false;
+                  });
+              };
+              sampleNetwork();
+              networkTimer = setInterval(sampleNetwork, 10_000);
+            }
           } else {
+            if (networkTimer !== undefined) clearInterval(networkTimer);
+            networkTimer = undefined;
             benchmark?.remove('remote');
             benchmark?.remove('output');
             benchmark?.remove('output_input');
