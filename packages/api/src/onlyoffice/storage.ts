@@ -101,8 +101,8 @@ export function resolveOnlyOfficeDownloadUrl(
 function sessionFileFilter(session: OnlyOfficeSessionRecord): Record<string, unknown> {
   return {
     user: session.userId,
-    conversationId: session.conversationId,
     context: 'message_attachment',
+    $or: [{ conversationId: session.conversationId }, { conversationId: null }],
     ...(session.tenantId ? { tenantId: session.tenantId } : {}),
   };
 }

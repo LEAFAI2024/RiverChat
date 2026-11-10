@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import type { Model } from 'mongoose';
 import type {
   CreateOnlyOfficeSessionInput,
+  IConversation,
   IOnlyOfficeSession,
   IMongoFile,
   OnlyOfficeSaveReceiptInput,
@@ -39,6 +40,33 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
 } {
   const Session = mongoose.models.OnlyOfficeSession as Model<IOnlyOfficeSession>;
   const File = mongoose.models.File as Model<IMongoFile>;
+  const Conversation = mongoose.models.Conversation as Model<IConversation>;
+
+  async function findConversationAttachment(
+    fileId: string,
+    userId: string,
+    conversationId: string,
+    tenantId?: string,
+  ): Promise<IMongoFile | null> {
+    const [conversation, file] = await Promise.all([
+      Conversation.exists({
+        conversationId,
+        user: userId,
+        files: fileId,
+        ...(tenantId ? { tenantId } : {}),
+      }),
+      File.findOne({
+        file_id: fileId,
+        user: userId,
+        context: 'message_attachment',
+        ...(tenantId ? { tenantId } : {}),
+        $or: [{ conversationId }, { conversationId: null }],
+      })
+        .select('file_id user conversationId tenantId bytes filename updatedAt')
+        .exec(),
+    ]);
+    return conversation ? file : null;
+  }
 
   async function createOnlyOfficeSession(
     input: CreateOnlyOfficeSessionInput,
@@ -57,15 +85,12 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
       throw new Error('ONLYOFFICE_SESSION_INPUT_INVALID');
     }
 
-    const file = await File.findOne({
-      file_id: input.sourceFileId,
-      user: input.userId,
-      conversationId: input.conversationId,
-      context: 'message_attachment',
-      ...(input.tenantId ? { tenantId: input.tenantId } : {}),
-    })
-      .select('file_id user conversationId tenantId bytes filename updatedAt')
-      .exec();
+    const file = await findConversationAttachment(
+      input.sourceFileId,
+      input.userId,
+      input.conversationId,
+      input.tenantId,
+    );
     if (!file) throw new Error('ONLYOFFICE_SOURCE_FILE_NOT_FOUND');
     if (!OFFICE_EXTENSION.test(file.filename)) throw new Error('ONLYOFFICE_FILE_TYPE_UNSUPPORTED');
     if (file.bytes > input.maxFileBytes) throw new Error('ONLYOFFICE_SOURCE_FILE_TOO_LARGE');
@@ -103,15 +128,12 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
       expiresAt: { $gt: new Date() },
     }).exec();
     if (!session) return null;
-    const currentFile = await File.findOne({
-      file_id: session.sourceFileId,
-      user: session.userId,
-      conversationId: session.conversationId,
-      context: 'message_attachment',
-      ...(session.tenantId ? { tenantId: session.tenantId } : {}),
-    })
-      .select('file_id updatedAt')
-      .exec();
+    const currentFile = await findConversationAttachment(
+      session.sourceFileId,
+      session.userId,
+      session.conversationId,
+      session.tenantId,
+    );
     if (!currentFile || currentFile.updatedAt?.getTime() !== session.sourceUpdatedAt.getTime())
       return null;
     return session;
@@ -170,15 +192,12 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
     }).exec();
     if (!session) return null;
 
-    const currentFile = await File.findOne({
-      file_id: session.sourceFileId,
-      user: session.userId,
-      conversationId: session.conversationId,
-      context: 'message_attachment',
-      ...(session.tenantId ? { tenantId: session.tenantId } : {}),
-    })
-      .select('file_id updatedAt')
-      .exec();
+    const currentFile = await findConversationAttachment(
+      session.sourceFileId,
+      session.userId,
+      session.conversationId,
+      session.tenantId,
+    );
     if (!currentFile || currentFile.updatedAt?.getTime() !== session.sourceUpdatedAt.getTime()) {
       return null;
     }
