@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isAxiosError } from 'axios';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, Button } from '@librechat/client';
 import { useSearchParams } from 'react-router-dom';
@@ -40,6 +41,11 @@ export default function FilexWorkspace() {
   }, [groupId, user?.id]);
   const ready =
     !!group?.snapshot && ['FRESH', 'CACHED'].includes(group.state) && room?.state === 'READY';
+  const shouldRetryFilexSession = (failureCount: number, error: unknown): boolean => {
+    if (failureCount >= 1 || !isAxiosError(error)) return false;
+    const status = error.response?.status;
+    return status == null || status === 408 || status === 429 || status >= 500;
+  };
   const session = useQuery(
     [QueryKeys.filexNativeSession, user?.id, groupId],
     () => {
@@ -54,7 +60,7 @@ export default function FilexWorkspace() {
         !context.locked &&
         !context.isError &&
         !(bound && roomQuery.isError),
-      retry: false,
+      retry: shouldRetryFilexSession,
       cacheTime: 0,
       refetchOnWindowFocus: true,
     },

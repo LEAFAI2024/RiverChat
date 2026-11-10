@@ -155,6 +155,33 @@ it('shows a separate upload failure while preserving the readable file view', as
   expect(screen.getByTestId('native-filex')).toBeInTheDocument();
 });
 
+it('retries a transient FileX session failure once before showing the file view', async () => {
+  const getSession = jest.mocked(dataService.getFilexNativeSession);
+  getSession.mockRejectedValueOnce(
+    Object.assign(new Error('temporarily unavailable'), {
+      isAxiosError: true,
+      response: { status: 503 },
+    }),
+  );
+  mount();
+  await screen.findByTestId('native-filex', {}, { timeout: 4000 });
+  expect(getSession).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('does not retry a FileX authorization failure', async () => {
+  const getSession = jest.mocked(dataService.getFilexNativeSession);
+  getSession.mockRejectedValueOnce(
+    Object.assign(new Error('access denied'), {
+      isAxiosError: true,
+      response: { status: 403 },
+    }),
+  );
+  mount();
+  await screen.findByText('com_ui_filex_unavailable');
+  expect(getSession).toHaveBeenCalledTimes(1);
+});
+
 it('uses the authenticated host preview for a file in the bound root', async () => {
   mount();
   await screen.findByTestId('native-filex');
