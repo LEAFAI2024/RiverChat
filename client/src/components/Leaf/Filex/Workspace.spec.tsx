@@ -139,7 +139,7 @@ it('passes a dropped file through the verified host upload flow', async () => {
     maxUploadBytes: 10485760,
   });
   const file = new File(['content'], 'report.txt');
-  jest.spyOn(dataService, 'uploadFilexFile').mockResolvedValue({
+  const upload = jest.spyOn(dataService, 'uploadFilexFile').mockResolvedValue({
     name: file.name,
     path: file.name,
     size: file.size,
@@ -163,6 +163,7 @@ it('passes a dropped file through the verified host upload flow', async () => {
   });
   const dialog = await screen.findByRole('dialog', { name: 'com_ui_filex_upload' });
   expect(within(dialog).getByText('report.txt')).toBeInTheDocument();
+  expect(within(dialog).getAllByRole('listitem')).toHaveLength(1);
   fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_filex_upload' }));
   await screen.findByText('com_ui_filex_upload_confirmed');
   expect(dataService.uploadFilexFile).toHaveBeenCalledWith(
@@ -172,6 +173,115 @@ it('passes a dropped file through the verified host upload flow', async () => {
     'report.txt',
     expect.any(AbortSignal),
   );
+  expect(upload).toHaveBeenCalledTimes(1);
+});
+
+it('processes the same drag transfer only once', async () => {
+  jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
+    status: 'ready',
+    resourceId: 'company:1',
+    maxUploadBytes: 10485760,
+  });
+  const file = new File(['content'], 'report.txt');
+  const entry = {
+    name: file.name,
+    isFile: true,
+    isDirectory: false,
+    file: (resolve: (value: File) => void) => resolve(file),
+  };
+  const item = { kind: 'file', getAsFile: () => file, webkitGetAsEntry: () => entry };
+  const transfer = { types: ['Files'], items: [item], files: [file] } as unknown as DataTransfer;
+  const upload = jest.spyOn(dataService, 'uploadFilexFile').mockResolvedValue({
+    name: file.name,
+    path: file.name,
+    size: file.size,
+    sha256: 'c'.repeat(64),
+  });
+  mount();
+  const explorer = await screen.findByTestId('native-filex');
+  fireEvent.drop(explorer, { dataTransfer: transfer });
+  fireEvent.drop(explorer, { dataTransfer: transfer });
+
+  const dialog = await screen.findByRole('dialog', { name: 'com_ui_filex_upload' });
+  expect(within(dialog).getAllByRole('listitem')).toHaveLength(1);
+  expect(within(dialog).queryByText('com_ui_filex_upload_duplicate_names')).not.toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_filex_upload' }));
+  await screen.findByText('com_ui_filex_upload_confirmed');
+  expect(upload).toHaveBeenCalledTimes(1);
+});
+
+it('uploads different files from one drop without counting transfer.files twice', async () => {
+  jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
+    status: 'ready',
+    resourceId: 'company:1',
+    maxUploadBytes: 10485760,
+  });
+  const files = [new File(['first'], 'report.txt'), new File(['second'], 'photo.png')];
+  const items = files.map((file) => ({
+    kind: 'file',
+    getAsFile: () => file,
+    webkitGetAsEntry: () => ({
+      name: file.name,
+      isFile: true,
+      isDirectory: false,
+      file: (resolve: (value: File) => void) => resolve(file),
+    }),
+  }));
+  const upload = jest
+    .spyOn(dataService, 'uploadFilexFile')
+    .mockResolvedValueOnce({
+      name: files[0].name,
+      path: files[0].name,
+      size: files[0].size,
+      sha256: 'd'.repeat(64),
+    })
+    .mockResolvedValueOnce({
+      name: files[1].name,
+      path: files[1].name,
+      size: files[1].size,
+      sha256: 'e'.repeat(64),
+    });
+  mount();
+  const explorer = await screen.findByTestId('native-filex');
+  fireEvent.drop(explorer, {
+    dataTransfer: { types: ['Files'], items, files } as unknown as DataTransfer,
+  });
+
+  const dialog = await screen.findByRole('dialog', { name: 'com_ui_filex_upload' });
+  expect(within(dialog).getAllByRole('listitem')).toHaveLength(2);
+  expect(within(dialog).queryByText('com_ui_filex_upload_duplicate_names')).not.toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_filex_upload' }));
+  await screen.findByText('com_ui_filex_upload_confirmed');
+  expect(upload.mock.calls.map((call) => call[2].name)).toEqual(['report.txt', 'photo.png']);
+});
+
+it('keeps distinct same-name files from a drop as a real conflict', async () => {
+  jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
+    status: 'ready',
+    resourceId: 'company:1',
+    maxUploadBytes: 10485760,
+  });
+  const files = [new File(['first'], 'report.txt'), new File(['different'], 'report.txt')];
+  const items = files.map((file) => ({
+    kind: 'file',
+    getAsFile: () => file,
+    webkitGetAsEntry: () => ({
+      name: file.name,
+      isFile: true,
+      isDirectory: false,
+      file: (resolve: (value: File) => void) => resolve(file),
+    }),
+  }));
+  mount();
+  const explorer = await screen.findByTestId('native-filex');
+  fireEvent.drop(explorer, {
+    dataTransfer: { types: ['Files'], items, files } as unknown as DataTransfer,
+  });
+
+  const dialog = await screen.findByRole('dialog', { name: 'com_ui_filex_upload' });
+  expect(within(dialog).getAllByRole('listitem')).toHaveLength(2);
+  expect(within(dialog).getByText('com_ui_filex_upload_duplicate_names')).toBeInTheDocument();
+  expect(within(dialog).getByRole('button', { name: 'com_ui_filex_upload' })).toBeDisabled();
 });
 
 it('keeps nested folder paths when a directory is dropped', async () => {

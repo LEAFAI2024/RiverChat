@@ -37,6 +37,7 @@ export default function FilexWorkspace() {
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dropGeneration = useRef(0);
   const dragDepth = useRef(0);
+  const handledDropTransfers = useRef(new WeakSet<DataTransfer>());
   const conversationId = params.get('conversationId') ?? undefined;
   const bound = !!conversationId && conversationId !== 'new';
   const context = useLeafContext(user?.id ?? '');
@@ -115,9 +116,12 @@ export default function FilexWorkspace() {
     if (dragDepth.current === 0) setDraggingFiles(false);
   };
   const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
-    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    const transfer = event.dataTransfer;
+    if (!Array.from(transfer.types).includes('Files')) return;
     event.preventDefault();
     event.stopPropagation();
+    if (handledDropTransfers.current.has(transfer)) return;
+    handledDropTransfers.current.add(transfer);
     dragDepth.current = 0;
     setDraggingFiles(false);
     setDropError(null);
@@ -127,7 +131,7 @@ export default function FilexWorkspace() {
     }
     setReadingDrop(true);
     try {
-      const files = await collectDroppedFiles(event.dataTransfer);
+      const files = await collectDroppedFiles(transfer);
       setDroppedFiles({
         id: ++dropGeneration.current,
         resourceId: session.data.resourceId,
