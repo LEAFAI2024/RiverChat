@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LEAF Assistant</title>
+    <style>
+      :root { color-scheme: light dark; font: 14px Arial, sans-serif; }
+      body { margin: 0; padding: 16px; color: #202124; background: #fff; }
+      main { display: flex; min-height: calc(100vh - 32px); flex-direction: column; gap: 12px; }
+      h1 { margin: 0; font-size: 16px; }
+      p { margin: 0; line-height: 1.5; color: #5f6368; }
+      #status { min-height: 1.5em; }
+      @media (prefers-color-scheme: dark) {
+        body { color: #f1f3f4; background: #292a2d; }
+        p { color: #bdc1c6; }
+      }
+    </style>
+    <script src="https://onlyoffice.github.io/sdkjs-plugins/v1/plugins.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>LEAF Assistant</h1>
+      <p id="status" role="status" aria-live="polite">The current document context will be attached to your next RiverChat message.</p>
+    </main>
+    <script src="plugin.js"></script>
+  </body>
+</html>

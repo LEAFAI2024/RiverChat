@@ -185,6 +185,11 @@ const ChatForm = memo(function ChatForm({
 }: ChatFormProps) {
   const submitButtonRef = useRef<HTMLButtonElement>(null);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
+  const officeContextRef = useRef<{
+    conversationId: string;
+    fileName: string;
+    context: string;
+  } | null>(null);
   /** The palette anchors to the whole composer, not to its own button, so it
    *  spans the composer width and sits flush above it. */
   const composerBoxRef = useRef<HTMLDivElement>(null);
@@ -250,6 +255,7 @@ const ChatForm = memo(function ChatForm({
     [conversation?.conversationId],
   );
   const isNewConversation = conversationId === '' || conversationId === Constants.NEW_CONVO;
+
   /**
    * The quote feature merges excerpts server-side in `BaseClient.sendMessage`,
    * which the Assistants endpoints bypass, so hide the UI there rather than
@@ -276,6 +282,41 @@ const ChatForm = memo(function ChatForm({
     }
     textAreaRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    officeContextRef.current = null;
+    if (index !== 0 || isNewConversation || typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel('leaf-office-selection-v1');
+    channel.onmessage = (event: MessageEvent) => {
+      const payload = event.data as
+        | {
+            conversationId?: unknown;
+            fileName?: unknown;
+            context?: unknown;
+          }
+        | null;
+      if (
+        payload?.conversationId !== conversationId ||
+        typeof payload.fileName !== 'string' ||
+        payload.fileName.length === 0 ||
+        payload.fileName.length > 512 ||
+        typeof payload.context !== 'string' ||
+        payload.context.length === 0 ||
+        payload.context.length > 12_000
+      ) {
+        return;
+      }
+      officeContextRef.current = {
+        conversationId,
+        fileName: payload.fileName,
+        context: payload.context,
+      };
+    };
+    return () => {
+      officeContextRef.current = null;
+      channel.close();
+    };
+  }, [conversationId, index, isNewConversation]);
 
   useEffect(() => {
     const request = workSelection?.aiAssistRequest;
@@ -855,6 +896,11 @@ const ChatForm = memo(function ChatForm({
       ) {
         return false;
       }
+      const officeContext = officeContextRef.current;
+      const textWithOfficeContext =
+        officeContext?.conversationId === conversationId
+          ? `${data.text.trim()}\n\n[File: ${officeContext.fileName}]\n${officeContext.context}`.trim()
+          : data.text;
       return submitFromComposer(
         {
           answerMode,
@@ -874,7 +920,7 @@ const ChatForm = memo(function ChatForm({
           },
           reset: () => methods.reset(),
         },
-        { ...data, text: withSelectedReferences(data.text, selectedReferences ?? []) },
+        { ...data, text: withSelectedReferences(textWithOfficeContext, selectedReferences ?? []) },
       );
     },
     [
@@ -889,6 +935,7 @@ const ChatForm = memo(function ChatForm({
       localize,
       recoveryPending,
       filesDraftLease,
+      conversationId,
     ],
   );
 

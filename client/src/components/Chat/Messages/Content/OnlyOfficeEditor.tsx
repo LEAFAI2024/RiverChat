@@ -92,6 +92,59 @@ export default function OnlyOfficeEditor({
   );
 
   useEffect(() => {
+    const response = createSession.data;
+    if (!response) return;
+
+    let documentServerOrigin: string;
+    try {
+      documentServerOrigin = new URL(response.documentServerUrl).origin;
+    } catch {
+      return;
+    }
+
+    const onOfficeSelection = (event: MessageEvent) => {
+      const data = event.data as Record<string, unknown> | null;
+      const selection = data?.selection as Record<string, unknown> | undefined;
+      const context = data?.context;
+      if (
+        event.origin !== documentServerOrigin ||
+        !data ||
+        data.type !== 'LEAF_OFFICE_SELECTION' ||
+        data.sessionId !== response.sessionId ||
+        data.conversationId !== conversationId ||
+        !['word', 'spreadsheet', 'presentation'].includes(String(data.kind)) ||
+        typeof context !== 'string' ||
+        context.length === 0 ||
+        context.length > 12_000 ||
+        (data.kind === 'spreadsheet' &&
+          (!selection ||
+            typeof selection.sheet !== 'string' ||
+            selection.sheet.length === 0 ||
+            selection.sheet.length > 256 ||
+            typeof selection.range !== 'string' ||
+            selection.range.length === 0 ||
+            selection.range.length > 256 ||
+            !Number.isInteger(selection.cellCount) ||
+            (selection.cellCount as number) < 1 ||
+            (selection.cellCount as number) > 1_000_000))
+      ) {
+        return;
+      }
+
+      const channel = new BroadcastChannel('leaf-office-selection-v1');
+      channel.postMessage({
+        conversationId,
+        fileName: fileName.slice(0, 512),
+        context,
+      });
+      channel.close();
+    };
+
+    window.addEventListener('message', onOfficeSelection);
+    return () => window.removeEventListener('message', onOfficeSelection);
+  }, [conversationId, createSession.data, fileName]);
+
+  useEffect(() => {
     if (sessionStartedRef.current) return;
     sessionStartedRef.current = true;
     createSession.mutate({ fileId, conversationId, mode });

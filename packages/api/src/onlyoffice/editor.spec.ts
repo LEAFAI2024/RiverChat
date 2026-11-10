@@ -7,6 +7,7 @@ describe('createOnlyOfficeEditorConfig', () => {
   const session = {
     sessionId: 'session-1',
     documentKey: 'document-1',
+    conversationId: 'conversation-1',
     sourceFilename: 'Budget.xlsx',
     expiresAt: new Date('2026-11-10T12:05:00.000Z'),
   };
@@ -31,6 +32,17 @@ describe('createOnlyOfficeEditorConfig', () => {
       compactHeader: true,
       toolbarHideFileName: true,
     });
+    expect(config.editorConfig.plugins).toMatchObject({
+      disable: ['asc.{9DC93CDB-B576-4F0C-B55E-FCC9C48DD007}'],
+      pluginsData: ['http://127.0.0.1:33080/assets/onlyoffice/riverchat/config.json'],
+      options: {
+        'asc.{E71C9500-3E85-4A99-8E2B-9D6F47A2B0D4}': {
+          sessionId: 'session-1',
+          conversationId: 'conversation-1',
+          riverChatOrigin: 'http://127.0.0.1:33080',
+        },
+      },
+    });
     expect(config.document.url).toContain(
       '/api/onlyoffice/sessions/session-1/document?key=document-1',
     );
@@ -41,6 +53,7 @@ describe('createOnlyOfficeEditorConfig', () => {
       document: { key: 'document-1', title: sourceFilename },
       editorConfig: {
         user: { id: 'user-1', name: 'Test User' },
+        plugins: config.editorConfig.plugins,
         customization: { compactHeader: true, toolbarHideFileName: true },
       },
     });

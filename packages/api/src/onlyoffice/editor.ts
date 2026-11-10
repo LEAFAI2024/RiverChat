@@ -6,11 +6,15 @@ const OFFICE_DOCUMENT_TYPES = {
   pptx: 'slide',
 } as const;
 
+/** ONLYOFFICE AI Tools plugin, disabled only for RiverChat-created editor sessions. */
+const ONLYOFFICE_AI_TOOLS_PLUGIN = 'asc.{9DC93CDB-B576-4F0C-B55E-FCC9C48DD007}';
+const RIVERCHAT_OFFICE_PLUGIN = 'asc.{E71C9500-3E85-4A99-8E2B-9D6F47A2B0D4}';
 type OfficeExtension = keyof typeof OFFICE_DOCUMENT_TYPES;
 
 export interface OnlyOfficeEditorSession {
   sessionId: string;
   documentKey: string;
+  conversationId: string;
   sourceFilename: string;
   expiresAt: Date;
   mode?: 'view' | 'edit';
@@ -37,6 +41,11 @@ export interface OnlyOfficeEditorConfig {
     callbackUrl: string;
     mode: 'view' | 'edit';
     user: { id: string; name: string };
+    plugins: {
+      disable: string[];
+      pluginsData: string[];
+      options: Record<string, Record<string, string>>;
+    };
     customization: {
       compactHeader: true;
       toolbarHideFileName: true;
@@ -105,6 +114,19 @@ export function createOnlyOfficeEditorConfig(
       callbackUrl: buildSessionUrl(input.riverChatUrl, session.sessionId, 'callback'),
       mode,
       user: { id: user.id, name: user.name },
+      plugins: {
+        disable: [ONLYOFFICE_AI_TOOLS_PLUGIN],
+        pluginsData: [
+          new URL('/assets/onlyoffice/riverchat/config.json', input.riverChatUrl).toString(),
+        ],
+        options: {
+          [RIVERCHAT_OFFICE_PLUGIN]: {
+            sessionId: session.sessionId,
+            conversationId: session.conversationId,
+            riverChatOrigin: new URL(input.riverChatUrl).origin,
+          },
+        },
+      },
       customization: {
         compactHeader: true as const,
         toolbarHideFileName: true as const,
