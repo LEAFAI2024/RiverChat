@@ -6,6 +6,7 @@ export * from './Agents';
 export * from './Endpoints';
 export * from './Skills';
 export * from './Files';
+export * from './OnlyOffice';
 export * from './Langfuse';
 export * from './Insights';
 /* Memories */

@@ -368,6 +368,26 @@ describe('AppService credential write format', () => {
   });
 });
 
+describe('AppService ONLYOFFICE configuration', () => {
+  it('exposes the validated editor connection settings to API routes', async () => {
+    const result = await AppService({
+      config: {
+        onlyOffice: {
+          enabled: true,
+          documentServerUrl: 'http://127.0.0.1:8092',
+          riverChatUrl: 'http://127.0.0.1:33080',
+        },
+      } as DeepPartial<TCustomConfig>,
+    });
+
+    expect(result.onlyOffice).toMatchObject({
+      enabled: true,
+      documentServerUrl: 'http://127.0.0.1:8092',
+      riverChatUrl: 'http://127.0.0.1:33080',
+    });
+  });
+});
+
 describe('AppService conversation list limits', () => {
   it('carries the configured filter limits onto the app config', async () => {
     const result = await AppService({

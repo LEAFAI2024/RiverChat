@@ -8,6 +8,11 @@ export * from './acl/search';
 export * from './credentials';
 /* Artifacts */
 export * from './artifacts';
+/* ONLYOFFICE */
+export * from './onlyoffice/jwt';
+export * from './onlyoffice/editor';
+export * from './onlyoffice/http';
+export * from './onlyoffice/storage';
 /* Admin */
 export * from './admin';
 export * from './cdn';

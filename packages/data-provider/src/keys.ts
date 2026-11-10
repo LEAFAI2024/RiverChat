@@ -45,6 +45,7 @@ export enum QueryKeys {
   leafTaskConversations = 'leafTaskConversations',
   leafWorkOrder = 'leafWorkOrder',
   leafWorkOrderReferences = 'leafWorkOrderReferences',
+  onlyOfficeSession = 'onlyOfficeSession',
   leafRelatedWork = 'leafRelatedWork',
   messages = 'messages',
   /* Full content of one tool-call part, fetched when its preview is not enough */
@@ -239,6 +240,7 @@ export enum MutationKeys {
   deletePasskey = 'deletePasskey',
   passkeyLogin = 'passkeyLogin',
   updateMemoryPreferences = 'updateMemoryPreferences',
+  createOnlyOfficeSession = 'createOnlyOfficeSession',
   createProject = 'createProject',
   updateProject = 'updateProject',
   deleteProject = 'deleteProject',

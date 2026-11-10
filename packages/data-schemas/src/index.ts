@@ -130,6 +130,15 @@ export type {
   WhatsAppCompanyPolicyErrorCode,
 } from './methods/whatsappCompanyPolicy';
 export { createModels } from './models';
+export { createOnlyOfficeSessionMethods } from './methods/onlyOfficeSession';
+export type { OnlyOfficeSessionMethods } from './methods/onlyOfficeSession';
+export type {
+  CreateOnlyOfficeSessionInput,
+  IOnlyOfficeSession,
+  OnlyOfficeSaveReceiptInput,
+  OnlyOfficeSessionScope,
+  OnlyOfficeSessionState,
+} from './types/onlyOfficeSession';
 export {
   canonicalizeMailboxAddress,
   createMailboxAddressClaimMethods,

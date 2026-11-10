@@ -9,6 +9,7 @@ export * from './token';
 export * from './refreshTokenBridge';
 export * from './openidRefreshFlight';
 export * from './resourceLock';
+export * from './onlyOfficeSession';
 export * from './convo';
 export * from './chatProject';
 export * from './session';

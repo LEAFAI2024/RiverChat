@@ -12,6 +12,7 @@ import { createAgentTriggerDeliveryModel } from './triggerDelivery';
 import { createToolApprovalGrantModel } from './toolApprovalGrant';
 import { createSkillUploadIntentModel } from './skillUploadIntent';
 import { createMailboxWriteFenceModel } from './mailboxWriteFence';
+import { createOnlyOfficeSessionModel } from './onlyOfficeSession';
 import { createSkillSyncStatusModel } from './skillSyncStatus';
 import { createConversationTagModel } from './conversationTag';
 import { createCodeEnvironmentModel } from './codeEnvironment';
@@ -126,6 +127,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   RefreshTokenBridge: ReturnType<typeof createRefreshTokenBridgeModel>;
   OpenIDRefreshFlight: ReturnType<typeof createOpenIDRefreshFlightModel>;
   ResourceLock: ReturnType<typeof createResourceLockModel>;
+  OnlyOfficeSession: ReturnType<typeof createOnlyOfficeSessionModel>;
 } {
   const models = {
     MemoryCoreOwner: createMemoryCoreOwnerModel(mongoose),
@@ -190,6 +192,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     RefreshTokenBridge: createRefreshTokenBridgeModel(mongoose),
     OpenIDRefreshFlight: createOpenIDRefreshFlightModel(mongoose),
     ResourceLock: createResourceLockModel(mongoose),
+    OnlyOfficeSession: createOnlyOfficeSessionModel(mongoose),
   };
   /**
    * Background index builds fail silently unless an 'index' listener is

@@ -479,6 +479,12 @@ const startServer = async () => {
   app.use('/api/models', routes.models);
   app.use('/api/config', preAuthTenantMiddleware, optionalJwtAuth, routes.config);
   app.use('/api/assistants', routes.assistants);
+  app.use(
+    '/api/onlyoffice',
+    optionalJwtAuth,
+    require('./middleware/config/app'),
+    routes.onlyoffice,
+  );
   app.use('/api/files', await routes.files.initialize());
   app.use(
     '/images/',

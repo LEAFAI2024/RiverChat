@@ -231,6 +231,7 @@ export const AppService = async (params?: {
     githubCompare: config.githubCompare,
     mcpSettings,
     mcpAppSandbox,
+    onlyOffice: config.onlyOffice,
     fileStrategy,
     projects,
     registration,

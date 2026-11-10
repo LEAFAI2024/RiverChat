@@ -94,6 +94,7 @@ export { default as request } from './request';
 export * from './private-email';
 export * from './todo';
 export * from './notebook';
+export * from './onlyoffice';
 export { dataService };
 import * as dataService from './data-service';
 /* provider identity */

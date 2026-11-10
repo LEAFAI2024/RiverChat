@@ -57,10 +57,12 @@ const user = require('./user');
 const mcp = require('./mcp');
 const rum = require('./rum');
 const insights = require('./insights');
+const onlyoffice = require('./onlyoffice');
 
 module.exports = {
   pullRequests,
   insights,
+  onlyoffice,
   rum,
   mcp,
   auth,

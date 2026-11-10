@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import copy from 'copy-to-clipboard';
-import { Download } from 'lucide-react';
+import { Download, FileEdit } from 'lucide-react';
 import {
   Button,
   OGDialog,
@@ -25,6 +25,7 @@ import {
 import { getDownloadFilename, logger, sortPagesByRelevance, triggerDownload } from '~/utils';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import CopyButton from '~/components/Messages/Content/CopyButton';
+import OnlyOfficeEditor from './OnlyOfficeEditor';
 import { useShareContext } from '~/Providers';
 import { useLocalize } from '~/hooks';
 
@@ -33,6 +34,7 @@ interface FilePreviewDialogProps {
   onOpenChange: (open: boolean) => void;
   fileName: string;
   fileId?: string;
+  conversationId?: string;
   filePath?: string;
   relevance?: number;
   pages?: number[];
@@ -98,6 +100,7 @@ export default function FilePreviewDialog({
   onOpenChange,
   fileName,
   fileId,
+  conversationId,
   relevance,
   pages,
   pageRelevance,
@@ -142,8 +145,12 @@ export default function FilePreviewDialog({
   const [loading, setLoading] = useState(false);
   const [previewError, setPreviewError] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
+  const [officeOpen, setOfficeOpen] = useState(false);
 
   const previewKind = showExtractedText ? false : getPreviewKind(fileName, fileType, fileSource);
+  const officeExtension = getFileExtension(fileName).toLowerCase();
+  const canOpenInOffice =
+    !shareId && !!fileId && !!conversationId && ['docx', 'xlsx', 'pptx'].includes(officeExtension);
   const downloadFilename = getDownloadFilename(fileName, fileId, fileSource);
   const displayedText = showExtractedText ? (extractedPreview?.text ?? null) : fileContent;
   const isLoading =
@@ -228,6 +235,7 @@ export default function FilePreviewDialog({
   useEffect(() => {
     if (!open) {
       setIsCopied(false);
+      setOfficeOpen(false);
     }
   }, [open]);
 
@@ -263,7 +271,7 @@ export default function FilePreviewDialog({
   return (
     <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogContent
-        className="flex w-full max-w-4xl flex-col !overflow-hidden p-0"
+        className={`flex w-full flex-col !overflow-hidden p-0 ${officeOpen ? 'h-[min(90vh,900px)] max-w-7xl' : 'max-w-4xl'}`}
         showCloseButton={true}
       >
         <div className="shrink-0 px-6 pt-6 pr-12">
@@ -283,66 +291,103 @@ export default function FilePreviewDialog({
                 {localize('com_ui_download')}
               </button>
             )}
+            {canOpenInOffice && !officeOpen && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                onClick={() => setOfficeOpen(true)}
+              >
+                <FileEdit className="mr-2 size-4" aria-hidden="true" />
+                {localize('com_ui_onlyoffice_open')}
+              </Button>
+            )}
+            {officeOpen && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                onClick={() => setOfficeOpen(false)}
+              >
+                {localize('com_ui_onlyoffice_close')}
+              </Button>
+            )}
           </div>
         </div>
 
-        <div className="relative min-h-0 flex-1 overflow-y-auto px-6 pt-4 pb-6">
-          {isLoading && (
-            <div className="bg-surface-secondary flex h-60 items-center justify-center rounded-lg">
-              <span className="shimmer text-text-secondary text-sm">
-                {localize('com_ui_loading')}
-              </span>
-            </div>
-          )}
-          {hasPreviewError && !isLoading && (
-            <div className="bg-surface-secondary flex h-32 flex-col items-center justify-center gap-2 rounded-lg">
-              <span className="text-text-secondary text-sm">
-                {localize('com_ui_preview_unavailable')}
-              </span>
-              {showExtractedText && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={extractedTextFetching}
-                  onClick={() => void refetchExtractedPreview()}
-                >
-                  {localize('com_ui_retry')}
-                </Button>
-              )}
-            </div>
-          )}
-          {fileBlobUrl && !showExtractedText && (
-            <iframe
-              src={fileBlobUrl}
-              title={`${localize('com_ui_preview')}: ${fileName}`}
-              className="border-border-light h-[70vh] w-full rounded-lg border"
+        <div
+          className={`relative min-h-0 flex-1 px-6 pt-4 pb-6 ${officeOpen ? 'flex overflow-hidden' : 'overflow-y-auto'}`}
+        >
+          {officeOpen && fileId && conversationId ? (
+            <OnlyOfficeEditor
+              key={fileId}
+              fileId={fileId}
+              conversationId={conversationId}
+              fileName={fileName}
             />
-          )}
-          {displayedText !== null && !isLoading && !hasPreviewError && (
+          ) : null}
+          {!officeOpen && (
             <>
-              <div className="pointer-events-none sticky top-0 z-10 flex justify-end pr-1">
-                <CopyButton
-                  isCopied={isCopied}
-                  onClick={handleCopy}
-                  iconOnly
-                  label={localize('com_ui_copy')}
-                  className="bg-surface-secondary pointer-events-auto rounded-lg"
+              {isLoading && (
+                <div className="bg-surface-secondary flex h-60 items-center justify-center rounded-lg">
+                  <span className="shimmer text-text-secondary text-sm">
+                    {localize('com_ui_loading')}
+                  </span>
+                </div>
+              )}
+              {hasPreviewError && !isLoading && (
+                <div className="bg-surface-secondary flex h-32 flex-col items-center justify-center gap-2 rounded-lg">
+                  <span className="text-text-secondary text-sm">
+                    {localize('com_ui_preview_unavailable')}
+                  </span>
+                  {showExtractedText && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={extractedTextFetching}
+                      onClick={() => void refetchExtractedPreview()}
+                    >
+                      {localize('com_ui_retry')}
+                    </Button>
+                  )}
+                </div>
+              )}
+              {fileBlobUrl && !showExtractedText && (
+                <iframe
+                  src={fileBlobUrl}
+                  title={`${localize('com_ui_preview')}: ${fileName}`}
+                  className="border-border-light h-[70vh] w-full rounded-lg border"
                 />
-              </div>
-              <div className="bg-surface-secondary -mt-8 rounded-lg p-4">
-                <pre className="text-text-primary pr-8 font-mono text-sm leading-6 break-words whitespace-pre-wrap">
-                  {displayedText}
-                </pre>
-              </div>
+              )}
+              {displayedText !== null && !isLoading && !hasPreviewError && (
+                <>
+                  <div className="pointer-events-none sticky top-0 z-10 flex justify-end pr-1">
+                    <CopyButton
+                      isCopied={isCopied}
+                      onClick={handleCopy}
+                      iconOnly
+                      label={localize('com_ui_copy')}
+                      className="bg-surface-secondary pointer-events-auto rounded-lg"
+                    />
+                  </div>
+                  <div className="bg-surface-secondary -mt-8 rounded-lg p-4">
+                    <pre className="text-text-primary pr-8 font-mono text-sm leading-6 break-words whitespace-pre-wrap">
+                      {displayedText}
+                    </pre>
+                  </div>
+                </>
+              )}
+              {!previewKind && !showExtractedText && !isLoading && (
+                <div className="bg-surface-secondary flex h-32 items-center justify-center rounded-lg">
+                  <span className="text-text-secondary text-sm">
+                    {localize('com_ui_preview_unavailable')}
+                  </span>
+                </div>
+              )}
             </>
-          )}
-          {!previewKind && !showExtractedText && !isLoading && (
-            <div className="bg-surface-secondary flex h-32 items-center justify-center rounded-lg">
-              <span className="text-text-secondary text-sm">
-                {localize('com_ui_preview_unavailable')}
-              </span>
-            </div>
           )}
         </div>
       </OGDialogContent>

@@ -1,0 +1,65 @@
+import jwt from 'jsonwebtoken';
+import { createOnlyOfficeEditorConfig } from './editor';
+
+const signingSecret = 'local-onlyoffice-test-secret-with-at-least-32-bytes';
+
+describe('createOnlyOfficeEditorConfig', () => {
+  const session = {
+    sessionId: 'session-1',
+    documentKey: 'document-1',
+    sourceFilename: 'Budget.xlsx',
+    expiresAt: new Date('2026-11-10T12:05:00.000Z'),
+  };
+
+  it.each([
+    ['Report.docx', 'word'],
+    ['Budget.xlsx', 'cell'],
+    ['Deck.pptx', 'slide'],
+  ] as const)('maps %s to the ONLYOFFICE editor', (sourceFilename, documentType) => {
+    const config = createOnlyOfficeEditorConfig({
+      session: { ...session, sourceFilename },
+      user: { id: 'user-1', name: 'Test User' },
+      riverChatUrl: 'http://127.0.0.1:33080',
+      signingSecret,
+      now: new Date('2026-11-10T12:00:00.000Z'),
+    });
+
+    expect(config.documentType).toBe(documentType);
+    expect(config.document.fileType).toBe(sourceFilename.split('.').pop()?.toLowerCase());
+    expect(config.document.url).toContain(
+      '/api/onlyoffice/sessions/session-1/document?key=document-1',
+    );
+    expect(config.editorConfig.callbackUrl).toContain(
+      '/api/onlyoffice/sessions/session-1/callback',
+    );
+    expect(jwt.verify(config.token, signingSecret, { algorithms: ['HS256'] })).toMatchObject({
+      document: { key: 'document-1', title: sourceFilename },
+      editorConfig: { user: { id: 'user-1', name: 'Test User' } },
+    });
+  });
+
+  it('rejects unsupported types, invalid service origins, and expired sessions', () => {
+    const baseInput = {
+      session,
+      user: { id: 'user-1', name: 'Test User' },
+      riverChatUrl: 'http://127.0.0.1:33080',
+      signingSecret,
+      now: new Date('2026-11-10T12:00:00.000Z'),
+    };
+    expect(() =>
+      createOnlyOfficeEditorConfig({
+        ...baseInput,
+        session: { ...session, sourceFilename: 'notes.pdf' },
+      }),
+    ).toThrow('ONLYOFFICE_FILE_TYPE_UNSUPPORTED');
+    expect(() =>
+      createOnlyOfficeEditorConfig({ ...baseInput, riverChatUrl: 'file:///tmp/riverchat' }),
+    ).toThrow('ONLYOFFICE_RIVERCHAT_URL_INVALID');
+    expect(() =>
+      createOnlyOfficeEditorConfig({
+        ...baseInput,
+        session: { ...session, expiresAt: new Date('2026-11-10T12:00:30.000Z') },
+      }),
+    ).toThrow('ONLYOFFICE_EDITOR_SESSION_INVALID');
+  });
+});

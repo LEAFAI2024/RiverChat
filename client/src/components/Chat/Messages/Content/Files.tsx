@@ -56,6 +56,7 @@ const Files = ({ message }: { message?: TMessage }) => {
         onOpenChange={handleClose}
         fileName={selectedFile?.filename ?? ''}
         fileId={selectedFile?.file_id}
+        conversationId={message?.conversationId ?? undefined}
         filePath={selectedFile?.filepath}
         fileType={selectedFile?.type ?? undefined}
         fileSource={selectedFile?.source}

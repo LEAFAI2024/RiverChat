@@ -60,6 +60,10 @@ import {
   type OpenIDRefreshFlightMethods,
 } from './openidRefreshFlight';
 import { createResourceLockMethods, type ResourceLockMethods } from './resourceLock';
+import {
+  createOnlyOfficeSessionMethods,
+  type OnlyOfficeSessionMethods,
+} from './onlyOfficeSession';
 export {
   createMCPAuthorizationFenceRetryStorage,
   type MCPAuthorizationFenceRetryStorage,
@@ -348,6 +352,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   RefreshTokenBridgeMethods &
   OpenIDRefreshFlightMethods &
   ResourceLockMethods &
+  OnlyOfficeSessionMethods &
   PasskeyMethods &
   RoleMethods &
   KeyMethods &
@@ -663,6 +668,7 @@ export function createMethods(
     ...createRefreshTokenBridgeMethods(mongoose),
     ...createOpenIDRefreshFlightMethods(mongoose),
     ...createResourceLockMethods(mongoose),
+    ...createOnlyOfficeSessionMethods(mongoose),
     ...createPasskeyMethods(mongoose),
     ...roleMethods,
     ...createKeyMethods(mongoose),
@@ -742,6 +748,7 @@ export type {
   RefreshTokenBridgeMethods,
   OpenIDRefreshFlightMethods,
   ResourceLockMethods,
+  OnlyOfficeSessionMethods,
   RoleMethods,
   KeyMethods,
   MemoryMethods,

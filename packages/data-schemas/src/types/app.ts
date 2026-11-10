@@ -123,6 +123,8 @@ export interface AppConfig {
   mcpConfig?: TCustomConfig['mcpServers'] | null;
   /** MCP settings (domain allowlist, etc.) */
   mcpSettings?: TCustomConfig['mcpSettings'] | null;
+  /** ONLYOFFICE Document Server editor and callback configuration. */
+  onlyOffice?: TCustomConfig['onlyOffice'];
   /** Deployment-owned MCP App sandbox transport limits. */
   mcpAppSandbox?: TCustomConfig['mcpAppSandbox'];
   /** File configuration */

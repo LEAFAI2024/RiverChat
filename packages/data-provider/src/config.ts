@@ -4440,6 +4440,44 @@ export const configSchema = z.object({
       }
     })
     .default({}),
+  /** ONLYOFFICE Docs editor connectivity. The signing secret is supplied separately by the
+   * server environment and is never stored in this schema. */
+  onlyOffice: z
+    .object({
+      enabled: z.boolean().default(false),
+      /** URL loaded by the user's browser for the ONLYOFFICE Docs API script. */
+      documentServerUrl: z.string().trim().url().optional(),
+      /** Base URL the Document Server can use to reach RiverChat fetch/callback routes. */
+      riverChatUrl: z.string().trim().url().optional(),
+      maxFileBytes: z.number().int().min(1_048_576).max(104_857_600).default(52_428_800),
+      sessionTtlSeconds: z.number().int().min(60).max(3_600).default(900),
+    })
+    .strict()
+    .superRefine((config, ctx) => {
+      if (config.enabled && (!config.documentServerUrl || !config.riverChatUrl)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Enabled ONLYOFFICE integration requires documentServerUrl and riverChatUrl',
+        });
+      }
+      for (const key of ['documentServerUrl', 'riverChatUrl'] as const) {
+        const value = config[key];
+        if (!value) continue;
+        try {
+          const url = new URL(value);
+          if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: `${key} must use http(s) and must not contain credentials`,
+              path: [key],
+            });
+          }
+        } catch {
+          // The URL schema reports malformed values.
+        }
+      }
+    })
+    .optional(),
   secureImageLinks: z.boolean().optional(),
   imageOutputType: z.nativeEnum(EImageOutputType).default(EImageOutputType.PNG),
   conversationList: conversationListConfigSchema.default(() =>
