@@ -5,6 +5,8 @@ class riverchat_identity extends rcube_plugin
 {
     const EMAIL_PAGE_SIZE = 50;
     const EMAIL_BODY_MAX_BYTES = 16384;
+    // Reserve room for the RiverChat response envelope and transport metadata.
+    const EMAIL_RESPONSE_MAX_BYTES = 983040;
     const EMAIL_ATTACHMENT_LIMIT = 20;
     const EMAIL_MIME_PART_LIMIT = 256;
     const EMAIL_BODY_FETCH_LIMIT = 16;
@@ -57,6 +59,22 @@ class riverchat_identity extends rcube_plugin
                 && (!array_key_exists('query', $request) || is_string($request['query']))
                 && (!array_key_exists('includeSourceIdentity', $request) || $request['includeSourceIdentity'] === true)
                 && (isset($request['query']) || isset($request['since']) || isset($request['before']));
+        } elseif ($request['operation'] === 'read_many') {
+            $shapeValid = !array_diff(array_keys($request), ['operation', 'folder', 'uids', 'bodyMaxBytes', 'uidValidity'])
+                && isset($request['folder'], $request['uids']) && is_string($request['folder'])
+                && is_array($request['uids']) && array_is_list($request['uids'])
+                && count($request['uids']) > 0 && count($request['uids']) <= self::EMAIL_PAGE_SIZE
+                && (!array_key_exists('bodyMaxBytes', $request) || (is_int($request['bodyMaxBytes'])
+                    && $request['bodyMaxBytes'] > 0 && $request['bodyMaxBytes'] <= self::EMAIL_BODY_MAX_BYTES))
+                && (!array_key_exists('uidValidity', $request) || (is_string($request['uidValidity'])
+                    && preg_match('/^[1-9][0-9]{0,9}$/D', $request['uidValidity']) && (float) $request['uidValidity'] <= 4294967295));
+            if ($shapeValid) {
+                foreach ($request['uids'] as $uid) {
+                    if (!is_string($uid) || !preg_match('/^[1-9][0-9]{0,9}$/D', $uid)
+                        || (float) $uid > 4294967295) $shapeValid = false;
+                }
+                if (count(array_unique($request['uids'], SORT_REGULAR)) !== count($request['uids'])) $shapeValid = false;
+            }
         } elseif (in_array($request['operation'], ['read', 'source'], true)) {
             $sourceRead = $request['operation'] === 'source';
             $shapeValid = count($request) === ($sourceRead ? 4 : 3)
@@ -81,7 +99,7 @@ class riverchat_identity extends rcube_plugin
                 $this->respond(200, ['folders' => $folders]);
                 return;
             }
-            if (in_array($request['operation'], ['list', 'search', 'read', 'source'], true)) {
+            if (in_array($request['operation'], ['list', 'search', 'read', 'read_many', 'source'], true)) {
                 $folder = $request['folder'] ?? null;
                 if (!is_string($folder) || !in_array($folder, $folders, true)) {
                     throw new InvalidArgumentException('EMAIL_FOLDER_INVALID');
@@ -143,6 +161,31 @@ class riverchat_identity extends rcube_plugin
                     $this->respond(200, $payload);
                     return;
                 }
+                if ($request['operation'] === 'read_many') {
+                    $uidValidity = $this->sourceUidValidity($storage, $folder);
+                    if (isset($request['uidValidity']) && $request['uidValidity'] !== $uidValidity) {
+                        $this->respond(409, ['code' => 'EMAIL_SOURCE_STALE']);
+                        return;
+                    }
+                    $messages = [];
+                    foreach ($request['uids'] as $uid) {
+                        $messages[] = $this->readMessage($folder, $uid, $request['bodyMaxBytes'] ?? self::EMAIL_BODY_MAX_BYTES);
+                    }
+                    if ($uidValidity !== $this->sourceUidValidity($storage, $folder)) {
+                        $this->respond(409, ['code' => 'EMAIL_SOURCE_STALE']);
+                        return;
+                    }
+                    $payload = $this->fitBatchResponse([
+                        'messages' => $messages,
+                        'uidValidity' => $uidValidity,
+                    ]);
+                    if ($payload === null) {
+                        $this->respond(502, ['code' => 'EMAIL_RESPONSE_TOO_LARGE']);
+                        return;
+                    }
+                    $this->respond(200, $payload);
+                    return;
+                }
                 if (in_array($request['operation'], ['read', 'source'], true)) {
                     $uidValidity = $request['operation'] === 'source'
                         ? $this->sourceUidValidity($storage, $folder)
@@ -151,34 +194,12 @@ class riverchat_identity extends rcube_plugin
                         $this->respond(409, ['code' => 'EMAIL_SOURCE_STALE']);
                         return;
                     }
-                    $message = new rcube_message($request['uid'], $folder);
-                    if (!is_object($message->headers)) {
-                        throw new RuntimeException('IMAP message unavailable');
-                    }
-                    $header = $this->serializeHeader($message->headers);
-                    if ($header['uid'] !== $request['uid']) {
-                        throw new InvalidArgumentException('EMAIL_MESSAGE_NOT_FOUND');
-                    }
-                    [$body, $bodyTruncated, $bodyUnavailable] = $this->messageBody($message);
-                    [$attachments, $attachmentsTruncated] = $this->messageAttachments($message);
+                    $payload = $this->readMessage($folder, $request['uid'], self::EMAIL_BODY_MAX_BYTES, $uidValidity !== null);
                     if ($uidValidity !== null && $uidValidity !== $this->sourceUidValidity($storage, $folder)) {
                         throw new RuntimeException('IMAP folder identity changed');
                     }
-                    $payload = [
-                        'message' => $header,
-                        'body' => $body,
-                        'bodyTruncated' => $bodyTruncated,
-                        'bodyUnavailable' => $bodyUnavailable,
-                        'attachments' => $attachments,
-                        'attachmentsTruncated' => $attachmentsTruncated,
-                    ];
                     if ($uidValidity !== null) {
                         $payload['uidValidity'] = $uidValidity;
-                        $messageId = $message->headers->messageID ?? null;
-                        if (is_string($messageId) && strlen($messageId) <= 254
-                            && preg_match('/^<[A-Za-z0-9.!#$%&\x27*+\-\/=?^_`{|}~]+@[A-Za-z0-9.-]+>$/D', $messageId)) {
-                            $payload['messageId'] = $messageId;
-                        }
                     }
                     $this->respond(200, $payload);
                     return;
@@ -192,6 +213,27 @@ class riverchat_identity extends rcube_plugin
             }
             $this->respond(502, ['code' => 'EMAIL_READ_FAILED']);
         }
+    }
+
+    protected function readMessage($folder, $uid, $bodyMaxBytes, $includeMessageId = false): array
+    {
+        $message = new rcube_message($uid, $folder);
+        if (!is_object($message->headers)) throw new RuntimeException('IMAP message unavailable');
+        $header = $this->serializeHeader($message->headers);
+        if ($header['uid'] !== $uid) throw new InvalidArgumentException('EMAIL_MESSAGE_NOT_FOUND');
+        [$body, $bodyTruncated, $bodyUnavailable] = $this->messageBody($message, $bodyMaxBytes);
+        [$attachments, $attachmentsTruncated] = $this->messageAttachments($message);
+        $payload = [
+            'message' => $header, 'body' => $body, 'bodyTruncated' => $bodyTruncated,
+            'bodyUnavailable' => $bodyUnavailable, 'attachments' => $attachments,
+            'attachmentsTruncated' => $attachmentsTruncated,
+        ];
+        $messageId = $message->headers->messageID ?? null;
+        if ($includeMessageId && is_string($messageId) && strlen($messageId) <= 254
+            && preg_match('/^<[A-Za-z0-9.!#$%&\x27*+\-\/=?^_`{|}~]+@[A-Za-z0-9.-]+>$/D', $messageId)) {
+            $payload['messageId'] = $messageId;
+        }
+        return $payload;
     }
 
     private function sourceUidValidity($storage, $folder): string
@@ -293,7 +335,7 @@ class riverchat_identity extends rcube_plugin
         return $value;
     }
 
-    protected function messageBody($message)
+    protected function messageBody($message, $maxBytes = self::EMAIL_BODY_MAX_BYTES)
     {
         $parts = is_array($message->mime_parts ?? null) ? $message->mime_parts : [];
         if (count($parts) > self::EMAIL_MIME_PART_LIMIT) {
@@ -310,9 +352,9 @@ class riverchat_identity extends rcube_plugin
             if (++$fetches > self::EMAIL_BODY_FETCH_LIMIT) {
                 throw new RuntimeException('IMAP message body fetch limit exceeded');
             }
-            $body = $message->get_part_body((string) $id, false, self::EMAIL_BODY_MAX_BYTES + 1);
+            $body = $message->get_part_body((string) $id, false, $maxBytes + 1);
             if (!is_string($body)) continue;
-            if (strlen($body) > self::EMAIL_BODY_MAX_BYTES + 1) {
+            if (strlen($body) > $maxBytes + 1) {
                 throw new RuntimeException('IMAP message body exceeded requested limit');
             }
             if ($type === 'text/plain') {
@@ -323,12 +365,12 @@ class riverchat_identity extends rcube_plugin
         }
         $body = $plain ?? $html;
         if (!is_string($body)) return ['', false, true];
-        $truncated = strlen($body) > self::EMAIL_BODY_MAX_BYTES;
+        $truncated = strlen($body) > $maxBytes;
         if ($plain === null) {
             $body = html_entity_decode(strip_tags($body), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         }
-        $truncated = $truncated || strlen($body) > self::EMAIL_BODY_MAX_BYTES;
-        $body = $this->safeText(substr($body, 0, self::EMAIL_BODY_MAX_BYTES), self::EMAIL_BODY_MAX_BYTES);
+        $truncated = $truncated || strlen($body) > $maxBytes;
+        $body = $this->safeText(substr($body, 0, $maxBytes), $maxBytes);
         return [$body, $truncated, false];
     }
 
@@ -430,5 +472,51 @@ class riverchat_identity extends rcube_plugin
         header('X-Content-Type-Options: nosniff');
         echo $encoded;
         exit;
+    }
+
+    /** Keep the complete batch envelope below the API transport cap without losing message order. */
+    protected function fitBatchResponse(array $payload): ?array
+    {
+        $encoded = json_encode($payload);
+        if ($encoded === false) return null;
+        if (strlen($encoded) <= self::EMAIL_RESPONSE_MAX_BYTES) return $payload;
+        if (!isset($payload['messages']) || !is_array($payload['messages'])) return null;
+
+        $original = [];
+        foreach ($payload['messages'] as $index => $item) {
+            if (!is_array($item) || !isset($item['body']) || !is_string($item['body'])) return null;
+            $original[$index] = $item['body'];
+            $payload['messages'][$index]['body'] = '';
+            if ($original[$index] !== '') $payload['messages'][$index]['bodyTruncated'] = true;
+        }
+        $minimum = json_encode($payload);
+        if ($minimum === false || strlen($minimum) > self::EMAIL_RESPONSE_MAX_BYTES) return null;
+
+        // Binary search the largest shared body fraction that fits after JSON escaping.
+        $low = 0;
+        $high = 10000;
+        $best = $payload;
+        while ($low <= $high) {
+            $fraction = intdiv($low + $high, 2);
+            $candidate = $payload;
+            foreach ($original as $index => $body) {
+                $targetBytes = intdiv(strlen($body) * $fraction, 10000);
+                $prefix = $this->safeText(substr($body, 0, $targetBytes), $targetBytes);
+                $candidate['messages'][$index]['body'] = $prefix;
+                if ($prefix !== $body) $candidate['messages'][$index]['bodyTruncated'] = true;
+            }
+            $candidateJson = json_encode($candidate);
+            if ($candidateJson !== false && strlen($candidateJson) <= self::EMAIL_RESPONSE_MAX_BYTES) {
+                $best = $candidate;
+                $low = $fraction + 1;
+            } else {
+                $high = $fraction - 1;
+            }
+        }
+
+        $bestJson = json_encode($best);
+        return $bestJson !== false && strlen($bestJson) <= self::EMAIL_RESPONSE_MAX_BYTES
+            ? $best
+            : null;
     }
 }

@@ -30,6 +30,24 @@ export function privateEmailEnvelope(
     return null;
   }
   if (input.includeSourceIdentity && typeof parsed.data.uidValidity !== 'string') return null;
+  if (input.operation === 'read_many') {
+    const uids = input.uids;
+    if (
+      !uids ||
+      !Array.isArray(parsed.data.messages) ||
+      parsed.data.messages.length !== uids.length ||
+      (input.uidValidity !== undefined && input.uidValidity !== parsed.data.uidValidity)
+    )
+      return null;
+    for (const [index, item] of parsed.data.messages.entries()) {
+      if (
+        item.message.uid !== uids[index] ||
+        (input.bodyMaxBytes !== undefined &&
+          Buffer.byteLength(item.body, 'utf8') > input.bodyMaxBytes)
+      )
+        return null;
+    }
+  }
   const data = parsed.data;
   let searchSummary: { returnedCount: number; hasMore: boolean } | undefined;
   if (input.operation === 'search') {
@@ -48,6 +66,8 @@ export function privateEmailEnvelope(
       mailboxRevision: result.source.mailboxRevision,
       responseSha256,
       ...(input.operation === 'read' ? { folder: input.folder, messageUid: input.uid } : {}),
+      ...(input.operation === 'read_many' ? { folder: input.folder, messageUids: input.uids } : {}),
+      ...(input.operation === 'read_many' ? { uidValidity: parsed.data.uidValidity } : {}),
     },
   };
 }

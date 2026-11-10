@@ -17,12 +17,15 @@ export const safeText = (maxBytes: number): z.ZodType<string> =>
     );
 
 export type PrivateEmailToolInput = {
-  operation: 'folders' | 'list' | 'search' | 'read';
+  operation: 'folders' | 'list' | 'search' | 'read' | 'read_many';
   folder?: string;
   query?: string;
   since?: string;
   before?: string;
   uid?: string;
+  uids?: string[];
+  bodyMaxBytes?: number;
+  uidValidity?: string;
   includeSourceIdentity?: true;
 };
 
@@ -42,13 +45,17 @@ export const emailSearchDate: z.ZodType<string> = z
 
 export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
   .object({
-    operation: z.enum(['folders', 'list', 'search', 'read']),
+    operation: z.enum(['folders', 'list', 'search', 'read', 'read_many']),
     folder: safeText(255).optional(),
     query: safeText(256).optional(),
     since: emailSearchDate.optional(),
     before: emailSearchDate.optional(),
     includeSourceIdentity: z.literal(true).optional(),
     uid: imapIdentity.optional(),
+    // Reuse the existing provider page cap and per-message body ceiling.
+    uids: z.array(imapIdentity).min(1).max(50).optional(),
+    bodyMaxBytes: z.number().int().min(1).max(16384).optional(),
+    uidValidity: imapIdentity.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -59,11 +66,15 @@ export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
         value.folder &&
         (value.query || value.since || value.before) &&
         !value.uid) ||
-      (value.operation === 'read' && value.folder && value.uid && !value.query);
+      (value.operation === 'read' && value.folder && value.uid && !value.query) ||
+      (value.operation === 'read_many' && value.folder && value.uids && !value.uid && !value.query);
     if (
       !valid ||
       (value.includeSourceIdentity && value.operation !== 'search') ||
       ((value.since || value.before) && value.operation !== 'search') ||
+      ((value.uids || value.bodyMaxBytes !== undefined || value.uidValidity) &&
+        value.operation !== 'read_many') ||
+      (value.uids && new Set(value.uids).size !== value.uids.length) ||
       (value.since && value.before && value.since >= value.before)
     )
       ctx.addIssue({ code: 'custom', message: 'Invalid email operation arguments' });
@@ -164,4 +175,8 @@ export const privateEmailResponses: Record<PrivateEmailToolInput['operation'], z
     })
     .strict(),
   read: messageBody,
+  read_many: z.strictObject({
+    messages: z.array(messageBody).min(1).max(50),
+    uidValidity: imapIdentity,
+  }),
 };

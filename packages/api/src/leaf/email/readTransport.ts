@@ -132,7 +132,9 @@ export function createRoundcubeReadTransport(
       redirect: 'manual',
     });
     if (
-      input.operation === 'source' &&
+      (input.operation === 'source' ||
+        input.operation === 'read_many' ||
+        input.operation === 'search') &&
       !response.redirected &&
       !response.headers.has('location') &&
       response.status === 409

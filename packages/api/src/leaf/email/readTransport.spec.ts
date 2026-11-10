@@ -1,5 +1,5 @@
 import type { PrivateEmailToolInput } from './input';
-import { createRoundcubeReadTransport } from './readTransport';
+import { createRoundcubeReadTransport, RoundcubeSourceStaleError } from './readTransport';
 
 function setup(
   response = new Response('{"folders":["INBOX"]}', {
@@ -104,6 +104,29 @@ it('does not send a mail read request if the rotated session fails identity veri
     'EMAIL_IDENTITY_MISMATCH',
   );
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('preserves a stale batch selection as a typed failure', async () => {
+  const { read } = setup(new Response('{"code":"EMAIL_SOURCE_STALE"}', { status: 409 }));
+  await expect(
+    read('roundcube_sessid=synthetic', {
+      operation: 'read_many',
+      folder: 'INBOX',
+      uids: ['1'],
+      uidValidity: '12',
+    }),
+  ).rejects.toBeInstanceOf(RoundcubeSourceStaleError);
+});
+
+it('preserves a stale search folder as a typed failure', async () => {
+  const { read } = setup(new Response('{"code":"EMAIL_SOURCE_STALE"}', { status: 409 }));
+  await expect(
+    read('roundcube_sessid=synthetic', {
+      operation: 'search',
+      folder: 'INBOX',
+      query: 'invoice',
+    }),
+  ).rejects.toBeInstanceOf(RoundcubeSourceStaleError);
 });
 
 it('rejects invalid input before making a network request', async () => {

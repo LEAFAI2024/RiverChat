@@ -7,6 +7,7 @@ import type { IRole, IUser } from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type { PrivateEmailActor } from './private';
 import { createLeafFeatureAuthorizer, LeafFeatureError } from '../features/permissions';
+import { RoundcubeSourceStaleError } from './readTransport';
 import { createPrivateEmailReader } from './private';
 import { registerPrivateEmailReadTool } from './mcp';
 
@@ -194,6 +195,21 @@ it('rejects incomplete operation arguments before reaching the mailbox', async (
     });
     expect(result.isError).toBe(true);
     expect(harness.deps.readMailbox).not.toHaveBeenCalled();
+  } finally {
+    await harness.close();
+  }
+});
+
+it('asks the caller to re-search a stale batch without returning mail', async () => {
+  const harness = await setup();
+  try {
+    harness.deps.readMailbox.mockRejectedValue(new RoundcubeSourceStaleError('private detail'));
+    const result = await harness.client.callTool({
+      name: 'private_email_read',
+      arguments: { operation: 'read_many', folder: 'INBOX', uids: ['1'], uidValidity: '12' },
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([{ type: 'text', text: 'EMAIL_SOURCE_STALE' }]);
   } finally {
     await harness.close();
   }

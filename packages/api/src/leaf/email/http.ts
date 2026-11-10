@@ -4,6 +4,7 @@ import type { PrivateEmailActor, PrivateEmailReadResult } from './private';
 import type { createPrivateEmailAttachmentService } from './attachment';
 import type { PrivateEmailToolInput } from './input';
 import { privateEmailReadSchema, privateEmailSourceDetailRequest } from './input';
+import { RoundcubeSourceStaleError } from './readTransport';
 import { LeafFeatureError } from '../features/permissions';
 import { FoundationError } from '../foundation/types';
 import { privateEmailEnvelope } from './output';
@@ -87,6 +88,10 @@ export function createPrivateEmailReadRouter(deps: Dependencies): Router {
         }
         if (error instanceof Error && error.message === 'EMAIL_MAILBOX_SELECTION_REQUIRED') {
           res.status(400).json({ code: 'EMAIL_MAILBOX_SELECTION_REQUIRED' });
+          return;
+        }
+        if (error instanceof RoundcubeSourceStaleError) {
+          res.status(409).json({ code: 'EMAIL_SOURCE_STALE' });
           return;
         }
         res.status(503).json({ code: 'EMAIL_READ_FAILED' });

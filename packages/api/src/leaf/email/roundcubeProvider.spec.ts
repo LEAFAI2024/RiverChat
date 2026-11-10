@@ -74,6 +74,115 @@ function setup(providerIdentity = identity) {
   return { deps, read: createRoundcubePrivateReadProvider(deps) };
 }
 
+it('uses one login and one provider read for a multi-message batch, then clears its session', async () => {
+  const { deps, read } = setup();
+  const batch = {
+    operation: 'read_many' as const,
+    folder: 'INBOX',
+    uids: ['1', '2', '3', '4', '5'],
+    bodyMaxBytes: 2048,
+  };
+  await read(connection, batch);
+  expect(deps.readSession).toHaveBeenCalledTimes(1);
+  expect(deps.readSession.mock.calls[0][1]).toEqual(batch);
+  expect(deps.fetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+  expect(deps.readSession.mock.calls[0][0].cookieHeader()).toBe('');
+});
+
+it('reduces twenty isolated login/read exchanges to one batch using the real HTTP transport', async () => {
+  const fetch = jest.fn(async (url: URL, init: RequestInit) => {
+    if (url.searchParams.get('_task') === 'login') {
+      if (init.method === 'GET')
+        return new Response(
+          '<input name="_token" value="synthetic-token-123456789"><input name="_user"><input name="_pass">',
+          {
+            headers: {
+              'content-type': 'text/html',
+              'set-cookie': 'roundcube_sessid=synthetic; Path=/; HttpOnly; Secure',
+            },
+          },
+        );
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: '/?_task=mail',
+          'set-cookie': 'roundcube_sessauth=synthetic; Path=/; HttpOnly; Secure',
+        },
+      });
+    }
+    const action = url.searchParams.get('_action');
+    if (action === 'plugin.riverchat_read_token')
+      return new Response('{"token":"syntheticToken123456789"}', {
+        headers: { 'content-type': 'application/json' },
+      });
+    if (action === 'plugin.riverchat_email_read') {
+      const request = JSON.parse(String(init.body));
+      const message = (uid: string) => ({
+        message: {
+          uid,
+          subject: 'Synthetic',
+          from: '',
+          to: '',
+          cc: '',
+          date: '',
+          size: 1,
+          flags: [],
+        },
+        body: 'Synthetic excerpt',
+        bodyTruncated: false,
+        bodyUnavailable: false,
+        attachments: [],
+        attachmentsTruncated: false,
+      });
+      return new Response(
+        JSON.stringify(
+          request.operation === 'read_many'
+            ? { messages: request.uids.map(message), uidValidity: '12' }
+            : message(request.uid),
+        ),
+        { headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(JSON.stringify(identity), {
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+  const deps = {
+    baseUrl: 'https://roundcube.example.test/',
+    fetch,
+    maxBodyBytes: 16384,
+    maxCookieHeaderBytes: 512,
+    maxIdentityAttempts: 2,
+  };
+  const read = createRoundcubePrivateReadProvider({
+    ...deps,
+    readSession: createRoundcubeReadTransport(deps),
+  });
+  const uids = Array.from({ length: 20 }, (_, i) => String(i + 1));
+  for (const uid of uids) await read(connection, { operation: 'read', folder: 'INBOX', uid });
+  const before = fetch.mock.calls.length;
+  expect(
+    fetch.mock.calls.filter(
+      ([url, init]) => url.searchParams.get('_task') === 'login' && init.method === 'POST',
+    ),
+  ).toHaveLength(20);
+  fetch.mockClear();
+  const result = await read(connection, {
+    operation: 'read_many',
+    folder: 'INBOX',
+    uids,
+    bodyMaxBytes: 2048,
+  });
+  expect(result).toMatchObject({ messages: uids.map((uid) => ({ message: { uid } })) });
+  expect(
+    fetch.mock.calls.filter(
+      ([url, init]) => url.searchParams.get('_task') === 'login' && init.method === 'POST',
+    ),
+  ).toHaveLength(1);
+  expect(fetch.mock.calls).toHaveLength(6);
+  expect(before).toBe(120);
+});
+
 it('binds the draft sender to the verified mailbox and clears its session', async () => {
   const { deps } = setup();
   const beforeDispatch = jest.fn().mockResolvedValue(undefined);

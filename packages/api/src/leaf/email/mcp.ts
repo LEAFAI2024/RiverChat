@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { PrivateEmailActor, PrivateEmailReadResult } from './private';
 import type { PrivateEmailToolInput } from './input';
+import { RoundcubeSourceStaleError } from './readTransport';
 import { FoundationError } from '../foundation/types';
 import { privateEmailReadSchema } from './input';
 import { privateEmailEnvelope } from './output';
@@ -52,10 +53,11 @@ export function registerPrivateEmailReadTool(server: McpServer, deps: Dependenci
           content: [{ type: 'text', text }],
         };
       } catch (error) {
-        const code =
-          error instanceof FoundationError && error.code === 'LEAF_FEATURE_DENIED'
-            ? 'EMAIL_ACCESS_DENIED'
-            : 'EMAIL_READ_FAILED';
+        let code = 'EMAIL_READ_FAILED';
+        if (error instanceof RoundcubeSourceStaleError) code = 'EMAIL_SOURCE_STALE';
+        if (error instanceof FoundationError && error.code === 'LEAF_FEATURE_DENIED') {
+          code = 'EMAIL_ACCESS_DENIED';
+        }
         return { isError: true, content: [{ type: 'text', text: code }] };
       }
     },

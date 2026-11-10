@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import { RoundcubeSourceStaleError } from './readTransport';
 import { LeafFeatureError } from '../features/permissions';
 import { createPrivateEmailReadRouter } from './http';
 import { createPrivateEmailReader } from './private';
@@ -47,6 +48,17 @@ function setup() {
   );
   return { app, deps };
 }
+
+it('returns a safe conflict for an expired batch selection', async () => {
+  const { app, deps } = setup();
+  deps.readMailbox.mockRejectedValue(new RoundcubeSourceStaleError('private provider detail'));
+  const response = await request(app)
+    .post('/email/read')
+    .set('x-test-auth', 'allowed')
+    .send({ operation: 'read_many', folder: 'INBOX', uids: ['1'], uidValidity: '12' })
+    .expect(409);
+  expect(response.body).toEqual({ code: 'EMAIL_SOURCE_STALE' });
+});
 
 it('requires authentication and returns the owner’s mail with no-store', async () => {
   const { app, deps } = setup();

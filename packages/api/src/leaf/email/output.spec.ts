@@ -34,6 +34,47 @@ const value = {
   attachmentsTruncated: false,
 };
 
+it('binds every batch result to exactly the requested UID order and excerpt limit', () => {
+  const input = {
+    operation: 'read_many' as const,
+    folder: 'INBOX',
+    uids: ['12', '13'],
+    bodyMaxBytes: 4,
+  };
+  const messages = [value, { ...value, message: { ...message, uid: '13' } }];
+  const envelope = privateEmailEnvelope(actor, 'mailbox', input, {
+    ok: true,
+    source,
+    value: { messages, uidValidity: '12' },
+  });
+  expect(envelope?.source).toMatchObject({ folder: 'INBOX', messageUids: ['12', '13'] });
+  for (const invalid of [
+    messages.slice(0, 1),
+    [...messages].reverse(),
+    [messages[0], { ...messages[1], body: 'longer' }],
+  ]) {
+    expect(
+      privateEmailEnvelope(actor, 'mailbox', input, {
+        ok: true,
+        source,
+        value: { messages: invalid, uidValidity: '12' },
+      }),
+    ).toBeNull();
+  }
+  expect(
+    privateEmailEnvelope(
+      actor,
+      'mailbox',
+      { ...input, uidValidity: '13' },
+      {
+        ok: true,
+        source,
+        value: { messages, uidValidity: '12' },
+      },
+    ),
+  ).toBeNull();
+});
+
 it('records the exact validated response hash and requested message reference', () => {
   const result = privateEmailEnvelope(
     actor,

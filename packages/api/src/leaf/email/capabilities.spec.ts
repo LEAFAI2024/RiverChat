@@ -72,7 +72,7 @@ it('registers search and read descriptors for the existing authorized MCP tool',
     expect(descriptor).toMatchObject({
       id,
       groupId: '123',
-      revision: index === 0 ? 3 : 1,
+      revision: index === 0 ? 4 : 2,
       tool: tools[index].name,
     });
     expect(descriptor?.parameters).toBeDefined();
@@ -87,6 +87,58 @@ it('registers search and read descriptors for the existing authorized MCP tool',
     conversationId: 'conversation',
   });
 });
+
+it.each([false, true])('reads selected messages in one MCP call; revoked=%s', async (revoked) => {
+  const { port, tools, isGroupAllowed } = setup();
+  const input = { folder: 'INBOX', uids: ['1', '2'], bodyMaxBytes: 2048 };
+  jest.mocked(port.read).mockImplementationOnce(async () => {
+    if (revoked) isGroupAllowed.mockResolvedValue(false);
+    return {
+      ok: true,
+      source: {
+        classification: 'private_personal',
+        tenantId: 'tenant',
+        ownerUserId: 'user',
+        mailboxId: 'mailbox',
+        mailboxRevision: 1,
+      },
+      value: {
+        uidValidity: '12',
+        messages: input.uids.map((uid) => ({
+          message: {
+            uid,
+            subject: 'Synthetic',
+            from: '',
+            to: '',
+            cc: '',
+            date: '',
+            size: 1,
+            flags: [],
+          },
+          body: 'Synthetic excerpt',
+          bodyTruncated: true,
+          bodyUnavailable: false,
+          attachments: [],
+          attachmentsTruncated: false,
+        })),
+      },
+    };
+  });
+  const result = await tools[1].invoke(input);
+  expect(port.read).toHaveBeenCalledTimes(1);
+  expect(port.read).toHaveBeenCalledWith(actor, 'mailbox', { ...input, operation: 'read_many' });
+  if (revoked) expect(result).toBe('EMAIL_ACCESS_DENIED');
+  else expect(JSON.parse(result).data.messages).toHaveLength(2);
+});
+
+it.each([{}, { uid: '1', uids: ['1'] }, { uid: '1', bodyMaxBytes: 2048 }, { uids: ['1', '1'] }])(
+  'rejects ambiguous read selections at the discovered tool boundary: %j',
+  async (selection) => {
+    const { tools, port } = setup();
+    await expect(tools[1].invoke({ folder: 'INBOX', ...selection })).rejects.toThrow();
+    expect(port.read).not.toHaveBeenCalled();
+  },
+);
 
 function writeSetup(allowUpdate = true) {
   const base = setup();
@@ -270,7 +322,7 @@ it.each([{ query: '中文' }, { since: '2026-11-02', before: '2026-11-09' }])(
     const { tools, port } = setup();
     jest.mocked(port.read).mockResolvedValueOnce({
       ok: true,
-      value: { messages: [], truncated: false },
+      value: { messages: [], truncated: false, uidValidity: '12' },
       source: {
         classification: 'private_personal',
         tenantId: 'tenant',
@@ -282,6 +334,7 @@ it.each([{ query: '中文' }, { since: '2026-11-02', before: '2026-11-09' }])(
     expect(await tools[0].invoke({ folder: 'INBOX', ...filters })).toContain('messages');
     expect(port.read).toHaveBeenCalledWith(actor, 'mailbox', {
       operation: 'search',
+      includeSourceIdentity: true,
       folder: 'INBOX',
       ...filters,
     });

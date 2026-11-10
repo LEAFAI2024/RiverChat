@@ -1,5 +1,27 @@
 import { privateEmailReadSchema, privateEmailResponses, privateEmailSourceResponse } from './input';
 
+it('accepts a bounded unique batch with an explicit excerpt limit', () => {
+  const input = { operation: 'read_many', folder: 'INBOX', uids: ['1', '2'], bodyMaxBytes: 2048 };
+  expect(privateEmailReadSchema.parse(input)).toEqual(input);
+});
+
+it.each([
+  { uids: [] },
+  { uids: ['1', '1'] },
+  { uids: ['0'] },
+  { uids: ['1'], uid: '1' },
+  { uids: ['1'], bodyMaxBytes: 0 },
+  { uids: ['1'], bodyMaxBytes: 16385 },
+  { uids: ['1'], query: 'x' },
+  { uids: ['1'], since: '2026-11-02' },
+  { uids: Array.from({ length: 51 }, (_, i) => String(i + 1)) },
+])('rejects malformed or ambiguous batches: %j', (fields) => {
+  expect(
+    privateEmailReadSchema.safeParse({ operation: 'read_many', folder: 'INBOX', ...fields })
+      .success,
+  ).toBe(false);
+});
+
 it.each([
   { since: '2026-11-02', before: '2026-11-09' },
   { since: '2026-11-02' },

@@ -22,6 +22,7 @@ class test_identity extends riverchat_identity
     protected function readInput() { return $this->input; }
     public function inspectBody($message) { return $this->messageBody($message); }
     public function inspectHeader($header) { return $this->serializeHeader($header); }
+    public function inspectBatchFit($payload) { return $this->fitBatchResponse($payload); }
 }
 
 class synthetic_header
@@ -57,7 +58,7 @@ class rcube_message
     }
     public function get_part_body($part, $formatted, $max_bytes) {
         $storage = rcmail::get_instance()->get_storage();
-        return $storage->messageBodies[$this->folder] ?? 'Synthetic message body';
+        return substr($storage->messageBodies[$this->folder] ?? 'Synthetic message body', 0, $max_bytes);
     }
 }
 
@@ -188,6 +189,7 @@ rcmail::$instance = instance();
 rcmail::$instance->storage = new class {
     public $conn;
     public $message = null;
+    public $messages = [];
     public $searchCriteria = null;
     public $searchCharset = null;
     public $messageBodies = [];
@@ -210,7 +212,10 @@ rcmail::$instance->storage = new class {
         $this->searchCharset = $charset;
         return new class { public function count() { return 51; } };
     }
-    public function get_message($uid, $folder) { $this->lastFolder = $folder; return $this->message; }
+    public function get_message($uid, $folder) {
+        $this->lastFolder = $folder;
+        return array_key_exists($uid, $this->messages) ? $this->messages[$uid] : $this->message;
+    }
 };
 $_SERVER['HTTP_X_ROUNDCUBE_REQUEST'] = 'wrong';
 $plugin->readEmail();
@@ -306,4 +311,75 @@ $plugin->input = '{"operation":"read"}';
 $plugin->readEmail();
 check($plugin->response === [400, ['code' => 'EMAIL_REQUEST_INVALID']], 'unsupported read operation accepted');
 
-echo "Identity, token, read and source checks passed\n";
+rcmail::$instance->storage->conn->result = ['INBOX'];
+rcmail::$instance->storage->messageBodies['INBOX'] = str_repeat('Synthetic ', 300);
+foreach (['7', '8'] as $uid) {
+    $header = new synthetic_header();
+    $header->uid = $uid;
+    rcmail::$instance->storage->messages[$uid] = $header;
+}
+$plugin->input = json_encode(['operation' => 'read_many', 'folder' => 'INBOX', 'uids' => ['7', '8'], 'bodyMaxBytes' => 2048]);
+rcmail::$instance->storage->conn->validity = [13, 13];
+$plugin->readEmail();
+check($plugin->response[0] === 200 && count($plugin->response[1]['messages']) === 2
+    && $plugin->response[1]['messages'][1]['message']['uid'] === '8'
+    && strlen($plugin->response[1]['messages'][0]['body']) === 2048
+    && $plugin->response[1]['messages'][0]['bodyTruncated'] === true, 'bounded batch read failed');
+$batchBody = str_repeat('\\', 16384);
+$plugin->input = json_encode([
+    'operation' => 'read_many', 'folder' => 'INBOX',
+    'uids' => array_map('strval', range(1, 50)),
+]);
+foreach (range(1, 50) as $uid) {
+    $header = new synthetic_header();
+    $header->uid = (string) $uid;
+    rcmail::$instance->storage->messages[(string) $uid] = $header;
+}
+rcmail::$instance->storage->messageBodies['INBOX'] = $batchBody;
+rcmail::$instance->storage->conn->validity = [13, 13];
+$plugin->readEmail();
+$batchJson = json_encode($plugin->response[1]);
+check($plugin->response[0] === 200 && is_string($batchJson)
+    && strlen($batchJson) <= riverchat_identity::EMAIL_RESPONSE_MAX_BYTES
+    && count($plugin->response[1]['messages']) === 50
+    && $plugin->response[1]['messages'][0]['bodyTruncated'] === true,
+    'near-limit batch did not reserve envelope space and truncate safely');
+$boundary = ['messages' => [['body' => '']], 'uidValidity' => '13'];
+$prefixBytes = strlen(json_encode($boundary));
+$boundary['messages'][0]['body'] = str_repeat('x', riverchat_identity::EMAIL_RESPONSE_MAX_BYTES - $prefixBytes);
+check(strlen(json_encode($boundary)) === riverchat_identity::EMAIL_RESPONSE_MAX_BYTES
+    && $plugin->inspectBatchFit($boundary) === $boundary,
+    'batch exactly at response limit was not preserved');
+$boundary['messages'][0]['body'] .= 'x';
+$fittedBoundary = $plugin->inspectBatchFit($boundary);
+check(is_array($fittedBoundary)
+    && strlen(json_encode($fittedBoundary)) <= riverchat_identity::EMAIL_RESPONSE_MAX_BYTES
+    && $fittedBoundary['messages'][0]['bodyTruncated'] === true,
+    'batch one byte over response limit was not reduced');
+$unicodePayload = ['messages' => [['body' => str_repeat('郵件', 100000)]], 'uidValidity' => '13'];
+$fittedUnicode = $plugin->inspectBatchFit($unicodePayload);
+check(is_array($fittedUnicode)
+    && strlen(json_encode($fittedUnicode)) <= riverchat_identity::EMAIL_RESPONSE_MAX_BYTES
+    && preg_match('//u', $fittedUnicode['messages'][0]['body']) === 1
+    && $fittedUnicode['messages'][0]['bodyTruncated'] === true,
+    'oversized UTF-8 batch body was not safely truncated');
+rcmail::$instance->storage->messages['8'] = null;
+rcmail::$instance->storage->conn->validity = [13, 13];
+$plugin->readEmail();
+check($plugin->response === [502, ['code' => 'EMAIL_READ_FAILED']], 'failed batch returned partial success');
+$header = new synthetic_header();
+$header->uid = '8';
+rcmail::$instance->storage->messages['8'] = $header;
+rcmail::$instance->storage->conn->validity = [13, 14];
+$plugin->readEmail();
+check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'mixed folder epochs accepted');
+rcmail::$instance->storage->conn->validity = [14, 14];
+$plugin->input = json_encode(['operation' => 'read_many', 'folder' => 'INBOX', 'uids' => ['7', '8'], 'uidValidity' => '13']);
+$plugin->readEmail();
+check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'stale expected batch epoch accepted');
+foreach ([[], ['7', '7'], ['0'], ['4294967296'], array_fill(0, 51, '7')] as $uids) {
+    $plugin->input = json_encode(['operation' => 'read_many', 'folder' => 'INBOX', 'uids' => $uids]);
+    $plugin->readEmail();
+    check($plugin->response[0] === 400, 'invalid batch accepted');
+}
+echo "Identity, token, read, source and batch checks passed\n";

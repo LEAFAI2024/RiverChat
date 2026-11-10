@@ -62,25 +62,47 @@ export function createPrivateEmailReadCapabilities(options: {
     if (!(await options.isGroupAllowed(scope))) return 'EMAIL_ACCESS_DENIED';
     return result;
   };
-  const searchTool = tool(async (input) => execute({ operation: 'search', ...input }), {
-    name: 'leaf_private_email_search',
-    description:
-      'Search the current user’s private mailbox by optional text and/or calendar dates. Use since (inclusive) and before (exclusive), both YYYY-MM-DD, for last week or any date range; omit query for all mail in that range. Never put date operators into query: it is literal subject/sender/body text. To identify important mail, search the date range then read relevant messages; importance is an analysis, not a required keyword. Report searchSummary.returnedCount and searchSummary.hasMore; do not recount or claim a total when hasMore is true.',
-    schema: z.strictObject({
-      folder: safeText(255),
-      query: safeText(256).optional(),
-      since: emailSearchDate.optional(),
-      before: emailSearchDate.optional(),
-    }),
-  });
-  const messageTool = tool(async (input) => execute({ operation: 'read', ...input }), {
-    name: 'leaf_private_email_message_read',
-    description: 'Read a message in the current user’s private mailbox.',
-    schema: z.strictObject({
-      folder: safeText(255),
-      uid: imapIdentity,
-    }),
-  });
+  const searchTool = tool(
+    async (input) => execute({ operation: 'search', includeSourceIdentity: true, ...input }),
+    {
+      name: 'leaf_private_email_search',
+      description:
+        'Search the current user’s private mailbox by optional text and/or calendar dates. Use since (inclusive) and before (exclusive), both YYYY-MM-DD, for last week or any date range; omit query for all mail in that range. Never put date operators into query: it is literal subject/sender/body text. To identify important mail, search the date range then read relevant messages; importance is an analysis, not a required keyword. The response includes uidValidity: pass it to the first and subsequent batch reads; on EMAIL_SOURCE_STALE re-search instead of retrying old UIDs. Report searchSummary.returnedCount and searchSummary.hasMore; do not recount or claim a total when hasMore is true.',
+      schema: z.strictObject({
+        folder: safeText(255),
+        query: safeText(256).optional(),
+        since: emailSearchDate.optional(),
+        before: emailSearchDate.optional(),
+      }),
+    },
+  );
+  const messageTool = tool(
+    async (input) => execute({ operation: input.uids ? 'read_many' : 'read', ...input }),
+    {
+      name: 'leaf_private_email_message_read',
+      description:
+        'Read messages in the current user’s private mailbox. Supply exactly one of uid (single full message) or uids (batch). Multiple selected messages should use one uids call and one mailbox session. For importance triage, prefer small batches with bodyMaxBytes=2048; bodyTruncated marks incomplete evidence, so read a full individual message when needed. Use the search response uidValidity on the first batch; batch returns uidValidity, so pass it on later batches to reject a reset folder. bodyMaxBytes and uidValidity are batch-only. Do not repeat an unchanged Hub contract lookup in the same turn.',
+      schema: z
+        .strictObject({
+          folder: safeText(255),
+          uid: imapIdentity.optional(),
+          uids: z.array(imapIdentity).min(1).max(50).optional(),
+          bodyMaxBytes: z.number().int().min(1).max(16384).optional(),
+          uidValidity: imapIdentity.optional(),
+        })
+        .superRefine((input, ctx) => {
+          if (
+            (input.uid === undefined) === (input.uids === undefined) ||
+            (input.uids && new Set(input.uids).size !== input.uids.length) ||
+            (!input.uids && (input.bodyMaxBytes !== undefined || input.uidValidity !== undefined))
+          )
+            ctx.addIssue({
+              code: 'custom',
+              message: 'Supply exactly one of uid or unique uids; excerpt and epoch are batch-only',
+            });
+        }),
+    },
+  );
   const resolve =
     (id: string, selectedTool: typeof searchTool | typeof messageTool) =>
     async (requestedGroupId: string): Promise<CapabilityDescriptor> => {
@@ -117,7 +139,7 @@ export function createPrivateEmailReadCapabilities(options: {
       if (!(await options.isGroupAllowed(scope))) throw new FoundationError('LEAF_FEATURE_DENIED');
       return {
         id,
-        revision: id === privateEmailSearchCapabilityId ? 3 : 1,
+        revision: id === privateEmailSearchCapabilityId ? 4 : 2,
         source: 'private-email:mcp',
         groupId,
         tool: selectedTool.name,
