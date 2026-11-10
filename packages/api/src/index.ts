@@ -21,6 +21,7 @@ export * from './pulls';
 /* Auth */
 export * from './auth';
 export { createNativeBindingVerifier } from './social/nativeBinding';
+export { captureIssuedNativeSession, recordIssuedNativeSession } from './auth/sessionCapture';
 /* API Keys */
 export * from './apiKeys';
 /* MCP */
