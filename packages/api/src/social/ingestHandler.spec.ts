@@ -6,17 +6,19 @@ describe('Social v2 ingest HTTP boundary', () => {
   const pointer = { schemaVersion: 2, hubMessageId: 'synthetic' };
   const setup = (userId: string | undefined = 'signed-in-user') => {
     const ingest = jest.fn(
-      async (_userId: string, _pointer: unknown): Promise<'created' | 'existing'> => 'created',
+      async (_req: unknown, _userId: string, _pointer: unknown): Promise<'created' | 'existing'> =>
+        'created',
     );
+    const verifySession = jest.fn(async (_req: unknown, _userId: string) => true);
     const logFailure = jest.fn();
-    const handler = createSocialV2IngestHandler({ ingest, logFailure });
+    const handler = createSocialV2IngestHandler({ ingest, verifySession, logFailure });
     const app = express();
     app.use(express.json());
     app.post('/receive', (req, res) => {
       if (userId) Object.assign(req, { user: { id: userId } });
       void handler(req as Parameters<typeof handler>[0], res);
     });
-    return { app, ingest, logFailure };
+    return { app, ingest, verifySession, logFailure };
   };
 
   it('takes the identity only from the server request and returns no content or token', async () => {
@@ -25,7 +27,11 @@ describe('Social v2 ingest HTTP boundary', () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ status: 'created' });
     expect(response.headers['cache-control']).toBe('no-store');
-    expect(ingest).toHaveBeenCalledWith('signed-in-user', pointer);
+    expect(ingest).toHaveBeenCalledWith(
+      expect.objectContaining({ user: { id: 'signed-in-user' } }),
+      'signed-in-user',
+      pointer,
+    );
   });
 
   it('rejects identity injection and missing server authentication', async () => {
@@ -39,6 +45,19 @@ describe('Social v2 ingest HTTP boundary', () => {
       401,
     );
     expect(unauthenticated.ingest).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the current native session is revoked or its verifier is unavailable', async () => {
+    const { app, ingest, verifySession } = setup();
+    verifySession.mockResolvedValueOnce(false);
+    const rejected = await request(app).post('/receive').send({ pointer });
+    expect(rejected.status).toBe(401);
+    expect(rejected.body).toEqual({ code: 'SOCIAL_SESSION_INVALID' });
+    verifySession.mockRejectedValueOnce(new Error('secret backend error'));
+    const unavailable = await request(app).post('/receive').send({ pointer });
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.text).not.toContain('secret backend error');
+    expect(ingest).not.toHaveBeenCalled();
   });
 
   it.each([
