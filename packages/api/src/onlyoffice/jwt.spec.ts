@@ -52,6 +52,21 @@ describe('ONLYOFFICE JWT contracts', () => {
     );
   });
 
+  it('accepts root-level callback claims emitted by Document Server 9.x', () => {
+    const token = jwt.sign(
+      { key: 'doc-key', status: 1, actions: [{ type: 1, userid: 'editor' }] },
+      secret,
+      { algorithm: 'HS256', expiresIn: 300 },
+    );
+    expect(verifyOnlyOfficeCallbackToken(token, secret, 'doc-key')).toMatchObject({
+      key: 'doc-key',
+      status: 1,
+    });
+    expect(() => verifyOnlyOfficeCallbackToken(token, secret, 'other-key')).toThrow(
+      'ONLYOFFICE token is invalid',
+    );
+  });
+
   it('binds document downloads to the signed URL and download operation', () => {
     const url = 'http://riverchat/api/onlyoffice/sessions/session/document?key=doc-key';
     const token = jwt.sign({ operation: 'download', payload: { url } }, secret, {

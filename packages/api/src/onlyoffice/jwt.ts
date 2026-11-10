@@ -107,7 +107,9 @@ export function verifyOnlyOfficeCallbackToken(
     throw new OnlyOfficeTokenError();
   }
 
-  const callback = envelope.payload;
+  // Document Server 9.x signs callback fields at the JWT root; newer deployments
+  // may wrap request fields in `payload`. Validate either signed wire shape.
+  const callback = envelope.payload === undefined ? envelope : envelope.payload;
   if (callback === null || typeof callback !== 'object' || Array.isArray(callback)) {
     throw new OnlyOfficeTokenError();
   }
