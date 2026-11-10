@@ -2532,11 +2532,16 @@ export function uploadFilexFile(
   projectId: string,
   resourceId: string,
   file: File,
+  relativePath: string,
   signal: AbortSignal,
 ): Promise<FilexUploadReceipt> {
   const form = new FormData();
   form.append('file[]', file);
-  form.append('name[]', file.name);
+  const normalizedPath = relativePath.replace(/\\/g, '/');
+  const pathSegments = normalizedPath.split('/');
+  const name = pathSegments[pathSegments.length - 1] || file.name;
+  form.append('name[]', name);
+  form.append('relativePath[]', normalizedPath);
   return request.postMultiPart(endpoints.filexUpload(projectId, resourceId), form, { signal });
 }
 export function getFilexFileContent(

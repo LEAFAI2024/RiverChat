@@ -15,6 +15,7 @@ export type FilexUploadCapability =
 
 export interface FilexUploadReceipt {
   name: string;
+  /** Path relative to the configured project documents root. */
   path: string;
   size: number;
   sha256: string;

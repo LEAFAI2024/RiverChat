@@ -1,6 +1,6 @@
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ExplorerConfig } from '@brftech/filex-react';
 import Workspace from './Workspace';
 
@@ -130,6 +130,148 @@ it('offers the verified host upload action without enabling native staged upload
   expect(configuration().opsShow).toBeUndefined();
   expect(configuration().permissions).toEqual(['files.download']);
   expect(await screen.findByRole('button', { name: 'com_ui_filex_upload' })).toBeInTheDocument();
+});
+
+it('passes a dropped file through the verified host upload flow', async () => {
+  jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
+    status: 'ready',
+    resourceId: 'company:1',
+    maxUploadBytes: 10485760,
+  });
+  const file = new File(['content'], 'report.txt');
+  jest.spyOn(dataService, 'uploadFilexFile').mockResolvedValue({
+    name: file.name,
+    path: file.name,
+    size: file.size,
+    sha256: 'a'.repeat(64),
+  });
+  mount();
+  const explorer = await screen.findByTestId('native-filex');
+  const entry = {
+    name: file.name,
+    isFile: true,
+    isDirectory: false,
+    file: (resolve: (value: File) => void) => resolve(file),
+  };
+  const item = { kind: 'file', getAsFile: () => file, webkitGetAsEntry: () => entry };
+  fireEvent.drop(explorer, {
+    dataTransfer: {
+      types: ['Files'],
+      items: [item],
+      files: [file],
+    } as unknown as DataTransfer,
+  });
+  const dialog = await screen.findByRole('dialog', { name: 'com_ui_filex_upload' });
+  expect(within(dialog).getByText('report.txt')).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_filex_upload' }));
+  await screen.findByText('com_ui_filex_upload_confirmed');
+  expect(dataService.uploadFilexFile).toHaveBeenCalledWith(
+    '764',
+    'company:1',
+    file,
+    'report.txt',
+    expect.any(AbortSignal),
+  );
+});
+
+it('keeps nested folder paths when a directory is dropped', async () => {
+  jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
+    status: 'ready',
+    resourceId: 'company:1',
+    maxUploadBytes: 10485760,
+  });
+  const file = new File(['image'], 'photo.png');
+  const fileEntry = {
+    name: file.name,
+    isFile: true,
+    isDirectory: false,
+    file: (resolve: (value: File) => void) => resolve(file),
+  };
+  const photos = {
+    name: 'photos',
+    isFile: false,
+    isDirectory: true,
+    createReader: () => {
+      let read = false;
+      return {
+        readEntries: (resolve: (entries: (typeof fileEntry)[]) => void) => {
+          resolve(read ? [] : [fileEntry]);
+          read = true;
+        },
+      };
+    },
+  };
+  const folder = {
+    name: 'Inspection',
+    isFile: false,
+    isDirectory: true,
+    createReader: () => {
+      let read = false;
+      return {
+        readEntries: (resolve: (entries: (typeof photos)[]) => void) => {
+          resolve(read ? [] : [photos]);
+          read = true;
+        },
+      };
+    },
+  };
+  jest.spyOn(dataService, 'uploadFilexFile').mockResolvedValue({
+    name: file.name,
+    path: 'Inspection/photos/photo.png',
+    size: file.size,
+    sha256: 'b'.repeat(64),
+  });
+  mount();
+  const explorer = await screen.findByTestId('native-filex');
+  const item = {
+    kind: 'file',
+    getAsFile: () => file,
+    webkitGetAsEntry: () => folder,
+  };
+  fireEvent.drop(explorer, {
+    dataTransfer: {
+      types: ['Files'],
+      items: [item],
+      files: [file],
+    } as unknown as DataTransfer,
+  });
+  const dialog = await screen.findByRole('dialog', { name: 'com_ui_filex_upload' });
+  expect(within(dialog).getByText('Inspection/photos/photo.png')).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_filex_upload' }));
+  await screen.findByText('com_ui_filex_upload_confirmed');
+  expect(dataService.uploadFilexFile).toHaveBeenCalledWith(
+    '764',
+    'company:1',
+    file,
+    'Inspection/photos/photo.png',
+    expect.any(AbortSignal),
+  );
+});
+
+it('shows an error and does not open upload when a dropped entry cannot be read', async () => {
+  jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
+    status: 'ready',
+    resourceId: 'company:1',
+    maxUploadBytes: 10485760,
+  });
+  const upload = jest.spyOn(dataService, 'uploadFilexFile');
+  mount();
+  const explorer = await screen.findByTestId('native-filex');
+  const item = {
+    kind: 'file',
+    getAsFile: () => null,
+    webkitGetAsEntry: () => ({ name: 'unreadable', isFile: false, isDirectory: false }),
+  };
+  fireEvent.drop(explorer, {
+    dataTransfer: {
+      types: ['Files'],
+      items: [item],
+      files: [],
+    } as unknown as DataTransfer,
+  });
+  expect(await screen.findByText('com_ui_filex_drop_failed')).toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(upload).not.toHaveBeenCalled();
 });
 
 it('does not delay the native file view while the separate upload permission check is pending', async () => {

@@ -6,9 +6,12 @@ import { useSearchParams } from 'react-router-dom';
 import { FileManager } from '@brftech/filex-react';
 import { dataService, filexNativeBase, QueryKeys } from 'librechat-data-provider';
 import type { ExplorerConfig } from '@brftech/filex-react';
+import type { DragEvent } from 'react';
 import type { FileSelection } from './Preview';
+import type { DroppedFile } from './drop';
 import { useLeafContext, useLeafConversationRoom } from '~/data-provider/Leaf/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
+import { collectDroppedFiles } from './drop';
 import Preview from './Preview';
 import Upload from './Upload';
 
@@ -24,6 +27,16 @@ export default function FilexWorkspace() {
   const [mount, setMount] = useState(0);
   const [selection, setSelection] = useState<FileSelection | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [droppedFiles, setDroppedFiles] = useState<{
+    id: number;
+    resourceId: string;
+    files: DroppedFile[];
+  } | null>(null);
+  const [dropError, setDropError] = useState<'read' | 'unavailable' | null>(null);
+  const [readingDrop, setReadingDrop] = useState(false);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const dropGeneration = useRef(0);
+  const dragDepth = useRef(0);
   const conversationId = params.get('conversationId') ?? undefined;
   const bound = !!conversationId && conversationId !== 'new';
   const context = useLeafContext(user?.id ?? '');
@@ -38,6 +51,11 @@ export default function FilexWorkspace() {
   useEffect(() => {
     setFailed(false);
     setSelection(null);
+    setDroppedFiles(null);
+    setDropError(null);
+    setReadingDrop(false);
+    setDraggingFiles(false);
+    dragDepth.current = 0;
   }, [groupId, user?.id]);
   const ready =
     !!group?.snapshot && ['FRESH', 'CACHED'].includes(group.state) && room?.state === 'READY';
@@ -77,6 +95,50 @@ export default function FilexWorkspace() {
       cacheTime: 0,
     },
   );
+  const canUpload =
+    uploadCapability.data?.status === 'ready' &&
+    uploadCapability.data.resourceId === session.data?.resourceId;
+  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    dragDepth.current += 1;
+    setDraggingFiles(true);
+  };
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = canUpload ? 'copy' : 'none';
+  };
+  const handleDragLeave = () => {
+    if (dragDepth.current === 0) return;
+    dragDepth.current -= 1;
+    if (dragDepth.current === 0) setDraggingFiles(false);
+  };
+  const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
+    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepth.current = 0;
+    setDraggingFiles(false);
+    setDropError(null);
+    if (!canUpload || !session.data) {
+      setDropError('unavailable');
+      return;
+    }
+    setReadingDrop(true);
+    try {
+      const files = await collectDroppedFiles(event.dataTransfer);
+      setDroppedFiles({
+        id: ++dropGeneration.current,
+        resourceId: session.data.resourceId,
+        files,
+      });
+    } catch {
+      setDropError('read');
+    } finally {
+      setReadingDrop(false);
+    }
+  };
   const config = useMemo<ExplorerConfig | undefined>(() => {
     if (!session.data || !groupId || !token || !user) return undefined;
     const base = filexNativeBase(groupId);
@@ -181,7 +243,37 @@ export default function FilexWorkspace() {
       </p>
     );
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+    <div
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {dropError && (
+        <Alert variant="error" className="m-4">
+          {localize(
+            dropError === 'unavailable'
+              ? 'com_ui_filex_upload_unavailable'
+              : 'com_ui_filex_drop_failed',
+          )}
+        </Alert>
+      )}
+      {readingDrop && (
+        <p role="status" className="px-4 py-2">
+          {localize('com_ui_filex_drop_reading')}
+        </p>
+      )}
+      {draggingFiles && (
+        <div className="bg-surface-canvas pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-6">
+          <p
+            role="status"
+            className="border-border-light bg-surface-canvas rounded-lg border-2 border-dashed p-8 text-center text-lg shadow"
+          >
+            {localize('com_ui_filex_drop_files')}
+          </p>
+        </div>
+      )}
       {uploadCapability.isError && (
         <Alert variant="error" className="m-4">
           {localize('com_ui_filex_upload_unavailable')}
@@ -197,6 +289,7 @@ export default function FilexWorkspace() {
             session={session.data}
             maxUploadBytes={uploadCapability.data.maxUploadBytes}
             onRefresh={() => setMount((value) => value + 1)}
+            droppedFiles={droppedFiles}
           />
         )}
       <FileManager

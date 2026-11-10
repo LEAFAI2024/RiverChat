@@ -9,8 +9,109 @@ import { isSafeFilexPath } from './path';
 
 const listingSchema = z.object({
   dirname: z.string(),
-  files: z.array(z.object({ path: z.string() })),
+  files: z.array(z.object({ path: z.string(), type: z.enum(['file', 'dir']).optional() })),
 });
+
+function safeRelativePath(value: string): boolean {
+  return Boolean(value) && isSafeFilexPath(value) && value.split('/').every(Boolean);
+}
+
+async function readListing(session: FilexSession, path: string, signal: AbortSignal) {
+  const response = await session.request(
+    '/api/files/manager',
+    { action: 'index', path },
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
+  }
+  const listing = listingSchema.parse(
+    JSON.parse(
+      (await readFilexBytes(response, session.config.maxDirectoryResponseBytes)).toString('utf8'),
+    ),
+  );
+  filexRelativePath(session.resource.rootPath, listing.dirname);
+  for (const entry of listing.files) filexRelativePath(session.resource.rootPath, entry.path);
+  return listing;
+}
+
+async function ensureDirectories(
+  session: FilexSession,
+  directoryPath: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const segments = directoryPath ? directoryPath.split('/') : [];
+  let parent = session.resource.rootPath.replace(/\/$/, '');
+  for (const segment of segments) {
+    const listing = await readListing(session, parent, signal);
+    const childPath = `${parent}/${segment}`;
+    const existing = listing.files.find((entry) => entry.path === childPath);
+    if (existing) {
+      if (existing.type !== 'dir') throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 409);
+      parent = childPath;
+      continue;
+    }
+
+    const allowed = await session.request(
+      '/api/files/manager',
+      { action: 'allowed' },
+      {
+        method: 'POST',
+        contentType: 'application/json',
+        body: JSON.stringify({ permissions: ['files.create'], items: [{ path: parent }] }),
+        signal,
+      },
+    );
+    if (!allowed.ok) {
+      await allowed.body?.cancel();
+      throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
+    }
+    const permission = z
+      .object({ allowed: z.array(z.array(z.string())).length(1) })
+      .parse(
+        JSON.parse(
+          (await readFilexBytes(allowed, session.config.maxDirectoryResponseBytes)).toString(
+            'utf8',
+          ),
+        ),
+      );
+    if (!permission.allowed[0].includes('files.create'))
+      throw new FilexAccessError('FILEX_UPLOAD_DENIED', 403);
+
+    const created = await session.request(
+      '/api/files/manager',
+      { action: 'newfolder' },
+      {
+        method: 'POST',
+        contentType: 'application/json',
+        body: JSON.stringify({ path: parent, name: segment }),
+        signal,
+      },
+    );
+    if (created.status !== 200) {
+      await created.body?.cancel();
+      throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
+    }
+    const createdListing = listingSchema.parse(
+      JSON.parse(
+        (await readFilexBytes(created, session.config.maxDirectoryResponseBytes)).toString('utf8'),
+      ),
+    );
+    filexRelativePath(session.resource.rootPath, createdListing.dirname);
+    for (const entry of createdListing.files)
+      filexRelativePath(session.resource.rootPath, entry.path);
+    if (
+      createdListing.dirname.replace(/\/$/, '') !== parent ||
+      !createdListing.files.some((entry) => entry.path === childPath && entry.type === 'dir')
+    )
+      throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
+    parent = childPath;
+  }
+}
 
 export async function filexUploadAllowed(session: FilexSession): Promise<boolean> {
   const response = await session.request(
@@ -116,38 +217,62 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
             const form = await new globalThis.Response(new Uint8Array(req.body).buffer, {
               headers: { 'Content-Type': req.get('content-type') ?? '' },
             }).formData();
-            if ([...form.keys()].some((key) => !['file[]', 'name[]'].includes(key)))
+            if (
+              [...form.keys()].some((key) => !['file[]', 'name[]', 'relativePath[]'].includes(key))
+            )
               throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
             const files = form.getAll('file[]');
             const names = form.getAll('name[]');
-            if (files.length !== 1 || names.length !== 1)
-              throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
-            const file = files[0];
-            const name = names[0];
+            const paths = form.getAll('relativePath[]');
             if (
-              typeof file === 'string' ||
-              typeof name !== 'string' ||
-              !name ||
-              name.includes('/') ||
-              !isSafeFilexPath(name)
+              files.length !== 1 ||
+              names.length !== 1 ||
+              (paths.length !== 0 && paths.length !== 1)
             )
               throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
-            if (file.size > session.config.maxFileBytes)
+            const normalized = files.map((file, index) => {
+              const name = names[index];
+              const relativePath = paths.length ? paths[index] : name;
+              if (
+                typeof file === 'string' ||
+                typeof name !== 'string' ||
+                !name ||
+                name.includes('/') ||
+                name.includes('\\') ||
+                !isSafeFilexPath(name) ||
+                typeof relativePath !== 'string' ||
+                !safeRelativePath(relativePath) ||
+                relativePath.split('/').at(-1) !== name
+              )
+                throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+              return { file, name, relativePath };
+            });
+            if (normalized.some(({ file }) => file.size > session.config.maxFileBytes))
               throw new FilexAccessError('FILEX_UPLOAD_TOO_LARGE', 413);
+
+            const [{ file, name, relativePath }] = normalized;
+            if (controller.signal.aborted)
+              throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 499);
+            const parentPath = relativePath.split('/').slice(0, -1).join('/');
+            await ensureDirectories(session, parentPath, controller.signal);
             const digest = createHash('sha256')
               .update(Buffer.from(await file.arrayBuffer()))
               .digest('hex');
-            form.set('path', session.resource.rootPath);
+            const uploadForm = new FormData();
+            uploadForm.append('file[]', file, name);
+            uploadForm.append('name[]', name);
+            uploadForm.set(
+              'path',
+              parentPath
+                ? `${session.resource.rootPath.replace(/\/$/, '')}/${parentPath}`
+                : session.resource.rootPath,
+            );
             // New documents only: retries never overwrite a previously stored file.
-            form.set('expect', 'none');
+            uploadForm.set('expect', 'none');
             const response = await session.request(
               '/api/files/manager',
               { action: 'upload' },
-              {
-                method: 'POST',
-                body: form,
-                signal: controller.signal,
-              },
+              { method: 'POST', body: uploadForm, signal: controller.signal },
             );
             if (response.status !== 200) {
               await response.body?.cancel();
@@ -165,20 +290,17 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
                 ),
               ),
             );
-            if (filexRelativePath(session.resource.rootPath, listing.dirname) !== '')
+            if (filexRelativePath(session.resource.rootPath, listing.dirname) !== parentPath)
               throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
             for (const entry of listing.files)
               filexRelativePath(session.resource.rootPath, entry.path);
-            const path = `${session.resource.rootPath.replace(/\/$/, '')}/${name}`;
+            const path = `${session.resource.rootPath.replace(/\/$/, '')}/${relativePath}`;
             if (!listing.files.some((entry) => entry.path === path))
               throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
             const readback = await session.request(
               '/api/files/manager',
               { action: 'preview', path },
-              {
-                method: 'GET',
-                signal: controller.signal,
-              },
+              { method: 'GET', signal: controller.signal },
             );
             if (!readback.ok) {
               await readback.body?.cancel();
@@ -190,7 +312,7 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
               createHash('sha256').update(bytes).digest('hex') !== digest
             )
               throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
-            return { name, path: name, size: bytes.length, sha256: digest };
+            return { name, path: relativePath, size: bytes.length, sha256: digest };
           },
           resourceId,
         );

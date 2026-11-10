@@ -53,13 +53,13 @@ function rootParts(root: string) {
   return { storage: match[1], path: match[2].replace(/\/$/, '') };
 }
 
-function scopedPath(root: string, path: string) {
+export function filexScopedPath(root: string, path: string) {
   const parts = rootParts(root);
   return `${parts.storage}://${[parts.path, path].filter(Boolean).join('/')}`;
 }
 
 export function filexRelativePath(root: string, path: string): string {
-  const base = scopedPath(root, '');
+  const base = filexScopedPath(root, '');
   if (path === base || path === `${base}/`) return '';
   const prefix = `${base.replace(/\/$/, '')}/`;
   if (!path.startsWith(prefix)) throw new Error('FILEX_PATH_OUTSIDE_ROOT');
@@ -262,7 +262,7 @@ export function createFilexHandlers(deps: FilexDependencies) {
             throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
           const response = await request('/api/files/manager', {
             action: content ? 'preview' : 'index',
-            path: scopedPath(resource.rootPath, path),
+            path: filexScopedPath(resource.rootPath, path),
           });
           if (!response.ok) {
             await response.body?.cancel();
