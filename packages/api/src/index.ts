@@ -20,6 +20,7 @@ export * from './code';
 export * from './pulls';
 /* Auth */
 export * from './auth';
+export { createNativeBindingVerifier } from './social/nativeBinding';
 /* API Keys */
 export * from './apiKeys';
 /* MCP */
