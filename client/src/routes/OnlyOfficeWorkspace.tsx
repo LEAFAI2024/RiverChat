@@ -35,7 +35,7 @@ export default function OnlyOfficeWorkspace() {
   return (
     <main className="bg-surface-primary text-text-primary flex h-screen min-h-0 flex-col">
       <header className="border-border-light flex h-12 shrink-0 items-center justify-between border-b px-4">
-        <span className="text-text-primary text-sm font-semibold tracking-[0.12em]">LEAF</span>
+        <span className="text-text-primary text-sm font-semibold tracking-widest">LEAF</span>
         <div className="flex shrink-0 items-center gap-2">
           {mode === 'view' && (
             <Button
