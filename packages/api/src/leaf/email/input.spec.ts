@@ -1,11 +1,18 @@
 import { privateEmailReadSchema, privateEmailResponses, privateEmailSourceResponse } from './input';
 
 it('accepts a bounded unique batch with an explicit excerpt limit', () => {
-  const input = { operation: 'read_many', folder: 'INBOX', uids: ['1', '2'], bodyMaxBytes: 2048 };
+  const input = {
+    operation: 'read_many',
+    folder: 'INBOX',
+    uids: ['1', '2'],
+    bodyMaxBytes: 2048,
+    uidValidity: '12',
+  };
   expect(privateEmailReadSchema.parse(input)).toEqual(input);
 });
 
 it.each([
+  { uids: ['1'] },
   { uids: [] },
   { uids: ['1', '1'] },
   { uids: ['0'] },

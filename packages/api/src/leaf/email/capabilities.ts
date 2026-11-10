@@ -77,11 +77,11 @@ export function createPrivateEmailReadCapabilities(options: {
     },
   );
   const messageTool = tool(
-    async (input) => execute({ operation: input.uids ? 'read_many' : 'read', ...input }),
+    async (input) => execute({ operation: 'uids' in input ? 'read_many' : 'read', ...input }),
     {
       name: 'leaf_private_email_message_read',
       description:
-        'Read messages in the current user’s private mailbox. Supply exactly one of uid (single full message) or uids (batch). Multiple selected messages should use one uids call and one mailbox session. For importance triage, prefer small batches with bodyMaxBytes=2048; bodyTruncated marks incomplete evidence, so read a full individual message when needed. Use the search response uidValidity on the first batch; batch returns uidValidity, so pass it on later batches to reject a reset folder. bodyMaxBytes and uidValidity are batch-only. Do not repeat an unchanged Hub contract lookup in the same turn.',
+        'Read messages in the current user’s private mailbox. Supply exactly one of uid (single full message) or uids (batch). Every batch must include uidValidity from the current search or prior batch response; if the folder epoch changed, re-search. Multiple selected messages should use one batch call and one mailbox session. For importance triage, prefer small batches with bodyMaxBytes=2048; bodyTruncated marks incomplete evidence, so read a full individual message when needed. Do not repeat an unchanged Hub contract lookup in the same turn.',
       schema: z
         .strictObject({
           folder: safeText(255),
@@ -94,11 +94,12 @@ export function createPrivateEmailReadCapabilities(options: {
           if (
             (input.uid === undefined) === (input.uids === undefined) ||
             (input.uids && new Set(input.uids).size !== input.uids.length) ||
+            (input.uids !== undefined && input.uidValidity === undefined) ||
             (!input.uids && (input.bodyMaxBytes !== undefined || input.uidValidity !== undefined))
           )
             ctx.addIssue({
               code: 'custom',
-              message: 'Supply exactly one of uid or unique uids; excerpt and epoch are batch-only',
+              message: 'Supply exactly one of uid or unique uids; batches require uidValidity',
             });
         }),
     },

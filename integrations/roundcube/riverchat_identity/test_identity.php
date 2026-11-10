@@ -318,7 +318,10 @@ foreach (['7', '8'] as $uid) {
     $header->uid = $uid;
     rcmail::$instance->storage->messages[$uid] = $header;
 }
-$plugin->input = json_encode(['operation' => 'read_many', 'folder' => 'INBOX', 'uids' => ['7', '8'], 'bodyMaxBytes' => 2048]);
+$plugin->input = json_encode([
+    'operation' => 'read_many', 'folder' => 'INBOX', 'uids' => ['7', '8'],
+    'bodyMaxBytes' => 2048, 'uidValidity' => '13',
+]);
 rcmail::$instance->storage->conn->validity = [13, 13];
 $plugin->readEmail();
 check($plugin->response[0] === 200 && count($plugin->response[1]['messages']) === 2
@@ -328,7 +331,7 @@ check($plugin->response[0] === 200 && count($plugin->response[1]['messages']) ==
 $batchBody = str_repeat('\\', 16384);
 $plugin->input = json_encode([
     'operation' => 'read_many', 'folder' => 'INBOX',
-    'uids' => array_map('strval', range(1, 50)),
+    'uids' => array_map('strval', range(1, 50)), 'uidValidity' => '13',
 ]);
 foreach (range(1, 50) as $uid) {
     $header = new synthetic_header();
@@ -378,8 +381,13 @@ $plugin->input = json_encode(['operation' => 'read_many', 'folder' => 'INBOX', '
 $plugin->readEmail();
 check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'stale expected batch epoch accepted');
 foreach ([[], ['7', '7'], ['0'], ['4294967296'], array_fill(0, 51, '7')] as $uids) {
-    $plugin->input = json_encode(['operation' => 'read_many', 'folder' => 'INBOX', 'uids' => $uids]);
+    $plugin->input = json_encode([
+        'operation' => 'read_many', 'folder' => 'INBOX', 'uids' => $uids, 'uidValidity' => '13',
+    ]);
     $plugin->readEmail();
     check($plugin->response[0] === 400, 'invalid batch accepted');
 }
+$plugin->input = json_encode(['operation' => 'read_many', 'folder' => 'INBOX', 'uids' => ['7']]);
+$plugin->readEmail();
+check($plugin->response[0] === 400, 'batch without expected folder epoch accepted');
 echo "Identity, token, read, source and batch checks passed\n";

@@ -36,7 +36,8 @@ export function privateEmailEnvelope(
       !uids ||
       !Array.isArray(parsed.data.messages) ||
       parsed.data.messages.length !== uids.length ||
-      (input.uidValidity !== undefined && input.uidValidity !== parsed.data.uidValidity)
+      !input.uidValidity ||
+      input.uidValidity !== parsed.data.uidValidity
     )
       return null;
     for (const [index, item] of parsed.data.messages.entries()) {

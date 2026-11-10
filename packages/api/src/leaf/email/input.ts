@@ -67,7 +67,12 @@ export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
         (value.query || value.since || value.before) &&
         !value.uid) ||
       (value.operation === 'read' && value.folder && value.uid && !value.query) ||
-      (value.operation === 'read_many' && value.folder && value.uids && !value.uid && !value.query);
+      (value.operation === 'read_many' &&
+        value.folder &&
+        value.uids &&
+        value.uidValidity &&
+        !value.uid &&
+        !value.query);
     if (
       !valid ||
       (value.includeSourceIdentity && value.operation !== 'search') ||

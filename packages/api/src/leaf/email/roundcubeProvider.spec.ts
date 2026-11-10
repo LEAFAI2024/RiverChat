@@ -81,6 +81,7 @@ it('uses one login and one provider read for a multi-message batch, then clears 
     folder: 'INBOX',
     uids: ['1', '2', '3', '4', '5'],
     bodyMaxBytes: 2048,
+    uidValidity: '12',
   };
   await read(connection, batch);
   expect(deps.readSession).toHaveBeenCalledTimes(1);
@@ -172,6 +173,7 @@ it('reduces twenty isolated login/read exchanges to one batch using the real HTT
     folder: 'INBOX',
     uids,
     bodyMaxBytes: 2048,
+    uidValidity: '12',
   });
   expect(result).toMatchObject({ messages: uids.map((uid) => ({ message: { uid } })) });
   expect(

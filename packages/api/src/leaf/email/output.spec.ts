@@ -40,6 +40,7 @@ it('binds every batch result to exactly the requested UID order and excerpt limi
     folder: 'INBOX',
     uids: ['12', '13'],
     bodyMaxBytes: 4,
+    uidValidity: '12',
   };
   const messages = [value, { ...value, message: { ...message, uid: '13' } }];
   const envelope = privateEmailEnvelope(actor, 'mailbox', input, {
@@ -66,6 +67,18 @@ it('binds every batch result to exactly the requested UID order and excerpt limi
       actor,
       'mailbox',
       { ...input, uidValidity: '13' },
+      {
+        ok: true,
+        source,
+        value: { messages, uidValidity: '12' },
+      },
+    ),
+  ).toBeNull();
+  expect(
+    privateEmailEnvelope(
+      actor,
+      'mailbox',
+      { ...input, uidValidity: undefined },
       {
         ok: true,
         source,

@@ -61,13 +61,14 @@ class riverchat_identity extends rcube_plugin
                 && (isset($request['query']) || isset($request['since']) || isset($request['before']));
         } elseif ($request['operation'] === 'read_many') {
             $shapeValid = !array_diff(array_keys($request), ['operation', 'folder', 'uids', 'bodyMaxBytes', 'uidValidity'])
-                && isset($request['folder'], $request['uids']) && is_string($request['folder'])
+                && isset($request['folder'], $request['uids'], $request['uidValidity']) && is_string($request['folder'])
                 && is_array($request['uids']) && array_is_list($request['uids'])
                 && count($request['uids']) > 0 && count($request['uids']) <= self::EMAIL_PAGE_SIZE
                 && (!array_key_exists('bodyMaxBytes', $request) || (is_int($request['bodyMaxBytes'])
                     && $request['bodyMaxBytes'] > 0 && $request['bodyMaxBytes'] <= self::EMAIL_BODY_MAX_BYTES))
-                && (!array_key_exists('uidValidity', $request) || (is_string($request['uidValidity'])
-                    && preg_match('/^[1-9][0-9]{0,9}$/D', $request['uidValidity']) && (float) $request['uidValidity'] <= 4294967295));
+                && is_string($request['uidValidity'])
+                && preg_match('/^[1-9][0-9]{0,9}$/D', $request['uidValidity'])
+                && (float) $request['uidValidity'] <= 4294967295;
             if ($shapeValid) {
                 foreach ($request['uids'] as $uid) {
                     if (!is_string($uid) || !preg_match('/^[1-9][0-9]{0,9}$/D', $uid)
@@ -163,7 +164,7 @@ class riverchat_identity extends rcube_plugin
                 }
                 if ($request['operation'] === 'read_many') {
                     $uidValidity = $this->sourceUidValidity($storage, $folder);
-                    if (isset($request['uidValidity']) && $request['uidValidity'] !== $uidValidity) {
+                    if ($request['uidValidity'] !== $uidValidity) {
                         $this->respond(409, ['code' => 'EMAIL_SOURCE_STALE']);
                         return;
                     }

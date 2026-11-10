@@ -90,7 +90,7 @@ it('registers search and read descriptors for the existing authorized MCP tool',
 
 it.each([false, true])('reads selected messages in one MCP call; revoked=%s', async (revoked) => {
   const { port, tools, isGroupAllowed } = setup();
-  const input = { folder: 'INBOX', uids: ['1', '2'], bodyMaxBytes: 2048 };
+  const input = { folder: 'INBOX', uids: ['1', '2'], bodyMaxBytes: 2048, uidValidity: '12' };
   jest.mocked(port.read).mockImplementationOnce(async () => {
     if (revoked) isGroupAllowed.mockResolvedValue(false);
     return {
@@ -131,14 +131,17 @@ it.each([false, true])('reads selected messages in one MCP call; revoked=%s', as
   else expect(JSON.parse(result).data.messages).toHaveLength(2);
 });
 
-it.each([{}, { uid: '1', uids: ['1'] }, { uid: '1', bodyMaxBytes: 2048 }, { uids: ['1', '1'] }])(
-  'rejects ambiguous read selections at the discovered tool boundary: %j',
-  async (selection) => {
-    const { tools, port } = setup();
-    await expect(tools[1].invoke({ folder: 'INBOX', ...selection })).rejects.toThrow();
-    expect(port.read).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  {},
+  { uid: '1', uids: ['1'] },
+  { uid: '1', bodyMaxBytes: 2048 },
+  { uids: ['1', '1'], uidValidity: '12' },
+  { uids: ['1'] },
+])('rejects ambiguous read selections at the discovered tool boundary: %j', async (selection) => {
+  const { tools, port } = setup();
+  await expect(tools[1].invoke({ folder: 'INBOX', ...selection })).rejects.toThrow();
+  expect(port.read).not.toHaveBeenCalled();
+});
 
 function writeSetup(allowUpdate = true) {
   const base = setup();
