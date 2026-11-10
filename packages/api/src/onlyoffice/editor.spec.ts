@@ -29,6 +29,7 @@ describe('createOnlyOfficeEditorConfig', () => {
     expect(config.document.fileType).toBe(sourceFilename.split('.').pop()?.toLowerCase());
     expect(config.document.permissions).toEqual({ edit: true, download: true, print: true });
     expect(config.editorConfig.customization).toEqual({
+      ai: { disabled: true },
       compactHeader: true,
       toolbarHideFileName: true,
     });
@@ -54,7 +55,11 @@ describe('createOnlyOfficeEditorConfig', () => {
       editorConfig: {
         user: { id: 'user-1', name: 'Test User' },
         plugins: config.editorConfig.plugins,
-        customization: { compactHeader: true, toolbarHideFileName: true },
+        customization: {
+          ai: { disabled: true },
+          compactHeader: true,
+          toolbarHideFileName: true,
+        },
       },
     });
   });
@@ -72,7 +77,7 @@ describe('createOnlyOfficeEditorConfig', () => {
     expect(config.editorConfig.mode).toBe('view');
     expect(jwt.verify(config.token, signingSecret, { algorithms: ['HS256'] })).toMatchObject({
       document: { permissions: { edit: false } },
-      editorConfig: { mode: 'view' },
+      editorConfig: { mode: 'view', customization: { ai: { disabled: true } } },
     });
   });
 

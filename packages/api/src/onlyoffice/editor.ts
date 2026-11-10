@@ -47,6 +47,7 @@ export interface OnlyOfficeEditorConfig {
       options: Record<string, Record<string, string>>;
     };
     customization: {
+      ai: { disabled: true };
       compactHeader: true;
       toolbarHideFileName: true;
     };
@@ -128,6 +129,7 @@ export function createOnlyOfficeEditorConfig(
         },
       },
       customization: {
+        ai: { disabled: true as const },
         compactHeader: true as const,
         toolbarHideFileName: true as const,
       },
