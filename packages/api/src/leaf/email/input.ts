@@ -77,8 +77,8 @@ export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
       !valid ||
       (value.includeSourceIdentity && value.operation !== 'search') ||
       ((value.since || value.before) && value.operation !== 'search') ||
-      ((value.uids || value.bodyMaxBytes !== undefined || value.uidValidity) &&
-        value.operation !== 'read_many') ||
+      ((value.uids || value.bodyMaxBytes !== undefined) && value.operation !== 'read_many') ||
+      (value.uidValidity !== undefined && !['read', 'read_many'].includes(value.operation)) ||
       (value.uids && new Set(value.uids).size !== value.uids.length) ||
       (value.since && value.before && value.since >= value.before)
     )
@@ -179,7 +179,7 @@ export const privateEmailResponses: Record<PrivateEmailToolInput['operation'], z
       uidValidity: imapIdentity.optional(),
     })
     .strict(),
-  read: messageBody,
+  read: messageBody.extend({ uidValidity: imapIdentity.optional() }),
   read_many: z.strictObject({
     messages: z.array(messageBody).min(1).max(50),
     uidValidity: imapIdentity,

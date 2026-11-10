@@ -275,7 +275,25 @@ $plugin->readEmail();
 check($plugin->response[0] === 200 && $plugin->response[1]['body'] === 'Synthetic message body'
     && $plugin->response[1]['bodyUnavailable'] === false
     && $plugin->response[1]['attachments'][0]['filename'] === 'brief.pdf', 'real message body shape failed');
+$plugin->input = '{"operation":"read","folder":"INBOX","uid":"7","uidValidity":"13"}';
+$plugin->readEmail();
+check($plugin->response[0] === 200 && $plugin->response[1]['uidValidity'] === '13', 'guarded single read omitted folder epoch');
+$plugin->input = '{"operation":"read","folder":"INBOX","uid":"7","uidValidity":"13"}';
+rcmail::$instance->storage->conn->validity = [13, 14];
+$plugin->readEmail();
+check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'single read accepted folder epoch change during read');
+$plugin->input = '{"operation":"read","folder":"INBOX","uid":"7","uidValidity":"13"}';
+rcmail::$instance->storage->message = null;
+rcmail::$instance->storage->conn->validity = [13, 14];
+$plugin->readEmail();
+check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'single read did not recheck epoch after a missing UID');
+rcmail::$instance->storage->message = new synthetic_header();
+$plugin->input = '{"operation":"read","folder":"INBOX","uid":"7","uidValidity":"12"}';
+rcmail::$instance->storage->conn->validity = [13];
+$plugin->readEmail();
+check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'single read accepted a stale folder epoch');
 $plugin->input = '{"operation":"source","folder":"INBOX","uid":"7","uidValidity":"13"}';
+rcmail::$instance->storage->conn->validity = [13, 13];
 $plugin->readEmail();
 check($plugin->response[0] === 200 && $plugin->response[1]['uidValidity'] === '13'
     && $plugin->response[1]['messageId'] === '<synthetic-source@example.test>', 'source identity missing');
@@ -289,7 +307,7 @@ $plugin->readEmail();
 check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'reused UID accepted');
 rcmail::$instance->storage->conn->validity = [13, 14];
 $plugin->readEmail();
-check($plugin->response === [502, ['code' => 'EMAIL_READ_FAILED']], 'changed folder identity accepted');
+check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'changed folder identity accepted');
 $plugin->input = '{"operation":"list","folder":"Archive"}';
 $plugin->readEmail();
 check($plugin->response === [400, ['code' => 'EMAIL_FOLDER_INVALID']], 'unlisted folder accepted');

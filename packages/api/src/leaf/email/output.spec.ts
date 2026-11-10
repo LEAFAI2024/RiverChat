@@ -103,6 +103,24 @@ it('records the exact validated response hash and requested message reference', 
   });
 });
 
+it('rejects a single read when the folder epoch differs from the searched epoch', () => {
+  expect(
+    privateEmailEnvelope(
+      actor,
+      'mailbox',
+      { operation: 'read', folder: 'INBOX', uid: '12', uidValidity: '13' },
+      { ok: true, source, value: { ...value, uidValidity: '12' } },
+    ),
+  ).toBeNull();
+  expect(
+    privateEmailEnvelope(
+      actor,
+      'mailbox',
+      { operation: 'read', folder: 'INBOX', uid: '12', uidValidity: '12' },
+      { ok: true, source, value: { ...value, uidValidity: '12' } },
+    )?.source,
+  ).toMatchObject({ uidValidity: '12', messageUid: '12' });
+});
 it('rejects a mismatched message or a foreign owner in the returned provenance', () => {
   expect(
     privateEmailEnvelope(

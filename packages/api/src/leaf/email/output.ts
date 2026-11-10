@@ -25,7 +25,8 @@ export function privateEmailEnvelope(
   if (
     input.operation === 'read' &&
     'message' in parsed.data &&
-    parsed.data.message.uid !== input.uid
+    (parsed.data.message.uid !== input.uid ||
+      (input.uidValidity !== undefined && parsed.data.uidValidity !== input.uidValidity))
   ) {
     return null;
   }
@@ -67,6 +68,9 @@ export function privateEmailEnvelope(
       mailboxRevision: result.source.mailboxRevision,
       responseSha256,
       ...(input.operation === 'read' ? { folder: input.folder, messageUid: input.uid } : {}),
+      ...(input.operation === 'read' && input.uidValidity
+        ? { uidValidity: input.uidValidity }
+        : {}),
       ...(input.operation === 'read_many' ? { folder: input.folder, messageUids: input.uids } : {}),
       ...(input.operation === 'read_many' ? { uidValidity: parsed.data.uidValidity } : {}),
     },

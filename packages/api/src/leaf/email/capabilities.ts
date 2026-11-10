@@ -81,7 +81,7 @@ export function createPrivateEmailReadCapabilities(options: {
     {
       name: 'leaf_private_email_message_read',
       description:
-        'Read messages in the current user’s private mailbox. Supply exactly one of uid (single full message) or uids (batch). Every batch must include uidValidity from the current search or prior batch response; if the folder epoch changed, re-search. Multiple selected messages should use one batch call and one mailbox session. For importance triage, prefer small batches with bodyMaxBytes=2048; bodyTruncated marks incomplete evidence, so read a full individual message when needed. Do not repeat an unchanged Hub contract lookup in the same turn.',
+        'Read messages in the current user’s private mailbox. Supply exactly one of uid (single full message) or uids (batch). For a single message, pass uidValidity from the latest search result when available. Every batch must include uidValidity from the current search or prior batch response; if the folder epoch changed, re-search. Multiple selected messages should use one batch call and one mailbox session. For importance triage, prefer small batches with bodyMaxBytes=2048; bodyTruncated marks incomplete evidence, so read a full individual message when needed. Do not repeat an unchanged Hub contract lookup in the same turn.',
       schema: z
         .strictObject({
           folder: safeText(255),
@@ -95,7 +95,7 @@ export function createPrivateEmailReadCapabilities(options: {
             (input.uid === undefined) === (input.uids === undefined) ||
             (input.uids && new Set(input.uids).size !== input.uids.length) ||
             (input.uids !== undefined && input.uidValidity === undefined) ||
-            (!input.uids && (input.bodyMaxBytes !== undefined || input.uidValidity !== undefined))
+            (!input.uids && input.bodyMaxBytes !== undefined)
           )
             ctx.addIssue({
               code: 'custom',

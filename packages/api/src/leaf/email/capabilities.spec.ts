@@ -131,6 +131,43 @@ it.each([false, true])('reads selected messages in one MCP call; revoked=%s', as
   else expect(JSON.parse(result).data.messages).toHaveLength(2);
 });
 
+it('forwards search UIDVALIDITY when the assistant reads one full message', async () => {
+  const { port, tools } = setup();
+  const message = {
+    uid: '7',
+    subject: 'Synthetic',
+    from: 'sender@example.test',
+    to: '',
+    cc: '',
+    date: '',
+    size: null,
+    flags: [],
+  };
+  const input = { folder: 'INBOX', uid: '7', uidValidity: '12' };
+  jest.mocked(port.read).mockResolvedValueOnce({
+    ok: true,
+    source: {
+      classification: 'private_personal',
+      tenantId: 'tenant',
+      ownerUserId: 'user',
+      mailboxId: 'mailbox',
+      mailboxRevision: 1,
+    },
+    value: {
+      message,
+      body: 'Synthetic body',
+      bodyTruncated: false,
+      bodyUnavailable: false,
+      attachments: [],
+      attachmentsTruncated: false,
+      uidValidity: '12',
+    },
+  });
+  const result = await tools[1].invoke(input);
+  expect(port.read).toHaveBeenCalledWith(actor, 'mailbox', { ...input, operation: 'read' });
+  expect(JSON.parse(result).data.uidValidity).toBe('12');
+});
+
 it.each([
   {},
   { uid: '1', uids: ['1'] },

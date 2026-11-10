@@ -78,9 +78,13 @@ class riverchat_identity extends rcube_plugin
             }
         } elseif (in_array($request['operation'], ['read', 'source'], true)) {
             $sourceRead = $request['operation'] === 'source';
-            $shapeValid = count($request) === ($sourceRead ? 4 : 3)
-                && (!$sourceRead || (is_string($request['uidValidity'] ?? null)
-                    && preg_match('/^[1-9][0-9]{0,9}$/D', $request['uidValidity'])))
+            $hasUidValidity = array_key_exists('uidValidity', $request);
+            $validityRequired = $sourceRead;
+            $shapeValid = count($request) === 3 + (int) $hasUidValidity
+                && (!$validityRequired || $hasUidValidity)
+                && (!$hasUidValidity || (is_string($request['uidValidity'] ?? null)
+                    && preg_match('/^[1-9][0-9]{0,9}$/D', $request['uidValidity'])
+                    && (float) $request['uidValidity'] <= 4294967295))
                 && isset($request['folder'], $request['uid'])
                 && is_string($request['folder']) && is_string($request['uid'])
                 && preg_match('/^[1-9][0-9]{0,9}$/D', $request['uid']);
@@ -188,16 +192,36 @@ class riverchat_identity extends rcube_plugin
                     return;
                 }
                 if (in_array($request['operation'], ['read', 'source'], true)) {
-                    $uidValidity = $request['operation'] === 'source'
+                    $uidValidity = isset($request['uidValidity'])
                         ? $this->sourceUidValidity($storage, $folder)
                         : null;
                     if ($uidValidity !== null && $uidValidity !== $request['uidValidity']) {
                         $this->respond(409, ['code' => 'EMAIL_SOURCE_STALE']);
                         return;
                     }
-                    $payload = $this->readMessage($folder, $request['uid'], self::EMAIL_BODY_MAX_BYTES, $uidValidity !== null);
+                    try {
+                        $payload = $this->readMessage(
+                            $folder,
+                            $request['uid'],
+                            self::EMAIL_BODY_MAX_BYTES,
+                            $request['operation'] === 'source'
+                        );
+                    } catch (Throwable $error) {
+                        $messageUnavailable = $error instanceof RuntimeException
+                            && $error->getMessage() === 'IMAP message unavailable';
+                        $messageNotFound = $error instanceof InvalidArgumentException
+                            && $error->getMessage() === 'EMAIL_MESSAGE_NOT_FOUND';
+                        if (($messageNotFound || $messageUnavailable)
+                            && $uidValidity !== null
+                            && $uidValidity !== $this->sourceUidValidity($storage, $folder)) {
+                            $this->respond(409, ['code' => 'EMAIL_SOURCE_STALE']);
+                            return;
+                        }
+                        throw $error;
+                    }
                     if ($uidValidity !== null && $uidValidity !== $this->sourceUidValidity($storage, $folder)) {
-                        throw new RuntimeException('IMAP folder identity changed');
+                        $this->respond(409, ['code' => 'EMAIL_SOURCE_STALE']);
+                        return;
                     }
                     if ($uidValidity !== null) {
                         $payload['uidValidity'] = $uidValidity;

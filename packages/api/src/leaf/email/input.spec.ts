@@ -81,6 +81,19 @@ it('accepts a valid IMAP UID and rejects values outside the protocol range', () 
   }
 });
 
+it('accepts a single read bound to the search UIDVALIDITY epoch', () => {
+  const input = { operation: 'read', folder: 'INBOX', uid: '42', uidValidity: '12' };
+  expect(privateEmailReadSchema.parse(input)).toEqual(input);
+  expect(
+    privateEmailReadSchema.safeParse({
+      operation: 'read',
+      folder: 'INBOX',
+      uid: '42',
+      uidValidity: '4294967296',
+    }).success,
+  ).toBe(false);
+});
+
 it('accepts an authenticated reply Message-ID and rejects header injection or malformed identifiers', () => {
   const source = {
     message: {
