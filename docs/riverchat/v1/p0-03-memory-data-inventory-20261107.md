@@ -79,3 +79,5 @@ Until those are available, the classification and procedure are ready, but the c
 - The repository already had untracked `MemoryCore/leaf-lab.ts` before the test; it was preserved. No source files were changed by the test. No provider call, shared volume write, service restart, or production data access occurred.
 
 - 2026-11-11｜P0-3 Gateway 整合驗證重跑：MemoryCore HEAD `f471c4268865225338a0b3d6e0767bbf67152c08` 執行 `npm exec vitest run src/gateway/runtime-backup.test.ts src/gateway/riverchat-http.test.ts` — 2 files／25 tests 全通過，14.50s。涵蓋合成向量與 metadata 同時寫入、排空與關閉後快照、隔離目錄還原、重啟後讀回及退化快照標記。這只證明本機程式整合閉環；不證明標準容器 egress 隔離、持久 queue/timer 還原或正式服務備份已啟用。未改 MemoryCore 程式、未呼叫模型、未寫共用 volume；既有未追蹤 `MemoryCore/leaf-lab.ts` 保留。
+
+- 2026-11-11｜P0-1 建置前檢查：未建置或拉取映像。C: 可用 22,172,852,928 bytes；Docker data VHDX 為 101,550,391,296 bytes，超過 helper 的 60 GiB 監測目標（程式只記錄 targetExceeded，不會單靠此值停止）。真正的停止預算是 min(8 GiB, C: free−20 GiB)，目前約 698 MB；兩個鎖定 base image（Node 24.16 Alpine、uv 0.9.5 Python 3.12 Alpine）本機均不存在。未清理 Docker store、未碰容器。已請 BB2 核實是否有核准的專用建置主機／儲存路徑；需先確認可用建置位置再跑。
