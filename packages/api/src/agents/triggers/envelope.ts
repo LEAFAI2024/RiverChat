@@ -102,6 +102,8 @@ export interface AgentFireTriggerEnvelope extends AgentTriggerEnvelopeBase {
 export interface AgentContinueTriggerEnvelope extends AgentTriggerEnvelopeBase {
   mode: 'continue';
   target: AgentContinueTarget;
+  /** Timezone from the trusted source, when available. */
+  timezone?: string;
 }
 
 export interface AgentSteerTriggerEnvelope extends AgentTriggerEnvelopeBase {
@@ -110,7 +112,9 @@ export interface AgentSteerTriggerEnvelope extends AgentTriggerEnvelopeBase {
 }
 
 export type AgentTriggerEnvelope =
-  AgentContinueTriggerEnvelope | AgentFireTriggerEnvelope | AgentSteerTriggerEnvelope;
+  | AgentContinueTriggerEnvelope
+  | AgentFireTriggerEnvelope
+  | AgentSteerTriggerEnvelope;
 
 interface CreateAgentTriggerEnvelopeBase {
   requestId: string;
@@ -132,6 +136,7 @@ export type CreateAgentTriggerEnvelopeInput =
   | (CreateAgentTriggerEnvelopeBase & {
       mode: 'continue';
       target: AgentContinueTarget;
+      timezone?: string;
     })
   | (CreateAgentTriggerEnvelopeBase & {
       mode: 'steer';
@@ -312,6 +317,7 @@ export function createAgentTriggerEnvelope(
     return {
       ...base,
       mode: input.mode,
+      ...(input.timezone != null && { timezone: requireString(input.timezone, 'timezone') }),
       target: {
         agentId: requireString(input.target?.agentId, 'target.agentId'),
         conversationId: requireString(input.target?.conversationId, 'target.conversationId'),
@@ -382,7 +388,7 @@ export function parseAgentTriggerEnvelope(input: unknown): AgentTriggerEnvelope 
     input: requireString(envelope.input, 'input'),
     ...(expectedAction != null && { expectedAction }),
     ...(envelope.metadata !== undefined && {
-      metadata: cloneJsonValue(envelope.metadata, 'metadata', error),
+      metadata: cloneJsonValue(envelope.metadata, 'metadata', error) as JsonValue,
     }),
   };
   const target = requireRecord(envelope.target, 'target');
@@ -406,6 +412,7 @@ export function parseAgentTriggerEnvelope(input: unknown): AgentTriggerEnvelope 
     return {
       ...base,
       mode,
+      ...(envelope.timezone != null && { timezone: requireString(envelope.timezone, 'timezone') }),
       target: {
         agentId: requireString(target.agentId, 'target.agentId'),
         conversationId: requireString(target.conversationId, 'target.conversationId'),

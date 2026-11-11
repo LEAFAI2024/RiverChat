@@ -171,6 +171,12 @@ export function prepareAgentTriggerDelivery(
   // source-event-to-target delivery. Excluding them lets a retried ingress use
   // a fresh request trace without weakening content-conflict detection.
   const { requestId: _requestId, receivedAt: _receivedAt, ...durableIdentity } = envelope;
+  // Older schedule producers do not carry timezone. Preserve their retry hash;
+  // storage separately rejects two explicit but different schedule timezones.
+  const fingerprintIdentity =
+    durableIdentity.mode === 'continue' && durableIdentity.event.source.type === 'schedule'
+      ? (({ timezone: _timezone, ...rest }) => rest)(durableIdentity)
+      : durableIdentity;
   const requestedAvailableAt = requireAvailableAt(options.availableAt);
   const producerLeaseUntil = optionalDate(options.producerLeaseUntil, 'producerLeaseUntil');
   if (producerLeaseUntil != null && options.requiredWorkerCapability == null) {
@@ -201,7 +207,7 @@ export function prepareAgentTriggerDelivery(
       : new Date(requestedAvailableAt.getTime() + AGENT_TRIGGER_COALESCE_WINDOW_MS);
   return {
     deliveryKey: getAgentTriggerIdempotencyKey(envelope),
-    fingerprint: digest(durableIdentity),
+    fingerprint: digest(fingerprintIdentity),
     orderingKey: orderingIdentity(envelope, options.orderingKey),
     envelope,
     user: envelope.principal.userId,

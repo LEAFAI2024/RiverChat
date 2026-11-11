@@ -148,7 +148,9 @@ export interface AgentTriggerContinueResult {
 }
 
 export type AgentTriggerExecutionResult =
-  AgentTriggerContinueResult | AgentTriggerFireResult | AgentTriggerSteerResult;
+  | AgentTriggerContinueResult
+  | AgentTriggerFireResult
+  | AgentTriggerSteerResult;
 
 export interface AgentTriggerExecutionHostDeps {
   /** Trusted root URL for this LibreChat server. */
@@ -640,7 +642,8 @@ async function startRun(
       throw error;
     });
     const run = envelope.mode === 'fire' ? envelope.run : undefined;
-    const timezone = run?.timezone ?? resolvedTimezone;
+    const timezone =
+      (envelope.mode === 'continue' ? envelope.timezone : run?.timezone) ?? resolvedTimezone;
     const url = mode === 'fire' ? fireUrl(baseUrl) : continueUrl(baseUrl);
     const fetcher: AgentTriggerFetch = deps.fetch ?? globalThis.fetch;
     let response: Response;

@@ -27,6 +27,23 @@ const envelope = (overrides: Record<string, unknown> = {}) =>
   });
 
 describe('prepareAgentTriggerDelivery', () => {
+  it('keeps legacy schedule retry hashes while retaining timezone in the envelope', () => {
+    const base = envelope({
+      mode: 'continue',
+      target: { agentId: 'agent-1', conversationId: 'convo', parentMessageId: 'message' },
+      event: {
+        id: 'event-1',
+        type: 'schedule.occurrence',
+        occurredAt: 10,
+        source: { id: 'schedule-1', type: 'schedule' },
+      },
+    });
+    const old = prepareAgentTriggerDelivery(base);
+    const modern = prepareAgentTriggerDelivery({ ...base, timezone: 'America/New_York' });
+    expect(modern.deliveryKey).toBe(old.deliveryKey);
+    expect(modern.fingerprint).toBe(old.fingerprint);
+    expect(modern.envelope).toMatchObject({ timezone: 'America/New_York' });
+  });
   it('prepares a bounded persistent record with a default ordering lane', () => {
     const availableAt = new Date('2026-08-17T12:00:00.000Z');
     const prepared = prepareAgentTriggerDelivery(envelope(), { availableAt });

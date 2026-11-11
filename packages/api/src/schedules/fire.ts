@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { logger } from '@librechat/data-schemas';
+import {
+  logger,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1,
+} from '@librechat/data-schemas';
 import type { ScheduleEngineDeps, ScheduleLimits, FireResult, FireableSchedule } from './types';
 import type { AgentTriggerEnvelope } from '../agents/triggers/envelope';
 import type { JsonValue } from '../agents/json';
@@ -91,6 +94,7 @@ function buildScheduleTriggerEnvelope(
       deliveryId: occurrenceId,
       receivedAt: Date.now(),
       principal,
+      timezone: schedule.timezone,
       target: {
         agentId: schedule.agent_id,
         conversationId: existingConversation.conversationId,
@@ -126,7 +130,13 @@ async function enqueueScheduleTrigger(
   orderingKey: string,
 ): Promise<void> {
   try {
-    await deps.enqueueTrigger(envelope, { orderingKey });
+    await deps.enqueueTrigger(envelope, {
+      orderingKey,
+      ...(envelope.mode === 'continue' &&
+        envelope.timezone != null && {
+          requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1,
+        }),
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const definite =

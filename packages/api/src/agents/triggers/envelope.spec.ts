@@ -109,6 +109,7 @@ describe('createAgentTriggerEnvelope', () => {
     const envelope = createAgentTriggerEnvelope({
       ...createFireInput(),
       mode: 'continue',
+      timezone: 'America/New_York',
       target: {
         agentId: 'agent-1',
         conversationId: 'conversation-1',
@@ -117,6 +118,7 @@ describe('createAgentTriggerEnvelope', () => {
     });
 
     expect(envelope.mode).toBe('continue');
+    expect(envelope).toHaveProperty('timezone', 'America/New_York');
     expect(envelope.target).toEqual({
       agentId: 'agent-1',
       conversationId: 'conversation-1',

@@ -596,6 +596,7 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
       deliveryId: 'sched:sched-1:2026-10-21T01:00:00Z',
       receivedAt: 100,
       principal: { id: 'user-1', role: 'USER', tenantId: 'tenant-1' },
+      timezone: 'America/New_York',
       target: {
         agentId: 'agent-1',
         conversationId: 'conversation-1',
@@ -624,6 +625,7 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
 
     expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({
       text: 'Good morning',
+      timezone: 'America/New_York',
       conversationId: 'conversation-1',
       parentMessageId: 'assistant-leaf-1',
       agentTrigger: {
