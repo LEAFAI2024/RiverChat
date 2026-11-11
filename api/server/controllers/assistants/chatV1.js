@@ -20,6 +20,7 @@ const {
   resolveAssistantProjectTurn,
   joinChatProjectInstructions,
   applyForcedTemporaryRequest,
+  captureServerTurnStart,
 } = require('@librechat/api');
 const {
   Time,
@@ -91,7 +92,7 @@ const chatV1 = async (req, res) => {
     messageId: _messageId,
     conversationId: convoId,
     parentMessageId: _parentId = Constants.NO_PARENT,
-    clientTimestamp,
+    timezone,
   } = req.body;
   logger.debug('[/assistants/chat/] request', {
     endpoint,
@@ -407,7 +408,8 @@ const chatV1 = async (req, res) => {
       promptPrefix,
       instructions,
       endpointOption,
-      clientTimestamp,
+      turnStartedAt: captureServerTurnStart(req),
+      timezone,
     });
 
     const getRequestFileIds = async () => {

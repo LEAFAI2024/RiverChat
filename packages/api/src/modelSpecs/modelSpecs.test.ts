@@ -266,4 +266,15 @@ describe('modelSpecs helpers', () => {
       } as never).promptPrefix,
     ).toBe('Help Ada.');
   });
+
+  it('uses the server anchor and does not invent a local date without a timezone', () => {
+    const now = Date.parse('2024-01-15T18:30:00Z');
+    const input = { promptPrefix: '{{current_date}} | {{iso_datetime}}' };
+    expect(resolveModelSpecPromptPrefixVariables(input, null, now).promptPrefix).toBe(
+      'unknown (user timezone unavailable) | 2024-01-15T18:30:00.000Z',
+    );
+    expect(
+      resolveModelSpecPromptPrefixVariables(input, null, now, 'Asia/Singapore').promptPrefix,
+    ).toBe('2024-01-16 (Tuesday) | 2024-01-15T18:30:00.000Z');
+  });
 });

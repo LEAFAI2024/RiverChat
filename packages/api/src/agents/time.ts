@@ -1,3 +1,5 @@
+import { replaceSpecialVars } from 'librechat-data-provider';
+
 /** A server-owned time snapshot. A supplied zone is a display preference, not a clock. */
 export function turnTimeContext(turnStartedAt: number, timezone: unknown): string {
   const instant = new Date(turnStartedAt);
@@ -28,6 +30,37 @@ export function turnTimeContext(turnStartedAt: number, timezone: unknown): strin
   const part = (type: Intl.DateTimeFormatPartTypes) =>
     parts.find((item) => item.type === type)?.value;
   return `Server turn start: ${utc}. User timezone: ${zone}; local time: ${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}:${part('second')} ${part('timeZoneName')}.`;
+}
+
+/** Capture a server clock once for all model-bound context in this request. */
+export function captureServerTurnStart(request: { turnStartedAt?: number }): number {
+  request.turnStartedAt ??= Date.now();
+  return request.turnStartedAt;
+}
+
+export function legacyAssistantInstructions(options: {
+  turnStartedAt?: number;
+  timezone: unknown;
+  promptPrefix?: string;
+  artifactsPrompt?: string;
+}): string {
+  const turnStartedAt = options.turnStartedAt ?? Date.now();
+  const promptPrefix =
+    typeof options.promptPrefix === 'string'
+      ? replaceSpecialVars({
+          text: options.promptPrefix,
+          now: turnStartedAt,
+          timezone: typeof options.timezone === 'string' ? options.timezone : undefined,
+          requireTimezone: true,
+        })
+      : undefined;
+  return [
+    turnTimeContext(turnStartedAt, options.timezone),
+    promptPrefix,
+    typeof options.artifactsPrompt === 'string' ? options.artifactsPrompt : undefined,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 const start = '[server-turn-time]';

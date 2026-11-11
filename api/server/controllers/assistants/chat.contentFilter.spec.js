@@ -296,6 +296,9 @@ describe.each([
   );
 
   it('persists the assistant before FINAL and forwards the settled read-state stamp', async () => {
+    req.turnStartedAt = Date.parse('2024-01-15T18:30:00Z');
+    req.body.timezone = 'Asia/Singapore';
+    req.body.clientTimestamp = '2099-01-01T00:00:00';
     const stamp = new Date('2026-09-08T12:00:00.000Z');
     const settledConversation = {
       conversationId: 'generated-id',
@@ -339,6 +342,13 @@ describe.each([
     req.body.endpoint = 'azureAssistants';
 
     await chatController(req, res);
+
+    expect(mockCreateRunBody).toHaveBeenCalledWith(
+      expect.objectContaining({
+        turnStartedAt: Date.parse('2024-01-15T18:30:00Z'),
+        timezone: 'Asia/Singapore',
+      }),
+    );
 
     const finalCall = mockSendEvent.mock.calls.find(([, event]) => event.final === true);
     expect(finalCall?.[1]).toEqual(

@@ -58,6 +58,7 @@ jest.mock('~/server/services/Config', () => ({
 
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('../../../packages/api/src/modelSpecs'),
+  ...jest.requireActual('../../../packages/api/src/agents/time'),
   ...jest.requireActual('../../../packages/api/src/leaf/login/models'),
   contentFilterBlockResponse: jest.requireActual(
     '../../../packages/api/src/middleware/contentFilter',
@@ -475,6 +476,39 @@ describe('buildEndpointOption - defaultParamsEndpoint parsing', () => {
     await buildEndpointOption(req, createRes(), jest.fn());
 
     expect(req.body.endpointOption.promptPrefix).toBe('Help Ada.');
+  });
+
+  it('resolves private date variables from the captured server turn and requested timezone', async () => {
+    mockGetEndpointsConfig.mockResolvedValue({});
+    const req = createReq(
+      {
+        endpoint: EModelEndpoint.assistants,
+        spec: 'guarded-assistant',
+        assistant_id: 'asst_123',
+        clientTimestamp: '2099-01-01T00:00:00',
+        timezone: 'Asia/Singapore',
+      },
+      {
+        modelSpecs: {
+          enforce: false,
+          list: [
+            {
+              name: 'guarded-assistant',
+              preset: {
+                endpoint: EModelEndpoint.assistants,
+                assistant_id: 'asst_123',
+                promptPrefix: 'Today {{current_date}} at {{iso_datetime}}.',
+              },
+            },
+          ],
+        },
+      },
+    );
+    req.turnStartedAt = Date.parse('2024-01-15T18:30:00Z');
+    await buildEndpointOption(req, createRes(), jest.fn());
+    expect(req.body.endpointOption.promptPrefix).toBe(
+      'Today 2024-01-16 (Tuesday) at 2024-01-15T18:30:00.000Z.',
+    );
   });
 
   it('blocks a filtered profile name before a non-agent endpoint is built', async () => {

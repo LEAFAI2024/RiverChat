@@ -16,7 +16,6 @@ import {
   getDefaultParamsEndpoint,
   isAgentsEndpoint,
   parseCompactConvo,
-  replaceSpecialVars,
   isAssistantsEndpoint,
   resolveModelSpecEndpoint,
   isPrivateEmailOpenAISelection,
@@ -169,19 +168,23 @@ export function buildTurn({
 
   let currentMessages: TMessage[] = overrideMessages ?? cachedMessages ?? [];
 
-  if (conversation?.promptPrefix) {
-    conversation.promptPrefix = replaceSpecialVars({
-      text: conversation.promptPrefix,
-      user,
-    });
-  }
-
   const chatProjectId =
     conversationId === Constants.NEW_CONVO
       ? getRouteChatProjectId()
       : (conversation?.chatProjectId ?? null);
-  const conversationForPayload =
-    chatProjectId != null ? { ...(conversation ?? {}), chatProjectId } : (conversation ?? {});
+  const userName = user?.name;
+  const conversationForPayload = {
+    ...(conversation ?? {}),
+    ...(chatProjectId != null ? { chatProjectId } : {}),
+    ...(conversation?.promptPrefix && userName
+      ? {
+          promptPrefix: conversation.promptPrefix.replace(
+            /{{\s*current_user\s*}}/gi,
+            () => userName,
+          ),
+        }
+      : {}),
+  };
 
   // construct the query message
   // this is not a real messageId, it is used as placeholder before real messageId returned

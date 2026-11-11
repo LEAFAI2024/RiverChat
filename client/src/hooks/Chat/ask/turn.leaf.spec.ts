@@ -35,6 +35,19 @@ const input = (provider: string, spec: string | undefined) => ({
   code: { approvalMode: undefined, environmentMode: undefined, workspaces: undefined },
 });
 
+it('preserves time templates for the server without mutating the saved conversation', () => {
+  const request = input('local', undefined);
+  request.conversation.endpoint = EModelEndpoint.openAI;
+  request.user.name = 'Ada';
+  request.conversation.promptPrefix = 'Hello {{current_user}}, today {{current_date}}.';
+  const turn = buildTurn(request);
+  expect(turn.submission.endpointOption.promptPrefix).toBe('Hello Ada, today {{current_date}}.');
+  expect(createPayload(turn.submission).payload.promptPrefix).toBe(
+    'Hello Ada, today {{current_date}}.',
+  );
+  expect(request.conversation.promptPrefix).toBe('Hello {{current_user}}, today {{current_date}}.');
+});
+
 it('continues a LEAF model-spec chat without sending its saved agent as a selection', () => {
   const turn = buildTurn(input('leaf', 'leaf-assistant'));
   const { payload } = createPayload(turn.submission);

@@ -210,6 +210,7 @@ export function resolveModelSpecPromptPrefixVariables<T extends { promptPrefix?:
   parsedBody: T,
   user?: TUser | null,
   now?: string | number | Date,
+  timezone?: string,
 ): T {
   if (typeof parsedBody.promptPrefix !== 'string') {
     return parsedBody;
@@ -221,6 +222,8 @@ export function resolveModelSpecPromptPrefixVariables<T extends { promptPrefix?:
       text: parsedBody.promptPrefix,
       user,
       now,
+      timezone,
+      requireTimezone: true,
     }),
   };
 }
