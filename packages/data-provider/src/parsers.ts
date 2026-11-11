@@ -461,17 +461,17 @@ export function findLastSeparatorIndex(text: string, separators = SEPARATORS): n
 /**
  * Anchors a dayjs instant to the user's IANA timezone when one is supplied,
  * so local-time special vars reflect the user's wall clock rather than the
- * server's. Falls back to the original instant for missing or invalid zones.
+ * server's. Missing or invalid zones cannot establish a user's local date.
  */
-function applyTimezone(value: dayjs.Dayjs, timezone?: string): dayjs.Dayjs {
-  if (!timezone) {
-    return value;
+function applyTimezone(value: dayjs.Dayjs, timezone?: string): dayjs.Dayjs | undefined {
+  if (!timezone || timezone.length > 128 || /^[+-]/.test(timezone)) {
+    return undefined;
   }
   try {
     const zoned = value.tz(timezone);
-    return zoned.isValid() ? zoned : value;
+    return zoned.isValid() ? zoned : undefined;
   } catch {
-    return value;
+    return undefined;
   }
 }
 
@@ -480,27 +480,35 @@ export function replaceSpecialVars({
   user,
   now: inputNow,
   timezone,
+  requireTimezone = false,
 }: {
   text: string;
   user?: t.TUser | null;
   now?: string | number | Date;
   timezone?: string;
+  /** Avoid attributing the server's timezone to the user. */
+  requireTimezone?: boolean;
 }) {
   let result = text;
   if (!result) {
     return result;
   }
 
-  const now = applyTimezone(inputNow != null ? dayjs(inputNow) : dayjs(), timezone);
-  const weekdayName = now.format('dddd');
+  const instant = inputNow != null ? dayjs(inputNow) : dayjs();
+  const now = applyTimezone(instant, timezone) ?? (requireTimezone ? undefined : instant);
+  const weekdayName = now?.format('dddd');
 
-  const currentDate = now.format('YYYY-MM-DD');
-  result = result.replace(/{{\s*current_date\s*}}/gi, `${currentDate} (${weekdayName})`);
+  const currentDate = now
+    ? `${now.format('YYYY-MM-DD')} (${weekdayName})`
+    : 'unknown (user timezone unavailable)';
+  result = result.replace(/{{\s*current_date\s*}}/gi, currentDate);
 
-  const currentDatetime = now.format('YYYY-MM-DD HH:mm:ss Z');
-  result = result.replace(/{{\s*current_datetime\s*}}/gi, `${currentDatetime} (${weekdayName})`);
+  const currentDatetime = now
+    ? `${now.format('YYYY-MM-DD HH:mm:ss Z')} (${weekdayName})`
+    : 'unknown (user timezone unavailable)';
+  result = result.replace(/{{\s*current_datetime\s*}}/gi, currentDatetime);
 
-  const isoDatetime = now.toISOString();
+  const isoDatetime = instant.toISOString();
   result = result.replace(/{{\s*iso_datetime\s*}}/gi, isoDatetime);
 
   if (user && user.name) {

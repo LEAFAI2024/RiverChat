@@ -44,14 +44,16 @@ describe('replaceSpecialVars timezone handling', () => {
     expect(result).toBe('2024-01-15T18:30:00.000Z');
   });
 
-  test('falls back to the un-zoned anchor when the timezone is invalid', () => {
+  test('reports an unknown local date for an invalid timezone and retains the UTC instant', () => {
     const withInvalid = replaceSpecialVars({
-      text: '{{current_datetime}}',
+      text: '{{current_date}} | {{current_datetime}} | {{iso_datetime}}',
       now: anchor,
       timezone: 'Not/AZone',
+      requireTimezone: true,
     });
-    const withNone = replaceSpecialVars({ text: '{{current_datetime}}', now: anchor });
-    expect(withInvalid).toBe(withNone);
+    expect(withInvalid).toBe(
+      'unknown (user timezone unavailable) | unknown (user timezone unavailable) | 2024-01-15T18:30:00.000Z',
+    );
   });
 
   test('ignores an empty timezone string', () => {
@@ -59,8 +61,14 @@ describe('replaceSpecialVars timezone handling', () => {
       text: '{{current_datetime}}',
       now: anchor,
       timezone: '',
+      requireTimezone: true,
     });
-    const withNone = replaceSpecialVars({ text: '{{current_datetime}}', now: anchor });
+    const withNone = replaceSpecialVars({
+      text: '{{current_datetime}}',
+      now: anchor,
+      requireTimezone: true,
+    });
     expect(withEmpty).toBe(withNone);
+    expect(withNone).toBe('unknown (user timezone unavailable)');
   });
 });
