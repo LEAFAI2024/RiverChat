@@ -244,6 +244,15 @@ describe('MessagesView pending steers', () => {
     expect(mockProgressiveAnchorBottom).toBe(true);
   });
 
+  it('keeps one vertical scroll container for the message pane', () => {
+    const { container } = render(
+      <MessagesView messagesTree={messageTree} messages={messageTree} />,
+    );
+
+    expect(container.querySelectorAll('.overflow-y-auto')).toHaveLength(1);
+    expect(container.querySelector('[data-message-scroll-anchor]')).toHaveClass('overflow-y-auto');
+  });
+
   it('loads older pages when the reader scrolls toward the history boundary, not during initial layout', () => {
     const loadOlder = jest.fn(() => true);
     render(

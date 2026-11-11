@@ -140,6 +140,7 @@ function MessagesViewContent({
   );
   const loadOlder = useCallback(() => loadPage('older'), [loadPage]);
   const loadNewer = useCallback(() => loadPage('newer'), [loadPage]);
+  const loadLatest = olderMessages?.loadLatest;
 
   useLayoutEffect(() => {
     const pending = pendingPage.current;
@@ -190,13 +191,12 @@ function MessagesViewContent({
       latestWanted.current = true;
       if (explicit) explicitLatestRetry.current = true;
       const intent = readerScrollIntentVersionRef.current;
-      if (!olderMessages?.loadLatest?.(() => readerScrollIntentVersionRef.current === intent))
-        return false;
+      if (!loadLatest?.(() => readerScrollIntentVersionRef.current === intent)) return false;
       latestFollowRef.current = intent;
       explicitLatestRetry.current = false;
       return true;
     },
-    [olderMessages?.loadLatest],
+    [loadLatest],
   );
 
   useEffect(() => {
@@ -340,15 +340,14 @@ function MessagesViewContent({
         (event.key === ' ' && !event.shiftKey);
       if (!upward && !downward) return;
       recordReaderScrollIntent(upward ? -1 : 1);
-      if (upward)
-        loadOlderFromInput(
-          event.key === 'Home'
-            ? Infinity
-            : event.key === 'ArrowUp'
-              ? 40
-              : (scrollableRef.current?.clientHeight ?? 0),
-        );
-      else loadNewerFromInput();
+      if (upward) {
+        let distance = scrollableRef.current?.clientHeight ?? 0;
+        if (event.key === 'Home') distance = Infinity;
+        else if (event.key === 'ArrowUp') distance = 40;
+        loadOlderFromInput(distance);
+      } else {
+        loadNewerFromInput();
+      }
     },
     [recordReaderScrollIntent, loadOlderFromInput, loadNewerFromInput, scrollableRef],
   );
@@ -464,7 +463,7 @@ function MessagesViewContent({
   const overlayConversationId = conversationId ?? Constants.NEW_CONVO;
   return (
     <>
-      <div className="relative flex-1 overflow-hidden overflow-y-auto">
+      <div className="relative flex-1 overflow-hidden">
         <div className="relative h-full">
           {/* Progressive mounting pins a row itself; disable native anchoring to avoid double correction. */}
           <div
@@ -510,14 +509,14 @@ function MessagesViewContent({
               } as CSSProperties
             }
           >
-            <div ref={contentRef} className="flex flex-col pb-9 pt-14">
+            <div ref={contentRef} className="flex flex-col pt-14 pb-9">
               {(olderMessages?.isLoadingOlder ||
                 olderMessages?.isLoadingNewer ||
                 olderMessages?.isLoadingLatest ||
                 olderMessages?.loadOlderError ||
                 olderMessages?.loadNewerError ||
                 olderMessages?.loadLatestError) && (
-                <div className="absolute left-1/2 top-16 z-20 flex -translate-x-1/2 flex-col items-center gap-2">
+                <div className="absolute top-16 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-2">
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     {olderMessages.loadOlderError && (
                       <Button
