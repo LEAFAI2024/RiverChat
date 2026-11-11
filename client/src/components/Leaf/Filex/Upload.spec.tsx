@@ -3,7 +3,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import Upload from './Upload';
 
-jest.mock('~/hooks', () => ({ useLocalize: () => (key) => key }));
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key, values) => {
+    if (key === 'com_ui_filex_upload_destination_display') return `Folder: ${values.name}`;
+    if (key === 'com_ui_filex_upload_limit_display') return `Max file size: ${values.size}`;
+    if (key === 'com_ui_filex_upload_file_size_display') return values.size;
+    if (key === 'com_ui_filex_upload_selected_count_one') return `${values.count} file selected`;
+    if (key === 'com_ui_filex_upload_selected_count_other') return `${values.count} files selected`;
+    return key;
+  },
+}));
 const session = {
   resourceId: 'company:1',
   groupId: '764',
@@ -17,7 +26,7 @@ const receipt = (file) => ({
   size: file.size,
   sha256: 'a'.repeat(64),
 });
-function mount(selected = files) {
+function mount(selected = files, maxUploadBytes = 100) {
   const refresh = jest.fn();
   const page = render(
     <QueryClientProvider
@@ -34,7 +43,7 @@ function mount(selected = files) {
         userId="employee"
         projectId="764"
         session={session}
-        maxUploadBytes={100}
+        maxUploadBytes={maxUploadBytes}
         onRefresh={refresh}
       />
     </QueryClientProvider>,
@@ -75,6 +84,14 @@ it('offers a mobile camera input that accepts multiple images', () => {
   const click = jest.spyOn(cameraInput, 'click');
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_filex_upload_take_photo' }));
   expect(click).toHaveBeenCalledTimes(1);
+});
+
+it('shows a clear selected state and the backend-provided size limit in readable units', () => {
+  mount(files, 10_485_760);
+
+  expect(screen.getByText('Max file size: 10 MB')).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('2 files selected');
+  expect(screen.getByText('3 B')).toBeInTheDocument();
 });
 
 it('selects a nested folder drop in the upload dialog without starting the upload', async () => {
@@ -121,7 +138,7 @@ it('selects a nested folder drop in the upload dialog without starting the uploa
   expect(within(selectedList).getByText('Inspection/photo.png')).toBeInTheDocument();
   expect(upload).not.toHaveBeenCalled();
   t.submit();
-  await screen.findByText('com_ui_filex_upload_confirmed');
+  await screen.findByText('com_ui_filex_upload_success');
   expect(upload).toHaveBeenCalledWith(
     '764',
     'company:1',
@@ -138,7 +155,14 @@ it('uploads selected files sequentially and confirms every server receipt', asyn
     .mockResolvedValueOnce(receipt(files[1]));
   const t = mount();
   t.submit();
-  await screen.findByText('com_ui_filex_upload_confirmed');
+  await screen.findByText('com_ui_filex_upload_success');
+  const dialog = screen.getByRole('dialog', { name: 'com_ui_filex_upload' });
+  expect(within(dialog).getByRole('status')).toHaveTextContent('com_ui_filex_upload_success');
+  expect(within(dialog).queryByText('com_ui_filex_upload_file_confirmed')).not.toBeInTheDocument();
+  expect(
+    within(dialog).queryByRole('button', { name: 'com_ui_filex_upload' }),
+  ).not.toBeInTheDocument();
+  expect(within(dialog).queryByText('com_ui_filex_upload_confirmed_count')).not.toBeInTheDocument();
   expect(upload.mock.calls.map((call) => call[2].name)).toEqual(['evidence.txt', 'photo.png']);
   expect(upload).toHaveBeenNthCalledWith(
     1,
@@ -174,7 +198,7 @@ it('keeps confirmed files visible and stops after a partial upload failure', asy
   ).toBeInTheDocument();
   expect(upload).toHaveBeenCalledTimes(2);
   expect(t.refresh).toHaveBeenCalledTimes(1);
-  expect(screen.queryByText('com_ui_filex_upload_confirmed')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_filex_upload_success')).not.toBeInTheDocument();
 });
 
 it('refreshes after a mismatched receipt without treating it as success', async () => {
@@ -233,7 +257,7 @@ it('ignores a repeated selection of the same file', async () => {
   ).toBeEnabled();
   const upload = jest.spyOn(dataService, 'uploadFilexFile').mockResolvedValue(receipt(file));
   t.submit();
-  await screen.findByText('com_ui_filex_upload_confirmed');
+  await screen.findByText('com_ui_filex_upload_success');
   expect(upload).toHaveBeenCalledTimes(1);
 });
 
@@ -281,7 +305,7 @@ it('aborts the active file on Stop and marks its outcome unconfirmed', async () 
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_filex_upload_stop' }));
   await waitFor(() => expect(signal?.aborted).toBe(true));
   await screen.findByText('com_ui_filex_upload_unconfirmed');
-  expect(screen.queryByText('com_ui_filex_upload_confirmed')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_filex_upload_success')).not.toBeInTheDocument();
 });
 
 it('aborts the active transfer when leaving the workspace', async () => {
@@ -333,7 +357,7 @@ it('preserves folder paths when uploading a selected directory', async () => {
   fireEvent.change(folderInput, { target: { files: [file] } });
   expect(screen.getByText(/Inspection\/photos\/evidence\.png/)).toBeInTheDocument();
   t.submit();
-  await screen.findByText('com_ui_filex_upload_confirmed');
+  await screen.findByText('com_ui_filex_upload_success');
   expect(upload).toHaveBeenCalledWith(
     '764',
     'company:1',

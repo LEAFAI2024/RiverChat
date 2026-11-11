@@ -23,6 +23,18 @@ function pathKey(path: string): string {
   return path.toLocaleLowerCase('en');
 }
 
+function formatUploadSize(bytes: number): string {
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const formatted = Number.isInteger(value) ? `${value}` : value.toFixed(1).replace(/\.0$/, '');
+  return `${formatted} ${units[unit]}`;
+}
+
 async function hasSameContents(first: File, second: File): Promise<boolean> {
   if (
     first.size !== second.size ||
@@ -258,6 +270,17 @@ export default function Upload({
     (item) => !confirmedFiles.some((path) => pathKey(path) === pathKey(item.relativePath)),
   );
   const hasUnsafePath = files.some(({ relativePath }) => !isSafeRelativePath(relativePath));
+  const uploadComplete =
+    upload.isSuccess && !stopped && files.length > 0 && confirmedFiles.length === files.length;
+  const selectionValid =
+    files.length > 0 &&
+    !tooLarge &&
+    !hasUnsafePath &&
+    !duplicatePaths &&
+    !checkingSelection &&
+    !files.some(({ relativePath }) =>
+      uncertainFiles.some((path) => pathKey(path) === pathKey(relativePath)),
+    );
   const handleDialogDrop = (event: DragEvent<HTMLDivElement>) => {
     if (!Array.from(event.dataTransfer.types).includes('Files')) return;
     event.preventDefault();
@@ -296,201 +319,242 @@ export default function Upload({
       </div>
       <OGDialogContent
         showCloseButton={false}
-        aria-describedby="filex-upload-destination"
+        aria-describedby={uploadComplete ? 'filex-upload-complete' : 'filex-upload-destination'}
         className="w-11/12 max-w-lg p-5"
       >
         <OGDialogHeader>
           <OGDialogTitle>{localize('com_ui_filex_upload')}</OGDialogTitle>
         </OGDialogHeader>
-        <p id="filex-upload-destination">
-          {localize('com_ui_filex_upload_destination')}: {session.displayName}
-        </p>
-        <p>{localize('com_ui_filex_upload_limit', { bytes: maxUploadBytes.toLocaleString() })}</p>
-        <p>{localize('com_ui_filex_upload_folder_note')}</p>
-        <div
-          className="border-border-light rounded-lg border border-dashed p-3"
-          onDragOver={(event) => {
-            if (!Array.from(event.dataTransfer.types).includes('Files')) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = 'copy';
-          }}
-          onDrop={handleDialogDrop}
-        >
-          <p>{localize('com_ui_filex_drop_files')}</p>
-          {readingDrop && <p role="status">{localize('com_ui_filex_drop_reading')}</p>}
-          {dropError && <Alert variant="error">{localize('com_ui_filex_drop_failed')}</Alert>}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            disabled={upload.isLoading}
-            onClick={() => filesInput.current?.click()}
-          >
-            {localize('com_ui_filex_upload_choose_files')}
-          </Button>
-          <Button
-            variant="outline"
-            disabled={upload.isLoading}
-            onClick={() => folderInput.current?.click()}
-          >
-            {localize('com_ui_filex_upload_choose_folder')}
-          </Button>
-          <Button
-            variant="outline"
-            className="md:hidden"
-            disabled={upload.isLoading}
-            onClick={() => cameraInput.current?.click()}
-          >
-            <Camera aria-hidden="true" className="mr-2 size-4" />
-            {localize('com_ui_filex_upload_take_photo')}
-          </Button>
-          <input
-            ref={filesInput}
-            className="sr-only"
-            aria-label={localize('com_ui_filex_upload_choose_files')}
-            type="file"
-            multiple
-            disabled={upload.isLoading}
-            onChange={(event) => {
-              const selected = Array.from(event.target.files ?? []).map((file) => ({
-                file,
-                relativePath: file.name,
-              }));
-              event.target.value = '';
-              acceptSelection(selected);
-            }}
-          />
-          <input
-            ref={folderInput}
-            className="sr-only"
-            aria-label={localize('com_ui_filex_upload_choose_folder')}
-            type="file"
-            multiple
-            {...{ webkitdirectory: '', directory: '' }}
-            disabled={upload.isLoading}
-            onChange={(event) => {
-              const selected = Array.from(event.target.files ?? []).map((file) => ({
-                file,
-                relativePath:
-                  (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
-              }));
-              event.target.value = '';
-              acceptSelection(selected);
-            }}
-          />
-          <input
-            ref={cameraInput}
-            className="sr-only"
-            aria-label={localize('com_ui_filex_upload_take_photo')}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            multiple
-            disabled={upload.isLoading}
-            onChange={(event) => {
-              const selected = Array.from(event.target.files ?? []).map((file) => ({
-                file,
-                relativePath: file.name,
-              }));
-              event.target.value = '';
-              acceptSelection(selected);
-            }}
-          />
-        </div>
-        {files.length > 0 && (
-          <ul aria-label={localize('com_ui_filex_upload_selected')}>
-            {files.map(({ id, file, relativePath }) => (
-              <li key={id}>
-                <p>{relativePath}</p>
-                <p className="text-text-secondary text-sm">
-                  {localize('com_ui_filex_upload_file_size', {
-                    bytes: file.size.toLocaleString(),
-                  })}
-                </p>
-                {confirmedFiles.some((path) => pathKey(path) === pathKey(relativePath)) && (
-                  <p className="text-text-secondary text-sm">
-                    {localize('com_ui_filex_upload_file_confirmed')}
-                  </p>
-                )}
-                {uncertainFiles.some((path) => pathKey(path) === pathKey(relativePath)) && (
-                  <p className="text-text-secondary text-sm">
-                    {localize('com_ui_filex_upload_file_uncertain')}
-                  </p>
-                )}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={upload.isLoading}
-                  aria-label={localize('com_ui_filex_upload_remove', { name: relativePath })}
-                  onClick={() => {
-                    selectedFiles.current = selectedFiles.current.filter((item) => item.id !== id);
-                    setFiles(selectedFiles.current);
-                    setConfirmedFiles((current) => current.filter((path) => path !== relativePath));
-                    setUncertainFiles((current) => current.filter((path) => path !== relativePath));
-                    upload.reset();
-                  }}
-                >
-                  {localize('com_ui_filex_upload_remove', { name: relativePath })}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {checkingSelection && (
-          <p role="status">{localize('com_ui_filex_upload_checking_selection')}</p>
-        )}
-        {tooLarge && <Alert variant="error">{localize('com_ui_filex_upload_too_large')}</Alert>}
-        {hasUnsafePath && (
-          <Alert variant="error">{localize('com_ui_filex_upload_invalid_path')}</Alert>
-        )}
-        {duplicatePaths && (
-          <Alert variant="error">{localize('com_ui_filex_upload_duplicate_names')}</Alert>
-        )}
-        {confirmedFiles.length > 0 && (
-          <div role="status">
-            <p>
-              {localize('com_ui_filex_upload_confirmed_count', { count: confirmedFiles.length })}
-            </p>
-            <ul>
+        {uploadComplete ? (
+          <>
+            <Alert id="filex-upload-complete" variant="success" role="status" size="roomy">
+              <span className="font-semibold">{localize('com_ui_filex_upload_success')}</span>
+            </Alert>
+            <ul className="space-y-2" aria-label={localize('com_ui_filex_upload_selected')}>
               {confirmedFiles.map((path) => (
-                <li key={path}>{path}</li>
+                <li className="border-border-light rounded-lg border p-3 break-words" key={path}>
+                  {path}
+                </li>
               ))}
             </ul>
-          </div>
-        )}
-        {upload.isLoading && <p role="status">{localize('com_ui_filex_upload_busy')}</p>}
-        {upload.isSuccess && !stopped && confirmedFiles.length === files.length && (
-          <p role="status">{localize('com_ui_filex_upload_confirmed')}</p>
-        )}
-        {(upload.isError || stopped) && (
-          <Alert variant="error">{localize('com_ui_filex_upload_unconfirmed')}</Alert>
+          </>
+        ) : (
+          <>
+            <p id="filex-upload-destination">
+              {localize('com_ui_filex_upload_destination_display', { name: session.displayName })}
+            </p>
+            <p>
+              {localize('com_ui_filex_upload_limit_display', {
+                size: formatUploadSize(maxUploadBytes),
+              })}
+            </p>
+            <div
+              className="border-border-light rounded-lg border border-dashed p-3"
+              onDragOver={(event) => {
+                if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = 'copy';
+              }}
+              onDrop={handleDialogDrop}
+            >
+              <p>{localize('com_ui_filex_drop_files')}</p>
+              {readingDrop && <p role="status">{localize('com_ui_filex_drop_reading')}</p>}
+              {dropError && <Alert variant="error">{localize('com_ui_filex_drop_failed')}</Alert>}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                disabled={upload.isLoading}
+                onClick={() => filesInput.current?.click()}
+              >
+                {localize('com_ui_filex_upload_choose_files')}
+              </Button>
+              <Button
+                variant="outline"
+                disabled={upload.isLoading}
+                onClick={() => folderInput.current?.click()}
+              >
+                {localize('com_ui_filex_upload_choose_folder')}
+              </Button>
+              <Button
+                variant="outline"
+                className="md:hidden"
+                disabled={upload.isLoading}
+                onClick={() => cameraInput.current?.click()}
+              >
+                <Camera aria-hidden="true" className="mr-2 size-4" />
+                {localize('com_ui_filex_upload_take_photo')}
+              </Button>
+              <input
+                ref={filesInput}
+                className="sr-only"
+                aria-label={localize('com_ui_filex_upload_choose_files')}
+                type="file"
+                multiple
+                disabled={upload.isLoading}
+                onChange={(event) => {
+                  const selected = Array.from(event.target.files ?? []).map((file) => ({
+                    file,
+                    relativePath: file.name,
+                  }));
+                  event.target.value = '';
+                  acceptSelection(selected);
+                }}
+              />
+              <input
+                ref={folderInput}
+                className="sr-only"
+                aria-label={localize('com_ui_filex_upload_choose_folder')}
+                type="file"
+                multiple
+                {...{ webkitdirectory: '', directory: '' }}
+                disabled={upload.isLoading}
+                onChange={(event) => {
+                  const selected = Array.from(event.target.files ?? []).map((file) => ({
+                    file,
+                    relativePath:
+                      (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
+                      file.name,
+                  }));
+                  event.target.value = '';
+                  acceptSelection(selected);
+                }}
+              />
+              <input
+                ref={cameraInput}
+                className="sr-only"
+                aria-label={localize('com_ui_filex_upload_take_photo')}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                multiple
+                disabled={upload.isLoading}
+                onChange={(event) => {
+                  const selected = Array.from(event.target.files ?? []).map((file) => ({
+                    file,
+                    relativePath: file.name,
+                  }));
+                  event.target.value = '';
+                  acceptSelection(selected);
+                }}
+              />
+            </div>
+            {selectionValid && !upload.isLoading && !upload.isError && !stopped && (
+              <Alert variant="success" role="status">
+                {localize(
+                  files.length === 1
+                    ? 'com_ui_filex_upload_selected_count_one'
+                    : 'com_ui_filex_upload_selected_count_other',
+                  { count: files.length },
+                )}
+              </Alert>
+            )}
+            {files.length > 0 && (
+              <ul className="space-y-2" aria-label={localize('com_ui_filex_upload_selected')}>
+                {files.map(({ id, file, relativePath }) => {
+                  const confirmed = confirmedFiles.some(
+                    (path) => pathKey(path) === pathKey(relativePath),
+                  );
+                  const uncertain = uncertainFiles.some(
+                    (path) => pathKey(path) === pathKey(relativePath),
+                  );
+                  return (
+                    <li
+                      className="border-border-light flex items-start justify-between gap-3 rounded-lg border p-3"
+                      key={id}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium break-words">{relativePath}</p>
+                        <p className="text-text-secondary text-sm">
+                          {localize('com_ui_filex_upload_file_size_display', {
+                            size: formatUploadSize(file.size),
+                          })}
+                        </p>
+                        {confirmed && (
+                          <p className="text-status-success text-sm">
+                            {localize('com_ui_filex_upload_file_confirmed')}
+                          </p>
+                        )}
+                        {uncertain && (
+                          <p className="text-status-error text-sm">
+                            {localize('com_ui_filex_upload_file_uncertain')}
+                          </p>
+                        )}
+                      </div>
+                      {!confirmed && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={upload.isLoading}
+                          aria-label={localize('com_ui_filex_upload_remove', {
+                            name: relativePath,
+                          })}
+                          onClick={() => {
+                            selectedFiles.current = selectedFiles.current.filter(
+                              (item) => item.id !== id,
+                            );
+                            setFiles(selectedFiles.current);
+                            setConfirmedFiles((current) =>
+                              current.filter((path) => path !== relativePath),
+                            );
+                            setUncertainFiles((current) =>
+                              current.filter((path) => path !== relativePath),
+                            );
+                            upload.reset();
+                          }}
+                        >
+                          {localize('com_ui_filex_upload_remove_button')}
+                        </Button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {checkingSelection && (
+              <p role="status">{localize('com_ui_filex_upload_checking_selection')}</p>
+            )}
+            {tooLarge && <Alert variant="error">{localize('com_ui_filex_upload_too_large')}</Alert>}
+            {hasUnsafePath && (
+              <Alert variant="error">{localize('com_ui_filex_upload_invalid_path')}</Alert>
+            )}
+            {duplicatePaths && (
+              <Alert variant="error">{localize('com_ui_filex_upload_duplicate_names')}</Alert>
+            )}
+            {upload.isLoading && <p role="status">{localize('com_ui_filex_upload_busy')}</p>}
+            {(upload.isError || stopped) && (
+              <Alert variant="error">{localize('com_ui_filex_upload_unconfirmed')}</Alert>
+            )}
+          </>
         )}
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={close}>
             {localize(upload.isLoading ? 'com_ui_filex_upload_stop' : 'com_ui_close')}
           </Button>
-          <Button
-            disabled={
-              pendingFiles.length === 0 ||
-              tooLarge ||
-              hasUnsafePath ||
-              duplicatePaths ||
-              checkingSelection ||
-              upload.isLoading ||
-              uncertainFiles.some((path) =>
-                pendingFiles.some((item) => pathKey(item.relativePath) === pathKey(path)),
-              )
-            }
-            onClick={() => {
-              if (pendingFiles.length > 0) {
-                setStopped(false);
-                controller.current = new AbortController();
-                upload.mutate(pendingFiles);
+          {!uploadComplete && (
+            <Button
+              disabled={
+                pendingFiles.length === 0 ||
+                tooLarge ||
+                hasUnsafePath ||
+                duplicatePaths ||
+                checkingSelection ||
+                upload.isLoading ||
+                uncertainFiles.some((path) =>
+                  pendingFiles.some((item) => pathKey(item.relativePath) === pathKey(path)),
+                )
               }
-            }}
-          >
-            {localize('com_ui_filex_upload')}
-          </Button>
+              onClick={() => {
+                if (pendingFiles.length > 0) {
+                  setStopped(false);
+                  controller.current = new AbortController();
+                  upload.mutate(pendingFiles);
+                }
+              }}
+            >
+              {localize('com_ui_filex_upload')}
+            </Button>
+          )}
         </div>
       </OGDialogContent>
     </OGDialog>
