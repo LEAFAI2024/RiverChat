@@ -71,7 +71,9 @@ jest.mock('../Landing', () => ({ __esModule: true, default: () => <div data-test
 jest.mock('../Messages/MessagesView', () => ({
   __esModule: true,
   default: ({ messagesTree }: { messagesTree: Array<{ messageId: string }> | null }) => (
-    <div data-testid="messages-view" data-message-count={messagesTree?.length ?? 0} />
+    <div data-testid="messages-view" data-message-count={messagesTree?.length ?? 0}>
+      <div className="overflow-y-auto" data-message-scroll-anchor />
+    </div>
   ),
 }));
 jest.mock('~/components/Lia', () => ({ __esModule: true, default: () => null }));
@@ -463,6 +465,23 @@ describe('ChatView composer overlay stacking', () => {
 
     expect(composerColumn).toHaveClass('[view-transition-name:chat-form]');
     expect(composerColumn).toHaveClass('relative', 'z-10');
+  });
+});
+
+describe('ChatView scroll ownership', () => {
+  test('does not make a non-landing chat pane an additional scroll container', () => {
+    mockParams.mockReturnValue({ conversationId: 'convo-1' });
+    mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'Conversation' });
+    const message = { messageId: 'message-1', parentMessageId: null } as TMessage;
+    const { container } = render(
+      <ChatView messagesQuery={{ data: [message], isLoading: false, isFetching: false }} />,
+    );
+
+    const chatPane = container.querySelector('[data-chat-pane="0"]');
+    expect(chatPane).toHaveClass('overflow-hidden');
+    expect(chatPane).not.toHaveClass('overflow-y-auto');
+    expect(chatPane?.querySelectorAll('.overflow-y-auto')).toHaveLength(1);
+    expect(chatPane?.querySelector('[data-message-scroll-anchor]')).toBeInTheDocument();
   });
 });
 

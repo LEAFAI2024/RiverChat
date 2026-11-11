@@ -352,7 +352,7 @@ function ChatView({
                                it the composer lands 4px right of where a conversation
                                puts it and slides sideways on the way in. */
                                       'scrollbar-gutter-spacer flex-1 items-center justify-end sm:justify-center'
-                                    : 'overflow-y-auto',
+                                    : 'overflow-hidden',
                                   !isLandingPage && chatProjectId && 'pt-9',
                                 )}
                               >
