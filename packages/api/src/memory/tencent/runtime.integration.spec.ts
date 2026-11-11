@@ -132,46 +132,31 @@ it('queues durable source references, delivers once, and survives a new runtime 
   expect(second.remote.capture).toHaveBeenCalledTimes(1);
 });
 
-it.each([false, true])(
-  'distinguishes private Email capture rejection before and after send (%s)',
-  async (duringSend) => {
-    const { runtime, remote } = setup();
-    expect(await runtime.capture(refs)).toMatchObject({ status: 'queued' });
-    const protect = async () => {
-      await mongoose.models.Conversation.updateOne(
-        { user: identity.userId, conversationId: refs.conversationId },
-        { $set: { privateEmailProtected: true } },
-      );
-    };
-    if (duringSend) jest.mocked(remote.capture).mockImplementation(protect);
-    else await protect();
+it('does not capture a conversation already marked private for Email', async () => {
+  const { runtime, remote } = setup();
+  expect(await runtime.capture(refs)).toMatchObject({ status: 'queued' });
+  const result = await mongoose.models.Conversation.collection.updateOne(
+    { user: identity.userId, conversationId: refs.conversationId },
+    { $set: { privateEmailProtected: true } },
+  );
+  expect(result.matchedCount).toBe(1);
+  expect(
+    await mongoose.models.Conversation.findOne({ conversationId: refs.conversationId })
+      .select('+privateEmailProtected')
+      .lean(),
+  ).toMatchObject({ privateEmailProtected: true });
 
-    if (duringSend) {
-      await expect(runtime.drain()).rejects.toMatchObject({ code: 'MEMORY_SOURCE_PRIVATE_EMAIL' });
-    } else {
-      expect(await runtime.drain()).toEqual({ delivered: 0, failed: 1 });
-    }
-    expect(remote.capture).toHaveBeenCalledTimes(duringSend ? 1 : 0);
-    const stored = await mongoose.models.MemoryCoreCapture.findOne({
-      conversationId: refs.conversationId,
-    }).lean();
-    expect(stored).toMatchObject({
-      state: 'failed',
-      errorCode: duringSend
-        ? 'MEMORY_SOURCE_PRIVATE_EMAIL'
-        : 'MEMORY_SOURCE_PRIVATE_EMAIL_NOT_SENT',
-    });
-    if (duringSend) {
-      expect(await runtime.recall('Bangkok', (text) => text.length)).toMatchObject({
-        status: 'unavailable',
-        code: 'MEMORY_SOURCE_PRIVATE_EMAIL',
-      });
-      expect(remote.search).not.toHaveBeenCalled();
-    } else {
-      expect(await runtime.drain()).toEqual({ delivered: 0, failed: 0 });
-    }
-  },
-);
+  expect(await runtime.drain()).toEqual({ delivered: 0, failed: 1 });
+  expect(remote.capture).not.toHaveBeenCalled();
+  const stored = await mongoose.models.MemoryCoreCapture.findOne({
+    conversationId: refs.conversationId,
+  }).lean();
+  expect(stored).toMatchObject({
+    state: 'failed',
+    errorCode: 'MEMORY_SOURCE_PRIVATE_EMAIL_NOT_SENT',
+  });
+  expect(await runtime.drain()).toEqual({ delivered: 0, failed: 0 });
+});
 
 it('preserves the total turn allowance across concurrent calls and recreated resume runtimes', async () => {
   const first = setup();
@@ -223,18 +208,88 @@ it('blocks historical retrieval after an authoritative source is deleted', async
   expect(remote.search).not.toHaveBeenCalled();
 });
 
-it('keeps failed network delivery retryable without claiming it was delivered', async () => {
+it('keeps a capture retryable when the upstream health gate rejects before send', async () => {
   const { runtime, repository, remote } = setup();
   await runtime.capture(refs);
-  jest.mocked(remote.capture).mockRejectedValue(new TencentMemoryError('MEMORY_TIMEOUT'));
+  jest.mocked(remote.capture).mockRejectedValue(new TencentMemoryError('MEMORY_SERVICE_NOT_READY'));
   expect(await runtime.drain()).toEqual({ delivered: 0, failed: 1 });
   const owner = { ...identity, deploymentId: config.serviceId };
   const { generation } = await repository.getOrCreateMemoryCoreOwner(owner);
   const [capture] = await repository.listMemoryCoreCaptures({ owner, generation, limit: 5 });
-  expect(capture).toMatchObject({ state: 'failed', errorCode: 'MEMORY_TIMEOUT', attempts: 1 });
+  expect(capture).toMatchObject({
+    state: 'failed',
+    errorCode: 'MEMORY_SERVICE_NOT_READY',
+    attempts: 1,
+  });
   expect(capture.retryAt).toBeInstanceOf(Date);
   expect(await runtime.drain()).toEqual({ delivered: 0, failed: 0 });
   expect(remote.capture).toHaveBeenCalledTimes(1);
+});
+
+it('does not automatically retry an ambiguous network timeout after capture starts', async () => {
+  const { runtime, repository, remote } = setup();
+  await runtime.capture(refs);
+  jest.mocked(remote.capture).mockRejectedValue(new TencentMemoryError('MEMORY_TIMEOUT'));
+
+  expect(await runtime.drain()).toEqual({ delivered: 0, failed: 1 });
+  const owner = { ...identity, deploymentId: config.serviceId };
+  const { generation } = await repository.getOrCreateMemoryCoreOwner(owner);
+  const [capture] = await repository.listMemoryCoreCaptures({ owner, generation, limit: 5 });
+  expect(capture).toMatchObject({
+    state: 'unknown',
+    errorCode: 'MEMORY_CAPTURE_OUTCOME_UNKNOWN',
+    attempts: 1,
+  });
+  expect(capture.retryAt).toBeUndefined();
+  expect(await runtime.drain()).toEqual({ delivered: 0, failed: 0 });
+  expect(remote.capture).toHaveBeenCalledTimes(1);
+});
+
+it('does not automatically retry a capture whose source lock is lost during send', async () => {
+  const { runtime, repository, remote } = setup();
+  let sendAttempts = 0;
+  let activeLockController: AbortController | undefined;
+  jest.spyOn(repository, 'withMemoryCoreSourceLock').mockImplementation(async ({ operation }) => {
+    const controller = new AbortController();
+    activeLockController = controller;
+    return operation(async () => undefined, controller.signal);
+  });
+  await runtime.capture(refs);
+  jest.mocked(remote.capture).mockImplementation(async ({ signal }) => {
+    sendAttempts++;
+    if (sendAttempts === 1) {
+      // Simulate lock loss while the network request is in flight.
+      expect(signal?.aborted).toBe(false);
+      activeLockController?.abort(new Error('PRIVATE_EMAIL_MEMORY_LOCK_LOST'));
+      expect(signal?.aborted).toBe(true);
+      throw new TencentMemoryError('MEMORY_TIMEOUT');
+    }
+    return { acceptedIds: [refs.responseMessageId] };
+  });
+
+  expect(await runtime.drain()).toEqual({ delivered: 0, failed: 1 });
+  const owner = { ...identity, deploymentId: config.serviceId };
+  const { generation } = await repository.getOrCreateMemoryCoreOwner(owner);
+  const [capture] = await repository.listMemoryCoreCaptures({ owner, generation, limit: 5 });
+  expect(capture).toMatchObject({
+    state: 'unknown',
+    errorCode: 'MEMORY_CAPTURE_OUTCOME_UNKNOWN',
+    attempts: 1,
+  });
+  expect(capture.retryAt).toBeUndefined();
+  expect(await runtime.drain()).toEqual({ delivered: 0, failed: 0 });
+  expect(remote.capture).toHaveBeenCalledTimes(1);
+  expect(
+    await repository.reconcileMemoryCoreCapture({
+      owner,
+      generation,
+      captureId: capture.id,
+      resolution: 'confirmed_not_accepted',
+      reconciliationRef: 'synthetic-provider-reconciliation',
+    }),
+  ).toBe(true);
+  expect(await runtime.drain()).toEqual({ delivered: 1, failed: 0 });
+  expect(remote.capture).toHaveBeenCalledTimes(2);
 });
 
 it('does not send a completed turn whose source became unfinished before delivery', async () => {

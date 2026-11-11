@@ -12,6 +12,7 @@ import type {
 } from '~/types/memorycore';
 import { createMemoryCoreCaptureModel, createMemoryCoreOwnerModel } from '~/models/memorycore';
 import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
+import { withPrivateEmailMemoryLock } from './privateEmailMemoryLock';
 import { createMemoryCoreBudgetModel } from '~/models/memorycore';
 
 interface SourceRow {
@@ -136,6 +137,8 @@ export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): Me
       ...(row.leaseExpiresAt === undefined ? {} : { leaseExpiresAt: row.leaseExpiresAt }),
       ...(row.retryAt === undefined ? {} : { retryAt: row.retryAt }),
       ...(row.errorCode === undefined ? {} : { errorCode: row.errorCode }),
+      ...(row.reconciledAt === undefined ? {} : { reconciledAt: row.reconciledAt }),
+      ...(row.reconciliationRef === undefined ? {} : { reconciliationRef: row.reconciliationRef }),
     };
   }
 
@@ -384,6 +387,15 @@ export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): Me
   }
 
   return {
+    async withMemoryCoreSourceLock({ owner, conversationId, operation }) {
+      ownerPredicate(owner);
+      requireString(conversationId);
+      return withPrivateEmailMemoryLock(
+        mongoose,
+        { tenantId: owner.tenantId, userId: owner.userId, conversationId },
+        operation,
+      );
+    },
     async reserveMemoryCoreBudget({ owner, turnId, maxCalls, tokenLimit }) {
       if (!owner || typeof owner !== 'object') {
         throw new Error('MEMORYCORE_INVALID_ARGUMENT');
@@ -491,6 +503,7 @@ export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): Me
                   $or: [
                     { state: 'pending' },
                     { state: 'claimed', leaseExpiresAt: { $lte: now } },
+                    { state: 'sending', leaseExpiresAt: { $lte: now } },
                     { state: 'failed', retryAt: { $lte: now } },
                   ],
                 },
@@ -626,6 +639,20 @@ export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): Me
       }
       return inGeneration(owner, generation, null, async () => {
         const now = new Date();
+        // A worker may die after the provider request was started. That outcome is
+        // ambiguous, so an expired sending lease must be reconciled, never resent.
+        await Capture.updateMany(
+          {
+            ...ownerPredicate(owner),
+            generation,
+            state: 'sending',
+            leaseExpiresAt: { $lte: now },
+          },
+          {
+            $set: { state: 'unknown', errorCode: 'MEMORY_CAPTURE_OUTCOME_UNKNOWN' },
+            $unset: { leaseToken: 1, leaseExpiresAt: 1, retryAt: 1 },
+          },
+        );
         await Capture.updateMany(
           {
             ...ownerPredicate(owner),
@@ -675,21 +702,10 @@ export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): Me
       });
     },
 
-    async settleMemoryCoreCapture({ owner, generation, captureId, leaseToken, outcome }) {
+    async markMemoryCoreCaptureSending({ owner, generation, captureId, leaseToken }) {
       requireString(leaseToken);
       if (!mongoose.isObjectIdOrHexString(captureId)) {
         throw new Error('MEMORYCORE_INVALID_ARGUMENT');
-      }
-      if (outcome.state !== 'delivered' && outcome.state !== 'failed') {
-        throw new Error('MEMORYCORE_INVALID_ARGUMENT');
-      }
-      if (outcome.state === 'failed') {
-        if (
-          !/^[A-Z][A-Z0-9_]{0,99}$/.test(outcome.errorCode) ||
-          (outcome.retryAt !== undefined && !validDate(outcome.retryAt))
-        ) {
-          throw new Error('MEMORYCORE_INVALID_ARGUMENT');
-        }
       }
       return inGeneration(owner, generation, false, async () => {
         const result = await Capture.updateOne(
@@ -701,18 +717,116 @@ export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): Me
             leaseToken,
             leaseExpiresAt: { $gt: new Date() },
           },
+          { $set: { state: 'sending' } },
+        );
+        return result.modifiedCount === 1;
+      });
+    },
+
+    async renewMemoryCoreCaptureLease({ owner, generation, captureId, leaseToken, leaseMs }) {
+      requireString(leaseToken);
+      if (
+        !mongoose.isObjectIdOrHexString(captureId) ||
+        !Number.isSafeInteger(leaseMs) ||
+        leaseMs <= 0
+      ) {
+        throw new Error('MEMORYCORE_INVALID_ARGUMENT');
+      }
+      return inGeneration(owner, generation, false, async () => {
+        const now = new Date();
+        const result = await Capture.updateOne(
           {
-            $set: {
-              state: outcome.state,
-              ...(outcome.state === 'failed'
-                ? {
-                    errorCode: outcome.errorCode,
-                    ...(outcome.retryAt ? { retryAt: outcome.retryAt } : {}),
-                  }
-                : {}),
-            },
-            $unset: { leaseToken: 1, leaseExpiresAt: 1 },
+            ...ownerPredicate(owner),
+            generation,
+            _id: captureId,
+            state: { $in: ['claimed', 'sending'] },
+            leaseToken,
+            leaseExpiresAt: { $gt: now },
           },
+          { $set: { leaseExpiresAt: new Date(now.getTime() + leaseMs) } },
+        );
+        return result.modifiedCount === 1;
+      });
+    },
+
+    async settleMemoryCoreCapture({ owner, generation, captureId, leaseToken, outcome }) {
+      requireString(leaseToken);
+      if (!mongoose.isObjectIdOrHexString(captureId)) {
+        throw new Error('MEMORYCORE_INVALID_ARGUMENT');
+      }
+      if (
+        outcome.state !== 'delivered' &&
+        outcome.state !== 'failed' &&
+        outcome.state !== 'unknown'
+      ) {
+        throw new Error('MEMORYCORE_INVALID_ARGUMENT');
+      }
+      if (outcome.state === 'failed' || outcome.state === 'unknown') {
+        if (
+          !/^[A-Z][A-Z0-9_]{0,99}$/.test(outcome.errorCode) ||
+          (outcome.state === 'failed' &&
+            outcome.retryAt !== undefined &&
+            !validDate(outcome.retryAt))
+        ) {
+          throw new Error('MEMORYCORE_INVALID_ARGUMENT');
+        }
+      }
+      const setFields: Record<string, unknown> = { state: outcome.state };
+      if (outcome.state === 'failed' || outcome.state === 'unknown') {
+        setFields.errorCode = outcome.errorCode;
+        if (outcome.state === 'failed' && outcome.retryAt) {
+          setFields.retryAt = outcome.retryAt;
+        }
+      }
+      return inGeneration(owner, generation, false, async () => {
+        const result = await Capture.updateOne(
+          {
+            ...ownerPredicate(owner),
+            generation,
+            _id: captureId,
+            state: { $in: ['claimed', 'sending'] },
+            leaseToken,
+            leaseExpiresAt: { $gt: new Date() },
+          },
+          { $set: setFields, $unset: { leaseToken: 1, leaseExpiresAt: 1 } },
+        );
+        return result.modifiedCount === 1;
+      });
+    },
+
+    async reconcileMemoryCoreCapture({
+      owner,
+      generation,
+      captureId,
+      resolution,
+      reconciliationRef,
+    }) {
+      requireString(reconciliationRef);
+      if (
+        reconciliationRef.length > 200 ||
+        !mongoose.isObjectIdOrHexString(captureId) ||
+        (resolution !== 'confirmed_delivered' && resolution !== 'confirmed_not_accepted')
+      ) {
+        throw new Error('MEMORYCORE_INVALID_ARGUMENT');
+      }
+      return inGeneration(owner, generation, false, async () => {
+        const now = new Date();
+        const result = await Capture.updateOne(
+          { ...ownerPredicate(owner), generation, _id: captureId, state: 'unknown' },
+          resolution === 'confirmed_delivered'
+            ? {
+                $set: { state: 'delivered', reconciledAt: now, reconciliationRef },
+                $unset: { errorCode: 1, retryAt: 1, leaseToken: 1, leaseExpiresAt: 1 },
+              }
+            : {
+                $set: {
+                  state: 'pending',
+                  attempts: 0,
+                  reconciledAt: now,
+                  reconciliationRef,
+                },
+                $unset: { errorCode: 1, retryAt: 1, leaseToken: 1, leaseExpiresAt: 1 },
+              },
         );
         return result.modifiedCount === 1;
       });

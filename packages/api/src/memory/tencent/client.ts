@@ -68,6 +68,7 @@ export interface MemoryCoreClient {
     conversationId: string;
     idempotencyKey: string;
     messages: CapturedMemoryMessage[];
+    signal?: AbortSignal;
   }) => Promise<{ acceptedIds: string[] }>;
   search: (query: string) => Promise<AtomicMemory[]>;
   readCore: () => Promise<ProfileMemory | null>;
@@ -101,8 +102,15 @@ export function createTencentMemoryClient({
     user_id: namespace.memoryUserId,
   };
 
-  async function requestJson(path: string, body?: object): Promise<unknown> {
+  async function requestJson(
+    path: string,
+    body?: object,
+    externalSignal?: AbortSignal,
+  ): Promise<unknown> {
     const controller = new AbortController();
+    const abortFromCaller = () => controller.abort(externalSignal?.reason);
+    if (externalSignal?.aborted) abortFromCaller();
+    else externalSignal?.addEventListener('abort', abortFromCaller, { once: true });
     const timer = setTimeout(() => controller.abort(), config.timeoutMs);
     try {
       const response = await request(new URL(config.endpoint.replace(/\/+$/, '') + path), {
@@ -145,6 +153,7 @@ export function createTencentMemoryClient({
       );
     } finally {
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', abortFromCaller);
     }
   }
 
@@ -163,9 +172,14 @@ export function createTencentMemoryClient({
     return readiness;
   }
 
-  async function post<T>(path: string, body: object, schema: z.ZodType<T>): Promise<T> {
+  async function post<T>(
+    path: string,
+    body: object,
+    schema: z.ZodType<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     await ready();
-    const parsed = envelopeSchema.safeParse(await requestJson(path, body));
+    const parsed = envelopeSchema.safeParse(await requestJson(path, body, signal));
     if (!parsed.success || parsed.data.code !== 0) {
       throw new TencentMemoryError('MEMORY_SERVICE_REJECTED');
     }
@@ -176,7 +190,7 @@ export function createTencentMemoryClient({
 
   return {
     ready,
-    async capture({ conversationId, idempotencyKey, messages }) {
+    async capture({ conversationId, idempotencyKey, messages, signal }) {
       if (!idempotencyKey.trim() || messages.length < 1 || messages.length > 100) {
         throw new TencentMemoryError('MEMORY_CAPTURE_INVALID');
       }
@@ -197,6 +211,7 @@ export function createTencentMemoryClient({
           messages,
         },
         conversationSchema,
+        signal,
       );
       if (
         data.total_count !== messages.length ||

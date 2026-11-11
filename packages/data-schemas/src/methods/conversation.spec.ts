@@ -18,6 +18,7 @@ import type {
   AppConfig,
 } from '../types';
 import { ConversationMethods, createConversationMethods } from './conversation';
+import { withPrivateEmailMemoryLock } from './privateEmailMemoryLock';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChatProjectMethods } from './chatProject';
 import { createMemoryCoreMethods } from './memorycore';
@@ -140,6 +141,7 @@ describe('Conversation Operations', () => {
     await Conversation.deleteMany({});
     await ChatProject.deleteMany({});
     await ConversationTag.deleteMany({});
+    await mongoose.models.ResourceLock.deleteMany({});
 
     // Reset mocks
     jest.clearAllMocks();
@@ -10598,6 +10600,53 @@ describe('stampForcedRetention', () => {
       isTemporary: false,
     });
     await ConversationTag.create({ user: userId, tag: 'work', count: 1, position: 0 });
+  });
+
+  it('orders private Email protection after an in-flight Memory source lease', async () => {
+    const scope = {
+      tenantId: 'lease-test-tenant',
+      userId: 'user123',
+      projectId: null,
+      conversationId: uuidv4(),
+    };
+    await Conversation.create({
+      tenantId: scope.tenantId,
+      user: scope.userId,
+      conversationId: scope.conversationId,
+      endpoint: 'agents',
+    });
+
+    let releaseDelivery!: () => void;
+    let deliveryStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      deliveryStarted = resolve;
+    });
+    const delivery = withPrivateEmailMemoryLock(mongoose, scope, async () => {
+      deliveryStarted();
+      await new Promise<void>((resolve) => {
+        releaseDelivery = resolve;
+      });
+    });
+    await started;
+
+    const protection = tenantStorage.run({ tenantId: scope.tenantId, userId: scope.userId }, () =>
+      methods.protectPrivateEmailConversation(scope),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(
+      await Conversation.findOne({ conversationId: scope.conversationId })
+        .select('+privateEmailProtected')
+        .lean<IConversation>(),
+    ).not.toMatchObject({ privateEmailProtected: true });
+
+    releaseDelivery();
+    await delivery;
+    await expect(protection).resolves.toBe(true);
+    expect(
+      await Conversation.findOne({ conversationId: scope.conversationId })
+        .select('+privateEmailProtected')
+        .lean<IConversation>(),
+    ).toMatchObject({ privateEmailProtected: true });
   });
 
   it('converts the conversation and the named message and releases its bookmark count', async () => {

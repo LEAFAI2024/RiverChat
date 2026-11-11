@@ -57,7 +57,7 @@ const captureSchema = new Schema<CaptureDocument>(
     idempotencyKey: { type: String, required: true },
     state: {
       type: String,
-      enum: ['pending', 'claimed', 'delivered', 'failed'],
+      enum: ['pending', 'claimed', 'sending', 'delivered', 'failed', 'unknown'],
       required: true,
     },
     attempts: { type: Number, required: true },
@@ -65,6 +65,8 @@ const captureSchema = new Schema<CaptureDocument>(
     leaseExpiresAt: { type: Date },
     retryAt: { type: Date },
     errorCode: { type: String },
+    reconciledAt: { type: Date },
+    reconciliationRef: { type: String },
   },
   { timestamps: true },
 );
