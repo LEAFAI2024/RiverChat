@@ -11,10 +11,14 @@ import {
   forkAgentEventCheckpoint,
   getAgentCheckpointer,
 } from '../checkpointer';
+import {
+  createAgentContextFingerprint,
+  createInitializedAgentContextFingerprint,
+} from '../compatibility';
 import { cancelAgentEventActor, executeAgentEventActor, resumeAgentEventActor } from './actor';
+import { fingerprintAdditionalInstructions, setTurnTime, turnTimeContext } from '../time';
 import { createAgentEventActionRecorder, findAgentEventAppliedAction } from './outcome';
 import { checkpointOwnerNamespacePrefix } from '../../stream/checkpoints';
-import { createAgentContextFingerprint } from '../compatibility';
 import { drainActorPruning } from '../checkpoints/pruning';
 
 jest.mock('../checkpoints/pruning', () => ({
@@ -743,6 +747,45 @@ describe('event actor host adapter', () => {
     expect(continuation).toBe('cold');
     expect(mockedFork).not.toHaveBeenCalled();
     expect(state?.contextFingerprint).toEqual(current);
+  });
+
+  it('retains compatibility when only the runtime turn time changes', async () => {
+    const agentAt = (at: number) => {
+      const agent = { id: 'agent-1', additional_instructions: 'instructions' };
+      agent.additional_instructions = setTurnTime(agent, turnTimeContext(at, 'UTC'));
+      return { ...agent, additional_instructions: fingerprintAdditionalInstructions(agent) };
+    };
+    const first = createInitializedAgentContextFingerprint({ agents: [agentAt(1_000)] });
+    const next = createInitializedAgentContextFingerprint({ agents: [agentAt(2_000)] });
+    expect(first).toEqual(next);
+    state = {
+      generation: 1,
+      checkpoint: {
+        threadId: conversationId,
+        checkpointId: 'checkpoint-earlier-time',
+        checkpointNs: 'event-actor/earlier-time',
+      },
+      contextFingerprint: first,
+    };
+    let continuation: 'warm' | 'cold' | undefined;
+    await executeAgentEventActor(
+      {
+        user: 'user-1',
+        conversationId,
+        invocationId: 'event-next-time',
+        event: { id: 'event-next-time', type: 'turn' },
+        signal: new AbortController().signal,
+        contextFingerprint: next,
+        invoke: async (context) => {
+          continuation = context.continuation;
+          return 'response';
+        },
+        readAppliedAction: () => ({ toolName: 'submit_move' }),
+      },
+      deps(),
+    );
+    expect(continuation).toBe('warm');
+    expect(mockedFork).toHaveBeenCalledTimes(1);
   });
 
   it('validates the stored Skill manifest before warm continuation and commits additions', async () => {

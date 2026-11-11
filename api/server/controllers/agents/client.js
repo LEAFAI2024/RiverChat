@@ -193,6 +193,7 @@ const {
   getDynamicToolContexts,
   getSafeErrorMetadata,
   createInitializedAgentContextFingerprint,
+  fingerprintAdditionalInstructions,
   createSkillContentDigest,
   normalizeAgentEventActorDiscoveredTools,
   createCompactionSemanticIndexProjection,
@@ -720,7 +721,7 @@ class AgentClient extends BaseClient {
         provider: agent.provider,
         model: agent.model ?? agent.model_parameters?.model,
         instructions: agent.instructions,
-        additional_instructions: agent.additional_instructions,
+        additional_instructions: fingerprintAdditionalInstructions(agent),
         model_parameters: JSON.parse(JSON.stringify(agent.model_parameters ?? {})),
         toolDefinitions: JSON.parse(JSON.stringify(agent.toolDefinitions ?? [])),
         toolRegistryDefinitions: JSON.parse(

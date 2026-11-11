@@ -1,4 +1,5 @@
 import { resolveActionTurn } from '../../actionGovernance/turn';
+import { fingerprintAdditionalInstructions } from '../time';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
  * may pre-date the export. Kept as a partial mock so `Providers` and the
@@ -1882,7 +1883,7 @@ describe('initializeAgent: ChatProject context', () => {
       db,
     );
 
-    expect(result.additional_instructions).toBe('Auxiliary Agent guidance.');
+    expect(result.additional_instructions).toContain('Auxiliary Agent guidance.');
     expect(result.additional_instructions).not.toContain('Project guidance');
     expect(result.tool_resources).toBeUndefined();
   });
@@ -2820,7 +2821,7 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     );
 
     expect(result.instructions).toBeUndefined();
-    expect(result.additional_instructions).toBe(
+    expect(result.additional_instructions).toContain(
       'Today is 2026-08-31 (Monday). The turn began at 2026-08-31 06:20:00 +00:00 (Monday) (2026-08-31T06:20:00.000Z).',
     );
   });
@@ -3056,8 +3057,66 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     );
 
     expect(result.instructions).toBeUndefined();
-    expect(result.additional_instructions).toBe(
+    expect(result.additional_instructions).toContain(
       'It is currently 2024-01-15 13:30:00 -05:00 (Monday).',
+    );
+  });
+
+  it('uses the server turn instant without inventing a local date when timezone is missing', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.instructions = 'Today is {{current_date}} ({{iso_datetime}}).';
+    req.turnStartedAt = Date.parse('2024-01-15T18:30:00Z');
+    req.body = {};
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.additional_instructions).toContain(
+      'Today is unknown (user timezone unavailable)',
+    );
+    expect(result.additional_instructions).toContain('2024-01-15T18:30:00.000Z');
+    expect(result.additional_instructions).toContain('User timezone: unknown');
+  });
+
+  it('keeps temporal template identity stable while rendering each turn freshly', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.instructions = 'Today {{current_date}}; clock {{iso_datetime}}.';
+    agent.additional_instructions = '  Keep leading whitespace.';
+    req.body = { timezone: 'UTC' };
+    const initialize = () =>
+      initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+        },
+        db,
+      );
+    req.turnStartedAt = Date.parse('2024-01-15T23:59:59Z');
+    const first = await initialize();
+    req.turnStartedAt = Date.parse('2024-01-16T00:00:01Z');
+    const next = await initialize();
+    expect(first.additional_instructions).toContain('2024-01-15');
+    expect(next.additional_instructions).toContain('2024-01-16');
+    expect(fingerprintAdditionalInstructions(first)).toBe(fingerprintAdditionalInstructions(next));
+    agent.instructions = 'Changed {{current_date}}; clock {{iso_datetime}}.';
+    const changed = await initialize();
+    expect(fingerprintAdditionalInstructions(changed)).not.toBe(
+      fingerprintAdditionalInstructions(next),
     );
   });
 
@@ -3080,7 +3139,7 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     );
 
     expect(result.instructions).toBe('You are helping Test User.');
-    expect(result.additional_instructions).toBeUndefined();
+    expect(result.additional_instructions).toContain('User timezone: unknown');
   });
 
   it('appends generated artifact guidance without replacing existing dynamic instructions', async () => {
@@ -3106,7 +3165,8 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
       db,
     );
 
-    expect(result.additional_instructions).toBe('Existing dynamic\n\nArtifact guidance');
+    expect(result.additional_instructions).toContain('Existing dynamic');
+    expect(result.additional_instructions).toContain('Artifact guidance');
   });
 });
 

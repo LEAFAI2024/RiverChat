@@ -127,6 +127,12 @@ import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
+import {
+  recordTemporalInstruction,
+  setTurnTime,
+  transferTimeIdentity,
+  turnTimeContext,
+} from './time';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
 import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
@@ -1222,7 +1228,7 @@ export async function initializeAgent(
   }
   const shouldUseChatProjectContext =
     useChatProjectContext ?? params.req?.chatProjectContextEnabled === true;
-  const agent = shouldUseChatProjectContext ? { ...inputAgent } : inputAgent;
+  const agent = { ...inputAgent };
   const { user, appConfig } = runtime;
   const req = params.req;
   const res = params.res;
@@ -2943,14 +2949,23 @@ export async function initializeAgent(
       user: user ? (user as unknown as TUser) : null,
       now: runtime.turnStartedAt,
       timezone: runtime.requestBody.timezone,
+      requireTimezone: true,
     });
     if (hasTemporalSpecialVars(agent.instructions)) {
+      const template = JSON.stringify([agent.instructions, user?.name ?? null]);
       agent.instructions = undefined;
       appendAdditionalInstructions(agent, resolvedInstructions);
+      recordTemporalInstruction(agent, resolvedInstructions, template);
     } else {
       agent.instructions = resolvedInstructions;
     }
   }
+
+  agent.additional_instructions = setTurnTime(
+    agent,
+    turnTimeContext(runtime.turnStartedAt, runtime.requestBody.timezone),
+    inputAgent,
+  );
 
   const repositoryInstructionBlock = await repositoryInstructionPromise;
   if (repositoryInstructionBlock) {
@@ -3222,6 +3237,7 @@ export async function initializeAgent(
     instructionsPromptFacts,
   };
 
+  transferTimeIdentity(agent, initializedAgent);
   prepareQueuedCodeFileContext(initializedAgent, [initializedAgent], user?.id);
   const queuedFileContext = initializedAgent.dynamicToolContextMap?.queued_code_files;
   if (typeof queuedFileContext === 'string') {
