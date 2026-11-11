@@ -102,6 +102,7 @@ const mockOptionalChainWithEmptyCheck = jest.fn();
 const mockGetThreadData = jest.fn();
 
 jest.mock('~/utils', () => ({
+  ...jest.requireActual('~/utils'),
   extractLibreChatParams: (...args: unknown[]) => mockExtractLibreChatParams(...args),
   getModelMaxTokens: (...args: unknown[]) => mockGetModelMaxTokens(...args),
   optionalChainWithEmptyCheck: (...args: unknown[]) => mockOptionalChainWithEmptyCheck(...args),
@@ -2798,6 +2799,86 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
+
+  it.each(['', 'Always answer concisely.'])(
+    'delivers turn time and existing instructions to the real model boundary for prefix %j',
+    async (prefix) => {
+      const { FakeChatModel } = jest.requireActual('@librechat/agents');
+      const { registerProvider } = jest.requireActual('@librechat/agents/provider-registration');
+      const { HumanMessage } = jest.requireActual('@librechat/agents/langchain/messages');
+      const { createRun } = jest.requireActual('../run');
+      const { loadEphemeralAgent } = jest.requireActual('../load');
+      const inputs: string[] = [];
+      class CaptureModel extends FakeChatModel {
+        constructor() {
+          super({ responses: ['synthetic reply'] });
+        }
+
+        _streamResponseChunks(
+          ...args: Parameters<typeof FakeChatModel.prototype._streamResponseChunks>
+        ) {
+          inputs.push(JSON.stringify(args[0]));
+          return super._streamResponseChunks(...args);
+        }
+      }
+      const unregister = registerProvider({ provider: 'time-probe', model: CaptureModel });
+      try {
+        for (const instant of [1_000, 2_000]) {
+          const { req, res, loadTools, db } = createMocks();
+          req.turnStartedAt = instant;
+          req.body = { timezone: 'UTC', promptPrefix: prefix };
+          const agent = await loadEphemeralAgent(
+            { req, endpoint: EModelEndpoint.openAI, model_parameters: { model: 'test-model' } },
+            {
+              getAgent: jest.fn(),
+              getMCPServerTools: jest.fn(),
+              getAccessibleMCPServers: jest.fn(),
+            },
+          );
+          expect(agent).not.toBeNull();
+          const initialized = await initializeAgent(
+            {
+              req,
+              res,
+              agent,
+              loadTools,
+              endpointOption: { endpoint: EModelEndpoint.openAI },
+              allowedProviders: new Set([Providers.OPENAI]),
+              isInitialAgent: true,
+            },
+            db,
+          );
+          initialized.provider = 'time-probe';
+          initialized.endpoint = 'time-probe';
+          const run = await createRun({
+            agents: [initialized],
+            signal: new AbortController().signal,
+            streaming: true,
+            tokenCounter: (text: unknown) => String(text ?? '').length,
+            indexTokenCountMap: {},
+          });
+          await run.processStream(
+            { messages: [new HumanMessage('synthetic user message')] },
+            {
+              configurable: { thread_id: `synthetic-${instant}` },
+              streamMode: 'values',
+              version: 'v2',
+            },
+          );
+        }
+        expect(inputs).toHaveLength(2);
+        expect(inputs[0]).toContain('1970-01-01T00:00:01.000Z');
+        expect(inputs[1]).toContain('1970-01-01T00:00:02.000Z');
+        expect(inputs[1]).not.toContain('1970-01-01T00:00:01.000Z');
+        expect(inputs[0]).toContain('SystemMessage');
+        expect(inputs[1]).toContain('SystemMessage');
+        if (prefix) for (const input of inputs) expect(input).toContain(prefix);
+      } finally {
+        unregister();
+      }
+    },
+    30000,
+  );
 
   it('moves instructions with temporal special vars into the dynamic tail using the turn start', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
