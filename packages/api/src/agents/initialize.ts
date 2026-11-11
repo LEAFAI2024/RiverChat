@@ -2577,6 +2577,10 @@ export async function initializeAgent(
           maxToolResultCharsResolved,
         ),
       );
+      appendAdditionalInstructions(
+        agent,
+        'For a LEAF-backed request, use leaf_capability_hub with an exact Group ID from the current authorized LEAF conversation scope and capabilityId "list" to discover Hub capabilities. Request a returned capability ID when you need its contract, then invoke the matching available LEAF tool; use tool_search if that tool is deferred. If no Hub capability matches, check available LEAF tools before concluding the operation is unavailable. The hub only discovers capabilities and never performs the requested operation. Do not guess Group IDs or claim an operation succeeded without its tool result.',
+      );
     }
     if (typeof res.locals?.leafWhatsAppActionPort === 'function') {
       if (appConfig?.endpoints?.agents?.toolApproval?.enabled !== true)

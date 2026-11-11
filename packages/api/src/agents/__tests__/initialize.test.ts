@@ -1222,6 +1222,9 @@ it('gives a saved Master the shared LEAF capability hub', async () => {
   const installed: readonly GenericTool[] = result.tools;
   const catalog = installed.find((tool) => tool.name === 'leaf_capability_hub');
   expect(catalog).toBeDefined();
+  expect(result.additional_instructions).toContain('use leaf_capability_hub');
+  expect(result.additional_instructions).toContain('check available LEAF tools');
+  expect(result.additional_instructions).toContain('The hub only discovers capabilities');
   expect(await catalog!.invoke({ groupId: '764' })).toContain('rc.work.work-order.query');
   expect(catalogPort).toHaveBeenCalledWith('764', undefined);
 });
