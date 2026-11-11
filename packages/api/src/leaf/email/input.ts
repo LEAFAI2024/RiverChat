@@ -52,9 +52,9 @@ export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
     before: emailSearchDate.optional(),
     includeSourceIdentity: z.literal(true).optional(),
     uid: imapIdentity.optional(),
-    // Reuse the existing provider page cap and per-message body ceiling.
-    uids: z.array(imapIdentity).min(1).max(50).optional(),
-    bodyMaxBytes: z.number().int().min(1).max(16384).optional(),
+    // Bound batch excerpts so a multi-message tool result stays compact.
+    uids: z.array(imapIdentity).min(1).max(10).optional(),
+    bodyMaxBytes: z.number().int().min(1).max(1024).optional(),
     uidValidity: imapIdentity.optional(),
   })
   .strict()
@@ -135,6 +135,19 @@ const messageBody = z.strictObject({
   attachmentsTruncated: z.boolean(),
 });
 
+const batchMessageBody = z.strictObject({
+  message: z.strictObject({
+    uid: imapIdentity,
+    subject: z.string().max(256),
+    from: z.string().max(256),
+    date: z.string().max(128),
+  }),
+  body: z.string(),
+  bodyTruncated: z.boolean(),
+  bodyUnavailable: z.boolean(),
+  attachmentsOmitted: z.literal(true),
+});
+
 type SourceResponse = {
   message: {
     uid: string;
@@ -181,7 +194,7 @@ export const privateEmailResponses: Record<PrivateEmailToolInput['operation'], z
     .strict(),
   read: messageBody.extend({ uidValidity: imapIdentity.optional() }),
   read_many: z.strictObject({
-    messages: z.array(messageBody).min(1).max(50),
+    messages: z.array(batchMessageBody).min(1).max(10),
     uidValidity: imapIdentity,
   }),
 };

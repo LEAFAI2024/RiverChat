@@ -5,6 +5,8 @@ class riverchat_identity extends rcube_plugin
 {
     const EMAIL_PAGE_SIZE = 50;
     const EMAIL_BODY_MAX_BYTES = 16384;
+    const EMAIL_BATCH_SIZE = 10;
+    const EMAIL_BATCH_BODY_MAX_BYTES = 1024;
     // Reserve room for the RiverChat response envelope and transport metadata.
     const EMAIL_RESPONSE_MAX_BYTES = 983040;
     const EMAIL_ATTACHMENT_LIMIT = 20;
@@ -63,9 +65,9 @@ class riverchat_identity extends rcube_plugin
             $shapeValid = !array_diff(array_keys($request), ['operation', 'folder', 'uids', 'bodyMaxBytes', 'uidValidity'])
                 && isset($request['folder'], $request['uids'], $request['uidValidity']) && is_string($request['folder'])
                 && is_array($request['uids']) && array_is_list($request['uids'])
-                && count($request['uids']) > 0 && count($request['uids']) <= self::EMAIL_PAGE_SIZE
+                && count($request['uids']) > 0 && count($request['uids']) <= self::EMAIL_BATCH_SIZE
                 && (!array_key_exists('bodyMaxBytes', $request) || (is_int($request['bodyMaxBytes'])
-                    && $request['bodyMaxBytes'] > 0 && $request['bodyMaxBytes'] <= self::EMAIL_BODY_MAX_BYTES))
+                    && $request['bodyMaxBytes'] > 0 && $request['bodyMaxBytes'] <= self::EMAIL_BATCH_BODY_MAX_BYTES))
                 && is_string($request['uidValidity'])
                 && preg_match('/^[1-9][0-9]{0,9}$/D', $request['uidValidity'])
                 && (float) $request['uidValidity'] <= 4294967295;
@@ -174,7 +176,22 @@ class riverchat_identity extends rcube_plugin
                     }
                     $messages = [];
                     foreach ($request['uids'] as $uid) {
-                        $messages[] = $this->readMessage($folder, $uid, $request['bodyMaxBytes'] ?? self::EMAIL_BODY_MAX_BYTES);
+                        try {
+                            $messages[] = $this->readMessage(
+                                $folder,
+                                $uid,
+                                $request['bodyMaxBytes'] ?? self::EMAIL_BATCH_BODY_MAX_BYTES,
+                                false,
+                                true
+                            );
+                        } catch (InvalidArgumentException $error) {
+                            if ($error->getMessage() === 'EMAIL_MESSAGE_NOT_FOUND'
+                                && $uidValidity !== $this->sourceUidValidity($storage, $folder)) {
+                                $this->respond(409, ['code' => 'EMAIL_SOURCE_STALE']);
+                                return;
+                            }
+                            throw $error;
+                        }
                     }
                     if ($uidValidity !== $this->sourceUidValidity($storage, $folder)) {
                         $this->respond(409, ['code' => 'EMAIL_SOURCE_STALE']);
@@ -240,13 +257,27 @@ class riverchat_identity extends rcube_plugin
         }
     }
 
-    protected function readMessage($folder, $uid, $bodyMaxBytes, $includeMessageId = false): array
+    protected function readMessage($folder, $uid, $bodyMaxBytes, $includeMessageId = false, $compact = false): array
     {
         $message = new rcube_message($uid, $folder);
-        if (!is_object($message->headers)) throw new RuntimeException('IMAP message unavailable');
+        if (!is_object($message->headers)) throw new InvalidArgumentException('EMAIL_MESSAGE_NOT_FOUND');
         $header = $this->serializeHeader($message->headers);
         if ($header['uid'] !== $uid) throw new InvalidArgumentException('EMAIL_MESSAGE_NOT_FOUND');
         [$body, $bodyTruncated, $bodyUnavailable] = $this->messageBody($message, $bodyMaxBytes);
+        if ($compact) {
+            return [
+                'message' => [
+                    'uid' => $header['uid'],
+                    'subject' => $this->safeText($header['subject'], 256),
+                    'from' => $this->safeText($header['from'], 256),
+                    'date' => $this->safeText($header['date'], 128),
+                ],
+                'body' => $body,
+                'bodyTruncated' => $bodyTruncated,
+                'bodyUnavailable' => $bodyUnavailable,
+                'attachmentsOmitted' => true,
+            ];
+        }
         [$attachments, $attachmentsTruncated] = $this->messageAttachments($message);
         $payload = [
             'message' => $header, 'body' => $body, 'bodyTruncated' => $bodyTruncated,

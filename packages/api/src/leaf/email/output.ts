@@ -35,17 +35,16 @@ export function privateEmailEnvelope(
     const uids = input.uids;
     if (
       !uids ||
+      !input.uidValidity ||
       !Array.isArray(parsed.data.messages) ||
       parsed.data.messages.length !== uids.length ||
-      !input.uidValidity ||
       input.uidValidity !== parsed.data.uidValidity
     )
       return null;
     for (const [index, item] of parsed.data.messages.entries()) {
       if (
         item.message.uid !== uids[index] ||
-        (input.bodyMaxBytes !== undefined &&
-          Buffer.byteLength(item.body, 'utf8') > input.bodyMaxBytes)
+        Buffer.byteLength(item.body, 'utf8') > (input.bodyMaxBytes ?? 1024)
       )
         return null;
     }

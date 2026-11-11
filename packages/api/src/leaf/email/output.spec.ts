@@ -33,6 +33,13 @@ const value = {
   attachments: [],
   attachmentsTruncated: false,
 };
+const batchValue = {
+  message: { uid: '12', subject: 'subject', from: 'sender', date: '2026-01-01' },
+  body: 'body',
+  bodyTruncated: false,
+  bodyUnavailable: false,
+  attachmentsOmitted: true as const,
+};
 
 it('binds every batch result to exactly the requested UID order and excerpt limit', () => {
   const input = {
@@ -42,7 +49,7 @@ it('binds every batch result to exactly the requested UID order and excerpt limi
     bodyMaxBytes: 4,
     uidValidity: '12',
   };
-  const messages = [value, { ...value, message: { ...message, uid: '13' } }];
+  const messages = [batchValue, { ...batchValue, message: { ...batchValue.message, uid: '13' } }];
   const envelope = privateEmailEnvelope(actor, 'mailbox', input, {
     ok: true,
     source,

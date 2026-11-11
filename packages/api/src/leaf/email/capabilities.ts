@@ -81,13 +81,13 @@ export function createPrivateEmailReadCapabilities(options: {
     {
       name: 'leaf_private_email_message_read',
       description:
-        'Read messages in the current user’s private mailbox. Supply exactly one of uid (single full message) or uids (batch). For a single message, pass uidValidity from the latest search result when available. Every batch must include uidValidity from the current search or prior batch response; if the folder epoch changed, re-search. Multiple selected messages should use one batch call and one mailbox session. For importance triage, prefer small batches with bodyMaxBytes=2048; bodyTruncated marks incomplete evidence, so read a full individual message when needed. Do not repeat an unchanged Hub contract lookup in the same turn.',
+        'Read messages in the current user’s private mailbox. Supply exactly one of uid (single full message) or uids (batch of up to 10). Pass uidValidity from the latest search result for a guarded single read. Every batch must include uidValidity from the latest search response; later batches must use the epoch returned by the previous batch. A changed folder epoch is rejected so old UIDs cannot identify different messages. Batch reads return compact headers and up to 1 KiB of each body; attachment metadata and recipient headers are omitted. bodyTruncated marks incomplete evidence, so read a full individual message when needed. Do not repeat an unchanged Hub contract lookup in the same turn.',
       schema: z
         .strictObject({
           folder: safeText(255),
           uid: imapIdentity.optional(),
-          uids: z.array(imapIdentity).min(1).max(50).optional(),
-          bodyMaxBytes: z.number().int().min(1).max(16384).optional(),
+          uids: z.array(imapIdentity).min(1).max(10).optional(),
+          bodyMaxBytes: z.number().int().min(1).max(1024).optional(),
           uidValidity: imapIdentity.optional(),
         })
         .superRefine((input, ctx) => {

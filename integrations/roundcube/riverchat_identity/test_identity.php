@@ -289,7 +289,7 @@ $plugin->readEmail();
 check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'single read did not recheck epoch after a missing UID');
 rcmail::$instance->storage->message = new synthetic_header();
 $plugin->input = '{"operation":"read","folder":"INBOX","uid":"7","uidValidity":"12"}';
-rcmail::$instance->storage->conn->validity = [13];
+rcmail::$instance->storage->conn->validity = [13, 13];
 $plugin->readEmail();
 check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'single read accepted a stale folder epoch');
 $plugin->input = '{"operation":"source","folder":"INBOX","uid":"7","uidValidity":"13"}';
@@ -338,20 +338,23 @@ foreach (['7', '8'] as $uid) {
 }
 $plugin->input = json_encode([
     'operation' => 'read_many', 'folder' => 'INBOX', 'uids' => ['7', '8'],
-    'bodyMaxBytes' => 2048, 'uidValidity' => '13',
+    'bodyMaxBytes' => 1024, 'uidValidity' => '13',
 ]);
 rcmail::$instance->storage->conn->validity = [13, 13];
 $plugin->readEmail();
 check($plugin->response[0] === 200 && count($plugin->response[1]['messages']) === 2
     && $plugin->response[1]['messages'][1]['message']['uid'] === '8'
-    && strlen($plugin->response[1]['messages'][0]['body']) === 2048
-    && $plugin->response[1]['messages'][0]['bodyTruncated'] === true, 'bounded batch read failed');
+    && strlen($plugin->response[1]['messages'][0]['body']) === 1024
+    && $plugin->response[1]['messages'][0]['bodyTruncated'] === true
+    && $plugin->response[1]['messages'][0]['attachmentsOmitted'] === true
+    && array_keys($plugin->response[1]['messages'][0]['message']) === ['uid', 'subject', 'from', 'date'],
+    'compact bounded batch read failed');
 $batchBody = str_repeat('\\', 16384);
 $plugin->input = json_encode([
     'operation' => 'read_many', 'folder' => 'INBOX',
-    'uids' => array_map('strval', range(1, 50)), 'uidValidity' => '13',
+    'uids' => array_map('strval', range(1, 10)), 'uidValidity' => '13',
 ]);
-foreach (range(1, 50) as $uid) {
+foreach (range(1, 10) as $uid) {
     $header = new synthetic_header();
     $header->uid = (string) $uid;
     rcmail::$instance->storage->messages[(string) $uid] = $header;
@@ -362,7 +365,7 @@ $plugin->readEmail();
 $batchJson = json_encode($plugin->response[1]);
 check($plugin->response[0] === 200 && is_string($batchJson)
     && strlen($batchJson) <= riverchat_identity::EMAIL_RESPONSE_MAX_BYTES
-    && count($plugin->response[1]['messages']) === 50
+    && count($plugin->response[1]['messages']) === 10
     && $plugin->response[1]['messages'][0]['bodyTruncated'] === true,
     'near-limit batch did not reserve envelope space and truncate safely');
 $boundary = ['messages' => [['body' => '']], 'uidValidity' => '13'];
@@ -387,7 +390,7 @@ check(is_array($fittedUnicode)
 rcmail::$instance->storage->messages['8'] = null;
 rcmail::$instance->storage->conn->validity = [13, 13];
 $plugin->readEmail();
-check($plugin->response === [502, ['code' => 'EMAIL_READ_FAILED']], 'failed batch returned partial success');
+check($plugin->response === [400, ['code' => 'EMAIL_MESSAGE_NOT_FOUND']], 'missing batch UID returned partial success');
 $header = new synthetic_header();
 $header->uid = '8';
 rcmail::$instance->storage->messages['8'] = $header;
@@ -398,13 +401,22 @@ rcmail::$instance->storage->conn->validity = [14, 14];
 $plugin->input = json_encode(['operation' => 'read_many', 'folder' => 'INBOX', 'uids' => ['7', '8'], 'uidValidity' => '13']);
 $plugin->readEmail();
 check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'stale expected batch epoch accepted');
-foreach ([[], ['7', '7'], ['0'], ['4294967296'], array_fill(0, 51, '7')] as $uids) {
+foreach ([[], ['7', '7'], ['0'], ['4294967296'], array_fill(0, 11, '7')] as $uids) {
     $plugin->input = json_encode([
         'operation' => 'read_many', 'folder' => 'INBOX', 'uids' => $uids, 'uidValidity' => '13',
     ]);
     $plugin->readEmail();
     check($plugin->response[0] === 400, 'invalid batch accepted');
 }
+$plugin->input = json_encode(['operation' => 'read_many', 'folder' => 'INBOX', 'uids' => ['99'], 'uidValidity' => '13']);
+rcmail::$instance->storage->messages['99'] = null;
+rcmail::$instance->storage->conn->validity = [13, 13];
+$plugin->readEmail();
+check($plugin->response === [400, ['code' => 'EMAIL_MESSAGE_NOT_FOUND']], 'missing UID was reported as success');
+$plugin->input = json_encode(['operation' => 'read_many', 'folder' => 'INBOX', 'uids' => ['99'], 'uidValidity' => '13']);
+rcmail::$instance->storage->conn->validity = [13, 14];
+$plugin->readEmail();
+check($plugin->response === [409, ['code' => 'EMAIL_SOURCE_STALE']], 'missing UID with changed epoch was not rejected as stale');
 $plugin->input = json_encode(['operation' => 'read_many', 'folder' => 'INBOX', 'uids' => ['7']]);
 $plugin->readEmail();
 check($plugin->response[0] === 400, 'batch without expected folder epoch accepted');

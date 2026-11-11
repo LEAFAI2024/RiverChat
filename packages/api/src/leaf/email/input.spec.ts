@@ -5,7 +5,7 @@ it('accepts a bounded unique batch with an explicit excerpt limit', () => {
     operation: 'read_many',
     folder: 'INBOX',
     uids: ['1', '2'],
-    bodyMaxBytes: 2048,
+    bodyMaxBytes: 1024,
     uidValidity: '12',
   };
   expect(privateEmailReadSchema.parse(input)).toEqual(input);
@@ -18,10 +18,10 @@ it.each([
   { uids: ['0'] },
   { uids: ['1'], uid: '1' },
   { uids: ['1'], bodyMaxBytes: 0 },
-  { uids: ['1'], bodyMaxBytes: 16385 },
+  { uids: ['1'], bodyMaxBytes: 1025 },
   { uids: ['1'], query: 'x' },
   { uids: ['1'], since: '2026-11-02' },
-  { uids: Array.from({ length: 51 }, (_, i) => String(i + 1)) },
+  { uids: Array.from({ length: 11 }, (_, i) => String(i + 1)) },
 ])('rejects malformed or ambiguous batches: %j', (fields) => {
   expect(
     privateEmailReadSchema.safeParse({ operation: 'read_many', folder: 'INBOX', ...fields })

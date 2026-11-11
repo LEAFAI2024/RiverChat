@@ -80,7 +80,7 @@ it('uses one login and one provider read for a multi-message batch, then clears 
     operation: 'read_many' as const,
     folder: 'INBOX',
     uids: ['1', '2', '3', '4', '5'],
-    bodyMaxBytes: 2048,
+    bodyMaxBytes: 1024,
     uidValidity: '12',
   };
   await read(connection, batch);
@@ -90,7 +90,7 @@ it('uses one login and one provider read for a multi-message batch, then clears 
   expect(deps.readSession.mock.calls[0][0].cookieHeader()).toBe('');
 });
 
-it('reduces twenty isolated login/read exchanges to one batch using the real HTTP transport', async () => {
+it('reduces ten isolated login/read exchanges to one compact batch using the real HTTP transport', async () => {
   const fetch = jest.fn(async (url: URL, init: RequestInit) => {
     if (url.searchParams.get('_task') === 'login') {
       if (init.method === 'GET')
@@ -119,21 +119,11 @@ it('reduces twenty isolated login/read exchanges to one batch using the real HTT
     if (action === 'plugin.riverchat_email_read') {
       const request = JSON.parse(String(init.body));
       const message = (uid: string) => ({
-        message: {
-          uid,
-          subject: 'Synthetic',
-          from: '',
-          to: '',
-          cc: '',
-          date: '',
-          size: 1,
-          flags: [],
-        },
+        message: { uid, subject: 'Synthetic', from: '', date: '' },
         body: 'Synthetic excerpt',
         bodyTruncated: false,
         bodyUnavailable: false,
-        attachments: [],
-        attachmentsTruncated: false,
+        attachmentsOmitted: true,
       });
       return new Response(
         JSON.stringify(
@@ -159,20 +149,20 @@ it('reduces twenty isolated login/read exchanges to one batch using the real HTT
     ...deps,
     readSession: createRoundcubeReadTransport(deps),
   });
-  const uids = Array.from({ length: 20 }, (_, i) => String(i + 1));
+  const uids = Array.from({ length: 10 }, (_, i) => String(i + 1));
   for (const uid of uids) await read(connection, { operation: 'read', folder: 'INBOX', uid });
   const before = fetch.mock.calls.length;
   expect(
     fetch.mock.calls.filter(
       ([url, init]) => url.searchParams.get('_task') === 'login' && init.method === 'POST',
     ),
-  ).toHaveLength(20);
+  ).toHaveLength(10);
   fetch.mockClear();
   const result = await read(connection, {
     operation: 'read_many',
     folder: 'INBOX',
     uids,
-    bodyMaxBytes: 2048,
+    bodyMaxBytes: 1024,
     uidValidity: '12',
   });
   expect(result).toMatchObject({ messages: uids.map((uid) => ({ message: { uid } })) });
@@ -182,7 +172,7 @@ it('reduces twenty isolated login/read exchanges to one batch using the real HTT
     ),
   ).toHaveLength(1);
   expect(fetch.mock.calls).toHaveLength(6);
-  expect(before).toBe(120);
+  expect(before).toBe(60);
 });
 
 it('binds the draft sender to the verified mailbox and clears its session', async () => {

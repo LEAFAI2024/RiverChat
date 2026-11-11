@@ -90,7 +90,7 @@ it('registers search and read descriptors for the existing authorized MCP tool',
 
 it.each([false, true])('reads selected messages in one MCP call; revoked=%s', async (revoked) => {
   const { port, tools, isGroupAllowed } = setup();
-  const input = { folder: 'INBOX', uids: ['1', '2'], bodyMaxBytes: 2048, uidValidity: '12' };
+  const input = { folder: 'INBOX', uids: ['1', '2'], bodyMaxBytes: 1024, uidValidity: '12' };
   jest.mocked(port.read).mockImplementationOnce(async () => {
     if (revoked) isGroupAllowed.mockResolvedValue(false);
     return {
@@ -109,17 +109,12 @@ it.each([false, true])('reads selected messages in one MCP call; revoked=%s', as
             uid,
             subject: 'Synthetic',
             from: '',
-            to: '',
-            cc: '',
             date: '',
-            size: 1,
-            flags: [],
           },
           body: 'Synthetic excerpt',
           bodyTruncated: true,
           bodyUnavailable: false,
-          attachments: [],
-          attachmentsTruncated: false,
+          attachmentsOmitted: true,
         })),
       },
     };
@@ -171,7 +166,7 @@ it('forwards search UIDVALIDITY when the assistant reads one full message', asyn
 it.each([
   {},
   { uid: '1', uids: ['1'] },
-  { uid: '1', bodyMaxBytes: 2048 },
+  { uid: '1', bodyMaxBytes: 1025 },
   { uids: ['1', '1'], uidValidity: '12' },
   { uids: ['1'] },
 ])('rejects ambiguous read selections at the discovered tool boundary: %j', async (selection) => {
