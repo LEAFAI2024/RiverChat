@@ -403,6 +403,8 @@ export default function FilexWorkspace() {
             droppedFiles={droppedFiles}
           />
         )}
+      {/* FileX owns listing retry states and action errors. Its generic `error` event
+          also covers recoverable refreshes; do not turn one into a failed workspace. */}
       <FileManager
         tabIndex={-1}
         key={`${user?.id}:${groupId}:${session.data?.resourceId}:${mount}`}
@@ -411,7 +413,6 @@ export default function FilexWorkspace() {
           explorerRef.current = element;
           if (element) Object.assign(element, { config });
         }}
-        onError={() => setFailed(true)}
         onFileOpened={(event) => {
           if (!(event instanceof CustomEvent) || !session.data || !user || !groupId) return;
           // Vue custom elements dispatch emitted arguments as a one-item detail array.

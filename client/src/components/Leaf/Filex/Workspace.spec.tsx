@@ -43,7 +43,7 @@ jest.mock('~/data-provider/Leaf/hooks', () => ({
 }));
 jest.mock('react-router-dom', () => ({ useSearchParams: () => [new URLSearchParams()] }));
 // This published UI boundary is exercised in Chrome; these tests cover the host's
-// credential lifetime, optional-endpoint configuration and error unmount/retry.
+// credential lifetime, optional-endpoint configuration and SDK-owned error states.
 jest.mock('@brftech/filex-react', () => {
   const React = jest.requireActual<typeof import('react')>('react');
   return {
@@ -285,7 +285,7 @@ it('passes a dropped file through the verified host upload flow', async () => {
   expect(within(dialog).getByText('report.txt')).toBeInTheDocument();
   expect(within(dialog).getAllByRole('listitem')).toHaveLength(1);
   fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_filex_upload' }));
-  await screen.findByText('com_ui_filex_upload_confirmed');
+  await screen.findByText('com_ui_filex_upload_success');
   expect(dataService.uploadFilexFile).toHaveBeenCalledWith(
     '764',
     'company:1',
@@ -326,7 +326,7 @@ it('processes the same drag transfer only once', async () => {
   expect(within(dialog).getAllByRole('listitem')).toHaveLength(1);
   expect(within(dialog).queryByText('com_ui_filex_upload_duplicate_names')).not.toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_filex_upload' }));
-  await screen.findByText('com_ui_filex_upload_confirmed');
+  await screen.findByText('com_ui_filex_upload_success');
   expect(upload).toHaveBeenCalledTimes(1);
 });
 
@@ -371,7 +371,7 @@ it('uploads different files from one drop without counting transfer.files twice'
   expect(within(dialog).getAllByRole('listitem')).toHaveLength(2);
   expect(within(dialog).queryByText('com_ui_filex_upload_duplicate_names')).not.toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_filex_upload' }));
-  await screen.findByText('com_ui_filex_upload_confirmed');
+  await screen.findByText('com_ui_filex_upload_success');
   expect(upload.mock.calls.map((call) => call[2].name)).toEqual(['report.txt', 'photo.png']);
 });
 
@@ -468,7 +468,7 @@ it('keeps nested folder paths when a directory is dropped', async () => {
   const dialog = await screen.findByRole('dialog', { name: 'com_ui_filex_upload' });
   expect(within(dialog).getByText('Inspection/photos/photo.png')).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_filex_upload' }));
-  await screen.findByText('com_ui_filex_upload_confirmed');
+  await screen.findByText('com_ui_filex_upload_success');
   expect(dataService.uploadFilexFile).toHaveBeenCalledWith(
     '764',
     'company:1',
@@ -582,14 +582,18 @@ it('refuses a host-open event for another root', async () => {
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_filex_unavailable');
 });
 
-it('unmounts native file data on an error and permits a verified retry', async () => {
+it('keeps the file browser mounted when FileX reports a listing error', async () => {
   mount();
   await screen.findByTestId('native-filex');
-  fireEvent.click(screen.getByTestId('native-filex'));
-  expect(screen.queryByTestId('native-filex')).not.toBeInTheDocument();
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_filex_unavailable');
-  fireEvent.click(screen.getByText('com_ui_retry'));
-  await waitFor(() => expect(screen.getByTestId('native-filex')).toBeInTheDocument());
+  const explorer = screen.getByTestId('native-filex');
+  fireEvent(
+    explorer,
+    new CustomEvent('error', {
+      detail: { message: 'temporary listing failure', context: { path: 'Documents://764' } },
+    }),
+  );
+  expect(screen.getByTestId('native-filex')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_filex_unavailable')).not.toBeInTheDocument();
 });
 
 it('asks for a ready Group instead of remaining in an endless disabled-query loading state', () => {
