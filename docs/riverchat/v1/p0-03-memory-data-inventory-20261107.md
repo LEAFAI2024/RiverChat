@@ -2,7 +2,7 @@
 
 > **Scope correction (2026-11-10):** The user confirmed that the current work uses local synthetic/test data only; no production/customer corpus exists for this phase. Real-data inventory and migration are deferred and are not blockers for the local foundation or AWS test-candidate preparation. The source-specific backup findings below are a historical snapshot of LibreChat `0845b232` and MemoryCore `65db736`; do not apply those implementation findings to the newer MemoryCore source without checking its current tests.
 
-## Current-source verification — 2026-11-10
+## Source verification snapshot — 2026-11-10
 
 - MemoryCore source commit `c93ef5e622eefdd5f66f8e632fc8f4a5bcde8e31`: `src/gateway/runtime-backup.test.ts` and `src/utils/backup.test.ts` passed **31/31** in the isolated offline runner `riverchat-memorycore-test:6cc711c`.
 - The tests cover recursive directory content, SQLite database/WAL backup and restore, synthetic L0/L1 data, profile/scene data, status reporting, degraded-state gates, and restored-content hash equality. Source was mounted read-only; the runner had no network and no persistent volume.
@@ -66,3 +66,14 @@ Until those are available, the classification and procedure are ready, but the c
 - Its Compose file contains only MemoryCore; no Redis service is configured. Redis state snapshots are explicitly unsupported by `resolveRuntimeBackupConfig`. BB1/BB2 are checking ownership, use, and whether the agreed Redis Standalone test service can be integrated. No shared container or volume was changed or read for contents.
 - Current checkout `2905ac765c695973f69de80b1c1b45a888d86e30`: `npm exec vitest run src/gateway/runtime-backup.test.ts` passed **12/12**. Combined backup suites passed **28/31**; the remaining 3 symlink tests failed at setup with Windows `EPERM` creating symlinks. WSL did not start (service timeout), so those platform-specific checks remain unverified here.
 - **P0-3 remains open.** Synthetic file/SQLite backup and restore are covered; queue/worker/timer/buffer recovery, actual enabled backup output and restore rehearsal, and post-restore withdrawal enforcement are not proven. No production/customer data was accessed or changed.
+
+## 2026-11-11 outbound connectivity probe
+
+- Read-only command from the existing synthetic test container: `docker exec riverchat-memorycore-test sh -lc 'curl -sS -o /dev/null --connect-timeout 4 --max-time 6 -w "http=%{http_code} remote=%{remote_ip}\n" https://example.com'` returned HTTP 200; `remote_ip=172.66.147.243` is the resolved destination IP, not the container egress IP.
+- This proves HTTPS reachability to `example.com` at probe time; it does not prove MemoryCore API, backup, or restore behavior. No credentials or application data were sent. No service/network configuration was changed.
+- Compose sets bridge `enable_ip_masquerade=false`, but Docker Desktop handles outbound traffic through host-side networking; the observed result means this setting alone does not provide the README's required egress-denied condition. BB2 was asked to coordinate a host-owner decision on supported controls. Until then, this environment is not certified as egress-isolated and P0-3 remains open.
+## 2026-11-11 focused source test rerun
+
+- In the existing MemoryCore repository at `D:\LIN_RD\LEAF\Skill_Routing_Lab\TencentDB-Agent-Memory`, HEAD `f471c4268865225338a0b3d6e0767bbf67152c08`, ran `npm exec vitest run src/gateway/runtime-backup.test.ts` from `MemoryCore/`.
+- Result: **1 file, 18/18 tests passed** (Vitest 4.1.11, duration 867 ms). SQLite emitted Node's experimental warning. This is a source-level focused test only; it does not prove the shared service has backup configured, nor queue/timer recovery or service-level restore.
+- The repository already had untracked `MemoryCore/leaf-lab.ts` before the test; it was preserved. No source files were changed by the test. No provider call, shared volume write, service restart, or production data access occurred.
