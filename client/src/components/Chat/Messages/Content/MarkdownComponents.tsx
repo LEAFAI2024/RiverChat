@@ -1,4 +1,5 @@
 import React, { memo, useMemo, useRef, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { PermissionTypes, Permissions, apiBaseUrl } from 'librechat-data-provider';
 import type { ExtraProps } from 'react-markdown';
 import type { WorkReference } from '~/components/Chat/Selection/work';
@@ -113,6 +114,16 @@ codeNoExecution.displayName = 'MarkdownCodeNoExecution';
 
 type TAnchorProps = React.ComponentProps<'a'> & ExtraProps;
 
+function notebookPath(href: string): string | null {
+  try {
+    const url = new URL(href, window.location.origin);
+    if (url.origin !== window.location.origin || url.pathname !== '/notebook') return null;
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return null;
+  }
+}
+
 function InlineWorkReferenceLink({
   kind,
   groupId,
@@ -203,6 +214,11 @@ export const a = memo(function MarkdownAnchor({ href, children }: TAnchorProps) 
     safeHref === ''
   ) {
     return <span>{children}</span>;
+  }
+
+  const internalNotebookPath = notebookPath(safeHref);
+  if (internalNotebookPath) {
+    return <Link to={internalNotebookPath}>{children}</Link>;
   }
 
   if (!file_id || !filename) {

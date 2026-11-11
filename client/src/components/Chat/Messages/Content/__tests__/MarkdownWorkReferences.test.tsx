@@ -1,6 +1,7 @@
 import React from 'react';
 import remarkGfm from 'remark-gfm';
 import { dataService } from 'librechat-data-provider';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { ContentTypes, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -936,6 +937,34 @@ test('keeps ordinary safe URLs on react-markdown default handling', () => {
     'https://example.test/path',
   );
   expect(screen.getByRole('link', { name: 'external' })).toHaveAttribute('target', '_blank');
+});
+
+test.each(['/notebook?note=abc%2F123', `${window.location.origin}/notebook?note=abc%2F123`])(
+  'opens a notebook link in the current app without reloading: %s',
+  (href) => {
+    function Location() {
+      const location = useLocation();
+      return <span data-testid="location">{location.pathname + location.search}</span>;
+    }
+    render(
+      <MemoryRouter initialEntries={['/c/current']}>
+        <MarkdownAnchor href={href}>{'View note'}</MarkdownAnchor>
+        <Location />
+      </MemoryRouter>,
+    );
+    const link = screen.getByRole('link', { name: 'View note' });
+    expect(link).not.toHaveAttribute('target', '_blank');
+    fireEvent.click(link);
+    expect(screen.getByTestId('location')).toHaveTextContent('/notebook?note=abc%2F123');
+  },
+);
+
+test('keeps another site’s notebook link external', () => {
+  renderMarkdown('[external notebook](https://example.test/notebook?note=abc)', []);
+  expect(screen.getByRole('link', { name: 'external notebook' })).toHaveAttribute(
+    'target',
+    '_blank',
+  );
 });
 
 test('an empty sanitized URL cannot open the current chat in a new tab', () => {
