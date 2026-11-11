@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { captureAuthAttempt } from 'librechat-data-provider';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   OGDialog,
@@ -12,10 +13,14 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { TUserMemory } from 'librechat-data-provider';
+import {
+  useUpdateMemoryMutation,
+  useMemoriesQuery,
+  getMemorySessionIdentity,
+} from '~/data-provider';
 import { getMemoryKeyError, getMemoryValueError, getMemoryApiErrorMessage } from '~/utils/memory';
-import { useUpdateMemoryMutation, useMemoriesQuery } from '~/data-provider';
+import { useLocalize, useHasAccess, useClockFormat, useAuthContext } from '~/hooks';
 import { getMemoryAddress, getMemoryUpdateAddress } from './address';
-import { useLocalize, useHasAccess, useClockFormat } from '~/hooks';
 import { formatDisplayDateTime } from '~/utils/date';
 import MemoryUsageBadge from './MemoryUsageBadge';
 
@@ -47,7 +52,11 @@ export default function MemoryEditDialog({
 }: MemoryEditDialogProps) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const { data: memData } = useMemoriesQuery();
+  const { data: memData, isLoading: memoriesLoading, isError: memoriesError } = useMemoriesQuery();
+  const { user, isAuthenticated } = useAuthContext();
+  const sessionIdentity = isAuthenticated
+    ? getMemorySessionIdentity(user?.id, user?.tenantId, captureAuthAttempt())
+    : undefined;
   const hour12 = useClockFormat();
 
   const hasUpdateAccess = useHasAccess({
@@ -78,20 +87,64 @@ export default function MemoryEditDialog({
   const [value, setValue] = useState('');
   const [originalKey, setOriginalKey] = useState('');
   const [touched, setTouched] = useState({ key: false, value: false });
-  const [prevMemory, setPrevMemory] = useState<TUserMemory | null>(null);
+  const recordIdentity = memory
+    ? JSON.stringify([memory._id ? 'id' : 'key', memory._id ?? memory.key, memory.agentId ?? null])
+    : null;
+  const [editContext, setEditContext] = useState<{
+    identity: string | null;
+    sessionIdentity: string | undefined;
+    open: boolean;
+    staleDraftCleared: boolean;
+  }>({ identity: null, sessionIdentity, open: false, staleDraftCleared: false });
   const memoryAddress = memory ? getMemoryAddress(memory) : null;
   const requiresKey =
     memoryAddress == null || !('id' in memoryAddress) || memory?.key.trim() !== '';
 
-  if (memory !== prevMemory) {
-    setPrevMemory(memory);
-    if (memory) {
-      setKey(memory.key);
-      setValue(memory.value);
-      setOriginalKey(memory.key);
-      setTouched({ key: false, value: false });
-    }
+  if (!open && editContext.open) {
+    setEditContext({ ...editContext, open: false });
+  } else if (open && (!editContext.open || editContext.identity !== recordIdentity)) {
+    setEditContext({
+      identity: recordIdentity,
+      sessionIdentity,
+      open: true,
+      staleDraftCleared: false,
+    });
+    setKey(memory?.key ?? '');
+    setValue(memory?.value ?? '');
+    setOriginalKey(memory?.key ?? '');
+    setTouched({ key: false, value: false });
+  } else if (
+    open &&
+    editContext.sessionIdentity !== sessionIdentity &&
+    !editContext.staleDraftCleared
+  ) {
+    setEditContext({ ...editContext, staleDraftCleared: true });
+    setKey('');
+    setValue('');
+    setOriginalKey('');
+    setTouched({ key: false, value: false });
   }
+
+  useEffect(() => {
+    if (open && editContext.sessionIdentity !== sessionIdentity) {
+      onOpenChange(false);
+    }
+  }, [editContext.sessionIdentity, onOpenChange, open, sessionIdentity]);
+
+  const matchingMemoryCount = memory
+    ? (memData?.memories ?? []).filter((candidate) =>
+        memory._id
+          ? candidate._id === memory._id
+          : candidate.key === memory.key && candidate.agentId === memory.agentId,
+      ).length
+    : 0;
+  const identityUncertain =
+    !isAuthenticated ||
+    sessionIdentity === undefined ||
+    editContext.sessionIdentity !== sessionIdentity ||
+    memoriesLoading ||
+    memoriesError ||
+    matchingMemoryCount !== 1;
 
   const keyError =
     requiresKey || key.trim() !== ''
@@ -109,7 +162,13 @@ export default function MemoryEditDialog({
   const showValueError = hasUpdateAccess && (touched.value || value !== '');
 
   const handleSave = () => {
-    if (!hasUpdateAccess || !memory || !memoryAddress) {
+    if (
+      !hasUpdateAccess ||
+      identityUncertain ||
+      !editContext.sessionIdentity ||
+      !memory ||
+      !memoryAddress
+    ) {
       return;
     }
 
@@ -128,6 +187,7 @@ export default function MemoryEditDialog({
       ...updateAddress,
       value: value.trim(),
       agentId: memory.agentId,
+      expectedSessionIdentity: editContext.sessionIdentity,
     });
   };
 
@@ -156,6 +216,11 @@ export default function MemoryEditDialog({
         className="w-11/12 md:max-w-2xl"
         main={
           <div className="space-y-4">
+            {identityUncertain && (
+              <p role="alert" className="text-text-secondary text-sm">
+                {localize('com_ui_memory_identity_pending')}
+              </p>
+            )}
             {/* When it last changed, and what it costs. The size is the badge's to
                 state when a limit gives it something to be a share of, and a plain
                 count otherwise: two slots, so neither is stranded mid-bar. */}
@@ -220,7 +285,7 @@ export default function MemoryEditDialog({
                 onBlur={() => setTouched((prev) => ({ ...prev, value: true }))}
                 onKeyDown={handleKeyPress}
                 placeholder={localize('com_ui_enter_value')}
-                className="text-text-primary max-h-[45vh] min-h-[11.25rem] w-full resize-y py-2 disabled:cursor-not-allowed disabled:opacity-50"
+                className="max-h-[45vh] min-h-[11.25rem] w-full resize-y disabled:cursor-not-allowed"
                 rows={8}
                 disabled={!hasUpdateAccess}
                 aria-invalid={showValueError && valueError != null}
@@ -240,7 +305,7 @@ export default function MemoryEditDialog({
               variant="submit"
               onClick={handleSave}
               aria-label={localize('com_ui_save')}
-              disabled={isLoading || !memoryAddress || hasErrors}
+              disabled={identityUncertain || isLoading || !memoryAddress || hasErrors}
             >
               {isLoading ? <Spinner className="size-4" /> : localize('com_ui_save')}
             </Button>

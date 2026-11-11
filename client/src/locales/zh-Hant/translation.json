@@ -1380,6 +1380,7 @@
   "com_ui_memories_personal": "個人",
   "com_ui_memory": "記憶",
   "com_ui_memory_agent_badge": "Agent 專屬記憶",
+  "com_ui_memory_identity_pending": "正在確認帳號與記憶資料，暫時無法儲存。",
   "com_ui_memory_already_exceeded": "記憶體儲存已滿——已超過 {{tokens}} 個 token。在新增記憶前請先刪除現有記憶。",
   "com_ui_memory_created": "記憶建立成功",
   "com_ui_memory_deleted": "記憶已刪除",

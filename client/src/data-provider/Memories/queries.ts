@@ -1,12 +1,31 @@
 /* Memories */
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
-import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
+import {
+  QueryKeys,
+  MutationKeys,
+  dataService,
+  getTokenHeader,
+  captureAuthAttempt,
+  isAuthAttemptCurrent,
+} from 'librechat-data-provider';
 import type {
   UseQueryOptions,
   UseMutationOptions,
   QueryObserverResult,
 } from '@tanstack/react-query';
 import type { TUserMemory, MemoriesResponse, UpdateMemoryResponse } from 'librechat-data-provider';
+import { useAuthContext } from '~/hooks/AuthContext';
+
+export function getMemorySessionIdentity(
+  userId: string | undefined,
+  tenantId: string | undefined,
+  attempt: number,
+): string | undefined {
+  if (!userId?.trim()) {
+    return undefined;
+  }
+  return JSON.stringify([userId, tenantId ?? null, attempt]);
+}
 
 export const useMemoriesQuery = (
   config?: UseQueryOptions<MemoriesResponse>,
@@ -46,13 +65,27 @@ export type UpdateMemoryParams = {
   value: string;
   originalKey?: string;
   agentId?: string;
+  expectedSessionIdentity: string;
 };
 export const useUpdateMemoryMutation = (
   options?: UseMutationOptions<UpdateMemoryResponse, Error, UpdateMemoryParams>,
 ) => {
   const queryClient = useQueryClient();
+  const { user, token, isAuthenticated } = useAuthContext();
+  const authAttempt = captureAuthAttempt();
+  const sessionIdentity = isAuthenticated
+    ? getMemorySessionIdentity(user?.id, user?.tenantId, authAttempt)
+    : undefined;
   return useMutation(
-    ({ key, id, value, originalKey, agentId }: UpdateMemoryParams) => {
+    ({ key, id, value, originalKey, agentId, expectedSessionIdentity }: UpdateMemoryParams) => {
+      if (
+        sessionIdentity === undefined ||
+        expectedSessionIdentity !== sessionIdentity ||
+        !isAuthAttemptCurrent(authAttempt) ||
+        getTokenHeader() !== `Bearer ${token}`
+      ) {
+        throw new Error('Memory session changed before update');
+      }
       if (id) {
         return dataService.updateMemoryById(id, value, key, agentId);
       }
