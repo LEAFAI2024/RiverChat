@@ -1,3 +1,4 @@
+import type { AuthContext } from '../foundation/types';
 import { FoundationError } from '../foundation/types';
 
 export const workOrderQueryCapabilityId = 'rc.work.work-order.query';
@@ -9,13 +10,45 @@ export interface CapabilityDescriptor {
   source: string;
 }
 
-export type CapabilityResolver = (groupId: string) => Promise<CapabilityDescriptor>;
+export interface CapabilityResolutionContext {
+  /** The host supplies fresh authorization at the channel dispatch boundary. */
+  authorize?: () => Promise<AuthContext>;
+}
+
+export type CapabilityResolver = (
+  groupId: string,
+  context?: CapabilityResolutionContext,
+) => Promise<CapabilityDescriptor>;
 export type LeafCapabilityHubPort = (
   groupId: string,
   capabilityId?: string,
 ) => Promise<
   CapabilityDescriptor | { capabilities: Pick<CapabilityDescriptor, 'id' | 'revision'>[] }
 >;
+
+/** Resolve the registered capability; callers must authorize again at dispatch. */
+export async function resolveRegisteredCapability(
+  resolvers: ReadonlyMap<string, CapabilityResolver>,
+  groupId: string,
+  capabilityId: string,
+  context?: CapabilityResolutionContext,
+): Promise<CapabilityDescriptor> {
+  const resolve = resolvers.get(capabilityId);
+  if (!resolve) throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
+  const descriptor = await resolve(groupId, context);
+  if (
+    !descriptor ||
+    descriptor.id !== capabilityId ||
+    !Number.isSafeInteger(descriptor.revision) ||
+    descriptor.revision < 1 ||
+    typeof descriptor.source !== 'string' ||
+    !descriptor.source.trim() ||
+    descriptor.source !== descriptor.source.trim() ||
+    resolvers.get(capabilityId) !== resolve
+  )
+    throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
+  return descriptor;
+}
 
 export function createCapabilityHub(
   resolvers: ReadonlyMap<string, CapabilityResolver>,
@@ -44,10 +77,6 @@ export function createCapabilityHub(
       }
       return { capabilities };
     }
-    const resolve = resolvers.get(capabilityId);
-    if (!resolve) {
-      throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
-    }
-    return resolve(groupId);
+    return resolveRegisteredCapability(resolvers, groupId, capabilityId);
   };
 }
