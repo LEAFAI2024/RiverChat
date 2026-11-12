@@ -2797,12 +2797,7 @@ export async function initializeAgent(
     appConfig?.endpoints?.agents?.leafToolDiscovery === true &&
     appConfig.endpoints.agents.capabilities?.includes(AgentCapabilities.deferred_tools) !== false
   ) {
-    const discovery = discoverLeafTools(
-      structuredTools,
-      toolRegistry,
-      toolDefinitions,
-      privateEmailExecutionTools,
-    );
+    const discovery = discoverLeafTools(structuredTools, toolRegistry, toolDefinitions);
     toolRegistry = discovery.registry;
     toolDefinitions = discovery.definitions;
     structuredTools = discovery.tools;

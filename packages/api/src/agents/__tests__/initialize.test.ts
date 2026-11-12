@@ -424,8 +424,8 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
           (result.tools as unknown as Array<{ name?: string }>).some(
             (item) => item?.name === 'tool_search',
           ),
-        ).toBe(false);
-        expect(result.toolRegistry?.has('leaf_private_email_search')).toBe(false);
+        ).toBe(true);
+        expect(result.toolRegistry?.get('leaf_private_email_search')?.defer_loading).toBe(true);
         expect(port.read).not.toHaveBeenCalled();
         const actor = {
           tenantId: 'tenant-1',
