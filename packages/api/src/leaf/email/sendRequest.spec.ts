@@ -100,11 +100,12 @@ function setup(
     assessContent: jest.fn().mockResolvedValue({ quotation: 'no' }),
   };
   const resolveContent = jest.fn().mockResolvedValue(resolvedContent);
+  const authorizeSend = jest.fn().mockResolvedValue(undefined);
   const port: PrivateEmailSendAssistantPort = createPrivateEmailSendRequestPort({
     request: {} as Request,
     readPort,
     context,
-    authorizeSend: jest.fn().mockResolvedValue(undefined),
+    authorizeSend,
     store,
     resolveContent,
     createSend,
@@ -116,6 +117,7 @@ function setup(
     prepareReviewPlan,
     createSend,
     resolveContent,
+    authorizeSend,
     store,
     response,
     context,
@@ -226,4 +228,87 @@ test('fails closed when private protection or current send permission is unavail
     ok: false,
     code: 'EMAIL_SEND_ACCESS_DENIED',
   });
+});
+
+test('stops capability admission when request-level Email read authorization fails', async () => {
+  const { port, readPort, authorizeSend, resolveContent, prepareReviewPlan, send } = setup();
+  readPort.authorizeRead.mockRejectedValueOnce(new Error('EMAIL_READ_ACCESS_DENIED'));
+
+  await expect(port.authorize()).rejects.toThrow('EMAIL_READ_ACCESS_DENIED');
+
+  expect(authorizeSend).not.toHaveBeenCalled();
+  expect(readPort.canUseContext).not.toHaveBeenCalled();
+  expect(readPort.protectConversation).not.toHaveBeenCalled();
+  expect(readPort.resolveContext).not.toHaveBeenCalled();
+  expect(resolveContent).not.toHaveBeenCalled();
+  expect(prepareReviewPlan).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('stops capability admission when the host denies Email send access', async () => {
+  const { port, readPort, authorizeSend, resolveContent, prepareReviewPlan, send } = setup();
+  authorizeSend.mockRejectedValueOnce(new Error('EMAIL_SEND_ACCESS_DENIED'));
+
+  await expect(port.authorize()).rejects.toThrow('EMAIL_SEND_ACCESS_DENIED');
+
+  expect(readPort.canUseContext).not.toHaveBeenCalled();
+  expect(readPort.protectConversation).not.toHaveBeenCalled();
+  expect(readPort.resolveContext).not.toHaveBeenCalled();
+  expect(resolveContent).not.toHaveBeenCalled();
+  expect(prepareReviewPlan).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('stops capability admission when the conversation is not in the current private scope', async () => {
+  const { port, readPort, authorizeSend, resolveContent, prepareReviewPlan, send } = setup();
+  readPort.canUseContext.mockResolvedValueOnce(false);
+
+  await expect(port.authorize()).rejects.toThrow('EMAIL_SEND_ACCESS_DENIED');
+
+  expect(authorizeSend).toHaveBeenCalledTimes(1);
+  expect(readPort.protectConversation).not.toHaveBeenCalled();
+  expect(readPort.resolveContext).not.toHaveBeenCalled();
+  expect(resolveContent).not.toHaveBeenCalled();
+  expect(prepareReviewPlan).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('stops capability admission when the private-conversation guard denies the chat', async () => {
+  const { port, readPort, resolveContent, prepareReviewPlan, send } = setup();
+  readPort.protectConversation.mockResolvedValueOnce(false);
+
+  await expect(port.authorize()).rejects.toThrow('EMAIL_SEND_ACCESS_DENIED');
+
+  expect(readPort.canUseContext).toHaveBeenCalledTimes(1);
+  expect(readPort.resolveContext).not.toHaveBeenCalled();
+  expect(resolveContent).not.toHaveBeenCalled();
+  expect(prepareReviewPlan).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('stops capability admission when the resolved actor identity is invalid', async () => {
+  const { port, readPort, resolveContent, prepareReviewPlan, send } = setup();
+  readPort.resolveContext.mockResolvedValueOnce({
+    actor: { ...actor, userId: '' },
+    mailboxId: 'mailbox-1',
+  });
+
+  await expect(port.authorize()).rejects.toThrow('EMAIL_SEND_ACCESS_DENIED');
+
+  expect(readPort.resolveContext).toHaveBeenCalledTimes(1);
+  expect(resolveContent).not.toHaveBeenCalled();
+  expect(prepareReviewPlan).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('stops capability admission when no mailbox is resolved', async () => {
+  const { port, readPort, resolveContent, prepareReviewPlan, send } = setup();
+  readPort.resolveContext.mockResolvedValueOnce({ actor, mailboxId: '' });
+
+  await expect(port.authorize()).rejects.toThrow('EMAIL_SEND_ACCESS_DENIED');
+
+  expect(readPort.resolveContext).toHaveBeenCalledTimes(1);
+  expect(resolveContent).not.toHaveBeenCalled();
+  expect(prepareReviewPlan).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
 });
