@@ -33,6 +33,18 @@ import { createPrivateEmailSender } from './sender';
 const db = new mongoose.Mongoose();
 const owner = { tenantId: 'synthetic-email-tenant', userId: '111111111111111111111111' };
 const mailboxId = '0123456789abcdef01234567';
+const expectedSent = {
+  ok: true,
+  status: 'sent',
+  sentReference: {
+    folder: 'INBOX.Sent',
+    uid: '64',
+    uidValidity: '991',
+    mailboxId,
+    mailboxRevision: 1,
+  },
+};
+const expectedMcpSuccess = `EMAIL_SEND_ACCEPTED\nEMAIL_SENT_REFERENCE ${JSON.stringify(expectedSent.sentReference)}`;
 const sessionId = 'a'.repeat(64);
 const identity = {
   username: 'owner@example.test',
@@ -194,9 +206,12 @@ async function setup(
         });
         if (!consumed) return new Response('{}', { status: 403 });
         delivered += 1;
-        return new Response('{"accepted":true}', {
-          headers: { 'content-type': 'application/json' },
-        });
+        return new Response(
+          '{"accepted":true,"sent":{"folder":"INBOX.Sent","uid":"64","uidValidity":"991"}}',
+          {
+            headers: { 'content-type': 'application/json' },
+          },
+        );
       }
       if (
         action === 'plugin.riverchat_draft_create' ||
@@ -635,11 +650,11 @@ it('composes real journal, credentials, generation, grant and policy; a retry ca
     .post('/send')
     .send({ subject: 'Merry Christmas', callId: 'first' });
   if (f.error()) throw f.error();
-  expect(first.body).toEqual({ ok: true, status: 'sent' });
+  expect(first.body).toEqual(expectedSent);
   const retry = await request(f.app)
     .post('/send')
     .send({ subject: 'Merry Christmas', callId: 'retry' });
-  expect(retry.body).toEqual({ ok: true, status: 'sent' });
+  expect(retry.body).toEqual(expectedSent);
   expect(f.count()).toBe(1);
 });
 
@@ -679,12 +694,12 @@ it('dispatches a quotation only after the native approval is persisted and consu
     .post('/send')
     .send({ subject: 'Quotation', callId: 'quote-approved', approve: true });
   if (f.error()) throw f.error();
-  expect(approved.body).toEqual({ ok: true, status: 'sent' });
+  expect(approved.body).toEqual(expectedSent);
   const retry = await request(f.app)
     .post('/send')
     .send({ subject: 'Quotation', callId: 'quote-retry' });
   if (f.error()) throw f.error();
-  expect(retry.body).toEqual({ ok: true, status: 'sent' });
+  expect(retry.body).toEqual(expectedSent);
   expect(f.count()).toBe(1);
   const receipt = await db.connection.db?.collection('private_email_send_approvals').findOne({});
   expect(receipt?.consumed).toBe(true);
@@ -718,7 +733,7 @@ it('uses Hub-discovered MCP send for greetings and rejects another account witho
       .post('/send')
       .send({ subject: 'Merry Christmas', callId, viaMcp: true });
     if (f.error()) throw f.error();
-    expect(result.body).toEqual({ content: 'EMAIL_SEND_ACCEPTED', status: 'success' });
+    expect(result.body).toEqual({ content: expectedMcpSuccess, status: 'success' });
   }
   expect(f.count()).toBe(1);
 });
@@ -735,12 +750,12 @@ it('keeps native quotation approval and durable no-resend through Hub-discovered
     .post('/send')
     .send({ subject: 'Quotation', callId: 'mcp-quote-approved', viaMcp: true, approve: true });
   if (f.error()) throw f.error();
-  expect(approved.body).toEqual({ content: 'EMAIL_SEND_ACCEPTED', status: 'success' });
+  expect(approved.body).toEqual({ content: expectedMcpSuccess, status: 'success' });
   const retry = await request(f.app)
     .post('/send')
     .send({ subject: 'Quotation', callId: 'mcp-quote-retry', viaMcp: true });
   if (f.error()) throw f.error();
-  expect(retry.body).toEqual({ content: 'EMAIL_SEND_ACCEPTED', status: 'success' });
+  expect(retry.body).toEqual({ content: expectedMcpSuccess, status: 'success' });
   expect(f.count()).toBe(1);
   const receipt = await db.connection.db?.collection('private_email_send_approvals').findOne({});
   expect(receipt?.consumed).toBe(true);
@@ -773,11 +788,11 @@ it('supports no-chat-folder draft create/update and approved send with durable s
     .post('/send')
     .send({ subject: 'Quotation', callId: 'no-folder-approved', approve: true });
   if (f.error()) throw f.error();
-  expect(approved.body).toEqual({ ok: true, status: 'sent' });
+  expect(approved.body).toEqual(expectedSent);
   const retry = await request(f.app)
     .post('/send')
     .send({ subject: 'Quotation', callId: 'no-folder-retry' });
-  expect(retry.body).toEqual({ ok: true, status: 'sent' });
+  expect(retry.body).toEqual(expectedSent);
   expect(f.count()).toBe(1);
 });
 

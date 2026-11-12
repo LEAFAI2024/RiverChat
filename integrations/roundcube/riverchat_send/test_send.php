@@ -39,26 +39,51 @@ $smtp = new class {
 $session = new class { public function check_auth() { return true; } };
 $config = new class {
     public function get($key) {
-        return $key === 'riverchat_send_bridge_url'
-            ? 'https://example.test/api/auth/leaf/email/private/send/redeem'
-            : null;
+        if ($key === 'riverchat_send_bridge_url') return 'https://example.test/api/auth/leaf/email/private/send/redeem';
+        if ($key === 'sent_mbox') return 'INBOX.Sent';
+        return null;
     }
 };
-rcmail::$instance = new class($session, $config, $smtp) {
+$storage = new class {
+    public $saveCalls = [];
+    public $savedUid = '64';
+    public $uidValidity = '991';
+    public $messageId = '<5ba66f5d-f41c-476e-97fa-3f5d457ff1a8@example.test>';
+    public $searchUids = ['64'];
+    public function save_message($folder, &$mime, $headers, $isFile, $flags) {
+        $this->saveCalls[] = [$folder, $mime, $headers, $isFile, $flags];
+        return $this->savedUid;
+    }
+    public function search($folder, $criteria, $charset) {
+        return new class($this->searchUids) {
+            private $uids;
+            public function __construct($uids) { $this->uids = $uids; }
+            public function get() { return $this->uids; }
+        };
+    }
+    public function folder_data($folder) { return ['UIDVALIDITY' => $this->uidValidity]; }
+    public function get_message_headers($uid, $folder, $force) {
+        return (object) ['messageID' => $this->messageId];
+    }
+};
+rcmail::$instance = new class($session, $config, $smtp, $storage) {
     public $task = 'mail';
     public $user;
     public $session;
     public $config;
     public $smtp;
+    public $storage;
     public $connectCalls = 0;
-    public function __construct($session, $config, $smtp) {
+    public function __construct($session, $config, $smtp, $storage) {
         $this->user = (object) ['ID' => 4];
         $this->session = $session;
         $this->config = $config;
         $this->smtp = $smtp;
+        $this->storage = $storage;
     }
     public function get_request_token() { return 'syntheticToken123456789'; }
     public function smtp_init($connect = false) { $this->connectCalls++; }
+    public function get_storage() { return $this->storage; }
 };
 $_SESSION = ['user_id' => 4];
 $_SERVER['REQUEST_METHOD'] = 'POST';
@@ -76,7 +101,12 @@ $plugin->input = json_encode([
     'from' => 'owner@example.test', 'recipients' => ['customer@example.test'],
 ]);
 $plugin->send();
-check($plugin->response === [200, ['accepted' => true]], 'accepted receipt invalid');
+check($plugin->response === [200, [
+    'accepted' => true,
+    'sent' => ['folder' => 'INBOX.Sent', 'uid' => '64', 'uidValidity' => '991'],
+]], 'verified Sent receipt invalid');
+check($storage->saveCalls[0] === ['INBOX.Sent', $mime, '', false, ['SEEN']],
+    'the approved MIME was not saved to the configured Sent folder');
 check(count($smtp->calls) === 1 && rcmail::$instance->connectCalls === 1, 'SMTP was not called exactly once');
 check($smtp->calls[0] === [
     'owner@example.test', ['customer@example.test'],
@@ -104,12 +134,16 @@ $_SERVER['HTTP_X_ROUNDCUBE_REQUEST'] = 'syntheticToken123456789';
 
 $plugin->allowed = true;
 $bccOnlyMime = "From: owner@example.test\r\nMessage-ID: <" . $operationId . "@example.test>\r\n\r\nSynthetic Bcc-only body";
+$storage->savedUid = true;
 $plugin->input = json_encode([
     'mime' => base64_encode($bccOnlyMime), 'operationId' => $operationId,
     'from' => 'owner@example.test', 'recipients' => ['hidden@example.test'],
 ]);
 $plugin->send();
-check($plugin->response === [200, ['accepted' => true]] && count($smtp->calls) === 2,
+check($plugin->response === [200, [
+    'accepted' => true,
+    'sent' => ['folder' => 'INBOX.Sent', 'uid' => '64', 'uidValidity' => '991'],
+]] && count($smtp->calls) === 2,
     'Bcc-only send without a Bcc MIME header was rejected');
 check($smtp->calls[1][1] === ['hidden@example.test'], 'Bcc-only recipient was not in SMTP envelope');
 
@@ -126,6 +160,7 @@ check($plugin->response[0] === 400 && count($smtp->calls) === 2,
     'Bcc MIME header was not rejected before SMTP');
 
 $plugin->allowed = false;
+$storage->savedUid = '64';
 $plugin->input = json_encode([
     'mime' => base64_encode($mime), 'operationId' => $operationId,
     'from' => 'owner@example.test', 'recipients' => ['customer@example.test'],
@@ -137,6 +172,15 @@ $smtp->accepted = false;
 $plugin->send();
 check($plugin->response === [502, ['code' => 'EMAIL_SEND_OUTCOME_UNCERTAIN']], 'SMTP failure was not uncertain');
 check(count($smtp->calls) === 3, 'failed SMTP result caused an in-process retry');
+
+$plugin->allowed = true;
+$smtp->accepted = true;
+$storage->messageId = '<different-message@example.test>';
+$plugin->send();
+check($plugin->response === [502, ['code' => 'EMAIL_SEND_OUTCOME_UNCERTAIN']],
+    'a Sent copy with a different Message-ID was treated as a verified receipt');
+check(count($smtp->calls) === 4, 'receipt verification failure caused an SMTP retry');
+$storage->messageId = '<' . $operationId . '@example.test>';
 
 $before = count($smtp->calls);
 $plugin->allowed = true;

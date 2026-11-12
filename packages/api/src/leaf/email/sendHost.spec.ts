@@ -63,7 +63,10 @@ function setup(actualIdentity = identity) {
       });
     if (action === 'plugin.riverchat_send') {
       submitted(init);
-      return new Response('{"accepted":true}', { headers: { 'content-type': 'application/json' } });
+      return new Response(
+        '{"accepted":true,"sent":{"folder":"INBOX.Sent","uid":"64","uidValidity":"991"}}',
+        { headers: { 'content-type': 'application/json' } },
+      );
     }
     if (init.method === 'POST')
       return new Response(null, {
@@ -98,7 +101,10 @@ it('logs into the verified mailbox and binds the grant to actual MIME, cookie an
   const beforeDispatch = jest.fn().mockResolvedValue(undefined);
   await expect(
     f.send(connection, envelope, mime, { reservation, content, beforeDispatch }),
-  ).resolves.toBe('accepted');
+  ).resolves.toEqual({
+    status: 'accepted',
+    sentReference: { folder: 'INBOX.Sent', uid: '64', uidValidity: '991' },
+  });
   expect(beforeDispatch).toHaveBeenCalledTimes(1);
   expect(f.submitted).toHaveBeenCalledTimes(1);
   const init = f.submitted.mock.calls[0][0] as RequestInit;

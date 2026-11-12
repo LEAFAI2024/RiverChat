@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { hkdfSync } from 'node:crypto';
-import type { AppConfig, PrivateEmailSendReservation } from '@librechat/data-schemas';
+import type {
+  AppConfig,
+  PrivateEmailSendReceipt,
+  PrivateEmailSendReservation,
+} from '@librechat/data-schemas';
 import type { OwnedNativeUserInstructionReader } from 'librechat-data-provider';
 import type { createPrivateEmailApprovalStore } from '@librechat/data-schemas';
 import type { createActionGovernanceMethods } from '@librechat/data-schemas';
@@ -440,8 +444,8 @@ export function createPrivateEmailSender(
       lookup: (r: PrivateEmailSendReservation) => deps.runAsOwner(r, () => deps.journal.lookup(r)),
       reserve: (r: PrivateEmailSendReservation) =>
         deps.runAsOwner(r, () => deps.journal.reserve(r)),
-      complete: (r: PrivateEmailSendReservation) =>
-        deps.runAsOwner(r, () => deps.journal.complete(r)),
+      complete: (r: PrivateEmailSendReservation, receipt: PrivateEmailSendReceipt) =>
+        deps.runAsOwner(r, () => deps.journal.complete(r, receipt)),
       releaseBeforeDispatch: (r: PrivateEmailSendReservation) =>
         deps.runAsOwner(r, () => deps.journal.releaseBeforeDispatch(r)),
       cancelBeforeProviderCall: (r: PrivateEmailSendReservation) =>

@@ -17,6 +17,13 @@ const invocation = {
   toolCall: { id: 'call-1' },
   configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: JSON.stringify(['response', 5]) },
 };
+const sentReference = {
+  folder: 'INBOX.Sent',
+  uid: '64',
+  uidValidity: '991',
+  mailboxId: 'a'.repeat(24),
+  mailboxRevision: 1,
+};
 
 it('registers an authenticated send tool without accepting caller-owned mailbox or policy', async () => {
   const server = new McpServer({ name: 'test', version: '1.0.0' });
@@ -24,7 +31,7 @@ it('registers an authenticated send tool without accepting caller-owned mailbox 
   const port = {
     authorize: jest.fn().mockResolvedValue(undefined),
     canUseContext: jest.fn().mockResolvedValue(true),
-    send: jest.fn().mockResolvedValue({ ok: true, status: 'sent' }),
+    send: jest.fn().mockResolvedValue({ ok: true, status: 'sent', sentReference }),
   };
   registerPrivateEmailSendTool(server, port, invocation, 'project', 'conversation');
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -37,7 +44,12 @@ it('registers an authenticated send tool without accepting caller-owned mailbox 
       annotations: { readOnlyHint: false, destructiveHint: true },
     });
     const result = await client.callTool({ name: 'private_email_send', arguments: input });
-    expect(result.content).toEqual([{ type: 'text', text: 'EMAIL_SEND_ACCEPTED' }]);
+    expect(result.content).toEqual([
+      {
+        type: 'text',
+        text: `EMAIL_SEND_ACCEPTED\nEMAIL_SENT_REFERENCE ${JSON.stringify(sentReference)}`,
+      },
+    ]);
     expect(port.send).toHaveBeenCalledWith(input, invocation, expect.any(AbortSignal));
     const invalid = await client.callTool({
       name: 'private_email_send',
@@ -119,7 +131,7 @@ it('retains accepted outcome when client cleanup fails', async () => {
   const port = {
     authorize: jest.fn().mockResolvedValue(undefined),
     canUseContext: jest.fn().mockResolvedValue(true),
-    send: jest.fn().mockResolvedValue({ ok: true, status: 'sent' }),
+    send: jest.fn().mockResolvedValue({ ok: true, status: 'sent', sentReference }),
   };
   const close = jest
     .spyOn(Client.prototype, 'close')
@@ -130,7 +142,9 @@ it('retains accepted outcome when client cleanup fails', async () => {
       { type: 'tool_call', id: 'call-1', name: assistant.name, args: input },
       { configurable: invocation.configurable },
     );
-    expect(result.content).toBe('EMAIL_SEND_ACCEPTED_CLEANUP_FAILED');
+    expect(result.content).toBe(
+      `EMAIL_SEND_ACCEPTED_CLEANUP_FAILED\nEMAIL_SENT_REFERENCE ${JSON.stringify(sentReference)}`,
+    );
     expect(result.status).toBe('success');
     expect(port.send).toHaveBeenCalledTimes(1);
   } finally {

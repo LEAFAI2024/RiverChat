@@ -75,7 +75,17 @@ function setup(
     read: jest.fn(),
     maxResponseBytes: 4096,
   };
-  const send = jest.fn().mockResolvedValue({ ok: true, status: 'sent' });
+  const send = jest.fn().mockResolvedValue({
+    ok: true,
+    status: 'sent',
+    sentReference: {
+      folder: 'INBOX.Sent',
+      uid: '64',
+      uidValidity: '991',
+      mailboxId: 'mailbox-1',
+      mailboxRevision: 1,
+    },
+  });
   const prepareReviewPlan = jest.fn().mockResolvedValue({
     ...assessment,
     digest: expectation.approvalDigest,
@@ -134,6 +144,13 @@ test('authorizes and sends only for the current private owner and exact chat con
   ).resolves.toEqual({
     ok: true,
     status: 'sent',
+    sentReference: {
+      folder: 'INBOX.Sent',
+      uid: '64',
+      uidValidity: '991',
+      mailboxId: 'mailbox-1',
+      mailboxRevision: 1,
+    },
   });
   expect(createSend).toHaveBeenCalledWith(context.assessContent);
   expect(readPort.resolveContext).toHaveBeenCalledWith(actor.projectId, actor.conversationId);

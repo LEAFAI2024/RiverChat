@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createHmac, randomUUID } from 'node:crypto';
-import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
+import type { PrivateEmailSendReceipt, PrivateEmailSendReservation } from '@librechat/data-schemas';
 import type { PrivateEmailSendContent } from './sendApproval';
 import {
   createPrivateDraftContextOperationResolver,
@@ -19,11 +19,20 @@ type Assessment = {
 type Journal = {
   lookup: (
     reservation: PrivateEmailSendReservation,
-  ) => Promise<'absent' | 'pending' | 'sent' | 'conflict'>;
+  ) => Promise<
+    | { status: 'absent' | 'pending' | 'conflict' | 'sent_without_receipt' }
+    | { status: 'sent'; receipt: PrivateEmailSendReceipt }
+  >;
   reserve: (
     reservation: PrivateEmailSendReservation,
-  ) => Promise<'acquired' | 'pending' | 'sent' | 'conflict'>;
-  complete: (reservation: PrivateEmailSendReservation) => Promise<void>;
+  ) => Promise<
+    | { status: 'acquired' | 'pending' | 'conflict' | 'sent_without_receipt' }
+    | { status: 'sent'; receipt: PrivateEmailSendReceipt }
+  >;
+  complete: (
+    reservation: PrivateEmailSendReservation,
+    receipt: PrivateEmailSendReceipt,
+  ) => Promise<void>;
   releaseBeforeDispatch: (reservation: PrivateEmailSendReservation) => Promise<void>;
   cancelBeforeProviderCall: (reservation: PrivateEmailSendReservation) => Promise<void>;
 };
@@ -62,7 +71,7 @@ type Dependencies = {
       beforeDispatch: () => Promise<void>;
     },
     signal?: AbortSignal,
-  ) => Promise<'accepted' | 'unknown'>;
+  ) => Promise<{ status: 'accepted'; sentReference: PrivateEmailSendReceipt } | 'unknown'>;
 };
 
 function freezeContent(content: PrivateEmailSendContent): PrivateEmailSendContent {
@@ -209,14 +218,24 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       digest,
     });
     const previous = await deps.journal.lookup(reservation);
-    if (previous === 'sent') {
+    if (previous.status === 'sent') {
       return (await deps.authorize(content, sessionId)) === true
-        ? { ok: true as const, status: 'sent' as const }
+        ? {
+            ok: true as const,
+            status: 'sent' as const,
+            sentReference: {
+              ...previous.receipt,
+              mailboxId: content.mailboxId,
+              mailboxRevision: content.mailboxRevision,
+            },
+          }
         : { ok: false as const, code: 'EMAIL_SEND_ACCESS_DENIED' as const };
     }
-    if (previous === 'conflict')
+    if (previous.status === 'sent_without_receipt')
+      return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
+    if (previous.status === 'conflict')
       return { ok: false as const, code: 'EMAIL_SEND_CONFLICT' as const };
-    if (previous !== 'absent')
+    if (previous.status !== 'absent')
       return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
     let assessed: Awaited<ReturnType<typeof assessPlan>>;
     try {
@@ -228,15 +247,26 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     if (approvalRequired && (await deps.hasApproval(content, digest)) !== true)
       return { ok: false as const, code: 'EMAIL_SEND_APPROVAL_REQUIRED' as const };
     const state = await deps.journal.reserve(reservation);
-    if (state === 'sent') {
+    if (state.status === 'sent') {
       return (await deps.authorize(content, sessionId)) === true
-        ? { ok: true as const, status: 'sent' as const }
+        ? {
+            ok: true as const,
+            status: 'sent' as const,
+            sentReference: {
+              ...state.receipt,
+              mailboxId: content.mailboxId,
+              mailboxRevision: content.mailboxRevision,
+            },
+          }
         : { ok: false as const, code: 'EMAIL_SEND_ACCESS_DENIED' as const };
     }
-    if (state === 'conflict') return { ok: false as const, code: 'EMAIL_SEND_CONFLICT' as const };
-    if (state === 'pending')
+    if (state.status === 'sent_without_receipt')
       return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
-    if (state !== 'acquired')
+    if (state.status === 'conflict')
+      return { ok: false as const, code: 'EMAIL_SEND_CONFLICT' as const };
+    if (state.status === 'pending')
+      return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
+    if (state.status !== 'acquired')
       return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
     const release = async (
       code: 'EMAIL_SEND_ACCESS_DENIED' | 'EMAIL_SEND_CANCELLED' | 'EMAIL_SEND_RETRYABLE',
@@ -307,17 +337,25 @@ export function createPrivateEmailSendService(deps: Dependencies) {
         { reservation, content, beforeDispatch },
         signal,
       );
-      if (result !== 'accepted' || !begun)
+      if (result === 'unknown' || result.status !== 'accepted' || !begun)
         return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
-      await deps.journal.complete(reservation);
+      await deps.journal.complete(reservation, result.sentReference);
+      // Return the committed side effect and its verified receipt even if access changes later.
+      return {
+        ok: true as const,
+        status: 'sent' as const,
+        sentReference: {
+          ...result.sentReference,
+          mailboxId: content.mailboxId,
+          mailboxRevision: content.mailboxRevision,
+        },
+      };
     } catch {
       if (denied) return denied;
       if (!callbackUsed)
         return release(signal?.aborted ? 'EMAIL_SEND_CANCELLED' : 'EMAIL_SEND_RETRYABLE');
       return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
     }
-    // The requester must learn a completed side effect even if access changes after dispatch.
-    return { ok: true as const, status: 'sent' as const };
   };
   return Object.assign(service, {
     /** Native approval and dispatch share operation ID, trusted content, exact MIME and CRS result. */

@@ -33,6 +33,7 @@ const content = {
   attachments: [],
 };
 const mime = Buffer.from('From: owner@example.test\r\nTo: to@example.test\r\n\r\nSynthetic body');
+const sent = { folder: 'INBOX.Sent', uid: '64', uidValidity: '991' };
 const json = (value: unknown, status = 200, headers = new Headers()) => {
   const responseHeaders = new Headers({ 'content-type': 'application/json' });
   headers.forEach((value, key) => responseHeaders.set(key, value));
@@ -62,7 +63,7 @@ function fixture(
   const fetch = jest
     .fn<Promise<Response>, [URL, RequestInit]>()
     .mockResolvedValueOnce(options.tokenResponse ?? json({ token: 'abcdefghijklmnop' }))
-    .mockResolvedValueOnce(options.sendResponse ?? json({ accepted: true }));
+    .mockResolvedValueOnce(options.sendResponse ?? json({ accepted: true, sent }));
   const issueGrant = jest.fn<
     Promise<string>,
     [
@@ -95,7 +96,7 @@ describe('Roundcube private email send transport', () => {
         mime,
         f.dispatch,
       ),
-    ).resolves.toBe('accepted');
+    ).resolves.toEqual({ status: 'accepted', sentReference: sent });
 
     expect(f.beforeDispatch).toHaveBeenCalledTimes(1);
     expect(f.issueGrant).toHaveBeenCalledWith({
@@ -174,7 +175,11 @@ describe('Roundcube private email send transport', () => {
   });
 
   it('treats missing or malformed SMTP receipts as uncertain and never retries', async () => {
-    for (const sendResponse of [json({ accepted: false }), json({ accepted: true }, 502)]) {
+    for (const sendResponse of [
+      json({ accepted: false }),
+      json({ accepted: true }),
+      json({ accepted: true }, 502),
+    ]) {
       const f = fixture({ sendResponse });
       await expect(
         f.transport(
@@ -209,7 +214,7 @@ describe('Roundcube private email send transport', () => {
     const rotated = new Headers();
     rotated.append('set-cookie', 'roundcube_sess=rotated; Path=/; HttpOnly');
     const identityFailure = fixture({
-      sendResponse: json({ accepted: true }, 200, rotated),
+      sendResponse: json({ accepted: true, sent }, 200, rotated),
       verifyIdentityFailure: true,
     });
     await expect(

@@ -186,7 +186,17 @@ function writeSetup(allowUpdate = true) {
   const sendPort = {
     authorize: jest.fn().mockResolvedValue(undefined),
     canUseContext: jest.fn().mockResolvedValue(true),
-    send: jest.fn().mockResolvedValue({ ok: true as const, status: 'sent' as const }),
+    send: jest.fn().mockResolvedValue({
+      ok: true as const,
+      status: 'sent' as const,
+      sentReference: {
+        folder: 'INBOX.Sent',
+        uid: '64',
+        uidValidity: '991',
+        mailboxId: 'a'.repeat(24),
+        mailboxRevision: 1,
+      },
+    }),
   };
   return {
     ...base,
@@ -260,7 +270,15 @@ it('executes send through the existing MCP tool with actual SDK invocation coord
     { type: 'tool_call', id: 'call-1', name: send.name, args: sendInput },
     toolConfig,
   );
-  expect(result.content).toBe('EMAIL_SEND_ACCEPTED');
+  expect(result.content).toBe(
+    `EMAIL_SEND_ACCEPTED\nEMAIL_SENT_REFERENCE ${JSON.stringify({
+      folder: 'INBOX.Sent',
+      uid: '64',
+      uidValidity: '991',
+      mailboxId: 'a'.repeat(24),
+      mailboxRevision: 1,
+    })}`,
+  );
   expect(sendPort.send).toHaveBeenCalledWith(
     sendInput,
     {

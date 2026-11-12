@@ -54,7 +54,42 @@ const inputSchema: z.ZodType<PrivateEmailSendToolInput> = z
   .refine(({ action, sourceMessage }) => (action === 'send' ? !sourceMessage : !!sourceMessage));
 
 type SendInput = PrivateEmailSendToolInput;
-type SendResult = { ok: true; status: 'sent' } | { ok: false; code: string };
+type SendResult =
+  | {
+      ok: true;
+      status: 'sent';
+      sentReference: {
+        folder: string;
+        uid: string;
+        uidValidity: string;
+        mailboxId: string;
+        mailboxRevision: number;
+      };
+    }
+  | { ok: false; code: string };
+const sentPreviewSchema = z.strictObject({
+  folder: z
+    .string()
+    .min(1)
+    .max(255)
+    .refine((value) => !/\p{Cc}/u.test(value)),
+  uid: z
+    .string()
+    .regex(/^[1-9][0-9]{0,9}$/)
+    .refine((value) => Number(value) <= 0xffffffff),
+  uidValidity: z
+    .string()
+    .regex(/^[1-9][0-9]{0,9}$/)
+    .refine((value) => Number(value) <= 0xffffffff),
+  mailboxId: z.string().regex(/^[a-f0-9]{24}$/),
+  mailboxRevision: z.number().int().positive().safe(),
+});
+const sentReferenceMarker = 'EMAIL_SENT_REFERENCE ';
+
+function acceptedOutcome(output: string): boolean {
+  const status = output.split('\n', 1)[0];
+  return status === 'EMAIL_SEND_ACCEPTED' || status === 'EMAIL_SEND_ACCEPTED_CLEANUP_FAILED';
+}
 
 /** Apply the exact MCP schema before any host resolver consumes tool arguments. */
 export function parsePrivateEmailSendToolInput(value: unknown): PrivateEmailSendToolInput {
@@ -119,7 +154,20 @@ export function registerPrivateEmailSendTool(
             isError: true,
             content: [{ type: 'text', text: 'EMAIL_SEND_OUTCOME_UNCERTAIN' }],
           };
-        return { content: [{ type: 'text', text: 'EMAIL_SEND_ACCEPTED' }] };
+        const sentPreview = sentPreviewSchema.safeParse(result.sentReference);
+        if (!sentPreview.success)
+          return {
+            isError: true,
+            content: [{ type: 'text', text: 'EMAIL_SEND_OUTCOME_UNCERTAIN' }],
+          };
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `EMAIL_SEND_ACCEPTED\n${sentReferenceMarker}${JSON.stringify(sentPreview.data)}`,
+            },
+          ],
+        };
       } catch {
         return {
           isError: true,
@@ -179,17 +227,19 @@ export function createPrivateEmailAssistantSendTool(
         outcome = items.success
           ? items.data.map((item) => item.text).join('\n') || 'EMAIL_SEND_OUTCOME_UNCERTAIN'
           : 'EMAIL_SEND_OUTCOME_UNCERTAIN';
-        failed = response.isError === true || outcome !== 'EMAIL_SEND_ACCEPTED';
+        failed = response.isError === true || !acceptedOutcome(outcome);
       } catch {
         outcome = invokedTool ? 'EMAIL_SEND_OUTCOME_UNCERTAIN' : 'EMAIL_SEND_FAILED';
       }
       const cleanup = await Promise.allSettled([client.close(), server.close()]);
       if (cleanup.some((entry) => entry.status === 'rejected')) {
-        outcome =
-          outcome === 'EMAIL_SEND_ACCEPTED'
-            ? 'EMAIL_SEND_ACCEPTED_CLEANUP_FAILED'
-            : 'EMAIL_SEND_OUTCOME_UNCERTAIN';
-        failed = outcome !== 'EMAIL_SEND_ACCEPTED_CLEANUP_FAILED';
+        if (acceptedOutcome(outcome)) {
+          outcome = `EMAIL_SEND_ACCEPTED_CLEANUP_FAILED${outcome.slice('EMAIL_SEND_ACCEPTED'.length)}`;
+          failed = false;
+        } else {
+          outcome = 'EMAIL_SEND_OUTCOME_UNCERTAIN';
+          failed = true;
+        }
       }
       return new ToolMessage({
         tool_call_id: coordinates.data.toolCall.id,

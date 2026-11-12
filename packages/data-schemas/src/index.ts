@@ -28,6 +28,7 @@ export type {
   PrivateEmailReviewIdentity,
 } from './methods/privateEmailApproval';
 export type {
+  PrivateEmailSendReceipt,
   PrivateEmailSendReservation,
   PrivateEmailSendGrant,
   PrivateEmailSendJournal,

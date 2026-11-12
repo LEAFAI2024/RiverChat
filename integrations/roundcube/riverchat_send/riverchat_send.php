@@ -49,13 +49,15 @@ class riverchat_send extends rcube_plugin
         $from = is_array($body) ? ($body['from'] ?? null) : null;
         $recipients = is_array($body) ? ($body['recipients'] ?? null) : null;
         $mime = is_string($encoded) ? base64_decode($encoded, true) : false;
+        $messageId = is_string($mime) && is_string($operationId)
+            ? $this->operationMessageId($mime, $operationId) : null;
         if (!is_string($mime) || $mime === '' || strlen($mime) > self::MIME_MAX_BYTES
             || base64_encode($mime) !== $encoded
             || !is_string($operationId) || !preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/D', $operationId)
             || !is_string($from) || !$this->validAddress($from)
             || !is_array($recipients) || count($recipients) < 1 || count($recipients) > 150
             || !$this->validRecipients($recipients)
-            || !$this->matchesOperationMessageId($mime, $operationId)
+            || !is_string($messageId)
             || $this->hasBccHeader($mime)
             || !$this->matchesMimeEnvelope($mime, $from, $recipients)
         ) {
@@ -86,7 +88,53 @@ class riverchat_send extends rcube_plugin
                 $this->respond(502, ['code' => 'EMAIL_SEND_OUTCOME_UNCERTAIN']);
                 return;
             }
-            $this->respond(200, ['accepted' => true]);
+
+            // SMTP acceptance is not enough for the chat receipt. Save the exact approved MIME
+            // to Roundcube's configured Sent folder, then verify the saved message and its IMAP
+            // identifiers before returning a linkable reference. Never retry SMTP here.
+            $sentFolder = $rcmail->config->get('sent_mbox');
+            $storage = $rcmail->get_storage();
+            if (!is_string($sentFolder) || $sentFolder === '' || !is_object($storage)) {
+                $this->respond(502, ['code' => 'EMAIL_SEND_OUTCOME_UNCERTAIN']);
+                return;
+            }
+            $savedUid = $storage->save_message($sentFolder, $mime, '', false, ['SEEN']);
+            if ($savedUid === true) {
+                // Some IMAP servers do not return APPENDUID. The operation-specific Message-ID
+                // is unique; accept a searched UID only when exactly one Sent message matches.
+                $matches = $storage->search($sentFolder, 'HEADER Message-ID ' . $messageId, 'UTF-8');
+                $uids = is_object($matches) && method_exists($matches, 'get') ? $matches->get() : [];
+                $savedUid = is_array($uids) && count($uids) === 1 ? $uids[0] : false;
+            }
+            if ((!is_string($savedUid) && !is_int($savedUid))
+                || !preg_match('/^[1-9][0-9]{0,9}$/D', (string) $savedUid)
+                || (float) $savedUid > 4294967295
+            ) {
+                $this->respond(502, ['code' => 'EMAIL_SEND_OUTCOME_UNCERTAIN']);
+                return;
+            }
+            $uid = (string) $savedUid;
+            $folderData = $storage->folder_data($sentFolder);
+            $uidValidity = is_array($folderData) ? ($folderData['UIDVALIDITY'] ?? null) : null;
+            $savedHeaders = $storage->get_message_headers($uid, $sentFolder, true);
+            if ((!is_string($uidValidity) && !is_int($uidValidity))
+                || !preg_match('/^[1-9][0-9]{0,9}$/D', (string) $uidValidity)
+                || (float) $uidValidity > 4294967295
+                || !is_object($savedHeaders)
+                || !isset($savedHeaders->messageID)
+                || !$this->sameMessageId((string) $savedHeaders->messageID, $messageId)
+            ) {
+                $this->respond(502, ['code' => 'EMAIL_SEND_OUTCOME_UNCERTAIN']);
+                return;
+            }
+            $this->respond(200, [
+                'accepted' => true,
+                'sent' => [
+                    'folder' => $sentFolder,
+                    'uid' => $uid,
+                    'uidValidity' => (string) $uidValidity,
+                ],
+            ]);
         } catch (Throwable $error) {
             $this->respond(502, ['code' => 'EMAIL_SEND_OUTCOME_UNCERTAIN']);
         }
@@ -107,15 +155,29 @@ class riverchat_send extends rcube_plugin
         return true;
     }
 
-    private function matchesOperationMessageId($mime, $operationId)
+    private function operationMessageId($mime, $operationId)
     {
         $header = explode("\r\n\r\n", $mime, 2);
         if (count($header) !== 2 || preg_match_all(
             '/^Message-ID: <([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}@([A-Za-z0-9.-]{1,253}))>\r?$/m',
             $header[0], $matches
-        ) !== 1) return false;
+        ) !== 1) return null;
         $messageIdParts = explode('@', $matches[1][0], 2);
-        return count($messageIdParts) === 2 && strcasecmp($messageIdParts[0], $operationId) === 0;
+        if (count($messageIdParts) !== 2 || strcasecmp($messageIdParts[0], $operationId) !== 0) return null;
+        return $matches[1][0];
+    }
+
+    private function sameMessageId($actual, $expected)
+    {
+        $actual = trim($actual);
+        if (strlen($actual) >= 2 && $actual[0] === '<' && substr($actual, -1) === '>') {
+            $actual = substr($actual, 1, -1);
+        }
+        $actualParts = explode('@', $actual, 2);
+        $expectedParts = explode('@', $expected, 2);
+        return count($actualParts) === 2 && count($expectedParts) === 2
+            && $actualParts[0] === $expectedParts[0]
+            && strcasecmp($actualParts[1], $expectedParts[1]) === 0;
     }
 
     private function hasBccHeader($mime)

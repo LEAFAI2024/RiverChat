@@ -12,6 +12,12 @@ type Dispatch = {
   beforeDispatch: () => Promise<void>;
 };
 
+export type RoundcubeSentReference = { folder: string; uid: string; uidValidity: string };
+export type RoundcubeEmailSendResult = {
+  status: 'accepted';
+  sentReference: RoundcubeSentReference;
+};
+
 type Dependencies = {
   baseUrl: string;
   fetch: (url: URL, init: RequestInit) => Promise<Response>;
@@ -29,7 +35,20 @@ const reservationSchema = z.object({
   digest: z.string().regex(/^[a-f0-9]{64}$/),
 });
 const tokenSchema = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9]{16,128}$/) });
-const receiptSchema = z.strictObject({ accepted: z.literal(true) });
+const imapIdSchema = z
+  .string()
+  .regex(/^[1-9][0-9]{0,9}$/)
+  .refine((value) => Number(value) <= 0xffffffff);
+const sentReferenceSchema: z.ZodType<RoundcubeSentReference> = z.strictObject({
+  folder: z
+    .string()
+    .min(1)
+    .max(255)
+    .refine((value) => !/\p{Cc}/u.test(value)),
+  uid: imapIdSchema,
+  uidValidity: imapIdSchema,
+});
+const receiptSchema = z.strictObject({ accepted: z.literal(true), sent: sentReferenceSchema });
 const jsonContent = /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i;
 const MAX_COOKIE_HEADER_BYTES = 16 * 1024;
 
@@ -78,7 +97,7 @@ export function createRoundcubeEmailSendTransport(deps: Dependencies) {
     mime: Buffer,
     dispatch: Dispatch,
     signal?: AbortSignal,
-  ): Promise<'accepted' | 'unknown'> => {
+  ): Promise<RoundcubeEmailSendResult> => {
     const parsedEnvelope = z
       .strictObject({
         from: z.string().email().max(254),
@@ -185,16 +204,16 @@ export function createRoundcubeEmailSendTransport(deps: Dependencies) {
         session.updateCookies(responseCookies);
         await session.verifyIdentity();
       }
-      const body = await readBoundedUtf8(response, 128, 'EMAIL_SEND_OUTCOME_UNCERTAIN');
+      const body = await readBoundedUtf8(response, 1024, 'EMAIL_SEND_OUTCOME_UNCERTAIN');
       let receipt: unknown;
       try {
         receipt = JSON.parse(body);
       } catch {
         throw new Error('EMAIL_SEND_OUTCOME_UNCERTAIN');
       }
-      if (!receiptSchema.safeParse(receipt).success)
-        throw new Error('EMAIL_SEND_OUTCOME_UNCERTAIN');
-      return 'accepted';
+      const parsedReceipt = receiptSchema.safeParse(receipt);
+      if (!parsedReceipt.success) throw new Error('EMAIL_SEND_OUTCOME_UNCERTAIN');
+      return { status: 'accepted', sentReference: parsedReceipt.data.sent };
     } catch {
       // Once the POST may have reached Roundcube, every failure is non-retryable.
       throw new Error('EMAIL_SEND_OUTCOME_UNCERTAIN');
