@@ -1,4 +1,11 @@
-import { actionLogItemSchema, actionPolicyInputSchema } from './actionGovernance';
+import {
+  actionLogItemSchema,
+  actionPolicyInputSchema,
+  parseWhatsAppOutboundPresentation,
+  parseWhatsAppOutboundResult,
+  serializeWhatsAppOutboundPresentation,
+  whatsappOutboundPresentationSchema,
+} from './actionGovernance';
 import { actionGovernanceConfigSchema } from './actionConfig';
 
 const instruction = {
@@ -98,4 +105,64 @@ test('photo sends stay disabled until the API rollout is explicitly complete', (
       whatsAppActions: { photoSendEnabled: true },
     }).whatsAppActions.photoSendEnabled,
   ).toBe(true);
+});
+
+test('round trips only server-authored CRS status and a validated local link', () => {
+  const presentation = {
+    status: 'awaiting_approval',
+    scoreAvailability: 'unavailable',
+    thresholdAvailability: 'unavailable',
+    linkAvailability: 'unavailable',
+    assessment: { decision: 'unscorable', reasonCode: 'CRS_SCORE_REQUIRED' },
+  } as const;
+  const serialized = serializeWhatsAppOutboundPresentation(presentation);
+  expect(serialized).toMatch(/^LEAF_WHATSAPP_CRS_V1:/);
+  expect(parseWhatsAppOutboundPresentation(serialized)).toEqual(presentation);
+});
+
+test('accepts structured send results only when their CRS and result-link contract is valid', () => {
+  const result = {
+    status: 'sent',
+    scoreAvailability: 'available',
+    thresholdAvailability: 'available',
+    linkAvailability: 'unavailable',
+    assessment: {
+      decision: 'auto_execute',
+      reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED',
+      score: 6,
+      threshold: 10,
+    },
+  } as const;
+  expect(parseWhatsAppOutboundResult(result)).toEqual(result);
+  expect(
+    parseWhatsAppOutboundResult({ ...result, sentLink: 'https://attacker.invalid/message' }),
+  ).toBeUndefined();
+});
+
+test.each([
+  {
+    status: 'awaiting_approval',
+    scoreAvailability: 'available',
+    thresholdAvailability: 'available',
+    linkAvailability: 'available',
+    draftLink: 'https://attacker.invalid/whatsapp',
+  },
+  {
+    status: 'sent',
+    scoreAvailability: 'available',
+    thresholdAvailability: 'available',
+    linkAvailability: 'available',
+    sentLink: '//attacker.invalid/whatsapp',
+  },
+])('rejects outbound presentation with an external link: %j', (presentation) => {
+  expect(whatsappOutboundPresentationSchema.safeParse(presentation).success).toBe(false);
+  expect(serializeWhatsAppOutboundPresentation(presentation)).toBeUndefined();
+});
+
+test('fails closed on malformed, oversized or unrecognized approval metadata', () => {
+  expect(parseWhatsAppOutboundPresentation(undefined)).toBeUndefined();
+  expect(parseWhatsAppOutboundPresentation('untrusted reason')).toBeUndefined();
+  expect(
+    parseWhatsAppOutboundPresentation(`LEAF_WHATSAPP_CRS_V1:${'{'.repeat(9000)}`),
+  ).toBeUndefined();
 });

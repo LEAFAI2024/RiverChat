@@ -220,6 +220,102 @@ export const actionPolicySchema = actionPolicyInputSchema
   .strict();
 export const actionPoliciesSchema = z.array(actionPolicySchema);
 
+const outboundDecisionSchema = z.enum([
+  'auto_execute',
+  'requires_approval',
+  'blocked',
+  'unscorable',
+]);
+const outboundAvailabilitySchema = z.enum(['available', 'unavailable']);
+const outboundAssessmentSchema = z
+  .object({
+    decision: outboundDecisionSchema,
+    reasonCode: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[A-Z][A-Z0-9_]*$/),
+    score: z.number().int().nonnegative().safe().optional(),
+    threshold: z.number().int().nonnegative().safe().optional(),
+  })
+  .strict();
+const safeRelativeOutboundLinkSchema = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine((value) => {
+    if (
+      !value.startsWith('/') ||
+      value.startsWith('//') ||
+      value.includes('\\') ||
+      [...value].some(
+        (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+      )
+    )
+      return false;
+    try {
+      return new URL(value, 'https://local.invalid').origin === 'https://local.invalid';
+    } catch {
+      return false;
+    }
+  });
+
+export const whatsappOutboundPresentationSchema = z
+  .object({
+    status: z.enum(['awaiting_approval', 'sent', 'uncertain', 'failed']),
+    scoreAvailability: outboundAvailabilitySchema,
+    thresholdAvailability: outboundAvailabilitySchema,
+    linkAvailability: outboundAvailabilitySchema,
+    assessment: outboundAssessmentSchema.optional(),
+    draftLink: safeRelativeOutboundLinkSchema.optional(),
+    sentLink: safeRelativeOutboundLinkSchema.optional(),
+    code: z
+      .string()
+      .min(1)
+      .max(128)
+      .regex(/^[A-Z][A-Z0-9_]*$/)
+      .optional(),
+  })
+  .strict();
+export type WhatsAppOutboundPresentation = z.infer<typeof whatsappOutboundPresentationSchema>;
+
+const whatsappOutboundReviewPrefix = 'LEAF_WHATSAPP_CRS_V1:';
+
+/** Carries only validated, server-authored CRS/status metadata through the native review reason. */
+export function serializeWhatsAppOutboundPresentation(value: unknown): string | undefined {
+  const parsed = whatsappOutboundPresentationSchema.safeParse(value);
+  return parsed.success
+    ? `${whatsappOutboundReviewPrefix}${JSON.stringify(parsed.data)}`
+    : undefined;
+}
+
+/** Parses the server-authored metadata on a native WhatsApp approval request. */
+export function parseWhatsAppOutboundPresentation(
+  value: unknown,
+): WhatsAppOutboundPresentation | undefined {
+  if (
+    typeof value !== 'string' ||
+    !value.startsWith(whatsappOutboundReviewPrefix) ||
+    value.length > 8192
+  )
+    return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value.slice(whatsappOutboundReviewPrefix.length));
+    const result = whatsappOutboundPresentationSchema.safeParse(parsed);
+    return result.success ? result.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Validates the structured outbound status returned by the WhatsApp send tool. */
+export function parseWhatsAppOutboundResult(
+  value: unknown,
+): WhatsAppOutboundPresentation | undefined {
+  const parsed = whatsappOutboundPresentationSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 export type ActionLogItem = z.infer<typeof actionLogItemSchema>;
 export type ActionLogPage = z.infer<typeof actionLogPageSchema>;
 export type ActionPolicyScopeType = z.infer<typeof actionPolicyScopeTypeSchema>;
