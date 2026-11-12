@@ -470,8 +470,8 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       expect(installed.some((item) => item.name === 'leaf_private_email_draft')).toBe(
         createAllowed || updateAllowed,
       );
-      expect(installed.some((item) => item.name === 'leaf_private_email_send')).toBe(createAllowed);
-      expect(sendPort.authorize).toHaveBeenCalled();
+      expect(installed.some((item) => item.name === 'leaf_private_email_send')).toBe(true);
+      expect(sendPort.authorize).not.toHaveBeenCalled();
       expect(sendFactory).toHaveBeenCalledWith({
         projectId: selectedProjectId,
         conversationId: 'conversation-1',
@@ -486,7 +486,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       expect(res.locals.leafCapabilityResolvers.has('rc.email.message.read')).toBe(true);
       expect(res.locals.leafCapabilityResolvers.has('rc.email.draft.create')).toBe(createAllowed);
       expect(res.locals.leafCapabilityResolvers.has('rc.email.draft.update')).toBe(updateAllowed);
-      expect(res.locals.leafCapabilityResolvers.has('rc.email.message.send')).toBe(createAllowed);
+      expect(res.locals.leafCapabilityResolvers.has('rc.email.message.send')).toBe(true);
       if (createAllowed) {
         const draft = installed.find((item) => item.name === 'leaf_private_email_draft');
         if (
@@ -511,6 +511,66 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       }
     },
   );
+
+  it('keeps the send tool mounted while a new chat awaits its persisted owner row', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = {
+      ...req.user,
+      provider: 'leaf',
+      tenantId: 'tenant-1',
+      role: 'EMAIL_USER',
+    } as ServerRequest['user'];
+    req.privateEmailContentRead = false;
+    req.resolvedConversation = null;
+    req.chatProjectContext = {
+      projectId: 'project-1',
+      contextRevision: 1,
+      instructions: '',
+      file_ids: [],
+      resources: [],
+    };
+    const port: PrivateEmailAssistantPort = {
+      maxResponseBytes: 4096,
+      authorizeRead: jest.fn().mockResolvedValue(undefined),
+      canUseContext: jest.fn().mockResolvedValue(false),
+      protectConversation: jest.fn().mockResolvedValue(true),
+      resolveContext: jest.fn(),
+      read: jest.fn(),
+    };
+    const sendPort = {
+      authorize: jest.fn().mockRejectedValue(new Error('conversation not persisted')),
+      canUseContext: jest.fn().mockResolvedValue(false),
+      bindCapabilityAuthorization: jest.fn(),
+      send: jest.fn(),
+    };
+    res.locals = {
+      leafScope: { type: 'single', groupIds: ['764'] },
+      leafPrivateEmailMcpPort: port,
+      leafPrivateEmailSendMcpPortFactory: jest.fn(() => sendPort),
+    };
+    bindLeafFeatureAuthorizer(res, async () => undefined);
+
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: true,
+        memoryAvailable: false,
+        conversationId: 'conversation-1',
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+
+    expect(
+      resolveLeafExecutionTools(res, 'leaf', agent.id, ['leaf_private_email_send']),
+    ).toHaveLength(1);
+    expect(sendPort.authorize).not.toHaveBeenCalled();
+    expect(res.locals.leafCapabilityResolvers?.has('rc.email.message.send')).toBe(true);
+  });
 
   test.each([false, true])(
     'uses the Email host grant for ordinary owner chat (new: %s)',

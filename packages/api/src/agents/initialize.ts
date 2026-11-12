@@ -2505,14 +2505,13 @@ export async function initializeAgent(
                 }),
               })
             : undefined;
-        const sendAllowed =
+        // Do not evaluate context-bound authorization while assembling tools: a
+        // new Agent conversation may not yet have a persisted owner row. The
+        // capability resolver and invocation reauthorize before any send.
+        const sendPortAvailable =
           sendPort &&
           typeof sendPort.authorize === 'function' &&
-          typeof sendPort.send === 'function' &&
-          (await sendPort.authorize().then(
-            () => true,
-            () => false,
-          ));
+          typeof sendPort.send === 'function';
         const emailCapabilities = createPrivateEmailCapabilities({
           port: emailPort,
           projectId: privateProjectId,
@@ -2521,7 +2520,7 @@ export async function initializeAgent(
           maxResultChars: maxToolResultCharsResolved,
           isGroupAllowed,
           ...(capabilityDraftPort ? { draftPort: capabilityDraftPort, draftCreateAllowed } : {}),
-          ...(sendAllowed && sendPort ? { sendPort } : {}),
+          ...(sendPortAvailable && sendPort ? { sendPort } : {}),
         });
         const resolvers =
           res.locals?.leafCapabilityResolvers instanceof Map

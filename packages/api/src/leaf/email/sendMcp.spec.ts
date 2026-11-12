@@ -76,6 +76,25 @@ it('passes server SDK invocation coordinates and preserves an uncertain outcome'
   expect(port.send).toHaveBeenCalledWith(input, invocation, expect.any(AbortSignal));
 });
 
+it('keeps authorization failure closed before calling the send port', async () => {
+  const port = {
+    authorize: jest.fn().mockRejectedValue(new Error('EMAIL_SEND_ACCESS_DENIED')),
+    canUseContext: jest.fn().mockResolvedValue(true),
+    bindCapabilityAuthorization: jest.fn(),
+    send: jest.fn(),
+  };
+  const assistant = createPrivateEmailAssistantSendTool(port, 'project', 'conversation');
+  const result = await assistant.invoke(
+    { type: 'tool_call', id: 'call-1', name: assistant.name, args: input },
+    { configurable: invocation.configurable },
+  );
+  expect(result.content).toBe('EMAIL_SEND_ACCESS_DENIED');
+  expect(result.status).toBe('error');
+  expect(port.authorize).toHaveBeenCalledTimes(1);
+  expect(port.canUseContext).not.toHaveBeenCalled();
+  expect(port.send).not.toHaveBeenCalled();
+});
+
 it('marks an invalid invocation as a tool error without sending', async () => {
   const port = {
     authorize: jest.fn().mockResolvedValue(undefined),
