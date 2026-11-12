@@ -206,11 +206,36 @@ export function bindWhatsAppActionRequest(
     let approved: WhatsAppPreparedAction | undefined;
     try {
       const lookup = reviewing ? resolveActionApprovalForReview : resolveActionApproval;
-      const receipt = lookup(response, {
-        ...identity,
-        tenantId: options.nativeTenantId,
-        arguments: input,
-      });
+      let receipt;
+      try {
+        receipt = lookup(response, {
+          ...identity,
+          tenantId: options.nativeTenantId,
+          arguments: input,
+        });
+      } catch (error) {
+        if (
+          !reviewing ||
+          operation !== 'send' ||
+          !(error instanceof ActionApprovalError) ||
+          error.code !== 'ACTION_APPROVAL_CONFLICT'
+        )
+          throw error;
+        const original = await execution.loadDurablePlan(identity);
+        const { policyVersion: _version, ...originalFields } = original.input;
+        const { policyVersion: suppliedVersion, ...inputFields } = input;
+        if (
+          (suppliedVersion !== undefined && suppliedVersion !== original.policyVersion) ||
+          digestActionApprovalArguments(originalFields) !==
+            digestActionApprovalArguments(inputFields)
+        )
+          throw error;
+        receipt = lookup(response, {
+          ...identity,
+          tenantId: options.nativeTenantId,
+          arguments: original.input,
+        });
+      }
       approved = await execution.loadApprovalAction(receipt, options.tenantId);
     } catch (error) {
       if (!(error instanceof ActionApprovalError) || error.code !== 'ACTION_APPROVAL_REQUIRED')
@@ -403,10 +428,12 @@ export function bindWhatsAppActionRequest(
       }
       if (operation !== 'send')
         return { decision: 'allow', reason: 'READ_PERMISSION_VERIFIED', updatedInput: plan.input };
-      if (plan.approval)
-        // The SDK first verifies the original reviewed proposal, then applies the human edit.
-        // Rewriting it to the approved text here would invalidate that proposal comparison.
-        return { decision: 'allow', reason: 'HUMAN_CONFIRMED_DRAFT' };
+      if (plan.approval) {
+        // Rebuild the original reviewed proposal, including server-added policyVersion;
+        // the SDK verifies it before applying the separately authenticated human edit.
+        const original = await execution.loadDurablePlan(plan.identity);
+        return { decision: 'allow', reason: 'HUMAN_CONFIRMED_DRAFT', updatedInput: original.input };
+      }
       return {
         decision: plan.assessment?.decision === 'auto_execute' ? 'allow' : 'ask',
         reason:

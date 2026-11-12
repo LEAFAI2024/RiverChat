@@ -775,7 +775,8 @@ it.each([
       controller.signal,
     );
     expect(replay).toMatchObject({ decision: aborted ? 'deny' : 'allow' });
-    if (operation === 'send' || aborted) expect(replay).not.toHaveProperty('updatedInput');
+    if (aborted) expect(replay).not.toHaveProperty('updatedInput');
+    else if (operation === 'send') expect(replay).toMatchObject({ updatedInput: proposed });
     const onDenied = state.hooks[0].onDenied;
     if (!onDenied) throw new Error('Missing denial hook');
     await onDenied(
@@ -811,6 +812,31 @@ it.each([
     ).toHaveLength(1);
   },
 );
+it('restores the server policy version for review replay without accepting a changed recipient', async () => {
+  const state = setup(true);
+  const name = 'leaf_company_whatsapp_send';
+  const input = { ...raw, text: 'Original AI draft' };
+  const proposed = await state.review(name, input);
+  const finalInput = whatsappActionInputs.send.parse({ ...proposed, text: 'Human edited text' });
+  await state.approve(proposed, name, state.response, finalInput);
+  const replay = (toolInput: typeof input) =>
+    state.hooks[0].hook(
+      {
+        hook_event_name: 'PreToolUse',
+        toolName: name,
+        toolUseId: state.call.toolCallId,
+        toolInput,
+        runId: generation.assistantMessageId,
+        executingAgentId: 'agent',
+      },
+      new AbortController().signal,
+    );
+  await expect(replay(input)).resolves.toMatchObject({ decision: 'allow', updatedInput: proposed });
+  await expect(replay({ ...input, chatId: '999@s.whatsapp.net' })).rejects.toMatchObject({
+    code: 'ACTION_APPROVAL_CONFLICT',
+  });
+  expect(state.send).not.toHaveBeenCalled();
+});
 it('records human edits and sends the exact confirmed text without rescoring or requiring an available policy after approval', async () => {
   const state = setup(true);
   const name = 'leaf_company_whatsapp_send';
@@ -831,7 +857,7 @@ it('records human edits and sends the exact confirmed text without rescoring or 
     new AbortController().signal,
   );
   expect(replay).toMatchObject({ decision: 'allow', reason: 'HUMAN_CONFIRMED_DRAFT' });
-  expect(replay).not.toHaveProperty('updatedInput');
+  expect(replay).toMatchObject({ updatedInput: proposed });
   await expect(
     state.invoke(
       'send',
