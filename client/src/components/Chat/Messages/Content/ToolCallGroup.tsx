@@ -648,6 +648,9 @@ export default function ToolCallGroup({
       const call = part[ContentTypes.TOOL_CALL];
       if (!('name' in call) || call.auth || call.backgroundTask) return false;
       if (call.name === 'tool_search') return true;
+      if (call.name === 'leaf_capability_hub') {
+        return call.approval == null;
+      }
       if (!isCompanyWhatsAppTool(call.name)) return false;
       // A separately gated query must keep its original mandatory review UI.
       return (
@@ -662,7 +665,9 @@ export default function ToolCallGroup({
         {(activityFailed ||
           activityLabel?.status === 'partial' ||
           toolMetadata.some(
-            (tool) => tool.name === 'tool_search' && (tool.failed || tool.cancelled),
+            (tool) =>
+              (tool.name === 'tool_search' || tool.name === 'leaf_capability_hub') &&
+              (tool.failed || tool.cancelled),
           )) && (
           <p role="alert" className="text-text-warning text-sm">
             {localize('com_ui_whatsapp_result_incomplete')}

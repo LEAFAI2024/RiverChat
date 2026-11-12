@@ -182,8 +182,8 @@ it('labels manual WhatsApp requests without inventing a human chat or conversati
   await screen.findAllByText('Manual WhatsApp request');
   expect(screen.queryByRole('link')).toBeNull();
   expect(screen.queryByText('Original user instruction')).toBeNull();
-  await userEvent.click(screen.getByText('Source details'));
-  expect(screen.getByText('work-phone-account')).toBeInTheDocument();
+  expect(screen.queryByText('work-phone-account')).not.toBeInTheDocument();
+  expect(screen.queryByText('Source details')).not.toBeInTheDocument();
 });
 it('shows loading, safe read failure and retry without false empty or leaked diagnostics', async () => {
   let fail: (reason: Error) => void = () => {
@@ -232,7 +232,7 @@ it('never renders a prior user record on the first commit after an auth-owner sw
   expect(screen.queryByText('Owner B instruction')).toBeNull();
 });
 
-it('shows only persisted scoring details and policy versions without deriving a new score', async () => {
+it('shows the persisted score and threshold without displaying internal policy details', async () => {
   const scored: ActionLogItem = {
     ...completed,
     crs: {
@@ -258,11 +258,9 @@ it('shows only persisted scoring details and policy versions without deriving a 
   jest.mocked(dataService.getActionLog).mockResolvedValue({ items: [scored] });
   show();
   await screen.findByText(/Score: 10/);
-  await userEvent.click(screen.getByText('Source details'));
-  expect(screen.getByText('Project 764 · version 3')).toBeInTheDocument();
-  expect(screen.getByText('Risk: 1')).toBeInTheDocument();
-  expect(screen.getByText('Financial level: 0')).toBeInTheDocument();
-  expect(screen.getByText('Amount level: A0')).toBeInTheDocument();
+  expect(screen.getByText(/Human review threshold: 16/)).toBeInTheDocument();
+  expect(screen.queryByText('Project 764 · version 3')).not.toBeInTheDocument();
+  expect(screen.queryByText('Source details')).not.toBeInTheDocument();
 });
 
 it('refreshes persisted records on demand and prevents duplicate refresh while the read is pending', async () => {
@@ -305,4 +303,33 @@ it('identifies a reporting entry as an in-app record without claiming external d
     ),
   ).toBeInTheDocument();
   expect(screen.queryByText(/notification.*sent|message.*delivered/i)).toBeNull();
+});
+
+it('shows an approved WhatsApp send and truthful delivery status without exposing its evidence', async () => {
+  jest.mocked(dataService.getActionLog).mockResolvedValue({
+    items: [
+      {
+        ...completed,
+        toolName: 'leaf_company_whatsapp_send',
+        content: undefined,
+        executionEvidence: JSON.stringify({
+          state: 'sent',
+          delivery: 'not_confirmed',
+          clientRequestId: 'private-id',
+        }),
+        crs: {
+          score: 50,
+          threshold: 16,
+          decision: 'requires_approval',
+          reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD',
+          policyVersions: [],
+        },
+      },
+    ],
+  });
+  show();
+  expect(await screen.findByText('WhatsApp sent after your approval')).toBeInTheDocument();
+  expect(screen.getByText('Delivery: not confirmed')).toBeInTheDocument();
+  expect(screen.getByText(/Score: 50/)).toBeInTheDocument();
+  expect(screen.queryByText(/private-id/)).not.toBeInTheDocument();
 });

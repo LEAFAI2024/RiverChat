@@ -2152,6 +2152,15 @@ describe('native WhatsApp channel-only presentation', () => {
     expect(renderPart).toHaveBeenCalledWith(channelParts[1].part, 1, true);
   });
 
+  it('hides completed capability preparation while preserving the WhatsApp receipt', () => {
+    const hub = { part: makePart('hub', '{"ready":true}', 'leaf_capability_hub'), idx: 2 };
+    const renderPart = jest.fn(props.renderPart);
+    renderGroup({ ...props, parts: [hub, ...channelParts], renderPart });
+    expect(screen.queryByText(/leaf_capability_hub|Ran \d+ actions/)).not.toBeInTheDocument();
+    expect(screen.getByText('Exact approved wording')).toBeVisible();
+    expect(renderPart).toHaveBeenCalledTimes(1);
+  });
+
   it('does not leave generated engineering intent beside a pure WhatsApp group', () => {
     const reasoning = {
       type: ContentTypes.THINK,

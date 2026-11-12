@@ -70,34 +70,34 @@ const contentOriginKeys: Record<NonNullable<ActionLogItem['contentOrigin']>, Tra
   ai_draft: 'com_ui_action_log_origin_ai',
 };
 
-const policyScopeKeys = {
-  group: 'com_ui_action_log_policy_scope_group',
-  role: 'com_ui_action_log_policy_scope_role',
-  project: 'com_ui_action_log_policy_scope_project',
-} as const;
-const breakdownFields = [
-  ['risk', 'com_ui_action_log_detail_risk'],
-  ['urgency', 'com_ui_action_log_detail_urgency'],
-  ['importance', 'com_ui_action_log_detail_importance'],
-  ['sensitivity', 'com_ui_action_log_detail_sensitivity'],
-  ['financialLevel', 'com_ui_action_log_detail_financial'],
-  ['exposure', 'com_ui_action_log_detail_exposure'],
-  ['contact', 'com_ui_action_log_detail_contact'],
-  ['amount', 'com_ui_action_log_detail_amount'],
-  ['delayImpact', 'com_ui_action_log_detail_delay'],
-  ['legalReputation', 'com_ui_action_log_detail_legal'],
-] as const;
-
 function ActionEvent({ item }: { item: ActionLogItem }) {
   const localize = useLocalize();
   const score = item.crs?.score;
   const crsReason = item.crs?.reasonCode;
-  const breakdown = item.crs?.breakdown;
   const instruction = item.eventType === 'instruction';
+  const whatsappSend = item.toolName === 'leaf_company_whatsapp_send';
+  let delivery: string | undefined;
+  let sent = false;
+  if (whatsappSend && item.eventType === 'action_completed' && item.executionEvidence) {
+    try {
+      const evidence: unknown = JSON.parse(item.executionEvidence);
+      if (typeof evidence === 'object' && evidence !== null && 'delivery' in evidence) {
+        sent = 'state' in evidence && evidence.state === 'sent';
+        const value = evidence.delivery;
+        if (value === 'delivered' || value === 'not_confirmed') delivery = value;
+      }
+    } catch {
+      // Older records may not contain structured delivery evidence.
+    }
+  }
+  const title =
+    whatsappSend && sent && item.approvalStatus === 'approved'
+      ? 'com_ui_action_log_whatsapp_approved_sent'
+      : eventKeys[item.eventType];
   return (
     <li className="border-border-light min-w-0 space-y-3 border-b py-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="font-medium break-words">{localize(eventKeys[item.eventType])}</h3>
+        <h3 className="font-medium break-words">{localize(title)}</h3>
         <time className="text-text-secondary text-xs" dateTime={item.createdAt}>
           {formatDisplayDateTime(new Date(item.createdAt))}
         </time>
@@ -118,7 +118,9 @@ function ActionEvent({ item }: { item: ActionLogItem }) {
           )}
         </div>
       ) : (
-        typeof item.content === 'string' && (
+        typeof item.content === 'string' &&
+        item.eventType !== 'report_recorded' &&
+        (!whatsappSend || item.eventType === 'approval_recorded') && (
           <div className="space-y-1">
             <p className="text-text-secondary text-sm font-medium">
               {localize('com_ui_action_log_action_details')}
@@ -182,10 +184,13 @@ function ActionEvent({ item }: { item: ActionLogItem }) {
           </div>
         )}
       </dl>
-      {item.toolName && <p className="text-text-secondary text-xs break-words">{item.toolName}</p>}
-      {item.executionEvidence && (
-        <p className="text-text-secondary text-sm break-words whitespace-pre-wrap">
-          {localize('com_ui_action_log_evidence')}: {item.executionEvidence}
+      {whatsappSend && sent && (
+        <p className="text-text-secondary text-sm">
+          {localize(
+            delivery === 'delivered'
+              ? 'com_ui_action_log_delivery_delivered'
+              : 'com_ui_action_log_delivery_unconfirmed',
+          )}
         </p>
       )}
       {item.sourceKind === 'message' && item.conversationId && (
@@ -198,109 +203,6 @@ function ActionEvent({ item }: { item: ActionLogItem }) {
           {localize('com_ui_action_log_origin_request')}
         </p>
       )}
-      <details className="text-text-secondary text-xs break-words">
-        <summary className="cursor-pointer">{localize('com_ui_action_log_source_details')}</summary>
-        <dl className="mt-2 space-y-1">
-          <div>
-            <dt className="inline font-medium">{localize('com_ui_action_log_actor_id')}: </dt>
-            <dd className="inline">{item.actorId}</dd>
-          </div>
-          {item.relatedObject && (
-            <div>
-              <dt className="inline font-medium">{localize('com_ui_action_log_related')}: </dt>
-              <dd className="inline">
-                {item.relatedObject.type} · {item.relatedObject.id}
-              </dd>
-            </div>
-          )}
-
-          <div>
-            <dt className="inline font-medium">
-              {localize('com_ui_action_log_policy_versions')}:{' '}
-            </dt>
-            <dd className="inline">
-              {item.crs?.policyVersions.length ? (
-                <ul>
-                  {item.crs.policyVersions.map((version) => (
-                    <li key={`${version.scopeType}:${version.scopeId}:${version.version}`}>
-                      {localize('com_ui_action_log_policy_version', {
-                        scope: localize(policyScopeKeys[version.scopeType]),
-                        scopeId: version.scopeId,
-                        version: version.version,
-                      })}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                localize('com_ui_action_log_not_recorded')
-              )}
-            </dd>
-          </div>
-          {breakdown && (
-            <div>
-              <dt className="font-medium">{localize('com_ui_action_log_crs_details')}</dt>
-              <dd>
-                <ul>
-                  {breakdownFields.map(([field, label]) => (
-                    <li key={field}>
-                      {localize(label)}: {breakdown[field]}
-                    </li>
-                  ))}
-                </ul>
-              </dd>
-            </div>
-          )}
-
-          {item.attempt > 0 && (
-            <div>
-              <dt className="inline font-medium">{localize('com_ui_action_log_attempt')}: </dt>
-              <dd className="inline">{item.attempt}</dd>
-            </div>
-          )}
-          <div>
-            <dt className="inline font-medium">{localize('com_ui_action_log_action_id')}: </dt>
-            <dd className="inline">{item.actionId}</dd>
-          </div>
-          <div>
-            <dt className="inline font-medium">
-              {localize('com_ui_action_log_original_instruction')}:{' '}
-            </dt>
-            <dd className="inline">{item.instructionId}</dd>
-          </div>
-          {item.sourceKind === 'message' && item.instructionMessageId && (
-            <div>
-              <dt className="inline font-medium">{localize('com_ui_action_log_message')}: </dt>
-              <dd className="inline">{item.instructionMessageId}</dd>
-            </div>
-          )}
-          {item.sourceKind === 'whatsapp_request' && (
-            <>
-              <div>
-                <dt className="inline font-medium">{localize('com_ui_action_log_account')}: </dt>
-                <dd className="inline">{item.accountId}</dd>
-              </div>
-              <div>
-                <dt className="inline font-medium">
-                  {localize('com_ui_action_log_client_request')}:{' '}
-                </dt>
-                <dd className="inline">{item.clientRequestId}</dd>
-              </div>
-            </>
-          )}
-          {item.groupId && (
-            <div>
-              <dt className="inline font-medium">{localize('com_ui_action_log_group')}: </dt>
-              <dd className="inline">{item.groupId}</dd>
-            </div>
-          )}
-          {item.projectId && (
-            <div>
-              <dt className="inline font-medium">{localize('com_ui_action_log_project')}: </dt>
-              <dd className="inline">{item.projectId}</dd>
-            </div>
-          )}
-        </dl>
-      </details>
     </li>
   );
 }
