@@ -63,13 +63,13 @@ export function assessCrsAction(input: {
   if (input.scopes.length === 0 || selectedPolicies.length !== input.scopes.length) {
     return { decision: 'unscorable', reasonCode: 'CRS_POLICY_REQUIRED', policyVersions };
   }
+  const threshold = Math.min(...selectedPolicies.map((policy) => policy.humanReviewThreshold));
   if (!input.factors) {
-    return { decision: 'unscorable', reasonCode: 'CRS_SCORE_REQUIRED', policyVersions };
+    return { decision: 'unscorable', reasonCode: 'CRS_SCORE_REQUIRED', threshold, policyVersions };
   }
   if (!crsFactorsSchema.safeParse(input.factors).success)
-    return { decision: 'unscorable', reasonCode: 'CRS_FACTORS_INVALID', policyVersions };
+    return { decision: 'unscorable', reasonCode: 'CRS_FACTORS_INVALID', threshold, policyVersions };
 
-  const threshold = Math.min(...selectedPolicies.map((policy) => policy.humanReviewThreshold));
   const financialWeight = Math.max(...selectedPolicies.map((policy) => policy.financialWeight));
   const amountPoints = {
     A0: Math.max(...selectedPolicies.map((policy) => policy.amountPoints.A0)),

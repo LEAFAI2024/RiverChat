@@ -3,6 +3,7 @@ import { FoundationError } from '../foundation/types';
 
 export const workOrderQueryCapabilityId = 'rc.work.work-order.query';
 export const reportGenerationCapabilityId = 'rc.work.report.generate';
+export const whatsappMessageSendCapabilityId = 'rc.whatsapp.message.send';
 
 export interface CapabilityDescriptor {
   id: string;

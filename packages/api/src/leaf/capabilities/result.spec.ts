@@ -11,8 +11,11 @@ const assessment: CrsAssessment = {
 const setup = () => ({
   context: 'owner',
   resolve: jest.fn(
-    async (_context: string, _kind: 'draft' | 'sent', _ref: string): Promise<string | null> =>
-      '/email/draft/1',
+    async (
+      _context: string,
+      _kind: 'draft' | 'sent' | 'uncertain',
+      _ref: string,
+    ): Promise<string | null> => '/email/draft/1',
   ),
   diagnostic: jest.fn(),
 });
@@ -141,4 +144,18 @@ it('does not resolve references for uncertain outcomes', async () => {
     linkAvailability: 'unavailable',
   });
   expect(deps.resolve).not.toHaveBeenCalled();
+});
+
+it('preserves uncertain status when a verified conversation link is available', async () => {
+  const deps = setup();
+  const result = await presentOutboundResult({
+    ...deps,
+    outcome: { status: 'uncertain', reference: 'action-1' },
+  });
+  expect(result).toMatchObject({
+    status: 'uncertain',
+    linkAvailability: 'available',
+    uncertainLink: '/email/draft/1',
+  });
+  expect(deps.resolve).toHaveBeenCalledWith('owner', 'uncertain', 'action-1');
 });

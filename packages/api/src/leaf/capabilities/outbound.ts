@@ -27,7 +27,7 @@ export function createOutboundCapabilityCheck(
   if (!capabilityId.trim() || capabilityId !== capabilityId.trim()) {
     throw new FoundationError('CAPABILITY_HUB_REGISTRATION_INVALID');
   }
-  return async (groupId, context) => {
+  return async (groupId: string, context?: CapabilityResolutionContext) => {
     validateGroup(groupId);
     const descriptor = await resolveRegisteredCapability(resolvers, groupId, capabilityId, context);
     if (descriptor.id !== capabilityId) throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
@@ -37,9 +37,13 @@ export function createOutboundCapabilityCheck(
 /** Resolve only a real reference using the channel's current-viewer authorization. */
 export async function resolveOutboundLink<Context>(input: {
   context: Context;
-  kind: 'draft' | 'sent';
+  kind: 'draft' | 'sent' | 'uncertain';
   reference?: string;
-  resolve: (context: Context, kind: 'draft' | 'sent', reference: string) => Promise<string | null>;
+  resolve: (
+    context: Context,
+    kind: 'draft' | 'sent' | 'uncertain',
+    reference: string,
+  ) => Promise<string | null>;
   diagnostic: (code: 'OUTBOUND_LINK_LOOKUP_FAILED') => void;
 }): Promise<string | undefined> {
   if (!input.reference) return undefined;

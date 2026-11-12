@@ -1,8 +1,9 @@
-import { actionLogItemSchema } from 'librechat-data-provider';
-import type { ActionGovernanceMethods, ActionLogItem } from 'librechat-data-provider';
+import { actionLogItemSchema, actionPolicySchema } from 'librechat-data-provider';
+import type { ActionGovernanceMethods, ActionLogItem, ActionPolicy } from 'librechat-data-provider';
 import type { WhatsAppActionOutbox } from '@librechat/data-schemas';
 import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
+import type { OutboundMessageAssessment } from './messageRisk';
 import type { WhatsAppExecutionIdentity } from './identity';
 import type { ActionApprovalReceipt } from './approval';
 import type { ActionInstructionSource } from './events';
@@ -14,6 +15,10 @@ import { FoundationError } from '../leaf/foundation/types';
 import { assessCrsAction } from './crs';
 
 export type { WhatsAppExecutionIdentity } from './identity';
+export type WhatsAppMessageAssessor = (
+  input: Readonly<Record<string, unknown>>,
+  signal?: AbortSignal,
+) => Promise<OutboundMessageAssessment | undefined>;
 export interface WhatsAppPreparedAction {
   actionId: string;
   source: ActionInstructionSource;
@@ -69,6 +74,30 @@ function sameEvent(left: ActionLogItem, right: ActionLogItem): boolean {
 /** Durable action orchestration. Authorization, source proof and provider dispatch stay caller-owned. */
 export class WhatsAppActionExecution {
   constructor(private readonly dependencies: WhatsAppExecutionDependencies) {}
+
+  /** Rechecks only the saved Project policy revision; approval resume never calls the scorer. */
+  async assertCurrentPolicy(plan: WhatsAppPreparedAction): Promise<void> {
+    if (plan.identity.toolName !== 'leaf_company_whatsapp_send') return;
+    let policies: ActionPolicy[];
+    try {
+      policies = await this.dependencies.policies.getActionPoliciesForScopes({
+        tenantId: plan.source.tenantId,
+        scopes: [{ scopeType: 'project', scopeId: plan.source.projectId }],
+      });
+    } catch {
+      throw new FoundationError('CRS_POLICY_LOOKUP_FAILED');
+    }
+    const matching = policies.filter(
+      (policy) => policy.scopeType === 'project' && policy.scopeId === plan.source.projectId,
+    );
+    if (
+      matching.length > 1 ||
+      matching.some((policy) => !actionPolicySchema.safeParse(policy).success)
+    )
+      throw new FoundationError('CRS_POLICY_INVALID');
+    if (matching[0]?.version !== plan.policyVersion)
+      throw new FoundationError('WHATSAPP_ACTION_POLICY_CHANGED');
+  }
 
   async assertCanRetry(identity: WhatsAppExecutionIdentity): Promise<boolean> {
     const actionId = whatsAppActionId(identity);
@@ -182,6 +211,7 @@ export class WhatsAppActionExecution {
     source: ActionInstructionSource,
     input: Record<string, unknown>,
     photoEvidence?: WhatsAppPhotoEvidence,
+    messageScoring?: { assess: WhatsAppMessageAssessor; signal?: AbortSignal },
   ): Promise<WhatsAppPreparedAction> {
     if (
       identity.tenantId !== source.tenantId ||
@@ -227,17 +257,34 @@ export class WhatsAppActionExecution {
     const normalized = { ...input };
     delete normalized.policyVersion;
     if (policy) normalized.policyVersion = policy.version;
-    const factors = sending
-      ? await this.dependencies.score(source, identity, normalized)
-      : undefined;
+    let factors: CrsFactors | undefined;
+    let mandatoryApproval: boolean | undefined;
+    let scoreUnavailable = false;
+    if (sending && policy) {
+      if (messageScoring) {
+        try {
+          const scored = await messageScoring.assess(normalized, messageScoring.signal);
+          factors = scored?.factors;
+          mandatoryApproval = scored !== undefined && scored.quotation !== 'no';
+        } catch {
+          messageScoring.signal?.throwIfAborted();
+          scoreUnavailable = true;
+        }
+      } else {
+        factors = await this.dependencies.score(source, identity, normalized);
+      }
+    }
     const assessment = sending
       ? assessCrsAction({
           factors,
           scopes: [{ scopeType: 'project', scopeId: source.projectId }],
           policies,
+          mandatoryApproval,
         })
       : undefined;
-    const reviewRequired = assessment !== undefined && assessment.decision !== 'auto_execute';
+    if (scoreUnavailable && assessment?.reasonCode === 'CRS_SCORE_REQUIRED')
+      assessment.reasonCode = 'CRS_SCORE_UNAVAILABLE';
+    const reviewRequired = sending && assessment?.decision !== 'auto_execute';
     const raw = actionEvent({
       source,
       actionId,

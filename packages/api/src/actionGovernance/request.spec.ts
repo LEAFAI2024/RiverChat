@@ -1,5 +1,7 @@
+import { parseWhatsAppOutboundPresentation } from 'librechat-data-provider';
 import { actionGovernanceConfigSchema, actionPolicySchema } from 'librechat-data-provider';
 import type { ActionLogItem, NativeActionSourceScope } from 'librechat-data-provider';
+import type { CapabilityResolutionContext } from '../leaf/capabilities/catalog';
 import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppActionInput } from '../leaf/whatsapp/action-tools';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
@@ -13,6 +15,7 @@ import {
 import { WhatsAppSendNotDispatchedError } from '../leaf/whatsapp/send';
 import { whatsappActionInputs } from '../leaf/whatsapp/action-tools';
 import { bindActionTurn, bindActionPersistence } from './turn';
+import { createOutboundMessageAssessor } from './messageRisk';
 import { FoundationError } from '../leaf/foundation/types';
 import { WhatsAppActionExecution } from './execution';
 import { bindWhatsAppActionRequest } from './request';
@@ -87,7 +90,7 @@ function setup(unscoped = false) {
       _input: WhatsAppActionInput,
       _requestId: string,
       _audit: WhatsAppSendAudit,
-      _assertReady: () => Promise<void>,
+      _assertReady: (context?: CapabilityResolutionContext) => Promise<void>,
       _photo?: unknown,
       _photoReplayEvidence?: WhatsAppPhotoEvidence,
     ) => ({
@@ -117,6 +120,7 @@ function setup(unscoped = false) {
     readPhoto,
     execution,
     photoSendEnabled: jest.fn(async () => true),
+    assertCapability: jest.fn(async () => undefined),
     read,
     send,
     markRun,
@@ -494,7 +498,7 @@ it('does not dispatch again under an action ID that already ended in a pre-dispa
   expect(state.readPhoto).toHaveBeenCalledTimes(photoReadsAfterFailure);
 });
 
-it.each(['WHATSAPP_SEND_IN_PROGRESS', 'WHATSAPP_SEND_UNCERTAIN'] as const)(
+it.each(['WHATSAPP_SEND_IN_PROGRESS'] as const)(
   'does not terminalize a shared action when a concurrent sender reports %s',
   async (code) => {
     const state = setup();
@@ -570,6 +574,13 @@ it('replays a completed send when a late success follows an earlier unconfirmed 
     'Provider later confirmed success',
     'approved',
   );
+  const policies = await state.dependencies.policies.getActionPoliciesForScopes({
+    tenantId: generation.tenantId,
+    scopes: [{ scopeType: 'project', scopeId: '764' }],
+  });
+  jest
+    .spyOn(state.dependencies.policies, 'getActionPoliciesForScopes')
+    .mockResolvedValue(policies.map((policy) => ({ ...policy, version: policy.version + 1 })));
   const photoReadsBeforeReplay = state.readPhoto.mock.calls.length;
   state.readPhoto.mockRejectedValueOnce(new FoundationError('SOURCE_IMAGE_NOT_FOUND'));
 
@@ -673,6 +684,10 @@ it('requires a draft confirmation for unscorable sends without treating CRS as p
 });
 it('allows a complete trusted low CRS assessment to send without a draft confirmation when Project policy permits', async () => {
   const state = setup();
+  const link =
+    '/whatsapp?accountId=12345678-1234-4234-a234-123456789012&chatId=123%40s.whatsapp.net&source=chat';
+  const resolveOutboundLink = jest.fn(async () => link);
+  Object.assign(state.options, { resolveOutboundLink });
   const policies = await state.dependencies.policies.getActionPoliciesForScopes({
     tenantId: 'tenant',
     scopes: [{ scopeType: 'project', scopeId: '764' }],
@@ -708,7 +723,25 @@ it('allows a complete trusted low CRS assessment to send without a draft confirm
     finalText: input.text,
     approvalStatus: 'not_required',
     contentOrigin: 'ai_draft',
+    outbound: {
+      status: 'sent',
+      scoreAvailability: 'available',
+      thresholdAvailability: 'available',
+      linkAvailability: 'available',
+      sentLink: link,
+      assessment: {
+        score: 6,
+        threshold: policies[0].humanReviewThreshold,
+        decision: 'auto_execute',
+        reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED',
+      },
+    },
   });
+  expect(resolveOutboundLink).toHaveBeenLastCalledWith(
+    expect.objectContaining({ accountId: raw.accountId, chatId: raw.chatId }),
+    'sent',
+    'actual-fake-provider-ack',
+  );
   const plan = [...state.events.values()].find((event) => event.eventType === 'action_planned');
   expect(plan?.crs).toMatchObject({ score: 6, decision: 'auto_execute' });
   expect([...state.events.values()].some((event) => event.eventType === 'approval_recorded')).toBe(
@@ -778,7 +811,7 @@ it.each([
     ).toHaveLength(1);
   },
 );
-it('records human edits and approval before sending the exact final text, without CRS re-veto', async () => {
+it('records human edits and sends the exact confirmed text without rescoring or requiring an available policy after approval', async () => {
   const state = setup(true);
   const name = 'leaf_company_whatsapp_send';
   const input = { ...raw, text: 'Original AI draft' };
@@ -811,6 +844,7 @@ it('records human edits and approval before sending the exact final text, withou
   const policies = jest
     .spyOn(state.dependencies.policies, 'getActionPoliciesForScopes')
     .mockRejectedValue(new Error('Synthetic changed CRS policy; must not veto human confirmation'));
+
   const score = jest.mocked(state.dependencies.score);
   score.mockClear();
   state.send.mockImplementationOnce(async (actual) => {
@@ -840,9 +874,204 @@ it('records human edits and approval before sending the exact final text, withou
   const plan = [...state.events.values()].find((event) => event.eventType === 'action_planned')!;
   expect(JSON.parse(plan.content!).text).toBe(input.text);
 });
+
+it('allows a human-confirmed draft after the saved Project policy revision changes', async () => {
+  const state = setup();
+  const name = 'leaf_company_whatsapp_send';
+  const input = { ...raw, text: 'Previously approved draft' };
+  const proposed = await state.review(name, input);
+  await state.approve(proposed, name);
+  const policies = await state.dependencies.policies.getActionPoliciesForScopes({
+    tenantId: generation.tenantId,
+    scopes: [{ scopeType: 'project', scopeId: '764' }],
+  });
+  jest
+    .spyOn(state.dependencies.policies, 'getActionPoliciesForScopes')
+    .mockResolvedValue(policies.map((policy) => ({ ...policy, version: policy.version + 1 })));
+  const score = jest.mocked(state.dependencies.score);
+  score.mockClear();
+  state.send.mockImplementationOnce(async (_input, _requestId, _audit, assertReady) => {
+    await assertReady({
+      authorize: async () => ({
+        tenantId: generation.tenantId,
+        riverUserId: generation.userId,
+        leafUserId: 'verified-leaf',
+        sessionId: 'session',
+      }),
+    });
+    return { status: 'sent', providerMessageId: 'actual-fake-provider-ack' };
+  });
+
+  await expect(
+    state.invoke(
+      'send',
+      whatsappActionInputs.send.parse(proposed),
+      { ...state.call, toolName: name },
+      10000,
+    ),
+  ).resolves.toMatchObject({ providerAcceptanceOnly: true });
+
+  expect(state.send).toHaveBeenCalledTimes(1);
+  expect(score).not.toHaveBeenCalled();
+  expect([...state.events.values()]).not.toContainEqual(
+    expect.objectContaining({ eventType: 'action_blocked', status: 'blocked' }),
+  );
+});
+
+it('shows the missing CRS score, saved Project threshold and unavailable link in approval', async () => {
+  const state = setup();
+  const name = 'leaf_company_whatsapp_send';
+  const result = await state.hooks[0].hook(
+    {
+      hook_event_name: 'PreToolUse',
+      toolName: name,
+      toolUseId: state.call.toolCallId,
+      toolInput: { ...raw, text: 'Synthetic pending draft' },
+      runId: generation.assistantMessageId,
+      executingAgentId: 'agent',
+    },
+    new AbortController().signal,
+  );
+
+  expect(result?.decision).toBe('ask');
+  expect(parseWhatsAppOutboundPresentation(result?.reason)).toMatchObject({
+    status: 'awaiting_approval',
+    scoreAvailability: 'unavailable',
+    thresholdAvailability: 'available',
+    linkAvailability: 'unavailable',
+    assessment: { decision: 'unscorable', reasonCode: 'CRS_SCORE_REQUIRED', threshold: 16 },
+  });
+  expect(state.send).not.toHaveBeenCalled();
+});
+
+it.each([
+  { risk: 1, decision: 'allow', reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED' },
+  { risk: 17, decision: 'ask', reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD' },
+])(
+  'uses the shared assessor and saved policy for $reasonCode',
+  async ({ risk, decision, reasonCode }) => {
+    const state = setup();
+    const getPolicies = state.dependencies.policies.getActionPoliciesForScopes;
+    const policies = await getPolicies({
+      tenantId: generation.tenantId,
+      scopes: [{ scopeType: 'project', scopeId: raw.groupId }],
+    });
+    jest
+      .spyOn(state.dependencies.policies, 'getActionPoliciesForScopes')
+      .mockResolvedValue(
+        policies.map((policy) => ({ ...policy, automaticExecutionEnabled: true })),
+      );
+    const model = jest.fn().mockResolvedValue({
+      content: JSON.stringify({
+        quotation: 'no',
+        factors: {
+          risk: 1,
+          urgency: risk === 17 ? 4 : 0,
+          importance: risk === 17 ? 4 : 0,
+          sensitivity: risk === 17 ? 4 : 0,
+          financialLevel: 0,
+          exposure: risk === 17 ? 4 : 0,
+          contact: 0,
+          amount: 'A0',
+          delayImpact: 0,
+          legalReputation: 0,
+        },
+      }),
+    });
+    const assess = createOutboundMessageAssessor({
+      channel: 'WhatsApp message',
+      invalidResponse: 'WHATSAPP_CRS_RESPONSE_INVALID',
+      invoke: model,
+    });
+    Object.assign(state.options, {
+      assessMessage: (input: { text: string }, signal: AbortSignal) =>
+        assess({ text: input.text }, input.text, false, signal),
+    });
+    const name = 'leaf_company_whatsapp_send';
+    const input = { ...raw, text: 'Isolated CRS test message' };
+    const result = await state.hooks[0].hook(
+      {
+        hook_event_name: 'PreToolUse',
+        toolName: name,
+        toolUseId: state.call.toolCallId,
+        toolInput: input,
+        runId: generation.assistantMessageId,
+        executingAgentId: 'agent',
+      },
+      new AbortController().signal,
+    );
+    expect(model).toHaveBeenCalledTimes(1);
+    expect(result?.decision).toBe(decision);
+    const planned = [...state.events.values()].find(
+      ({ eventType }) => eventType === 'action_planned',
+    );
+    expect(planned?.crs).toMatchObject({ score: risk, threshold: 16, reasonCode });
+    if (decision === 'ask') {
+      expect(parseWhatsAppOutboundPresentation(result?.reason)?.assessment).toMatchObject({
+        score: risk,
+        threshold: 16,
+        reasonCode,
+      });
+      expect(state.send).not.toHaveBeenCalled();
+      return;
+    }
+    await expect(
+      state.invoke(
+        'send',
+        whatsappActionInputs.send.parse(result?.updatedInput),
+        { ...state.call, toolName: name },
+        10000,
+      ),
+    ).resolves.toMatchObject({
+      approvalStatus: 'not_required',
+      outbound: { status: 'sent', assessment: { score: risk, threshold: 16, reasonCode } },
+    });
+    expect(state.send).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('shows a draft conversation link only when the exact chat is authorized', async () => {
+  const state = setup();
+  const link =
+    '/whatsapp?accountId=12345678-1234-4234-a234-123456789012&chatId=123%40s.whatsapp.net&source=chat';
+  const resolveOutboundLink = jest.fn(async () => link);
+  Object.assign(state.options, { resolveOutboundLink });
+  const result = await state.hooks[0].hook(
+    {
+      hook_event_name: 'PreToolUse',
+      toolName: 'leaf_company_whatsapp_send',
+      toolUseId: state.call.toolCallId,
+      toolInput: { ...raw, text: 'Synthetic pending draft' },
+      runId: generation.assistantMessageId,
+      executingAgentId: 'agent',
+    },
+    new AbortController().signal,
+  );
+  const plan = [...state.events.values()].find((event) => event.eventType === 'action_planned');
+
+  expect(plan).toBeDefined();
+  expect(resolveOutboundLink).toHaveBeenCalledWith(
+    expect.objectContaining({
+      projectId: raw.groupId,
+      accountId: raw.accountId,
+      chatId: raw.chatId,
+    }),
+    'draft',
+    plan!.actionId,
+  );
+  expect(parseWhatsAppOutboundPresentation(result?.reason)).toMatchObject({
+    status: 'awaiting_approval',
+    linkAvailability: 'available',
+    draftLink: link,
+  });
+  expect(state.send).not.toHaveBeenCalled();
+});
+
 it('a missing CRS policy requires human review and does not block the confirmed draft', async () => {
   const state = setup();
   jest.spyOn(state.dependencies.policies, 'getActionPoliciesForScopes').mockResolvedValue([]);
+  const assessMessage = jest.fn();
+  Object.assign(state.options, { assessMessage });
   const name = 'leaf_company_whatsapp_send';
   const input = { ...raw, text: 'Exact user-confirmed message' };
   const proposed = await state.review(name, input);
@@ -850,20 +1079,28 @@ it('a missing CRS policy requires human review and does not block the confirmed 
   await state.approve(proposed, name);
   await expect(
     state.invoke('send', input, { ...state.call, toolName: name }, 10000),
-  ).resolves.toMatchObject({ providerAcceptanceOnly: true });
+  ).resolves.toMatchObject({
+    providerAcceptanceOnly: true,
+    outbound: {
+      scoreAvailability: 'unavailable',
+      thresholdAvailability: 'unavailable',
+      assessment: { decision: 'unscorable', reasonCode: 'CRS_POLICY_REQUIRED' },
+    },
+  });
+  expect(assessMessage).not.toHaveBeenCalled();
   expect(state.send).toHaveBeenCalledTimes(1);
 });
 
-it('retains uncertain sender status alongside the exact confirmed text without retrying', async () => {
+it('keeps a reviewable draft and saved threshold when the classifier is unavailable', async () => {
   const state = setup();
+  const assessMessage = jest.fn().mockRejectedValue(new Error('Classifier unavailable'));
+  Object.assign(state.options, { assessMessage });
   const name = 'leaf_company_whatsapp_send';
-  const input = { ...raw, text: 'Approved message with uncertain provider outcome' };
+  const input = { ...raw, text: 'Preserve this exact draft' };
   const proposed = await state.review(name, input);
+  expect(proposed.text).toBe(input.text);
+  expect(state.send).not.toHaveBeenCalled();
   await state.approve(proposed, name);
-  state.send.mockResolvedValueOnce({
-    status: 'unknown',
-    providerMessageId: 'synthetic-unconfirmed-provider-reference',
-  });
   await expect(
     state.invoke(
       'send',
@@ -872,19 +1109,38 @@ it('retains uncertain sender status alongside the exact confirmed text without r
       10000,
     ),
   ).resolves.toMatchObject({
-    status: 'unknown',
     finalText: input.text,
     approvalStatus: 'approved',
+    outbound: {
+      scoreAvailability: 'unavailable',
+      thresholdAvailability: 'available',
+      assessment: { decision: 'unscorable', reasonCode: 'CRS_SCORE_UNAVAILABLE', threshold: 16 },
+    },
   });
+  expect(assessMessage).toHaveBeenCalledTimes(1);
   expect(state.send).toHaveBeenCalledTimes(1);
 });
-it('preserves current account authorization even after human draft confirmation', async () => {
+
+it.each([
+  undefined,
+  new FoundationError('WHATSAPP_SEND_UNCERTAIN'),
+  new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_DUPLICATE_UNCERTAIN'),
+])('retains the authorized conversation link after an uncertain send (%s)', async (error) => {
   const state = setup();
   const name = 'leaf_company_whatsapp_send';
-  const input = { ...raw, text: 'Confirmed text' };
+  const input = { ...raw, text: 'Approved message with uncertain provider outcome' };
+  const link =
+    '/whatsapp?accountId=12345678-1234-4234-a234-123456789012&chatId=123%40s.whatsapp.net&source=chat';
+  const resolveOutboundLink = jest.fn(async () => link);
+  Object.assign(state.options, { resolveOutboundLink });
   const proposed = await state.review(name, input);
   await state.approve(proposed, name);
-  state.options.authorize.mockRejectedValueOnce(new FoundationError('WHATSAPP_ACTION_FORBIDDEN'));
+  if (error) state.send.mockRejectedValueOnce(error);
+  else
+    state.send.mockResolvedValueOnce({
+      status: 'unknown',
+      providerMessageId: 'synthetic-unconfirmed-provider-reference',
+    });
   await expect(
     state.invoke(
       'send',
@@ -892,9 +1148,51 @@ it('preserves current account authorization even after human draft confirmation'
       { ...state.call, toolName: name },
       10000,
     ),
-  ).rejects.toMatchObject({ code: 'WHATSAPP_ACTION_FORBIDDEN' });
-  expect(state.send).not.toHaveBeenCalled();
+  ).resolves.toMatchObject({
+    status: error ? 'uncertain' : 'unknown',
+    providerAcceptanceOnly: false,
+    outbound: { status: 'uncertain', linkAvailability: 'available', uncertainLink: link },
+    finalText: input.text,
+    approvalStatus: 'approved',
+  });
+  const plan = [...state.events.values()].find((event) => event.eventType === 'action_planned');
+  expect(resolveOutboundLink).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      accountId: raw.accountId,
+      chatId: raw.chatId,
+      projectId: raw.groupId,
+    }),
+    'uncertain',
+    plan?.actionId,
+  );
+  expect(state.send).toHaveBeenCalledTimes(1);
+  expect([...state.events.values()].some((event) => event.eventType === 'action_completed')).toBe(
+    false,
+  );
 });
+it.each([
+  ['authorize', 'WHATSAPP_ACTION_FORBIDDEN'],
+  ['assertCapability', 'CAPABILITY_HUB_NOT_AVAILABLE'],
+] as const)(
+  'rechecks %s before dispatch even after human draft confirmation',
+  async (check, code) => {
+    const state = setup();
+    const name = 'leaf_company_whatsapp_send';
+    const input = { ...raw, text: 'Confirmed text' };
+    const proposed = await state.review(name, input);
+    await state.approve(proposed, name);
+    state.options[check].mockRejectedValueOnce(new FoundationError(code));
+    await expect(
+      state.invoke(
+        'send',
+        whatsappActionInputs.send.parse(proposed),
+        { ...state.call, toolName: name },
+        10000,
+      ),
+    ).rejects.toMatchObject({ code });
+    expect(state.send).not.toHaveBeenCalled();
+  },
+);
 
 it('does not reacquire SQL or request authority from the in-transaction dispatch check', async () => {
   const state = setup();
@@ -908,7 +1206,14 @@ it('does not reacquire SQL or request authority from the in-transaction dispatch
       .mockRejectedValue(new Error('Nested SQL acquisition while sender owns its connection'));
     const calls = state.options.authorize.mock.calls.length;
     try {
-      await assertReady();
+      await assertReady({
+        authorize: async () => ({
+          tenantId: generation.tenantId,
+          riverUserId: generation.userId,
+          leafUserId: 'verified-leaf',
+          sessionId: 'session',
+        }),
+      });
       expect(get).not.toHaveBeenCalled();
       expect(state.options.authorize.mock.calls).toHaveLength(calls);
       expect(state.options.assertRunReady).toHaveBeenCalledTimes(1);

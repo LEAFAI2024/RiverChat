@@ -56,6 +56,7 @@ const resultSchema = z.discriminatedUnion('status', [
     ...availabilityFields,
     status: z.literal('uncertain'),
     assessment: assessmentSchema.optional(),
+    uncertainLink: relativeLink.optional(),
   }),
   z.strictObject({
     ...availabilityFields,
@@ -73,9 +74,13 @@ export async function presentOutboundResult<Context>(input: {
   outcome:
     | { status: 'awaiting_approval'; reference?: string }
     | { status: 'sent'; reference?: string }
-    | { status: 'uncertain' }
+    | { status: 'uncertain'; reference?: string }
     | { status: 'failed'; code: string };
-  resolve: (context: Context, kind: 'draft' | 'sent', reference: string) => Promise<string | null>;
+  resolve: (
+    context: Context,
+    kind: 'draft' | 'sent' | 'uncertain',
+    reference: string,
+  ) => Promise<string | null>;
   diagnostic: (
     code:
       | 'OUTBOUND_LINK_LOOKUP_FAILED'
@@ -107,11 +112,11 @@ export async function presentOutboundResult<Context>(input: {
     scoreAvailability: assessment?.score === undefined ? 'unavailable' : 'available',
     thresholdAvailability: assessment?.threshold === undefined ? 'unavailable' : 'available',
   };
-  if (input.outcome.status === 'awaiting_approval' || input.outcome.status === 'sent') {
-    const pending = input.outcome.status === 'awaiting_approval';
+  if (input.outcome.status !== 'failed') {
+    const kind = input.outcome.status === 'awaiting_approval' ? 'draft' : input.outcome.status;
     const link = await resolveOutboundLink({
       context: input.context,
-      kind: pending ? 'draft' : 'sent',
+      kind,
       reference: input.outcome.reference,
       resolve: input.resolve,
       diagnostic: input.diagnostic,
@@ -121,18 +126,15 @@ export async function presentOutboundResult<Context>(input: {
       status: input.outcome.status,
       ...shared,
       linkAvailability: validated?.success ? 'available' : 'unavailable',
-      ...(validated?.success ? { [pending ? 'draftLink' : 'sentLink']: validated.data } : {}),
+      ...(validated?.success ? { [`${kind}Link`]: validated.data } : {}),
     });
   }
-  if (input.outcome.status === 'failed') {
-    const code = safeCode.safeParse(input.outcome.code);
-    if (!code.success) reportInvalid('OUTBOUND_FAILURE_CODE_INVALID');
-    return resultSchema.parse({
-      status: 'failed',
-      ...shared,
-      linkAvailability: 'unavailable',
-      ...(code.success ? { code: code.data } : {}),
-    });
-  }
-  return resultSchema.parse({ status: 'uncertain', ...shared, linkAvailability: 'unavailable' });
+  const code = safeCode.safeParse(input.outcome.code);
+  if (!code.success) reportInvalid('OUTBOUND_FAILURE_CODE_INVALID');
+  return resultSchema.parse({
+    status: 'failed',
+    ...shared,
+    linkAvailability: 'unavailable',
+    ...(code.success ? { code: code.data } : {}),
+  });
 }

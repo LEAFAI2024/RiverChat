@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
+import { serializeWhatsAppOutboundPresentation } from 'librechat-data-provider';
 import type {
   OwnedNativeInstructionImageInput,
   OwnedNativeUserInstructionReader,
+  WhatsAppOutboundPresentation,
 } from 'librechat-data-provider';
 import type {
   WhatsAppActionInput,
@@ -9,9 +11,11 @@ import type {
   WhatsAppActionPort,
 } from '../leaf/whatsapp/action-tools';
 import type { WhatsAppPreparedAction, WhatsAppExecutionIdentity } from './execution';
+import type { CapabilityResolutionContext } from '../leaf/capabilities/catalog';
 import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
 import type { AuthContext } from '../leaf/foundation/types';
+import type { WhatsAppMessageAssessor } from './execution';
 import type { ActionInstructionSource } from './events';
 import {
   bindActionApprovalCallbacks,
@@ -25,6 +29,7 @@ import {
 } from './approval';
 import { WhatsAppSendNotDispatchedError } from '../leaf/whatsapp/send';
 import { whatsappActionInputs } from '../leaf/whatsapp/action-tools';
+import { presentOutboundResult } from '../leaf/capabilities/result';
 import { FoundationError } from '../leaf/foundation/types';
 import { WhatsAppActionExecution } from './execution';
 import { resolveActionTurn } from './turn';
@@ -41,6 +46,11 @@ export interface WhatsAppActionPhoto {
 }
 
 export type WhatsAppActionPhotoInput = OwnedNativeInstructionImageInput & { groupId: string };
+
+type WhatsAppOutboundLinkContext = Pick<
+  ActionInstructionSource,
+  'tenantId' | 'userId' | 'conversationId' | 'instructionMessageId' | 'projectId'
+> & { accountId: string; chatId: string };
 
 export interface WhatsAppActionRequestDependencies {
   response: object;
@@ -60,10 +70,13 @@ export interface WhatsAppActionRequestDependencies {
   photoSendEnabled: () => Promise<boolean>;
   /** Renews the session, role permission and exact conversation Group on every call. */
   authorize: (operation: WhatsAppActionOperation, groupId: string) => Promise<AuthContext>;
+  /** Resolves the same request-owned Hub registration used by capability discovery. */
+  assertCapability: (groupId: string, context?: CapabilityResolutionContext) => Promise<void>;
   /** Persists the generation marker, checking the exact epoch and terminal state. */
   markRun: (identity: WhatsAppExecutionIdentity) => Promise<void>;
   /** Redis/native generation check only; called while the sender owns its SQL client. */
   assertRunReady: (identity: WhatsAppExecutionIdentity) => Promise<void>;
+  assessMessage?: WhatsAppMessageAssessor;
   read: (
     operation: Exclude<WhatsAppActionOperation, 'send'>,
     input: WhatsAppActionInput,
@@ -72,10 +85,21 @@ export interface WhatsAppActionRequestDependencies {
     input: WhatsAppActionInput,
     clientRequestId: string,
     audit: WhatsAppSendAudit,
-    assertReady: () => Promise<void>,
+    assertReady: (context?: CapabilityResolutionContext) => Promise<void>,
     photo?: WhatsAppActionPhoto,
     photoReplayEvidence?: WhatsAppPhotoEvidence,
   ) => Promise<object>;
+  resolveOutboundLink?: (
+    context: WhatsAppOutboundLinkContext,
+    kind: 'draft' | 'sent' | 'uncertain',
+    reference: string,
+  ) => Promise<string | null>;
+  reportOutboundDiagnostic?: (
+    code:
+      | 'OUTBOUND_LINK_LOOKUP_FAILED'
+      | 'OUTBOUND_ASSESSMENT_INVALID'
+      | 'OUTBOUND_FAILURE_CODE_INVALID',
+  ) => void;
 }
 
 const operations = new Map(
@@ -92,6 +116,27 @@ export function bindWhatsAppActionRequest(
   const { response, userId, execution } = options;
   const planned = new Map<string, WhatsAppPreparedAction>();
   const completedSends = new Set<string>();
+  const presentOutbound = async (
+    plan: WhatsAppPreparedAction,
+    outcome: Parameters<typeof presentOutboundResult>[0]['outcome'],
+    accountId: string,
+    chatId: string,
+  ): Promise<WhatsAppOutboundPresentation> =>
+    presentOutboundResult({
+      context: {
+        tenantId: plan.source.tenantId,
+        userId: plan.source.userId,
+        conversationId: plan.source.conversationId,
+        instructionMessageId: plan.source.instructionMessageId,
+        projectId: plan.source.projectId,
+        accountId,
+        chatId,
+      },
+      assessment: plan.assessment,
+      outcome,
+      resolve: options.resolveOutboundLink ?? (async () => null),
+      diagnostic: (code) => options.reportOutboundDiagnostic?.(code),
+    });
   const recordPhotoReadFailure = async (
     identity: WhatsAppExecutionIdentity,
     source: ActionInstructionSource,
@@ -149,6 +194,8 @@ export function bindWhatsAppActionRequest(
       throw new FoundationError('WHATSAPP_ACTION_SOURCE_MISMATCH');
     if (options.nativeTenantId !== undefined && options.nativeTenantId !== owner.tenantId)
       throw new FoundationError('WHATSAPP_ACTION_SOURCE_SCOPE_MISMATCH');
+    if (operation === 'send')
+      await options.assertCapability(input.groupId, { authorize: async () => owner });
     const identity = {
       ...call,
       ...generation,
@@ -262,7 +309,14 @@ export function bindWhatsAppActionRequest(
     }
     // Human confirmation authorizes this final draft. CRS determines review, not a veto after confirmation.
     const plan =
-      approved ?? (await execution.prepare(identity, source, { ...input }, photo?.evidence));
+      approved ??
+      (await execution.prepare(
+        identity,
+        source,
+        { ...input },
+        photo?.evidence,
+        options.assessMessage ? { assess: options.assessMessage, signal } : undefined,
+      ));
     if (approved && Boolean(approved.photoEvidence) !== Boolean(photo))
       throw new FoundationError('WHATSAPP_ACTION_PHOTO_EVIDENCE_INVALID');
     planned.set(call.toolCallId, plan);
@@ -355,7 +409,17 @@ export function bindWhatsAppActionRequest(
         return { decision: 'allow', reason: 'HUMAN_CONFIRMED_DRAFT' };
       return {
         decision: plan.assessment?.decision === 'auto_execute' ? 'allow' : 'ask',
-        reason: plan.assessment?.reasonCode,
+        reason:
+          plan.assessment?.decision === 'auto_execute'
+            ? plan.assessment.reasonCode
+            : (serializeWhatsAppOutboundPresentation(
+                await presentOutbound(
+                  plan,
+                  { status: 'awaiting_approval', reference: plan.actionId },
+                  String(plan.input.accountId),
+                  String(plan.input.chatId),
+                ),
+              ) ?? 'WHATSAPP_CRS_REVIEW_REQUIRED'),
         updatedInput: plan.input,
         allowedDecisions: ['approve', 'reject', 'edit'],
       };
@@ -372,10 +436,34 @@ export function bindWhatsAppActionRequest(
       });
       approval = 'approved';
     }
-    const assertReady = async () => {
+    const assertReady = async (context?: CapabilityResolutionContext) => {
+      if (context) {
+        if (operation === 'send') {
+          await options.assertCapability(input.groupId, context);
+          if (!plan.approval && !completedSends.has(plan.actionId))
+            await execution.assertCurrentPolicy(plan);
+        }
+        const generation = resolveActionApprovalGeneration(response, userId);
+        if (
+          generation.runEpoch !== plan.identity.runEpoch ||
+          generation.assistantMessageId !== plan.identity.assistantMessageId ||
+          generation.conversationId !== plan.identity.conversationId
+        )
+          throw new FoundationError('WHATSAPP_ACTION_GENERATION_MISMATCH');
+        if (approval === 'approved')
+          resolveActionApproval(response, {
+            ...plan.identity,
+            tenantId: options.nativeTenantId,
+            arguments: plan.input,
+          });
+        await options.assertRunReady(plan.identity);
+        return;
+      }
       const current = await prepare(operation, input, invocation);
       if (current.actionId !== plan.actionId || current.policyVersion !== plan.policyVersion)
         throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+      if (operation === 'send' && !current.approval && !completedSends.has(plan.actionId))
+        await execution.assertCurrentPolicy(current);
     };
     await assertReady();
     if (operation === 'send') {
@@ -426,37 +514,70 @@ export function bindWhatsAppActionRequest(
           finalInput,
           requestId,
           execution.sendAudit(plan, approval),
-          async () => {
-            const generation = resolveActionApprovalGeneration(response, userId);
-            if (
-              generation.runEpoch !== plan.identity.runEpoch ||
-              generation.assistantMessageId !== plan.identity.assistantMessageId ||
-              generation.conversationId !== plan.identity.conversationId
-            )
-              throw new FoundationError('WHATSAPP_ACTION_GENERATION_MISMATCH');
-            if (approval === 'approved')
-              resolveActionApproval(response, {
-                ...plan.identity,
-                tenantId: options.nativeTenantId,
-                arguments: plan.input,
-              });
-            await options.assertRunReady(plan.identity);
-          },
+          assertReady,
           photo,
           photoReplayEvidence,
         );
       } catch (error) {
-        if (
+        const sendErrorCode =
+          error instanceof FoundationError || error instanceof WhatsAppSendNotDispatchedError
+            ? error.code
+            : undefined;
+        const policyFailure =
+          sendErrorCode !== undefined &&
+          [
+            'CRS_POLICY_LOOKUP_FAILED',
+            'CRS_POLICY_INVALID',
+            'WHATSAPP_ACTION_POLICY_CHANGED',
+          ].includes(sendErrorCode);
+        if (policyFailure && sendErrorCode) {
+          await execution.recordTerminal(plan, 'blocked', sendErrorCode, approval);
+        } else if (
           error instanceof WhatsAppSendNotDispatchedError &&
           ![
             'WHATSAPP_SEND_IN_PROGRESS',
             'WHATSAPP_SEND_UNCERTAIN',
             'WHATSAPP_SEND_RECEIPT_NOT_FOUND',
           ].includes(error.code)
-        )
+        ) {
           await execution.recordTerminal(plan, 'failed', error.code, approval);
-        throw error;
+        }
+        if (
+          sendErrorCode !== 'WHATSAPP_SEND_UNCERTAIN' &&
+          sendErrorCode !== 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN'
+        )
+          throw error;
+        // The send ledger owns this state. Expose it without starting another dispatch.
+        result = { status: 'uncertain', code: sendErrorCode };
       }
+      let outboundOutcome: Parameters<typeof presentOutboundResult>[0]['outcome'];
+      if ('status' in result && result.status === 'sent') {
+        outboundOutcome = {
+          status: 'sent',
+          ...('providerMessageId' in result && typeof result.providerMessageId === 'string'
+            ? { reference: result.providerMessageId }
+            : {}),
+        };
+      } else if (
+        'status' in result &&
+        ['dispatching', 'uncertain', 'unknown'].includes(String(result.status))
+      ) {
+        outboundOutcome = { status: 'uncertain', reference: plan.actionId };
+      } else {
+        const code =
+          'errorCode' in result &&
+          typeof result.errorCode === 'string' &&
+          /^[A-Z][A-Z0-9_]*$/.test(result.errorCode)
+            ? result.errorCode
+            : 'WHATSAPP_SEND_RESULT_INVALID';
+        outboundOutcome = { status: 'failed', code };
+      }
+      const outbound = await presentOutbound(
+        plan,
+        outboundOutcome,
+        finalInput.accountId,
+        finalInput.chatId,
+      );
       return {
         ...result,
         finalText: finalInput.text,
@@ -467,7 +588,8 @@ export function bindWhatsAppActionRequest(
             : 'ai_draft',
         actionId: plan.actionId,
         reporting: 'queued_action_log',
-        providerAcceptanceOnly: true,
+        providerAcceptanceOnly: outbound.status === 'sent',
+        outbound,
         ...(photo ? { attachmentType: photo.evidence.mimeType } : {}),
       };
     }
@@ -481,7 +603,7 @@ export function bindWhatsAppActionRequest(
     let encoded: string;
     try {
       const data = await options.read(operation, input);
-      result = { success: true, scope: 'assigned_company_line', operation, data };
+      result = { success: true, scope: 'authorized_whatsapp_line', operation, data };
       encoded = JSON.stringify(result);
       if (encoded.length > maxResultChars)
         throw new FoundationError('WHATSAPP_READ_RESULT_TOO_LARGE');

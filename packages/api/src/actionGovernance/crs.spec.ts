@@ -214,7 +214,18 @@ describe('CRS V1 assessment', () => {
 
   it('does not auto-execute without trusted scoring inputs', () => {
     const result = assessCrsAction({ scopes, policies });
-    expect(result).toMatchObject({ decision: 'unscorable', reasonCode: 'CRS_SCORE_REQUIRED' });
+    expect(result).toMatchObject({
+      decision: 'unscorable',
+      reasonCode: 'CRS_SCORE_REQUIRED',
+      threshold: 16,
+    });
+    expect(result.score).toBeUndefined();
+  });
+
+  it('does not invent a threshold when an applicable policy is missing', () => {
+    const result = assessCrsAction({ scopes, policies: policies.slice(1) });
+    expect(result).toMatchObject({ decision: 'unscorable', reasonCode: 'CRS_POLICY_REQUIRED' });
+    expect(result.threshold).toBeUndefined();
   });
 
   it('uses the stricter threshold and mandatory approval across matching scopes', () => {

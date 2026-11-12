@@ -100,8 +100,11 @@ it('propagates operational failure instead of treating it as authorization', asy
 
 it('resolves only real authorized draft and sent references', async () => {
   const resolve = jest.fn(
-    async (_context: string, _kind: 'draft' | 'sent', _ref: string): Promise<string | null> =>
-      '/real',
+    async (
+      _context: string,
+      _kind: 'draft' | 'sent' | 'uncertain',
+      _ref: string,
+    ): Promise<string | null> => '/real',
   );
   const diagnostic = jest.fn();
   expect(

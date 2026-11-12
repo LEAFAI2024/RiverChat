@@ -140,6 +140,7 @@ import { extractAgentContent, extractSkillContent } from '../protection/adapters
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { createWorkspaceTools, masterWorkspaceInstructions } from '../workspace/tools';
+import { createOutboundMessageAssessor } from '../actionGovernance/messageRisk';
 import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
@@ -2590,6 +2591,25 @@ export async function initializeAgent(
     if (typeof res.locals?.leafWhatsAppActionPort === 'function') {
       if (appConfig?.endpoints?.agents?.toolApproval?.enabled !== true)
         throw new Error('WHATSAPP_ACTION_APPROVAL_RUNTIME_REQUIRED');
+      const assess = createOutboundMessageAssessor({
+        channel: 'WhatsApp message',
+        invalidResponse: 'WHATSAPP_CRS_RESPONSE_INVALID',
+        invoke: (messages, signal) =>
+          initializeModel({
+            provider: agent.provider,
+            clientOptions: privateEmailRiskModelOptions(options.llmConfig),
+          }).invoke(messages, { signal }),
+      });
+      res.locals.leafWhatsAppMessageAssessor = async (
+        input: Readonly<Record<string, unknown>>,
+        signal?: AbortSignal,
+      ) => {
+        if (input.imageFileId !== undefined) return undefined;
+        if (typeof input.text !== 'string' || typeof input.chatId !== 'string')
+          throw new Error('WHATSAPP_CRS_INPUT_INVALID');
+        const recipientType = input.chatId.endsWith('@g.us') ? 'group' : 'one existing chat';
+        return assess({ text: input.text, recipientType }, input.text, false, signal);
+      };
       workTools.push(
         ...createWhatsAppActionTools(
           res.locals.leafWhatsAppActionPort as WhatsAppActionPort,
