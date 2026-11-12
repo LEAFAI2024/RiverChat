@@ -7,6 +7,7 @@ import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcut
 import { useActivePanel, resolveActivePanel, DEFAULT_PANEL } from '~/Providers';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { getActiveRouteLinkId } from './route';
 import { useLocalize } from '~/hooks';
@@ -161,6 +162,7 @@ function ExpandedPanel({
   const localize = useLocalize();
   const location = useLocation();
   const { active, setActive } = useActivePanel();
+  const { user } = useAuthContext();
   const effectiveActive = resolveActivePanel(active, links);
   const routeActiveId = getActiveRouteLinkId(location.pathname);
 
@@ -190,7 +192,9 @@ function ExpandedPanel({
           </Button>
         }
       />
-      <NewChatButton setActive={setActive} switchToHistory={switchToHistory} />
+      {user?.provider !== 'leaf' && (
+        <NewChatButton setActive={setActive} switchToHistory={switchToHistory} />
+      )}
       <div className="border-border-inset mx-2 border-b" />
       <div className="flex flex-col gap-1 overflow-y-auto">
         {links.map((link) => (

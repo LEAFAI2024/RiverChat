@@ -38,6 +38,7 @@ import { useElementSize, useLocalize, useNewConvo } from '~/hooks';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import ProjectDeleteDialog from './ProjectDeleteDialog';
+import { useAuthContext } from '~/hooks/AuthContext';
 import ProjectResources from './ProjectResources';
 import ProjectChatList from './ProjectChatList';
 import { clearMessagesCache } from '~/utils';
@@ -66,6 +67,7 @@ const DETAILS_PANEL_HANDLE_ALLOWANCE = 1;
 
 export default function ProjectWorkspace() {
   const localize = useLocalize();
+  const { user } = useAuthContext();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { projectId = '' } = useParams();
@@ -173,14 +175,14 @@ export default function ProjectWorkspace() {
   }, [data?.pages]);
 
   const startProjectChat = useCallback(() => {
-    if (!activeProjectId) {
+    if (!activeProjectId || !user || user.provider === 'leaf') {
       return;
     }
     clearMessagesCache(queryClient, conversation?.conversationId);
     queryClient.invalidateQueries([QueryKeys.messages]);
     navigate(`/c/${Constants.NEW_CONVO}?projectId=${encodeURIComponent(activeProjectId)}`);
     newConversation({ template: { chatProjectId: activeProjectId } });
-  }, [activeProjectId, conversation?.conversationId, navigate, newConversation, queryClient]);
+  }, [activeProjectId, conversation?.conversationId, navigate, newConversation, queryClient, user]);
 
   if (isProjectLoading) {
     return (
@@ -377,18 +379,20 @@ export default function ProjectWorkspace() {
             <ArrowLeft className="size-4" aria-hidden="true" />
             {localize('com_ui_all_projects')}
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            shape="round"
-            className="ml-auto shrink-0"
-            variant="default"
-            onClick={startProjectChat}
-            aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
-          >
-            <Plus className="size-4" aria-hidden="true" />
-            <span className="hidden sm:inline">{localize('com_ui_new_chat')}</span>
-          </Button>
+          {user && user.provider !== 'leaf' && (
+            <Button
+              type="button"
+              size="sm"
+              shape="round"
+              className="ml-auto shrink-0"
+              variant="default"
+              onClick={startProjectChat}
+              aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
+            >
+              <Plus className="size-4" aria-hidden="true" />
+              <span className="hidden sm:inline">{localize('com_ui_new_chat')}</span>
+            </Button>
+          )}
           <DropdownPopup
             portal={true}
             focusLoop={true}

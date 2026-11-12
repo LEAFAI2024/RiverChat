@@ -3,6 +3,11 @@ import { MemoryRouter } from 'react-router-dom';
 import { render, screen } from '@testing-library/react';
 import type { NavLink } from '~/common';
 
+let mockProvider = 'local';
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { provider: mockProvider } }),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
@@ -51,6 +56,18 @@ import Header from '../Header';
 const links = [] as NavLink[];
 
 describe('mobile drawer header', () => {
+  it('does not offer a new chat for a LEAF account', () => {
+    mockProvider = 'leaf';
+    try {
+      render(
+        <Header links={links} expanded onClose={jest.fn()} onNewChat={jest.fn()} switchToHistory />,
+        { wrapper: MemoryRouter },
+      );
+      expect(screen.queryByTestId('nav-new-chat-fab')).not.toBeInTheDocument();
+    } finally {
+      mockProvider = 'local';
+    }
+  });
   it('claims the close identity while the drawer is open', () => {
     render(
       <Header

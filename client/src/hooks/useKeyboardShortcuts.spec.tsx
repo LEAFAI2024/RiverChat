@@ -1,5 +1,5 @@
-import { MemoryRouter } from 'react-router-dom';
 import { RecoilRoot, useRecoilValue } from 'recoil';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, act, cleanup, renderHook, fireEvent, screen } from '@testing-library/react';
 import type { SettingDefinition, TConversation } from 'librechat-data-provider';
@@ -24,6 +24,12 @@ import store from '~/store';
 
 /** `copy-to-clipboard` exports a single callable: `copy(text, options?)`. */
 const mockCopy = jest.fn((_text: string, _options?: { format?: string }) => true);
+const mockNewConversation = jest.fn();
+let mockProvider = 'local';
+jest.mock('~/hooks/AuthContext', () => ({
+  ...jest.requireActual('~/hooks/AuthContext'),
+  useAuthContext: () => ({ user: { id: 'user-1', provider: mockProvider } }),
+}));
 
 jest.mock('~/components/Chat/Input/Reasoning', () => ({
   __esModule: true,
@@ -63,7 +69,7 @@ jest.mock('copy-to-clipboard', () => ({
 }));
 jest.mock('./useNewConvo', () => ({
   __esModule: true,
-  default: () => ({ newConversation: jest.fn() }),
+  default: () => ({ newConversation: mockNewConversation }),
 }));
 
 const STORAGE_KEY = 'customKeyboardShortcuts';
@@ -121,6 +127,25 @@ function renderHarness(
     },
   );
 }
+
+it('does not create a new chat through the shortcut for a LEAF account', () => {
+  mockProvider = 'leaf';
+  mockNewConversation.mockClear();
+  try {
+    let open: (() => boolean | void) | undefined;
+    function Actions() {
+      const location = useLocation();
+      open = useShortcutActions().find((action) => action.id === 'newChat')?.run;
+      return <output data-testid="new-chat-destination">{location.pathname}</output>;
+    }
+    renderHarness(undefined, '/c/test-convo', undefined, <Actions />);
+    act(() => expect(open?.()).toBe(true));
+    expect(mockNewConversation).not.toHaveBeenCalled();
+    expect(screen.getByTestId('new-chat-destination')).toHaveTextContent('/assistant');
+  } finally {
+    mockProvider = 'local';
+  }
+});
 
 beforeEach(() => {
   queryClient = new QueryClient();

@@ -1,6 +1,7 @@
 import { TooltipAnchor, NewChatIcon, Button } from '@librechat/client';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -14,6 +15,9 @@ export default function NewChat({ className }: { className?: string }) {
   const { handleNewChatClick } = useNewChat();
   const tooltipDescription = useShortcutHint('newChat', localize('com_ui_new_chat'));
   const ariaKey = useShortcutAriaKey('newChat');
+  const { user } = useAuthContext();
+
+  if (user?.provider === 'leaf') return null;
 
   return (
     <TooltipAnchor

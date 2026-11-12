@@ -4,6 +4,7 @@ import type { NavLink } from '~/common';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import { useShortcutAriaKey } from '~/hooks/useKeyboardShortcuts';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { useLocalize } from '~/hooks';
 import Switcher from './Switcher';
 import NewChat from './NewChat';
@@ -36,6 +37,7 @@ function Header({
   routeActiveId?: string;
 }) {
   const localize = useLocalize();
+  const { user } = useAuthContext();
   const toggleSidebarAriaKey = useShortcutAriaKey('toggleSidebar');
   const closeRef = useRef<HTMLButtonElement>(null);
 
@@ -80,7 +82,9 @@ function Header({
         onNavigate={onClose}
         routeActiveId={routeActiveId}
       />
-      <NewChat onNewChat={onNewChat} switchToHistory={switchToHistory} />
+      {user?.provider !== 'leaf' && (
+        <NewChat onNewChat={onNewChat} switchToHistory={switchToHistory} />
+      )}
       <Suspense fallback={<Skeleton className="size-9 rounded-lg" />}>
         <AccountSettings collapsed />
       </Suspense>

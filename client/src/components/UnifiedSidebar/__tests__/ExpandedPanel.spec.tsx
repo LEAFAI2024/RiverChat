@@ -11,6 +11,10 @@ import { ActivePanelProvider, DEFAULT_PANEL, activePanelAtom } from '~/Providers
 
 const mockNewConversation = jest.fn();
 const mockClearMessagesCache = jest.fn();
+let mockProvider = 'local';
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { provider: mockProvider } }),
+}));
 jest.mock('~/lib/assets/lazy', () => ({
   lazyWithRecovery: () => () => <div data-testid="account-settings" />,
 }));
@@ -148,6 +152,15 @@ function renderPanel({
 }
 
 describe('ExpandedPanel', () => {
+  it('does not offer a new chat for a LEAF account', () => {
+    mockProvider = 'leaf';
+    try {
+      renderPanel({});
+      expect(screen.queryByTestId('new-chat-button')).not.toBeInTheDocument();
+    } finally {
+      mockProvider = 'local';
+    }
+  });
   beforeEach(() => {
     jest.clearAllMocks();
     localStorage.clear();

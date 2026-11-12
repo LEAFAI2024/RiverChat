@@ -21,6 +21,7 @@ import { mainTextareaId, NotificationSeverity } from '~/common';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { showFilesDialogAtom } from '~/store/filesDialog';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { useHasAccess, useLocalize } from '~/hooks';
 import { getFocusedChatPane } from '~/utils/pane';
 import store from '~/store';
@@ -495,6 +496,7 @@ export function isOverridden(actionId: ShortcutActionId, override?: ShortcutOver
 }
 
 export function useShortcutActions(): ShortcutAction[] {
+  const { user } = useAuthContext();
   const navigate = useNavigate();
   const localize = useLocalize();
   const { startNewChat, newConversation } = useNewChat();
@@ -524,9 +526,13 @@ export function useShortcutActions(): ShortcutAction[] {
   }, [setShowShortcutsDialog]);
 
   const handleNewChat = useCallback(() => {
+    if (user?.provider === 'leaf') {
+      navigate('/assistant', { state: { existingMasterOnly: true } });
+      return true;
+    }
     startNewChat();
     return true;
-  }, [startNewChat]);
+  }, [navigate, startNewChat, user?.provider]);
 
   const handleFocusChatInput = useCallback(() => {
     const textarea = document.getElementById(mainTextareaId) as HTMLTextAreaElement | null;
