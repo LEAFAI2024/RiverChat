@@ -45,6 +45,25 @@ const toolPart = (toolCall: TestToolCall) => ({
 const longOutput = (head: string, tail: string, fill = 'x'.repeat(20_000)) =>
   `${head}${fill}${tail}`;
 
+test('keeps WhatsApp send receipts intact so their actual status and final text remain reliable', () => {
+  const output = JSON.stringify({
+    status: 'sent',
+    finalText: 'English message '.repeat(100),
+    approvalStatus: 'approved',
+    outbound: { status: 'sent', assessment: { score: 0, threshold: 16 } },
+  });
+  const call = { type: 'tool_call', id: 'call-wa', name: 'leaf_company_whatsapp_send', output };
+  const result = previewToolCall(call, { outputChars: 512, argsChars: 512 });
+  expect(result.output).toBe(output);
+  expect(JSON.parse(result.output).status).toBe('sent');
+});
+
+test.each(['uncertain', 'rejected'])('preserves an actual %s WhatsApp outcome', (status) => {
+  const output = JSON.stringify({ status, details: 'x'.repeat(1_000) });
+  const call = { type: 'tool_call', id: 'call-wa', name: 'leaf_company_whatsapp_send', output };
+  expect(previewToolCall(call, { outputChars: 512, argsChars: 512 }).output).toBe(output);
+});
+
 test('message previews retain source work identities even when row JSON no longer fits', () => {
   const metadata = {
     success: true,
