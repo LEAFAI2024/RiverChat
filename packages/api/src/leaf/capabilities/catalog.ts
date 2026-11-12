@@ -55,13 +55,17 @@ export function createCapabilityHub(
   validateGroup: (groupId: string) => void,
 ): LeafCapabilityHubPort {
   return async (groupId, capabilityId = workOrderQueryCapabilityId) => {
+    validateGroup(groupId);
     if (capabilityId === 'list') {
-      validateGroup(groupId);
       const capabilities: Pick<CapabilityDescriptor, 'id' | 'revision'>[] = [];
       // Scope creation acquires the same per-user lock for these checks.
-      for (const resolve of resolvers.values()) {
+      for (const registeredId of resolvers.keys()) {
         try {
-          const { id, revision } = await resolve(groupId);
+          const { id, revision } = await resolveRegisteredCapability(
+            resolvers,
+            groupId,
+            registeredId,
+          );
           capabilities.push({ id, revision });
         } catch (error) {
           if (
