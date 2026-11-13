@@ -1,4 +1,6 @@
+import { useEffect, useRef } from 'react';
 import type { PointerEvent } from 'react';
+import { startFaceMotion } from './faceMotion';
 import './assistant-face-motion.css';
 
 export type AssistantFaceMood =
@@ -170,6 +172,11 @@ export default function AssistantFaceIcon({
   size = 20,
   animated = false,
 }: AssistantFaceIconProps) {
+  const iconRef = useRef<SVGSVGElement>(null);
+  useEffect(() => {
+    if (!animated || !iconRef.current) return;
+    return startFaceMotion(iconRef.current);
+  }, [animated]);
   const followPointer = (event: PointerEvent<SVGSVGElement>) => {
     if (!animated || event.pointerType !== 'mouse') return;
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -187,6 +194,7 @@ export default function AssistantFaceIcon({
   };
   return (
     <svg
+      ref={iconRef}
       aria-hidden="true"
       focusable="false"
       data-mood={mood}

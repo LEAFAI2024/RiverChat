@@ -1,44 +1,48 @@
-/* The background stays still; only the face moves. */
+/* The background stays still; each face chooses its own direction and timing. */
 @media (prefers-reduced-motion: no-preference) {
   [data-animated='true'] [data-face-head] {
     transform-box: view-box;
     transform-origin: 24px 24px;
-    transition: transform 300ms ease-out;
-    animation: assistant-face-look-around 12s ease-in-out infinite;
+    transform: translate(var(--face-idle-x, 0px), var(--face-idle-y, 0px))
+      rotate(var(--face-idle-tilt, 0deg));
+    transition: transform 900ms ease-in-out;
   }
 
   [data-animated='true'] [data-face-expression] {
-    animation: assistant-face-look-expression 12s ease-in-out infinite;
+    transform: translate(var(--face-idle-x, 0px), var(--face-idle-y, 0px));
+    transition: transform 900ms ease-in-out;
   }
 
   [data-animated='true'] [data-face-eyes] {
     transform-box: fill-box;
     transform-origin: center;
     animation: assistant-face-blink 6s ease-in-out infinite;
+    animation-delay: var(--face-blink-delay, 0s);
   }
 
   [data-animated='true'] [data-face-happy-eyes] {
     animation: assistant-face-happy-eyes 7s ease-in-out infinite;
+    animation-delay: var(--face-blink-delay, 0s);
   }
 
   [data-animated='true'] [data-face-brows] {
     animation: assistant-face-brows 7s ease-in-out infinite;
+    animation-delay: var(--face-blink-delay, 0s);
   }
 
   @media (hover: hover) and (pointer: fine) {
     [data-animated='true']:hover [data-face-head] {
-      animation: none;
       transform: translate(
           calc(var(--face-look-x, 0px) * 0.65),
           calc(var(--face-look-y, 0px) * 0.65)
         )
         rotate(var(--face-tilt, 0deg));
+      transition-duration: 300ms;
     }
 
     [data-animated='true']:hover [data-face-expression] {
-      animation: none;
       transform: translate(var(--face-look-x, 0px), var(--face-look-y, 0px));
-      transition: transform 300ms ease-out;
+      transition-duration: 300ms;
     }
   }
 }
@@ -64,54 +68,6 @@
   85%,
   92% {
     transform: translateY(0.8px);
-  }
-}
-
-@keyframes assistant-face-look-around {
-  0%,
-  14%,
-  100% {
-    transform: translate(0, 0) rotate(0deg);
-  }
-  22%,
-  30% {
-    transform: translate(-2px, 0) rotate(-2deg);
-  }
-  40%,
-  48% {
-    transform: translate(2px, 0) rotate(2deg);
-  }
-  58%,
-  66% {
-    transform: translate(0, -1.5px) rotate(0deg);
-  }
-  76%,
-  84% {
-    transform: translate(0, 1.5px) rotate(0deg);
-  }
-}
-
-@keyframes assistant-face-look-expression {
-  0%,
-  14%,
-  100% {
-    transform: translate(0, 0);
-  }
-  22%,
-  30% {
-    transform: translate(-2px, 0);
-  }
-  40%,
-  48% {
-    transform: translate(2px, 0);
-  }
-  58%,
-  66% {
-    transform: translate(0, -1.5px);
-  }
-  76%,
-  84% {
-    transform: translate(0, 1.5px);
   }
 }
 
