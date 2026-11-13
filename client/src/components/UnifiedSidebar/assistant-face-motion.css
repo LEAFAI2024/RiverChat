@@ -4,28 +4,24 @@
     transform-box: view-box;
     transform-origin: 24px 24px;
     transition: transform 300ms ease-out;
+    animation: assistant-face-tilt 8s ease-in-out infinite;
+  }
+
+  [data-animated='true'] [data-face-eyes] {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: assistant-face-blink 6s ease-in-out infinite;
   }
 
   @media (hover: hover) and (pointer: fine) {
-    [data-animated='true'] [data-face-head] {
+    [data-animated='true']:hover [data-face-head] {
+      animation: none;
       transform: rotate(var(--face-tilt, 0deg));
     }
 
     [data-animated='true'] [data-face-expression] {
       transform: translate(var(--face-look-x, 0px), var(--face-look-y, 0px));
       transition: transform 300ms ease-out;
-    }
-  }
-
-  @media (hover: none), (pointer: coarse) {
-    [data-animated='true'] [data-face-head] {
-      animation: assistant-face-tilt 12s ease-in-out infinite;
-    }
-
-    [data-animated='true'] [data-face-eyes] {
-      transform-box: fill-box;
-      transform-origin: center;
-      animation: assistant-face-blink 8s ease-in-out infinite;
     }
   }
 }
@@ -37,10 +33,10 @@
     transform: rotate(0deg);
   }
   83% {
-    transform: rotate(-5deg);
+    transform: rotate(-10deg);
   }
   89% {
-    transform: rotate(4deg);
+    transform: rotate(8deg);
   }
   94% {
     transform: rotate(0deg);

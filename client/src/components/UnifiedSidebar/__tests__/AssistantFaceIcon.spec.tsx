@@ -18,7 +18,7 @@ it('moves only the face with a mouse and resets on leave', () => {
   const move = new MouseEvent('pointermove', { bubbles: true, clientX: 40, clientY: 20 });
   Object.defineProperty(move, 'pointerType', { value: 'mouse' });
   fireEvent(icon, move);
-  expect(icon.style.getPropertyValue('--face-tilt')).toBe('6deg');
+  expect(icon.style.getPropertyValue('--face-tilt')).toBe('12deg');
   expect(icon.querySelector('rect')?.parentElement).toBe(icon);
   expect(icon.querySelector('[data-face-head]')).toBeTruthy();
   fireEvent.pointerLeave(icon);
