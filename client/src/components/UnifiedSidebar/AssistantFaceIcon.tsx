@@ -11,12 +11,14 @@ export type AssistantFaceMood =
   | 'playful'
   | 'focused'
   | 'sleepy';
+export type AssistantFaceAccessory = 'none' | 'bow' | 'flower' | 'glasses' | 'cigarette';
 
 type AssistantFaceIconProps = {
   className?: string;
   mood?: AssistantFaceMood;
   size?: number;
   animated?: boolean;
+  accessory?: AssistantFaceAccessory;
 };
 
 function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
@@ -171,6 +173,7 @@ export default function AssistantFaceIcon({
   mood = 'neutral',
   size = 20,
   animated = false,
+  accessory = 'none',
 }: AssistantFaceIconProps) {
   const iconRef = useRef<SVGSVGElement>(null);
   useEffect(() => {
@@ -217,6 +220,38 @@ export default function AssistantFaceIcon({
         <g data-face-expression="">
           <AssistantFaceExpression mood={mood} />
         </g>
+        {accessory === 'bow' && (
+          <g
+            className="fill-surface-primary stroke-text-primary"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          >
+            <path d="M32 11l-3-3v6l3-2 3 2V8l-3 3Z" />
+            <circle cx="32" cy="11" r="1.1" />
+          </g>
+        )}
+        {accessory === 'flower' && (
+          <g className="fill-surface-primary stroke-text-primary" strokeWidth="1.3">
+            <circle cx="32" cy="7.5" r="2" />
+            <circle cx="29.5" cy="9.5" r="2" />
+            <circle cx="34.5" cy="9.5" r="2" />
+            <circle cx="30.5" cy="12" r="2" />
+            <circle cx="33.5" cy="12" r="2" />
+            <circle cx="32" cy="10" r="1.2" className="fill-text-primary" />
+          </g>
+        )}
+        {accessory === 'glasses' && (
+          <g fill="none" className="stroke-text-primary" strokeWidth="1.2">
+            <circle cx="18.2" cy="21" r="4.3" />
+            <circle cx="29.8" cy="21" r="4.3" />
+            <path d="M22.5 21h3" />
+          </g>
+        )}
+        {accessory === 'cigarette' && (
+          <g fill="none" className="stroke-text-primary" strokeWidth="1.3" strokeLinecap="round">
+            <path d="M29 29l6 2.5m-.5-3.5q1-1 0-2" />
+          </g>
+        )}
       </g>
     </svg>
   );
