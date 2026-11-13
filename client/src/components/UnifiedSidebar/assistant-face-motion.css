@@ -13,6 +13,14 @@
     animation: assistant-face-blink 6s ease-in-out infinite;
   }
 
+  [data-animated='true'] [data-face-happy-eyes] {
+    animation: assistant-face-happy-eyes 7s ease-in-out infinite;
+  }
+
+  [data-animated='true'] [data-face-brows] {
+    animation: assistant-face-brows 7s ease-in-out infinite;
+  }
+
   @media (hover: hover) and (pointer: fine) {
     [data-animated='true']:hover [data-face-head] {
       animation: none;
@@ -23,6 +31,30 @@
       transform: translate(var(--face-look-x, 0px), var(--face-look-y, 0px));
       transition: transform 300ms ease-out;
     }
+  }
+}
+
+@keyframes assistant-face-happy-eyes {
+  0%,
+  84%,
+  100% {
+    transform: translateY(0);
+  }
+  89%,
+  94% {
+    transform: translateY(-0.7px);
+  }
+}
+
+@keyframes assistant-face-brows {
+  0%,
+  78%,
+  100% {
+    transform: translateY(0);
+  }
+  85%,
+  92% {
+    transform: translateY(0.8px);
   }
 }
 

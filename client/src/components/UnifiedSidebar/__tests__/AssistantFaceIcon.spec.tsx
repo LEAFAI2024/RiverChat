@@ -35,3 +35,13 @@ it('does not follow touch or animate unrelated message icons', () => {
   rerender(<AssistantFaceIcon />);
   expect(icon).not.toHaveAttribute('data-animated');
 });
+
+it.each(['playful', 'sad', 'focused', 'sleepy'] as const)(
+  'keeps the %s expression as unfilled line art',
+  (mood) => {
+    const { container } = render(<AssistantFaceIcon animated mood={mood} />);
+    const strokes = container.querySelectorAll('[data-face-expression] path');
+    expect(strokes.length).toBeGreaterThan(0);
+    strokes.forEach((stroke) => expect(stroke).toHaveAttribute('fill', 'none'));
+  },
+);

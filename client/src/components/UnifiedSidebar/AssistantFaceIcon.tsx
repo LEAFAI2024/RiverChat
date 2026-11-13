@@ -1,7 +1,14 @@
 import type { PointerEvent } from 'react';
 import './assistant-face-motion.css';
 
-export type AssistantFaceMood = 'neutral' | 'happy' | 'sad' | 'angry' | 'playful';
+export type AssistantFaceMood =
+  | 'neutral'
+  | 'happy'
+  | 'sad'
+  | 'angry'
+  | 'playful'
+  | 'focused'
+  | 'sleepy';
 
 type AssistantFaceIconProps = {
   className?: string;
@@ -12,18 +19,65 @@ type AssistantFaceIconProps = {
 
 function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
   switch (mood) {
+    case 'focused':
+      return (
+        <>
+          <path
+            d="M15 18.5h6m6 0h6"
+            data-face-brows=""
+            fill="none"
+            className="stroke-text-primary"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+          <g data-face-eyes="">
+            <circle cx="18.2" cy="22" r="1.8" className="fill-text-primary" />
+            <circle cx="29.8" cy="22" r="1.8" className="fill-text-primary" />
+          </g>
+          <path
+            d="M19 30h10"
+            fill="none"
+            className="stroke-text-primary"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+          />
+        </>
+      );
+    case 'sleepy':
+      return (
+        <>
+          <path
+            d="M15.5 20.5q2.7 2.5 5.4 0m6.2 0q2.7 2.5 5.4 0"
+            fill="none"
+            className="stroke-text-primary"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+          />
+          <path
+            d="M21 30q3 1.5 6 0"
+            fill="none"
+            className="stroke-text-primary"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+          />
+        </>
+      );
     case 'playful':
       return (
         <>
           <path
             d="M15.8 20.5c1.4-2.2 3.7-2.2 5.1 0"
+            fill="none"
             className="stroke-text-primary"
             strokeWidth="2.8"
             strokeLinecap="round"
           />
-          <circle cx="31" cy="20.5" r="1.8" className="fill-text-primary" />
+          <g data-face-eyes="">
+            <circle cx="31" cy="20.5" r="1.8" className="fill-text-primary" />
+          </g>
           <path
             d="M17 28c2.2 5.2 11.8 6.8 15 0"
+            fill="none"
             className="stroke-text-primary"
             strokeWidth="2.8"
             strokeLinecap="round"
@@ -33,12 +87,15 @@ function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
     case 'happy':
       return (
         <>
-          <path
-            d="M15.8 21c1.4-2.3 3.7-2.3 5.1 0m5.2 0c1.4-2.3 3.7-2.3 5.1 0"
-            className="stroke-text-primary"
-            strokeWidth="2.8"
-            strokeLinecap="round"
-          />
+          <g data-face-happy-eyes="">
+            <path
+              d="M15.8 21c1.4-2.3 3.7-2.3 5.1 0m5.2 0c1.4-2.3 3.7-2.3 5.1 0"
+              fill="none"
+              className="stroke-text-primary"
+              strokeWidth="2.8"
+              strokeLinecap="round"
+            />
+          </g>
           <path
             d="M17 27.5h14c-.7 4.7-3.4 7.2-7 7.2s-6.3-2.5-7-7.2Z"
             className="fill-surface-primary stroke-text-primary"
@@ -56,6 +113,7 @@ function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
           </g>
           <path
             d="M18 30c1.3-4.8 10.7-4.8 12 0"
+            fill="none"
             className="stroke-text-primary"
             strokeWidth="2.8"
             strokeLinecap="round"
@@ -67,14 +125,19 @@ function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
         <>
           <path
             d="m15.8 18.2 5 1.8m11.4-1.8-5 1.8"
+            data-face-brows=""
+            fill="none"
             className="stroke-text-primary"
             strokeWidth="2.5"
             strokeLinecap="round"
           />
-          <circle cx="18.2" cy="22.5" r="1.8" className="fill-text-primary" />
-          <circle cx="29.8" cy="22.5" r="1.8" className="fill-text-primary" />
+          <g data-face-eyes="">
+            <circle cx="18.2" cy="22.5" r="1.8" className="fill-text-primary" />
+            <circle cx="29.8" cy="22.5" r="1.8" className="fill-text-primary" />
+          </g>
           <path
             d="M19 32h10"
+            fill="none"
             className="stroke-text-primary"
             strokeWidth="2.8"
             strokeLinecap="round"
@@ -90,6 +153,7 @@ function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
           </g>
           <path
             d="M18 29h12"
+            fill="none"
             className="stroke-text-primary"
             strokeWidth="2.8"
             strokeLinecap="round"
