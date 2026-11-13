@@ -328,7 +328,7 @@ describe('private email send service candidate', () => {
         send: async (_envelope, _mime, dispatch) => {
           await dispatch.beforeDispatch();
           delivered();
-          return 'accepted';
+          return delivery;
         },
         assess: async () => ({
           decision,
@@ -362,10 +362,7 @@ describe('private email send service candidate', () => {
         });
         expect(delivered).not.toHaveBeenCalled();
         approvedDigest = hasApproval.mock.calls[0][1];
-        await expect(service(content, session, operation)).resolves.toEqual({
-          ok: true,
-          status: 'sent',
-        });
+        await expect(service(content, session, operation)).resolves.toEqual(sentResult);
         expect(delivered).toHaveBeenCalledTimes(1);
       });
     },
