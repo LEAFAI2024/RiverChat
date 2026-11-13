@@ -4,7 +4,11 @@
     transform-box: view-box;
     transform-origin: 24px 24px;
     transition: transform 300ms ease-out;
-    animation: assistant-face-tilt 8s ease-in-out infinite;
+    animation: assistant-face-look-around 12s ease-in-out infinite;
+  }
+
+  [data-animated='true'] [data-face-expression] {
+    animation: assistant-face-look-expression 12s ease-in-out infinite;
   }
 
   [data-animated='true'] [data-face-eyes] {
@@ -24,10 +28,15 @@
   @media (hover: hover) and (pointer: fine) {
     [data-animated='true']:hover [data-face-head] {
       animation: none;
-      transform: rotate(var(--face-tilt, 0deg));
+      transform: translate(
+          calc(var(--face-look-x, 0px) * 0.65),
+          calc(var(--face-look-y, 0px) * 0.65)
+        )
+        rotate(var(--face-tilt, 0deg));
     }
 
-    [data-animated='true'] [data-face-expression] {
+    [data-animated='true']:hover [data-face-expression] {
+      animation: none;
       transform: translate(var(--face-look-x, 0px), var(--face-look-y, 0px));
       transition: transform 300ms ease-out;
     }
@@ -58,20 +67,51 @@
   }
 }
 
-@keyframes assistant-face-tilt {
+@keyframes assistant-face-look-around {
   0%,
-  78%,
+  14%,
   100% {
-    transform: rotate(0deg);
+    transform: translate(0, 0) rotate(0deg);
   }
-  83% {
-    transform: rotate(-10deg);
+  22%,
+  30% {
+    transform: translate(-2px, 0) rotate(-2deg);
   }
-  89% {
-    transform: rotate(8deg);
+  40%,
+  48% {
+    transform: translate(2px, 0) rotate(2deg);
   }
-  94% {
-    transform: rotate(0deg);
+  58%,
+  66% {
+    transform: translate(0, -1.5px) rotate(0deg);
+  }
+  76%,
+  84% {
+    transform: translate(0, 1.5px) rotate(0deg);
+  }
+}
+
+@keyframes assistant-face-look-expression {
+  0%,
+  14%,
+  100% {
+    transform: translate(0, 0);
+  }
+  22%,
+  30% {
+    transform: translate(-2px, 0);
+  }
+  40%,
+  48% {
+    transform: translate(2px, 0);
+  }
+  58%,
+  66% {
+    transform: translate(0, -1.5px);
+  }
+  76%,
+  84% {
+    transform: translate(0, 1.5px);
   }
 }
 
