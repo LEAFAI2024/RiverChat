@@ -52,6 +52,23 @@ describe('ONLYOFFICE JWT contracts', () => {
     );
   });
 
+  it('returns only signed callback userdata and rejects invalid correlation data', () => {
+    const token = jwt.sign(
+      { key: 'doc-key', status: 6, url: 'http://docs/file', userdata: 'request-1' },
+      secret,
+      { algorithm: 'HS256', expiresIn: 300 },
+    );
+    expect(verifyOnlyOfficeCallbackToken(token, secret, 'doc-key').userdata).toBe('request-1');
+    const bad = jwt.sign(
+      { key: 'doc-key', status: 6, url: 'http://docs/file', userdata: { request: '1' } },
+      secret,
+      { algorithm: 'HS256', expiresIn: 300 },
+    );
+    expect(() => verifyOnlyOfficeCallbackToken(bad, secret, 'doc-key')).toThrow(
+      'ONLYOFFICE token is invalid',
+    );
+  });
+
   it('accepts root-level callback claims emitted by Document Server 9.x', () => {
     const token = jwt.sign(
       { key: 'doc-key', status: 1, actions: [{ type: 1, userid: 'editor' }] },

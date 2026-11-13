@@ -6,7 +6,11 @@ import type { Request, Response } from 'express';
 import type { LeafTenantContextStorage } from './session';
 import type { AuthContext } from '../foundation/types';
 import type { NativeLeafUser } from './provision';
-import { getLeafRequestSessionId, prepareLeafRequestSession as prepareSession } from './session';
+import {
+  bindOnlyOfficeFilexRequestSession,
+  getLeafRequestSessionId,
+  prepareLeafRequestSession as prepareSession,
+} from './session';
 import { createLeafNativeSessionIssuer, createSystemScopedNativeUserLookup } from './session';
 import { nativePrincipalGuard, resolveNativeRequestTenantId } from '../../middleware/tenant';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
@@ -224,6 +228,47 @@ describe('LEAF native session issue context', () => {
     ).rejects.toMatchObject({ code: 'NATIVE_CONTEXT_INVALID' });
     expect(findNativeUser).not.toHaveBeenCalled();
     expect(issueNativeSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('ONLYOFFICE FileX request session binding', () => {
+  it('binds only a validated bridge session to a service request without exposing it in request data', () => {
+    const req = Object.create(null) as Request;
+    const sessionId = 'c'.repeat(64);
+    const capturePrincipal = jest.fn(() => () => true);
+    const readNativeTenant = jest.fn(() => tenantId);
+
+    expect(
+      bindOnlyOfficeFilexRequestSession(req, sessionId, {
+        capturePrincipal,
+        readNativeTenant,
+        tenantId,
+      }),
+    ).toBe(sessionId);
+    expect(getLeafRequestSessionId(req)).toBe(sessionId);
+    expect(JSON.stringify(req)).not.toContain(sessionId);
+  });
+
+  it('fails closed when tenant identity changes or an ordinary LEAF cookie is present', () => {
+    const req = Object.create(null) as Request;
+    let currentTenant = tenantId;
+    bindOnlyOfficeFilexRequestSession(req, 'c'.repeat(64), {
+      capturePrincipal: () => () => true,
+      readNativeTenant: () => currentTenant,
+      tenantId,
+    });
+    currentTenant = 'another-tenant';
+    expect(getLeafRequestSessionId(req)).toBeUndefined();
+
+    const cookieRequest = Object.create(null) as Request;
+    cookieRequest.cookies = { [LEAF_SESSION_COOKIE]: 'ordinary-cookie' };
+    expect(() =>
+      bindOnlyOfficeFilexRequestSession(cookieRequest, 'd'.repeat(64), {
+        capturePrincipal: () => () => true,
+        readNativeTenant: () => tenantId,
+        tenantId,
+      }),
+    ).toThrow('SESSION_INVALID');
   });
 });
 

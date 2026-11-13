@@ -17,14 +17,17 @@ const dependencies = {
   getConfig: async () =>
     configSchema.shape.filex.parse((await getAppConfig({ baseOnly: true })).config?.filex),
   getSecret: (name) => process.env[name],
-  getRoleByName: db.getRoleByName,
+  resolvePrincipal: leaf.resolveFilexPrincipal,
+  getRoleByName: (request, name) => leaf.readRoleForRequest(request, name),
   isProjectMember: leaf.isFilexProjectMember,
   logError: (message, metadata) => logger.error(message, metadata),
+  getOnlyOfficeFilexSaveOperation: db.getOnlyOfficeFilexSaveOperation,
+  completeOnlyOfficeFilexSaveOperation: db.completeOnlyOfficeFilexSaveOperation,
 };
 const handlers = createFilexHandlers(dependencies);
 const native = createFilexNativeHandlers(dependencies);
 const upload = createFilexUploadHandlers(dependencies);
-router.use(requireJwtAuth, handlers.tenantContext);
+router.use(requireJwtAuth);
 router.get('/entries', handlers.listEntries);
 router.get('/content', handlers.readFile);
 router.get('/native-session', native.session);

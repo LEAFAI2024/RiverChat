@@ -18,7 +18,14 @@ export * from './login';
 export { rejectUnsupportedLeafGeneration } from './login/guards';
 export * from './whatsapp-company-lines';
 
-export { createFilexHandlers, createFilexAccess, FilexAccessError } from './filex';
+export {
+  createFilexHandlers,
+  createFilexAccess,
+  FilexAccessError,
+  filexScopedPath,
+  filexRelativePath,
+  readFilexBytes,
+} from './filex';
 export type { FilexDependencies, FilexActorRequest, FilexSession } from './filex';
 export {
   createFilexAssistantReader,

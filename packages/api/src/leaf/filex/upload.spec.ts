@@ -34,41 +34,70 @@ function setup(enabled = true) {
   let role = 'user';
   let allowed = true;
   let written = 'abc';
+  let storedPath: string | undefined;
+  let omitStoredType = false;
   let status = 200;
   const membership = jest.fn().mockResolvedValue(true);
+  const getOfficeSaveOperation = jest.fn().mockResolvedValue({ status: 'pending' });
+  const completeOfficeSaveOperation = jest.fn().mockResolvedValue({ status: 'complete' });
   const provider = jest.fn(async (input: Parameters<typeof fetch>[0], options?: RequestInit) => {
     const url = urlOf(input);
+    const action = url.searchParams.get('action');
     if (url.pathname === '/api/auth/me')
       return Response.json({ user: { id: 2, role }, realm: 'hillcrest' });
-    if (url.searchParams.get('action') === 'allowed')
-      return Response.json({ allowed: [allowed ? ['files.create'] : []] });
-    if (options?.method === 'POST')
+    if (action === 'allowed') return Response.json({ allowed: [allowed ? ['files.create'] : []] });
+    if (action === 'index') {
+      const path = url.searchParams.get('path') ?? 'Documents://764';
+      return Response.json({
+        dirname: path,
+        files: [
+          ...(path === 'Documents://764'
+            ? [{ path: `${path}/Documents`, type: 'dir' as const }]
+            : []),
+          ...(storedPath?.startsWith(`${path}/`)
+            ? [{ path: storedPath, ...(omitStoredType ? {} : { type: 'file' as const }) }]
+            : []),
+        ],
+      });
+    }
+    if (action === 'preview') return new Response(written);
+    if (action === 'upload' && options?.method === 'POST') {
+      const form = options.body;
+      const parent = form instanceof FormData ? String(form.get('path')) : 'Documents://764';
+      const name = form instanceof FormData ? String(form.get('name[]')) : 'evidence.txt';
+      const path = `${parent.replace(/\/$/, '')}/${name}`;
       return Response.json(
         {
-          dirname: 'Documents://764',
-          files: [{ path: 'Documents://764/evidence.txt' }],
+          dirname: parent,
+          files: [{ path }],
           error: 'private-provider-diagnostic',
         },
         { status },
       );
-    return new Response(written);
+    }
+    return Response.json({ success: false }, { status: 404 });
   });
   const handlers = createFilexUploadHandlers({
     withTenantContext: jest.fn(),
     getConfig: async () => config,
     getSecret: (key) => (key === 'FILEX_UPLOAD' ? 'private-upload' : 'private-read'),
-    getRoleByName: async () => ({
+    resolvePrincipal: async () => ({ tenantId: 'tenant', riverUserId: 'employee' }),
+    getRoleByName: async (_req, _role) => ({
       permissions: {
         [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.USE]: true, [Permissions.READ]: true },
       },
     }),
     isProjectMember: membership,
     logError: jest.fn(),
+    getOnlyOfficeFilexSaveOperation: getOfficeSaveOperation,
+    completeOnlyOfficeFilexSaveOperation: completeOfficeSaveOperation,
     fetcher: Object.assign(provider, { preconnect: jest.fn() }),
   });
   const app = express();
   app.use((req, _res, next) => {
-    Object.assign(req, { user: { _id: 'employee', tenantId: 'tenant', role: 'USER' } });
+    Object.assign(req, {
+      user: { id: 'employee', _id: 'employee', tenantId: 'tenant', role: 'USER' },
+    });
     next();
   });
   app.post('/upload', handlers.multipart);
@@ -83,6 +112,8 @@ function setup(enabled = true) {
     config,
     provider,
     membership,
+    getOfficeSaveOperation,
+    completeOfficeSaveOperation,
     send,
     role: (value: string) => {
       role = value;
@@ -92,6 +123,12 @@ function setup(enabled = true) {
     },
     written: (value: string) => {
       written = value;
+    },
+    storedPath: (value: string | undefined) => {
+      storedPath = value;
+    },
+    omitStoredType: () => {
+      omitStoredType = true;
     },
     status: (value: number) => {
       status = value;
@@ -148,6 +185,97 @@ it('returns only a receipt after exact byte and hash readback with a confined se
   expect(form.get('path')).toBe('Documents://764');
   expect(form.get('expect')).toBe('none');
   expect(JSON.stringify(response.body)).not.toContain('private-');
+});
+it('completes an Office FileX save operation only after the uploaded bytes are read back and verified', async () => {
+  const t = setup();
+  const operationId = 'c4464327-c810-4e52-a24c-bf6819e485ce';
+  const sessionId = 'c4464327-c810-4e52-a24c-bf6819e485cd';
+  const response = await t
+    .send('report (Edited).xlsx')
+    .field('relativePath[]', 'Documents/report (Edited).xlsx')
+    .field('onlyOfficeOperationId', operationId)
+    .field('onlyOfficeSessionId', sessionId)
+    .field('onlyOfficeCurrentSessionId', sessionId);
+  const sha256 = createHash('sha256').update('abc').digest('hex');
+  const evidence = {
+    userId: 'employee',
+    tenantId: 'tenant',
+    accessScopeId: 'tenant',
+    filexProjectId: '764',
+    filexResourceId: 'hillcrest:1',
+    sessionId,
+    currentSessionId: sessionId,
+    operationId,
+    destinationPath: 'Documents/report (Edited).xlsx',
+    sha256,
+    bytes: 3,
+  };
+
+  expect(response.status).toBe(200);
+  expect(t.getOfficeSaveOperation).toHaveBeenCalledWith(evidence);
+  expect(t.completeOfficeSaveOperation).toHaveBeenCalledWith(evidence);
+});
+it('recovers an ambiguous Office upload when FileX already has the exact destination bytes', async () => {
+  const t = setup();
+  t.status(409);
+  t.storedPath('Documents://764/Documents/report (Edited).xlsx');
+  const response = await t
+    .send('report (Edited).xlsx')
+    .field('relativePath[]', 'Documents/report (Edited).xlsx')
+    .field('onlyOfficeOperationId', 'c4464327-c810-4e52-a24c-bf6819e485ce')
+    .field('onlyOfficeSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd')
+    .field('onlyOfficeCurrentSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd');
+
+  expect(response.status).toBe(200);
+  expect(response.body.path).toBe('Documents/report (Edited).xlsx');
+  expect(t.completeOfficeSaveOperation).toHaveBeenCalledTimes(1);
+});
+it('verifies matching saved bytes when FileX omits the listing entry type', async () => {
+  const t = setup();
+  t.status(409);
+  t.storedPath('Documents://764/Documents/report (Edited).xlsx');
+  t.omitStoredType();
+  const response = await t
+    .send('report (Edited).xlsx')
+    .field('relativePath[]', 'Documents/report (Edited).xlsx')
+    .field('onlyOfficeOperationId', 'c4464327-c810-4e52-a24c-bf6819e485ce')
+    .field('onlyOfficeSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd')
+    .field('onlyOfficeCurrentSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd');
+
+  expect(response.status).toBe(200);
+  expect(t.completeOfficeSaveOperation).toHaveBeenCalledTimes(1);
+});
+it('does not complete an ambiguous Office upload when the existing destination differs', async () => {
+  const t = setup();
+  t.status(409);
+  t.storedPath('Documents://764/Documents/report (Edited).xlsx');
+  t.written('different bytes');
+  const response = await t
+    .send('report (Edited).xlsx')
+    .field('relativePath[]', 'Documents/report (Edited).xlsx')
+    .field('onlyOfficeOperationId', 'c4464327-c810-4e52-a24c-bf6819e485ce')
+    .field('onlyOfficeSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd')
+    .field('onlyOfficeCurrentSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd');
+
+  expect(response.status).toBe(409);
+  expect(response.body.error_code).toBe('FILEX_UPLOAD_UNCONFIRMED');
+  expect(t.completeOfficeSaveOperation).not.toHaveBeenCalled();
+});
+it('refuses an Office upload without a matching durable pending operation', async () => {
+  const t = setup();
+  t.getOfficeSaveOperation.mockResolvedValueOnce(null);
+  const response = await t
+    .send('report (Edited).xlsx')
+    .field('relativePath[]', 'Documents/report (Edited).xlsx')
+    .field('onlyOfficeOperationId', 'c4464327-c810-4e52-a24c-bf6819e485ce')
+    .field('onlyOfficeSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd')
+    .field('onlyOfficeCurrentSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd');
+
+  expect(response.status).toBe(409);
+  expect(
+    t.provider.mock.calls.some(([url]) => urlOf(url).searchParams.get('action') === 'upload'),
+  ).toBe(false);
+  expect(t.completeOfficeSaveOperation).not.toHaveBeenCalled();
 });
 it.each(['viewer', 'admin'])('refuses provider role %s', async (role) => {
   const t = setup();

@@ -154,8 +154,14 @@ function mockHttp(...responses: HttpFixture[]) {
   return Object.assign(fetchMock, { preconnect: jest.fn() });
 }
 
-function client(fetchMock: ReturnType<typeof mockHttp>, token?: string) {
-  return new LeafRemoteClient(pmsEndpoint, wikiEndpoint, () => token, fetchMock);
+function client(fetchMock: ReturnType<typeof mockHttp>, token?: string, wikiApiToken?: string) {
+  return new LeafRemoteClient(
+    pmsEndpoint,
+    wikiEndpoint,
+    () => token,
+    fetchMock,
+    () => wikiApiToken,
+  );
 }
 
 function sent(fetchMock: ReturnType<typeof mockHttp>) {
@@ -249,6 +255,72 @@ describe('additional PMS and Wiki tool definitions', () => {
         throw new Error('Definition-only test');
       }).map(({ name }) => name),
     ).toEqual(remoteDefinitions.map(({ name }) => name));
+  });
+
+  test('creates tools from a selected source definition set', () => {
+    const wiki = remoteDefinitions.filter((definition) => definition.wiki);
+    const pms = remoteDefinitions.filter((definition) => !definition.wiki);
+    const invoke = jest.fn();
+    expect(createLeafRemoteTools(invoke, wiki).map((tool) => tool.name)).toEqual(
+      wiki.map((definition) => definition.name),
+    );
+    expect(createLeafRemoteTools(invoke, pms).map((tool) => tool.name)).toEqual(
+      pms.map((definition) => definition.name),
+    );
+    expect(createLeafRemoteTools(invoke, [])).toHaveLength(0);
+  });
+
+  test('uses Wiki without a PMS endpoint and blocks PMS calls before transport', async () => {
+    const fetchMock = mockHttp({ text: '[]' });
+    const remote = new LeafRemoteClient(undefined, wikiEndpoint, () => 'unit-token', fetchMock);
+    await remote.call('leaf_sop_list_tree', fixture('sop_list_tree'), ownerAuthContext);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe(wikiEndpoint);
+    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({
+      Authorization: 'Bearer unit-token',
+    });
+    await expect(
+      remote.call('leaf_pms_get_main_category', fixture('get_main_category'), ownerAuthContext),
+    ).rejects.toMatchObject({ code: 'MCP_ENDPOINT_NOT_CONFIGURED' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('uses PMS without a Wiki endpoint or Wiki credentials', async () => {
+    const fetchMock = mockHttp({ text: '[]' });
+    const remote = new LeafRemoteClient(pmsEndpoint, undefined, () => 'unit-token', fetchMock);
+    await remote.call('leaf_pms_get_main_category', fixture('get_main_category'), ownerAuthContext);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe(pmsEndpoint);
+    expect(fetchMock.mock.calls[0][1]?.headers).not.toHaveProperty('Authorization');
+    await expect(
+      remote.call('leaf_sop_list_tree', fixture('sop_list_tree'), ownerAuthContext),
+    ).rejects.toMatchObject({ code: 'MCP_ENDPOINT_NOT_CONFIGURED' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejects invalid configured endpoints and never calls an unconfigured source', async () => {
+    const fetchMock = mockHttp();
+    expect(
+      () =>
+        new LeafRemoteClient(
+          'http://pms.unit.test/pms/mcp/ai-tools',
+          undefined,
+          () => undefined,
+          fetchMock,
+        ),
+    ).toThrow('INVALID_MCP_ENDPOINT');
+    expect(
+      () =>
+        new LeafRemoteClient(undefined, 'https://wiki.unit.test/wrong', () => undefined, fetchMock),
+    ).toThrow('INVALID_MCP_ENDPOINT');
+    const remote = new LeafRemoteClient(undefined, undefined, () => undefined, fetchMock);
+    await expect(
+      remote.call('leaf_sop_list_tree', fixture('sop_list_tree'), ownerAuthContext),
+    ).rejects.toMatchObject({ code: 'MCP_ENDPOINT_NOT_CONFIGURED' });
+    await expect(
+      remote.call('leaf_pms_get_main_category', fixture('get_main_category'), ownerAuthContext),
+    ).rejects.toMatchObject({ code: 'MCP_ENDPOINT_NOT_CONFIGURED' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   test.each(['sop_list_errors', 'sop_get_error', 'sop_resolve_error', 'sop_smartio_crop_to_form'])(
@@ -467,11 +539,16 @@ describe('Wiki missing credential guards', () => {
       pmsEndpoint,
       wikiEndpoint,
       () => undefined,
-      (jest.fn(async () =>
-        new Response(
-          JSON.stringify({ ok: true, artifacts: [{ id: 1, name: 'Other group form', group_id: 765 }] }),
-          { status: 200 },
-        )) as unknown as jest.MockedFunction<typeof fetch>),
+      jest.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              artifacts: [{ id: 1, name: 'Other group form', group_id: 765 }],
+            }),
+            { status: 200 },
+          ),
+      ) as unknown as jest.MockedFunction<typeof fetch>,
       () => 'wiki-api-token',
     );
     await expect(
@@ -947,6 +1024,56 @@ describe('Wiki mocked-source contract scope guards with an explicit unit-only to
         arguments: { thread_id: 'unit-thread', form_id: 'unit-form' },
       },
     ]);
+  });
+
+  test('library artifacts preserve source forms with more than 100 fields and options', async () => {
+    const fields = Array.from({ length: 501 }, (_, index) => ({
+      name: `field-${index}`,
+      label: `Field ${index}`,
+      ...(index === 500
+        ? { options: Array.from({ length: 501 }, (_, option) => `Option ${option}`) }
+        : {}),
+    }));
+    const fetchMock = Object.assign(
+      jest.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              artifacts: [
+                {
+                  id: 'large-form',
+                  name: 'Large source form',
+                  group_id: '764',
+                  fields,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+      ),
+      { preconnect: jest.fn() },
+    );
+
+    const result = await client(fetchMock, 'unit-fixture-token', 'unit-api-token').call(
+      'leaf_sop_smartio_list_library_artifacts',
+      { groupId: '764', arguments: {} },
+      ownerAuthContext,
+    );
+    const parsed = result as {
+      groupId: string;
+      sourceCompleteness: string;
+      result: Array<{
+        fieldCount: number;
+        fields: Array<{ name?: string; options?: string[] }>;
+      }>;
+    };
+    expect(parsed.groupId).toBe('764');
+    expect(parsed.sourceCompleteness).toBe('unknown');
+    expect(parsed.result[0]?.fieldCount).toBe(501);
+    expect(parsed.result[0]?.fields).toHaveLength(501);
+    expect(parsed.result[0]?.fields[0]?.name).toBe('field-0');
+    expect(parsed.result[0]?.fields[500]?.options).toHaveLength(501);
   });
 
   test('get_submission rejects a foreign-owned form despite a matching submitter Group', async () => {

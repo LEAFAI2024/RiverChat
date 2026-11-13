@@ -21,37 +21,44 @@ describe('createOnlyOfficeEditorConfig', () => {
       session: { ...session, sourceFilename },
       user: { id: 'user-1', name: 'Test User' },
       riverChatUrl: 'http://127.0.0.1:33080',
+      browserRiverChatUrl: 'http://127.0.0.1:33090',
       signingSecret,
       now: new Date('2026-11-10T12:00:00.000Z'),
     });
 
     expect(config.documentType).toBe(documentType);
     expect(config.document.fileType).toBe(sourceFilename.split('.').pop()?.toLowerCase());
-    expect(config.document.permissions).toEqual({ edit: true, download: true, print: true });
+    expect(config.document.permissions).toEqual({
+      edit: true,
+      download: true,
+      print: true,
+      chat: false,
+    });
     expect(config.editorConfig.customization).toEqual({
       ai: { disabled: true },
       compactHeader: true,
       toolbarHideFileName: true,
     });
     expect(config.editorConfig.plugins).toMatchObject({
+      autostart: ['asc.{E71C9500-3E85-4A99-8E2B-9D6F47A2B0D4}'],
       disable: ['asc.{9DC93CDB-B576-4F0C-B55E-FCC9C48DD007}'],
-      pluginsData: ['http://127.0.0.1:33080/assets/onlyoffice/riverchat/config.json'],
+      pluginsData: ['http://127.0.0.1:33090/assets/onlyoffice/riverchat/config.json'],
       options: {
         'asc.{E71C9500-3E85-4A99-8E2B-9D6F47A2B0D4}': {
           sessionId: 'session-1',
           conversationId: 'conversation-1',
-          riverChatOrigin: 'http://127.0.0.1:33080',
+          riverChatOrigin: 'http://127.0.0.1:33090',
         },
       },
     });
     expect(config.document.url).toContain(
-      '/api/onlyoffice/sessions/session-1/document?key=document-1',
+      'http://127.0.0.1:33080/api/onlyoffice/sessions/session-1/document?key=document-1',
     );
     expect(config.editorConfig.callbackUrl).toContain(
       '/api/onlyoffice/sessions/session-1/callback',
     );
     expect(jwt.verify(config.token, signingSecret, { algorithms: ['HS256'] })).toMatchObject({
-      document: { key: 'document-1', title: sourceFilename },
+      document: { key: 'document-1', title: sourceFilename, permissions: { chat: false } },
       editorConfig: {
         user: { id: 'user-1', name: 'Test User' },
         plugins: config.editorConfig.plugins,
@@ -69,6 +76,7 @@ describe('createOnlyOfficeEditorConfig', () => {
       session: { ...session, mode: 'view' },
       user: { id: 'user-1', name: 'Test User' },
       riverChatUrl: 'http://127.0.0.1:33080',
+      browserRiverChatUrl: 'http://127.0.0.1:33090',
       signingSecret,
       now: new Date('2026-11-10T12:00:00.000Z'),
     });
@@ -76,7 +84,7 @@ describe('createOnlyOfficeEditorConfig', () => {
     expect(config.document.permissions.edit).toBe(false);
     expect(config.editorConfig.mode).toBe('view');
     expect(jwt.verify(config.token, signingSecret, { algorithms: ['HS256'] })).toMatchObject({
-      document: { permissions: { edit: false } },
+      document: { permissions: { edit: false, chat: false } },
       editorConfig: { mode: 'view', customization: { ai: { disabled: true } } },
     });
   });
@@ -86,6 +94,7 @@ describe('createOnlyOfficeEditorConfig', () => {
       session,
       user: { id: 'user-1', name: 'Test User' },
       riverChatUrl: 'http://127.0.0.1:33080',
+      browserRiverChatUrl: 'http://127.0.0.1:33090',
       signingSecret,
       now: new Date('2026-11-10T12:00:00.000Z'),
     };
@@ -98,6 +107,12 @@ describe('createOnlyOfficeEditorConfig', () => {
     expect(() =>
       createOnlyOfficeEditorConfig({ ...baseInput, riverChatUrl: 'file:///tmp/riverchat' }),
     ).toThrow('ONLYOFFICE_RIVERCHAT_URL_INVALID');
+    expect(() =>
+      createOnlyOfficeEditorConfig({ ...baseInput, browserRiverChatUrl: 'file:///tmp/riverchat' }),
+    ).toThrow('ONLYOFFICE_BROWSER_URL_INVALID');
+    expect(() => createOnlyOfficeEditorConfig({ ...baseInput, browserRiverChatUrl: '' })).toThrow(
+      'ONLYOFFICE_BROWSER_URL_INVALID',
+    );
     expect(() =>
       createOnlyOfficeEditorConfig({
         ...baseInput,

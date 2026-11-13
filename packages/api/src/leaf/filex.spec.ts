@@ -24,7 +24,13 @@ function setup() {
   const status = jest.fn().mockReturnValue({ json, send });
   const res = { status, json, send, setHeader: jest.fn() } as unknown as Response;
   const req = {
-    user: { _id: { toString: () => 'actor' }, tenantId: 'tenant-a', role: 'USER' },
+    user: {
+      _id: { toString: () => 'actor' },
+      tenantId: 'tenant-a',
+      role: 'USER',
+      provider: 'leaf',
+      idOnTheSource: 'leaf-actor',
+    },
     query: { projectId: '764', path: '', resourceId: 'alpha:1' },
   } as unknown as Request;
   const fetcher = jest
@@ -51,6 +57,7 @@ function setup() {
     withTenantContext: jest.fn(),
     getConfig: jest.fn().mockResolvedValue(config),
     getSecret: jest.fn().mockReturnValue('private-read-token'),
+    resolvePrincipal: jest.fn().mockResolvedValue({ tenantId: 'tenant-a', riverUserId: 'actor' }),
     getRoleByName: jest.fn().mockResolvedValue({
       permissions: {
         [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.USE]: true, [Permissions.READ]: true },
@@ -92,6 +99,24 @@ it('uses the authenticated tenant/group binding and returns only relative paths'
 
 it('refuses a non-member before calling FileX', async () => {
   const t = setup();
+  t.deps.isProjectMember.mockResolvedValue(false);
+  await t.handlers.listEntries(t.req, t.res);
+  expect(t.status).toHaveBeenCalledWith(403);
+  expect(t.fetcher).not.toHaveBeenCalled();
+});
+
+it('allows an explicit read grant only for a verified project member', async () => {
+  const t = setup();
+  t.config.resources[0].identities[0].readGrant = true;
+  t.deps.getRoleByName.mockResolvedValue(null);
+  await t.handlers.listEntries(t.req, t.res);
+  expect(t.status).toHaveBeenCalledWith(200);
+  expect(t.deps.getRoleByName).not.toHaveBeenCalled();
+});
+
+it('does not apply an explicit read grant to a non-member', async () => {
+  const t = setup();
+  t.config.resources[0].identities[0].readGrant = true;
   t.deps.isProjectMember.mockResolvedValue(false);
   await t.handlers.listEntries(t.req, t.res);
   expect(t.status).toHaveBeenCalledWith(403);
@@ -246,4 +271,25 @@ it('rejects two RiverChat users sharing the same FileX account binding', () => {
       ],
     }),
   ).toThrow();
+});
+
+it('rejects a read-only FileX grant that also carries upload credentials', () => {
+  const t = setup();
+  expect(() =>
+    configSchema.shape.filex.parse({
+      ...t.config,
+      resources: [
+        {
+          ...t.config.resources[0],
+          identities: [
+            {
+              ...t.config.resources[0].identities[0],
+              readGrant: true,
+              uploadTokenEnv: 'FILEX_ALPHA_UPLOAD_TOKEN',
+            },
+          ],
+        },
+      ],
+    }),
+  ).toThrow('Read-only FileX grants cannot include upload credentials');
 });

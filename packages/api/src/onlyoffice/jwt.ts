@@ -17,6 +17,7 @@ export type OnlyOfficeCallbackClaims = JwtPayload & {
   key: string;
   status: number;
   url?: string;
+  userdata?: string;
 };
 
 export class OnlyOfficeDownloadTokenError extends Error {
@@ -120,6 +121,10 @@ export function verifyOnlyOfficeCallbackToken(
     !Number.isInteger(claims.status) ||
     !CALLBACK_STATUSES.has(claims.status) ||
     (claims.url !== undefined && typeof claims.url !== 'string') ||
+    (claims.userdata !== undefined &&
+      (typeof claims.userdata !== 'string' ||
+        claims.userdata.length > 256 ||
+        /[\r\n\0]/.test(claims.userdata))) ||
     ([2, 3, 6, 7].includes(claims.status) && typeof claims.url !== 'string')
   ) {
     throw new OnlyOfficeTokenError();
@@ -129,6 +134,7 @@ export function verifyOnlyOfficeCallbackToken(
     key: claims.key,
     status: claims.status,
     ...(typeof claims.url === 'string' ? { url: claims.url } : {}),
+    ...(typeof claims.userdata === 'string' ? { userdata: claims.userdata } : {}),
   };
 }
 

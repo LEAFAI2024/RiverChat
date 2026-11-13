@@ -25,6 +25,7 @@ function setup() {
   const dependencies: FilexDependencies = {
     getConfig: jest.fn().mockResolvedValue(config),
     getSecret: jest.fn().mockReturnValue('backend-secret'),
+    resolvePrincipal: jest.fn().mockResolvedValue({ tenantId: 'tenant', riverUserId: 'employee' }),
     getRoleByName: jest.fn(),
     isProjectMember: jest.fn(),
     withTenantContext: jest.fn(),

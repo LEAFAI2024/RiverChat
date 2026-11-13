@@ -1,7 +1,7 @@
 import { Pool } from 'pg';
 import { Router } from 'express';
-import { randomUUID } from 'node:crypto';
 import { toJsonSchema } from '@librechat/agents';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   Permissions,
   PermissionTypes,
@@ -71,6 +71,13 @@ import {
   createLeafRequestAuth,
 } from '../features/permissions';
 import {
+  createLeafNativeSessionIssuer,
+  createSystemScopedNativeUserLookup,
+  bindOnlyOfficeFilexRequestSession,
+  getLeafRequestSessionId,
+  prepareLeafRequestSession,
+} from './session';
+import {
   createPrivateEmailAiProjectCheck,
   createPrivateEmailConversationGroupCheck,
   createPrivateEmailSelectedGroupCheck,
@@ -79,12 +86,6 @@ import {
   listLegacyWhatsAppMigrationLedgerSnapshots,
   persistLegacyWhatsAppMigrationLedgerSnapshot,
 } from '../whatsapp-company-lines/migration-store';
-import {
-  createLeafNativeSessionIssuer,
-  createSystemScopedNativeUserLookup,
-  getLeafRequestSessionId,
-  prepareLeafRequestSession,
-} from './session';
 import {
   createLeafReportGenerationTool,
   isLeafReportGenerationConfigured,
@@ -140,6 +141,7 @@ import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/provider
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
+import { createVerifiedLeafIntegrationContextResolver } from './integrationPrincipal';
 import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
 import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp';
 import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
@@ -398,6 +400,22 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     projectId: string,
     riverUserId: string,
   ) => Promise<boolean>;
+  resolveFilexPrincipal: (req: Request) => Promise<AuthContext>;
+  createOnlyOfficeFilexSessionReference: (
+    req: Request,
+    projectId: string,
+    riverUserId: string,
+  ) => Promise<{ sessionHash: string; filexTenantId: string }>;
+  authorizeOnlyOfficeFilexRead: (
+    req: Request,
+    scope: {
+      userId: string;
+      tenantId?: string;
+      projectId: string;
+      sessionHash: string;
+      filexTenantId: string;
+    },
+  ) => Promise<void>;
   actionGovernanceAdminRouter: Router;
   rcAdminRouter: Router;
   whatsAppActionTerminalHandler?: WhatsAppActionTerminalHandler;
@@ -478,6 +496,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       },
       isFilexProjectMember: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
+      },
+      resolveFilexPrincipal: async () => {
+        throw new FoundationError('SESSION_INVALID');
+      },
+      createOnlyOfficeFilexSessionReference: async () => {
+        throw new FoundationError('SESSION_INVALID');
+      },
+      authorizeOnlyOfficeFilexRead: async () => {
+        throw new FoundationError('SESSION_INVALID');
       },
       actionGovernanceAdminRouter: Router(),
       rcAdminRouter: Router().use((_req, res) => {
@@ -723,6 +750,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       findNativeUser: findNativeUserInSystem,
     }),
   });
+  const resolveFilexPrincipal = createVerifiedLeafIntegrationContextResolver(bridge);
   const resolvePrivateEmailContext = createLeafPrivateEmailContextResolver(bridge);
   const privateEmailGrant = createPrivateEmailProjectGrant({
     pilotConfig: options.env.LEAF_EMAIL_PROJECT_PILOT,
@@ -770,6 +798,84 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       { tenantId: actor.tenantId, userId: actor.riverUserId, leafUserId: actor.leafUserId },
       projectId,
     );
+  }
+  async function createOnlyOfficeFilexSessionReference(
+    req: Request,
+    projectId: string,
+    riverUserId: string,
+  ): Promise<{ sessionHash: string; filexTenantId: string }> {
+    const context = await resolveFilexPrincipal(req);
+    if (
+      context.riverUserId !== riverUserId ||
+      !(await isFilexProjectMember(req, context.tenantId, projectId, riverUserId))
+    ) {
+      throw new FoundationError('FILEX_ACCESS_DENIED');
+    }
+    const sessionId = getLeafRequestSessionId(req);
+    if (!sessionId) throw new FoundationError('SESSION_INVALID');
+    return {
+      sessionHash: createHash('sha256').update(sessionId).digest('hex'),
+      filexTenantId: context.tenantId,
+    };
+  }
+  async function authorizeOnlyOfficeFilexRead(
+    req: Request,
+    scope: {
+      userId: string;
+      tenantId?: string;
+      projectId: string;
+      sessionHash: string;
+      filexTenantId: string;
+    },
+  ): Promise<void> {
+    await ready;
+    const trustedTenantId = required('LEAF_TENANT_ID');
+    if (
+      scope.filexTenantId !== trustedTenantId ||
+      !scope.projectId ||
+      !/^[a-f0-9]{64}$/.test(scope.sessionHash)
+    ) {
+      throw new FoundationError('FILEX_ACCESS_DENIED');
+    }
+    const native = await findNativeUserInSystem(scope.userId);
+    if (
+      !native ||
+      native._id.toString() !== scope.userId ||
+      native.provider !== 'leaf' ||
+      !native.idOnTheSource ||
+      native.tenantId !== scope.tenantId
+    ) {
+      throw new FoundationError('FILEX_ACCESS_DENIED');
+    }
+    const sessionId = await bridge.resolveSessionReference(scope.userId, scope.sessionHash);
+    const context = await bridge.context(scope.userId, sessionId);
+    if (
+      context.tenantId !== trustedTenantId ||
+      context.riverUserId !== scope.userId ||
+      context.leafUserId !== native.idOnTheSource ||
+      context.sessionId !== sessionId
+    ) {
+      throw new FoundationError('FILEX_ACCESS_DENIED');
+    }
+    const hasGroupAccess = await foundation.verifyUserGroupAccess(
+      {
+        tenantId: context.tenantId,
+        userId: context.riverUserId,
+        leafUserId: context.leafUserId,
+      },
+      scope.projectId,
+    );
+    if (!hasGroupAccess) throw new FoundationError('FILEX_ACCESS_DENIED');
+    const requestUserId = (req.user as { id?: unknown } | undefined)?.id;
+    if (requestUserId !== undefined && requestUserId !== scope.userId) {
+      throw new FoundationError('FILEX_ACCESS_DENIED');
+    }
+    (req as ServerRequest).user = native as ServerRequest['user'];
+    bindOnlyOfficeFilexRequestSession(req, sessionId, {
+      capturePrincipal: () => nativePrincipalGuard(req),
+      readNativeTenant: () => resolveNativeRequestTenantId(req),
+      tenantId: scope.tenantId,
+    });
   }
   const readPrivateEmailRole = createLeafScopedRoleReader({
     resolveScope: roleScope,
@@ -1979,9 +2085,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             dependencies: {
               getConfig,
               getSecret: (name) => options.env[name],
+              resolvePrincipal: resolveFilexPrincipal,
               withTenantContext: (tenantId, next) =>
                 options.tenantStorage.run({ tenantId }, async () => next()),
-              getRoleByName: async (name) => {
+              getRoleByName: async (_request, name) => {
                 if (!options.getRoleByName)
                   throw new FoundationError('LEAF_ROLE_LOOKUP_UNAVAILABLE');
                 return readRoleForRequest(req, name);
@@ -2729,6 +2836,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       return nextcloudProjectDirectory.listMembers(trustedTenantId, projectId);
     },
     isFilexProjectMember: isFilexProjectMember,
+    resolveFilexPrincipal,
+    createOnlyOfficeFilexSessionReference,
+    authorizeOnlyOfficeFilexRead,
     actionGovernanceAdminRouter,
     rcAdminRouter,
     whatsAppActionTerminalHandler: whatsAppActions?.terminalHandler,

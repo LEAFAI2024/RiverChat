@@ -1,4 +1,6 @@
-import { resolveOnlyOfficeDownloadUrl } from './storage';
+import { createHash } from 'crypto';
+import type { OnlyOfficeSessionRecord } from './http';
+import { createOnlyOfficeStorage, resolveOnlyOfficeDownloadUrl } from './storage';
 
 describe('resolveOnlyOfficeDownloadUrl', () => {
   it('maps a signed public callback URL to the internal Docs service, preserving path and query', () => {
@@ -38,5 +40,42 @@ describe('resolveOnlyOfficeDownloadUrl', () => {
         'http://user:password@host.docker.internal:8092',
       ),
     ).toThrow('ONLYOFFICE_INTERNAL_URL_INVALID');
+  });
+});
+
+describe('FileX ONLYOFFICE source reads', () => {
+  const bytes = Buffer.from('source workbook');
+  const session = {
+    sourceKind: 'filex',
+    sourceBytes: bytes.length,
+    sourceSha256: createHash('sha256').update(bytes).digest('hex'),
+  } as OnlyOfficeSessionRecord;
+
+  it('returns the currently authorized bytes when the saved content hash still matches', async () => {
+    const readFilexSource = jest.fn().mockResolvedValue(bytes);
+    const storage = createOnlyOfficeStorage({
+      findFileById: jest.fn(),
+      createFile: jest.fn(),
+      getStrategyFunctions: jest.fn(),
+      getFileStrategy: jest.fn(),
+      readFilexSource,
+    });
+
+    await expect(storage.readSource({} as never, session)).resolves.toEqual(bytes);
+    expect(readFilexSource).toHaveBeenCalledWith({}, session);
+  });
+
+  it('rejects a FileX source whose current content differs from the authorized snapshot', async () => {
+    const storage = createOnlyOfficeStorage({
+      findFileById: jest.fn(),
+      createFile: jest.fn(),
+      getStrategyFunctions: jest.fn(),
+      getFileStrategy: jest.fn(),
+      readFilexSource: jest.fn().mockResolvedValue(Buffer.from('changed workbook')),
+    });
+
+    await expect(storage.readSource({} as never, session)).rejects.toThrow(
+      'ONLYOFFICE_SOURCE_REVISION_CHANGED',
+    );
   });
 });

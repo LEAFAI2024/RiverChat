@@ -4384,6 +4384,7 @@ export const configSchema = z.object({
                       riverUserId: z.string().min(1),
                       filexUserId: z.number().int().positive().safe(),
                       tokenEnv: z.string().regex(/^FILEX_[A-Z0-9_]+$/),
+                      readGrant: z.literal(true).optional(),
                       uploadTokenEnv: z
                         .string()
                         .regex(/^FILEX_[A-Z0-9_]+$/)
@@ -4409,6 +4410,14 @@ export const configSchema = z.object({
                       code: z.ZodIssueCode.custom,
                       message: 'Duplicate FileX user binding',
                     });
+                  for (const identity of identities) {
+                    if (identity.readGrant === true && identity.uploadTokenEnv !== undefined) {
+                      ctx.addIssue({
+                        code: z.ZodIssueCode.custom,
+                        message: 'Read-only FileX grants cannot include upload credentials',
+                      });
+                    }
+                  }
                 }),
             })
             .strict(),

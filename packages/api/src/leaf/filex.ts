@@ -8,7 +8,13 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveHostnameSSRF } from '~/auth/domain';
 
 export type FilexActorRequest = Request & {
-  user?: { _id?: { toString(): string }; tenantId?: string; role?: string };
+  user?: {
+    _id?: { toString(): string };
+    tenantId?: string;
+    role?: string;
+    provider?: string;
+    idOnTheSource?: string | null;
+  };
 };
 type FilexConfig = z.infer<typeof configSchema.shape.filex>;
 
@@ -16,7 +22,11 @@ export interface FilexDependencies {
   withTenantContext: (tenantId: string, next: NextFunction) => unknown;
   getConfig: () => Promise<FilexConfig>;
   getSecret: (name: string) => string | undefined;
-  getRoleByName: (role: string) => Promise<{
+  resolvePrincipal: (req: FilexActorRequest) => Promise<{ tenantId: string; riverUserId: string }>;
+  getRoleByName: (
+    req: FilexActorRequest,
+    role: string,
+  ) => Promise<{
     permissions?: Partial<Record<PermissionTypes, Partial<Record<Permissions, boolean>>>>;
   } | null>;
   isProjectMember: (
@@ -26,8 +36,38 @@ export interface FilexDependencies {
     actorId: string,
   ) => Promise<boolean>;
   logError: (message: string, metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
+  getOnlyOfficeFilexSaveOperation?: (input: {
+    userId: string;
+    tenantId?: string;
+    accessScopeId: string;
+    filexProjectId: string;
+    filexResourceId: string;
+    sessionId: string;
+    currentSessionId: string;
+    operationId: string;
+    destinationPath: string;
+    sha256: string;
+    bytes: number;
+  }) => Promise<{ status: 'pending' | 'complete' } | null>;
+  completeOnlyOfficeFilexSaveOperation?: (input: {
+    userId: string;
+    filexProjectId: string;
+    filexResourceId: string;
+    sessionId: string;
+    operationId: string;
+    destinationPath: string;
+    sha256: string;
+    bytes: number;
+  }) => Promise<unknown>;
   fetcher?: typeof fetch;
 }
+
+type FilexAuthorization = {
+  tenantId: string;
+  riverUserId: string;
+  config: FilexConfig;
+  resource: FilexConfig['resources'][number];
+};
 
 const identitySchema = z.object({
   user: z.object({ id: z.number().int().positive().safe(), role: z.enum(['user', 'viewer']) }),
@@ -106,6 +146,8 @@ export class FilexAccessError extends Error {
 export interface FilexSession {
   resource: FilexConfig['resources'][number];
   config: FilexConfig;
+  userId: string;
+  tenantId: string;
   request: (
     endpoint: string,
     params?: Record<string, string>,
@@ -131,19 +173,32 @@ export function createFilexAccess(
   deps: FilexDependencies,
   purpose: 'read' | 'upload' = 'read',
 ): FilexAccess {
-  async function authorized(req: FilexActorRequest, groupId: string) {
-    const actorId = req.user?._id?.toString();
-    const tenantId = req.user?.tenantId;
+  async function authorize(
+    req: FilexActorRequest,
+    groupId: string,
+  ): Promise<FilexAuthorization | null> {
+    if (!req.user?._id) return null;
+    const { tenantId, riverUserId } = await deps.resolvePrincipal(req);
     const roleName = req.user?.role;
-    if (!actorId || !tenantId || !roleName) return false;
-    const role = await deps.getRoleByName(roleName);
+    if (!tenantId || !riverUserId) return null;
+    const member = await deps.isProjectMember(req, tenantId, groupId, riverUserId);
+    if (!member) return null;
+    const config = await deps.getConfig();
+    const resource = config.resources.find(
+      (entry) => entry.tenantId === tenantId && entry.groupId === groupId,
+    );
+    if (!resource) throw new FilexAccessError('FILEX_RESOURCE_UNASSIGNED', 404);
+    const binding = resource?.identities.find((identity) => identity.riverUserId === riverUserId);
+    if (!binding) return null;
+    if (purpose === 'read' && binding.readGrant === true)
+      return { tenantId, riverUserId, config, resource };
+    if (!roleName) return null;
+    const role = await deps.getRoleByName(req, roleName);
     // During migration both file providers share the existing Files access policy.
     const permission = role?.permissions?.[PermissionTypes.NEXTCLOUD_FILES];
-    return (
-      permission?.[Permissions.USE] === true &&
-      permission[Permissions.READ] === true &&
-      (await deps.isProjectMember(req, tenantId, groupId, actorId))
-    );
+    if (permission?.[Permissions.USE] !== true || permission[Permissions.READ] !== true)
+      return null;
+    return { tenantId, riverUserId, config, resource };
   }
 
   return async function withFilexAccess<T>(
@@ -153,22 +208,16 @@ export function createFilexAccess(
     expectedResourceId?: string,
   ): Promise<T> {
     if (!/^[1-9]\d{0,15}$/.test(groupId)) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
-    if (!req.user?._id || !req.user.tenantId)
-      throw new FilexAccessError('AUTHENTICATED_ACTOR_REQUIRED', 401);
+    if (!req.user?._id) throw new FilexAccessError('AUTHENTICATED_ACTOR_REQUIRED', 401);
     let dispatcher: Agent | undefined;
     try {
-      if (!(await authorized(req, groupId))) throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
-      const config = await deps.getConfig();
-      const resource = config.resources.find(
-        (entry) => entry.tenantId === req.user?.tenantId && entry.groupId === groupId,
-      );
-      if (!resource) throw new FilexAccessError('FILEX_RESOURCE_UNASSIGNED', 404);
+      const authorization = await authorize(req, groupId);
+      if (!authorization) throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+      const { tenantId, riverUserId, config, resource } = authorization;
       if (expectedResourceId && expectedResourceId !== `${resource.id}:${resource.revision}`)
         throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
-      const binding = resource.identities.find(
-        (identity) => identity.riverUserId === req.user?._id?.toString(),
-      );
-      if (!binding) throw new FilexAccessError('FILEX_IDENTITY_UNASSIGNED', 403);
+      const binding = resource.identities.find((identity) => identity.riverUserId === riverUserId);
+      if (!binding) throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
       rootParts(resource.rootPath);
       const tokenEnv = purpose === 'upload' ? binding.uploadTokenEnv : binding.tokenEnv;
       if (!tokenEnv) throw new FilexAccessError('FILEX_UPLOAD_DISABLED', 403);
@@ -222,17 +271,27 @@ export function createFilexAccess(
         throw new FilexAccessError('FILEX_UPLOAD_DENIED', 403);
 
       const revalidate = async (): Promise<void> => {
-        if (!(await authorized(req, groupId)))
+        const current = await authorize(req, groupId);
+        if (!current || current.tenantId !== tenantId || current.riverUserId !== riverUserId)
           throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
-        const latest = (await deps.getConfig()).resources.find((entry) => entry.id === resource.id);
+        const latest = current.resource;
         if (
-          !latest ||
+          latest.id !== resource.id ||
           JSON.stringify(latest) !== JSON.stringify(resource) ||
           deps.getSecret(tokenEnv) !== token
         )
           throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
       };
-      const value = await run({ resource, config, request, revalidate });
+      const userId = req.user._id?.toString();
+      if (!userId) throw new FilexAccessError('AUTHENTICATED_ACTOR_REQUIRED', 401);
+      const value = await run({
+        resource,
+        config,
+        userId,
+        tenantId,
+        request,
+        revalidate,
+      });
       await revalidate();
       return value;
     } finally {
@@ -250,7 +309,7 @@ export function createFilexHandlers(deps: FilexDependencies) {
     const path = typeof req.query.path === 'string' ? req.query.path : '';
     if (!/^[1-9]\d{0,15}$/.test(groupId) || !isSafeFilexPath(path) || (content && !path))
       return res.status(400).json({ success: false, error_code: 'FILEX_INVALID_REQUEST' });
-    if (!req.user?._id || !req.user.tenantId)
+    if (!req.user?._id)
       return res.status(401).json({ success: false, error_code: 'AUTHENTICATED_ACTOR_REQUIRED' });
     try {
       const result = await access(

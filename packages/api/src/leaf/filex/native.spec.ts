@@ -48,7 +48,8 @@ function setup() {
     withTenantContext: jest.fn(),
     getConfig: async () => config,
     getSecret: () => 'server-credential',
-    getRoleByName: async () => ({
+    resolvePrincipal: async () => ({ tenantId: 'tenant', riverUserId: 'employee' }),
+    getRoleByName: async (_req, _role) => ({
       permissions: {
         [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.READ]: true, [Permissions.USE]: true },
       },

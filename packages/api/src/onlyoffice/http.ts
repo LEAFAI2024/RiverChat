@@ -1,9 +1,14 @@
 import { z } from 'zod';
+import jwt from 'jsonwebtoken';
 import { Router } from 'express';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import type {
   CreateOnlyOfficeSessionInput,
+  OnlyOfficeFilexSaveOperationInput,
+  OnlyOfficeFilexSaveOperationRecord,
+  OnlyOfficeFilexSaveOperationResult,
   OnlyOfficeEditedCopyRecord,
+  OnlyOfficeSaveReceiptRecord,
   OnlyOfficeSaveReceiptInput,
   OnlyOfficeSessionScope,
 } from '@librechat/data-schemas';
@@ -15,6 +20,7 @@ import {
   verifyOnlyOfficeDownloadToken,
 } from './jwt';
 import { createOnlyOfficeEditorConfig } from './editor';
+import { forceSaveReceiptId } from './forceSaveReceipt';
 
 /** Plain service contract: keep Mongoose document types behind data-schemas. */
 export interface OnlyOfficeSessionRecord {
@@ -25,6 +31,13 @@ export interface OnlyOfficeSessionRecord {
   accessScopeId: string;
   conversationId: string;
   sourceFileId: string;
+  sourceKind?: 'attachment' | 'filex';
+  filexTenantId?: string;
+  filexProjectId?: string;
+  filexResourceId?: string;
+  filexPath?: string;
+  leafSessionHash?: string;
+  sourceSha256?: string;
   sourceUpdatedAt: Date;
   sourceBytes: number;
   sourceFilename: string;
@@ -37,6 +50,37 @@ export interface OnlyOfficeSessionRecord {
 export interface OnlyOfficeHttpOptions {
   requireAuth: RequestHandler;
   createSession: (input: CreateOnlyOfficeSessionInput) => Promise<OnlyOfficeSessionRecord>;
+  createFilexSession: (
+    request: Request,
+    input: {
+      projectId: string;
+      path: string;
+      resourceId: string;
+      conversationId?: string;
+      mode: 'view' | 'edit';
+      userId: string;
+      tenantId?: string;
+      filexTenantId: string;
+      accessScopeId: string;
+      ttlSeconds: number;
+      maxFileBytes: number;
+      leafSessionHash: string;
+    },
+  ) => Promise<OnlyOfficeSessionRecord>;
+  createFilexSessionReference: (
+    request: Request,
+    input: { tenantId?: string; projectId: string; userId: string },
+  ) => Promise<{ sessionHash: string; filexTenantId: string }>;
+  authorizeFilexRead: (
+    request: Request,
+    scope: {
+      userId: string;
+      tenantId?: string;
+      projectId: string;
+      sessionHash: string;
+      filexTenantId: string;
+    },
+  ) => Promise<void>;
   getActiveSession: (
     sessionId: string,
     documentKey: string,
@@ -44,7 +88,21 @@ export interface OnlyOfficeHttpOptions {
   getSession: (sessionId: string, documentKey: string) => Promise<OnlyOfficeSessionRecord | null>;
   getScopedSession: (scope: OnlyOfficeSessionScope) => Promise<OnlyOfficeSessionRecord | null>;
   hasSaveReceipt: (scope: OnlyOfficeSessionScope, receiptId: string) => Promise<boolean>;
+  getSaveReceipt: (
+    scope: OnlyOfficeSessionScope,
+    receiptId: string,
+  ) => Promise<OnlyOfficeSaveReceiptRecord | null>;
   recordSaveReceipt: (input: OnlyOfficeSaveReceiptInput) => Promise<boolean>;
+  beginFilexSaveOperation: (
+    input: OnlyOfficeFilexSaveOperationInput,
+  ) => Promise<OnlyOfficeFilexSaveOperationResult>;
+  getPendingFilexSaveOperation: (
+    scope: OnlyOfficeSessionScope,
+  ) => Promise<OnlyOfficeFilexSaveOperationRecord | null>;
+  acknowledgeFilexSaveOperation: (
+    scope: OnlyOfficeSessionScope,
+    operationId: string,
+  ) => Promise<boolean>;
   getEditedCopies: (scope: {
     sourceFileId: string;
     conversationId: string;
@@ -67,13 +125,33 @@ export interface OnlyOfficeHttpOptions {
   readSecret?: (enabled: boolean) => string | null;
 }
 
-const createSessionBody = z
-  .object({
-    fileId: z.string().min(1).max(256),
-    conversationId: z.string().min(1).max(256),
-    mode: z.enum(['view', 'edit']).default('edit'),
-  })
-  .strict();
+const createSessionBody = z.discriminatedUnion('sourceKind', [
+  z
+    .object({
+      sourceKind: z.literal('attachment'),
+      fileId: z.string().min(1).max(256),
+      conversationId: z.string().min(1).max(256),
+      mode: z.enum(['view', 'edit']).default('edit'),
+    })
+    .strict(),
+  z
+    .object({
+      sourceKind: z.literal('filex'),
+      projectId: z.string().regex(/^[1-9]\d{0,15}$/),
+      path: z.string().min(1).max(2048),
+      resourceId: z.string().min(1).max(256),
+      conversationId: z.string().min(1).max(256).optional(),
+      mode: z.enum(['view', 'edit']).default('view'),
+    })
+    .strict(),
+]);
+
+export function resolveFilexConversationId(
+  conversationId: string | undefined,
+  projectId: string,
+): string {
+  return conversationId ?? `filex-${projectId}`;
+}
 
 const callbackBody = z
   .object({
@@ -83,6 +161,16 @@ const callbackBody = z
     token: z.string().min(1).max(16_384),
   })
   .passthrough();
+
+const filexSaveOperationBody = z
+  .object({
+    operationId: z.string().uuid(),
+    resultFileId: z.string().min(1).max(256),
+    destinationPath: z.string().min(1).max(2048),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    bytes: z.number().int().positive().safe(),
+  })
+  .strict();
 
 const OFFICE_MIME_TYPES: Record<string, string> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -212,16 +300,41 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         httpError(response, 503, 'ONLYOFFICE_NOT_CONFIGURED');
         return;
       }
-      const session = await options.createSession({
-        userId: userScope.userId,
-        ...(userScope.tenantId ? { tenantId: userScope.tenantId } : {}),
-        accessScopeId: userScope.accessScopeId,
-        conversationId: body.data.conversationId,
-        sourceFileId: body.data.fileId,
-        mode: body.data.mode,
-        maxFileBytes: config.maxFileBytes,
-        ttlSeconds: config.sessionTtlSeconds,
-      });
+      let session: OnlyOfficeSessionRecord;
+      if (body.data.sourceKind === 'filex') {
+        const filex = body.data;
+        const filexReference = await options.createFilexSessionReference(request, {
+          ...(userScope.tenantId ? { tenantId: userScope.tenantId } : {}),
+          projectId: filex.projectId,
+          userId: userScope.userId,
+        });
+        session = await options.createFilexSession(request, {
+          projectId: filex.projectId,
+          path: filex.path,
+          resourceId: filex.resourceId,
+          ...(filex.conversationId ? { conversationId: filex.conversationId } : {}),
+          mode: filex.mode,
+          userId: userScope.userId,
+          ...(userScope.tenantId ? { tenantId: userScope.tenantId } : {}),
+          filexTenantId: filexReference.filexTenantId,
+          accessScopeId: userScope.accessScopeId,
+          maxFileBytes: config.maxFileBytes,
+          ttlSeconds: config.sessionTtlSeconds,
+          leafSessionHash: filexReference.sessionHash,
+        });
+      } else {
+        const attachment = body.data;
+        session = await options.createSession({
+          userId: userScope.userId,
+          ...(userScope.tenantId ? { tenantId: userScope.tenantId } : {}),
+          accessScopeId: userScope.accessScopeId,
+          conversationId: attachment.conversationId,
+          sourceFileId: attachment.fileId,
+          mode: attachment.mode,
+          maxFileBytes: config.maxFileBytes,
+          ttlSeconds: config.sessionTtlSeconds,
+        });
+      }
       const editorConfig = createOnlyOfficeEditorConfig({
         session,
         user: {
@@ -229,6 +342,7 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
           name: req.user?.name ?? req.user?.username ?? userScope.userId,
         },
         riverChatUrl: config.riverChatUrl,
+        browserRiverChatUrl: config.riverChatUrl,
         signingSecret: secret,
       });
       response.status(201).json({
@@ -244,6 +358,15 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         ONLYOFFICE_FILE_TYPE_UNSUPPORTED: 415,
         ONLYOFFICE_SOURCE_FILE_TOO_LARGE: 413,
         ONLYOFFICE_SESSION_INPUT_INVALID: 400,
+        AUTHENTICATED_ACTOR_REQUIRED: 401,
+        FILEX_ACCESS_DENIED: 403,
+        FILEX_UPLOAD_DISABLED: 403,
+        FILEX_IDENTITY_UNASSIGNED: 403,
+        FILEX_INVALID_REQUEST: 400,
+        FILEX_PATH_INVALID: 400,
+        FILEX_RESOURCE_UNASSIGNED: 404,
+        FILEX_RESOURCE_CHANGED: 409,
+        FILEX_READ_FAILED: 502,
       };
       const status = statusByCode[code] ?? 503;
       httpError(response, status, status === 503 ? 'ONLYOFFICE_SESSION_CREATE_FAILED' : code);
@@ -270,6 +393,187 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
       filename: session.sourceFilename,
     });
     return;
+  });
+
+  router.post(
+    '/sessions/:sessionId/filex-save-operations',
+    options.requireAuth,
+    async (request, response) => {
+      const req = request as ServerRequest;
+      const scope = readUserScope(req);
+      const body = filexSaveOperationBody.safeParse(req.body);
+      if (!scope) {
+        httpError(response, 401, 'SESSION_INVALID');
+        return;
+      }
+      if (!body.success) {
+        httpError(response, 400, 'ONLYOFFICE_FILEX_SAVE_OPERATION_INVALID');
+        return;
+      }
+      try {
+        const result = await options.beginFilexSaveOperation({
+          ...scope,
+          sessionId: request.params.sessionId,
+          ...body.data,
+        });
+        response.json({
+          operationId: result.operation.operationId,
+          status: result.status,
+          destinationPath: result.operation.destinationPath,
+        });
+      } catch (error) {
+        const code = error instanceof Error ? error.message : '';
+        const statusByCode: Record<string, number> = {
+          ONLYOFFICE_FILEX_SAVE_OPERATION_INVALID: 400,
+          ONLYOFFICE_FILEX_SAVE_DESTINATION_INVALID: 400,
+          ONLYOFFICE_FILEX_SAVE_OPERATION_UNAUTHORIZED: 403,
+          ONLYOFFICE_FILEX_SAVE_OPERATION_CONFLICT: 409,
+          ONLYOFFICE_FILEX_SAVE_OPERATION_UNRESOLVED: 409,
+          ONLYOFFICE_FILEX_SAVE_OPERATION_LIMIT: 409,
+        };
+        const status = statusByCode[code] ?? 503;
+        httpError(
+          response,
+          status,
+          status === 503 ? 'ONLYOFFICE_FILEX_SAVE_OPERATION_FAILED' : code,
+        );
+      }
+    },
+  );
+
+  router.get(
+    '/sessions/:sessionId/filex-save-operations/pending',
+    options.requireAuth,
+    async (request, response) => {
+      const scope = readUserScope(request as ServerRequest);
+      if (!scope) {
+        httpError(response, 401, 'SESSION_INVALID');
+        return;
+      }
+      try {
+        const operation = await options.getPendingFilexSaveOperation({
+          ...scope,
+          sessionId: request.params.sessionId,
+        });
+        if (!operation) {
+          response.status(204).end();
+          return;
+        }
+        response.json({
+          operationId: operation.operationId,
+          sessionId: operation.sessionId,
+          resultFileId: operation.resultFileId,
+          destinationPath: operation.destinationPath,
+          sha256: operation.sha256,
+          bytes: operation.bytes,
+          status: operation.status,
+        });
+      } catch {
+        httpError(response, 503, 'ONLYOFFICE_FILEX_SAVE_OPERATION_FAILED');
+      }
+    },
+  );
+
+  router.post(
+    '/sessions/:sessionId/filex-save-operations/:operationId/acknowledge',
+    options.requireAuth,
+    async (request, response) => {
+      const scope = readUserScope(request as ServerRequest);
+      if (!scope) {
+        httpError(response, 401, 'SESSION_INVALID');
+        return;
+      }
+      try {
+        const acknowledged = await options.acknowledgeFilexSaveOperation(
+          { ...scope, sessionId: request.params.sessionId },
+          request.params.operationId,
+        );
+        if (!acknowledged) {
+          httpError(response, 409, 'ONLYOFFICE_FILEX_SAVE_OPERATION_CONFLICT');
+          return;
+        }
+        response.status(204).end();
+        return;
+      } catch (error) {
+        const code = error instanceof Error ? error.message : '';
+        const statusByCode: Record<string, number> = {
+          ONLYOFFICE_FILEX_SAVE_OPERATION_INVALID: 400,
+          ONLYOFFICE_FILEX_SAVE_OPERATION_UNAUTHORIZED: 403,
+          ONLYOFFICE_FILEX_SAVE_OPERATION_CONFLICT: 409,
+        };
+        const status = statusByCode[code] ?? 503;
+        httpError(
+          response,
+          status,
+          status === 503 ? 'ONLYOFFICE_FILEX_SAVE_OPERATION_FAILED' : code,
+        );
+      }
+    },
+  );
+
+  router.post('/sessions/:sessionId/force-save', options.requireAuth, async (request, response) => {
+    const req = request as ServerRequest;
+    const scope = readUserScope(req);
+    const config = readConfig(req);
+    if (!scope) {
+      httpError(response, 401, 'SESSION_INVALID');
+      return;
+    }
+    if (!config) {
+      httpError(response, 503, 'ONLYOFFICE_NOT_CONFIGURED');
+      return;
+    }
+    try {
+      const session = await options.getScopedSession({
+        ...scope,
+        sessionId: request.params.sessionId,
+      });
+      if (!session || session.state !== 'open' || session.mode !== 'edit') {
+        httpError(response, 404, 'ONLYOFFICE_SESSION_NOT_FOUND');
+        return;
+      }
+      const secret = (options.readSecret ?? resolveOnlyOfficeJwtSecret)(true);
+      if (!secret) {
+        httpError(response, 503, 'ONLYOFFICE_NOT_CONFIGURED');
+        return;
+      }
+      const requestId = randomUUID();
+      const payload = { c: 'forcesave', key: session.documentKey, userdata: requestId };
+      const origin = safeDocumentOrigin(
+        config.documentServerInternalUrl ?? config.documentServerUrl,
+      );
+      const result = await fetch(new URL('/coauthoring/CommandService.ashx', origin), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          token: jwt.sign(payload, secret, { algorithm: 'HS256', expiresIn: 60 }),
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!result.ok) {
+        httpError(response, 503, 'ONLYOFFICE_FORCE_SAVE_FAILED');
+        return;
+      }
+      const body: unknown = await result.json();
+      if (!body || typeof body !== 'object' || (body as { error?: unknown }).error !== 0) {
+        httpError(response, 503, 'ONLYOFFICE_FORCE_SAVE_FAILED');
+        return;
+      }
+      const receiptId = forceSaveReceiptId(requestId, session.documentKey);
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline) {
+        const receipt = await options.getSaveReceipt(sessionScope(session), receiptId);
+        if (receipt) {
+          response.json({ saved: true, resultFileId: receipt.resultFileId });
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      httpError(response, 504, 'ONLYOFFICE_FORCE_SAVE_TIMEOUT');
+    } catch {
+      httpError(response, 503, 'ONLYOFFICE_FORCE_SAVE_FAILED');
+    }
   });
 
   router.get('/sessions/:sessionId/document', async (request, response) => {
@@ -301,14 +605,30 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
     }
     let buffer: Buffer;
     try {
+      if (session.sourceKind === 'filex') {
+        if (!session.filexTenantId || !session.filexProjectId || !session.leafSessionHash) {
+          throw new Error('FILEX_ACCESS_DENIED');
+        }
+        await options.authorizeFilexRead(request, {
+          userId: session.userId,
+          ...(session.tenantId ? { tenantId: session.tenantId } : {}),
+          projectId: session.filexProjectId,
+          sessionHash: session.leafSessionHash,
+          filexTenantId: session.filexTenantId,
+        });
+      }
       buffer = await options.readSource(request, session);
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
-      httpError(
-        response,
-        code === 'ONLYOFFICE_SOURCE_REVISION_CHANGED' ? 409 : 503,
-        code === 'ONLYOFFICE_SOURCE_REVISION_CHANGED' ? code : 'ONLYOFFICE_SOURCE_UNAVAILABLE',
-      );
+      if (code === 'ONLYOFFICE_SOURCE_REVISION_CHANGED') {
+        httpError(response, 409, code);
+        return;
+      }
+      if (code === 'FILEX_ACCESS_DENIED' || code === 'SESSION_INVALID') {
+        httpError(response, 403, 'ONLYOFFICE_SOURCE_ACCESS_DENIED');
+        return;
+      }
+      httpError(response, 503, 'ONLYOFFICE_SOURCE_UNAVAILABLE');
       return;
     }
     if (buffer.length > config.maxFileBytes || buffer.length !== session.sourceBytes) {
@@ -388,9 +708,10 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         httpError(response, 400, 'ONLYOFFICE_CALLBACK_URL_INVALID');
         return;
       }
-      const receiptId = createHash('sha256')
-        .update(`${claims.status}\n${claims.url}`)
-        .digest('hex');
+      const receiptId =
+        claims.status === 6 && claims.userdata
+          ? forceSaveReceiptId(claims.userdata, session.documentKey)
+          : createHash('sha256').update(`${claims.status}\n${claims.url}`).digest('hex');
       if (await options.hasSaveReceipt(sessionScope(session), receiptId)) {
         response.json({ error: 0 });
         return;

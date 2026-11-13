@@ -144,8 +144,14 @@ export type { OnlyOfficeSessionMethods } from './methods/onlyOfficeSession';
 export type { OnlyOfficeEditedCopiesScope, OnlyOfficeEditedCopyRecord } from './methods/file';
 export type {
   CreateOnlyOfficeSessionInput,
+  CreateFilexOnlyOfficeSessionInput,
   IOnlyOfficeSession,
+  OnlyOfficeSaveReceiptRecord,
   OnlyOfficeSaveReceiptInput,
+  OnlyOfficeFilexSaveOperationRecord,
+  OnlyOfficeFilexSaveOperationInput,
+  OnlyOfficeFilexSaveOperationResult,
+  OnlyOfficeFilexSaveUploadEvidence,
   OnlyOfficeSessionScope,
   OnlyOfficeSessionState,
 } from './types/onlyOfficeSession';

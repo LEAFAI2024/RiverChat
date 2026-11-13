@@ -123,3 +123,33 @@ export async function prepareLeafRequestSession(
   sessions.set(req, { sessionId, unchanged });
   return getLeafRequestSessionId(req);
 }
+
+/** Bind an active session reference to a verified FileX Office source request only. */
+export function bindOnlyOfficeFilexRequestSession(
+  req: Request,
+  sessionId: string,
+  authority: {
+    capturePrincipal: () => () => boolean;
+    readNativeTenant: () => string | undefined;
+    tenantId?: string;
+  },
+): string {
+  if (
+    req.cookies?.[LEAF_SESSION_COOKIE] !== undefined ||
+    sessions.has(req) ||
+    !/^[a-f0-9]{64}$/.test(sessionId)
+  ) {
+    throw new FoundationError('SESSION_INVALID');
+  }
+  const principalUnchanged = authority.capturePrincipal();
+  const tenantId = authority.readNativeTenant();
+  if (tenantId !== authority.tenantId) throw new FoundationError('SESSION_INVALID');
+  const unchanged = () =>
+    principalUnchanged() &&
+    authority.readNativeTenant() === tenantId &&
+    tenantId === authority.tenantId;
+  sessions.set(req, { sessionId, unchanged });
+  const bound = getLeafRequestSessionId(req);
+  if (bound !== sessionId) throw new FoundationError('SESSION_INVALID');
+  return bound;
+}

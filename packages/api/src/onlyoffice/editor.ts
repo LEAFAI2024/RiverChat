@@ -24,6 +24,7 @@ export interface CreateOnlyOfficeEditorConfigInput {
   session: OnlyOfficeEditorSession;
   user: { id: string; name: string };
   riverChatUrl: string;
+  browserRiverChatUrl: string;
   signingSecret: string;
   now?: Date;
 }
@@ -35,13 +36,14 @@ export interface OnlyOfficeEditorConfig {
     key: string;
     title: string;
     url: string;
-    permissions: { edit: boolean; download: true; print: true };
+    permissions: { edit: boolean; download: true; print: true; chat: false };
   };
   editorConfig: {
     callbackUrl: string;
     mode: 'view' | 'edit';
     user: { id: string; name: string };
     plugins: {
+      autostart: string[];
       disable: string[];
       pluginsData: string[];
       options: Record<string, Record<string, string>>;
@@ -101,6 +103,20 @@ export function createOnlyOfficeEditorConfig(
   }
 
   const fileType = resolveOfficeExtension(session.sourceFilename);
+  let browserOrigin: string;
+  try {
+    const browserUrl = new URL(input.browserRiverChatUrl);
+    if (
+      !['http:', 'https:'].includes(browserUrl.protocol) ||
+      browserUrl.username ||
+      browserUrl.password
+    ) {
+      throw new Error('invalid');
+    }
+    browserOrigin = browserUrl.origin;
+  } catch {
+    throw new Error('ONLYOFFICE_BROWSER_URL_INVALID');
+  }
   const mode = session.mode ?? 'edit';
   const unsignedConfig = {
     documentType: OFFICE_DOCUMENT_TYPES[fileType],
@@ -109,22 +125,28 @@ export function createOnlyOfficeEditorConfig(
       key: session.documentKey,
       title: session.sourceFilename,
       url: buildSessionUrl(input.riverChatUrl, session.sessionId, 'document', session.documentKey),
-      permissions: { edit: mode === 'edit', download: true as const, print: true as const },
+      permissions: {
+        edit: mode === 'edit',
+        download: true as const,
+        print: true as const,
+        chat: false as const,
+      },
     },
     editorConfig: {
       callbackUrl: buildSessionUrl(input.riverChatUrl, session.sessionId, 'callback'),
       mode,
       user: { id: user.id, name: user.name },
       plugins: {
+        autostart: [RIVERCHAT_OFFICE_PLUGIN],
         disable: [ONLYOFFICE_AI_TOOLS_PLUGIN],
         pluginsData: [
-          new URL('/assets/onlyoffice/riverchat/config.json', input.riverChatUrl).toString(),
+          new URL('/assets/onlyoffice/riverchat/config.json', browserOrigin).toString(),
         ],
         options: {
           [RIVERCHAT_OFFICE_PLUGIN]: {
             sessionId: session.sessionId,
             conversationId: session.conversationId,
-            riverChatOrigin: new URL(input.riverChatUrl).origin,
+            riverChatOrigin: browserOrigin,
           },
         },
       },

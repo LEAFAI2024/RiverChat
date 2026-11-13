@@ -1,5 +1,6 @@
 import path from 'path';
 import axios from 'axios';
+import { createHash } from 'crypto';
 import { randomUUID } from 'crypto';
 import type { OnlyOfficeSessionRecord } from './http';
 import type { ServerRequest } from '~/types';
@@ -41,6 +42,7 @@ export interface OnlyOfficeStorageDependencies {
   createFile: (record: Record<string, unknown>, disableTTL: boolean) => Promise<unknown>;
   getStrategyFunctions: (source: string) => StorageStrategy;
   getFileStrategy: (request: ServerRequest) => string;
+  readFilexSource?: (request: ServerRequest, session: OnlyOfficeSessionRecord) => Promise<Buffer>;
 }
 
 interface OnlyOfficeStorage {
@@ -137,6 +139,18 @@ async function fetchEditedFile(
 export function createOnlyOfficeStorage(deps: OnlyOfficeStorageDependencies): OnlyOfficeStorage {
   return {
     readSource: async (request: ServerRequest, session: OnlyOfficeSessionRecord) => {
+      if (session.sourceKind === 'filex') {
+        if (!deps.readFilexSource) throw new Error('ONLYOFFICE_SOURCE_UNAVAILABLE');
+        const buffer = await deps.readFilexSource(request, session);
+        if (
+          buffer.length !== session.sourceBytes ||
+          (session.sourceSha256 &&
+            createHash('sha256').update(buffer).digest('hex') !== session.sourceSha256)
+        ) {
+          throw new Error('ONLYOFFICE_SOURCE_REVISION_CHANGED');
+        }
+        return buffer;
+      }
       const file = await deps.findFileById(session.sourceFileId, sessionFileFilter(session));
       if (
         !file ||
