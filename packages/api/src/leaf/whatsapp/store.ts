@@ -676,6 +676,7 @@ export class WhatsAppStore {
           (tenant_id, river_user_id, account_id, chat_id, source_timestamp DESC, message_id DESC)
           WHERE NOT removed;
         ALTER TABLE leaf_whatsapp.accounts ADD COLUMN IF NOT EXISTS canonical_source_ref text;
+        ALTER TABLE leaf_whatsapp.accounts ADD COLUMN IF NOT EXISTS capture_not_before timestamptz;
         UPDATE leaf_whatsapp.accounts
           SET settings = jsonb_set(settings, '{dailySummaryEnabled}', 'false'::jsonb, true)
           WHERE settings->'dailySummaryEnabled' IS DISTINCT FROM 'false'::jsonb;
@@ -1355,6 +1356,16 @@ export class WhatsAppStore {
     };
   }
 
+  async captureCutoff(owner: WhatsAppOwner, id: string, client: PoolClient): Promise<Date | null> {
+    const result = await client.query<{ capture_not_before: Date | null }>(
+      `SELECT capture_not_before FROM leaf_whatsapp.accounts
+       WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 FOR UPDATE`,
+      scopeValues(owner, id),
+    );
+    if (!result.rows[0]) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    return result.rows[0].capture_not_before;
+  }
+
   async capture(
     owner: WhatsAppOwner,
     id: string,
@@ -1366,12 +1377,12 @@ export class WhatsAppStore {
     const source = validateWhatsAppSourceBatch(batch);
     await this.transaction(async (client) => {
       if (authorize) await authorize(client);
-      const result = await client.query<{ account_id: string }>(
-        `SELECT account_id FROM leaf_whatsapp.accounts
-         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 FOR UPDATE`,
-        values,
-      );
-      if (!result.rows[0]) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      const cutoff = await this.captureCutoff(owner, id, client);
+      const messages = cutoff
+        ? source.messages
+            .filter((message) => Date.parse(message.timestamp) >= cutoff.getTime())
+            .map(({ replyText: _replyText, ...message }) => message)
+        : source.messages;
       await client.query(
         `INSERT INTO leaf_whatsapp.messages AS stored
         (tenant_id,river_user_id,account_id,chat_id,message_id,removed)
@@ -1400,7 +1411,7 @@ export class WhatsAppStore {
         (tenant_id,river_user_id,account_id,chat_id)
         SELECT DISTINCT $1,$2,$3,m->>'chatId' FROM jsonb_array_elements($4::jsonb) m
         ON CONFLICT (tenant_id,river_user_id,account_id,chat_id) DO NOTHING`,
-        [...values, JSON.stringify(source.messages)],
+        [...values, JSON.stringify(messages)],
       );
       await client.query(
         `INSERT INTO leaf_whatsapp.messages AS stored
@@ -1412,7 +1423,7 @@ export class WhatsAppStore {
         WHERE stored.tenant_id=$1 AND stored.river_user_id=$2 AND stored.account_id=$3 AND NOT stored.removed
           AND (stored.source_timestamp IS DISTINCT FROM EXCLUDED.source_timestamp
             OR stored.payload IS DISTINCT FROM EXCLUDED.payload)`,
-        [...values, JSON.stringify(source.messages)],
+        [...values, JSON.stringify(messages)],
       );
       await client.query(
         `UPDATE leaf_whatsapp.accounts SET source_cursor=GREATEST(source_cursor,$4)

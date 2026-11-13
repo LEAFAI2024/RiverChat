@@ -111,6 +111,29 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
     }
     await store.bootstrap();
   });
+  test('does not reimport old messages or quoted text across a private capture cutoff', async () => {
+    const account = await createAccount();
+    const other = await createAccount();
+    await pool.query(
+      `UPDATE leaf_whatsapp.accounts SET capture_not_before='2026-11-14T10:00:00Z'
+       WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3`,
+      [account.tenantId, account.riverUserId, account.accountId],
+    );
+    const old = message('old');
+    const recent = {
+      ...message('recent', old.chatId, '2026-11-14T10:01:00Z'),
+      replyTo: { messageId: old.id },
+      replyText: old.text,
+    };
+    const batch = { messages: [old, recent], removals: [], sourceCursor: 2 };
+    await store.capture(account, account.accountId, batch);
+    await replica.capture(account, account.accountId, batch);
+    await store.capture(other, other.accountId, batch);
+    const filtered = (await rowsFor(account)).rows;
+    expect(filtered.map((row) => row.message_id)).toEqual(['recent']);
+    expect(filtered[0].payload).not.toHaveProperty('replyText');
+    expect((await rowsFor(other)).rows.map((row) => row.message_id)).toEqual(['old', 'recent']);
+  });
   test('lists and opens a chat containing only a call', async () => {
     const account = await createAccount();
     const chatId = '12025559999@s.whatsapp.net';

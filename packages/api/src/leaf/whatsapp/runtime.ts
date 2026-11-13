@@ -219,8 +219,9 @@ export async function captureWhatsAppRuntimeSource({
           },
           available,
         ),
-      captureCallBatch: (calls, captureClient) =>
-        saveWhatsAppCalls(
+      captureCallBatch: async (calls, captureClient) => {
+        const cutoff = await store.captureCutoff(binding, binding.accountId, captureClient);
+        await saveWhatsAppCalls(
           captureClient,
           {
             kind: 'personal',
@@ -228,8 +229,9 @@ export async function captureWhatsAppRuntimeSource({
             userId: binding.riverUserId,
             accountId: binding.accountId,
           },
-          calls,
-        ),
+          cutoff ? calls.filter((call) => call.timestamp * 1000 >= cutoff.getTime()) : calls,
+        );
+      },
     });
   }
 
