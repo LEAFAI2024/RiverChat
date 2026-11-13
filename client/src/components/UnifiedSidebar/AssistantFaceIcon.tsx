@@ -10,8 +10,18 @@ export type AssistantFaceMood =
   | 'angry'
   | 'playful'
   | 'focused'
-  | 'sleepy';
-export type AssistantFaceAccessory = 'none' | 'bow' | 'flower' | 'glasses' | 'cigarette';
+  | 'sleepy'
+  | 'crying';
+export type AssistantFaceAccessory =
+  | 'none'
+  | 'bow'
+  | 'flower'
+  | 'glasses'
+  | 'cigarette'
+  | 'hardhat'
+  | 'headphones'
+  | 'hat'
+  | 'earring';
 
 type AssistantFaceIconProps = {
   className?: string;
@@ -23,6 +33,26 @@ type AssistantFaceIconProps = {
 
 function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
   switch (mood) {
+    case 'crying':
+      return (
+        <>
+          <path
+            d="M15 21q3-2 6 0m6 0q3-2 6 0"
+            fill="none"
+            className="stroke-text-primary"
+            strokeWidth="2.3"
+            strokeLinecap="round"
+          />
+          <path d="M14.5 24c0 2 1.1 3 2.2 3s2.2-1 2.2-3l-2.2-3Z" fill="var(--brand-leaf)" />
+          <path
+            d="M18 31q6-4 12 0"
+            fill="none"
+            className="stroke-text-primary"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+          />
+        </>
+      );
     case 'focused':
       return (
         <>
@@ -250,6 +280,39 @@ export default function AssistantFaceIcon({
         {accessory === 'cigarette' && (
           <g fill="none" className="stroke-text-primary" strokeWidth="1.3" strokeLinecap="round">
             <path d="M29 29l6 2.5m-.5-3.5q1-1 0-2" />
+          </g>
+        )}
+        {accessory === 'hardhat' && (
+          <g
+            className="fill-surface-primary stroke-text-primary"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          >
+            <path d="M13 12V9.5a11 11 0 0 1 22 0V12Z" />
+            <path d="M11 12h26M24 3v6" fill="none" />
+          </g>
+        )}
+        {accessory === 'headphones' && (
+          <g fill="none" className="stroke-text-primary" strokeWidth="2" strokeLinecap="round">
+            <path d="M8 22v-4a16 16 0 0 1 32 0v4" />
+            <path d="M8 20v7m32-7v7" strokeWidth="3.5" />
+          </g>
+        )}
+        {accessory === 'hat' && (
+          <g
+            className="fill-surface-primary stroke-text-primary"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          >
+            <path d="M15 10l2-7h14l2 7Z" />
+            <path d="M12 10h24M16 7h16" fill="none" />
+          </g>
+        )}
+        {accessory === 'earring' && (
+          <g fill="none" className="stroke-text-primary" strokeWidth="1.6">
+            <circle cx="37" cy="30" r="2.4" />
           </g>
         )}
       </g>
