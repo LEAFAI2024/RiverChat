@@ -112,9 +112,9 @@ export default function AssistantFaceIcon({
     if (!bounds.width || !bounds.height) return;
     const x = Math.max(-1, Math.min(1, ((event.clientX - bounds.left) / bounds.width - 0.5) * 2));
     const y = Math.max(-1, Math.min(1, ((event.clientY - bounds.top) / bounds.height - 0.5) * 2));
-    event.currentTarget.style.setProperty('--face-tilt', `${x * 3}deg`);
-    event.currentTarget.style.setProperty('--face-look-x', `${x * 0.8}px`);
-    event.currentTarget.style.setProperty('--face-look-y', `${y * 0.6}px`);
+    event.currentTarget.style.setProperty('--face-tilt', `${x * 6}deg`);
+    event.currentTarget.style.setProperty('--face-look-x', `${x * 1.3}px`);
+    event.currentTarget.style.setProperty('--face-look-y', `${y}px`);
   };
   const resetPointer = (event: PointerEvent<SVGSVGElement>) => {
     event.currentTarget.style.removeProperty('--face-tilt');
