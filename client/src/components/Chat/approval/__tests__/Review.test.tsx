@@ -290,3 +290,39 @@ describe('PendingToolApproval', () => {
     );
   });
 });
+
+test('opens a pending email with the supplied icon and enables valid draft edits', async () => {
+  renderWhatsAppRequests([
+    {
+      name: 'leaf_private_email_send',
+      tool_call_id: 'email-draft',
+      arguments: {
+        action: 'send',
+        to: ['customer@example.test'],
+        cc: [],
+        bcc: [],
+        subject: 'Synthetic email',
+        text: 'Original message',
+        attachments: [{ fileId: 'file-1', version: '1' }],
+      },
+    },
+  ]);
+  const entry = screen.getByRole('button', { name: 'com_ui_email_view_draft' });
+  expect(entry).toHaveClass('w-fit');
+  expect(entry.querySelector('img')).toHaveAttribute('src', '/assets/email-approval-icon.png');
+  expect(await screen.findByRole('dialog', { name: 'com_ui_email_draft' })).toBeVisible();
+  expect(screen.getByText('Original message')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'com_ui_email_cancel_message' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'com_ui_email_send_message' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_edit_message' }));
+  const body = screen.getByRole('textbox', { name: 'com_ui_email_draft_body' });
+  fireEvent.change(body, { target: { value: '' } });
+  expect(screen.getByRole('button', { name: 'com_ui_email_send_message' })).toBeEnabled();
+  const recipient = screen.getByRole('textbox', { name: 'com_ui_email_draft_to' });
+  fireEvent.change(recipient, { target: { value: '' } });
+  expect(screen.getByRole('button', { name: 'com_ui_email_send_message' })).toBeDisabled();
+  fireEvent.change(recipient, { target: { value: 'customer@example.test' } });
+  expect(screen.getByRole('button', { name: 'com_ui_email_send_message' })).toBeEnabled();
+  fireEvent.change(body, { target: { value: 'Edited message' } });
+  expect(screen.getByRole('button', { name: 'com_ui_email_send_message' })).toBeEnabled();
+});

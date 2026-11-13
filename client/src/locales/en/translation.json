@@ -5433,5 +5433,21 @@
   "com_ui_calendar_create_conflict": "The earlier save may have succeeded with different details. Review the calendar before creating another event; reopen this form to recover the original details.",
   "com_ui_calendar_start_different": "Start a different event (check the calendar first)",
   "com_ui_calendar_save": "Save",
-  "com_ui_calendar_cancel": "Cancel"
+  "com_ui_calendar_cancel": "Cancel",
+  "com_ui_email_attachments_included": "{{0}} attachment(s) are included and can't be reviewed here. Cancel this email if you need to check them.",
+  "com_ui_email_awaiting_approval": "Awaiting your approval",
+  "com_ui_email_cancel_message": "Cancel message",
+  "com_ui_email_discard_edit": "Discard edits",
+  "com_ui_email_draft": "Email draft",
+  "com_ui_email_draft_bcc": "Bcc",
+  "com_ui_email_draft_body": "Message",
+  "com_ui_email_draft_cc": "Cc",
+  "com_ui_email_draft_subject": "Subject",
+  "com_ui_email_draft_to": "To",
+  "com_ui_email_draft_unavailable": "This email draft can't be displayed. Cancel the message.",
+  "com_ui_email_edit_message": "Edit message",
+  "com_ui_email_invalid_draft": "Check the email addresses, subject, and message, then try again.",
+  "com_ui_email_review_unavailable": "This email draft is no longer available.",
+  "com_ui_email_send_message": "Send message",
+  "com_ui_email_view_draft": "View email draft"
 }

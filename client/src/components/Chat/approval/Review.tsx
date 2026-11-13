@@ -19,7 +19,10 @@ import { buildApprovalPreview, buildApprovalPreviews } from '~/components/Chat/a
 import ToolApproval from '~/components/Chat/Messages/Content/ToolApproval';
 import { useInteractionNavigation } from '~/components/InteractionHost';
 import { useComposerOverlay } from '~/components/Chat/Input/overlay';
+import EmailReviewButton from './EmailReviewButton';
+import { isPrivateEmailSendBatch } from './email';
 import { useLocalize } from '~/hooks';
+import EmailDraft from './EmailDraft';
 import WhatsAppDraft from './Draft';
 import WhatsAppMark from './Mark';
 
@@ -67,20 +70,26 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
   const [open, setOpen] = useAtom(approvalPanelOpenFamily(conversationId));
   const openedWhatsAppAction = useAtomValue(whatsappReviewActionFamily(conversationId));
   const navigate = useInteractionNavigation();
-  const { getDecisions, getStatus, isReady } = useApprovalContext();
+  const { getDecisions, getStatus, isActionCurrent, isReady } = useApprovalContext();
   const { submitToolApproval } = useResumeSubmit();
   const actionId = pendingAction?.actionId;
   const isWhatsApp =
     pendingAction != null && isWhatsAppBatch(pendingAction.payload.action_requests);
+  const isEmail =
+    pendingAction != null && isPrivateEmailSendBatch(pendingAction.payload.action_requests);
   const surfaceKey = pendingAction
     ? whatsappSurfaceKey(pendingAction.actionId, pendingAction.payload.action_requests)
     : undefined;
 
   useEffect(() => {
-    if (actionId != null && !isWhatsApp) {
+    if (
+      actionId != null &&
+      !isWhatsApp &&
+      (!isEmail || (isActionCurrent(actionId) && getStatus(actionId) !== 'expired'))
+    ) {
       setOpen(true);
     }
-  }, [actionId, isWhatsApp, setOpen]);
+  }, [actionId, getStatus, isActionCurrent, isEmail, isWhatsApp, setOpen]);
 
   // The child registers without activating; only the user's explicit open intent activates it.
   useEffect(() => {
@@ -89,7 +98,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
     }
   }, [actionId, isWhatsApp, navigate, open, openedWhatsAppAction, surfaceKey]);
 
-  useComposerOverlay(conversationId, !isWhatsApp && open && pendingAction != null);
+  useComposerOverlay(conversationId, !isWhatsApp && !isEmail && open && pendingAction != null);
 
   const reviews = useMemo(() => {
     if (pendingAction == null) return [];
@@ -115,6 +124,16 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
 
   if (isWhatsApp) {
     return <WhatsAppDraft action={pendingAction} onClose={() => setOpen(false)} />;
+  }
+
+  if (isEmail) {
+    return (
+      <EmailDraft
+        key={pendingAction.actionId}
+        action={pendingAction}
+        onClose={() => setOpen(false)}
+      />
+    );
   }
 
   const decisions = getDecisions(pendingAction.actionId);
@@ -279,6 +298,15 @@ export const PendingToolApprovalButton = memo(function PendingToolApprovalButton
 
   if (pendingAction == null) {
     return null;
+  }
+
+  if (isPrivateEmailSendBatch(pendingAction.payload.action_requests)) {
+    return (
+      <EmailReviewButton
+        label={localize('com_ui_email_view_draft')}
+        onClick={() => setOpen(true)}
+      />
+    );
   }
 
   const count = pendingAction.payload.action_requests.length;
