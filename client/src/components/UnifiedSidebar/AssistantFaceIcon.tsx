@@ -1,9 +1,13 @@
+import type { PointerEvent } from 'react';
+import './assistant-face-motion.css';
+
 export type AssistantFaceMood = 'neutral' | 'happy' | 'sad' | 'angry' | 'playful';
 
 type AssistantFaceIconProps = {
   className?: string;
   mood?: AssistantFaceMood;
   size?: number;
+  animated?: boolean;
 };
 
 function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
@@ -46,8 +50,10 @@ function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
     case 'sad':
       return (
         <>
-          <circle cx="18.2" cy="21" r="1.8" className="fill-text-primary" />
-          <circle cx="29.8" cy="21" r="1.8" className="fill-text-primary" />
+          <g data-face-eyes="">
+            <circle cx="18.2" cy="21" r="1.8" className="fill-text-primary" />
+            <circle cx="29.8" cy="21" r="1.8" className="fill-text-primary" />
+          </g>
           <path
             d="M18 30c1.3-4.8 10.7-4.8 12 0"
             className="stroke-text-primary"
@@ -78,8 +84,10 @@ function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
     default:
       return (
         <>
-          <circle cx="18.2" cy="21" r="1.8" className="fill-text-primary" />
-          <circle cx="29.8" cy="21" r="1.8" className="fill-text-primary" />
+          <g data-face-eyes="">
+            <circle cx="18.2" cy="21" r="1.8" className="fill-text-primary" />
+            <circle cx="29.8" cy="21" r="1.8" className="fill-text-primary" />
+          </g>
           <path
             d="M18 29h12"
             className="stroke-text-primary"
@@ -96,25 +104,48 @@ export default function AssistantFaceIcon({
   className,
   mood = 'neutral',
   size = 20,
+  animated = false,
 }: AssistantFaceIconProps) {
+  const followPointer = (event: PointerEvent<SVGSVGElement>) => {
+    if (!animated || event.pointerType !== 'mouse') return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const x = Math.max(-1, Math.min(1, ((event.clientX - bounds.left) / bounds.width - 0.5) * 2));
+    const y = Math.max(-1, Math.min(1, ((event.clientY - bounds.top) / bounds.height - 0.5) * 2));
+    event.currentTarget.style.setProperty('--face-tilt', `${x * 3}deg`);
+    event.currentTarget.style.setProperty('--face-look-x', `${x * 0.8}px`);
+    event.currentTarget.style.setProperty('--face-look-y', `${y * 0.6}px`);
+  };
+  const resetPointer = (event: PointerEvent<SVGSVGElement>) => {
+    event.currentTarget.style.removeProperty('--face-tilt');
+    event.currentTarget.style.removeProperty('--face-look-x');
+    event.currentTarget.style.removeProperty('--face-look-y');
+  };
   return (
     <svg
       aria-hidden="true"
       focusable="false"
       data-mood={mood}
+      data-animated={animated || undefined}
+      onPointerMove={animated ? followPointer : undefined}
+      onPointerLeave={animated ? resetPointer : undefined}
       width={size}
       height={size}
       viewBox="0 0 48 48"
       className={className}
     >
       <rect x="1" y="1" width="46" height="46" rx="10" fill="var(--brand-leaf)" />
-      <path
-        d="M24 6.5c-9.8 0-17.5 6.7-17.5 15.8 0 5.7 2.9 10.2 8 13l-1.2 5.5 8-4c.9.2 1.8.3 2.7.3 9.8 0 17.5-6.7 17.5-15.8S33.8 6.5 24 6.5Z"
-        className="fill-surface-primary stroke-text-primary"
-        strokeWidth="2.4"
-        strokeLinejoin="round"
-      />
-      <AssistantFaceExpression mood={mood} />
+      <g data-face-head="">
+        <path
+          d="M24 6.5c-9.8 0-17.5 6.7-17.5 15.8 0 5.7 2.9 10.2 8 13l-1.2 5.5 8-4c.9.2 1.8.3 2.7.3 9.8 0 17.5-6.7 17.5-15.8S33.8 6.5 24 6.5Z"
+          className="fill-surface-primary stroke-text-primary"
+          strokeWidth="2.4"
+          strokeLinejoin="round"
+        />
+        <g data-face-expression="">
+          <AssistantFaceExpression mood={mood} />
+        </g>
+      </g>
     </svg>
   );
 }

@@ -132,6 +132,7 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
         )}
       >
         <AssistantFaceIcon
+          animated
           mood={mood}
           className={compact ? 'size-7' : 'size-7 shrink-0 md:size-9'}
         />
