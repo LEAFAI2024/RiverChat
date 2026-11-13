@@ -62,6 +62,7 @@ type ApprovalStore = {
   finalizeReview: (
     identity: PrivateEmailReviewIdentity,
     input: PrivateEmailStoredApproval,
+    reviewedArgumentsDigest?: string,
   ) => Promise<void>;
   record: (input: PrivateEmailStoredApproval) => Promise<void>;
   read: (input: PrivateEmailApprovalScope) => Promise<PrivateEmailStoredApproval | null>;
@@ -132,15 +133,30 @@ export function createPrivateEmailApprovalStore(connection: Connection): Approva
         );
       return stored ? reviewSchema.parse(stored) : null;
     },
-    async finalizeReview(identity, input) {
+    async finalizeReview(identity, input, reviewedArgumentsDigest) {
       const lookup = reviewIdentitySchema.parse(identity);
       const value = receipt.parse(input);
       const plan = await store.readReview(lookup);
-      if (
-        !plan ||
-        JSON.stringify(expectation.strip().parse(plan)) !==
-          JSON.stringify(expectation.strip().parse(value))
-      )
+      const sameIdentityScope =
+        plan != null &&
+        plan.tenantId === value.tenantId &&
+        plan.userId === value.userId &&
+        plan.projectId === value.projectId &&
+        plan.conversationId === value.conversationId &&
+        plan.mailboxId === value.mailboxId &&
+        plan.responseMessageId === value.responseMessageId &&
+        plan.generationCreatedAt === value.generationCreatedAt;
+      const exactPreparedScope =
+        plan != null &&
+        JSON.stringify(expectation.strip().parse(plan)) ===
+          JSON.stringify(expectation.strip().parse(value));
+      const editedScope =
+        reviewedArgumentsDigest !== undefined &&
+        hash.safeParse(reviewedArgumentsDigest).success &&
+        plan?.argumentsDigest === reviewedArgumentsDigest &&
+        value.decision === 'approve' &&
+        sameIdentityScope;
+      if (!plan || (!exactPreparedScope && !editedScope))
         throw new Error('EMAIL_APPROVAL_REVIEW_CONFLICT');
       collection(value);
       const db = connection.db;

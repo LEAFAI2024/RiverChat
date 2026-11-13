@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import type { ToolApprovalDecisionMap, HookCallback } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { ResolvedToolApprovalHook } from '../agents/hitl/hooks';
-import type { WhatsAppSendAction } from '../leaf/whatsapp/inputs';
 import { whatsappSendActionSchema } from '../leaf/whatsapp/inputs';
 
 const sendTool = 'leaf_company_whatsapp_send';
@@ -33,7 +32,7 @@ export interface ActionApprovalReceipt extends ActionApprovalScope {
   readonly argumentsDigest: string;
   readonly proposedArgumentsDigest: string;
   readonly decision: 'approve' | 'reject' | 'edit';
-  readonly finalArguments?: Readonly<WhatsAppSendAction>;
+  readonly finalArguments?: Readonly<Record<string, unknown>>;
   readonly humanEditedText?: boolean;
   readonly claimReference: string;
   readonly recordedAt: string;
@@ -61,6 +60,11 @@ export interface ActionApprovalCallbacks {
   onDenied?: HookCallback<'PermissionDenied'>;
   /** Optional action-specific choices. Omission preserves the WhatsApp defaults. */
   allowedDecisions?: readonly ('approve' | 'reject' | 'edit')[];
+  /** Validate and freeze edited tool arguments for a non-WhatsApp action. */
+  prepareEditedArguments?: (
+    proposedArguments: unknown,
+    updatedInput: unknown,
+  ) => Readonly<Record<string, unknown>>;
 }
 interface Entry {
   callbacks?: ActionApprovalCallbacks;
@@ -205,7 +209,10 @@ export function bindActionApprovalToolCallbacks(
     toolNames.some((name) => !validId(name) || whatsappActionToolNames.includes(name)) ||
     !callbacks.allowedDecisions ||
     callbacks.allowedDecisions.length === 0 ||
-    callbacks.allowedDecisions.some((decision) => !['approve', 'reject', 'edit'].includes(decision))
+    callbacks.allowedDecisions.some(
+      (decision) => !['approve', 'reject', 'edit'].includes(decision),
+    ) ||
+    (callbacks.allowedDecisions.includes('edit') && !callbacks.prepareEditedArguments)
   ) {
     current.failed = true;
     throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
@@ -369,27 +376,38 @@ export async function bindConsumedActionApprovals(
         throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
       const proposedArgumentsDigest = digestActionApprovalArguments(request.arguments);
       const hasPhoto = request.name === sendTool && request.arguments.imageFileId !== undefined;
-      let finalArguments: Readonly<WhatsAppSendAction> | undefined;
+      let finalArguments: Readonly<Record<string, unknown>> | undefined;
       let humanEditedText: boolean | undefined;
       if (decision.type === 'approve' && hasPhoto)
         throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
       if (decision.type === 'edit') {
-        if (request.name !== sendTool) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
-        const photoReviewed =
-          (decision as typeof decision & { photoReviewed?: unknown }).photoReviewed === true;
-        if (hasPhoto && !photoReviewed) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
-        digestActionApprovalArguments(decision.updatedInput);
-        const parsed = whatsappSendActionSchema.safeParse(decision.updatedInput);
-        if (!parsed.success) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
-        const { text: proposedText, ...proposedScope } = request.arguments;
-        const { text: finalText, ...finalScope } = parsed.data;
-        if (
-          typeof proposedText !== 'string' ||
-          digestActionApprovalArguments(proposedScope) !== digestActionApprovalArguments(finalScope)
-        )
-          throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
-        finalArguments = Object.freeze({ ...finalScope, text: finalText });
-        humanEditedText = finalText !== proposedText;
+        if (request.name === sendTool) {
+          const photoReviewed =
+            (decision as typeof decision & { photoReviewed?: unknown }).photoReviewed === true;
+          if (hasPhoto && !photoReviewed) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+          digestActionApprovalArguments(decision.updatedInput);
+          const parsed = whatsappSendActionSchema.safeParse(decision.updatedInput);
+          if (!parsed.success) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+          const { text: proposedText, ...proposedScope } = request.arguments;
+          const { text: finalText, ...finalScope } = parsed.data;
+          if (
+            typeof proposedText !== 'string' ||
+            digestActionApprovalArguments(proposedScope) !==
+              digestActionApprovalArguments(finalScope)
+          )
+            throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+          finalArguments = Object.freeze({ ...finalScope, text: finalText });
+          humanEditedText = finalText !== proposedText;
+        } else {
+          const callbacks = state.toolCallbacks?.get(request.name);
+          if (!callbacks?.prepareEditedArguments)
+            throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+          finalArguments = callbacks.prepareEditedArguments(
+            request.arguments,
+            decision.updatedInput,
+          );
+          digestActionApprovalArguments(finalArguments);
+        }
       }
       receipts.set(
         request.tool_call_id,

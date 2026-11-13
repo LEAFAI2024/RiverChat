@@ -19,8 +19,15 @@ export function createPrivateEmailSendAuthority(deps: {
   markDispatch: (reservation: Reservation, sealedIntent: string) => Promise<void>;
 }): Begin {
   return async (reservation, content, approvalRequired, assessment, invocation) => {
-    if (!['auto_execute', 'requires_approval'].includes(assessment.decision)) return false;
-    const required = assessment.decision === 'requires_approval' || assessment.quotation !== 'no';
+    if (
+      !['auto_execute', 'requires_approval', 'blocked', 'unscorable'].includes(assessment.decision)
+    )
+      return false;
+    const required =
+      assessment.decision === 'blocked' ||
+      assessment.decision === 'unscorable' ||
+      assessment.decision === 'requires_approval' ||
+      assessment.quotation !== 'no';
     if (required !== approvalRequired) return false;
     if (!(await deps.authorizeWrite(content, reservation.sessionId))) return false;
     if (!(await deps.verifyInvocation(reservation, invocation))) return false;

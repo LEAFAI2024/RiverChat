@@ -19,9 +19,11 @@ import {
   privateEmailSendActionToolName,
   resolveActionApprovalGeneration,
 } from '../../actionGovernance/approval';
+import { parsePrivateEmailSendToolInput } from './sendMcp';
 
 type ReviewResult = Awaited<ReturnType<NonNullable<ResolvedToolApprovalHook['hook']>>>;
 type ReviewInput = Parameters<NonNullable<ResolvedToolApprovalHook['hook']>>[0];
+type ReviewPreparationInput = Pick<ReviewInput, 'toolName' | 'toolInput' | 'toolUseId'>;
 type ApprovalRecorder = Pick<
   ReturnType<typeof import('@librechat/data-schemas').createPrivateEmailApprovalStore>,
   'recordReview' | 'readReview' | 'finalizeReview'
@@ -63,6 +65,7 @@ function receiptId(receipt: ActionApprovalReceipt, expected: PrivateEmailApprova
         expected.generationCreatedAt,
         receipt.toolCallId,
         receipt.decision,
+        receipt.argumentsDigest,
       ]),
     )
     .digest('hex');
@@ -76,7 +79,7 @@ export function bindPrivateEmailNativeApproval(
     userId: string;
     store: ApprovalRecorder;
     prepareReview: (
-      input: ReviewInput,
+      input: ReviewPreparationInput,
       signal?: AbortSignal,
     ) => Promise<{ review: ReviewResult; expectation: PrivateEmailApprovalExpectation | null }>;
     onDenied?: HookCallback<'PermissionDenied'>;
@@ -86,7 +89,35 @@ export function bindPrivateEmailNativeApproval(
     throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
 
   const callbacks: ActionApprovalCallbacks = {
-    allowedDecisions: ['approve', 'reject'],
+    allowedDecisions: ['approve', 'reject', 'edit'],
+    prepareEditedArguments: (proposedArguments, updatedInput) => {
+      let proposed: ReturnType<typeof parsePrivateEmailSendToolInput>;
+      let edited: ReturnType<typeof parsePrivateEmailSendToolInput>;
+      try {
+        proposed = parsePrivateEmailSendToolInput(proposedArguments);
+        edited = parsePrivateEmailSendToolInput(updatedInput);
+      } catch {
+        throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+      }
+      const editableFields = new Set(['to', 'cc', 'bcc', 'subject', 'text']);
+      const fixedFields = (value: typeof proposed) =>
+        Object.fromEntries(Object.entries(value).filter(([key]) => !editableFields.has(key)));
+      if (
+        digestActionApprovalArguments(fixedFields(proposed)) !==
+        digestActionApprovalArguments(fixedFields(edited))
+      )
+        throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+      return Object.freeze({
+        ...edited,
+        to: Object.freeze([...edited.to]),
+        cc: Object.freeze([...edited.cc]),
+        bcc: Object.freeze([...edited.bcc]),
+        ...(edited.sourceMessage
+          ? { sourceMessage: Object.freeze({ ...edited.sourceMessage }) }
+          : {}),
+        attachments: Object.freeze(edited.attachments.map((item) => Object.freeze({ ...item }))),
+      });
+    },
     onDenied: deps.onDenied,
     beforeReview: async (input, signal) => {
       if (
@@ -139,10 +170,16 @@ export function bindPrivateEmailNativeApproval(
       if (
         receipt.toolName !== privateEmailSendActionToolName ||
         !validId(receipt.tenantId) ||
-        (receipt.decision !== 'approve' && receipt.decision !== 'reject') ||
-        receipt.finalArguments !== undefined ||
+        (receipt.decision !== 'approve' &&
+          receipt.decision !== 'reject' &&
+          receipt.decision !== 'edit') ||
         !validId(receipt.claimReference) ||
         !validId(receipt.toolCallId)
+      )
+        throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+      if (
+        (receipt.decision === 'edit' && !receipt.finalArguments) ||
+        (receipt.decision !== 'edit' && receipt.finalArguments !== undefined)
       )
         throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
 
@@ -167,13 +204,15 @@ export function bindPrivateEmailNativeApproval(
         receipt.assistantMessageId !== review.responseMessageId ||
         receipt.runEpoch !== review.generationCreatedAt ||
         receipt.proposedArgumentsDigest !== review.argumentsDigest ||
-        receipt.argumentsDigest !== review.argumentsDigest ||
+        (receipt.decision !== 'edit' && receipt.argumentsDigest !== review.argumentsDigest) ||
+        (receipt.decision === 'edit' &&
+          receipt.argumentsDigest !== digestActionApprovalArguments(receipt.finalArguments)) ||
         typeof receipt.recordedAt !== 'string' ||
         !Number.isFinite(Date.parse(receipt.recordedAt))
       )
         throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
 
-      const stored: PrivateEmailStoredApproval = {
+      let approvedScope: PrivateEmailApprovalScope = {
         tenantId: review.tenantId,
         userId: review.userId,
         projectId: review.projectId,
@@ -185,11 +224,42 @@ export function bindPrivateEmailNativeApproval(
         policyVersion: review.policyVersion,
         policyGroupId: review.policyGroupId,
         policyDigest: review.policyDigest,
+      };
+      if (receipt.decision === 'edit') {
+        let result: { review: ReviewResult; expectation: PrivateEmailApprovalExpectation | null };
+        try {
+          result = await deps.prepareReview({
+            toolName: privateEmailSendActionToolName,
+            toolInput: receipt.finalArguments,
+            toolUseId: receipt.toolCallId,
+          });
+        } catch {
+          throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        }
+        if (result.review?.decision === 'deny')
+          throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        if (!result.expectation) return;
+        approvedScope = parseExpectation(result.expectation);
+        if (
+          approvedScope.tenantId !== review.tenantId ||
+          approvedScope.userId !== review.userId ||
+          approvedScope.projectId !== review.projectId ||
+          approvedScope.conversationId !== review.conversationId ||
+          approvedScope.mailboxId !== review.mailboxId ||
+          approvedScope.responseMessageId !== review.responseMessageId ||
+          approvedScope.generationCreatedAt !== review.generationCreatedAt
+        )
+          throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+      }
+      const stored: PrivateEmailStoredApproval = {
+        ...approvedScope,
         receiptId: receiptId(receipt, review),
-        decision: receipt.decision,
+        decision: receipt.decision === 'reject' ? 'reject' : 'approve',
         recordedAt: receipt.recordedAt,
       };
-      await deps.store.finalizeReview(identity, stored);
+      if (receipt.decision === 'edit')
+        await deps.store.finalizeReview(identity, stored, review.argumentsDigest);
+      else await deps.store.finalizeReview(identity, stored);
     },
   };
 

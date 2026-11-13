@@ -179,13 +179,15 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       .parse(value);
   const assessPlan = async (plan: Awaited<ReturnType<typeof buildPlan>>) => {
     const assessment = Object.freeze(parseAssessment(await deps.assess(plan.content)));
-    if (!['auto_execute', 'requires_approval'].includes(assessment.decision))
-      throw new Error('EMAIL_SEND_POLICY_DENIED');
+    const policyRequiresReview =
+      assessment.decision === 'blocked' || assessment.decision === 'unscorable';
     return {
       ...plan,
       assessment,
       approvalRequired:
-        assessment.decision === 'requires_approval' || assessment.quotation !== 'no',
+        policyRequiresReview ||
+        assessment.decision === 'requires_approval' ||
+        assessment.quotation !== 'no',
     };
   };
   const service = async (

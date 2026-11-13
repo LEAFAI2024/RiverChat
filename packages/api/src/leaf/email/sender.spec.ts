@@ -498,7 +498,7 @@ async function setup(
                     {
                       tool_call_id: req.body.callId,
                       action_name: privateEmailSendActionToolName,
-                      allowed_decisions: ['approve', 'reject'],
+                      allowed_decisions: ['approve', 'reject', 'edit'],
                     },
                   ],
                 },

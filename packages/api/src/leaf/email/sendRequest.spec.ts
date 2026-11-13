@@ -196,7 +196,10 @@ test('native approval preparation binds quotation review to the trusted owner an
     new AbortController().signal,
   );
 
-  expect(reviewed).toMatchObject({ decision: 'ask', allowedDecisions: ['approve', 'reject'] });
+  expect(reviewed).toMatchObject({
+    decision: 'ask',
+    allowedDecisions: ['approve', 'reject', 'edit'],
+  });
   expect(prepareReviewPlan).toHaveBeenCalledWith(
     content,
     actor.sessionId,

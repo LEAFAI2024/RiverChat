@@ -128,4 +128,38 @@ describe('private Email durable approval store', () => {
       await expect(resumed.consume(receipt.receiptId, scope)).resolves.toBe(false);
     });
   });
+
+  it('binds an edited approval to the original review identity and final content digest', async () => {
+    await tenantStorage.run(scope, async () => {
+      const review = { ...scope, toolCallId: 'edited-call', argumentsDigest: 'c'.repeat(64) };
+      const identity = {
+        tenantId: scope.tenantId,
+        userId: scope.userId,
+        responseMessageId: scope.responseMessageId,
+        generationCreatedAt: scope.generationCreatedAt,
+        toolCallId: 'edited-call',
+      };
+      const editedScope = {
+        ...scope,
+        approvalDigest: 'd'.repeat(64),
+        policyVersion: 2,
+        policyDigest: 'e'.repeat(64),
+      };
+      const editedReceipt = {
+        ...receipt,
+        ...editedScope,
+        receiptId: 'edited-receipt',
+      };
+      await store.recordReview(review);
+      await store.finalizeReview(identity, editedReceipt, review.argumentsDigest);
+      await expect(store.read(editedScope)).resolves.toEqual(editedReceipt);
+      await expect(
+        store.finalizeReview(
+          identity,
+          { ...editedReceipt, approvalDigest: 'f'.repeat(64), receiptId: 'other-receipt' },
+          review.argumentsDigest,
+        ),
+      ).rejects.toThrow('EMAIL_APPROVAL_REVIEW_CONFLICT');
+    });
+  });
 });

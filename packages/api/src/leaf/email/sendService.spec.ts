@@ -5,6 +5,7 @@ import { createPrivateEmailSendJournal, tenantStorage } from '@librechat/data-sc
 import type { ActionPolicy } from 'librechat-data-provider';
 import { InMemoryEventTransport } from '../../stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '../../stream/implementations/InMemoryJobStore';
+import { digestActionApprovalArguments } from '../../actionGovernance/approval';
 import { GenerationJobManagerClass } from '../../stream/GenerationJobManager';
 import { createPrivateDraftGenerationVerifier } from './draftInvocation';
 import { createPrivateEmailSendAuthority } from './sendAuthority';
@@ -290,6 +291,85 @@ describe('private email send service candidate', () => {
       expect(stored?.sealedIntent).not.toContain(content.text);
     });
   });
+
+  it.each(['blocked', 'unscorable'] as const)(
+    'holds a CRS %s email for user approval, then sends only the approved operation',
+    async (decision) => {
+      const policy: ActionPolicy = {
+        scopeType: 'project',
+        scopeId: '764',
+        automaticExecutionEnabled: true,
+        humanReviewThreshold: 16,
+        financialWeight: 3,
+        factorWeights: {
+          risk: 1,
+          urgency: 1,
+          importance: 1,
+          sensitivity: 1,
+          exposure: 1,
+          contact: 1,
+          delayImpact: 1,
+          legalReputation: 1,
+        },
+        amountPoints: { A0: 0, A1: 2, A2: 4 },
+        mandatoryApproval: false,
+        mandatoryReporting: true,
+        version: 3,
+        updatedBy: 'admin',
+        updatedAt: '2026-11-08T00:00:00.000Z',
+      };
+      const policyDigest = digestActionApprovalArguments(policy);
+      let approvedDigest = '';
+      const delivered = jest.fn();
+      const hasApproval = jest.fn(async (_item, digest) => approvedDigest === digest);
+      const service = createPrivateEmailSendService({
+        ...generation,
+        journal,
+        send: async (_envelope, _mime, dispatch) => {
+          await dispatch.beforeDispatch();
+          delivered();
+          return 'accepted';
+        },
+        assess: async () => ({
+          decision,
+          quotation: 'no',
+          policyVersion: policy.version,
+          policyGroupId: policy.scopeId,
+          policyDigest,
+        }),
+        hasApproval,
+        authorize: async () => true,
+        prepareMime: async (item, operationId) =>
+          buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
+        authorizeAndBegin: createPrivateEmailSendAuthority({
+          authorizeWrite: async () => true,
+          verifyInvocation: async () => true,
+          resolveProjectGroup: async () => policy.scopeId,
+          readPolicies: async () => [policy],
+          consumeApproval: async (_item, digest) => {
+            if (approvedDigest !== digest) return false;
+            approvedDigest = '';
+            return true;
+          },
+          intentVault: createPrivateEmailSendIntentVault(Buffer.alloc(32, 6)),
+          markDispatch: journal.markDispatch,
+        }),
+      });
+      await tenantStorage.run(owner, async () => {
+        await expect(service(content, session, operation)).resolves.toEqual({
+          ok: false,
+          code: 'EMAIL_SEND_APPROVAL_REQUIRED',
+        });
+        expect(delivered).not.toHaveBeenCalled();
+        approvedDigest = hasApproval.mock.calls[0][1];
+        await expect(service(content, session, operation)).resolves.toEqual({
+          ok: true,
+          status: 'sent',
+        });
+        expect(delivered).toHaveBeenCalledTimes(1);
+      });
+    },
+  );
 
   it('does not dispatch when the trusted policy changes after assessment', async () => {
     let policyVersion = 3;

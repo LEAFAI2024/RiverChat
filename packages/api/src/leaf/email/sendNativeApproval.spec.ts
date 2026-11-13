@@ -9,6 +9,7 @@ import {
   digestActionApprovalArguments,
   mergeActionApprovalHooks,
   privateEmailSendActionToolName,
+  resolveConsumedActionSourceReceipt,
 } from '../../actionGovernance/approval';
 import { bindPrivateEmailNativeApproval } from './sendNativeApproval';
 
@@ -59,7 +60,7 @@ const pending = (): Agents.PendingAction => ({
       {
         tool_call_id: 'email-call-1',
         action_name: privateEmailSendActionToolName,
-        allowed_decisions: ['approve', 'reject'],
+        allowed_decisions: ['approve', 'reject', 'edit'],
       },
     ],
   },
@@ -81,10 +82,19 @@ function setup(expectation = expected) {
   const stored: PrivateEmailStoredApproval[] = [];
   const reviews = new Map<string, PrivateEmailStoredReview>();
   const identityKey = (identity: PrivateEmailReviewIdentity) => JSON.stringify(identity);
-  const prepareReview = jest.fn(async () => ({
-    review: { decision: 'ask' as const },
-    expectation,
-  }));
+  const prepareReview = jest.fn(async (input?: { toolInput: unknown }) => {
+    const editedText =
+      input?.toolInput != null && typeof input.toolInput === 'object'
+        ? (input.toolInput as { text?: unknown }).text
+        : undefined;
+    return {
+      review: { decision: 'ask' as const },
+      expectation:
+        editedText === 'Human final email text'
+          ? { ...expectation, approvalDigest: 'c'.repeat(64) }
+          : expectation,
+    };
+  });
   const store = {
     recordReview: jest.fn(async (review: PrivateEmailStoredReview) => {
       const identity: PrivateEmailReviewIdentity = {
@@ -122,7 +132,7 @@ function setup(expectation = expected) {
 async function createNativeApproval(
   response: object,
   store: ReturnType<typeof setup>['store'],
-  decision: 'approve' | 'reject' = 'approve',
+  decision: 'approve' | 'reject' | 'edit' = 'approve',
 ) {
   const [hook] = mergeActionApprovalHooks(response, [], scope)!;
   const reviewed = await hook.hook(
@@ -135,7 +145,10 @@ async function createNativeApproval(
     },
     new AbortController().signal,
   );
-  expect(reviewed).toMatchObject({ decision: 'ask', allowedDecisions: ['approve', 'reject'] });
+  expect(reviewed).toMatchObject({
+    decision: 'ask',
+    allowedDecisions: ['approve', 'reject', 'edit'],
+  });
   // The native decision resumes in a fresh response/request; recover review state from storage.
   const resumedResponse = {};
   bindPrivateEmailNativeApproval(resumedResponse, {
@@ -151,7 +164,20 @@ async function createNativeApproval(
       claimWon: true,
       providerExecutionId: 'email-native-run',
       pendingAction: pending(),
-      decisions: { 'email-call-1': { type: decision } },
+      decisions: {
+        'email-call-1':
+          decision === 'edit'
+            ? {
+                type: 'edit',
+                updatedInput: {
+                  ...args,
+                  to: ['edited@example.test'],
+                  subject: 'Human final subject',
+                  text: 'Human final email text',
+                },
+              }
+            : { type: decision },
+      },
     },
     async () => claim(),
   );
@@ -238,8 +264,55 @@ test('a prepared receipt cannot cross owner, project, conversation, generation o
   );
 });
 
-test('pre-review permits only the exact prepared tool arguments', async () => {
+test('records approval for the exact human-edited email content', async () => {
   const { response, store } = setup();
+  const [hook] = mergeActionApprovalHooks(response, [], scope)!;
+  await hook.hook(
+    {
+      hook_event_name: 'PreToolUse',
+      runId: 'synthetic-run',
+      toolName: privateEmailSendActionToolName,
+      toolInput: args,
+      toolUseId: 'email-call-1',
+    },
+    new AbortController().signal,
+  );
+  await bindConsumedActionApprovals(
+    response,
+    {
+      ...scope,
+      claimWon: true,
+      providerExecutionId: 'email-native-run',
+      pendingAction: pending(),
+      decisions: {
+        'email-call-1': {
+          type: 'edit',
+          updatedInput: {
+            ...args,
+            to: ['edited@example.test'],
+            subject: 'Human final subject',
+            text: 'Human final email text',
+          },
+        },
+      },
+    },
+    async () => claim(),
+  );
+  expect(store.finalizeReview).toHaveBeenCalledWith(
+    expect.objectContaining({ toolCallId: 'email-call-1' }),
+    expect.objectContaining({ approvalDigest: 'c'.repeat(64), decision: 'approve' }),
+    digestActionApprovalArguments(args),
+  );
+  expect(resolveConsumedActionSourceReceipt(response, scope.userId)?.finalArguments).toMatchObject({
+    to: ['edited@example.test'],
+    subject: 'Human final subject',
+    text: 'Human final email text',
+  });
+  expect(digestActionApprovalArguments(args)).toMatch(/^[a-f0-9]{64}$/);
+});
+
+test('rejects edits that change protected email action or attachments', async () => {
+  const { response } = setup();
   const [hook] = mergeActionApprovalHooks(response, [], scope)!;
   await hook.hook(
     {
@@ -259,11 +332,14 @@ test('pre-review permits only the exact prepared tool arguments', async () => {
         claimWon: true,
         providerExecutionId: 'email-native-run',
         pendingAction: pending(),
-        decisions: { 'email-call-1': { type: 'edit', updatedInput: { ...args, text: 'changed' } } },
+        decisions: {
+          'email-call-1': {
+            type: 'edit',
+            updatedInput: { ...args, attachments: [{ fileId: 'different', version: '1' }] },
+          },
+        },
       },
       async () => claim(),
     ),
-  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_INVALID' });
-  expect(store.finalizeReview).not.toHaveBeenCalled();
-  expect(digestActionApprovalArguments(args)).toMatch(/^[a-f0-9]{64}$/);
+  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_CONFLICT' });
 });
