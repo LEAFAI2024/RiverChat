@@ -215,6 +215,9 @@ import {
   type DeleteSkillResult,
 } from './skill';
 import { createScheduleMethods, type ScheduleMethods } from './schedule';
+import { createSocialMethods } from './social';
+import type { SocialMethods } from './social';
+import { runAsSystem } from '~/config/tenantContext';
 import { createNotebookMethods } from './notebook';
 import { createTodoMethods } from './todo';
 import { createCalendarMethods } from './calendar';
@@ -399,6 +402,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   WorkHandoffDraftMethods &
   ScheduleMCPConsentStorage &
   ScheduleMethods &
+  SocialMethods &
   AgentMethods &
   ConfigMethods &
   MCPAuthorityMethods &
@@ -718,6 +722,7 @@ export function createMethods(
     ...createWorkHandoffMethods(mongoose),
     ...createWorkHandoffDraftMethods(mongoose),
     ...createScheduleMethods(mongoose),
+    ...createSocialMethods(mongoose, { runAsSystem }),
     ...createScheduleMCPConsentStorage(mongoose),
     /* Tier 5 */
     ...agentMethods,

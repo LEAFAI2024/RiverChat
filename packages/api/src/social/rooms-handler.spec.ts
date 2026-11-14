@@ -1,0 +1,291 @@
+import express from 'express';
+import request from 'supertest';
+import { createSocialRoomHandler, createSocialRoomsListHandler } from './rooms-handler';
+
+it('returns a clear unavailable response when the trusted scope host is not wired', async () => {
+  const reserveSocialRoom = jest.fn();
+  const getOpenIMConfig = jest.fn();
+  const handler = createSocialRoomHandler({
+    db: {
+      getSocialIdentity: jest.fn(),
+      reserveSocialRoom,
+      bindSocialRoomOpenIMGroup: jest.fn(),
+      beginScopedGroupProvisioning: jest.fn(),
+      activateScopedSocialRoom: jest.fn(),
+      createSocialRoomMember: jest.fn(),
+    },
+    getConversation: jest.fn(),
+    getOpenIMConfig,
+    logError: jest.fn(),
+  });
+  const app = express();
+  app.use(express.json());
+  app.post('/rooms', (req, res) => {
+    Object.assign(req, { user: { id: 'user-a' } });
+    void handler(req as Parameters<typeof handler>[0], res);
+  });
+  const response = await request(app)
+    .post('/rooms')
+    .send({ idempotencyKey: 'key', title: 'Room', scopeKind: 'standalone' })
+    .expect(503);
+  expect(response.body).toEqual({ code: 'SOCIAL_SCOPE_NOT_CONFIGURED' });
+  expect(reserveSocialRoom).not.toHaveBeenCalled();
+  expect(getOpenIMConfig).not.toHaveBeenCalled();
+});
+
+it('lists only room information, not the owner private conversation ID or request key', async () => {
+  const listActiveSocialRooms = jest.fn().mockResolvedValue([
+    {
+      roomId: 'room',
+      openIMGroupId: 'group',
+      createdBy: 'owner',
+      state: 'active',
+      title: 'Room',
+      sourceConversationId: 'private-conversation',
+      idempotencyKey: 'secret-request-key',
+    },
+  ]);
+  const handler = createSocialRoomsListHandler({
+    db: { listActiveSocialRooms },
+    authorizeRooms: async (_req, roomIds) => roomIds,
+    logError: jest.fn(),
+  });
+  const app = express();
+  app.get('/rooms', (req, res) => {
+    Object.assign(req, { user: { id: 'member' } });
+    void handler(req as Parameters<typeof handler>[0], res);
+  });
+  const response = await request(app).get('/rooms').expect(200);
+  expect(response.body.rooms).toEqual([
+    {
+      roomId: 'room',
+      openIMGroupId: 'group',
+      createdBy: 'owner',
+      state: 'active',
+      title: 'Room',
+    },
+  ]);
+  expect(response.text).not.toContain('private-conversation');
+  expect(response.text).not.toContain('secret-request-key');
+  expect(listActiveSocialRooms).toHaveBeenCalledWith('member');
+});
+
+it('denies room creation when the host cannot authorize the selected scope', async () => {
+  const reserveSocialRoom = jest.fn();
+  const resolveRoomScope = jest.fn();
+  const handler = createSocialRoomHandler({
+    db: {
+      getSocialIdentity: jest.fn(),
+      reserveSocialRoom,
+      bindSocialRoomOpenIMGroup: jest.fn(),
+      beginScopedGroupProvisioning: jest.fn(),
+      activateScopedSocialRoom: jest.fn(),
+      createSocialRoomMember: jest.fn(),
+    },
+    getConversation: jest.fn(),
+    getOpenIMConfig: () => ({
+      apiUrl: 'http://openim.test',
+      apiAddr: 'http://openim.test',
+      wsAddr: 'ws://openim.test',
+      adminUserId: 'admin',
+      secret: 'test-only',
+      timeoutMs: 1000,
+    }),
+    resolveRoomScope,
+    logError: jest.fn(),
+  });
+  const app = express();
+  app.use(express.json());
+  app.post('/rooms', (req, res) => {
+    Object.assign(req, { user: { id: 'user-a' } });
+    void handler(req as Parameters<typeof handler>[0], res);
+  });
+  const body = {
+    idempotencyKey: 'key',
+    title: 'Room',
+    scopeKind: 'project',
+    projectId: 'project-a',
+  };
+  resolveRoomScope.mockResolvedValueOnce(null);
+  await request(app).post('/rooms').send(body).expect(403);
+  resolveRoomScope.mockResolvedValueOnce({
+    userId: 'user-a',
+    sessionId: 'session-a',
+    scope: { kind: 'project', tenantId: 'tenant-a', projectId: 'other' },
+  });
+  await request(app).post('/rooms').send(body).expect(403);
+  resolveRoomScope.mockResolvedValueOnce({
+    userId: 'user-a',
+    sessionId: 'session-a',
+    scope: { kind: 'project', tenantId: ' tenant-a', projectId: 'project-a' },
+  });
+  await request(app).post('/rooms').send(body).expect(403);
+  resolveRoomScope.mockRejectedValueOnce(new Error('internal diagnostic'));
+  const response = await request(app).post('/rooms').send(body).expect(500);
+  expect(response.text).not.toContain('internal diagnostic');
+  const validScope = { kind: 'project', tenantId: 'tenant-a', projectId: 'project-a' };
+  resolveRoomScope.mockResolvedValueOnce({
+    userId: 'user-a',
+    sessionId: 'session-a',
+    scope: validScope,
+  });
+  resolveRoomScope.mockResolvedValueOnce({
+    userId: 'user-a',
+    sessionId: 'session-b',
+    scope: validScope,
+  });
+  await request(app).post('/rooms').send(body).expect(403);
+  expect(reserveSocialRoom).not.toHaveBeenCalled();
+});
+
+it('does not copy a private conversation title into a shared room', async () => {
+  const reserveSocialRoom = jest.fn();
+  const handler = createSocialRoomHandler({
+    db: {
+      getSocialIdentity: jest.fn(),
+      reserveSocialRoom,
+      bindSocialRoomOpenIMGroup: jest.fn(),
+      beginScopedGroupProvisioning: jest.fn(),
+      activateScopedSocialRoom: jest.fn(),
+      createSocialRoomMember: jest.fn(),
+    },
+    getConversation: jest.fn().mockResolvedValue({ title: 'Private title' }),
+    getOpenIMConfig: () => ({
+      apiUrl: 'http://openim.test',
+      apiAddr: 'http://openim.test',
+      wsAddr: 'ws://openim.test',
+      adminUserId: 'admin',
+      secret: 'test-only',
+      timeoutMs: 1000,
+    }),
+    resolveRoomScope: async () => ({
+      userId: 'user-a',
+      sessionId: 'session-a',
+      scope: { kind: 'standalone', tenantId: 'tenant-a' },
+    }),
+    logError: jest.fn(),
+  });
+  const app = express();
+  app.use(express.json());
+  app.post('/rooms', (req, res) => {
+    Object.assign(req, { user: { id: 'user-a' } });
+    void handler(req as Parameters<typeof handler>[0], res);
+  });
+  const response = await request(app)
+    .post('/rooms')
+    .send({
+      idempotencyKey: 'key',
+      scopeKind: 'standalone',
+      sourceConversationId: 'private-chat',
+    })
+    .expect(422);
+  expect(response.text).not.toContain('Private title');
+  expect(reserveSocialRoom).not.toHaveBeenCalled();
+});
+
+it('treats a LEAF community as an explicit selector and rejects scope mismatch', async () => {
+  const resolveLeafGroupScope = jest.fn();
+  const handler = createSocialRoomHandler({
+    db: {
+      getSocialIdentity: jest.fn(),
+      reserveSocialRoom: jest.fn(),
+      bindSocialRoomOpenIMGroup: jest.fn(),
+      beginScopedGroupProvisioning: jest.fn(),
+      activateScopedSocialRoom: jest.fn(),
+      createSocialRoomMember: jest.fn(),
+    },
+    getConversation: jest.fn(),
+    getOpenIMConfig: () => ({
+      apiUrl: 'http://openim.test',
+      apiAddr: 'http://openim.test',
+      wsAddr: 'ws://openim.test',
+      adminUserId: 'admin',
+      secret: 'test-only',
+      timeoutMs: 1000,
+    }),
+    resolveLeafGroupScope,
+    logError: jest.fn(),
+  });
+  const app = express();
+  app.use(express.json());
+  app.post('/rooms', (req, res) => {
+    Object.assign(req, { user: { id: 'user-a' } });
+    void handler(req as Parameters<typeof handler>[0], res);
+  });
+  const requestBody = { idempotencyKey: 'key', scopeKind: 'leaf_group', groupId: 'group-99' };
+  resolveLeafGroupScope.mockResolvedValueOnce({
+    userId: 'user-a',
+    sessionId: 'session',
+    scope: { kind: 'leaf_group', tenantId: 'tenant', groupId: 'other' },
+  });
+  await request(app).post('/rooms').send(requestBody).expect(403);
+  resolveLeafGroupScope.mockResolvedValueOnce({
+    userId: 'user-a',
+    sessionId: 'session',
+    scope: { kind: 'leaf_group', tenantId: 'tenant', groupId: 'group-99' },
+  });
+  await request(app).post('/rooms').send(requestBody).expect(422);
+  await request(app)
+    .post('/rooms')
+    .send({ ...requestBody, projectId: 'folder-42' })
+    .expect(400);
+  expect(resolveLeafGroupScope).toHaveBeenCalledTimes(2);
+});
+
+it('requires current source ownership and community scope before linking a private chat', async () => {
+  const reserveSocialRoom = jest.fn();
+  const build = (
+    verifySourceConversation?: Parameters<
+      typeof createSocialRoomHandler
+    >[0]['verifySourceConversation'],
+  ) => {
+    const handler = createSocialRoomHandler({
+      db: {
+        getSocialIdentity: jest.fn(),
+        reserveSocialRoom,
+        bindSocialRoomOpenIMGroup: jest.fn(),
+        beginScopedGroupProvisioning: jest.fn(),
+        activateScopedSocialRoom: jest.fn(),
+        createSocialRoomMember: jest.fn(),
+      },
+      getConversation: jest.fn().mockResolvedValue({ title: 'private' }),
+      getOpenIMConfig: () => ({
+        apiUrl: 'http://openim.test',
+        apiAddr: 'http://openim.test',
+        wsAddr: 'ws://openim.test',
+        adminUserId: 'admin',
+        secret: 'test-only',
+        timeoutMs: 1000,
+      }),
+      resolveLeafGroupScope: async () => ({
+        userId: 'user-a',
+        sessionId: 'session',
+        scope: { kind: 'leaf_group', tenantId: 'tenant', groupId: 'group-99' },
+      }),
+      verifySourceConversation,
+      logError: jest.fn(),
+    });
+    const app = express();
+    app.use(express.json());
+    app.post('/rooms', (req, res) => {
+      Object.assign(req, { user: { id: 'user-a' } });
+      void handler(req as Parameters<typeof handler>[0], res);
+    });
+    return app;
+  };
+  const body = {
+    idempotencyKey: 'key',
+    title: 'Room',
+    scopeKind: 'leaf_group',
+    groupId: 'group-99',
+    sourceConversationId: 'private-chat',
+  };
+  await request(build()).post('/rooms').send(body).expect(503);
+  await request(build(async () => false))
+    .post('/rooms')
+    .send(body)
+    .expect(403);
+  const revoke = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  await request(build(revoke)).post('/rooms').send(body).expect(403);
+  expect(reserveSocialRoom).not.toHaveBeenCalled();
+});

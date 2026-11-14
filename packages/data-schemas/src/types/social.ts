@@ -12,6 +12,12 @@ export type SocialRoomMemberState = (typeof SOCIAL_ROOM_MEMBER_STATES)[number];
 export const SOCIAL_IDENTITY_STATES = ['provisioning', 'active', 'disabled'] as const;
 export type SocialIdentityState = (typeof SOCIAL_IDENTITY_STATES)[number];
 
+/** Validated by the server before a room is created; leaf_group.groupId is a LEAF group, not an OpenIM group. */
+export type SocialRoomScope =
+  | { tenantId: string; kind: 'standalone' }
+  | { tenantId: string; kind: 'project'; projectId: string }
+  | { tenantId: string; kind: 'leaf_group'; groupId: string };
+
 /** Server-owned mapping from the authenticated RiverChat/LEAF account to OpenIM. */
 export interface ISocialIdentity extends Document {
   userId: string;
@@ -28,6 +34,9 @@ export interface ISocialRoom extends Document {
   createdBy: string;
   idempotencyKey: string;
   sourceConversationId?: string;
+  scope?: SocialRoomScope;
+  scopeRevision?: number;
+  groupProvisioningStartedAt?: Date;
   state: SocialRoomState;
   title?: string;
 }
@@ -43,6 +52,15 @@ export interface ISocialRoomMember extends Document {
   invitedBy: string;
   joinedAt?: Date;
   removedAt?: Date;
+  generation?: number;
+  /** Pending external membership operation; not itself an authorization grant. */
+  sync?: {
+    operationId: string;
+    from: 'invited' | 'active';
+    to: 'active' | 'removed';
+    generation: number;
+    startedAt: Date;
+  };
 }
 
 /** Explicit allowlist mapping for Hub's opaque sender/recipient addresses. */

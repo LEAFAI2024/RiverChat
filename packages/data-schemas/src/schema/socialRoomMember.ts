@@ -13,6 +13,20 @@ const socialRoomMemberSchema: Schema<ISocialRoomMember> = new Schema(
     invitedBy: { type: String, required: true, immutable: true },
     joinedAt: { type: Date },
     removedAt: { type: Date },
+    generation: { type: Number, min: 1 },
+    sync: {
+      type: new Schema(
+        {
+          operationId: { type: String, required: true },
+          from: { type: String, enum: ['invited', 'active'], required: true },
+          to: { type: String, enum: ['active', 'removed'], required: true },
+          generation: { type: Number, min: 1, required: true },
+          startedAt: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
   },
   { timestamps: true },
 );

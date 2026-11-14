@@ -9,6 +9,25 @@ const socialRoomSchema: Schema<ISocialRoom> = new Schema(
     createdBy: { type: String, required: true, immutable: true },
     idempotencyKey: { type: String, required: true, immutable: true },
     sourceConversationId: { type: String, immutable: true },
+    scope: {
+      type: new Schema(
+        {
+          tenantId: { type: String, required: true, immutable: true },
+          kind: {
+            type: String,
+            enum: ['standalone', 'project', 'leaf_group'],
+            required: true,
+            immutable: true,
+          },
+          projectId: { type: String, immutable: true },
+          groupId: { type: String, immutable: true },
+        },
+        { _id: false },
+      ),
+      immutable: true,
+    },
+    scopeRevision: { type: Number, min: 1, immutable: true },
+    groupProvisioningStartedAt: { type: Date },
     state: { type: String, enum: SOCIAL_ROOM_STATES, required: true, default: 'provisioning' },
     title: { type: String, trim: true, maxlength: 120 },
   },
