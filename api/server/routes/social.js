@@ -21,6 +21,7 @@ const {
   checkBan,
   requireSameOrigin,
   canAccessAgentResource,
+  configMiddleware,
 } = require('~/server/middleware');
 const db = require('~/models');
 
@@ -94,6 +95,44 @@ const getOpenIMConfig = () => {
   return { apiUrl, apiAddr, wsAddr, adminUserId, secret, timeoutMs };
 };
 const logError = (message) => logger.error(message);
+agentRouter.post(
+  '/master/:conversationId/send/:recipientAgentId',
+  requireJwtAuth,
+  checkBan,
+  requireSocialTenantContext,
+  requireSameOrigin,
+  checkAgentUse,
+  configMiddleware,
+  canAccessAgentResource({
+    requiredPermission: PermissionBits.VIEW,
+    resourceIdParam: 'recipientAgentId',
+  }),
+  async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (
+      !leaf ||
+      !req.body ||
+      Object.keys(req.body).join(',') !== 'responseMessageId' ||
+      typeof req.body.responseMessageId !== 'string'
+    )
+      return res.status(400).json({ error: 'SOCIAL_MASTER_INVALID' });
+    try {
+      if (!(await leaf.captureConversation(req, res, req.params.conversationId, false, 2))) return;
+      const result = await socialAgents.sendMasterConversation({
+        tenantId: getConfiguredSocialTenantId(process.env),
+        userId: getUserId(req.user),
+        conversationId: req.params.conversationId,
+        responseMessageId: req.body.responseMessageId,
+        recipientAgentId: req.params.recipientAgentId,
+        resolveBinding: () => leaf.resolveSocialMasterTarget(req, res, req.params.recipientAgentId),
+      });
+      return res.status(result.status === 'accepted' ? 200 : 202).json(result);
+    } catch {
+      logger.error('[Social] SOCIAL_MASTER_SEND_FAILED');
+      return res.status(503).json({ error: 'SOCIAL_MASTER_SEND_UNAVAILABLE' });
+    }
+  },
+);
 agentRouter.post(
   '/agents/:agentId/openim-session',
   requireJwtAuth,

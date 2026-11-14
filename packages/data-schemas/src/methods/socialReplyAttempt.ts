@@ -14,7 +14,16 @@ export type SocialReplyKey = { tenantId: string; ownerUserId: string; deliveryId
 const keySchema: z.ZodType<SocialReplyKey> = z
   .object({ tenantId: id, ownerUserId: id, deliveryId: id })
   .strict();
-const routeSchema = z
+export type SocialReplyRoute = {
+  sourceConversationId: string;
+  targetConversationId: string;
+  responseMessageId: string;
+  parentMessageId: string;
+  senderAgentId: string;
+  recipientAgentId: string;
+  leafSessionHash: string;
+};
+const routeSchema: z.ZodType<SocialReplyRoute> = z
   .object({
     sourceConversationId: id,
     targetConversationId: id,
@@ -25,7 +34,6 @@ const routeSchema = z
     leafSessionHash: z.string().regex(/^[a-f0-9]{64}$/),
   })
   .strict();
-export type SocialReplyRoute = z.infer<typeof routeSchema>;
 const beginSchema = z
   .object({
     tenantId: id,

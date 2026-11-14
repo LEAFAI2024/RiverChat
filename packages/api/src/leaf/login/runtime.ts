@@ -1,7 +1,3 @@
-import {
-  createSocialGroupScopeResolver,
-  createSocialSourceConversationCheck,
-} from '../social/scope';
 import { Pool } from 'pg';
 import { Router } from 'express';
 import { toJsonSchema } from '@librechat/agents';
@@ -133,6 +129,10 @@ import {
   installRequestCapabilityScope,
   requireRequestCapabilityScope,
 } from '../capabilities/request';
+import {
+  createSocialGroupScopeResolver,
+  createSocialSourceConversationCheck,
+} from '../social/scope';
 import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
@@ -380,6 +380,16 @@ export function requiredLeafAccessSecret(env: Record<string, string | undefined>
 }
 
 export function createLeafRuntime(options: LeafRuntimeOptions): {
+  resolveSocialMasterTarget: (
+    req: Request,
+    res: Response,
+    recipientAgentId: string,
+  ) => Promise<{
+    tenantId: string;
+    senderAgentId: string;
+    targetConversationId: string;
+    sessionHash: string;
+  }>;
   resolveSocialGroupScope: ReturnType<typeof createSocialGroupScopeResolver<Request>>;
   verifySocialSourceConversation: ReturnType<typeof createSocialSourceConversationCheck<Request>>;
   router: Router;
@@ -474,6 +484,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
 } {
   if (options.env.LEAF_LOGIN_ENABLED !== 'true') {
     return {
+      resolveSocialMasterTarget: async () => {
+        throw new FoundationError('SESSION_INVALID');
+      },
       resolveSocialGroupScope: async () => null,
       verifySocialSourceConversation: async () => false,
       resolveWorkspaceWakeAuthority: async () => {
@@ -2825,6 +2838,57 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }),
   );
   return {
+    resolveSocialMasterTarget: async (req, res, recipientAgentId) => {
+      await ready;
+      if (
+        !options.isLeafUser(req) ||
+        res.locals.leafMasterConversation !== true ||
+        typeof res.locals.leafMasterAgentId !== 'string'
+      )
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const sessionId = getLeafRequestSessionId(req);
+      if (!sessionId) throw new FoundationError('SESSION_INVALID');
+      const owner = await bridge.context(options.getNativeUserId(req), sessionId);
+      const scope = res.locals.leafScope as { type: string; groupIds: string[] } | undefined;
+      if (!scope) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const sourceId = req.params.conversationId;
+      const room = await conversations.get(owner, sourceId);
+      if (!room || room.state !== 'READY')
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const master = await conversations.resolveMasterBinding(owner, sourceId, {
+        type: room.type,
+        groupIds: room.groupIds,
+      });
+      if (
+        !master.isMaster ||
+        typeof master.agentId !== 'string' ||
+        master.agentId !== res.locals.leafMasterAgentId ||
+        room.type !== scope.type ||
+        JSON.stringify([...room.groupIds].sort()) !== JSON.stringify([...scope.groupIds].sort())
+      )
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const canUse = (id: string) =>
+        options.canUseSpecialAgent?.(req, id, (name) => readRoleForRequest(req, name)) ??
+        Promise.resolve(false);
+      const allowed = await Promise.all([canUse(recipientAgentId), canUse(master.agentId)]);
+      if (allowed.some((value) => !value))
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const targetConversationId = await conversations.agentConversation(owner, recipientAgentId, {
+        type: scope.type,
+        groupIds: scope.groupIds,
+      });
+      if (
+        !targetConversationId ||
+        !(await options.getOwnedConversation?.(owner.riverUserId, targetConversationId))
+      )
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      return {
+        tenantId: owner.tenantId,
+        senderAgentId: res.locals.leafMasterAgentId,
+        targetConversationId,
+        sessionHash: createHash('sha256').update(sessionId).digest('hex'),
+      };
+    },
     router,
     resolveSocialGroupScope,
     verifySocialSourceConversation,

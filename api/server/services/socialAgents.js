@@ -18,6 +18,8 @@ const {
   createDirectAgentReceiptIssuer,
   sendAgentReceipt,
   createAgentReply,
+  createMasterConversationSender,
+  GenerationJobManager,
   createAgentTriggerEnvelope,
   getHubOidcKey,
   createHubOpenIMUserProvisionClient,
@@ -894,6 +896,227 @@ async function sendHubMessageFromSavedAgent(input) {
   return { status: 'accepted', deliveryId, messageId: sent.messageId };
 }
 
+/** Submit the completed turn only after the caller has admitted both bound chats. */
+async function sendMasterConversation(input) {
+  const { tenantId, userId, conversationId, responseMessageId, recipientAgentId } = input;
+  if (tenantId !== configuredTenantId) throw new Error('SOCIAL_MASTER_SEND_UNAVAILABLE');
+  const selection = { tenantId, userId, conversationId, responseMessageId, recipientAgentId };
+  const deliveryId = `master_${createHash('sha256')
+    .update(JSON.stringify([tenantId, userId, conversationId, responseMessageId, recipientAgentId]))
+    .digest('hex')}`;
+  const prior = await scoped(userId, tenantId, () =>
+    replyAttempts.get({ tenantId, ownerUserId: userId, deliveryId }),
+  );
+  if (prior?.state === 'accepted') {
+    const binding = await input.resolveBinding();
+    const [source, target] = await Promise.all([
+      db.getConvo(userId, conversationId),
+      db.getConvo(userId, binding.targetConversationId),
+    ]);
+    if (
+      binding.tenantId !== tenantId ||
+      !source ||
+      !target ||
+      source.isArchived ||
+      target.isArchived ||
+      String(source.user) !== userId ||
+      String(target.user) !== userId ||
+      source.tenantId !== tenantId ||
+      target.tenantId !== tenantId ||
+      source.agent_id !== binding.senderAgentId ||
+      target.agent_id !== recipientAgentId ||
+      prior.route?.sourceConversationId !== conversationId ||
+      prior.route?.targetConversationId !== binding.targetConversationId ||
+      prior.route?.responseMessageId !== responseMessageId ||
+      prior.route?.senderAgentId !== binding.senderAgentId ||
+      prior.route?.recipientAgentId !== recipientAgentId ||
+      prior.route?.leafSessionHash !== binding.sessionHash ||
+      !prior.messageId
+    )
+      throw new Error('SOCIAL_MASTER_SEND_UNAUTHORIZED');
+    return { status: 'accepted', messageId: prior.messageId };
+  }
+  const load = async () => {
+    const binding = await input.resolveBinding();
+    const [source, target, job, response] = await Promise.all([
+      db.getConvo(userId, conversationId),
+      db.getConvo(userId, binding.targetConversationId),
+      GenerationJobManager.getJob(conversationId),
+      db.getMessage({ user: userId, messageId: responseMessageId }),
+    ]);
+    if (
+      binding.tenantId !== tenantId ||
+      !source ||
+      !target ||
+      !job ||
+      !response ||
+      source.isArchived ||
+      target.isArchived ||
+      String(source.user) !== userId ||
+      String(target.user) !== userId ||
+      source.tenantId !== tenantId ||
+      target.tenantId !== tenantId ||
+      source.agent_id !== binding.senderAgentId ||
+      target.agent_id !== recipientAgentId ||
+      response.tenantId !== tenantId ||
+      !response.parentMessageId
+    )
+      return null;
+    const parent = await db.getMessage({ user: userId, messageId: response.parentMessageId });
+    if (
+      !parent ||
+      parent.tenantId !== tenantId ||
+      parent.conversationId !== conversationId ||
+      parent.isCreatedByUser !== true
+    )
+      return null;
+    if (
+      job.status !== 'complete' ||
+      job.metadata?.terminalPersistencePending ||
+      job.metadata?.userId !== userId ||
+      job.metadata?.tenantId !== tenantId ||
+      job.metadata?.conversationId !== conversationId ||
+      job.metadata?.agent_id !== binding.senderAgentId ||
+      job.metadata?.responseMessageId !== responseMessageId ||
+      String(response.user) !== userId ||
+      response.conversationId !== conversationId ||
+      response.messageId !== responseMessageId ||
+      response.isCreatedByUser !== false ||
+      response.error ||
+      response.unfinished
+    )
+      return null;
+    let body = response.text;
+    if (Array.isArray(response.content) && response.content.length > 0) {
+      const parts = [];
+      for (const part of response.content) {
+        if (!part || typeof part !== 'object' || part.type !== 'text') continue;
+        if (typeof part.text === 'string') parts.push(part.text);
+        else if (part.text && typeof part.text.value === 'string') parts.push(part.text.value);
+        else return null;
+      }
+      body = parts.join(' ');
+    }
+    if (typeof body !== 'string') return null;
+    body = body.replace(/:::thinking[\s\S]*?:::/g, '').trim();
+    if (!body || body.includes(':::thinking')) return null;
+    return {
+      ...selection,
+      senderAgentId: binding.senderAgentId,
+      recipientConversationId: binding.targetConversationId,
+      parentMessageId: response.parentMessageId,
+      generationStatus: 'complete',
+      persistenceComplete: true,
+      body,
+    };
+  };
+  const sender = createMasterConversationSender({
+    loadAuthorizedEvidence: load,
+    begin: async (deliveryId, requestHash, evidence) => {
+      const binding = await input.resolveBinding();
+      if (
+        binding.senderAgentId !== evidence.senderAgentId ||
+        binding.targetConversationId !== evidence.recipientConversationId
+      )
+        return { status: 'conflict' };
+      const key = { tenantId, ownerUserId: userId, deliveryId };
+      const route = {
+        sourceConversationId: conversationId,
+        targetConversationId: binding.targetConversationId,
+        responseMessageId,
+        parentMessageId: evidence.parentMessageId,
+        senderAgentId: binding.senderAgentId,
+        recipientAgentId,
+        leafSessionHash: binding.sessionHash,
+      };
+      const state = await scoped(userId, tenantId, () =>
+        replyAttempts.begin({ ...key, requestHash, route }),
+      );
+      if (state !== 'existing') return { status: state };
+      const record = await scoped(userId, tenantId, () => replyAttempts.get(key));
+      return record?.state === 'accepted'
+        ? { status: 'accepted', messageId: record.messageId }
+        : { status: 'existing' };
+    },
+    markAccepted: (deliveryId, requestHash, messageId) =>
+      scoped(userId, tenantId, async () =>
+        (await replyAttempts.markAccepted({
+          tenantId,
+          ownerUserId: userId,
+          deliveryId,
+          requestHash,
+          messageId,
+        })) === 'accepted'
+          ? 'accepted'
+          : 'unknown',
+      ),
+    send: async (senderAgentId, request) => {
+      const send = createHubDirectAgentSender({
+        baseUrl: process.env.SOCIAL_HUB_API_BASE_URL,
+        tenantId,
+        timeoutMs: hubTimeoutMs,
+        env: process.env,
+        workloadId: 'riverchat-social-api',
+        loadAuthorizedEvidence: async () => {
+          const evidence = await load();
+          const binding = await input.resolveBinding();
+          const [sender, recipient, record] = await Promise.all([
+            getPlatformAgent(tenantId, senderAgentId),
+            getPlatformAgent(tenantId, recipientAgentId),
+            scoped(userId, tenantId, () =>
+              replyAttempts.get({
+                tenantId,
+                ownerUserId: userId,
+                deliveryId: request.idempotencyKey,
+              }),
+            ),
+          ]);
+          if (
+            !evidence ||
+            evidence.senderAgentId !== senderAgentId ||
+            evidence.body !== request.body ||
+            record?.state !== 'sending' ||
+            record.route?.sourceConversationId !== conversationId ||
+            record.route?.targetConversationId !== evidence.recipientConversationId ||
+            record.route?.responseMessageId !== responseMessageId ||
+            record.route?.parentMessageId !== evidence.parentMessageId ||
+            record.route?.senderAgentId !== senderAgentId ||
+            record.route?.recipientAgentId !== recipientAgentId ||
+            record.route?.leafSessionHash !== binding.sessionHash ||
+            binding.targetConversationId !== evidence.recipientConversationId ||
+            binding.senderAgentId !== senderAgentId ||
+            !sender ||
+            !recipient
+          )
+            return null;
+          const capability = await authorizeDirectAgentCapability(
+            directCapabilityRequest({
+              tenantId,
+              agentId: senderAgentId,
+              revision: sender.principal.revision,
+              executionId: responseMessageId,
+              recipient: request.recipient,
+            }),
+          );
+          if (capability?.decision !== 'allow') return null;
+          return {
+            tenantId,
+            hubAddress: sender.address.hubAddress,
+            principalId: senderAgentId,
+            agentInstanceId: sender.principal.instanceId,
+            agentDefinitionId: sender.principal.definitionId,
+            agentRevision: sender.principal.revision,
+            executionId: responseMessageId,
+            recipient: request.recipient,
+          };
+        },
+      });
+      return send(request);
+    },
+  });
+  return sender(selection);
+}
+
 module.exports = {
   provisionPlatformSocialAgent,
   authorizeDirectAgentCapability,
@@ -903,4 +1126,5 @@ module.exports = {
   fetchHubMessageForSavedAgent,
   runHubMessageForSavedAgent,
   sendHubMessageFromSavedAgent,
+  sendMasterConversation,
 };
