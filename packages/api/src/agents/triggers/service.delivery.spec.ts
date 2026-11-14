@@ -215,6 +215,28 @@ describe('durable agent trigger service', () => {
     await service.stop();
   });
 
+  it('advertises the Social capability to the delivery worker when receivers are enabled', async () => {
+    const previous = process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED;
+    process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED = 'true';
+    const methods = deliveryMethods();
+    const service = createAgentTriggerService({
+      methods,
+      deliveryOptions: { concurrency: 1, tickMs: 60_000 },
+    });
+    try {
+      await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+      expect(methods.claimNextAgentTriggerDelivery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workerCapabilities: expect.arrayContaining(['social_agent_hub_v1']),
+        }),
+      );
+    } finally {
+      await service.stop();
+      if (previous == null) delete process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED;
+      else process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED = previous;
+    }
+  });
+
   it('batches receipts by default and honors an explicit opt-out', async () => {
     const service = createAgentTriggerService({ mintToken: () => 'test' });
     expect(service.getBackgroundCompletionReceiptBatching()).toBe(true);
