@@ -39,6 +39,35 @@ it('allows only one attempt and does not reopen a sending or accepted delivery',
     expect(await run(() => methods.begin(key))).toBe('existing');
     expect(await run(() => methods.markAccepted({ ...key, messageId: 'reply' }))).toBe('accepted');
     expect(await run(() => methods.markAccepted({ ...key, messageId: 'other' }))).toBe('conflict');
+    const route = {
+      sourceConversationId: 'master',
+      targetConversationId: 'staff',
+      responseMessageId: 'response',
+      parentMessageId: 'parent',
+      senderAgentId: 'a',
+      recipientAgentId: 'b',
+      leafSessionHash: 'c'.repeat(64),
+    };
+    const routed = { ...key, deliveryId: 'routed', route };
+    expect(await run(() => methods.begin(routed))).toBe('started');
+    expect(await run(() => methods.begin(routed))).toBe('existing');
+    expect(
+      await run(() =>
+        methods.begin({ ...routed, route: { ...route, targetConversationId: 'other' } }),
+      ),
+    ).toBe('conflict');
+    expect(
+      await run(() => methods.markAccepted({ ...key, deliveryId: 'routed', messageId: 'hub' })),
+    ).toBe('accepted');
+    expect(
+      await run(() =>
+        methods.get({ tenantId: 'tenant', ownerUserId: 'owner', deliveryId: 'routed' }),
+      ),
+    ).toMatchObject({
+      route,
+      messageId: 'hub',
+      state: 'accepted',
+    });
     const concurrent = { ...key, deliveryId: 'two-results' };
     expect(await run(() => methods.begin(concurrent))).toBe('started');
     const results = await Promise.all([

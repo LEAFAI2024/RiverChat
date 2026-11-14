@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Schema } from 'mongoose';
+import { isDeepStrictEqual } from 'node:util';
 import type { Model } from 'mongoose';
 import { SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { currentTenantScope } from '~/tenant/policy';
@@ -13,19 +14,45 @@ export type SocialReplyKey = { tenantId: string; ownerUserId: string; deliveryId
 const keySchema: z.ZodType<SocialReplyKey> = z
   .object({ tenantId: id, ownerUserId: id, deliveryId: id })
   .strict();
+const routeSchema = z
+  .object({
+    sourceConversationId: id,
+    targetConversationId: id,
+    responseMessageId: id,
+    parentMessageId: id,
+    senderAgentId: id,
+    recipientAgentId: id,
+    leafSessionHash: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+export type SocialReplyRoute = z.infer<typeof routeSchema>;
 const beginSchema = z
   .object({
     tenantId: id,
     ownerUserId: id,
     deliveryId: id,
     requestHash: z.string().regex(/^[a-f0-9]{64}$/),
+    route: routeSchema.optional(),
   })
   .strict();
 export type SocialReplyAttempt = SocialReplyKey & {
   requestHash: string;
   state: 'sending' | 'accepted';
   messageId?: string;
+  route?: SocialReplyRoute;
 };
+const routeMongooseSchema = new Schema(
+  {
+    sourceConversationId: { type: String, required: true },
+    targetConversationId: { type: String, required: true },
+    responseMessageId: { type: String, required: true },
+    parentMessageId: { type: String, required: true },
+    senderAgentId: { type: String, required: true },
+    recipientAgentId: { type: String, required: true },
+    leafSessionHash: { type: String, required: true },
+  },
+  { _id: false },
+);
 const schema = new Schema<SocialReplyAttempt>(
   {
     tenantId: { type: String, required: true, immutable: true },
@@ -34,14 +61,15 @@ const schema = new Schema<SocialReplyAttempt>(
     requestHash: { type: String, required: true, immutable: true },
     state: { type: String, required: true },
     messageId: { type: String },
+    route: { type: routeMongooseSchema, immutable: true, default: undefined },
   },
   { versionKey: false },
 );
 schema.index({ tenantId: 1, ownerUserId: 1, deliveryId: 1 }, { unique: true });
 
 /** A sending record is ambiguous forever until an independently authoritative reconciliation.
- * No lease expiry permits re-sending. The host must persist the full request separately,
- * validate live authority, and install the unique index before enabling this method. */
+ * No lease expiry permits re-sending. The host must validate live authority and retain a trusted
+ * source for the full request; route fields alone do not contain the message body. */
 export function createSocialReplyAttemptMethods(
   mongoose: typeof import('mongoose'),
   authorize: (key: Readonly<SocialReplyKey>) => Promise<boolean>,
@@ -83,7 +111,7 @@ export function createSocialReplyAttemptMethods(
       return read(key);
     },
     async begin(
-      raw: SocialReplyKey & { requestHash: string },
+      raw: SocialReplyKey & { requestHash: string; route?: SocialReplyRoute },
     ): Promise<'started' | 'existing' | 'conflict'> {
       const input = beginSchema.parse(raw);
       const key = keySchema.parse({
@@ -101,7 +129,10 @@ export function createSocialReplyAttemptMethods(
         if (error && typeof error === 'object' && 'code' in error && error.code === 11000) {
           const current = await read(key);
           if (!current) throw new Error('SOCIAL_REPLY_ATTEMPT_OUTCOME_UNKNOWN');
-          return current.requestHash === input.requestHash ? 'existing' : 'conflict';
+          return current.requestHash === input.requestHash &&
+            isDeepStrictEqual(current.route, input.route)
+            ? 'existing'
+            : 'conflict';
         }
         throw error;
       }
