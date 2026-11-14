@@ -1,6 +1,6 @@
 const uap = require('ua-parser-js');
 const { ViolationTypes } = require('librechat-data-provider');
-const { handleError } = require('@librechat/api');
+const { createUserAgentMiddleware, handleError } = require('@librechat/api');
 const { logViolation } = require('../../cache');
 
 /**
@@ -17,16 +17,10 @@ const { logViolation } = require('../../cache');
  * @example
  * app.use(uaParser);
  */
-async function uaParser(req, res, next) {
-  const { NON_BROWSER_VIOLATION_SCORE: score = 20 } = process.env;
-  const ua = uap(req.headers['user-agent']);
-
-  if (!ua.browser.name) {
-    const type = ViolationTypes.NON_BROWSER;
-    await logViolation(req, res, type, { type }, score);
-    return handleError(res, { message: 'Illegal request' });
-  }
-  next();
-}
-
-module.exports = uaParser;
+module.exports = createUserAgentMiddleware({
+  parseUserAgent: (userAgent) => uap(userAgent),
+  logViolation,
+  violationType: ViolationTypes.NON_BROWSER,
+  getViolationScore: () => process.env.NON_BROWSER_VIOLATION_SCORE ?? 20,
+  handleError,
+});
