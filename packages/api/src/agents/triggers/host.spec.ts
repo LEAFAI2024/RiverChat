@@ -1,5 +1,5 @@
-import { getRequestId, getTenantId, getUserId } from '@librechat/data-schemas';
 import { Constants, EModelEndpoint, ReasoningEffort } from 'librechat-data-provider';
+import { getRequestId, getTenantId, getUserId, logger } from '@librechat/data-schemas';
 import type { AgentTriggerExecutionHostDeps, AgentTriggerFetch } from './host';
 import {
   EVENT_ACTOR_DETACHED_COMPLETION_SOURCE,
@@ -292,6 +292,30 @@ describe('createAgentTriggerExecutionHost fire adapter', () => {
         status: 200,
       });
     });
+  });
+
+  it('logs only safe response types for malformed Social starts', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const fetcher = fetchMock(async () =>
+      response({ status: 'secret', streamId: 42, body: 'private' }),
+    );
+    const host = createAgentTriggerExecutionHost(deps(fetcher));
+    try {
+      await expect(
+        host.dispatch(createFireEnvelope(), { requiredWorkerCapability: 'social_agent_hub_v1' }),
+      ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+      expect(warn).toHaveBeenCalledWith(
+        '[Social] INVALID_START_RESPONSE media=json jsonObject=true statusType=string conversationIdType=missing streamIdType=number',
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret|private/);
+      warn.mockClear();
+      await expect(host.dispatch(createFireEnvelope())).rejects.toMatchObject({
+        code: 'INVALID_RESPONSE',
+      });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('keeps the timeout active while reading the accepted response body', async () => {

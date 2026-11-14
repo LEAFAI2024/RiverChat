@@ -1,5 +1,9 @@
-import { logger, tenantStorage } from '@librechat/data-schemas';
 import { Constants, EModelEndpoint } from 'librechat-data-provider';
+import {
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+  logger,
+  tenantStorage,
+} from '@librechat/data-schemas';
 import type { CodeApprovalMode, TFile, TReasoningOverride } from 'librechat-data-provider';
 import type { ScheduledMCPIdentity } from 'librechat-data-provider';
 import type {
@@ -856,6 +860,21 @@ async function startRun(
     }
     const result = parseStartResult(payload, mode);
     if (result == null) {
+      if (
+        context.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1
+      ) {
+        const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
+        let media = contentType ? 'other' : 'missing';
+        if (contentType.includes('application/json')) media = 'json';
+        else if (contentType.includes('text/event-stream')) media = 'event-stream';
+        else if (contentType.includes('text/html')) media = 'html';
+        const object = payload != null && typeof payload === 'object' && !Array.isArray(payload);
+        const fieldType = (key: 'status' | 'conversationId' | 'streamId') =>
+          object && key in payload ? typeof Reflect.get(payload, key) : 'missing';
+        logger.warn(
+          `[Social] INVALID_START_RESPONSE media=${media} jsonObject=${object} statusType=${fieldType('status')} conversationIdType=${fieldType('conversationId')} streamIdType=${fieldType('streamId')}`,
+        );
+      }
       throw executionError(`Agent trigger ${mode} returned an invalid success response`, {
         mode,
         certainty: 'ambiguous',
