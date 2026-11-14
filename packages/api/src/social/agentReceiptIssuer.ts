@@ -134,6 +134,12 @@ type DirectEvidence = {
   workloadId: string;
   persisted: true;
   acceptedExecutionId: string | null;
+  continuation?: {
+    conversationId: string;
+    parentMessageId: string;
+    inputMessageId: string;
+    responseMessageId: string;
+  };
 };
 
 /** Signs ownerless direct-Agent receipts only from current durable inbox and execution evidence. */
@@ -206,10 +212,25 @@ export function createDirectAgentReceiptIssuer(input: {
         evidence.agentRevision < 1 ||
         (kind === 'connector_persisted'
           ? evidence.acceptedExecutionId !== null
-          : !text(evidence.acceptedExecutionId))
+          : !text(evidence.acceptedExecutionId)) ||
+        (evidence.continuation != null &&
+          (kind !== 'agent_ack' ||
+            ![
+              evidence.continuation.conversationId,
+              evidence.continuation.parentMessageId,
+              evidence.continuation.inputMessageId,
+              evidence.continuation.responseMessageId,
+              evidence.acceptedExecutionId,
+            ].every((value) => text(value) && value.length <= 255)))
       )
         throw new Error('DIRECT_RECEIPT_NOT_AUTHORIZED');
-      const snapshot = Object.freeze({ ...evidence, recipient: Object.freeze({ ...r }) });
+      const snapshot = Object.freeze({
+        ...evidence,
+        recipient: Object.freeze({ ...r }),
+        ...(evidence.continuation != null && {
+          continuation: Object.freeze({ ...evidence.continuation }),
+        }),
+      });
       if ((await config.authorize(snapshot)) !== true)
         throw new Error('DIRECT_RECEIPT_NOT_AUTHORIZED');
       return snapshot;
@@ -242,6 +263,13 @@ export function createDirectAgentReceiptIssuer(input: {
         ...(isAck
           ? { hub_agent_execution_id: current.acceptedExecutionId }
           : { hub_connector_id: workloadId }),
+        ...(current.continuation != null && {
+          hub_agent_execution_mode: 'continue',
+          hub_agent_conversation_id: current.continuation.conversationId,
+          hub_agent_parent_message_id: current.continuation.parentMessageId,
+          hub_agent_input_message_id: current.continuation.inputMessageId,
+          hub_agent_response_message_id: current.continuation.responseMessageId,
+        }),
       },
       privateKey,
       {

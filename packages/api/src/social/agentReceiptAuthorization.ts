@@ -36,6 +36,11 @@ export type AgentReceiptCapability =
       agentRevision: number;
       workloadId: string;
       executionId: string | null;
+      executionMode?: 'continue';
+      conversationId?: string;
+      parentMessageId?: string;
+      inputMessageId?: string;
+      responseMessageId?: string;
       ownerId: null;
       projectId: null;
       projectScope: 'unscoped';
@@ -97,6 +102,20 @@ export type AgentReceiptAuthorityEvidence = {
     tenantId: string;
     executionId?: string;
   } | null;
+  acceptedContinue?: {
+    status: 'succeeded';
+    deliveryId: string;
+    sourceId: string;
+    agentId: string;
+    messageId: string;
+    ownerUserId: null;
+    tenantId: string;
+    executionId: string;
+    conversationId: string;
+    parentMessageId: string;
+    inputMessageId: string;
+    responseMessageId: string;
+  };
 };
 
 const capabilityBaseSchema = z
@@ -125,6 +144,11 @@ const directCapabilitySchema = capabilityBaseSchema
     agentRevision: z.number().int().positive().safe(),
     workloadId: text,
     executionId: text.nullable(),
+    executionMode: z.literal('continue').optional(),
+    conversationId: text.optional(),
+    parentMessageId: text.optional(),
+    inputMessageId: text.optional(),
+    responseMessageId: text.optional(),
     ownerId: z.null(),
     projectId: z.null(),
     projectScope: z.literal('unscoped'),
@@ -136,6 +160,15 @@ const capabilitySchema: z.ZodType<AgentReceiptCapability> = z
   .union([legacyCapabilitySchema, directCapabilitySchema])
   .refine((value) => {
     if ('mode' in value) {
+      const continuationFields = [
+        value.conversationId,
+        value.parentMessageId,
+        value.inputMessageId,
+        value.responseMessageId,
+      ];
+      if (value.executionMode === 'continue') {
+        if (value.kind !== 'agent_ack' || continuationFields.some((field) => !field)) return false;
+      } else if (continuationFields.some((field) => field !== undefined)) return false;
       return value.executionId === null
         ? value.kind === 'connector_persisted' &&
             value.actorType === 'connector' &&
@@ -236,6 +269,23 @@ const evidenceSchema: z.ZodType<AgentReceiptAuthorityEvidence> = z
         .strict(),
       z.null(),
     ]),
+    acceptedContinue: z
+      .object({
+        status: z.literal('succeeded'),
+        deliveryId: text,
+        sourceId: text,
+        agentId: text,
+        messageId: text,
+        ownerUserId: z.null(),
+        tenantId: text,
+        executionId: text,
+        conversationId: text,
+        parentMessageId: text,
+        inputMessageId: text,
+        responseMessageId: text,
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -273,6 +323,13 @@ function expectedBinding(capability: AgentReceiptCapability) {
     agentRevision: capability.agentRevision,
     workloadId: capability.workloadId,
     executionId: capability.executionId,
+    ...(capability.executionMode === 'continue' && {
+      executionMode: capability.executionMode,
+      conversationId: capability.conversationId,
+      parentMessageId: capability.parentMessageId,
+      inputMessageId: capability.inputMessageId,
+      responseMessageId: capability.responseMessageId,
+    }),
   };
 }
 
@@ -282,6 +339,7 @@ function evidenceMatches(
 ): boolean {
   const requiresFire = capability.kind === 'agent_ack';
   const directCapability = 'mode' in capability ? capability : undefined;
+  const continuation = directCapability?.executionMode === 'continue';
   return (
     evidence.message.id === capability.messageId &&
     evidence.recipient.tenantId === capability.tenantId &&
@@ -307,19 +365,32 @@ function evidenceMatches(
         evidence.receiveAuthorization.mode === 'direct' &&
         evidence.receiveAuthorization.workloadId === directCapability.workloadId
       : 'delegationId' in evidence.receiveAuthorization) &&
-    (requiresFire
+    (continuation
       ? evidence.inbox.connectorReceiptState === 'sent' &&
-        evidence.acceptedFire !== null &&
-        evidence.acceptedFire.agentId === evidence.agent.instanceId &&
-        evidence.acceptedFire.messageId === capability.messageId &&
-        evidence.acceptedFire.ownerUserId === capability.ownerId &&
-        evidence.acceptedFire.tenantId === capability.tenantId &&
-        (directCapability
-          ? directCapability.executionId !== null &&
-            'executionId' in evidence.acceptedFire &&
-            evidence.acceptedFire.executionId === directCapability.executionId
-          : !('executionId' in evidence.acceptedFire))
-      : evidence.acceptedFire === null)
+        evidence.acceptedFire === null &&
+        evidence.acceptedContinue?.agentId === evidence.agent.instanceId &&
+        evidence.acceptedContinue.messageId === capability.messageId &&
+        evidence.acceptedContinue.ownerUserId === capability.ownerId &&
+        evidence.acceptedContinue.tenantId === capability.tenantId &&
+        evidence.acceptedContinue.executionId === directCapability.executionId &&
+        evidence.acceptedContinue.conversationId === directCapability.conversationId &&
+        evidence.acceptedContinue.parentMessageId === directCapability.parentMessageId &&
+        evidence.acceptedContinue.inputMessageId === directCapability.inputMessageId &&
+        evidence.acceptedContinue.responseMessageId === directCapability.responseMessageId
+      : evidence.acceptedContinue === undefined &&
+        (requiresFire
+          ? evidence.inbox.connectorReceiptState === 'sent' &&
+            evidence.acceptedFire !== null &&
+            evidence.acceptedFire.agentId === evidence.agent.instanceId &&
+            evidence.acceptedFire.messageId === capability.messageId &&
+            evidence.acceptedFire.ownerUserId === capability.ownerId &&
+            evidence.acceptedFire.tenantId === capability.tenantId &&
+            (directCapability
+              ? directCapability.executionId !== null &&
+                'executionId' in evidence.acceptedFire &&
+                evidence.acceptedFire.executionId === directCapability.executionId
+              : !('executionId' in evidence.acceptedFire))
+          : evidence.acceptedFire === null))
   );
 }
 
