@@ -134,7 +134,7 @@ try {
     OPENIM_PUBLIC_WS_URL='ws://127.0.0.1:18001'
   }
   $check = { param($path, $directory); if (-not (Test-Path -LiteralPath $path)) { throw 'PATH_NOT_FOUND' } }
-  $write = { New-SocialRuntimeEnvironment $folder $privatePem $publicPem $settings $check }
+  $write = { New-SocialRuntimeEnvironment $folder $privatePem $publicPem $settings $check -AssertKeySource { param($path); if (!(Test-Path -LiteralPath $path)) { throw "MISSING" } } }
   try { & $write; throw 'MISSING_PEM_ACCEPTED' }
   catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_PEM_MISSING_SOCIAL_HUB_OIDC_PRIVATE_KEY') { throw } }
   [IO.File]::WriteAllText($privatePem, 'invalid')
@@ -143,7 +143,7 @@ try {
   [IO.File]::WriteAllLines($privatePem, @('-----BEGIN PRIVATE KEY-----','AA==','-----END PRIVATE KEY-----'))
   [IO.File]::WriteAllLines($publicPem, @('-----BEGIN PUBLIC KEY-----','AA==','-----END PUBLIC KEY-----'))
   $rejectTarget = { param($path, $directory); if ((Split-Path $path -Leaf) -ceq 'social-runtime.env') { throw 'ACL_REJECTED' } }
-  try { New-SocialRuntimeEnvironment $folder $privatePem $publicPem $settings $rejectTarget; throw 'BAD_ACL_ACCEPTED' }
+  try { New-SocialRuntimeEnvironment $folder $privatePem $publicPem $settings $rejectTarget -AssertKeySource { param($path) }; throw 'BAD_ACL_ACCEPTED' }
   catch { if ($_.Exception.Message -cne 'ACL_REJECTED') { throw } }
   if (Test-Path -LiteralPath $target) { throw 'INCOMPLETE_ENV_LEFT_BEHIND' }
   & $write
@@ -154,6 +154,28 @@ try {
   if ([IO.File]::ReadAllText($target) -cne $content) { throw 'ENV_CONTENT_CHANGED' }
 } finally {
   foreach ($file in [IO.Directory]::GetFiles($folder)) { [IO.File]::Delete($file) }
+  [IO.Directory]::Delete($folder)
+}
+`);
+});
+
+test('external key validation rejects relative paths and an untrusted ACL', () => {
+  run(`
+try { Assert-SocialRuntimeKeySource './key.pem'; throw 'RELATIVE_KEY_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_KEY_PATH_INVALID') { throw } }
+$folder = Join-Path 'D:/DXX/M' ('social-acl-test-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($folder)
+$key = Join-Path $folder 'key.pem'
+try {
+  [IO.File]::WriteAllText($key, 'test')
+  $acl = Get-Acl -LiteralPath $key
+  $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($everyone, 'Read', 'Allow'))
+  Set-Acl -LiteralPath $key -AclObject $acl
+  try { Assert-SocialRuntimeKeySource $key; throw 'UNTRUSTED_KEY_ACL_ACCEPTED' }
+  catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_KEY_ACL_NOT_TRUSTED') { throw } }
+} finally {
+  [IO.File]::Delete($key)
   [IO.Directory]::Delete($folder)
 }
 `);

@@ -133,7 +133,7 @@ function New-SocialRuntimeEnvironment {
     [string]$SigningKeyPath,
     [string]$ResolverKeyPath,
     [System.Collections.IDictionary]$Settings,
-    [scriptblock]$AssertProtectedPath
+    [scriptblock]$AssertProtectedPath, [scriptblock]$AssertKeySource = ${function:Assert-SocialRuntimeKeySource}
   )
   $keys = @('SOCIAL_TENANT_ID', 'SOCIAL_HUB_API_BASE_URL', 'SOCIAL_OPENIM_AGENT_RECEIVER_IDS',
     'OPENIM_PUBLIC_API_URL', 'OPENIM_PUBLIC_WS_URL')
@@ -158,7 +158,7 @@ function New-SocialRuntimeEnvironment {
   )) {
     $name, $path, $type = $entry
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "RUNTIME_SOCIAL_PEM_MISSING_$name" }
-    & $AssertProtectedPath $path $false
+    & $AssertKeySource $path
     $pem = [IO.File]::ReadAllText($path).Replace("`r`n", "`n").TrimEnd("`n")
     if ($pem -cnotmatch ('\A-----BEGIN (' + $type + ')-----\n(?:[A-Za-z0-9+/=]+\n)+-----END \1-----\z')) {
       throw "RUNTIME_SOCIAL_PEM_INVALID_$name"
@@ -188,5 +188,32 @@ function New-SocialRuntimeEnvironment {
   } catch {
     if ($created) { [IO.File]::Delete($target) }
     throw
+  }
+}
+
+function Assert-SocialRuntimeKeySource {
+  param([string]$Path)
+  if (-not [IO.Path]::IsPathFullyQualified($Path)) { throw 'RUNTIME_SOCIAL_KEY_PATH_INVALID' }
+  $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+  if ($item -isnot [IO.FileInfo]) { throw 'RUNTIME_SOCIAL_KEY_PATH_INVALID' }
+  $current = $item
+  while ($null -ne $current) {
+    if ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'RUNTIME_SOCIAL_KEY_REPARSE_DENIED' }
+    $current = if ($current -is [IO.FileInfo]) { $current.Directory } else { $current.Parent }
+  }
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  $trusted = @($identity.Value, 'S-1-5-18')
+  foreach ($source in @($item, $item.Directory)) {
+    $acl = [IO.FileSystemAclExtensions]::GetAccessControl($source)
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cnotin $trusted) {
+      throw 'RUNTIME_SOCIAL_KEY_OWNER_INVALID'
+    }
+    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    if ($rules.Count -eq 0 -or @($rules | Where-Object {
+      $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+      $_.IdentityReference.Value -cnotin $trusted
+    }).Count) {
+      throw 'RUNTIME_SOCIAL_KEY_ACL_NOT_TRUSTED'
+    }
   }
 }
