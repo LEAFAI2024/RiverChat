@@ -98,6 +98,8 @@ export const AUDIT_ACTIONS = [
   'group.member_added',
   'group.member_removed',
   /** Per-principal config overrides; target `{ type: 'config', id: '<principalType>:<principalId>' }`. */
+  'social_policy.created',
+  'social_policy.updated',
   'config.created',
   'config.updated',
   'config.deleted',
@@ -153,6 +155,8 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'group.deleted': 'group',
   'group.member_added': 'group',
   'group.member_removed': 'group',
+  'social_policy.created': 'config',
+  'social_policy.updated': 'config',
   'config.created': 'config',
   'config.updated': 'config',
   'config.deleted': 'config',

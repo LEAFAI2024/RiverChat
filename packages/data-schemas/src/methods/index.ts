@@ -217,6 +217,10 @@ import {
 import { createScheduleMethods, type ScheduleMethods } from './schedule';
 import { createSocialMethods } from './social';
 import type { SocialMethods } from './social';
+import { createSocialAgentMethods } from './socialAgent';
+import { createSocialPolicyMethods } from './socialPolicy';
+import type { SocialAgentMethods } from './socialAgent';
+import type { SocialPolicyMethods } from './socialPolicy';
 import { runAsSystem } from '~/config/tenantContext';
 import { createNotebookMethods } from './notebook';
 import { createTodoMethods } from './todo';
@@ -403,6 +407,8 @@ export type AllMethods = ToolApprovalGrantStorage &
   ScheduleMCPConsentStorage &
   ScheduleMethods &
   SocialMethods &
+  SocialAgentMethods &
+  SocialPolicyMethods &
   AgentMethods &
   ConfigMethods &
   MCPAuthorityMethods &
@@ -723,6 +729,8 @@ export function createMethods(
     ...createWorkHandoffDraftMethods(mongoose),
     ...createScheduleMethods(mongoose),
     ...createSocialMethods(mongoose, { runAsSystem }),
+    ...createSocialAgentMethods(mongoose),
+    ...createSocialPolicyMethods(mongoose),
     ...createScheduleMCPConsentStorage(mongoose),
     /* Tier 5 */
     ...agentMethods,

@@ -7,6 +7,25 @@ export * from './utils';
 export { createSocialInboxV2Methods } from './methods/socialInboxV2';
 export type { SocialInboxV2Input, SocialInboxV2Scope } from './methods/socialInboxV2';
 export { createSocialMethods } from './methods/social';
+export { createSocialReplyAttemptMethods } from './methods/socialReplyAttempt';
+export { createSocialAgentPrincipalMethods } from './methods/socialAgentPrincipal';
+export type {
+  SocialAgentPrincipalMethods,
+  SocialAgentPrincipalRecord,
+  SocialAgentPrincipalSelector,
+  SocialPlatformAgentSelector,
+} from './methods/socialAgentPrincipal';
+export { parseSocialPolicyRecord } from './methods/socialPolicy';
+export type {
+  SocialAgentMethods,
+  SocialAgentRecord,
+  SocialAgentDelegation,
+} from './methods/socialAgent';
+export type {
+  SocialPolicyMethods,
+  SocialPolicyRecord,
+  SocialPolicyRule,
+} from './methods/socialPolicy';
 export type {
   SocialMethods,
   SocialHubAddressRecord,

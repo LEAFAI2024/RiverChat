@@ -1,0 +1,142 @@
+import { z } from 'zod';
+import { Schema } from 'mongoose';
+import type { Model } from 'mongoose';
+import { SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { currentTenantScope } from '~/tenant/policy';
+
+const id = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine((v) => v.trim() === v);
+export type SocialReplyKey = { tenantId: string; ownerUserId: string; deliveryId: string };
+const keySchema: z.ZodType<SocialReplyKey> = z
+  .object({ tenantId: id, ownerUserId: id, deliveryId: id })
+  .strict();
+const beginSchema: z.ZodType<SocialReplyKey & { requestHash: string }> = z
+  .object({
+    tenantId: id,
+    ownerUserId: id,
+    deliveryId: id,
+    requestHash: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+export type SocialReplyAttempt = SocialReplyKey & {
+  requestHash: string;
+  state: 'sending' | 'accepted';
+  messageId?: string;
+};
+const schema = new Schema<SocialReplyAttempt>(
+  {
+    tenantId: { type: String, required: true, immutable: true },
+    ownerUserId: { type: String, required: true, immutable: true },
+    deliveryId: { type: String, required: true, immutable: true },
+    requestHash: { type: String, required: true, immutable: true },
+    state: { type: String, required: true },
+    messageId: { type: String },
+  },
+  { versionKey: false },
+);
+schema.index({ tenantId: 1, ownerUserId: 1, deliveryId: 1 }, { unique: true });
+
+/** A sending record is ambiguous forever until an independently authoritative reconciliation.
+ * No lease expiry permits re-sending. The host must persist the full request separately,
+ * validate live authority, and install the unique index before enabling this method. */
+export function createSocialReplyAttemptMethods(
+  mongoose: typeof import('mongoose'),
+  authorize: (key: Readonly<SocialReplyKey>) => Promise<boolean>,
+) {
+  const model = () =>
+    (mongoose.models.SocialReplyAttempt as Model<SocialReplyAttempt> | undefined) ??
+    mongoose.model<SocialReplyAttempt>('SocialReplyAttempt', schema);
+  async function check(key: SocialReplyKey): Promise<void> {
+    const scope = currentTenantScope();
+    if (
+      key.tenantId === SYSTEM_TENANT_ID ||
+      (scope.kind !== 'system' && (scope.kind !== 'scoped' || scope.tenantId !== key.tenantId)) ||
+      (await authorize(Object.freeze({ ...key }))) !== true
+    )
+      throw new Error('SOCIAL_REPLY_FORBIDDEN');
+  }
+  async function read(key: SocialReplyKey): Promise<SocialReplyAttempt | null> {
+    const rows = await model()
+      .find(key)
+      .select('-_id')
+      .limit(2)
+      .readConcern('majority')
+      .lean()
+      .exec();
+    if (rows.length > 1) throw new Error('SOCIAL_REPLY_ATTEMPT_AMBIGUOUS');
+    if (!rows[0]) return null;
+    const parsed = beginSchema
+      .extend({ state: z.enum(['sending', 'accepted']), messageId: id.optional() })
+      .strict()
+      .parse(rows[0]);
+    if ((parsed.state === 'accepted') !== (parsed.messageId !== undefined))
+      throw new Error('SOCIAL_REPLY_ATTEMPT_CORRUPT');
+    return parsed;
+  }
+  return {
+    async get(raw: SocialReplyKey): Promise<SocialReplyAttempt | null> {
+      const key = keySchema.parse(raw);
+      await check(key);
+      return read(key);
+    },
+    async begin(
+      raw: SocialReplyKey & { requestHash: string },
+    ): Promise<'started' | 'existing' | 'conflict'> {
+      const input = beginSchema.parse(raw);
+      const key = keySchema.parse({
+        tenantId: input.tenantId,
+        ownerUserId: input.ownerUserId,
+        deliveryId: input.deliveryId,
+      });
+      await check(key);
+      await model().createIndexes();
+      try {
+        await model().create([{ ...input, state: 'sending' }], {
+          writeConcern: { w: 'majority', j: true },
+        });
+      } catch (error) {
+        if (error && typeof error === 'object' && 'code' in error && error.code === 11000) {
+          const current = await read(key);
+          if (!current) throw new Error('SOCIAL_REPLY_ATTEMPT_OUTCOME_UNKNOWN');
+          return current.requestHash === input.requestHash ? 'existing' : 'conflict';
+        }
+        throw error;
+      }
+      return 'started';
+    },
+    async markAccepted(
+      raw: SocialReplyKey & { requestHash: string; messageId: string },
+    ): Promise<'accepted' | 'conflict' | 'unknown'> {
+      const input = beginSchema.extend({ messageId: id }).strict().parse(raw);
+      const key = keySchema.parse({
+        tenantId: input.tenantId,
+        ownerUserId: input.ownerUserId,
+        deliveryId: input.deliveryId,
+      });
+      await check(key);
+      await model().createIndexes();
+      const before = await read(key);
+      if (!before) return 'unknown';
+      if (before.requestHash !== input.requestHash) return 'conflict';
+      if (before.state === 'accepted')
+        return before.messageId === input.messageId ? 'accepted' : 'conflict';
+      const result = await model()
+        .updateOne(
+          { ...key, requestHash: input.requestHash, state: 'sending' },
+          { $set: { state: 'accepted', messageId: input.messageId } },
+          { writeConcern: { w: 'majority', j: true } },
+        )
+        .exec();
+      if (result.modifiedCount === 1) return 'accepted';
+      const row = await read(key);
+      if (!row) return 'unknown';
+      if (row.requestHash !== input.requestHash) return 'conflict';
+      if (row.state === 'accepted')
+        return row.messageId === input.messageId ? 'accepted' : 'conflict';
+      return 'unknown';
+    },
+  };
+}
