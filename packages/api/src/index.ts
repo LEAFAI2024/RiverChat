@@ -9,6 +9,7 @@ export { createSocialHubRouter } from './social/hub';
 export { createHubOidcJwksRouter, getHubOidcKey } from './social/oidc';
 export { getBrowserOpenIMAddresses } from './social/browserSession';
 export { createPlatformSocialAgentProvisioner } from './social/agentProvision';
+export { SocialSendStageError, withSocialSendStage } from './social/sendStage';
 export { createDirectAgentCapabilityAuthority } from './social/directAgentCapabilityAuthority';
 export { createDirectAgentReceiveAuthority } from './social/directAgentReceiveAuthority';
 export { createDirectAgentReceiptAuthority } from './social/directAgentReceiptAuthority';

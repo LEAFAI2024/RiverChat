@@ -9,6 +9,7 @@ const {
 } = require('@librechat/data-schemas');
 const {
   createPlatformSocialAgentProvisioner,
+  withSocialSendStage,
   createDirectAgentCapabilityAuthority,
   createDirectAgentReceiveAuthority,
   createDirectAgentReceiptAuthority,
@@ -732,14 +733,18 @@ async function sendHubMessageFromSavedAgent(input) {
     Buffer.byteLength(input.text, 'utf8') > 4096
   )
     throw new Error('INVALID_HUB_AGENT_SEND');
-  await Promise.all([
-    provisionPlatformSocialAgent({ tenantId: input.tenantId, agentId: input.senderAgentId }),
-    provisionPlatformSocialAgent({ tenantId: input.tenantId, agentId: input.recipientAgentId }),
-  ]);
-  const [sender, recipient] = await Promise.all([
-    getPlatformAgent(input.tenantId, input.senderAgentId),
-    getPlatformAgent(input.tenantId, input.recipientAgentId),
-  ]);
+  await withSocialSendStage('provision', () =>
+    Promise.all([
+      provisionPlatformSocialAgent({ tenantId: input.tenantId, agentId: input.senderAgentId }),
+      provisionPlatformSocialAgent({ tenantId: input.tenantId, agentId: input.recipientAgentId }),
+    ]),
+  );
+  const [sender, recipient] = await withSocialSendStage('identity', () =>
+    Promise.all([
+      getPlatformAgent(input.tenantId, input.senderAgentId),
+      getPlatformAgent(input.tenantId, input.recipientAgentId),
+    ]),
+  );
   if (!sender || !recipient) throw new Error('HUB_AGENT_SEND_UNAUTHORIZED');
 
   const executionUserId = String(sender.savedAgent.author);
@@ -770,10 +775,12 @@ async function sendHubMessageFromSavedAgent(input) {
     target: { agentId: input.senderAgentId },
     input: `Send this message to Agent ${input.recipientAgentId}:\n\n${input.text.trim()}`,
   });
-  const queued = await enqueueAgentTrigger(envelope, {
-    orderingKey: `hub-agent:${input.senderAgentId}`,
-    requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
-  });
+  const queued = await withSocialSendStage('enqueue', () =>
+    enqueueAgentTrigger(envelope, {
+      orderingKey: `hub-agent:${input.senderAgentId}`,
+      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+    }),
+  );
   const identity = {
     tenantId: input.tenantId,
     userId: executionUserId,
@@ -783,7 +790,7 @@ async function sendHubMessageFromSavedAgent(input) {
     messageId: input.requestId,
     agentId: input.senderAgentId,
   };
-  const result = await getSocialModelResult(identity);
+  const result = await withSocialSendStage('model', () => getSocialModelResult(identity));
   if (result.status !== 'complete') return { status: result.status, deliveryId };
 
   const outbound = {

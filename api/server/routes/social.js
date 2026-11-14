@@ -4,6 +4,7 @@ const { getTenantId, getUserId, logger } = require('@librechat/data-schemas');
 const {
   createLeafRoomListAccess,
   createSocialHubRouter,
+  SocialSendStageError,
   createHubOidcJwksRouter,
   generateCheckAccess,
   getBrowserOpenIMAddresses,
@@ -267,7 +268,9 @@ agentRouter.post(
         res.status(403).json({ error: 'HUB_AGENT_SEND_UNAUTHORIZED' });
         return;
       }
-      logger.error('[Social] HUB_AGENT_SEND_FAILED');
+      logger.error('[Social] HUB_AGENT_SEND_FAILED', {
+        stage: error instanceof SocialSendStageError ? error.stage : 'other',
+      });
       res.status(503).json({ error: 'HUB_AGENT_SEND_UNAVAILABLE' });
     }
   },
