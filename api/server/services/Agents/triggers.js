@@ -13,6 +13,23 @@ const {
   GenerationJobManager,
 } = require('@librechat/api');
 const methods = require('~/models');
+const { createSocialModelResultReader } = require('./socialTrigger');
+const { createSocialGenerationReader, readSocialModelResult } = require('@librechat/api');
+const { runAsSystem, tenantStorage } = require('@librechat/data-schemas');
+
+const getSocialModelResult = createSocialModelResultReader({
+  createGenerationReader: createSocialGenerationReader,
+  readModelResult: readSocialModelResult,
+  getAdmission: (identity) =>
+    runAsSystem(() =>
+      tenantStorage.run({ tenantId: identity.tenantId, userId: identity.userId }, () =>
+        methods.getSocialFireResult(identity),
+      ),
+    ),
+  getGenerationJob: (streamId) => GenerationJobManager.getJob(streamId),
+  getMessage: ({ user, messageId }) => runAsSystem(() => methods.getMessage({ user, messageId })),
+});
+
 
 const getGenerationAdmissionEvidence = (userId, clientRequestId, streamId, conversationId) =>
   GenerationJobManager.getGenerationAdmissionEvidence(
@@ -105,6 +122,7 @@ module.exports = {
   stopAgentTriggerService,
   dispatchAgentTrigger: service.dispatch,
   enqueueAgentTrigger: service.enqueue,
+  getSocialModelResult,
   getAgentTriggerDelivery: service.getDelivery,
   getAgentTriggerDeliveryStatus: service.getDeliveryStatus,
   getAgentTriggerDeadLetters: service.getDeadLetters,

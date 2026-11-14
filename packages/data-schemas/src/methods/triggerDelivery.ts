@@ -1,3 +1,4 @@
+import { createSocialFireResultReader } from './socialFireResult';
 import { createHash, randomUUID } from 'node:crypto';
 import { backgroundResultMetadata } from 'librechat-data-provider';
 import type { FilterQuery, Model, Types } from 'mongoose';
@@ -546,6 +547,7 @@ export interface AgentTriggerDeliveryMethods {
     recovery?: { required: boolean },
   ) => Promise<boolean>;
   getAgentTriggerDelivery: (deliveryKey: string) => Promise<AgentTriggerDeliveryRecord | null>;
+  getSocialFireResult: ReturnType<typeof createSocialFireResultReader>;
   getAgentTriggerDeliveryStatus: (
     deliveryKey: string,
     user: string | Types.ObjectId,
@@ -4618,6 +4620,8 @@ export function createAgentTriggerDeliveryMethods(
     return true;
   }
 
+  const getSocialFireResult = createSocialFireResultReader(mongoose, Delivery);
+
   async function getAgentTriggerDelivery(
     deliveryKey: string,
   ): Promise<AgentTriggerDeliveryRecord | null> {
@@ -5063,6 +5067,7 @@ export function createAgentTriggerDeliveryMethods(
     retryAgentTriggerDelivery,
     deadLetterAgentTriggerDelivery,
     getAgentTriggerDelivery,
+    getSocialFireResult,
     getAgentTriggerDeliveryStatus,
     getAgentTriggerDeadLetters,
     requeueAgentTriggerDelivery,
