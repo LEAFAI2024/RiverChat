@@ -14,6 +14,7 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1,
 } from '~/types/triggerDelivery';
@@ -109,6 +110,30 @@ function enqueueInput(
     ...overrides,
   };
 }
+
+test('Social agent deliveries are queued and claimed only by capable workers', async () => {
+  await expect(
+    methods.enqueueAgentTriggerDelivery(
+      enqueueInput({ requiredWorkerCapability: 'unknown_worker' }),
+    ),
+  ).rejects.toThrow('unsupported worker capability');
+  const queued = await methods.enqueueAgentTriggerDelivery(
+    enqueueInput({ requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 }),
+  );
+  const options = {
+    workerId: 'worker',
+    claimToken: 'claim',
+    now: START,
+    leaseUntil: new Date(START.getTime() + 60_000),
+  };
+  await expect(methods.claimNextAgentTriggerDelivery(options)).resolves.toBeNull();
+  await expect(
+    methods.claimNextAgentTriggerDelivery({
+      ...options,
+      workerCapabilities: [AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1],
+    }),
+  ).resolves.toMatchObject({ id: queued.delivery.id });
+});
 
 function transientFailure(overrides: Partial<AgentTriggerDeliveryFailure> = {}) {
   return {
