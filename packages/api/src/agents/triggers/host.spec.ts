@@ -296,16 +296,22 @@ describe('createAgentTriggerExecutionHost fire adapter', () => {
 
   it('logs only safe response types for malformed Social starts', async () => {
     const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const fetcher = fetchMock(async () =>
-      response({ status: 'secret', streamId: 42, body: 'private' }),
-    );
+    const fetcher = fetchMock(async () => {
+      const result = response({ status: 'secret', streamId: 42, body: 'private' });
+      Object.defineProperty(result, 'url', {
+        value: 'http://127.0.0.1:33080/base/api/agents/chat/agents?secret=query',
+      });
+      return result;
+    });
     const host = createAgentTriggerExecutionHost(deps(fetcher));
     try {
       await expect(
         host.dispatch(createFireEnvelope(), { requiredWorkerCapability: 'social_agent_hub_v1' }),
       ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
       expect(warn).toHaveBeenCalledWith(
-        '[Social] INVALID_START_RESPONSE media=json jsonObject=true statusType=string conversationIdType=missing streamIdType=number',
+        expect.stringMatching(
+          /^\[Social\] INVALID_START_RESPONSE originClass=loopback:33080 route=agent-chat redirected=false media=json contentLength=missing bodyBytes=\d+ jsonObject=true statusType=string conversationIdType=missing streamIdType=number$/,
+        ),
       );
       expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret|private/);
       warn.mockClear();

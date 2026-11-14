@@ -399,6 +399,51 @@ function parseJson(value: string): unknown {
   }
 }
 
+function responseRouteClass(responseUrl: string): string {
+  if (responseUrl.length === 0) {
+    return 'missing';
+  }
+  try {
+    const pathname = new URL(responseUrl).pathname;
+    if (pathname === '/api/agents/chat/agents' || pathname.endsWith('/api/agents/chat/agents')) {
+      return 'agent-chat';
+    }
+    if (pathname === '/login' || pathname.startsWith('/login/')) {
+      return 'login';
+    }
+    return pathname.startsWith('/api/') ? 'other-api' : 'other';
+  } catch {
+    return 'invalid';
+  }
+}
+
+function responseOriginClass(responseUrl: string): string {
+  if (responseUrl.length === 0) {
+    return 'missing';
+  }
+  try {
+    const hostname = new URL(responseUrl).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (hostname === 'localhost' || hostname === '::1' || /^127(?:\.\d{1,3}){3}$/.test(hostname)) {
+      const port = new URL(responseUrl).port || 'default';
+      return `loopback:${port}`;
+    }
+    return 'other-origin';
+  } catch {
+    return 'invalid';
+  }
+}
+
+function responseContentLength(response: Response): string {
+  const value = response.headers.get('content-length');
+  if (value == null) {
+    return 'missing';
+  }
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    return 'invalid';
+  }
+  return value;
+}
+
 function fetchErrorCode(error: unknown): string | undefined {
   const read = (value: unknown): string | undefined => {
     if (value == null || typeof value !== 'object' || !('code' in value)) {
@@ -871,8 +916,9 @@ async function startRun(
         const object = payload != null && typeof payload === 'object' && !Array.isArray(payload);
         const fieldType = (key: 'status' | 'conversationId' | 'streamId') =>
           object && key in payload ? typeof Reflect.get(payload, key) : 'missing';
+        const bodyBytes = new TextEncoder().encode(boundedBody.text).byteLength;
         logger.warn(
-          `[Social] INVALID_START_RESPONSE media=${media} jsonObject=${object} statusType=${fieldType('status')} conversationIdType=${fieldType('conversationId')} streamIdType=${fieldType('streamId')}`,
+          `[Social] INVALID_START_RESPONSE originClass=${responseOriginClass(response.url)} route=${responseRouteClass(response.url)} redirected=${response.redirected} media=${media} contentLength=${responseContentLength(response)} bodyBytes=${bodyBytes} jsonObject=${object} statusType=${fieldType('status')} conversationIdType=${fieldType('conversationId')} streamIdType=${fieldType('streamId')}`,
         );
       }
       throw executionError(`Agent trigger ${mode} returned an invalid success response`, {
