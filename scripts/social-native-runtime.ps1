@@ -166,13 +166,18 @@ function New-SocialRuntimeEnvironment {
     $settingsWithKeys[$name] = $pem.Replace("`n", '\n')
   }
   Assert-SocialRuntimeEnvironment $settingsWithKeys
-  $stage = Join-Path $PrivateDirectory ('.social-runtime-' + [guid]::NewGuid().ToString('N'))
+  # The launcher creates the file before enabling its Compose env_file entry.
   $created = $false
   try {
-    $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+      $stream = [IO.File]::Open($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    } catch [IO.IOException] {
+      if (Test-Path -LiteralPath $target) { throw 'RUNTIME_SOCIAL_ENV_EXISTS' }
+      throw
+    }
     $created = $true
     try {
-      & $AssertProtectedPath $stage $false
+      & $AssertProtectedPath $target $false
       $lines = @($settingsWithKeys.GetEnumerator() | Sort-Object Key | ForEach-Object {
         "{0}='{1}'" -f $_.Key, $_.Value
       })
@@ -180,12 +185,8 @@ function New-SocialRuntimeEnvironment {
       try { $stream.Write($data, 0, $data.Length); $stream.Flush($true) }
       finally { [Array]::Clear($data, 0, $data.Length) }
     } finally { $stream.Dispose() }
-    try { [IO.File]::Move($stage, $target, $false) }
-    catch [IO.IOException] {
-      if (Test-Path -LiteralPath $target) { throw 'RUNTIME_SOCIAL_ENV_EXISTS' }
-      throw
-    }
-  } finally {
-    if ($created -and [IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
+  } catch {
+    if ($created) { [IO.File]::Delete($target) }
+    throw
   }
 }

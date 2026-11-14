@@ -120,7 +120,7 @@ catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_AUTHORITY_PORT_PUBLISHED')
 
 test('protected Social env setup validates input and never replaces an existing file', () => {
   run(`
-$folder = Join-Path ([IO.Path]::GetTempPath()) ('social-env-test-' + [guid]::NewGuid().ToString('N'))
+$folder = Join-Path ('D:/DXX/M') ('social-env-test-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($folder)
 try {
   $privatePem = Join-Path $folder 'private.pem'
@@ -142,10 +142,10 @@ try {
   catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_PEM_INVALID_SOCIAL_HUB_OIDC_PRIVATE_KEY') { throw } }
   [IO.File]::WriteAllLines($privatePem, @('-----BEGIN PRIVATE KEY-----','AA==','-----END PRIVATE KEY-----'))
   [IO.File]::WriteAllLines($publicPem, @('-----BEGIN PUBLIC KEY-----','AA==','-----END PUBLIC KEY-----'))
-  $rejectStage = { param($path, $directory); if ((Split-Path $path -Leaf) -like '.social-runtime-*') { throw 'ACL_REJECTED' } }
-  try { New-SocialRuntimeEnvironment $folder $privatePem $publicPem $settings $rejectStage; throw 'BAD_ACL_ACCEPTED' }
+  $rejectTarget = { param($path, $directory); if ((Split-Path $path -Leaf) -ceq 'social-runtime.env') { throw 'ACL_REJECTED' } }
+  try { New-SocialRuntimeEnvironment $folder $privatePem $publicPem $settings $rejectTarget; throw 'BAD_ACL_ACCEPTED' }
   catch { if ($_.Exception.Message -cne 'ACL_REJECTED') { throw } }
-  if (@(Get-ChildItem -LiteralPath $folder -Force -Filter '.social-runtime-*').Count) { throw 'STAGE_LEFT_BEHIND' }
+  if (Test-Path -LiteralPath $target) { throw 'INCOMPLETE_ENV_LEFT_BEHIND' }
   & $write
   $content = [IO.File]::ReadAllText($target)
   if (!$content.Contains('-----BEGIN PRIVATE KEY-----\\nAA==\\n-----END PRIVATE KEY-----')) { throw 'INVALID_ENV_FORMAT' }
