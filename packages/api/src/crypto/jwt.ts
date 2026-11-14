@@ -21,11 +21,41 @@ export const generateShortLivedToken = (userId: string, expireIn: string = '5m')
 };
 
 /** Mint the server-only identity used by durable agent trigger admission. */
-export const generateAgentTriggerToken = (userId: string, expireIn: string = '60s'): string => {
-  return jwt.sign({ id: userId, scope: AGENT_TRIGGER_SCOPE }, process.env.JWT_SECRET!, {
-    expiresIn: expireIn,
-    algorithm: 'HS256',
-  });
+export const generateAgentTriggerToken = (
+  userId: string,
+  expireIn: string = '60s',
+  socialAgentId?: string,
+): string => {
+  return jwt.sign(
+    {
+      id: userId,
+      scope: AGENT_TRIGGER_SCOPE,
+      ...(socialAgentId && { social_agent_id: socialAgentId }),
+    },
+    process.env.JWT_SECRET!,
+    {
+      expiresIn: expireIn,
+      algorithm: 'HS256',
+    },
+  );
+};
+
+/** Social admission must come from the signed server-issued trigger token. */
+export const getSocialAgentTriggerId = (req?: AgentTriggerRequest): string | undefined => {
+  if (req?.headers?.['x-lc-agent-trigger'] !== '1') return undefined;
+  const auth = req?.headers?.authorization;
+  if (typeof auth !== 'string' || !auth.startsWith('Bearer ')) return undefined;
+  try {
+    const payload = jwt.verify(auth.slice(7), process.env.JWT_SECRET!, { algorithms: ['HS256'] });
+    return typeof payload === 'object' &&
+      payload.scope === AGENT_TRIGGER_SCOPE &&
+      typeof payload.social_agent_id === 'string' &&
+      payload.social_agent_id.length > 0
+      ? payload.social_agent_id
+      : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
 /** Verify the signed trigger scope together with its explicit transport marker. */

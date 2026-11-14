@@ -1,5 +1,13 @@
 # v0.8.8
 
+FROM golang:1.24.0-alpine AS openim-agent-receiver-build
+RUN apk add --no-cache build-base
+WORKDIR /src
+COPY packages/api/scripts/openim-agent-receiver/go.mod packages/api/scripts/openim-agent-receiver/go.sum ./
+RUN go mod download
+COPY packages/api/scripts/openim-agent-receiver/ ./
+RUN CGO_ENABLED=1 go build -trimpath -tags sqlite_omit_load_extension -o /out/openim-agent-receiver .
+
 # Base node image
 FROM node:24.16.0-alpine AS runtime-base
 
@@ -81,6 +89,7 @@ RUN set -eu; \
     npm cache clean --force
 
 FROM runtime-base AS runtime
+COPY --from=openim-agent-receiver-build /out/openim-agent-receiver /usr/local/bin/openim-agent-receiver
 WORKDIR /app
 COPY --from=build --chown=node:node /app /app
 ARG VITE_LEAF_ENGLISH_ONLY=false

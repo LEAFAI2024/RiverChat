@@ -3,6 +3,7 @@ import {
   generateAgentTriggerToken,
   generateShortLivedToken,
   isAgentTriggerRequest,
+  getSocialAgentTriggerId,
 } from './jwt';
 
 function request(token: string, marker = true) {
@@ -37,6 +38,14 @@ describe('agent trigger identity', () => {
     expect(isAgentTriggerRequest(request(trigger, false))).toBe(false);
     expect(isAgentTriggerRequest(request(ordinary))).toBe(false);
     expect(isAgentTriggerRequest(request('invalid'))).toBe(false);
+  });
+
+  it('reads the signed Social target independently of request input', () => {
+    const trigger = generateAgentTriggerToken('user-1', '60s', 'saved-agent-a');
+    expect(getSocialAgentTriggerId(request(trigger))).toBe('saved-agent-a');
+    expect(getSocialAgentTriggerId(request(trigger, false))).toBeUndefined();
+    expect(getSocialAgentTriggerId(request(generateAgentTriggerToken('user-1')))).toBeUndefined();
+    expect(getSocialAgentTriggerId(request('invalid'))).toBeUndefined();
   });
 
   it('uses the dedicated trigger scope without changing ordinary tokens', () => {

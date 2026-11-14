@@ -2610,3 +2610,10 @@ export function getFilexFileContent(
     headers: { Accept: '*/*' },
   });
 }
+
+export {
+  createSocialAgentOpenIMSession,
+  fetchSocialAgentHubMessage,
+  processSocialAgentHubMessage,
+  sendSocialAgentHubMessage,
+} from './social';

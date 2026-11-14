@@ -13,7 +13,7 @@ export type SocialReplyKey = { tenantId: string; ownerUserId: string; deliveryId
 const keySchema: z.ZodType<SocialReplyKey> = z
   .object({ tenantId: id, ownerUserId: id, deliveryId: id })
   .strict();
-const beginSchema: z.ZodType<SocialReplyKey & { requestHash: string }> = z
+const beginSchema = z
   .object({
     tenantId: id,
     ownerUserId: id,

@@ -23,6 +23,7 @@ const {
   isPreDenialTextSubmission,
   saveAbortedUserMessage,
   isAgentTriggerRequest,
+  getSocialAgentTriggerId,
   exemptAgentTriggerFromIpLimiter,
   captureScheduleFireContext,
   exemptFromUserLimiter: exemptScheduleFromUserLimiter,
@@ -160,8 +161,13 @@ router.use(requireJwtAuth);
 router.use(rejectDisabledLeafGeneration);
 // Capture the short-lived trigger identity immediately after authentication. Downstream
 // middleware reads this stable decision instead of re-verifying an expired token.
-router.use((req, _res, next) => {
-  req._isAgentTrigger = isAgentTriggerRequest(req);
+router.use((req, res, next) => {
+  const socialAgentId = getSocialAgentTriggerId(req);
+  if (socialAgentId && socialAgentId !== req.body?.agent_id) {
+    return res.status(403).json({ code: 'SOCIAL_AGENT_UNAVAILABLE', write_allowed: false });
+  }
+  req._isAgentTrigger = socialAgentId != null || isAgentTriggerRequest(req);
+  req._isSocialAgentTrigger = socialAgentId != null;
   captureScheduleFireContext(req);
   next();
 });

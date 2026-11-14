@@ -1,5 +1,6 @@
 import { AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT } from 'librechat-data-provider';
 import {
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1,
@@ -287,6 +288,9 @@ function createDeliveryStore(
       methods.claimNextAgentTriggerDelivery({
         ...input,
         workerCapabilities: [
+          ...(process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true'
+            ? [AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1]
+            : []),
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1,
@@ -393,7 +397,17 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     },
     mintToken:
       deps.mintToken ??
-      ((principal) => generateAgentTriggerToken(principal.userId, AGENT_TRIGGER_TOKEN_TTL)),
+      ((principal, envelope, context) =>
+        generateAgentTriggerToken(
+          principal.userId,
+          AGENT_TRIGGER_TOKEN_TTL,
+          context.requiredWorkerCapability ===
+            AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 &&
+            context.deliveryClaimToken &&
+            envelope.mode === 'fire'
+            ? envelope.target.agentId
+            : undefined,
+        )),
     ...(deps.fetch != null && { fetch: deps.fetch }),
     ...(deps.getTimezone != null && { getTimezone: deps.getTimezone }),
     ...(deps.prepareContinue != null && {

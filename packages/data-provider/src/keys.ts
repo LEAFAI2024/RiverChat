@@ -185,6 +185,10 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  socialAgentOpenIMSession = 'socialAgentOpenIMSession',
+  socialAgentHubMessage = 'socialAgentHubMessage',
+  socialAgentHubMessageProcess = 'socialAgentHubMessageProcess',
+  socialAgentHubMessageSend = 'socialAgentHubMessageSend',
   filexUpload = 'filexUpload',
   whatsappDeleteMessage = 'whatsappDeleteMessage',
   whatsappDismissFailedSend = 'whatsappDismissFailedSend',

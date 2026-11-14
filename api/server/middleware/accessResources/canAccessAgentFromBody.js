@@ -66,7 +66,22 @@ const checkAgentResourceAccess = (agentId, requiredPermission, req, res, continu
     params: { ...req.params, agent_id: agentId },
   };
 
-  return middleware(tempReq, res, continuation);
+  const continueWithAuthorizedAgent = async () => {
+    if (req._isSocialAgentTrigger !== true) {
+      return continuation();
+    }
+    const agent = tempReq.resourceAccess?.resourceInfo ?? (await resolveAgentIdFromBody(agentId));
+    if (!agent) {
+      return res.status(404).json({
+        error: 'Not Found',
+        message: `${ResourceType.AGENT} not found`,
+      });
+    }
+    req.socialAuthorizedAgentModel = { provider: agent.provider, model: agent.model };
+    return continuation();
+  };
+
+  return middleware(tempReq, res, continueWithAuthorizedAgent);
 };
 
 /**
@@ -188,6 +203,17 @@ const canAccessAgentFromBody = (options) => {
       }
 
       const afterPrimaryCheck = () => addedConvoMiddleware(req, res, next);
+
+      if (
+        req._isSocialAgentTrigger === true &&
+        (req.body.spec != null ||
+          !isAgentsEndpoint(endpoint) ||
+          !agentId ||
+          agentId !== req.body.agent_id ||
+          isEphemeralAgentId(agentId))
+      ) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
 
       if (isEphemeralAgentId(agentId)) {
         return afterPrimaryCheck();

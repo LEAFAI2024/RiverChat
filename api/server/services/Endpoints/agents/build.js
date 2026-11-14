@@ -21,6 +21,9 @@ const buildOptions = (req, endpoint, parsedBody, endpointType) => {
     endpoint,
     model_parameters,
   }).catch((error) => {
+    if (req._isSocialAgentTrigger === true) {
+      throw error;
+    }
     logger.error(`[/agents/:${agent_id}] Error retrieving agent during build options step`, error);
     return undefined;
   });

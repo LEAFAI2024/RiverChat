@@ -85,6 +85,9 @@ const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
 const { initializeAgentTriggerService } = require('./services/Agents/triggers');
+const {
+  startSocialOpenIMAgentReceiversAfterReadiness,
+} = require('./services/socialOpenIMAgentReceivers');
 const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedActionResume');
 const { initializeScheduleEngine, recordExpiredScheduleApproval } = require('./services/Schedules');
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
@@ -611,6 +614,7 @@ const startServer = async () => {
       );
       serverReady = true;
       logger.info('Server readiness checks passing.');
+      startSocialOpenIMAgentReceiversAfterReadiness();
     } catch (initErr) {
       serverReady = false;
       logger.error('Post-listen initialization failed:', initErr);

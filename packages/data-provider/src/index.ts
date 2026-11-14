@@ -147,3 +147,5 @@ export * from './nativeActionSource';
 export * from './workspace';
 export * from './actionConfig';
 export * from './rcAccounts';
+
+export * from './social';

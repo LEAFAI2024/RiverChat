@@ -4,6 +4,7 @@ const {
   resolveModelSpecForEndpoint,
   resolveModelSpecPromptPrefixVariables,
   leafModelSelectionError,
+  enforcedModelSelectionError,
   inspectContent,
   extractChatContent,
   contentFilterBlockResponse,
@@ -60,11 +61,14 @@ function inspectResolvedCurrentUser(req, promptPrefixTemplate) {
 }
 
 async function buildEndpointOption(req, res, next) {
-  const modelFailure = leafModelSelectionError(
-    req.user?.provider,
-    req.config?.modelSpecs,
-    req.body,
-  );
+  const modelFailure =
+    req._isSocialAgentTrigger === true && req.user?.provider === 'leaf'
+      ? enforcedModelSelectionError(
+          req.config?.modelSpecs,
+          req.body,
+          req.socialAuthorizedAgentModel,
+        )
+      : leafModelSelectionError(req.user?.provider, req.config?.modelSpecs, req.body);
   if (modelFailure) {
     return res.status(403).json({
       success: false,
@@ -202,6 +206,9 @@ async function buildEndpointOption(req, res, next) {
     // TODO: use object params
     req.body = req.body || {}; // Express 5: ensure req.body exists
     req.body.endpointOption = await builder(endpoint, parsedBody, endpointType);
+    if (req._isSocialAgentTrigger === true && !(await req.body.endpointOption.agent)) {
+      return res.status(403).json({ code: 'SOCIAL_AGENT_UNAVAILABLE', write_allowed: false });
+    }
 
     const reasoningApplied = await applyRequestReasoningOverride(req, {
       reasoningOverride: req.body.reasoningOverride,

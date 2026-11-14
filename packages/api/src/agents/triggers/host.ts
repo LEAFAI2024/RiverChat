@@ -156,7 +156,11 @@ export interface AgentTriggerExecutionHostDeps {
   /** Trusted root URL for this LibreChat server. */
   getBaseUrl: (options?: { localOnly?: boolean }) => string;
   /** Mint a short-lived token for the envelope's already-authenticated principal. */
-  mintToken: (principal: AgentRunPrincipal, envelope: AgentTriggerEnvelope) => MaybePromise<string>;
+  mintToken: (
+    principal: AgentRunPrincipal,
+    envelope: AgentTriggerEnvelope,
+    context: AgentTriggerDispatchContext,
+  ) => MaybePromise<string>;
   /** Optional user-timezone resolver for dynamic date variables in a new run. */
   getTimezone?: (
     principal: AgentRunPrincipal,
@@ -615,7 +619,7 @@ async function startRun(
     const parentMessageId = resolveParentMessageId(preparation, envelope);
     const [token, resolvedTimezone, baseUrl] = await Promise.all([
       setupValue(
-        () => deps.mintToken(envelope.principal, envelope),
+        () => deps.mintToken(envelope.principal, envelope, context),
         mode,
         scope,
         context.signal,
@@ -979,7 +983,7 @@ async function steer(
   try {
     const [token, baseUrl] = await Promise.all([
       setupValue(
-        () => deps.mintToken(envelope.principal, envelope),
+        () => deps.mintToken(envelope.principal, envelope, context),
         'steer',
         scope,
         context.signal,

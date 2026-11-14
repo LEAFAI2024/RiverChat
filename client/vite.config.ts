@@ -535,6 +535,10 @@ export function sourcemapExclude(opts?: SourcemapExclude): Plugin {
  */
 export function copyPublicAssets(): Plugin {
   const publicDir = path.resolve(import.meta.dirname, 'public');
+  const openIMAssets = path.resolve(
+    path.dirname(require.resolve('@openim/wasm-client-sdk')),
+    '../assets',
+  );
   const fontsDir = path.resolve(import.meta.dirname, '../packages/client/src/theme/fonts');
   let outDir = path.resolve(import.meta.dirname, 'dist');
   return {
@@ -550,6 +554,13 @@ export function copyPublicAssets(): Plugin {
       await fs.promises.copyFile(
         path.join(publicDir, 'robots.txt'),
         path.join(outDir, 'robots.txt'),
+      );
+      const openIMOut = path.join(outDir, 'assets', 'openim');
+      await fs.promises.mkdir(openIMOut, { recursive: true });
+      await Promise.all(
+        ['openIM.wasm', 'sql-wasm.wasm', 'wasm_exec.js'].map((name) =>
+          fs.promises.copyFile(path.join(openIMAssets, name), path.join(openIMOut, name)),
+        ),
       );
       const licences = (await fs.promises.readdir(fontsDir)).filter((name) =>
         name.endsWith('.txt'),

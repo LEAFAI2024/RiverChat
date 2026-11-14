@@ -67,6 +67,11 @@ const loadProjectsView = () =>
     Component: m.ProjectsView,
   }));
 
+const loadSocialAgentInbox = () =>
+  importWithRecovery(() => import('~/components/Social/AgentInbox')).then((m) => ({
+    Component: m.default,
+  }));
+
 const loadProjectWorkspace = () =>
   importWithRecovery(() => import('~/components/Projects')).then((m) => ({
     Component: m.ProjectWorkspace,
@@ -166,6 +171,10 @@ export const router = createBrowserRouter(
                 {
                   path: 'c',
                   element: <Navigate to="/c/new" replace={true} />,
+                },
+                {
+                  path: 'social/agent-inbox',
+                  lazy: loadSocialAgentInbox,
                 },
                 {
                   path: 'workspace',

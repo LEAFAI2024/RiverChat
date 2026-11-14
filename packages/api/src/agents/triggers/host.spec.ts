@@ -181,7 +181,7 @@ describe('createAgentTriggerExecutionHost fire adapter', () => {
       files: [{ file_id: 'file-1' }],
       timezone: 'Europe/Paris',
     });
-    expect(mintToken).toHaveBeenCalledWith(envelope.principal, envelope);
+    expect(mintToken).toHaveBeenCalledWith(envelope.principal, envelope, { idempotencyKey });
   });
 
   it('reuses the same generation identity when an ambiguous delivery is retried', async () => {
@@ -1112,7 +1112,7 @@ describe('createAgentTriggerExecutionHost steer adapter', () => {
       preempt: true,
       generationProtocolVersion: 2,
     });
-    expect(mintToken).toHaveBeenCalledWith(envelope.principal, envelope);
+    expect(mintToken).toHaveBeenCalledWith(envelope.principal, envelope, { idempotencyKey });
   });
 
   it('surfaces temporary steer backpressure as a retryable definite rejection', async () => {

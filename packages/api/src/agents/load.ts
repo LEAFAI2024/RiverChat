@@ -34,6 +34,13 @@ import { getCustomEndpointConfig } from '~/app/config';
 const { mcp_all, mcp_delimiter } = Constants;
 type ModelParametersWithPromptPrefix = AgentModelParameters & { promptPrefix?: string | null };
 
+class SocialAgentModelChangedError extends Error {
+  readonly code = 'SOCIAL_AGENT_MODEL_CHANGED';
+  constructor() {
+    super('Social Agent model changed');
+  }
+}
+
 export interface LoadAgentDeps {
   /** Resolves the agent without its `versions` history; `version` carries the count. */
   getAgent: (searchParameter: {
@@ -58,6 +65,8 @@ export interface LoadAgentParams {
   req: {
     user?: { id?: string; role?: string };
     config?: AppConfig;
+    _isSocialAgentTrigger?: boolean;
+    socialAuthorizedAgentModel?: { provider?: string; model?: string | null };
     body?: {
       promptPrefix?: string;
       ephemeralAgent?: TEphemeralAgent;
@@ -247,12 +256,28 @@ export async function loadAgent(
     return null;
   }
   if (isEphemeralAgentId(agent_id)) {
+    if (req._isSocialAgentTrigger === true) {
+      throw new SocialAgentModelChangedError();
+    }
     return loadEphemeralAgent({ req, spec, endpoint, model_parameters }, deps);
   }
   const agent = await deps.getAgent({ id: agent_id });
 
   if (!agent) {
     return null;
+  }
+
+  if (req._isSocialAgentTrigger === true) {
+    const authorized = req.socialAuthorizedAgentModel;
+    if (
+      !authorized?.provider ||
+      !authorized.model ||
+      typeof agent.provider !== 'string' ||
+      agent.provider.toLowerCase() !== authorized.provider.toLowerCase() ||
+      agent.model !== authorized.model
+    ) {
+      throw new SocialAgentModelChangedError();
+    }
   }
 
   agent.version ??= agent.versions?.length ?? 0;
