@@ -1,0 +1,498 @@
+import { Readable } from 'node:stream';
+import { createHash } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
+import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
+
+export type OpenIMAgentSession = {
+  tenantId: string;
+  agentId: string;
+  userID: string;
+  token: string;
+  apiAddr: string;
+  wsAddr: string;
+};
+
+type ReceiverEvent = {
+  type: string;
+  [key: string]: unknown;
+};
+
+type PointerEvent = {
+  type: 'openim.pointer.received';
+  delivery: 'online' | 'offline';
+  openIMUserId: string;
+  clientMsgID: string;
+  serverMsgID: string;
+  pointer: {
+    schemaVersion: 2;
+    hubConversationId: string;
+    hubMessageId: string;
+  };
+};
+
+type AgentState = {
+  agentId: string;
+  child?: ChildProcessWithoutNullStreams;
+  ready: boolean;
+  started: boolean;
+  restarting?: Promise<void>;
+  queue: Promise<void>;
+  completed: Set<string>;
+};
+
+type SpawnReceiver = (
+  command: string,
+  args: string[],
+  options: SpawnOptions,
+) => ChildProcessWithoutNullStreams;
+
+const validText = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.trim() === value;
+
+function parsePointerEvent(value: ReceiverEvent, agentId: string): PointerEvent | null {
+  if (
+    value.type !== 'openim.pointer.received' ||
+    value.openIMUserId !== agentId ||
+    (value.delivery !== 'online' && value.delivery !== 'offline') ||
+    (!validText(value.clientMsgID) && !validText(value.serverMsgID)) ||
+    typeof value.pointer !== 'object' ||
+    value.pointer === null ||
+    Array.isArray(value.pointer)
+  )
+    return null;
+  const pointer = value.pointer as Record<string, unknown>;
+  if (
+    pointer.schemaVersion !== 2 ||
+    !validText(pointer.hubConversationId) ||
+    !validText(pointer.hubMessageId)
+  )
+    return null;
+  return value as unknown as PointerEvent;
+}
+
+/** Runs one OpenIM Go client per saved Agent and forwards pointer-only events to RiverChat. */
+export function createOpenIMAgentReceiverSupervisor(input: {
+  tenantId: string;
+  agentIds: string[];
+  binaryPath: string;
+  dataDirectory: string;
+  getSession: (selector: { tenantId: string; agentId: string }) => Promise<OpenIMAgentSession>;
+  processPointer: (
+    selector: { tenantId: string; agentId: string },
+    hubMessageId: string,
+  ) => Promise<unknown>;
+  spawn: SpawnReceiver;
+  onError: (code: string) => void;
+  startupTimeoutMs?: number;
+  shutdownTimeoutMs?: number;
+  restartDelayMs?: number;
+  processRetryDelayMs?: number;
+}) {
+  const agentIds = [...new Set(input.agentIds)];
+  const startupTimeoutMs = input.startupTimeoutMs ?? 35_000;
+  const shutdownTimeoutMs = input.shutdownTimeoutMs ?? 5_000;
+  const restartDelayMs = input.restartDelayMs ?? 1_000;
+  const processRetryDelayMs = input.processRetryDelayMs ?? 3_000;
+  if (
+    !validText(input.tenantId) ||
+    agentIds.length === 0 ||
+    agentIds.length !== input.agentIds.length ||
+    !agentIds.every(validText) ||
+    !validText(input.binaryPath) ||
+    !validText(input.dataDirectory) ||
+    !Number.isSafeInteger(startupTimeoutMs) ||
+    startupTimeoutMs < 1 ||
+    !Number.isSafeInteger(shutdownTimeoutMs) ||
+    shutdownTimeoutMs < 1 ||
+    !Number.isSafeInteger(restartDelayMs) ||
+    restartDelayMs < 1 ||
+    !Number.isSafeInteger(processRetryDelayMs) ||
+    processRetryDelayMs < 1
+  )
+    throw new Error('OPENIM_AGENT_RECEIVER_INVALID_CONFIG');
+
+  const states = new Map<string, AgentState>(
+    agentIds.map((agentId) => [
+      agentId,
+      { agentId, ready: false, started: false, queue: Promise.resolve(), completed: new Set() },
+    ]),
+  );
+  const pendingEvents: Array<{ agentId: string; event: PointerEvent }> = [];
+  const inFlight = new Map<string, Promise<void>>();
+  const restartTimers = new Set<ReturnType<typeof setTimeout>>();
+  const processTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const processAttempts = new Map<string, number>();
+  let running = false;
+  let stopping = false;
+
+  const allReady = (): boolean => running && [...states.values()].every((state) => state.ready);
+  const eventKey = (agentId: string, messageId: string) =>
+    JSON.stringify([input.tenantId, agentId, messageId]);
+
+  async function processEvent(agentId: string, event: PointerEvent) {
+    if (!allReady()) {
+      if (pendingEvents.length < 1_000) pendingEvents.push({ agentId, event });
+      else input.onError('OPENIM_AGENT_RECEIVER_PENDING_LIMIT');
+      return;
+    }
+    const state = states.get(agentId);
+    if (!state || !state.ready || event.openIMUserId !== agentId) return;
+    const messageId = event.pointer.hubMessageId;
+    const key = eventKey(agentId, messageId);
+    if (state.completed.has(key) || processTimers.has(key)) return;
+    const existing = inFlight.get(key);
+    if (existing) return existing;
+
+    const work: Promise<void> = state.queue.then(async (): Promise<void> => {
+      if (state.completed.has(key)) return;
+      const result = await input.processPointer(
+        { tenantId: input.tenantId, agentId },
+        event.pointer.hubMessageId,
+      );
+      if (result && typeof result === 'object' && !Array.isArray(result)) {
+        const outcome = result as {
+          status?: unknown;
+          connectorReceipt?: unknown;
+          replyStatus?: unknown;
+        };
+        if (outcome.status === 'failed') {
+          input.onError('OPENIM_AGENT_RECEIVER_PROCESS_FAILED');
+          return;
+        }
+        if (outcome.replyStatus === 'unknown') {
+          input.onError('OPENIM_AGENT_RECEIVER_REPLY_UNCONFIRMED');
+        }
+        if (
+          outcome.status === 'pending' ||
+          outcome.status === 'unknown' ||
+          outcome.connectorReceipt === 'unconfirmed'
+        ) {
+          if (outcome.status === 'unknown' && !processAttempts.has(key)) {
+            input.onError('OPENIM_AGENT_RECEIVER_PROCESS_UNCONFIRMED');
+          }
+          const attempts = (processAttempts.get(key) ?? 0) + 1;
+          processAttempts.set(key, attempts);
+          if (attempts >= 600) {
+            processAttempts.delete(key);
+            input.onError('OPENIM_AGENT_RECEIVER_PROCESS_TIMEOUT');
+            return;
+          }
+          if (running && !stopping) {
+            const timer = setTimeout(() => {
+              processTimers.delete(key);
+              void processEvent(agentId, event);
+            }, processRetryDelayMs);
+            processTimers.set(key, timer);
+          }
+          return;
+        }
+      }
+      processAttempts.delete(key);
+      state.completed.add(key);
+      if (state.completed.size > 10_000) {
+        const oldest = state.completed.values().next().value;
+        if (oldest) state.completed.delete(oldest);
+      }
+    });
+    inFlight.set(key, work);
+    state.queue = work.catch(() => {});
+    try {
+      await work;
+    } catch {
+      input.onError('OPENIM_AGENT_RECEIVER_PROCESS_FAILED');
+    } finally {
+      inFlight.delete(key);
+    }
+  }
+
+  function flushPending() {
+    if (!allReady()) return;
+    const pending = pendingEvents.splice(0);
+    for (const item of pending) void processEvent(item.agentId, item.event);
+  }
+
+  function stopChild(state: AgentState): Promise<void> {
+    const child = state.child;
+    state.ready = false;
+    if (!child || child.exitCode !== null) {
+      state.child = undefined;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        resolve();
+      }, shutdownTimeoutMs);
+      child.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.kill('SIGTERM');
+    }).finally(() => {
+      if (state.child === child) state.child = undefined;
+    });
+  }
+
+  async function launch(state: AgentState): Promise<void> {
+    const session = await input.getSession({ tenantId: input.tenantId, agentId: state.agentId });
+    if (
+      session.tenantId !== input.tenantId ||
+      session.agentId !== state.agentId ||
+      session.userID !== state.agentId ||
+      !validText(session.token) ||
+      !validText(session.apiAddr) ||
+      !validText(session.wsAddr)
+    )
+      throw new Error('OPENIM_AGENT_RECEIVER_SESSION_UNCONFIRMED');
+
+    const dataPath = createHash('sha256').update(state.agentId).digest('hex');
+    const dataDir = `${input.dataDirectory.replace(/[\\/]+$/, '')}/${dataPath}`;
+    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    const child = input.spawn(input.binaryPath, [], {
+      stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    state.child = child;
+    let settled = false;
+    let resolveReady!: () => void;
+    let rejectReady!: (error: Error) => void;
+    const ready = new Promise<void>((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+    const timeout = setTimeout(
+      () => rejectReady(new Error('OPENIM_AGENT_RECEIVER_START_TIMEOUT')),
+      startupTimeoutMs,
+    );
+    const protocol = child.stdio[3];
+    if (!(protocol instanceof Readable)) {
+      void stopChild(state);
+      throw new Error('OPENIM_AGENT_RECEIVER_PROTOCOL_PIPE_MISSING');
+    }
+    child.stdout.on('data', () => undefined);
+    const output = createInterface({ input: protocol });
+    let lastStage = '';
+    let stderrTail = '';
+    let sawSDKPanic = false;
+    let sdkPanicCode = 'OPENIM_AGENT_RECEIVER_SDK_PANIC';
+    let stderrLineBuffer = '';
+    output.on('line', (line) => {
+      let event: ReceiverEvent;
+      try {
+        const parsed: unknown = JSON.parse(line);
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return;
+        event = parsed as ReceiverEvent;
+      } catch {
+        input.onError('OPENIM_AGENT_RECEIVER_INVALID_OUTPUT');
+        return;
+      }
+      if (event.type === 'receiver.ready') {
+        if (event.userId !== state.agentId) {
+          rejectReady(new Error('OPENIM_AGENT_RECEIVER_IDENTITY_MISMATCH'));
+          return;
+        }
+        state.ready = true;
+        state.started = true;
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeout);
+          resolveReady();
+        }
+        flushPending();
+        return;
+      }
+      if (event.type === 'receiver.stage') {
+        const stages = new Set([
+          'awaiting_start_command',
+          'preparing_data_directory',
+          'initializing_sdk',
+          'logging_in',
+          'waiting_for_websocket',
+          'reporting_ready',
+        ]);
+        if (typeof event.stage === 'string' && stages.has(event.stage)) lastStage = event.stage;
+        return;
+      }
+      if (event.type === 'receiver.failed') {
+        const failureCodes = new Set([
+          'OPENIM_RECEIVER_INPUT_FAILED',
+          'OPENIM_RECEIVER_DATA_DIRECTORY_FAILED',
+          'OPENIM_RECEIVER_SDK_INIT_FAILED',
+          'OPENIM_RECEIVER_LOGIN_FAILED',
+          'OPENIM_RECEIVER_WEBSOCKET_FAILED',
+          'OPENIM_RECEIVER_WEBSOCKET_TIMEOUT',
+          'OPENIM_RECEIVER_LOGOUT_FAILED',
+          'OPENIM_RECEIVER_FAILED',
+        ]);
+        const code = typeof event.code === 'string' ? event.code : '';
+        if (!failureCodes.has(code)) {
+          rejectReady(new Error('OPENIM_AGENT_RECEIVER_INVALID_FAILURE'));
+          return;
+        }
+        input.onError(code);
+        rejectReady(new Error(code));
+        return;
+      }
+      if (event.type === 'openim.token_expired' || event.type === 'openim.token_invalid') {
+        if (!state.ready && !settled) {
+          const code =
+            event.type === 'openim.token_expired'
+              ? 'OPENIM_AGENT_RECEIVER_TOKEN_EXPIRED_BEFORE_READY'
+              : 'OPENIM_AGENT_RECEIVER_TOKEN_INVALID_BEFORE_READY';
+          settled = true;
+          clearTimeout(timeout);
+          input.onError(code);
+          rejectReady(new Error(code));
+          return;
+        }
+        if (running && !stopping) void restart(state);
+        return;
+      }
+      const pointer = parsePointerEvent(event, state.agentId);
+      if (pointer) void processEvent(state.agentId, pointer);
+    });
+    child.stderr.on('data', (chunk: Buffer | string) => {
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      const diagnostic = stderrTail + text;
+      if (/(?:panic:|fatal error:)/i.test(diagnostic)) {
+        sawSDKPanic = true;
+        if (
+          /panic:\s*runtime error: invalid memory address or nil pointer dereference/i.test(
+            diagnostic,
+          )
+        ) {
+          sdkPanicCode = 'OPENIM_AGENT_RECEIVER_SDK_PANIC_NIL_DEREFERENCE';
+        } else if (/panic:\s*runtime error: index out of range/i.test(diagnostic)) {
+          sdkPanicCode = 'OPENIM_AGENT_RECEIVER_SDK_PANIC_INDEX_RANGE';
+        } else if (/panic:\s*runtime error: slice bounds out of range/i.test(diagnostic)) {
+          sdkPanicCode = 'OPENIM_AGENT_RECEIVER_SDK_PANIC_SLICE_BOUNDS';
+        } else if (
+          /panic:\s*concurrent map (?:read and write|iteration and map write)/i.test(diagnostic)
+        ) {
+          sdkPanicCode = 'OPENIM_AGENT_RECEIVER_SDK_PANIC_CONCURRENT_MAP';
+        }
+      }
+      stderrTail = diagnostic.slice(-32);
+
+      const lines = (stderrLineBuffer + text).split(/\r?\n/);
+      stderrLineBuffer = lines.pop()?.slice(-2048) ?? '';
+      if (sawSDKPanic && sdkPanicCode === 'OPENIM_AGENT_RECEIVER_SDK_PANIC') {
+        for (const line of [...lines, stderrLineBuffer]) {
+          const match = line.match(
+            /[\\/]openim-sdk-core[^\\/]*(?:[\\/][^\\/]+)*[\\/]([^\\/]+)\.go:(\d+)/i,
+          );
+          if (
+            match?.[1] &&
+            match[2] &&
+            /^[A-Za-z0-9_-]{1,48}$/.test(match[1]) &&
+            /^\d{1,6}$/.test(match[2])
+          ) {
+            sdkPanicCode = `OPENIM_AGENT_RECEIVER_SDK_PANIC_IN_${match[1].replace(/[^A-Za-z0-9]/g, '').toUpperCase()}_LINE_${match[2]}`;
+            break;
+          }
+        }
+      }
+    });
+    child.once('error', () => {
+      if (!settled) rejectReady(new Error('OPENIM_AGENT_RECEIVER_SPAWN_FAILED'));
+      else input.onError('OPENIM_AGENT_RECEIVER_CHILD_FAILED');
+    });
+    child.once('exit', () => {
+      state.ready = false;
+    });
+    child.once('close', () => {
+      state.ready = false;
+      output.close();
+      if (!settled) {
+        const stageError: Record<string, string> = {
+          initializing_sdk: 'OPENIM_AGENT_RECEIVER_EXITED_DURING_SDK_INIT',
+          logging_in: 'OPENIM_AGENT_RECEIVER_EXITED_DURING_LOGIN',
+          waiting_for_websocket: 'OPENIM_AGENT_RECEIVER_EXITED_DURING_WEBSOCKET',
+          reporting_ready: 'OPENIM_AGENT_RECEIVER_EXITED_REPORTING_READY',
+        };
+        const code = sawSDKPanic
+          ? sdkPanicCode
+          : (stageError[lastStage] ?? 'OPENIM_AGENT_RECEIVER_EXITED_BEFORE_READY');
+        input.onError(code);
+        rejectReady(new Error(code));
+      }
+      if (running && !stopping && state.started) scheduleRestart(state);
+    });
+    child.stdin.on('error', () => {
+      if (!settled) rejectReady(new Error('OPENIM_AGENT_RECEIVER_START_FAILED'));
+      else input.onError('OPENIM_AGENT_RECEIVER_CHILD_FAILED');
+    });
+    child.stdin.write(
+      `${JSON.stringify({
+        type: 'start',
+        userID: session.userID,
+        token: session.token,
+        apiAddr: session.apiAddr,
+        wsAddr: session.wsAddr,
+        dataDir,
+      })}\n`,
+    );
+    try {
+      await ready;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function restart(state: AgentState): Promise<void> {
+    if (!running || stopping || state.restarting) return state.restarting;
+    state.ready = false;
+    state.restarting = (async () => {
+      await stopChild(state);
+      await new Promise((resolve) => setTimeout(resolve, restartDelayMs));
+      if (running && !stopping) await launch(state);
+      flushPending();
+    })()
+      .catch(() => input.onError('OPENIM_AGENT_RECEIVER_RESTART_FAILED'))
+      .finally(() => {
+        state.restarting = undefined;
+      });
+    return state.restarting;
+  }
+
+  function scheduleRestart(state: AgentState) {
+    if (!running || stopping || state.restarting) return;
+    const timer = setTimeout(() => {
+      restartTimers.delete(timer);
+      void restart(state);
+    }, restartDelayMs);
+    restartTimers.add(timer);
+  }
+
+  return {
+    async start(): Promise<void> {
+      if (running) return;
+      running = true;
+      stopping = false;
+      try {
+        await Promise.all([...states.values()].map((state) => launch(state)));
+        flushPending();
+      } catch (error) {
+        running = false;
+        stopping = true;
+        await Promise.all([...states.values()].map((state) => stopChild(state)));
+        stopping = false;
+        throw error;
+      }
+    },
+    async stop(): Promise<void> {
+      running = false;
+      stopping = true;
+      for (const timer of restartTimers) clearTimeout(timer);
+      restartTimers.clear();
+      for (const timer of processTimers.values()) clearTimeout(timer);
+      processTimers.clear();
+      processAttempts.clear();
+      pendingEvents.length = 0;
+      await Promise.all([...states.values()].map((state) => stopChild(state)));
+      stopping = false;
+    },
+    isReady: (): boolean => allReady(),
+  };
+}

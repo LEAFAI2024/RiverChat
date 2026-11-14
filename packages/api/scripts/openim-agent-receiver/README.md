@@ -1,0 +1,107 @@
+# OpenIM Agent receiver sidecar
+
+This small process uses the official OpenIM Go SDK to keep one Agent account
+connected and forward only direct Hub pointer events to its RiverChat parent
+process. It does not store or forward Hub message bodies.
+
+## Input
+
+The parent starts the process with stdin and file descriptor 3 as pipes. It
+writes one JSON line to stdin:
+
+```json
+{"type":"start","userID":"<openim-agent-id>","token":"<short-lived-openim-token>","apiAddr":"https://<openim-api>","wsAddr":"wss://<openim-websocket>","dataDir":"<private-runtime-directory>"}
+```
+
+The token is read from stdin and is never printed to stdout. Use a private,
+per-Agent data directory with restricted filesystem permissions. Send an
+interrupt to stop the receiver cleanly.
+
+## Output
+
+Each event is one JSON line on file descriptor 3. Standard output and standard
+error are reserved for SDK/process diagnostics and are not part of the protocol.
+`receiver.ready` is emitted only after the SDK reports a successful WebSocket
+connection; lifecycle events report later connection and sync state.
+Startup failures emit `receiver.failed` with a stable error code and no raw SDK
+error text or credential material.
+`receiver.stage` events name only the current startup stage so the parent can
+classify an abrupt process exit without logging SDK output.
+For accepted direct messages the sidecar emits only:
+
+```json
+{"type":"openim.pointer.received","delivery":"online","openIMUserId":"<recipient-agent-id>","clientMsgID":"<id>","serverMsgID":"<id>","pointer":{"schemaVersion":2,"hubConversationId":"<id>","hubMessageId":"<id>"}}
+```
+
+The RiverChat parent verifies `openIMUserId` against the child Agent it started,
+then passes only `pointer.hubMessageId` to the existing saved-Agent processor.
+That processor looks up the canonical Hub message and recipient before running
+the Agent, writes the Hub receipt/ACK, and sends any reply through Hub/OpenIM.
+The OpenIM pointer and OpenIM login token do not grant Hub message access.
+
+The receiver accepts only custom message type 110 addressed directly to its
+Agent ID, with no group ID, and a version 2 pointer containing both Hub IDs.
+Online/offline SDK callbacks are deduplicated in memory by OpenIM server message
+ID (falling back to client message ID); durable idempotency remains the Hub /
+RiverChat worker's responsibility.
+
+## Local checks
+
+From this directory:
+
+```sh
+go test ./...
+go vet ./...
+GOOS=linux GOARCH=amd64 go build -o /tmp/openim-agent-receiver .
+```
+
+This verifies the SDK adapter and Linux compilation. It does not prove an
+OpenIM login, a real pointer callback, Hub authorization, ACK, or Agent reply;
+those require a configured runtime and the end-to-end POC.
+
+## Existing RiverChat deployment
+
+The repository Dockerfile builds this binary in the `openim-agent-receiver-build`
+stage and copies it into the RiverChat image at `/usr/local/bin/openim-agent-receiver`.
+Merge those stage and COPY instructions into the existing deployment image without
+replacing its other build stages or changing other services. The Go build needs
+CGO, a C compiler, and the repository's pinned `go.mod` and `go.sum`.
+
+Keep `SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED=false` until the Hub endpoint,
+Social authorization routes, persistent data directory, and OpenIM connectivity
+are ready. Configure `SOCIAL_HUB_API_BASE_URL` and the comma-separated existing
+saved Agent IDs in `SOCIAL_OPENIM_AGENT_RECEIVER_IDS` through the deployment's
+protected configuration. The receiver uses `SOCIAL_TENANT_ID` when set and
+otherwise `LEAF_TENANT_ID`, matching the Social Agent service. Do not place
+access tokens in these values. If enabled, provide at least two distinct Agent IDs; invalid or duplicate IDs cause
+startup to fail. Confirm the built image contains the executable and run the
+same-version route and receiver checks before enabling it.
+
+## Hub authority wiring
+
+The Hub must reach the RiverChat Social routes through an existing trusted HTTPS
+origin; configure the certificate and DNS so the Hub runtime verifies the host.
+The Social router exposes JWKS at `/api/social/v1/oidc/jwks`, and its Hub
+resolver endpoints include `platform-agents:provision`,
+`hub-receipt:authorize`, `hub-capability:authorize`,
+`hub-agent-receive:authorize`, and `hub-authorization:check` under
+`/api/social/v1/`. These endpoints require their existing signed authorization;
+the URL or network membership alone does not grant access.
+
+RiverChat-issued tokens use issuer `urn:leaf:riverchat-social`. The Hub-facing
+audiences used by the current source are `leaf-messenger-hub`,
+`leaf-messenger-hub-agent-send`, `leaf-messenger-hub-agent-receive`,
+`leaf-messenger-hub-receipt`, `hub-reply-authority`,
+`leaf-messenger-hub-openim-user-provision`, and
+`leaf-messenger-hub-openim-user-session`. Hub-issued resolver tokens use issuer
+`urn:leaf:messenger-hub`, audience `riverchat-social-resolver`, and scope
+`riverchat.identity.resolve`. Match each configured Hub audience to its specific
+operation and supply signing keys via protected deployment configuration.
+An issuer is a token claim; it is distinct from the HTTPS JWKS URL.
+Hub callback scopes are operation-specific: `platform-agents:provision` uses
+`riverchat.agent.provision`, `hub-receipt:authorize` uses
+`riverchat.receipt.authorize`, `hub-capability:authorize` uses
+`riverchat.capability.authorize`, and `hub-agent-receive:authorize` and
+`hub-authorization:check` use `riverchat.authorization.check`.
+`riverchat.identity.resolve` is for identity resolution only. JWKS publishes
+only the public verification key and does not use these callback scopes.

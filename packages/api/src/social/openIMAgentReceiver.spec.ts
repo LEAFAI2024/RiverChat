@@ -1,0 +1,432 @@
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { PassThrough } from 'node:stream';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createOpenIMAgentReceiverSupervisor } from './openIMAgentReceiver';
+
+class FakeChild extends EventEmitter {
+  stdin = new PassThrough();
+  stdout = new PassThrough();
+  stderr = new PassThrough();
+  protocol = new PassThrough();
+  stdio = [this.stdin, this.stdout, this.stderr, this.protocol];
+  exitCode: number | null = null;
+  input = '';
+
+  constructor() {
+    super();
+    this.stdin.on('data', (chunk) => {
+      this.input += chunk.toString();
+    });
+  }
+
+  emitLine(value: unknown) {
+    this.protocol.write(`${JSON.stringify(value)}\n`);
+  }
+
+  kill(signal = 'SIGTERM') {
+    this.exitCode = signal === 'SIGKILL' ? 137 : 0;
+    setImmediate(() => {
+      this.emit('exit', this.exitCode, signal);
+      this.emit('close', this.exitCode, signal);
+    });
+    return true;
+  }
+}
+
+const agents = ['agent-a', 'agent-b'];
+const pointer = {
+  schemaVersion: 2 as const,
+  hubConversationId: 'conversation-a-b',
+  hubMessageId: 'message-a-b',
+};
+const event = (openIMUserId: string, hubMessageId = pointer.hubMessageId) => ({
+  type: 'openim.pointer.received',
+  delivery: 'online',
+  openIMUserId,
+  clientMsgID: `client-${hubMessageId}`,
+  serverMsgID: `server-${hubMessageId}`,
+  pointer: { ...pointer, hubMessageId },
+});
+
+const waitFor = async (condition: () => boolean) => {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('receiver test setup timed out');
+};
+
+describe('createOpenIMAgentReceiverSupervisor', () => {
+  let dataDirectory: string;
+
+  beforeEach(async () => {
+    dataDirectory = await mkdtemp(path.join(tmpdir(), 'openim-agent-receiver-'));
+  });
+
+  afterEach(async () => {
+    await rm(dataDirectory, { recursive: true, force: true });
+  });
+
+  it('waits for both Agent receivers before processing and forwards pointer metadata only', async () => {
+    const children: FakeChild[] = [];
+    const onError = jest.fn();
+    const processPointer = jest.fn().mockResolvedValue({ response: 'private model output' });
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: agents,
+      binaryPath: '/bin/openim-agent-receiver',
+      dataDirectory,
+      getSession: async ({ agentId }) => ({
+        tenantId: 'tenant-1',
+        agentId,
+        userID: agentId,
+        token: `private-${agentId}`,
+        apiAddr: 'http://openim-server:10002',
+        wsAddr: 'ws://openim-server:10001',
+      }),
+      processPointer,
+      spawn: (() => {
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+      onError,
+      startupTimeoutMs: 1_000,
+    });
+
+    const starting = supervisor.start();
+    await Promise.race([
+      waitFor(() => children.length === 2),
+      starting.catch((error) => {
+        throw error;
+      }),
+    ]);
+    expect(children).toHaveLength(2);
+    const childByAgent = new Map(
+      children.map((child) => {
+        const command = JSON.parse(child.input) as { userID: string; token: string };
+        return [command.userID, child] as const;
+      }),
+    );
+    const childA = childByAgent.get('agent-a');
+    const childB = childByAgent.get('agent-b');
+    expect(childA?.input).toContain('private-agent-a');
+    expect(childB?.input).toContain('private-agent-b');
+    childA?.stdout.write('OpenIM SDK diagnostic output is not protocol data\n');
+    childA?.emitLine({ type: 'receiver.ready', userId: 'agent-a' });
+    childA?.emitLine(event('agent-a'));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(supervisor.isReady()).toBe(false);
+    expect(processPointer).not.toHaveBeenCalled();
+
+    childB?.emitLine({ type: 'receiver.ready', userId: 'agent-b' });
+    await starting;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(supervisor.isReady()).toBe(true);
+    expect(processPointer).toHaveBeenCalledTimes(1);
+    expect(processPointer).toHaveBeenCalledWith(
+      { tenantId: 'tenant-1', agentId: 'agent-a' },
+      pointer.hubMessageId,
+    );
+    expect(onError).not.toHaveBeenCalledWith('OPENIM_AGENT_RECEIVER_INVALID_OUTPUT');
+    await supervisor.stop();
+  });
+
+  it('drops a recipient mismatch and deduplicates a message while it is processing', async () => {
+    const children: FakeChild[] = [];
+    let finishProcessing!: () => void;
+    const processPointer = jest.fn(
+      () => new Promise<void>((resolve) => (finishProcessing = resolve)),
+    );
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: ['agent-b'],
+      binaryPath: '/bin/openim-agent-receiver',
+      dataDirectory,
+      getSession: async ({ agentId }) => ({
+        tenantId: 'tenant-1',
+        agentId,
+        userID: agentId,
+        token: 'private-agent-b',
+        apiAddr: 'http://openim-server:10002',
+        wsAddr: 'ws://openim-server:10001',
+      }),
+      processPointer,
+      spawn: (() => {
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+      onError: jest.fn(),
+      startupTimeoutMs: 1_000,
+    });
+
+    const starting = supervisor.start();
+    await Promise.race([
+      waitFor(() => children.length === 1),
+      starting.then(() => {
+        throw new Error('receiver became ready before test attached child listeners');
+      }),
+      starting.catch((error) => {
+        throw error;
+      }),
+    ]);
+    children[0].emitLine({ type: 'receiver.ready', userId: 'agent-b' });
+    await starting;
+    children[0].emitLine(event('agent-a'));
+    children[0].emitLine(event('agent-b'));
+    children[0].emitLine(event('agent-b'));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(processPointer).toHaveBeenCalledTimes(1);
+    expect(processPointer).toHaveBeenCalledWith(
+      { tenantId: 'tenant-1', agentId: 'agent-b' },
+      pointer.hubMessageId,
+    );
+    finishProcessing();
+    await new Promise((resolve) => setImmediate(resolve));
+    children[0].emitLine(event('agent-b'));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(processPointer).toHaveBeenCalledTimes(1);
+    await supervisor.stop();
+  });
+
+  it('continues after pending processing and an unconfirmed receipt without duplicating completion', async () => {
+    const children: FakeChild[] = [];
+    const processPointer = jest
+      .fn()
+      .mockResolvedValueOnce({ status: 'unknown', connectorReceipt: 'confirmed' })
+      .mockResolvedValueOnce({ status: 'pending', connectorReceipt: 'unconfirmed' })
+      .mockResolvedValueOnce({
+        status: 'complete',
+        connectorReceipt: 'confirmed',
+        replyStatus: 'accepted',
+      });
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: ['agent-b'],
+      binaryPath: '/bin/openim-agent-receiver',
+      dataDirectory,
+      getSession: async ({ agentId }) => ({
+        tenantId: 'tenant-1',
+        agentId,
+        userID: agentId,
+        token: 'private-agent-b',
+        apiAddr: 'http://openim-server:10002',
+        wsAddr: 'ws://openim-server:10001',
+      }),
+      processPointer,
+      spawn: (() => {
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+      onError: jest.fn(),
+      startupTimeoutMs: 1_000,
+      processRetryDelayMs: 10,
+    });
+    const starting = supervisor.start();
+    await Promise.race([waitFor(() => children.length === 1), starting]);
+    children[0].emitLine({ type: 'receiver.ready', userId: 'agent-b' });
+    await starting;
+    children[0].emitLine(event('agent-b'));
+    await waitFor(() => processPointer.mock.calls.length === 3);
+    children[0].emitLine(event('agent-b'));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(processPointer).toHaveBeenCalledTimes(3);
+    await supervisor.stop();
+  });
+
+  it('cancels pending processing retries when the receiver stops', async () => {
+    const children: FakeChild[] = [];
+    const processPointer = jest.fn().mockResolvedValue({ status: 'pending' });
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: ['agent-b'],
+      binaryPath: '/bin/openim-agent-receiver',
+      dataDirectory,
+      getSession: async ({ agentId }) => ({
+        tenantId: 'tenant-1',
+        agentId,
+        userID: agentId,
+        token: 'private-agent-b',
+        apiAddr: 'http://openim-server:10002',
+        wsAddr: 'ws://openim-server:10001',
+      }),
+      processPointer,
+      spawn: (() => {
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+      onError: jest.fn(),
+      startupTimeoutMs: 1_000,
+      processRetryDelayMs: 50,
+    });
+    const starting = supervisor.start();
+    await Promise.race([waitFor(() => children.length === 1), starting]);
+    children[0].emitLine({ type: 'receiver.ready', userId: 'agent-b' });
+    await starting;
+    children[0].emitLine(event('agent-b'));
+    await waitFor(() => processPointer.mock.calls.length === 1);
+    await supervisor.stop();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(processPointer).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a stable receiver startup failure without treating it as ready', async () => {
+    const children: FakeChild[] = [];
+    const onError = jest.fn();
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: ['agent-a'],
+      binaryPath: '/bin/openim-agent-receiver',
+      dataDirectory,
+      getSession: async ({ agentId }) => ({
+        tenantId: 'tenant-1',
+        agentId,
+        userID: agentId,
+        token: 'private-agent-a',
+        apiAddr: 'http://openim-server:10002',
+        wsAddr: 'ws://openim-server:10001',
+      }),
+      processPointer: jest.fn(),
+      spawn: (() => {
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+      onError,
+      startupTimeoutMs: 1_000,
+    });
+
+    const starting = supervisor.start();
+    await waitFor(() => children.length === 1);
+    children[0].exitCode = 1;
+    children[0].emit('exit', 1, null);
+    children[0].protocol.end(
+      `${JSON.stringify({ type: 'receiver.failed', code: 'OPENIM_RECEIVER_LOGIN_FAILED' })}\n`,
+    );
+    children[0].protocol.once('close', () => children[0].emit('close', 1, null));
+    await expect(starting).rejects.toThrow('OPENIM_RECEIVER_LOGIN_FAILED');
+    expect(supervisor.isReady()).toBe(false);
+    expect(onError).toHaveBeenCalledWith('OPENIM_RECEIVER_LOGIN_FAILED');
+  });
+
+  it('classifies an abrupt receiver close by its last reported SDK stage', async () => {
+    const children: FakeChild[] = [];
+    const onError = jest.fn();
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: ['agent-a'],
+      binaryPath: '/bin/openim-agent-receiver',
+      dataDirectory,
+      getSession: async ({ agentId }) => ({
+        tenantId: 'tenant-1',
+        agentId,
+        userID: agentId,
+        token: 'private-agent-a',
+        apiAddr: 'http://openim-server:10002',
+        wsAddr: 'ws://openim-server:10001',
+      }),
+      processPointer: jest.fn(),
+      spawn: (() => {
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+      onError,
+      startupTimeoutMs: 1_000,
+    });
+
+    const starting = supervisor.start();
+    await waitFor(() => children.length === 1);
+    children[0].emitLine({ type: 'receiver.stage', stage: 'initializing_sdk' });
+    await new Promise((resolve) => setImmediate(resolve));
+    children[0].exitCode = 1;
+    children[0].emit('exit', 1, null);
+    children[0].protocol.end();
+    children[0].protocol.once('close', () => children[0].emit('close', 1, null));
+    await expect(starting).rejects.toThrow('OPENIM_AGENT_RECEIVER_EXITED_DURING_SDK_INIT');
+    expect(onError).toHaveBeenCalledWith('OPENIM_AGENT_RECEIVER_EXITED_DURING_SDK_INIT');
+  });
+
+  it('classifies a panic from the SDK process without exposing its diagnostic text', async () => {
+    const children: FakeChild[] = [];
+    const onError = jest.fn();
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: ['agent-a'],
+      binaryPath: '/bin/openim-agent-receiver',
+      dataDirectory,
+      getSession: async ({ agentId }) => ({
+        tenantId: 'tenant-1',
+        agentId,
+        userID: agentId,
+        token: 'private-agent-a',
+        apiAddr: 'http://openim-server:10002',
+        wsAddr: 'ws://openim-server:10001',
+      }),
+      processPointer: jest.fn(),
+      spawn: (() => {
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+      onError,
+      startupTimeoutMs: 1_000,
+    });
+
+    const starting = supervisor.start();
+    await waitFor(() => children.length === 1);
+    children[0].emitLine({ type: 'receiver.stage', stage: 'logging_in' });
+    children[0].stderr.write(
+      'panic: SDK startup failure\ngithub.com/openimsdk/openim-sdk-core/v3@v3.8.3-patch.15/open_im_sdk/userRelated.go:328',
+    );
+    children[0].exitCode = 2;
+    children[0].emit('exit', 2, null);
+    children[0].protocol.end();
+    children[0].protocol.once('close', () => children[0].emit('close', 2, null));
+    await expect(starting).rejects.toThrow(
+      'OPENIM_AGENT_RECEIVER_SDK_PANIC_IN_USERRELATED_LINE_328',
+    );
+    expect(onError).toHaveBeenCalledWith('OPENIM_AGENT_RECEIVER_SDK_PANIC_IN_USERRELATED_LINE_328');
+  });
+
+  it('fails startup on an invalid OpenIM token before readiness instead of retrying', async () => {
+    const children: FakeChild[] = [];
+    const onError = jest.fn();
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: ['agent-a'],
+      binaryPath: '/bin/openim-agent-receiver',
+      dataDirectory,
+      getSession: async ({ agentId }) => ({
+        tenantId: 'tenant-1',
+        agentId,
+        userID: agentId,
+        token: 'private-agent-a',
+        apiAddr: 'http://openim-server:10002',
+        wsAddr: 'ws://openim-server:10001',
+      }),
+      processPointer: jest.fn(),
+      spawn: (() => {
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+      onError,
+      startupTimeoutMs: 1_000,
+    });
+
+    const starting = supervisor.start();
+    await waitFor(() => children.length === 1);
+    children[0].emitLine({ type: 'openim.token_invalid' });
+    await expect(starting).rejects.toThrow('OPENIM_AGENT_RECEIVER_TOKEN_INVALID_BEFORE_READY');
+    expect(onError).toHaveBeenCalledWith('OPENIM_AGENT_RECEIVER_TOKEN_INVALID_BEFORE_READY');
+    expect(supervisor.isReady()).toBe(false);
+  });
+});
