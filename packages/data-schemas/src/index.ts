@@ -6,6 +6,28 @@ export * from './schema';
 export * from './utils';
 export { createSocialInboxV2Methods } from './methods/socialInboxV2';
 export type { SocialInboxV2Input, SocialInboxV2Scope } from './methods/socialInboxV2';
+export { createPrivateMailboxModel } from './models/privateMailbox';
+export { createMailboxAddressClaimModel } from './models/mailboxAddressClaim';
+export { createMailboxWriteFenceModel } from './models/mailboxWriteFence';
+export { createPrivateMailboxMethods } from './methods/privateMailbox';
+export { createPrivateDraftJournal } from './methods/privateDraftJournal';
+export { createPrivateEmailSendJournal } from './methods/privateEmailSendJournal';
+export { createPrivateEmailApprovalStore } from './methods/privateEmailApproval';
+export type {
+  PrivateEmailStoredApproval,
+  PrivateEmailApprovalScope,
+  PrivateEmailStoredReview,
+  PrivateEmailReviewIdentity,
+} from './methods/privateEmailApproval';
+export type {
+  PrivateEmailSendReceipt,
+  PrivateEmailSendReservation,
+  PrivateEmailSendGrant,
+  PrivateEmailSendJournal,
+} from './methods/privateEmailSendJournal';
+export { createPrivateDraftFileLookup } from './methods/privateDraftFile';
+export type { PrivateEmailConversationCreateResult } from './methods/conversation';
+
 export { createSocialMethods } from './methods/social';
 export { createSocialReplyAttemptMethods } from './methods/socialReplyAttempt';
 export { createSocialAgentPrincipalMethods } from './methods/socialAgentPrincipal';
@@ -33,27 +55,8 @@ export type {
   SocialRoomRecord,
   SocialRoomMemberRecord,
 } from './methods/social';
-export { createPrivateMailboxModel } from './models/privateMailbox';
-export { createMailboxAddressClaimModel } from './models/mailboxAddressClaim';
-export { createMailboxWriteFenceModel } from './models/mailboxWriteFence';
-export { createPrivateMailboxMethods } from './methods/privateMailbox';
-export { createPrivateDraftJournal } from './methods/privateDraftJournal';
-export { createPrivateEmailSendJournal } from './methods/privateEmailSendJournal';
-export { createPrivateEmailApprovalStore } from './methods/privateEmailApproval';
-export type {
-  PrivateEmailStoredApproval,
-  PrivateEmailApprovalScope,
-  PrivateEmailStoredReview,
-  PrivateEmailReviewIdentity,
-} from './methods/privateEmailApproval';
-export type {
-  PrivateEmailSendReceipt,
-  PrivateEmailSendReservation,
-  PrivateEmailSendGrant,
-  PrivateEmailSendJournal,
-} from './methods/privateEmailSendJournal';
-export { createPrivateDraftFileLookup } from './methods/privateDraftFile';
-export type { PrivateEmailConversationCreateResult } from './methods/conversation';
+export { AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 } from './types/triggerDelivery';
+
 export type {
   PrivateDraftJournal,
   PrivateDraftReceipt,
@@ -271,7 +274,6 @@ export {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1,
-  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
 } from './types/triggerDelivery';
 export type * from './types';
 export type * from './methods';

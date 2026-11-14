@@ -2,24 +2,7 @@ export * from './app';
 export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';
 export * from './acl/audit';
-export * from './acl/middleware';
-export * from './acl/principals';
-export * from './acl/search';
-export * from './credentials';
-/* Artifacts */
-export * from './artifacts';
-/* ONLYOFFICE */
-export * from './onlyoffice/jwt';
-export * from './onlyoffice/editor';
-export * from './onlyoffice/http';
-export * from './onlyoffice/storage';
-/* Admin */
-export * from './admin';
-export * from './cdn';
-export * from './code';
-export * from './pulls';
-/* Auth */
-export * from './auth';
+
 export { createNativeBindingVerifier } from './social/nativeBinding';
 export { createSocialTenantContextGuard, getConfiguredSocialTenantId } from './social/tenant';
 export { createSocialHubRouter } from './social/hub';
@@ -42,6 +25,25 @@ export { createSocialRoomHandler, createSocialRoomsListHandler } from './social/
 export { createLeafRoomListAccess } from './social/roomListAccess';
 export { getLeafRequestSessionId } from './leaf/login/session';
 export { captureIssuedNativeSession, recordIssuedNativeSession } from './auth/sessionCapture';
+
+export * from './acl/middleware';
+export * from './acl/principals';
+export * from './acl/search';
+export * from './credentials';
+/* Artifacts */
+export * from './artifacts';
+/* ONLYOFFICE */
+export * from './onlyoffice/jwt';
+export * from './onlyoffice/editor';
+export * from './onlyoffice/http';
+export * from './onlyoffice/storage';
+/* Admin */
+export * from './admin';
+export * from './cdn';
+export * from './code';
+export * from './pulls';
+/* Auth */
+export * from './auth';
 /* API Keys */
 export * from './apiKeys';
 /* MCP */

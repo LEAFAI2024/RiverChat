@@ -22,7 +22,6 @@ export const AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3 =
 export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1 = 'agent_queued_turn_v1';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2 = 'agent_queued_turn_v2';
 export const AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1 = 'schedule_timezone_v1';
-export const AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 = 'social_agent_hub_v1';
 export const AGENT_BACKGROUND_TOOL_RESULT_STORAGE_MAX_CHARS: number = 64 * 1024;
 export type AgentTriggerDeliveryOutcome = 'succeeded' | 'retry' | 'dead';
 
@@ -267,3 +266,5 @@ export interface AgentTriggerOrderingBlock {
   leaseUntil?: Date;
   reason?: 'active_handling';
 }
+
+export const AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 = 'social_agent_hub_v1';
