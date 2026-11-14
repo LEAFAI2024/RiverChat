@@ -6,10 +6,11 @@ import type { FavoriteModel } from '~/store/favorites';
 import SpecIcon from '~/components/Chat/Menus/Endpoints/components/SpecIcon';
 import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import UnpinButton from '~/components/Conversations/UnpinButton';
+import AgentAppearance from '~/components/Agents/Appearance';
 import { useFavorites, useLocalize } from '~/hooks';
 import { NotificationSeverity } from '~/common';
-import { cn, renderAgentAvatar } from '~/utils';
 import LeafIcon from '~/components/LeafIcon';
+import { cn } from '~/utils';
 
 type Kwargs = {
   model?: string;
@@ -103,7 +104,11 @@ export default function FavoriteItem(props: FavoriteItemProps) {
 
   const renderIcon = () => {
     if (props.type === 'agent') {
-      return renderAgentAvatar(props.item, { size: 'sidebar', className: 'mr-2 shrink-0' });
+      return (
+        <span className="mr-2 shrink-0">
+          <AgentAppearance agent={props.item} size="sidebar" />
+        </span>
+      );
     }
     if (props.type === 'spec') {
       return (

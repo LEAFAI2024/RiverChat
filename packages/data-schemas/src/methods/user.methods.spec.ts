@@ -2707,6 +2707,42 @@ describe('User Methods - Database Tests', () => {
   });
 
   describe('updateUserStatefulCodeEnvironment', () => {
+    test('agent appearance writes preserve other agents and other users', async () => {
+      const first = await User.create({ email: 'appearance-a@example.com', provider: 'local' });
+      const second = await User.create({ email: 'appearance-b@example.com', provider: 'local' });
+      const firstId = first._id.toString();
+      const secondId = second._id.toString();
+      await methods.updateUserAgentAppearance(firstId, 'agent_a', 'happy');
+      await methods.updateUserAgentAppearance(firstId, 'agent_b', 'glasses');
+      await methods.updateUserAgentAppearance(secondId, 'agent_a', 'sad');
+      const saved = await methods.getUserById(firstId, '+agentAppearance');
+      const other = await methods.getUserById(secondId, '+agentAppearance');
+      expect(saved?.agentAppearance).toEqual({ agent_a: 'happy', agent_b: 'glasses' });
+      expect(other?.agentAppearance).toEqual({ agent_a: 'sad' });
+      await expect(methods.updateUserAgentAppearance(firstId, '$bad', 'happy')).rejects.toThrow();
+    });
+
+    test('agent appearance storage is bounded while existing choices remain editable', async () => {
+      const user = await User.create({ email: 'appearance-limit@example.com', provider: 'local' });
+      const userId = user._id.toString();
+      const choices = Object.fromEntries(
+        Array.from({ length: 200 }, (_, i) => [`agent_${i}`, 'happy']),
+      );
+      await User.updateOne({ _id: user._id }, { $set: { agentAppearance: choices } });
+      await expect(
+        methods.updateUserAgentAppearance(userId, 'agent_new', 'sad'),
+      ).resolves.toBeNull();
+      await expect(
+        methods.updateUserAgentAppearance(userId, 'agent_0', 'sad'),
+      ).resolves.not.toBeNull();
+      expect(
+        (await methods.getUserById(userId, '+agentAppearance'))?.agentAppearance?.agent_0,
+      ).toBe('sad');
+      await methods.updateUserAgentAppearance(userId, '__clear_all__', 'clear');
+      await expect(
+        methods.updateUserAgentAppearance(userId, 'agent_new', 'sad'),
+      ).resolves.not.toBeNull();
+    });
     test('updates the workspace default without changing memory preferences', async () => {
       const user = await User.create({
         email: 'stateful-preference@example.com',

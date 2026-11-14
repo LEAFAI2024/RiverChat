@@ -299,6 +299,11 @@ export function createUserMethods(
     userId: string,
     environment: StatefulCodeEnvironment,
   ) => Promise<IUser | null>;
+  updateUserAgentAppearance: (
+    userId: string,
+    agentId: string,
+    appearance: string,
+  ) => Promise<IUser | null>;
 } {
   /**
    * Normalizes email fields in search criteria to lowercase and trimmed.
@@ -1307,6 +1312,46 @@ export function createUserMethods(
     return updated;
   }
 
+  async function updateUserAgentAppearance(
+    userId: string,
+    agentId: string,
+    appearance: string,
+  ): Promise<IUser | null> {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(agentId)) throw new Error('Invalid agent ID');
+    const User = mongoose.models.User;
+    if (agentId === '__clear_all__' && appearance === 'clear') {
+      const updated = await attemptUserMutation(userId, () =>
+        User.findByIdAndUpdate(
+          userId,
+          { $set: { agentAppearance: {} } },
+          { new: true },
+        ).lean<IUser>(),
+      );
+      if (updated) await invalidateAuthUserDocCache(userId, true);
+      return updated;
+    }
+    // Bound untrusted per-user map growth while allowing existing choices to be updated.
+    const updated = await attemptUserMutation(userId, () =>
+      User.findOneAndUpdate(
+        {
+          _id: userId,
+          $or: [
+            { [`agentAppearance.${agentId}`]: { $exists: true } },
+            {
+              $expr: {
+                $lt: [{ $size: { $objectToArray: { $ifNull: ['$agentAppearance', {}] } } }, 200],
+              },
+            },
+          ],
+        },
+        { $set: { [`agentAppearance.${agentId}`]: appearance } },
+        { new: true, runValidators: true },
+      ).lean<IUser>(),
+    );
+    if (updated) await invalidateAuthUserDocCache(userId, true);
+    return updated;
+  }
+
   /**
    * Search for users by word prefix of name, email, or username (see `buildUserSearchFilter`)
    * @param searchPattern - The pattern to search for
@@ -1477,6 +1522,7 @@ export function createUserMethods(
     updateUserPlugins,
     toggleUserMemories,
     updateUserStatefulCodeEnvironment,
+    updateUserAgentAppearance,
   };
 }
 

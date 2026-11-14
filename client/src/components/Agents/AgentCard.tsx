@@ -5,9 +5,10 @@ import type t from 'librechat-data-provider';
 import { agentMorphId, CARD_HANDOFF_VARIANTS, MORPH_CLOSE_TRANSITION } from './morph';
 import AgentContact, { resolveAgentContact } from './AgentContact';
 import { getPlainDescription } from '~/components/ui/Description';
-import { cn, renderAgentAvatar } from '~/utils';
 import AgentCategoryBadge from './Category';
+import AgentAppearance from './Appearance';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 interface AgentCardProps {
   agent: t.Agent;
@@ -127,12 +128,7 @@ const AgentCard = memo(
               className="shrink-0"
               {...shared}
             >
-              {renderAgentAvatar(agent, {
-                size: 'sm',
-                showBorder: false,
-                className:
-                  'rounded-full bg-surface-tertiary ring-1 ring-border-chrome transition-colors duration-150 group-hover:ring-border-chrome-medium',
-              })}
+              <AgentAppearance agent={agent} size="sm" editable />
             </motion.div>
             {agent.category != null && agent.category !== '' && (
               <motion.div

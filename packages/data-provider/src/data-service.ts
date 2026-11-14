@@ -408,6 +408,23 @@ export function getPinnedOrder(): Promise<string[]> {
   return request.get(endpoints.pinnedOrder());
 }
 
+export function getAgentAppearance(): Promise<Record<string, string>> {
+  return request.get(endpoints.agentAppearance());
+}
+
+export function clearAgentAppearance(): Promise<{ cleared: boolean }> {
+  return request.delete(endpoints.agentAppearance());
+}
+
+export function setAgentAppearance(
+  agentId: string,
+  appearance: string,
+): Promise<{ appearance: string }> {
+  return request.put(`${endpoints.agentAppearance()}/${encodeURIComponent(agentId)}`, {
+    appearance,
+  });
+}
+
 export function updatePinnedOrder(pinnedOrder: string[]): Promise<string[]> {
   return request.post(endpoints.pinnedOrder(), { pinnedOrder });
 }

@@ -30,11 +30,12 @@ import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import { useMarketplaceHost } from './MarketplaceContext';
 import { useFavorites, useLocalize } from '~/hooks';
 import DescriptionWords from './DescriptionWords';
-import { cn, renderAgentAvatar } from '~/utils';
 import { NotificationSeverity } from '~/common';
 import ResetApprovals from './ResetApprovals';
 import AgentCategoryBadge from './Category';
+import AgentAppearance from './Appearance';
 import CopyLink from './CopyLink';
+import { cn } from '~/utils';
 
 interface AgentDetailContentProps {
   agent: t.Agent;
@@ -308,11 +309,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                 className="shrink-0"
                 {...shared}
               >
-                {renderAgentAvatar(agent, {
-                  size: 'md',
-                  showBorder: false,
-                  className: 'rounded-full bg-surface-tertiary ring-1 ring-border-chrome',
-                })}
+                <AgentAppearance agent={agent} size="md" editable />
               </motion.div>
               <div className="min-w-0 flex-1 sm:self-center">
                 <motion.div

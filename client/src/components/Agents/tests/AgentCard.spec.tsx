@@ -5,6 +5,14 @@ import '@testing-library/jest-dom';
 import type t from 'librechat-data-provider';
 import AgentCard from '../AgentCard';
 
+jest.mock('../Appearance', () => ({
+  __esModule: true,
+  default: ({ agent }: { agent: t.Agent }) =>
+    jest
+      .requireActual('~/utils/agents')
+      .renderAgentAvatar(agent, { size: 'sm', showBorder: false }),
+}));
+
 jest.mock('~/utils', () => ({
   ...jest.requireActual('~/utils/agents'),
   cn: (...classes: Array<string | false | undefined | null>) => classes.filter(Boolean).join(' '),
