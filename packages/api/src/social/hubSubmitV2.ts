@@ -41,6 +41,49 @@ const privateHost = (hostname: string) => {
   );
 };
 
+/** Validates and serializes the exact payload before acquiring a durable send claim. */
+export function serializeHubV2Request(request: HubSubmitRequest): string {
+  if (
+    !request ||
+    !request.recipient ||
+    !scoped(request.senderProjectScope, request.projectId) ||
+    !scoped(request.recipient.projectScope, request.recipient.projectId) ||
+    ![
+      request.recipient.tenantId,
+      request.recipient.address,
+      request.recipient.principalId,
+      request.kind,
+      request.idempotencyKey,
+    ].every(text) ||
+    (request.kind === 'reply'
+      ? !text(request.replyToMessageId) || request.replyToMessageId.length > 128
+      : request.replyToMessageId !== undefined) ||
+    typeof request.body !== 'string' ||
+    request.body.length === 0
+  )
+    throw new Error('INVALID_HUB_V2_SUBMIT');
+  const recipient = request.recipient;
+  const payload = JSON.stringify({
+    projectId: request.projectId,
+    senderProjectScope: request.senderProjectScope,
+    recipient: {
+      tenantId: recipient.tenantId,
+      address: recipient.address,
+      principalId: recipient.principalId,
+      projectId: recipient.projectId,
+      projectScope: recipient.projectScope,
+    },
+    kind: request.kind,
+    ...(request.replyToMessageId === undefined
+      ? {}
+      : { replyToMessageId: request.replyToMessageId }),
+    body: request.body,
+    idempotencyKey: request.idempotencyKey,
+  });
+  if (Buffer.byteLength(payload, 'utf8') > 64 * 1024) throw new Error('INVALID_HUB_V2_SUBMIT');
+  return payload;
+}
+
 /**
  * Unmounted transport only. A trusted host supplies the authenticated sender token and an
  * independently authorized recipient; neither a model nor an OpenIM ID supplies authority.
@@ -69,47 +112,13 @@ export function createHubV2Submit(input: {
     throw new Error('INVALID_HUB_V2_CONFIG');
   const config = Object.freeze({ ...input });
   return async (request: HubSubmitRequest): Promise<HubSubmitResult> => {
-    if (
-      !request ||
-      !request.recipient ||
-      !scoped(request.senderProjectScope, request.projectId) ||
-      !scoped(request.recipient.projectScope, request.recipient.projectId) ||
-      ![
-        request.recipient.tenantId,
-        request.recipient.address,
-        request.recipient.principalId,
-        request.kind,
-        request.idempotencyKey,
-      ].every(text) ||
-      (request.kind === 'reply'
-        ? !text(request.replyToMessageId) || request.replyToMessageId.length > 128
-        : request.replyToMessageId !== undefined) ||
-      typeof request.body !== 'string' ||
-      request.body.length === 0
-    )
-      throw new Error('INVALID_HUB_V2_SUBMIT');
+    const payload = serializeHubV2Request(request);
     const recipient = Object.freeze({ ...request.recipient });
     const sentBody = request.body;
     const sentKind = request.kind;
     const replyToMessageId = request.replyToMessageId;
     const senderProjectId = request.projectId;
     const senderProjectScope = request.senderProjectScope;
-    const payload = JSON.stringify({
-      projectId: senderProjectId,
-      senderProjectScope,
-      recipient: {
-        tenantId: recipient.tenantId,
-        address: recipient.address,
-        principalId: recipient.principalId,
-        projectId: recipient.projectId,
-        projectScope: recipient.projectScope,
-      },
-      kind: sentKind,
-      ...(replyToMessageId === undefined ? {} : { replyToMessageId }),
-      body: sentBody,
-      idempotencyKey: request.idempotencyKey,
-    });
-    if (Buffer.byteLength(payload, 'utf8') > 64 * 1024) throw new Error('INVALID_HUB_V2_SUBMIT');
     const tokenSignal = AbortSignal.timeout(config.timeoutMs);
     const waitForTokenTimeout = new Promise<never>((_, reject) =>
       tokenSignal.addEventListener('abort', () => reject(new Error('HUB_V2_TOKEN_UNAVAILABLE')), {

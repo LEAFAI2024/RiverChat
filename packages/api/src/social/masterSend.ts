@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { HubSubmitRequest, HubSubmitResult } from './hubSubmitV2';
+import { serializeHubV2Request } from './hubSubmitV2';
 
 type Selection = {
   tenantId: string;
@@ -39,8 +40,6 @@ export function createMasterConversationSender(deps: {
     requestHash: string,
     messageId: string,
   ) => Promise<'accepted' | 'unknown'>;
-  /** Validate transport constraints before the durable claim; must not send. */
-  validateRequest: (request: HubSubmitRequest) => void;
   send: (senderAgentId: string, request: HubSubmitRequest) => Promise<HubSubmitResult>;
 }) {
   return async (selection: Selection): Promise<HubSubmitResult> => {
@@ -108,7 +107,7 @@ export function createMasterConversationSender(deps: {
     const requestHash = createHash('sha256')
       .update(JSON.stringify([current, request]))
       .digest('hex');
-    deps.validateRequest(request);
+    serializeHubV2Request(request);
     const state = await deps.begin(idempotencyKey, requestHash, current);
     if (state.status === 'conflict') throw new Error('SOCIAL_MASTER_SEND_CONFLICT');
     if (state.status === 'accepted') return { status: 'accepted', messageId: state.messageId };

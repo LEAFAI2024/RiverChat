@@ -22,19 +22,16 @@ function setup() {
   const send = jest.fn().mockResolvedValue({ status: 'accepted', messageId: 'hub-1' });
   const begin = jest.fn().mockResolvedValue({ status: 'started' });
   const markAccepted = jest.fn().mockResolvedValue('accepted');
-  const validateRequest = jest.fn();
   return {
     loadAuthorizedEvidence,
     send,
     begin,
     markAccepted,
-    validateRequest,
     dispatch: createMasterConversationSender({
       loadAuthorizedEvidence,
       send,
       begin,
       markAccepted,
-      validateRequest,
     }),
   };
 }
@@ -127,9 +124,7 @@ it('requires an atomic journal claim before concurrent sends', async () => {
 
 it('validates the transport request before claiming a delivery', async () => {
   const d = setup();
-  d.validateRequest.mockImplementation(() => {
-    throw new Error('INVALID_HUB_V2_SUBMIT');
-  });
+  d.loadAuthorizedEvidence.mockResolvedValue({ ...evidence, body: 'x'.repeat(65536) });
   await expect(d.dispatch(selection)).rejects.toThrow('INVALID_HUB_V2_SUBMIT');
   expect(d.begin).not.toHaveBeenCalled();
   expect(d.send).not.toHaveBeenCalled();
