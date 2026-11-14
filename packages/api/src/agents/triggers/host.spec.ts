@@ -310,7 +310,7 @@ describe('createAgentTriggerExecutionHost fire adapter', () => {
       ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
       expect(warn).toHaveBeenCalledWith(
         expect.stringMatching(
-          /^\[Social\] INVALID_START_RESPONSE originClass=loopback:33080 route=agent-chat redirected=false media=json contentLength=missing bodyBytes=\d+ jsonObject=true statusType=string conversationIdType=missing streamIdType=number$/,
+          /^\[Social\] INVALID_START_RESPONSE status=200 originClass=loopback:33080 route=agent-chat redirected=false media=json bodyClass=json contentLength=missing bodyBytes=\d+ jsonObject=true statusType=string conversationIdType=missing streamIdType=number$/,
         ),
       );
       expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret|private/);
@@ -319,6 +319,41 @@ describe('createAgentTriggerExecutionHost fire adapter', () => {
         code: 'INVALID_RESPONSE',
       });
       expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each([
+    ['empty', ''],
+    ['event-stream', ': keepalive\nid: private-id\n\n'],
+    ['html', '<html>private upstream response</html>'],
+    ['text', '上游錯誤 private upstream response'],
+    ['binary', '\u0000private upstream response'],
+    ['binary', new Uint8Array([0xff, 0x70, 0x72, 0x69, 0x76, 0x61, 0x74, 0x65])],
+  ])('classifies a successful %s response without logging its content', async (bodyClass, body) => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const fetcher = fetchMock(async () => {
+      const result = new Response(body);
+      result.headers.delete('content-type');
+      Object.defineProperty(result, 'url', {
+        value: 'http://127.0.0.1:33080/api/agents/chat/agents',
+      });
+      return result;
+    });
+    const host = createAgentTriggerExecutionHost(deps(fetcher));
+    try {
+      await expect(
+        host.dispatch(createFireEnvelope(), { requiredWorkerCapability: 'social_agent_hub_v1' }),
+      ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(
+          new RegExp(
+            `^\\[Social\\] INVALID_START_RESPONSE status=200 originClass=loopback:33080 route=agent-chat redirected=false media=missing bodyClass=${bodyClass} contentLength=missing bodyBytes=\\d+ jsonObject=false statusType=missing conversationIdType=missing streamIdType=missing$`,
+          ),
+        ),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private|上游錯誤/);
     } finally {
       warn.mockRestore();
     }

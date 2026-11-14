@@ -444,6 +444,40 @@ function responseContentLength(response: Response): string {
   return value;
 }
 
+function responseBodyClass(value: string): string {
+  if (value.length === 0) {
+    return 'empty';
+  }
+  try {
+    JSON.parse(value);
+    return 'json';
+  } catch {
+    if (value.includes('\uFFFD')) {
+      return 'binary';
+    }
+    const lines = value.trimStart().toLowerCase().split(/\r?\n/);
+    const contentLines = lines.filter((line) => line.length > 0);
+    if (
+      contentLines.length > 0 &&
+      contentLines.every((line) => line.startsWith(':') || /^(data|event|id|retry):/.test(line))
+    ) {
+      return 'event-stream';
+    }
+    const trimmed = value.trimStart().toLowerCase();
+    if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
+      return 'html';
+    }
+    const hasBinaryControl = Array.from(value).some((character) => {
+      const codePoint = character.codePointAt(0);
+      return (
+        codePoint != null &&
+        ((codePoint < 0x20 && ![0x09, 0x0a, 0x0d].includes(codePoint)) || codePoint === 0x7f)
+      );
+    });
+    return hasBinaryControl ? 'binary' : 'text';
+  }
+}
+
 function fetchErrorCode(error: unknown): string | undefined {
   const read = (value: unknown): string | undefined => {
     if (value == null || typeof value !== 'object' || !('code' in value)) {
@@ -918,7 +952,7 @@ async function startRun(
           object && key in payload ? typeof Reflect.get(payload, key) : 'missing';
         const bodyBytes = new TextEncoder().encode(boundedBody.text).byteLength;
         logger.warn(
-          `[Social] INVALID_START_RESPONSE originClass=${responseOriginClass(response.url)} route=${responseRouteClass(response.url)} redirected=${response.redirected} media=${media} contentLength=${responseContentLength(response)} bodyBytes=${bodyBytes} jsonObject=${object} statusType=${fieldType('status')} conversationIdType=${fieldType('conversationId')} streamIdType=${fieldType('streamId')}`,
+          `[Social] INVALID_START_RESPONSE status=${response.status} originClass=${responseOriginClass(response.url)} route=${responseRouteClass(response.url)} redirected=${response.redirected} media=${media} bodyClass=${responseBodyClass(boundedBody.text)} contentLength=${responseContentLength(response)} bodyBytes=${bodyBytes} jsonObject=${object} statusType=${fieldType('status')} conversationIdType=${fieldType('conversationId')} streamIdType=${fieldType('streamId')}`,
         );
       }
       throw executionError(`Agent trigger ${mode} returned an invalid success response`, {
