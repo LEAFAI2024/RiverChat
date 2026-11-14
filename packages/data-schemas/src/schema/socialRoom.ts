@@ -1,5 +1,5 @@
 import { Schema } from 'mongoose';
-import type { ISocialRoom } from '~/types';
+import type { ISocialRoom } from '~/types/social';
 import { SOCIAL_ROOM_STATES } from '~/types/social';
 
 const socialRoomSchema: Schema<ISocialRoom> = new Schema(

@@ -1,5 +1,5 @@
 import { Model } from 'mongoose';
-import type { ISocialHubAddress } from '~/types';
+import type { ISocialHubAddress } from '~/types/social';
 import socialHubAddressSchema from '~/schema/socialHubAddress';
 
 export function createSocialHubAddressModel(

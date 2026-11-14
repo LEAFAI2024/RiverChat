@@ -1,5 +1,5 @@
 import { Model } from 'mongoose';
-import type { ISocialIdentity } from '~/types';
+import type { ISocialIdentity } from '~/types/social';
 import socialIdentitySchema from '~/schema/socialIdentity';
 
 export function createSocialIdentityModel(

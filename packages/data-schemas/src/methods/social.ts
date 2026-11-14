@@ -5,7 +5,7 @@ import type {
   ISocialRoom,
   ISocialRoomMember,
   SocialRoomScope,
-} from '~/types';
+} from '~/types/social';
 import { createSocialRoomMemberModel } from '~/models/socialRoomMember';
 import { createSocialHubAddressModel } from '~/models/socialHubAddress';
 import { createSocialHumanIdentityLookup } from './socialHumanIdentity';

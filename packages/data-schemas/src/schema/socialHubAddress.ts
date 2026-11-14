@@ -1,5 +1,5 @@
 import { Schema } from 'mongoose';
-import type { ISocialHubAddress } from '~/types';
+import type { ISocialHubAddress } from '~/types/social';
 
 const socialHubAddressSchema: Schema<ISocialHubAddress> = new Schema(
   {

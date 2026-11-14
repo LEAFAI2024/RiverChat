@@ -1,5 +1,5 @@
 import { Model } from 'mongoose';
-import type { ISocialRoomMember } from '~/types';
+import type { ISocialRoomMember } from '~/types/social';
 import socialRoomMemberSchema from '~/schema/socialRoomMember';
 
 export function createSocialRoomMemberModel(

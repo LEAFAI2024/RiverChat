@@ -1,5 +1,5 @@
 import { Schema } from 'mongoose';
-import type { ISocialIdentity } from '~/types';
+import type { ISocialIdentity } from '~/types/social';
 import { SOCIAL_IDENTITY_STATES } from '~/types/social';
 
 const socialIdentitySchema: Schema<ISocialIdentity> = new Schema(
