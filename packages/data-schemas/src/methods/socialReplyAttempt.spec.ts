@@ -8,7 +8,11 @@ it('allows only one attempt and does not reopen a sending or accepted delivery',
   const db = new mongoose.Mongoose();
   try {
     await db.connect(server.getUri(), { autoIndex: false });
-    const methods = createSocialReplyAttemptMethods(db, async () => true);
+    const methods = createSocialReplyAttemptMethods(
+      db,
+      async () => true,
+      async () => true,
+    );
     const key = {
       tenantId: 'tenant',
       ownerUserId: 'owner',
@@ -51,6 +55,23 @@ it('allows only one attempt and does not reopen a sending or accepted delivery',
     const routed = { ...key, deliveryId: 'routed', route };
     expect(await run(() => methods.begin(routed))).toBe('started');
     expect(await run(() => methods.begin(routed))).toBe('existing');
+    const routeSelector = {
+      tenantId: 'tenant',
+      senderAgentId: 'a',
+      recipientAgentId: 'b',
+      responseMessageId: 'response',
+    };
+    expect(await run(() => methods.findRoute(routeSelector))).toMatchObject({
+      state: 'sending',
+      route,
+    });
+    const noLookup = createSocialReplyAttemptMethods(db, async () => true);
+    await expect(run(() => noLookup.findRoute(routeSelector))).rejects.toThrow(
+      'SOCIAL_REPLY_FORBIDDEN',
+    );
+    await expect(
+      run(() => methods.begin({ ...routed, ownerUserId: 'other', deliveryId: 'other' })),
+    ).rejects.toThrow();
     expect(
       await run(() =>
         methods.begin({ ...routed, route: { ...route, targetConversationId: 'other' } }),
@@ -59,6 +80,28 @@ it('allows only one attempt and does not reopen a sending or accepted delivery',
     expect(
       await run(() => methods.markAccepted({ ...key, deliveryId: 'routed', messageId: 'hub' })),
     ).toBe('accepted');
+    expect(await run(() => methods.findRoute(routeSelector))).toMatchObject({
+      state: 'accepted',
+      messageId: 'hub',
+      route,
+    });
+    const collection = db.models.SocialReplyAttempt.collection;
+    const originalCreateIndex = collection.createIndex.bind(collection);
+    const indexFailure = jest
+      .spyOn(collection, 'createIndex')
+      .mockImplementation(async (fields, options) => {
+        if (options?.name === 'social_chat_route_unique') throw new Error('index creation denied');
+        return originalCreateIndex(fields, options);
+      });
+    await expect(run(() => methods.findRoute(routeSelector))).rejects.toThrow(
+      'index creation denied',
+    );
+    const legacy = { ...key, deliveryId: 'legacy-after-index-failure' };
+    expect(await run(() => methods.begin(legacy))).toBe('started');
+    expect(await run(() => methods.markAccepted({ ...legacy, messageId: 'legacy-hub' }))).toBe(
+      'accepted',
+    );
+    indexFailure.mockRestore();
     expect(
       await run(() =>
         methods.get({ tenantId: 'tenant', ownerUserId: 'owner', deliveryId: 'routed' }),

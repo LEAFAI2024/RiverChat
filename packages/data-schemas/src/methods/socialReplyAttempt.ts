@@ -81,10 +81,36 @@ schema.index({ tenantId: 1, ownerUserId: 1, deliveryId: 1 }, { unique: true });
 export function createSocialReplyAttemptMethods(
   mongoose: typeof import('mongoose'),
   authorize: (key: Readonly<SocialReplyKey>) => Promise<boolean>,
+  authorizeRouteLookup?: (
+    selector: Readonly<{
+      tenantId: string;
+      senderAgentId: string;
+      recipientAgentId: string;
+      responseMessageId: string;
+    }>,
+  ) => Promise<boolean>,
 ) {
   const model = () =>
     (mongoose.models.SocialReplyAttempt as Model<SocialReplyAttempt> | undefined) ??
     mongoose.model<SocialReplyAttempt>('SocialReplyAttempt', schema);
+  const ensureRouteIndex = async () => {
+    // Index DDL only: registering this on the shared schema would make unrelated
+    // legacy sends retry a failed route index during their own createIndexes().
+    // eslint-disable-next-line no-restricted-syntax
+    await model().collection.createIndex(
+      {
+        tenantId: 1,
+        'route.senderAgentId': 1,
+        'route.recipientAgentId': 1,
+        'route.responseMessageId': 1,
+      },
+      {
+        name: 'social_chat_route_unique',
+        unique: true,
+        partialFilterExpression: { 'route.responseMessageId': { $type: 'string' } },
+      },
+    );
+  };
   async function check(key: SocialReplyKey): Promise<void> {
     const scope = currentTenantScope();
     if (
@@ -118,6 +144,57 @@ export function createSocialReplyAttemptMethods(
       await check(key);
       return read(key);
     },
+    /** Only a trusted receiver may resolve a verified sender execution into an owner. */
+    async findRoute(raw: {
+      tenantId: string;
+      senderAgentId: string;
+      recipientAgentId: string;
+      responseMessageId: string;
+    }): Promise<SocialReplyAttempt | null> {
+      const input = z
+        .object({ tenantId: id, senderAgentId: id, recipientAgentId: id, responseMessageId: id })
+        .strict()
+        .parse(raw);
+      const scope = currentTenantScope();
+      if (
+        input.tenantId === SYSTEM_TENANT_ID ||
+        (scope.kind !== 'system' &&
+          (scope.kind !== 'scoped' || scope.tenantId !== input.tenantId)) ||
+        !authorizeRouteLookup ||
+        !(await authorizeRouteLookup(Object.freeze({ ...input })))
+      )
+        throw new Error('SOCIAL_REPLY_FORBIDDEN');
+      await ensureRouteIndex();
+      const rows = await model()
+        .find({
+          tenantId: input.tenantId,
+          'route.senderAgentId': input.senderAgentId,
+          'route.recipientAgentId': input.recipientAgentId,
+          'route.responseMessageId': input.responseMessageId,
+        })
+        .select('-_id')
+        .limit(2)
+        .readConcern('majority')
+        .lean()
+        .exec();
+      if (rows.length > 1) throw new Error('SOCIAL_REPLY_ATTEMPT_AMBIGUOUS');
+      if (!rows[0]) return null;
+      const key = keySchema.parse({
+        tenantId: input.tenantId,
+        ownerUserId: rows[0].ownerUserId,
+        deliveryId: rows[0].deliveryId,
+      });
+      await check(key);
+      const result = await read(key);
+      if (
+        !result?.route ||
+        result.route.senderAgentId !== input.senderAgentId ||
+        result.route.recipientAgentId !== input.recipientAgentId ||
+        result.route.responseMessageId !== input.responseMessageId
+      )
+        throw new Error('SOCIAL_REPLY_ATTEMPT_AMBIGUOUS');
+      return result;
+    },
     async begin(
       raw: SocialReplyKey & { requestHash: string; route?: SocialReplyRoute },
     ): Promise<'started' | 'existing' | 'conflict'> {
@@ -129,6 +206,7 @@ export function createSocialReplyAttemptMethods(
       });
       await check(key);
       await model().createIndexes();
+      if (input.route) await ensureRouteIndex();
       try {
         await model().create([{ ...input, state: 'sending' }], {
           writeConcern: { w: 'majority', j: true },
