@@ -29,6 +29,8 @@
   "com_social_agent_inbox_send_failed": "Agent execution failed",
   "com_social_agent_inbox_send_conflict": "This request ID conflicts with an earlier send",
   "com_social_agent_inbox_send_error": "Could not send. Check permissions and Hub connection before retrying.",
+  "com_social_agent_inbox_send_http_error": "Could not send (HTTP {{status}}). Check the sign-in and Social permissions.",
+  "com_social_agent_inbox_send_network_error": "Could not reach RiverChat Social. Check the connection and sign-in.",
   "com_ui_filex_back_to_chat": "Back to chat",
   "com_ui_email_settings_title": "Connect your email",
   "com_ui_email_settings_description": "Manage personal and shared company mailboxes separately.",

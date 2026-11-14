@@ -9,6 +9,8 @@ import type {
   SocialHubAgentSendResult,
 } from 'librechat-data-provider';
 import type { MessageItem, SdkEventEnvelope } from '@openim/wasm-client-sdk';
+import type { SocialAgentSendError } from './errors';
+import { classifySocialAgentSendError } from './errors';
 import { useListAgentsQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
@@ -98,7 +100,7 @@ export default function AgentInbox() {
   const [recipientAgentId, setRecipientAgentId] = useState('');
   const [outboundText, setOutboundText] = useState('');
   const [outboundResult, setOutboundResult] = useState<SocialHubAgentSendResult | null>(null);
-  const [outboundError, setOutboundError] = useState(false);
+  const [outboundError, setOutboundError] = useState<SocialAgentSendError | null>(null);
   const [sendingAgentMessage, setSendingAgentMessage] = useState(false);
   const [connected, setConnected] = useState(false);
   const [pointers, setPointers] = useState<Pointer[]>([]);
@@ -139,24 +141,24 @@ export default function AgentInbox() {
     )
       return;
     setSendingAgentMessage(true);
-    setOutboundError(false);
+    setOutboundError(null);
     setOutboundResult(null);
-    const fingerprint = JSON.stringify([senderAgentId, recipientAgentId, outboundText]);
-    if (outboundRequestRef.current?.fingerprint !== fingerprint) {
-      outboundRequestRef.current = {
-        fingerprint,
-        requestId: window.crypto.randomUUID(),
-        requestedAt: Date.now(),
-      };
-    }
-    const input = {
-      senderAgentId,
-      recipientAgentId,
-      requestId: outboundRequestRef.current.requestId,
-      requestedAt: outboundRequestRef.current.requestedAt,
-      text: outboundText,
-    };
     try {
+      const fingerprint = JSON.stringify([senderAgentId, recipientAgentId, outboundText]);
+      if (outboundRequestRef.current?.fingerprint !== fingerprint) {
+        outboundRequestRef.current = {
+          fingerprint,
+          requestId: window.crypto.randomUUID(),
+          requestedAt: Date.now(),
+        };
+      }
+      const input = {
+        senderAgentId,
+        recipientAgentId,
+        requestId: outboundRequestRef.current.requestId,
+        requestedAt: outboundRequestRef.current.requestedAt,
+        text: outboundText,
+      };
       for (let attempt = 0; attempt < 600; attempt++) {
         const result = await sendMutation.mutateAsync(input);
         setOutboundResult(result);
@@ -168,8 +170,8 @@ export default function AgentInbox() {
         await new Promise((resolve) => setTimeout(resolve, 3000));
       }
       setOutboundResult((current) => (current ? { ...current, status: 'unknown' } : current));
-    } catch {
-      setOutboundError(true);
+    } catch (error) {
+      setOutboundError(classifySocialAgentSendError(error));
     } finally {
       setSendingAgentMessage(false);
     }
@@ -372,7 +374,24 @@ export default function AgentInbox() {
             {outboundResult.messageId ? ` · ${outboundResult.messageId}` : ''}
           </p>
         ) : null}
-        {outboundError ? <p role="alert">{localize('com_social_agent_inbox_send_error')}</p> : null}
+        {outboundError ? (
+          <p role="alert">
+            {outboundError.kind === 'http' ? (
+              <>
+                {localize('com_social_agent_inbox_send_http_error', {
+                  status: outboundError.status,
+                })}
+                {outboundError.code ? ` (${outboundError.code})` : ''}
+              </>
+            ) : (
+              localize(
+                outboundError.kind === 'network'
+                  ? 'com_social_agent_inbox_send_network_error'
+                  : 'com_social_agent_inbox_send_error',
+              )
+            )}
+          </p>
+        ) : null}
       </section>
       <section
         aria-label={localize('com_social_agent_inbox_messages')}
