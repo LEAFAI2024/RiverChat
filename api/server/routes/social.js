@@ -268,9 +268,9 @@ agentRouter.post(
         res.status(403).json({ error: 'HUB_AGENT_SEND_UNAUTHORIZED' });
         return;
       }
-      logger.error('[Social] HUB_AGENT_SEND_FAILED', {
-        stage: error instanceof SocialSendStageError ? error.stage : 'other',
-      });
+      logger.error(
+        `[Social] HUB_AGENT_SEND_FAILED stage=${error instanceof SocialSendStageError ? error.stage : 'other'}`,
+      );
       res.status(503).json({ error: 'HUB_AGENT_SEND_UNAVAILABLE' });
     }
   },
