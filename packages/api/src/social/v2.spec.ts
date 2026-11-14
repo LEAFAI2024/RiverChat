@@ -1,5 +1,10 @@
 import type { HubV2Recipient } from './v2';
-import { fetchHubV2Message, parseHubV2Pointer } from './v2';
+import {
+  fetchHubV2Message,
+  fetchHubV2MessageById,
+  parseHubV2Message,
+  parseHubV2Pointer,
+} from './v2';
 
 describe('Hub v2 pointer and recipient fetch', () => {
   const pointer = {
@@ -103,6 +108,12 @@ describe('Hub v2 pointer and recipient fetch', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves Hub message status for receipt verification without requiring it on ordinary fetches', async () => {
+    const pendingFetch = transport({ ...message, status: 'pending' });
+    await expect(run(pendingFetch)).resolves.toMatchObject({ status: 'pending' });
+    await expect(run(transport(message))).resolves.not.toHaveProperty('status');
+  });
+
   it('sends projectId only for project scope', async () => {
     const p = { ...pointer, recipientProjectId: 'project /?', recipientProjectScope: 'project' };
     const r: HubV2Recipient = { ...recipient, projectId: 'project /?', projectScope: 'project' };
@@ -139,6 +150,68 @@ describe('Hub v2 pointer and recipient fetch', () => {
     const [url] = fetch.mock.calls[0] as unknown as [URL];
     expect(url.searchParams.get('projectScope')).toBe('unscoped');
     expect(url.searchParams.has('projectId')).toBe(false);
+  });
+
+  it('requires a pointer or a message ID when parsing a canonical response', () => {
+    expect(() => parseHubV2Message(message, null, recipient)).toThrow('INVALID_HUB_V2_MESSAGE_ID');
+  });
+
+  it('fetches by signed message ID without weakening recipient or message checks', async () => {
+    const fetch = transport({ ...message, status: 'delivered' });
+    const options = {
+      baseUrl: 'https://hub.example',
+      messageId: 'message/one',
+      recipient,
+      bearerToken: 'signed-token',
+      timeoutMs: 1000,
+      fetch,
+    };
+    await expect(fetchHubV2MessageById(options)).resolves.toMatchObject({
+      id: 'message/one',
+      recipientPrincipalId: 'person-b',
+      status: 'delivered',
+    });
+    await expect(fetchHubV2MessageById({ ...options, messageId: 'other' })).rejects.toThrow(
+      'HUB_V2_MESSAGE_SCOPE_MISMATCH',
+    );
+    await expect(
+      fetchHubV2MessageById({ ...options, recipient: { ...recipient, principalId: 'other' } }),
+    ).rejects.toThrow('HUB_V2_MESSAGE_SCOPE_MISMATCH');
+  });
+
+  it('supports a direct ownerless Agent only with unscoped authority', async () => {
+    const agent: HubV2Recipient = {
+      ...recipient,
+      principalType: 'agent',
+      principalId: 'agent-b',
+      ownerId: null,
+      projectScope: 'unscoped',
+      organizationScope: 'unscoped',
+    };
+    const p = { ...pointer, recipientPrincipalId: 'agent-b', recipientProjectScope: 'unscoped' };
+    const directMessage = {
+      ...message,
+      recipientPrincipalId: 'agent-b',
+      recipientPrincipalType: 'agent',
+      recipientOwnerId: null,
+      recipientProjectScope: 'unscoped',
+      recipientOrganizationScope: 'unscoped',
+    };
+    const fetched = await run(transport(directMessage), { pointer: p, recipient: agent });
+    expect(fetched.recipientOwnerId).toBeNull();
+
+    await expect(
+      run(transport(directMessage), {
+        pointer: p,
+        recipient: { ...agent, projectScope: 'individual' },
+      }),
+    ).rejects.toThrow('HUB_V2_RECIPIENT_SCOPE_MISMATCH');
+    await expect(
+      run(transport({ ...directMessage, recipientOrganizationScope: 'individual' }), {
+        pointer: p,
+        recipient: agent,
+      }),
+    ).rejects.toThrow('HUB_V2_MESSAGE_SCOPE_MISMATCH');
   });
 
   it('rejects mismatched recipient before sending and checks the fetched canonical binding', async () => {
