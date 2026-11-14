@@ -180,3 +180,18 @@ try {
 }
 `);
 });
+
+test('Social compose transition preserves the established three files and restores the overlay', () => {
+  run(`
+$prior = @('D:/base.yml','D:/voice.yml','D:/office.yml')
+$social = 'D:/social.yml'
+$result = @(Get-SocialRuntimeComposeFiles $prior $prior $social)
+if (($result -join ',') -cne (($prior + $social) -join ',')) { throw 'OVERLAY_NOT_ADDED' }
+$result = @(Get-SocialRuntimeComposeFiles ($prior + $social) $prior $social)
+if ($result.Count -ne 4) { throw 'OVERLAY_DUPLICATED' }
+try { Get-SocialRuntimeComposeFiles @('D:/base.yml','D:/voice.yml','D:/other.yml') $prior $social; throw 'WRONG_OFFICE_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_COMPOSE_SET_INVALID') { throw } }
+try { Get-SocialRuntimeComposeFiles ($prior + 'D:/unknown.yml') $prior $social; throw 'UNKNOWN_OVERLAY_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_COMPOSE_SET_INVALID') { throw } }
+`);
+});

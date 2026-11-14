@@ -217,3 +217,22 @@ function Assert-SocialRuntimeKeySource {
     }
   }
 }
+
+function Get-SocialRuntimeComposeFiles {
+  param([string[]]$CurrentFiles, [string[]]$PriorFiles, [string]$SocialFile)
+  if ($PriorFiles.Count -ne 3 -or $CurrentFiles.Count -notin @(3, 4) -or
+      [string]::IsNullOrWhiteSpace($SocialFile)) {
+    throw 'RUNTIME_SOCIAL_COMPOSE_SET_INVALID'
+  }
+  for ($index = 0; $index -lt 3; $index++) {
+    if (-not [StringComparer]::OrdinalIgnoreCase.Equals(
+        [IO.Path]::GetFullPath($CurrentFiles[$index]), [IO.Path]::GetFullPath($PriorFiles[$index]))) {
+      throw 'RUNTIME_SOCIAL_COMPOSE_SET_INVALID'
+    }
+  }
+  if ($CurrentFiles.Count -eq 4 -and -not [StringComparer]::OrdinalIgnoreCase.Equals(
+      [IO.Path]::GetFullPath($CurrentFiles[3]), [IO.Path]::GetFullPath($SocialFile))) {
+    throw 'RUNTIME_SOCIAL_COMPOSE_SET_INVALID'
+  }
+  return @($PriorFiles) + @($SocialFile)
+}
