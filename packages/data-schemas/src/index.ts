@@ -30,6 +30,7 @@ export type { PrivateEmailConversationCreateResult } from './methods/conversatio
 
 export { createSocialMethods } from './methods/social';
 export { createSocialReplyAttemptMethods } from './methods/socialReplyAttempt';
+export { createSocialChatMessageWriter } from './methods/socialChatMessage';
 export { createSocialAgentPrincipalMethods } from './methods/socialAgentPrincipal';
 export type {
   SocialAgentPrincipalMethods,
