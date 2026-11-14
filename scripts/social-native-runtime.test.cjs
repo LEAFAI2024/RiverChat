@@ -92,6 +92,7 @@ catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_MISSING_ENV_SOCIAL_HUB_OID
 
 test('Social requires the exact read-only authority mounts and private OpenIM network', () => {
   run(`
+Set-StrictMode -Version Latest
 $api = [pscustomobject]@{NetworkSettings=@{Networks=@{'openim-local-poc_openim'=@{NetworkID='network'}}}}
 $web = [pscustomobject]@{HostConfig=@{PortBindings=@{}};Mounts=@(
   [pscustomobject]@{Destination='/etc/nginx/conf.d/social-authority.conf';Source='conf';Type='bind';RW=$false}
@@ -112,6 +113,12 @@ $api.NetworkSettings.Networks.Clear()
 try { & $check; throw 'MISSING_NETWORK_ACCEPTED' }
 catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_OPENIM_NETWORK_MISSING') { throw } }
 $api.NetworkSettings.Networks['openim-local-poc_openim'] = @{NetworkID='network'}
+$web.HostConfig.PortBindings = [pscustomobject]@{}
+& $check
+$web.HostConfig.PortBindings = [pscustomobject]@{'8443/tcp'=@([pscustomobject]@{HostPort='8443'})}
+try { & $check; throw 'PUBLISHED_AUTHORITY_OBJECT_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_AUTHORITY_PORT_PUBLISHED') { throw } }
+$web.HostConfig.PortBindings = @{}
 $web.HostConfig.PortBindings['8443/tcp'] = @(@{HostPort='8443'})
 try { & $check; throw 'PUBLISHED_AUTHORITY_ACCEPTED' }
 catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_AUTHORITY_PORT_PUBLISHED') { throw } }

@@ -119,10 +119,26 @@ function Assert-SocialRuntimeConnections {
       throw 'RUNTIME_SOCIAL_WEB_AUTHORITY_MOUNT_INVALID'
     }
   }
-  if (-not $Api.NetworkSettings.Networks.'openim-local-poc_openim'.NetworkID) {
+  $networks = $Api.NetworkSettings.Networks
+  $openIMNetwork = $null
+  if ($networks -is [System.Collections.IDictionary]) {
+    $openIMNetwork = $networks['openim-local-poc_openim']
+  } elseif ($null -ne $networks) {
+    $property = $networks.PSObject.Properties['openim-local-poc_openim']
+    if ($null -ne $property) { $openIMNetwork = $property.Value }
+  }
+  if (-not $openIMNetwork -or -not $openIMNetwork.NetworkID) {
     throw 'RUNTIME_SOCIAL_OPENIM_NETWORK_MISSING'
   }
-  if (@($Web.HostConfig.PortBindings.'8443/tcp' | Where-Object { $_ }).Count) {
+  $bindings = $Web.HostConfig.PortBindings
+  $authorityBinding = $null
+  if ($bindings -is [System.Collections.IDictionary]) {
+    $authorityBinding = $bindings['8443/tcp']
+  } elseif ($null -ne $bindings) {
+    $property = $bindings.PSObject.Properties['8443/tcp']
+    if ($null -ne $property) { $authorityBinding = $property.Value }
+  }
+  if (@($authorityBinding | Where-Object { $_ }).Count) {
     throw 'RUNTIME_SOCIAL_AUTHORITY_PORT_PUBLISHED'
   }
 }
