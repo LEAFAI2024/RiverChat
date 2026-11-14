@@ -89,3 +89,31 @@ try { Assert-SocialRuntimeEnvironment $envConfig; throw 'MISSING_KEY_ACCEPTED' }
 catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_MISSING_ENV_SOCIAL_HUB_OIDC_PRIVATE_KEY') { throw } }
 `);
 });
+
+test('Social requires the exact read-only authority mounts and private OpenIM network', () => {
+  run(`
+$api = [pscustomobject]@{NetworkSettings=@{Networks=@{'openim-local-poc_openim'=@{NetworkID='network'}}}}
+$web = [pscustomobject]@{HostConfig=@{PortBindings=@{}};Mounts=@(
+  [pscustomobject]@{Destination='/etc/nginx/conf.d/social-authority.conf';Source='conf';Type='bind';RW=$false}
+  [pscustomobject]@{Destination='/etc/nginx/social-authority/tls.crt';Source='cert';Type='bind';RW=$false}
+  [pscustomobject]@{Destination='/etc/nginx/social-authority/tls.key';Source='key';Type='bind';RW=$false}
+)}
+$check = { Assert-SocialRuntimeConnections $api $web 'conf' 'cert' 'key' { param($path); $path } }
+& $check
+$web.Mounts[2].Source='wrong'
+try { & $check; throw 'WRONG_SOURCE_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_WEB_AUTHORITY_MOUNT_INVALID') { throw } }
+$web.Mounts[2].Source='key'
+$web.Mounts[2].RW=$true
+try { & $check; throw 'WRITABLE_KEY_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_WEB_AUTHORITY_MOUNT_INVALID') { throw } }
+$web.Mounts[2].RW=$false
+$api.NetworkSettings.Networks.Clear()
+try { & $check; throw 'MISSING_NETWORK_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_OPENIM_NETWORK_MISSING') { throw } }
+$api.NetworkSettings.Networks['openim-local-poc_openim'] = @{NetworkID='network'}
+$web.HostConfig.PortBindings['8443/tcp'] = @(@{HostPort='8443'})
+try { & $check; throw 'PUBLISHED_AUTHORITY_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_AUTHORITY_PORT_PUBLISHED') { throw } }
+`);
+});

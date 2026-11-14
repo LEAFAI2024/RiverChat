@@ -96,3 +96,33 @@ function Assert-SocialRuntimeEnvironment {
     }
   }
 }
+
+function Assert-SocialRuntimeConnections {
+  param(
+    [object]$Api,
+    [object]$Web,
+    [string]$AuthorityConfig,
+    [string]$Certificate,
+    [string]$PrivateKey,
+    [scriptblock]$NormalizeBindPath
+  )
+  $endpoints = @{
+    '/etc/nginx/conf.d/social-authority.conf' = $AuthorityConfig
+    '/etc/nginx/social-authority/tls.crt' = $Certificate
+    '/etc/nginx/social-authority/tls.key' = $PrivateKey
+  }
+  foreach ($target in $endpoints.Keys) {
+    $mounts = @($Web.Mounts | Where-Object Destination -CEQ $target)
+    if ($mounts.Count -ne 1 -or $mounts[0].Type -cne 'bind' -or $mounts[0].RW -ne $false -or
+        -not $mounts[0].Source -or -not $endpoints[$target] -or
+        (& $NormalizeBindPath $mounts[0].Source) -cne (& $NormalizeBindPath $endpoints[$target])) {
+      throw 'RUNTIME_SOCIAL_WEB_AUTHORITY_MOUNT_INVALID'
+    }
+  }
+  if (-not $Api.NetworkSettings.Networks.'openim-local-poc_openim'.NetworkID) {
+    throw 'RUNTIME_SOCIAL_OPENIM_NETWORK_MISSING'
+  }
+  if (@($Web.HostConfig.PortBindings.'8443/tcp' | Where-Object { $_ }).Count) {
+    throw 'RUNTIME_SOCIAL_AUTHORITY_PORT_PUBLISHED'
+  }
+}
