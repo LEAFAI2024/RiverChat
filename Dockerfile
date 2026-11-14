@@ -89,7 +89,6 @@ RUN set -eu; \
     npm cache clean --force
 
 FROM runtime-base AS runtime
-COPY --from=openim-agent-receiver-build /out/openim-agent-receiver /usr/local/bin/openim-agent-receiver
 WORKDIR /app
 COPY --from=build --chown=node:node /app /app
 ARG VITE_LEAF_ENGLISH_ONLY=false
@@ -119,6 +118,8 @@ LABEL org.opencontainers.image.revision=${BUILD_COMMIT} \
       org.opencontainers.image.created=${BUILD_DATE} \
       org.leaf.runtime.cooperative-shutdown=v1 \
       org.leaf.runtime.shutdown-git-blob-sha256=${BUILD_SHUTDOWN_SOURCE_SHA256}
+
+COPY --from=openim-agent-receiver-build /out/openim-agent-receiver /usr/local/bin/openim-agent-receiver
 
 # Node API setup
 EXPOSE 33080
