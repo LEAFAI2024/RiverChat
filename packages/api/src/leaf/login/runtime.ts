@@ -1,3 +1,7 @@
+import {
+  createSocialGroupScopeResolver,
+  createSocialSourceConversationCheck,
+} from '../social/scope';
 import { Pool } from 'pg';
 import { Router } from 'express';
 import { toJsonSchema } from '@librechat/agents';
@@ -376,6 +380,8 @@ export function requiredLeafAccessSecret(env: Record<string, string | undefined>
 }
 
 export function createLeafRuntime(options: LeafRuntimeOptions): {
+  resolveSocialGroupScope: ReturnType<typeof createSocialGroupScopeResolver<Request>>;
+  verifySocialSourceConversation: ReturnType<typeof createSocialSourceConversationCheck<Request>>;
   router: Router;
   readRoleForRequest: (
     req: Request,
@@ -468,6 +474,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
 } {
   if (options.env.LEAF_LOGIN_ENABLED !== 'true') {
     return {
+      resolveSocialGroupScope: async () => null,
+      verifySocialSourceConversation: async () => false,
       resolveWorkspaceWakeAuthority: async () => {
         throw new FoundationError('SESSION_INVALID');
       },
@@ -1117,6 +1125,23 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }
   })();
   void ready.catch(() => reportBootstrapFailure('LEAF_INTEGRATION_UNAVAILABLE'));
+  const socialContext = async (request: Request) => {
+    await ready;
+    if (!options.isLeafUser(request)) throw new FoundationError('SESSION_INVALID');
+    return rcAuthorization.context(request);
+  };
+  const resolveSocialGroupScope = createSocialGroupScopeResolver<Request>({
+    context: socialContext,
+    getUserId: options.getNativeUserId,
+    listProjects: (scopeTenantId) => nextcloudProjectDirectory.listProjects(scopeTenantId),
+    canAccessProject: rcAuthorization.canAccessProject,
+  });
+  const verifySocialSourceConversation = createSocialSourceConversationCheck<Request>({
+    resolveGroup: resolveSocialGroupScope,
+    context: socialContext,
+    getConversation: (actor, conversationId) => conversations.get(actor, conversationId),
+  });
+
   const actionDependencies = options.actionGovernance;
   const whatsAppActions =
     actionDependencies?.generation && actionDependencies.sources
@@ -2801,6 +2826,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   );
   return {
     router,
+    resolveSocialGroupScope,
+    verifySocialSourceConversation,
     readRoleForRequest,
     workIdPushRouter,
     readMasterAgentSetting: async () => {

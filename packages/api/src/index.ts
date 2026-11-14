@@ -21,6 +21,11 @@ export * from './pulls';
 /* Auth */
 export * from './auth';
 export { createNativeBindingVerifier } from './social/nativeBinding';
+export { createSocialTenantContextGuard } from './social/tenant';
+export { createSocialSessionHandler } from './social/handler';
+export { createSocialRoomHandler, createSocialRoomsListHandler } from './social/rooms-handler';
+export { createLeafRoomListAccess } from './social/roomListAccess';
+export { getLeafRequestSessionId } from './leaf/login/session';
 export { captureIssuedNativeSession, recordIssuedNativeSession } from './auth/sessionCapture';
 /* API Keys */
 export * from './apiKeys';
