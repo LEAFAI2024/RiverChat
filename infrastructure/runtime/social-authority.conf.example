@@ -1,0 +1,28 @@
+# Optional internal TLS listener for the existing RiverChat web container.
+# Install this file as authority.conf in RIVERCHAT_SOCIAL_AUTHORITY_DIR with tls.crt and tls.key.
+# Use a dedicated protected directory and a certificate trusted by the Hub.
+# The certificate SAN must include the Docker DNS name configured for Hub.
+server {
+    listen 8443 ssl;
+    server_name _;
+    ssl_certificate /etc/nginx/social-authority/tls.crt;
+    ssl_certificate_key /etc/nginx/social-authority/tls.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 1M;
+    resolver 127.0.0.11 ipv6=off valid=5s;
+
+    location ~ ^/api/social/v1/(oidc/jwks|platform-agents:provision|hub-receipt:authorize|hub-capability:authorize|hub-agent-receive:authorize|hub-authorization:check|hub-addresses:resolve)$ {
+        set $api_upstream api:33080;
+        proxy_pass http://$api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_buffering off;
+        proxy_read_timeout 30s;
+    }
+
+    location / {
+        return 404;
+    }
+}

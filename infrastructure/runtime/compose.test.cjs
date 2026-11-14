@@ -256,6 +256,26 @@ test('missing Nginx configuration cannot be silently created as a directory', ()
   );
 });
 
+test('Social authority uses the existing web service without publishing HTTPS', () => {
+  const web = compose.services.web;
+  assert.deepEqual(web.ports, ['127.0.0.1:33090:80']);
+  assert.deepEqual(
+    web.volumes.find((mount) => mount.target === '/etc/nginx/social-authority'),
+    {
+      type: 'bind',
+      source: '${RIVERCHAT_SOCIAL_AUTHORITY_DIR:-./social-authority-disabled}',
+      target: '/etc/nginx/social-authority',
+      read_only: true,
+      bind: { create_host_path: false },
+    },
+  );
+  assert.equal(existsSync(join(__dirname, 'social-authority-disabled')), true);
+  assert.match(
+    readFileSync(join(__dirname, 'nginx.conf'), 'utf8'),
+    /include \/etc\/nginx\/social-authority\/\*\.conf;/,
+  );
+});
+
 test('runtime data and acceptance artifacts are excluded from the image context', () => {
   const patterns = readFileSync(join(__dirname, '../../.dockerignore'), 'utf8').split(/\r?\n/);
   for (const path of [
