@@ -126,3 +126,66 @@ function Assert-SocialRuntimeConnections {
     throw 'RUNTIME_SOCIAL_AUTHORITY_PORT_PUBLISHED'
   }
 }
+
+function New-SocialRuntimeEnvironment {
+  param(
+    [string]$PrivateDirectory,
+    [string]$SigningKeyPath,
+    [string]$ResolverKeyPath,
+    [System.Collections.IDictionary]$Settings,
+    [scriptblock]$AssertProtectedPath
+  )
+  $keys = @('SOCIAL_TENANT_ID', 'SOCIAL_HUB_API_BASE_URL', 'SOCIAL_OPENIM_AGENT_RECEIVER_IDS',
+    'OPENIM_PUBLIC_API_URL', 'OPENIM_PUBLIC_WS_URL')
+  if ($Settings.Count -ne $keys.Count -or @($Settings.Keys | Where-Object { $_ -cnotin $keys }).Count) {
+    throw 'RUNTIME_SOCIAL_ENV_SETTINGS_INVALID'
+  }
+  foreach ($name in $keys) {
+    if ([string]$Settings[$name] -cnotmatch '^[A-Za-z0-9_:/.,@\[\]-]+$') {
+      throw "RUNTIME_SOCIAL_INVALID_ENV_$name"
+    }
+  }
+  & $AssertProtectedPath $PrivateDirectory $true
+  $target = Join-Path $PrivateDirectory 'social-runtime.env'
+  if (Test-Path -LiteralPath $target) { throw 'RUNTIME_SOCIAL_ENV_EXISTS' }
+
+  $settingsWithKeys = @{}
+  foreach ($name in $keys) { $settingsWithKeys[$name] = [string]$Settings[$name] }
+  $settingsWithKeys.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED = 'true'
+  foreach ($entry in @(
+    @('SOCIAL_HUB_OIDC_PRIVATE_KEY', $SigningKeyPath, '(?:RSA |EC )?PRIVATE KEY'),
+    @('SOCIAL_HUB_RESOLVER_JWT_PUBLIC_KEY', $ResolverKeyPath, 'PUBLIC KEY')
+  )) {
+    $name, $path, $type = $entry
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "RUNTIME_SOCIAL_PEM_MISSING_$name" }
+    & $AssertProtectedPath $path $false
+    $pem = [IO.File]::ReadAllText($path).Replace("`r`n", "`n").TrimEnd("`n")
+    if ($pem -cnotmatch ('\A-----BEGIN (' + $type + ')-----\n(?:[A-Za-z0-9+/=]+\n)+-----END \1-----\z')) {
+      throw "RUNTIME_SOCIAL_PEM_INVALID_$name"
+    }
+    $settingsWithKeys[$name] = $pem.Replace("`n", '\n')
+  }
+  Assert-SocialRuntimeEnvironment $settingsWithKeys
+  $stage = Join-Path $PrivateDirectory ('.social-runtime-' + [guid]::NewGuid().ToString('N'))
+  $created = $false
+  try {
+    $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $created = $true
+    try {
+      & $AssertProtectedPath $stage $false
+      $lines = @($settingsWithKeys.GetEnumerator() | Sort-Object Key | ForEach-Object {
+        "{0}='{1}'" -f $_.Key, $_.Value
+      })
+      $data = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n") + "`n")
+      try { $stream.Write($data, 0, $data.Length); $stream.Flush($true) }
+      finally { [Array]::Clear($data, 0, $data.Length) }
+    } finally { $stream.Dispose() }
+    try { [IO.File]::Move($stage, $target, $false) }
+    catch [IO.IOException] {
+      if (Test-Path -LiteralPath $target) { throw 'RUNTIME_SOCIAL_ENV_EXISTS' }
+      throw
+    }
+  } finally {
+    if ($created -and [IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
+  }
+}

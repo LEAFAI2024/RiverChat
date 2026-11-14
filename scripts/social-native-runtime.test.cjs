@@ -117,3 +117,44 @@ try { & $check; throw 'PUBLISHED_AUTHORITY_ACCEPTED' }
 catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_AUTHORITY_PORT_PUBLISHED') { throw } }
 `);
 });
+
+test('protected Social env setup validates input and never replaces an existing file', () => {
+  run(`
+$folder = Join-Path ([IO.Path]::GetTempPath()) ('social-env-test-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($folder)
+try {
+  $privatePem = Join-Path $folder 'private.pem'
+  $publicPem = Join-Path $folder 'public.pem'
+  $target = Join-Path $folder 'social-runtime.env'
+  $settings = @{
+    SOCIAL_TENANT_ID='test'
+    SOCIAL_HUB_API_BASE_URL='http://leaf-hub:3050'
+    SOCIAL_OPENIM_AGENT_RECEIVER_IDS='agent_a,agent_b'
+    OPENIM_PUBLIC_API_URL='http://127.0.0.1:18002'
+    OPENIM_PUBLIC_WS_URL='ws://127.0.0.1:18001'
+  }
+  $check = { param($path, $directory); if (-not (Test-Path -LiteralPath $path)) { throw 'PATH_NOT_FOUND' } }
+  $write = { New-SocialRuntimeEnvironment $folder $privatePem $publicPem $settings $check }
+  try { & $write; throw 'MISSING_PEM_ACCEPTED' }
+  catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_PEM_MISSING_SOCIAL_HUB_OIDC_PRIVATE_KEY') { throw } }
+  [IO.File]::WriteAllText($privatePem, 'invalid')
+  try { & $write; throw 'INVALID_PEM_ACCEPTED' }
+  catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_PEM_INVALID_SOCIAL_HUB_OIDC_PRIVATE_KEY') { throw } }
+  [IO.File]::WriteAllLines($privatePem, @('-----BEGIN PRIVATE KEY-----','AA==','-----END PRIVATE KEY-----'))
+  [IO.File]::WriteAllLines($publicPem, @('-----BEGIN PUBLIC KEY-----','AA==','-----END PUBLIC KEY-----'))
+  $rejectStage = { param($path, $directory); if ((Split-Path $path -Leaf) -like '.social-runtime-*') { throw 'ACL_REJECTED' } }
+  try { New-SocialRuntimeEnvironment $folder $privatePem $publicPem $settings $rejectStage; throw 'BAD_ACL_ACCEPTED' }
+  catch { if ($_.Exception.Message -cne 'ACL_REJECTED') { throw } }
+  if (@(Get-ChildItem -LiteralPath $folder -Force -Filter '.social-runtime-*').Count) { throw 'STAGE_LEFT_BEHIND' }
+  & $write
+  $content = [IO.File]::ReadAllText($target)
+  if (!$content.Contains('-----BEGIN PRIVATE KEY-----\\nAA==\\n-----END PRIVATE KEY-----')) { throw 'INVALID_ENV_FORMAT' }
+  try { & $write; throw 'EXISTING_FILE_OVERWRITTEN' }
+  catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_ENV_EXISTS') { throw } }
+  if ([IO.File]::ReadAllText($target) -cne $content) { throw 'ENV_CONTENT_CHANGED' }
+} finally {
+  foreach ($file in [IO.Directory]::GetFiles($folder)) { [IO.File]::Delete($file) }
+  [IO.Directory]::Delete($folder)
+}
+`);
+});
