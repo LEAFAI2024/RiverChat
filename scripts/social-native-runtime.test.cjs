@@ -1,0 +1,91 @@
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
+const test = require('node:test');
+
+const helper = path.join(__dirname, 'social-native-runtime.ps1').replaceAll("'", "''");
+
+function run(script) {
+  execFileSync(
+    'pwsh',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-EncodedCommand',
+      Buffer.from(
+        "$ErrorActionPreference='Stop'\n. '" + helper + "'\n" + script + '\nexit 0',
+        'utf16le',
+      ).toString('base64'),
+    ],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
+  );
+}
+
+test('Social activation is scoped to the existing API and web containers', () => {
+  run(`
+$argsList = @(Get-SocialRuntimeActivationArguments)
+if ((($argsList | Select-Object -Last 2) -join ',') -cne 'api,web' -or '--no-deps' -cnotin $argsList) { throw 'BAD_ACTIVATION_SCOPE' }
+$before = @('api','web','admin-panel','mongodb','leaf-postgres' | ForEach-Object {
+  [pscustomobject]@{Service=$_; Id=$_; Image='same-image'; ImageRef='same-image'; Running=$true; Status='running'}
+})
+$after = @($before | ForEach-Object { $_.PSObject.Copy() })
+$after[0].Id = 'api-new'
+$after[0].ImageRef = 'new-image'
+$after[1].Id = 'web-new'
+Assert-SocialRuntimeTransition $before $after 'new-image'
+$after[2].Id = 'admin-changed'
+try { Assert-SocialRuntimeTransition $before $after 'new-image'; throw 'ADMIN_RESTART_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_UNRELATED_SERVICE_CHANGED') { throw } }
+`);
+});
+
+test('the existing OpenIM dependencies start before its endpoints', () => {
+  run(`
+$services = @('mongo','etcd','kafka','minio','redis','openim-server','openim-chat')
+$script:started = [Collections.Generic.List[string]]::new()
+$docker = {
+  param([string[]]$arguments)
+  switch ($arguments[0]) {
+    'container' {
+      if ('label=com.docker.compose.project=openim-local-poc' -cnotin $arguments) { throw 'PROJECT_SCOPE' }
+      $service = ($arguments | Where-Object {$_ -like '*compose.service=*'}) -replace '^.*='
+      return ([string]($services.IndexOf($service) + 1)).PadLeft(64,'0')
+    }
+    'start' { $script:started.Add($arguments[-1]); return }
+    'inspect' { if ($arguments[2] -like '*Running*') { return 'false' }; return 'healthy' }
+    default { throw 'UNEXPECTED_DOCKER_COMMAND' }
+  }
+}
+Start-SocialOpenIMContainers $docker
+$result = @($script:started | ForEach-Object {[int]$_}) -join ','
+if ($result -cne '1,2,3,4,5,6,7') { throw 'OPENIM_START_ORDER' }
+`);
+});
+
+test('OpenIM validates the entire inventory before starting a container', () => {
+  run(`
+try { Start-SocialOpenIMContainers { param($arguments); if ($arguments[0] -cne 'container') { throw 'MUTATION' } }; throw 'INVALID_INVENTORY_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_OPENIM_INVENTORY_INVALID') { throw } }
+`);
+});
+
+test('Social preflight reports missing config by name and checks receiver IDs', () => {
+  run(`
+$envConfig = @{
+  SOCIAL_HUB_API_BASE_URL='http://leaf-hub:3050'
+  SOCIAL_HUB_OIDC_PRIVATE_KEY='test'
+  SOCIAL_HUB_RESOLVER_JWT_PUBLIC_KEY='test'
+  SOCIAL_OPENIM_AGENT_RECEIVER_IDS='agent_a,agent_b'
+  SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED='true'
+  LEAF_TENANT_ID='test'
+  OPENIM_PUBLIC_API_URL='http://127.0.0.1:18002'
+  OPENIM_PUBLIC_WS_URL='ws://127.0.0.1:18001'
+}
+Assert-SocialRuntimeEnvironment $envConfig
+$envConfig.SOCIAL_OPENIM_AGENT_RECEIVER_IDS='agent_a,agent_a'
+try { Assert-SocialRuntimeEnvironment $envConfig; throw 'DUPLICATE_IDS_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_RECEIVER_IDS_INVALID') { throw } }
+$envConfig.Remove('SOCIAL_HUB_OIDC_PRIVATE_KEY')
+try { Assert-SocialRuntimeEnvironment $envConfig; throw 'MISSING_KEY_ACCEPTED' }
+catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_MISSING_ENV_SOCIAL_HUB_OIDC_PRIVATE_KEY') { throw } }
+`);
+});
