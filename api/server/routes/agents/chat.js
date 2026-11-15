@@ -9,6 +9,8 @@ const {
   applyResumeRequest,
   GenerationJobManager,
   getSafeErrorMetadata,
+  createHubAgentChatSendPort,
+  getConfiguredSocialTenantId,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
@@ -17,6 +19,7 @@ const {
   validateConvoAccess,
   buildEndpointOption,
   canAccessAgentFromBody,
+  canAccessAgentResource,
 } = require('~/server/middleware');
 const { initializeClient } = require('~/server/services/Endpoints/agents');
 const guardSubagentThreadTurn = require('~/server/middleware/validate/subagentThreadTurn');
@@ -24,7 +27,8 @@ const AgentController = require('~/server/controllers/agents/request');
 const ResumeController = require('~/server/controllers/agents/resume');
 const addTitle = require('~/server/services/Endpoints/agents/title');
 const workspace = require('~/server/controllers/workspace');
-const { getFiles, getRoleByName } = require('~/models');
+const { getFiles, getRoleByName, getAgents } = require('~/models');
+const socialAgents = require('~/server/services/socialAgents');
 
 const router = express.Router();
 
@@ -37,6 +41,30 @@ const checkAgentAccess = generateCheckAccess({
 const checkAgentResourceAccess = canAccessAgentFromBody({
   requiredPermission: PermissionBits.VIEW,
 });
+
+function authorizeAgentResource(req, agentId, requiredPermission) {
+  return new Promise((resolve, reject) => {
+    const scopedReq = Object.create(req);
+    scopedReq.params = { ...req.params, agentId };
+    const scopedRes = {
+      status() {
+        return this;
+      },
+      json() {
+        resolve(false);
+        return this;
+      },
+    };
+    const next = (error) => (error ? reject(error) : resolve(true));
+    Promise.resolve(
+      canAccessAgentResource({ requiredPermission, resourceIdParam: 'agentId' })(
+        scopedReq,
+        scopedRes,
+        next,
+      ),
+    ).catch(reject);
+  });
+}
 
 /**
  * Replay the paused turn's graph-determining config onto a resume request BEFORE the
@@ -81,6 +109,35 @@ router.use(checkAgentResourceAccess);
 router.use(validateConvoAccess);
 router.use(guardSubagentThreadTurn);
 router.use(buildEndpointOption);
+if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
+  router.use((req, res, next) => {
+    if (
+      req._isSocialAgentTrigger !== true &&
+      typeof req.body?.agent_id === 'string' &&
+      typeof req.body?.messageId === 'string' &&
+      req.body.messageId.trim() !== ''
+    ) {
+      const tenantId = getConfiguredSocialTenantId(process.env);
+      res.locals.leafMessengerHubSendPort = createHubAgentChatSendPort({
+        tenantId,
+        userTenantId: req.user?.tenantId,
+        senderAgentId: req.body.agent_id,
+        turnId: req.body.messageId,
+        isSocialAgentTrigger: req._isSocialAgentTrigger === true,
+        findAgentsByName: (name) =>
+          getAgents({ author: req.user.id, name, tenantId }, { id: 1, name: 1, tenantId: 1 }),
+        authorizeAgentResource: (agentId, permission) =>
+          authorizeAgentResource(
+            req,
+            agentId,
+            permission === 'edit' ? PermissionBits.EDIT : PermissionBits.VIEW,
+          ),
+        send: (input) => socialAgents.sendHubMessageFromSavedAgent(input),
+      });
+    }
+    next();
+  });
+}
 router.use(workspace.installTools);
 
 const controller = async (req, res, next) => {

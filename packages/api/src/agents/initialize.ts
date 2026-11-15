@@ -68,6 +68,7 @@ import type { CommunityToolPort } from '../leaf/work/community-tools';
 import type { ResolvedChatProjectContext } from '../projects/context';
 import type { TencentMemoryRuntime } from '../memory/tencent/runtime';
 import type { LeafWorkToolPort } from '../leaf/work/assistant-tools';
+import type { HubAgentSendPort } from '../social/hubAgentSendTool';
 import type { TextContentFragment } from '../protection/types';
 import type { CheckAccessParams } from '../middleware/access';
 import type { GetProjectFiles } from '../projects/resources';
@@ -156,6 +157,7 @@ import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
 import { registerMemoryTools, memoryToolUsageGuard } from './memory';
 import { isImplicitStatefulCodeRouteAvailable } from '~/code/config';
+import { createHubAgentSendTool } from '../social/hubAgentSendTool';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { resolveNativeOwnerTenantId } from '~/middleware/tenant';
@@ -2571,6 +2573,21 @@ export async function initializeAgent(
             maxToolResultCharsResolved,
           )
         : [];
+    const messengerHubSendPort = res.locals?.leafMessengerHubSendPort as
+      | HubAgentSendPort
+      | undefined;
+    if (
+      typeof messengerHubSendPort === 'function' &&
+      typeof agent.id === 'string' &&
+      agent.id.trim() !== '' &&
+      (req as Request & { _isSocialAgentTrigger?: boolean })._isSocialAgentTrigger !== true
+    ) {
+      workTools.push(createHubAgentSendTool(agent.id, messengerHubSendPort));
+      appendAdditionalInstructions(
+        agent,
+        'When the user asks you to send a message to another saved Agent, use leaf_messenger_hub_send. Use the exact saved Agent name supplied by the user as recipientAgentName, or an exact ID if provided. Do not look for Agent recipients in employee/group contacts. Report only the status returned by the tool; Hub acceptance is not a recipient reply.',
+      );
+    }
     if (typeof res.locals.leafCapabilityHubPort === 'function') {
       workTools.push(
         createWorkCatalogTool(
