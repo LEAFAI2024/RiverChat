@@ -154,14 +154,10 @@ export function createOpenIMAgentReceiverSupervisor(input: {
         const outcome = result as {
           status?: unknown;
           connectorReceipt?: unknown;
-          replyStatus?: unknown;
         };
         if (outcome.status === 'failed') {
           input.onError('OPENIM_AGENT_RECEIVER_PROCESS_FAILED');
           return;
-        }
-        if (outcome.replyStatus === 'unknown') {
-          input.onError('OPENIM_AGENT_RECEIVER_REPLY_UNCONFIRMED');
         }
         if (
           outcome.status === 'pending' ||

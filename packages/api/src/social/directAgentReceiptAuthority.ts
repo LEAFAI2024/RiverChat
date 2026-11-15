@@ -22,12 +22,51 @@ type CurrentAgent = {
 type TriggerDelivery = {
   deliveryKey: string;
   status: string;
+  attempts: number;
   envelope: unknown;
+  result?: {
+    mode?: string;
+    status?: string;
+    conversationId?: string;
+    streamId?: string;
+    generationCreatedAt?: number;
+  };
+  handling?: {
+    status: 'started' | 'applied' | 'completed_no_action' | 'failed' | 'cancelled';
+    conversationId: string;
+    streamId: string;
+    generationCreatedAt: number;
+    settledAt?: Date;
+  };
 };
-
-type ModelResult = { status: string; responseMessageId?: string };
-const text = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && value.trim() === value;
+type FireExecutionEvidence = {
+  deliveryId: string;
+  executionId: string;
+  status: 'succeeded' | 'failed';
+  outcome: 'applied' | 'completed_no_action' | 'failed' | 'cancelled';
+  sourceId: string;
+  deliveryStatus: 'succeeded';
+  attempt: number;
+  generationCreatedAt: number;
+  settledAt: number;
+};
+type ContinuationReceiptEvidence =
+  | { deliveryId: string; executionId: null }
+  | {
+      deliveryId: string;
+      executionId: string;
+      status: 'succeeded' | 'failed';
+      outcome: 'applied' | 'completed_no_action' | 'failed' | 'cancelled';
+      sourceId: string;
+      deliveryStatus: 'succeeded';
+      attempt: number;
+      generationCreatedAt: number;
+      settledAt: number;
+      conversationId: string;
+      parentMessageId: string;
+      inputMessageId: string;
+      responseMessageId?: string;
+    };
 
 function isMatchingFire(
   envelope: unknown,
@@ -57,26 +96,23 @@ function isMatchingFire(
     target?.agentId === expected.agentId
   );
 }
+const text = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.trim() === value;
 
 /** Builds direct receipt evidence only from the saved Agent and durable fire/result records. */
 export function createDirectAgentReceiptAuthority(input: {
   tenantId: string;
   getAgent: (tenantId: string, agentId: string) => Promise<CurrentAgent | null>;
   getDelivery: (deliveryKey: string) => Promise<TriggerDelivery | null>;
-  getModelResult: (identity: {
-    tenantId: string;
-    userId: string;
-    deliveryKey: string;
-    deliveryId: string;
-    sourceId: string;
-    messageId: string;
-    agentId: string;
-  }) => Promise<ModelResult>;
   getHubReceiptStatus: (input: {
     tenantId: string;
     agentId: string;
     messageId: string;
   }) => Promise<string | null>;
+  getContinuationEvidence?: (input: {
+    capability: AgentReceiptCapability;
+    userId: string;
+  }) => Promise<ContinuationReceiptEvidence | null>;
 }) {
   if (!text(input.tenantId)) throw new Error('INVALID_DIRECT_RECEIPT_AUTHORITY_CONFIG');
 
@@ -114,6 +150,145 @@ export function createDirectAgentReceiptAuthority(input: {
       return null;
 
     const userId = currentAgent.savedAgent.author;
+    const continuation = await input.getContinuationEvidence?.({ capability, userId });
+    if (continuation) {
+      if (capability.kind === 'connector_persisted') {
+        if (
+          !('mode' in capability) ||
+          capability.executionMode !== undefined ||
+          continuation.executionId !== null ||
+          capability.executionId !== null
+        )
+          return null;
+        return {
+          schemaVersion: 1,
+          source: 'riverchat.social.agent-receipt',
+          message: { id: capability.messageId },
+          recipient: {
+            tenantId: capability.tenantId,
+            address: capability.recipient,
+            principalId: capability.principalId,
+            principalType: 'agent',
+            ownerId: null,
+            projectId: null,
+            projectScope: 'unscoped',
+            organizationId: null,
+            organizationScope: 'unscoped',
+          },
+          inbox: {
+            source: 'agent_trigger_delivery',
+            persisted: true,
+            connectorReceiptState: 'pending',
+          },
+          agent: {
+            instanceId: principal.instanceId,
+            definitionId: principal.definitionId,
+            principalId: principal.principalId,
+            ownerId: null,
+            revision: principal.revision,
+            state: 'active',
+          },
+          receiveAuthorization: {
+            mode: 'direct',
+            workloadId: capability.workloadId,
+            projectScope: 'unscoped',
+            projectId: null,
+            decision: 'allow',
+            checkedCurrent: true,
+          },
+          policyChecks: { project: true, message: true },
+          acceptedFire: null,
+        };
+      }
+
+      if (
+        !('mode' in capability) ||
+        capability.kind !== 'agent_ack' ||
+        capability.executionMode !== 'continue' ||
+        continuation.executionId === null ||
+        capability.executionId !== continuation.executionId ||
+        capability.executionStatus !== continuation.status ||
+        capability.executionOutcome !== continuation.outcome ||
+        capability.deliveryId !== continuation.deliveryId ||
+        capability.sourceId !== continuation.sourceId ||
+        capability.deliveryStatus !== continuation.deliveryStatus ||
+        capability.attempt !== continuation.attempt ||
+        capability.generationCreatedAt !== continuation.generationCreatedAt ||
+        capability.settledAt !== continuation.settledAt ||
+        capability.conversationId !== continuation.conversationId ||
+        capability.parentMessageId !== continuation.parentMessageId ||
+        capability.inputMessageId !== continuation.inputMessageId ||
+        capability.responseMessageId !== continuation.responseMessageId
+      )
+        return null;
+      const hubStatus = await input.getHubReceiptStatus({
+        tenantId: capability.tenantId,
+        agentId: capability.agentInstanceId,
+        messageId: capability.messageId,
+      });
+      if (hubStatus !== 'connector_persisted' && hubStatus !== 'agent_ack') return null;
+      return {
+        schemaVersion: 1,
+        source: 'riverchat.social.agent-receipt',
+        message: { id: capability.messageId },
+        recipient: {
+          tenantId: capability.tenantId,
+          address: capability.recipient,
+          principalId: capability.principalId,
+          principalType: 'agent',
+          ownerId: null,
+          projectId: null,
+          projectScope: 'unscoped',
+          organizationId: null,
+          organizationScope: 'unscoped',
+        },
+        inbox: {
+          source: 'agent_trigger_delivery',
+          persisted: true,
+          connectorReceiptState: 'sent',
+        },
+        agent: {
+          instanceId: principal.instanceId,
+          definitionId: principal.definitionId,
+          principalId: principal.principalId,
+          ownerId: null,
+          revision: principal.revision,
+          state: 'active',
+        },
+        receiveAuthorization: {
+          mode: 'direct',
+          workloadId: capability.workloadId,
+          projectScope: 'unscoped',
+          projectId: null,
+          decision: 'allow',
+          checkedCurrent: true,
+        },
+        policyChecks: { project: true, message: true },
+        acceptedFire: null,
+        acceptedContinue: {
+          status: continuation.status,
+          outcome: continuation.outcome,
+          deliveryId: continuation.deliveryId,
+          sourceId: continuation.sourceId,
+          deliveryStatus: continuation.deliveryStatus,
+          attempt: continuation.attempt,
+          generationCreatedAt: continuation.generationCreatedAt,
+          settledAt: continuation.settledAt,
+          agentId: capability.agentInstanceId,
+          messageId: capability.messageId,
+          ownerUserId: null,
+          tenantId: capability.tenantId,
+          executionId: continuation.executionId,
+          conversationId: continuation.conversationId,
+          parentMessageId: continuation.parentMessageId,
+          inputMessageId: continuation.inputMessageId,
+          ...(continuation.responseMessageId != null && {
+            responseMessageId: continuation.responseMessageId,
+          }),
+        },
+      };
+    }
+    if ('mode' in capability && capability.executionMode === 'continue') return null;
     const deliveryId = `hub_${createHash('sha256')
       .update(
         JSON.stringify([capability.tenantId, capability.agentInstanceId, capability.messageId]),
@@ -146,33 +321,82 @@ export function createDirectAgentReceiptAuthority(input: {
 
     let acceptedFire: AgentReceiptAuthorityEvidence['acceptedFire'] = null;
     if (capability.kind === 'agent_ack') {
+      if (
+        capability.executionMode !== 'fire' ||
+        capability.executionId === null ||
+        capability.deliveryId !== deliveryId ||
+        capability.sourceId !== sourceId ||
+        capability.deliveryStatus !== 'succeeded'
+      )
+        return null;
       const hubStatus = await input.getHubReceiptStatus({
         tenantId: capability.tenantId,
         agentId: capability.agentInstanceId,
         messageId: capability.messageId,
       });
       if (hubStatus !== 'connector_persisted' && hubStatus !== 'agent_ack') return null;
-      const identity = {
-        tenantId: capability.tenantId,
-        userId,
-        deliveryKey,
+      const result = delivery.result;
+      const handling = delivery.handling;
+      const settledAt = handling?.settledAt?.getTime();
+      const outcome = handling?.status;
+      if (
+        delivery.status !== 'succeeded' ||
+        !Number.isSafeInteger(delivery.attempts) ||
+        delivery.attempts < 1 ||
+        result?.mode !== 'fire' ||
+        !['started', 'resumed', 'replaced'].includes(result.status ?? '') ||
+        !text(result.conversationId) ||
+        !text(result.streamId) ||
+        !Number.isSafeInteger(result.generationCreatedAt) ||
+        !handling ||
+        !['applied', 'completed_no_action', 'failed', 'cancelled'].includes(outcome ?? '') ||
+        handling.conversationId !== result.conversationId ||
+        handling.streamId !== result.streamId ||
+        handling.generationCreatedAt !== result.generationCreatedAt ||
+        !Number.isSafeInteger(settledAt) ||
+        settledAt! < 1
+      )
+        return null;
+      const executionId = `fire_${createHash('sha256')
+        .update(JSON.stringify([deliveryKey, deliveryId, result.generationCreatedAt]))
+        .digest('hex')}`;
+      const status = outcome === 'failed' || outcome === 'cancelled' ? 'failed' : 'succeeded';
+      const fireEvidence: FireExecutionEvidence = {
         deliveryId,
+        executionId,
+        status,
+        outcome: outcome as FireExecutionEvidence['outcome'],
         sourceId,
-        messageId: capability.messageId,
-        agentId: capability.agentInstanceId,
+        deliveryStatus: 'succeeded',
+        attempt: delivery.attempts,
+        generationCreatedAt: result.generationCreatedAt!,
+        settledAt: settledAt!,
       };
-      const result = await input.getModelResult(identity);
-      if (result.status !== 'complete' || result.responseMessageId !== capability.executionId)
+      if (
+        capability.executionId !== fireEvidence.executionId ||
+        capability.executionStatus !== fireEvidence.status ||
+        capability.executionOutcome !== fireEvidence.outcome ||
+        capability.deliveryId !== fireEvidence.deliveryId ||
+        capability.sourceId !== fireEvidence.sourceId ||
+        capability.attempt !== fireEvidence.attempt ||
+        capability.generationCreatedAt !== fireEvidence.generationCreatedAt ||
+        capability.settledAt !== fireEvidence.settledAt
+      )
         return null;
       acceptedFire = {
-        status: 'succeeded',
-        deliveryId,
-        sourceId,
+        status: fireEvidence.status,
+        outcome: fireEvidence.outcome,
+        deliveryId: fireEvidence.deliveryId,
+        sourceId: fireEvidence.sourceId,
+        deliveryStatus: fireEvidence.deliveryStatus,
+        attempt: fireEvidence.attempt,
+        generationCreatedAt: fireEvidence.generationCreatedAt,
+        settledAt: fireEvidence.settledAt,
         agentId: capability.agentInstanceId,
         messageId: capability.messageId,
         ownerUserId: null,
         tenantId: capability.tenantId,
-        executionId: result.responseMessageId,
+        executionId: fireEvidence.executionId,
       };
     }
 

@@ -17,7 +17,6 @@ const {
   createHubDirectAgentSender,
   createDirectAgentReceiptIssuer,
   sendAgentReceipt,
-  createAgentReply,
   createAgentTriggerEnvelope,
   getHubOidcKey,
   createHubOpenIMUserProvisionClient,
@@ -499,16 +498,6 @@ async function runHubMessageForSavedAgent(selector, pointer) {
     orderingKey: `hub-agent:${selector.agentId}`,
     requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
   });
-  const identity = {
-    tenantId: selector.tenantId,
-    userId: executionUserId,
-    deliveryKey: queued.deliveryKey,
-    deliveryId,
-    sourceId,
-    messageId: message.id,
-    agentId: selector.agentId,
-  };
-
   const readReceiptEvidence = async (kind, workloadId, messageId) => {
     if (workloadId !== 'riverchat-social-api' || messageId !== message.id) return null;
     const [delivery, currentTarget] = await Promise.all([
@@ -519,17 +508,25 @@ async function runHubMessageForSavedAgent(selector, pointer) {
       !delivery ||
       !currentTarget ||
       delivery.deliveryKey !== queued.deliveryKey ||
+      delivery.envelope?.mode !== 'fire' ||
+      delivery.envelope?.deliveryId !== deliveryId ||
       delivery.envelope?.event?.id !== message.id ||
+      delivery.envelope?.event?.type !== 'messenger_hub.message' ||
       delivery.envelope?.target?.agentId !== selector.agentId ||
       delivery.envelope?.principal?.userId !== executionUserId ||
+      delivery.envelope?.principal?.tenantId !== selector.tenantId ||
+      delivery.envelope?.event?.source?.type !== 'messenger_hub' ||
       delivery.envelope?.event?.source?.id !== sourceId
     )
       return null;
-    let acceptedExecutionId = null;
+    let execution = null;
     if (kind === 'agent_ack') {
-      const result = await getSocialModelResult(identity);
-      if (result.status !== 'complete') return null;
-      acceptedExecutionId = result.responseMessageId;
+      execution = readDirectFireExecution(delivery, {
+        deliveryId,
+        deliveryKey: queued.deliveryKey,
+        sourceId,
+      });
+      if (!execution) return null;
     }
     return {
       messageId,
@@ -539,7 +536,8 @@ async function runHubMessageForSavedAgent(selector, pointer) {
       agentRevision: currentTarget.principal.revision,
       workloadId,
       persisted: true,
-      acceptedExecutionId,
+      acceptedExecutionId: execution?.executionId ?? null,
+      ...(execution && { execution }),
     };
   };
 
@@ -585,10 +583,11 @@ async function runHubMessageForSavedAgent(selector, pointer) {
     connectorReceipt = 'unconfirmed';
   }
 
-  const modelResult = await getSocialModelResult(identity);
-  if (modelResult.status !== 'complete') {
-    return { message, deliveryId, status: modelResult.status, connectorReceipt };
-  }
+  const delivery = await getAgentTriggerDelivery(queued.deliveryKey);
+  const execution =
+    delivery &&
+    readDirectFireExecution(delivery, { deliveryId, deliveryKey: queued.deliveryKey, sourceId });
+  if (!execution) return { message, deliveryId, status: 'pending', connectorReceipt };
   if (connectorReceipt !== 'confirmed') {
     return { message, deliveryId, status: 'pending', connectorReceipt };
   }
@@ -599,117 +598,54 @@ async function runHubMessageForSavedAgent(selector, pointer) {
     return { message, deliveryId, status: 'pending', connectorReceipt, agentAck: 'unconfirmed' };
   }
 
-  if (!['request', 'notice'].includes(message.kind)) {
-    return { message, deliveryId, status: 'complete', replyStatus: 'not_requested' };
-  }
-  const resolveReply = async (currentIdentity) => {
-    if (
-      currentIdentity.tenantId !== identity.tenantId ||
-      currentIdentity.userId !== identity.userId ||
-      currentIdentity.deliveryKey !== identity.deliveryKey ||
-      currentIdentity.deliveryId !== identity.deliveryId ||
-      currentIdentity.messageId !== identity.messageId ||
-      currentIdentity.agentId !== identity.agentId
-    )
-      return null;
-    const currentResult = await getSocialModelResult(identity);
-    if (currentResult.status !== 'complete') return null;
-    const [sender, recipient] = await Promise.all([
-      getPlatformAgent(selector.tenantId, selector.agentId),
-      getPlatformAgent(selector.tenantId, message.senderPrincipalId),
-    ]);
-    const recipientAddress = `agent:${message.senderPrincipalId}`;
-    if (
-      !sender ||
-      !recipient ||
-      message.sender !== recipientAddress ||
-      message.senderTenantId !== selector.tenantId
-    )
-      return null;
-    const capability = await authorizeDirectAgentCapability(
-      directCapabilityRequest({
-        tenantId: selector.tenantId,
-        agentId: selector.agentId,
-        revision: sender.principal.revision,
-        executionId: currentResult.responseMessageId,
-        recipient: { address: recipientAddress, principalId: message.senderPrincipalId },
-      }),
-    );
-    if (capability?.decision !== 'allow') return null;
-    return {
-      senderPrincipalId: selector.agentId,
-      projectId: null,
-      senderProjectScope: 'unscoped',
-      recipient: {
-        tenantId: selector.tenantId,
-        address: recipientAddress,
-        principalId: message.senderPrincipalId,
-        projectId: null,
-        projectScope: 'unscoped',
-      },
-    };
-  };
-  const sendReply = createHubDirectAgentSender({
-    baseUrl: process.env.SOCIAL_HUB_API_BASE_URL,
-    tenantId: selector.tenantId,
-    timeoutMs: hubTimeoutMs,
-    env: process.env,
-    workloadId: 'riverchat-social-api',
-    loadAuthorizedEvidence: async (workloadId, request) => {
-      if (workloadId !== 'riverchat-social-api') return null;
-      const bound = await resolveReply(identity);
-      if (
-        !bound ||
-        request.replyToMessageId !== message.id ||
-        request.recipient.tenantId !== bound.recipient.tenantId ||
-        request.recipient.address !== bound.recipient.address ||
-        request.recipient.principalId !== bound.recipient.principalId
-      )
-        return null;
-      const sender = await getPlatformAgent(selector.tenantId, selector.agentId);
-      if (!sender) return null;
-      return {
-        tenantId: selector.tenantId,
-        hubAddress: sender.address.hubAddress,
-        principalId: selector.agentId,
-        agentInstanceId: sender.principal.instanceId,
-        agentDefinitionId: sender.principal.definitionId,
-        agentRevision: sender.principal.revision,
-        executionId: modelResult.responseMessageId,
-        recipient: bound.recipient,
-      };
-    },
-  });
-  const reply = createAgentReply({
-    readResult: getSocialModelResult,
-    authorize: resolveReply,
-    begin: (input) => scoped(executionUserId, selector.tenantId, () => replyAttempts.begin(input)),
-    markAccepted: (input) =>
-      scoped(executionUserId, selector.tenantId, () => replyAttempts.markAccepted(input)),
-    send: (senderPrincipalId, request) => {
-      if (senderPrincipalId !== selector.agentId) throw new Error('DIRECT_AGENT_SEND_FORBIDDEN');
-      return sendReply(request);
-    },
-  });
-  let replyStatus = await reply(identity);
-  if (replyStatus === 'unknown') {
-    const existing = await scoped(executionUserId, selector.tenantId, () =>
-      replyAttempts.get({
-        tenantId: selector.tenantId,
-        ownerUserId: executionUserId,
-        deliveryId,
-      }),
-    );
-    if (existing?.state === 'accepted') replyStatus = 'accepted';
-  }
   return {
     message,
     deliveryId,
-    status: 'complete',
-    response: modelResult.text,
+    status: execution.status === 'failed' ? 'failed' : 'complete',
     connectorReceipt,
     agentAck: 'confirmed',
-    replyStatus,
+  };
+}
+
+function readDirectFireExecution(delivery, expected) {
+  const result = delivery?.result;
+  const handling = delivery?.handling;
+  const settledAt = handling?.settledAt instanceof Date ? handling.settledAt.getTime() : NaN;
+  const outcome = handling?.status;
+  if (
+    delivery?.deliveryKey !== expected.deliveryKey ||
+    delivery.status !== 'succeeded' ||
+    !Number.isSafeInteger(delivery.attempts) ||
+    delivery.attempts < 1 ||
+    result?.mode !== 'fire' ||
+    !['started', 'resumed', 'replaced'].includes(result.status) ||
+    !result.conversationId ||
+    !result.streamId ||
+    !Number.isSafeInteger(result.generationCreatedAt) ||
+    !['applied', 'completed_no_action', 'failed', 'cancelled'].includes(outcome) ||
+    handling.conversationId !== result.conversationId ||
+    handling.streamId !== result.streamId ||
+    handling.generationCreatedAt !== result.generationCreatedAt ||
+    !Number.isSafeInteger(settledAt) ||
+    settledAt < 1
+  )
+    return null;
+  const status = outcome === 'failed' || outcome === 'cancelled' ? 'failed' : 'succeeded';
+  return {
+    mode: 'fire',
+    executionId: `fire_${createHash('sha256')
+      .update(
+        JSON.stringify([expected.deliveryKey, expected.deliveryId, result.generationCreatedAt]),
+      )
+      .digest('hex')}`,
+    status,
+    outcome,
+    deliveryId: expected.deliveryId,
+    sourceId: expected.sourceId,
+    deliveryStatus: 'succeeded',
+    attempt: delivery.attempts,
+    generationCreatedAt: result.generationCreatedAt,
+    settledAt,
   };
 }
 

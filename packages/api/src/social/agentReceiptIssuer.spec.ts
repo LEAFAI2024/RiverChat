@@ -130,6 +130,20 @@ it('signs direct receipts with ownerless bindings and requires a real execution 
   const loadEvidence = jest.fn(async () => ({
     ...directEvidence,
     acceptedExecutionId: executionId,
+    ...(executionId && {
+      execution: {
+        mode: 'fire' as const,
+        executionId,
+        status: 'succeeded' as const,
+        outcome: 'applied' as const,
+        deliveryId: 'delivery',
+        sourceId: 'hub-direct-agent',
+        deliveryStatus: 'succeeded' as const,
+        attempt: 1,
+        generationCreatedAt: 123,
+        settledAt: 456,
+      },
+    }),
   }));
   const issue = createDirectAgentReceiptIssuer({
     issuer: 'issuer',
@@ -174,4 +188,169 @@ it('signs direct receipts with ownerless bindings and requires a real execution 
   });
   expect(ack).not.toHaveProperty('hub_receipt_actor_owner_id');
   expect(ack).not.toHaveProperty('hub_recipient_owner_id');
+});
+
+it('signs exact continuation claims only for a verified Agent ACK', async () => {
+  const execution = {
+    mode: 'continue' as const,
+    executionId: 'execution',
+    status: 'succeeded' as const,
+    outcome: 'completed_no_action' as const,
+    deliveryId: 'delivery',
+    sourceId: 'social-hub-continue',
+    deliveryStatus: 'succeeded' as const,
+    attempt: 2,
+    generationCreatedAt: 123,
+    settledAt: 456,
+    conversationId: 'staff-chat',
+    parentMessageId: 'parent',
+    inputMessageId: 'input',
+  };
+  const evidence = {
+    messageId: 'hub-message',
+    recipient: {
+      tenantId: 'tenant',
+      address: 'agent:staff',
+      principalId: 'staff',
+      principalType: 'agent' as const,
+      ownerId: null,
+      projectId: null,
+      projectScope: 'unscoped' as const,
+      organizationId: null,
+      organizationScope: 'unscoped' as const,
+    },
+    agentInstanceId: 'staff',
+    agentDefinitionId: 'staff',
+    agentRevision: 1,
+    workloadId: 'worker',
+    persisted: true as const,
+    acceptedExecutionId: 'execution',
+    execution,
+  };
+  const issue = createDirectAgentReceiptIssuer({
+    issuer: 'issuer',
+    audience: 'receipt',
+    accessAudience: 'access',
+    keyId: 'key',
+    privateKey: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    ttlSeconds: 60,
+    loadEvidence: async () => evidence,
+    authorize: async () => true,
+  });
+  const token = await issue('worker', 'hub-message', 'agent_ack');
+  expect(
+    jwt.verify(token, keys.publicKey, {
+      algorithms: ['RS256'],
+      audience: 'receipt',
+      issuer: 'issuer',
+    }),
+  ).toMatchObject({
+    hub_agent_execution_id: 'execution',
+    hub_agent_execution_mode: 'continue',
+    hub_agent_execution_status: 'succeeded',
+    hub_agent_execution_outcome: 'completed_no_action',
+    hub_agent_trigger_delivery_id: 'delivery',
+    hub_agent_trigger_source_id: 'social-hub-continue',
+    hub_agent_delivery_status: 'succeeded',
+    hub_agent_trigger_attempt: 2,
+    hub_agent_generation_created_at: 123,
+    hub_agent_handling_settled_at: 456,
+    hub_agent_conversation_id: 'staff-chat',
+    hub_agent_parent_message_id: 'parent',
+    hub_agent_input_message_id: 'input',
+  });
+  expect(
+    jwt.verify(token, keys.publicKey, {
+      algorithms: ['RS256'],
+      audience: 'receipt',
+      issuer: 'issuer',
+    }),
+  ).not.toHaveProperty('hub_agent_response_message_id');
+  await expect(issue('worker', 'hub-message', 'connector_persisted')).rejects.toThrow(
+    'DIRECT_RECEIPT_NOT_AUTHORIZED',
+  );
+  let checks = 0;
+  const changed = createDirectAgentReceiptIssuer({
+    issuer: 'issuer',
+    audience: 'receipt',
+    accessAudience: 'access',
+    keyId: 'key',
+    privateKey: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    ttlSeconds: 60,
+    loadEvidence: async () => evidence,
+    authorize: async () => {
+      if (++checks === 1) execution.attempt = 3;
+      return true;
+    },
+  });
+  await expect(changed('worker', 'hub-message', 'agent_ack')).rejects.toThrow(
+    'DIRECT_RECEIPT_NOT_AUTHORIZED',
+  );
+});
+
+it('signs terminal fire evidence without chat reply or continuation claims', async () => {
+  const evidence = {
+    messageId: 'hub-message',
+    recipient: {
+      tenantId: 'tenant',
+      address: 'agent:staff',
+      principalId: 'staff',
+      principalType: 'agent' as const,
+      ownerId: null,
+      projectId: null,
+      projectScope: 'unscoped' as const,
+      organizationId: null,
+      organizationScope: 'unscoped' as const,
+    },
+    agentInstanceId: 'staff',
+    agentDefinitionId: 'staff',
+    agentRevision: 1,
+    workloadId: 'worker',
+    persisted: true as const,
+    acceptedExecutionId: 'fire_0123456789abcdef',
+    execution: {
+      mode: 'fire' as const,
+      executionId: 'fire_0123456789abcdef',
+      status: 'succeeded' as const,
+      outcome: 'applied' as const,
+      deliveryId: 'delivery',
+      sourceId: 'hub-direct-agent',
+      deliveryStatus: 'succeeded' as const,
+      attempt: 1,
+      generationCreatedAt: 123,
+      settledAt: 456,
+    },
+  };
+  const issue = createDirectAgentReceiptIssuer({
+    issuer: 'issuer',
+    audience: 'receipt',
+    accessAudience: 'access',
+    keyId: 'key',
+    privateKey: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    ttlSeconds: 60,
+    loadEvidence: async () => evidence,
+    authorize: async () => true,
+  });
+  const token = jwt.verify(await issue('worker', 'hub-message', 'agent_ack'), keys.publicKey, {
+    algorithms: ['RS256'],
+    audience: 'receipt',
+    issuer: 'issuer',
+  }) as jwt.JwtPayload;
+  expect(token).toMatchObject({
+    hub_agent_execution_id: 'fire_0123456789abcdef',
+    hub_agent_execution_mode: 'fire',
+    hub_agent_execution_status: 'succeeded',
+    hub_agent_execution_outcome: 'applied',
+    hub_agent_trigger_delivery_id: 'delivery',
+    hub_agent_trigger_source_id: 'hub-direct-agent',
+    hub_agent_delivery_status: 'succeeded',
+    hub_agent_trigger_attempt: 1,
+    hub_agent_generation_created_at: 123,
+    hub_agent_handling_settled_at: 456,
+  });
+  expect(token).not.toHaveProperty('hub_agent_conversation_id');
+  expect(token).not.toHaveProperty('hub_agent_response_message_id');
+  await expect(issue('worker', 'hub-message', 'connector_persisted')).rejects.toThrow(
+    'DIRECT_RECEIPT_NOT_AUTHORIZED',
+  );
 });

@@ -194,8 +194,9 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
     await supervisor.stop();
   });
 
-  it('continues after pending processing and an unconfirmed receipt without duplicating completion', async () => {
+  it('retries unsettled receipts without coupling an optional reply status', async () => {
     const children: FakeChild[] = [];
+    const onError = jest.fn();
     const processPointer = jest
       .fn()
       .mockResolvedValueOnce({ status: 'unknown', connectorReceipt: 'confirmed' })
@@ -203,7 +204,7 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
       .mockResolvedValueOnce({
         status: 'complete',
         connectorReceipt: 'confirmed',
-        replyStatus: 'accepted',
+        replyStatus: 'unknown',
       });
     const supervisor = createOpenIMAgentReceiverSupervisor({
       tenantId: 'tenant-1',
@@ -224,7 +225,7 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
         children.push(child);
         return child;
       }) as never,
-      onError: jest.fn(),
+      onError,
       startupTimeoutMs: 1_000,
       processRetryDelayMs: 10,
     });
@@ -237,6 +238,7 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
     children[0].emitLine(event('agent-b'));
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(processPointer).toHaveBeenCalledTimes(3);
+    expect(onError).not.toHaveBeenCalledWith('OPENIM_AGENT_RECEIVER_REPLY_UNCONFIRMED');
     await supervisor.stop();
   });
 

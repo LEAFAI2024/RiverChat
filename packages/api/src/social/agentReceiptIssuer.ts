@@ -134,6 +134,22 @@ type DirectEvidence = {
   workloadId: string;
   persisted: true;
   acceptedExecutionId: string | null;
+  execution?: {
+    mode: 'fire' | 'continue';
+    executionId: string;
+    status: 'succeeded' | 'failed';
+    outcome: 'applied' | 'completed_no_action' | 'failed' | 'cancelled';
+    deliveryId: string;
+    sourceId: string;
+    deliveryStatus: 'succeeded';
+    attempt: number;
+    generationCreatedAt: number;
+    settledAt: number;
+    conversationId?: string;
+    parentMessageId?: string;
+    inputMessageId?: string;
+    responseMessageId?: string;
+  };
 };
 
 /** Signs ownerless direct-Agent receipts only from current durable inbox and execution evidence. */
@@ -205,11 +221,47 @@ export function createDirectAgentReceiptIssuer(input: {
         !Number.isSafeInteger(evidence.agentRevision) ||
         evidence.agentRevision < 1 ||
         (kind === 'connector_persisted'
-          ? evidence.acceptedExecutionId !== null
-          : !text(evidence.acceptedExecutionId))
+          ? evidence.acceptedExecutionId !== null || evidence.execution !== undefined
+          : !text(evidence.acceptedExecutionId) ||
+            !evidence.execution ||
+            evidence.acceptedExecutionId !== evidence.execution.executionId ||
+            !text(evidence.execution.executionId) ||
+            !text(evidence.execution.deliveryId) ||
+            !text(evidence.execution.sourceId) ||
+            evidence.execution.deliveryStatus !== 'succeeded' ||
+            !Number.isSafeInteger(evidence.execution.attempt) ||
+            evidence.execution.attempt < 1 ||
+            !Number.isSafeInteger(evidence.execution.generationCreatedAt) ||
+            evidence.execution.generationCreatedAt < 0 ||
+            !Number.isSafeInteger(evidence.execution.settledAt) ||
+            evidence.execution.settledAt < 1 ||
+            !['succeeded', 'failed'].includes(evidence.execution.status) ||
+            !['applied', 'completed_no_action', 'failed', 'cancelled'].includes(
+              evidence.execution.outcome,
+            ) ||
+            (evidence.execution.status === 'failed') !==
+              (evidence.execution.outcome === 'failed' ||
+                evidence.execution.outcome === 'cancelled') ||
+            (evidence.execution.mode === 'continue'
+              ? ![
+                  evidence.execution.conversationId,
+                  evidence.execution.parentMessageId,
+                  evidence.execution.inputMessageId,
+                ].every((value) => text(value) && value.length <= 255)
+              : evidence.execution.mode !== 'fire' ||
+                evidence.execution.conversationId !== undefined ||
+                evidence.execution.parentMessageId !== undefined ||
+                evidence.execution.inputMessageId !== undefined ||
+                evidence.execution.responseMessageId !== undefined))
       )
         throw new Error('DIRECT_RECEIPT_NOT_AUTHORIZED');
-      const snapshot = Object.freeze({ ...evidence, recipient: Object.freeze({ ...r }) });
+      const snapshot = Object.freeze({
+        ...evidence,
+        recipient: Object.freeze({ ...r }),
+        ...(evidence.execution != null && {
+          execution: Object.freeze({ ...evidence.execution }),
+        }),
+      });
       if ((await config.authorize(snapshot)) !== true)
         throw new Error('DIRECT_RECEIPT_NOT_AUTHORIZED');
       return snapshot;
@@ -242,6 +294,25 @@ export function createDirectAgentReceiptIssuer(input: {
         ...(isAck
           ? { hub_agent_execution_id: current.acceptedExecutionId }
           : { hub_connector_id: workloadId }),
+        ...(current.execution != null && {
+          hub_agent_execution_mode: current.execution.mode,
+          hub_agent_execution_status: current.execution.status,
+          hub_agent_execution_outcome: current.execution.outcome,
+          hub_agent_trigger_delivery_id: current.execution.deliveryId,
+          hub_agent_trigger_source_id: current.execution.sourceId,
+          hub_agent_delivery_status: current.execution.deliveryStatus,
+          hub_agent_trigger_attempt: current.execution.attempt,
+          hub_agent_generation_created_at: current.execution.generationCreatedAt,
+          hub_agent_handling_settled_at: current.execution.settledAt,
+          ...(current.execution.mode === 'continue' && {
+            hub_agent_conversation_id: current.execution.conversationId,
+            hub_agent_parent_message_id: current.execution.parentMessageId,
+            hub_agent_input_message_id: current.execution.inputMessageId,
+            ...(current.execution.responseMessageId != null && {
+              hub_agent_response_message_id: current.execution.responseMessageId,
+            }),
+          }),
+        }),
       },
       privateKey,
       {

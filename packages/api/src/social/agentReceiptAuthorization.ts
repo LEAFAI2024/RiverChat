@@ -36,6 +36,19 @@ export type AgentReceiptCapability =
       agentRevision: number;
       workloadId: string;
       executionId: string | null;
+      executionMode?: 'fire' | 'continue';
+      executionStatus?: 'succeeded' | 'failed';
+      executionOutcome?: 'applied' | 'completed_no_action' | 'failed' | 'cancelled';
+      deliveryId?: string;
+      sourceId?: string;
+      deliveryStatus?: 'succeeded';
+      attempt?: number;
+      generationCreatedAt?: number;
+      settledAt?: number;
+      conversationId?: string;
+      parentMessageId?: string;
+      inputMessageId?: string;
+      responseMessageId?: string;
       ownerId: null;
       projectId: null;
       projectScope: 'unscoped';
@@ -87,16 +100,51 @@ export type AgentReceiptAuthorityEvidence = {
         checkedCurrent: true;
       };
   policyChecks: { project: true; message: true };
-  acceptedFire: {
-    status: 'succeeded';
+  acceptedFire:
+    | {
+        status: 'succeeded';
+        deliveryId: string;
+        sourceId: string;
+        agentId: string;
+        messageId: string;
+        ownerUserId: string;
+        tenantId: string;
+      }
+    | {
+        status: 'succeeded' | 'failed';
+        outcome: 'applied' | 'completed_no_action' | 'failed' | 'cancelled';
+        deliveryId: string;
+        sourceId: string;
+        deliveryStatus: 'succeeded';
+        attempt: number;
+        generationCreatedAt: number;
+        settledAt: number;
+        agentId: string;
+        messageId: string;
+        ownerUserId: null;
+        tenantId: string;
+        executionId: string;
+      }
+    | null;
+  acceptedContinue?: {
+    status: 'succeeded' | 'failed';
+    outcome: 'applied' | 'completed_no_action' | 'failed' | 'cancelled';
     deliveryId: string;
     sourceId: string;
+    deliveryStatus: 'succeeded';
+    attempt: number;
+    generationCreatedAt: number;
+    settledAt: number;
     agentId: string;
     messageId: string;
-    ownerUserId: string | null;
+    ownerUserId: null;
     tenantId: string;
-    executionId?: string;
-  } | null;
+    executionId: string;
+    conversationId: string;
+    parentMessageId: string;
+    inputMessageId: string;
+    responseMessageId?: string;
+  };
 };
 
 const capabilityBaseSchema = z
@@ -125,6 +173,19 @@ const directCapabilitySchema = capabilityBaseSchema
     agentRevision: z.number().int().positive().safe(),
     workloadId: text,
     executionId: text.nullable(),
+    executionMode: z.enum(['fire', 'continue']).optional(),
+    executionStatus: z.enum(['succeeded', 'failed']).optional(),
+    executionOutcome: z.enum(['applied', 'completed_no_action', 'failed', 'cancelled']).optional(),
+    deliveryId: text.optional(),
+    sourceId: text.optional(),
+    deliveryStatus: z.literal('succeeded').optional(),
+    attempt: z.number().int().positive().safe().optional(),
+    generationCreatedAt: z.number().int().nonnegative().safe().optional(),
+    settledAt: z.number().int().positive().safe().optional(),
+    conversationId: text.optional(),
+    parentMessageId: text.optional(),
+    inputMessageId: text.optional(),
+    responseMessageId: text.optional(),
     ownerId: z.null(),
     projectId: z.null(),
     projectScope: z.literal('unscoped'),
@@ -136,13 +197,60 @@ const capabilitySchema: z.ZodType<AgentReceiptCapability> = z
   .union([legacyCapabilitySchema, directCapabilitySchema])
   .refine((value) => {
     if ('mode' in value) {
-      return value.executionId === null
-        ? value.kind === 'connector_persisted' &&
-            value.actorType === 'connector' &&
-            value.actorId === value.workloadId
-        : value.kind === 'agent_ack' &&
-            value.actorType === 'agent' &&
-            value.actorId === value.principalId;
+      const continuationFields = [
+        value.conversationId,
+        value.parentMessageId,
+        value.inputMessageId,
+      ];
+      if (value.kind === 'connector_persisted') {
+        if (
+          value.executionId !== null ||
+          value.executionMode !== undefined ||
+          value.executionStatus !== undefined ||
+          value.executionOutcome !== undefined ||
+          value.deliveryId !== undefined ||
+          value.sourceId !== undefined ||
+          value.deliveryStatus !== undefined ||
+          value.attempt !== undefined ||
+          value.generationCreatedAt !== undefined ||
+          value.settledAt !== undefined ||
+          continuationFields.some((field) => field !== undefined) ||
+          value.responseMessageId !== undefined
+        )
+          return false;
+      } else if (
+        value.kind === 'agent_ack' &&
+        (value.executionMode === 'fire' || value.executionMode === 'continue')
+      ) {
+        if (
+          value.executionId === null ||
+          !value.executionStatus ||
+          !value.executionOutcome ||
+          (value.executionStatus === 'failed') !==
+            (value.executionOutcome === 'failed' || value.executionOutcome === 'cancelled') ||
+          !value.deliveryId ||
+          !value.sourceId ||
+          value.deliveryStatus !== 'succeeded' ||
+          !value.attempt ||
+          value.generationCreatedAt === undefined ||
+          !value.settledAt ||
+          (value.executionMode === 'continue' && continuationFields.some((field) => !field)) ||
+          (value.executionMode === 'fire' &&
+            (continuationFields.some((field) => field !== undefined) ||
+              value.responseMessageId !== undefined))
+        )
+          return false;
+      } else return false;
+      if (
+        value.kind === 'agent_ack' &&
+        (value.executionId === null ||
+          value.actorType !== 'agent' ||
+          value.actorId !== value.principalId)
+      )
+        return false;
+      return value.kind === 'connector_persisted'
+        ? value.actorType === 'connector' && value.actorId === value.workloadId
+        : true;
     }
     return (
       (value.projectScope === 'project') === (value.projectId !== null) &&
@@ -224,9 +332,14 @@ const evidenceSchema: z.ZodType<AgentReceiptAuthorityEvidence> = z
         .strict(),
       z
         .object({
-          status: z.literal('succeeded'),
+          status: z.enum(['succeeded', 'failed']),
+          outcome: z.enum(['applied', 'completed_no_action', 'failed', 'cancelled']),
           deliveryId: text,
           sourceId: text,
+          deliveryStatus: z.literal('succeeded'),
+          attempt: z.number().int().positive().safe(),
+          generationCreatedAt: z.number().int().nonnegative().safe(),
+          settledAt: z.number().int().positive().safe(),
           agentId: text,
           messageId: text,
           ownerUserId: z.null(),
@@ -236,6 +349,33 @@ const evidenceSchema: z.ZodType<AgentReceiptAuthorityEvidence> = z
         .strict(),
       z.null(),
     ]),
+    acceptedContinue: z
+      .object({
+        status: z.enum(['succeeded', 'failed']),
+        outcome: z.enum(['applied', 'completed_no_action', 'failed', 'cancelled']),
+        deliveryId: text,
+        sourceId: text,
+        deliveryStatus: z.literal('succeeded'),
+        attempt: z.number().int().positive().safe(),
+        generationCreatedAt: z.number().int().nonnegative().safe(),
+        settledAt: z.number().int().positive().safe(),
+        agentId: text,
+        messageId: text,
+        ownerUserId: z.null(),
+        tenantId: text,
+        executionId: text,
+        conversationId: text,
+        parentMessageId: text,
+        inputMessageId: text,
+        responseMessageId: text.optional(),
+      })
+      .strict()
+      .refine(
+        (value) =>
+          (value.status === 'failed') ===
+          (value.outcome === 'failed' || value.outcome === 'cancelled'),
+      )
+      .optional(),
   })
   .strict();
 
@@ -273,6 +413,24 @@ function expectedBinding(capability: AgentReceiptCapability) {
     agentRevision: capability.agentRevision,
     workloadId: capability.workloadId,
     executionId: capability.executionId,
+    ...(capability.kind === 'agent_ack' &&
+      capability.executionMode && {
+        executionMode: capability.executionMode,
+        executionStatus: capability.executionStatus,
+        executionOutcome: capability.executionOutcome,
+        deliveryId: capability.deliveryId,
+        sourceId: capability.sourceId,
+        deliveryStatus: capability.deliveryStatus,
+        attempt: capability.attempt,
+        generationCreatedAt: capability.generationCreatedAt,
+        settledAt: capability.settledAt,
+      }),
+    ...(capability.executionMode === 'continue' && {
+      conversationId: capability.conversationId,
+      parentMessageId: capability.parentMessageId,
+      inputMessageId: capability.inputMessageId,
+      responseMessageId: capability.responseMessageId,
+    }),
   };
 }
 
@@ -282,6 +440,34 @@ function evidenceMatches(
 ): boolean {
   const requiresFire = capability.kind === 'agent_ack';
   const directCapability = 'mode' in capability ? capability : undefined;
+  const continuation = directCapability?.executionMode === 'continue';
+  const fire = directCapability?.executionMode === 'fire';
+  let acceptedFireMatches = false;
+  const acceptedFire = evidence.acceptedFire;
+  if (acceptedFire !== null) {
+    const baseMatches =
+      acceptedFire.agentId === evidence.agent.instanceId &&
+      acceptedFire.messageId === capability.messageId &&
+      acceptedFire.ownerUserId === capability.ownerId &&
+      acceptedFire.tenantId === capability.tenantId;
+    if (fire && directCapability && 'executionId' in acceptedFire) {
+      acceptedFireMatches =
+        baseMatches &&
+        evidence.inbox.connectorReceiptState === 'sent' &&
+        directCapability.executionId !== null &&
+        acceptedFire.executionId === directCapability.executionId &&
+        acceptedFire.status === directCapability.executionStatus &&
+        acceptedFire.outcome === directCapability.executionOutcome &&
+        acceptedFire.deliveryId === directCapability.deliveryId &&
+        acceptedFire.sourceId === directCapability.sourceId &&
+        acceptedFire.deliveryStatus === directCapability.deliveryStatus &&
+        acceptedFire.attempt === directCapability.attempt &&
+        acceptedFire.generationCreatedAt === directCapability.generationCreatedAt &&
+        acceptedFire.settledAt === directCapability.settledAt;
+    } else if (!directCapability) {
+      acceptedFireMatches = baseMatches && !('executionId' in acceptedFire);
+    }
+  }
   return (
     evidence.message.id === capability.messageId &&
     evidence.recipient.tenantId === capability.tenantId &&
@@ -307,19 +493,29 @@ function evidenceMatches(
         evidence.receiveAuthorization.mode === 'direct' &&
         evidence.receiveAuthorization.workloadId === directCapability.workloadId
       : 'delegationId' in evidence.receiveAuthorization) &&
-    (requiresFire
+    (continuation
       ? evidence.inbox.connectorReceiptState === 'sent' &&
-        evidence.acceptedFire !== null &&
-        evidence.acceptedFire.agentId === evidence.agent.instanceId &&
-        evidence.acceptedFire.messageId === capability.messageId &&
-        evidence.acceptedFire.ownerUserId === capability.ownerId &&
-        evidence.acceptedFire.tenantId === capability.tenantId &&
-        (directCapability
-          ? directCapability.executionId !== null &&
-            'executionId' in evidence.acceptedFire &&
-            evidence.acceptedFire.executionId === directCapability.executionId
-          : !('executionId' in evidence.acceptedFire))
-      : evidence.acceptedFire === null)
+        evidence.acceptedFire === null &&
+        evidence.acceptedContinue !== undefined &&
+        evidence.acceptedContinue.status === directCapability.executionStatus &&
+        evidence.acceptedContinue.outcome === directCapability.executionOutcome &&
+        evidence.acceptedContinue.deliveryId === directCapability.deliveryId &&
+        evidence.acceptedContinue.sourceId === directCapability.sourceId &&
+        evidence.acceptedContinue.deliveryStatus === directCapability.deliveryStatus &&
+        evidence.acceptedContinue.attempt === directCapability.attempt &&
+        evidence.acceptedContinue.generationCreatedAt === directCapability.generationCreatedAt &&
+        evidence.acceptedContinue.settledAt === directCapability.settledAt &&
+        evidence.acceptedContinue?.agentId === evidence.agent.instanceId &&
+        evidence.acceptedContinue.messageId === capability.messageId &&
+        evidence.acceptedContinue.ownerUserId === capability.ownerId &&
+        evidence.acceptedContinue.tenantId === capability.tenantId &&
+        evidence.acceptedContinue.executionId === directCapability.executionId &&
+        evidence.acceptedContinue.conversationId === directCapability.conversationId &&
+        evidence.acceptedContinue.parentMessageId === directCapability.parentMessageId &&
+        evidence.acceptedContinue.inputMessageId === directCapability.inputMessageId &&
+        evidence.acceptedContinue.responseMessageId === directCapability.responseMessageId
+      : evidence.acceptedContinue === undefined &&
+        (requiresFire ? acceptedFireMatches : evidence.acceptedFire === null))
   );
 }
 

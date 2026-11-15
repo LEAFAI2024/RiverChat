@@ -1,13 +1,21 @@
 import express from 'express';
 import request from 'supertest';
+import type { AgentReceiptAuthorityEvidence } from './agentReceiptAuthorization';
 import { createAgentReceiptAuthorizationHandler } from './agentReceiptAuthorization';
 
 const continuation = {
   executionMode: 'continue' as const,
+  executionStatus: 'succeeded' as const,
+  executionOutcome: 'completed_no_action' as const,
+  deliveryId: 'delivery',
+  sourceId: 'social-hub-continue',
+  deliveryStatus: 'succeeded' as const,
+  attempt: 1,
+  generationCreatedAt: 123,
+  settledAt: 456,
   conversationId: 'staff-chat',
   parentMessageId: 'parent',
   inputMessageId: 'input',
-  responseMessageId: 'response',
 };
 const capability = {
   capabilityId: 'cap',
@@ -29,7 +37,7 @@ const capability = {
   agentDefinitionId: 'staff',
   agentRevision: 1,
   workloadId: 'worker',
-  executionId: 'execution',
+  executionId: 'execution-run',
   ...continuation,
 };
 const evidence = {
@@ -72,24 +80,28 @@ const evidence = {
   acceptedFire: null,
   acceptedContinue: {
     status: 'succeeded' as const,
+    outcome: 'completed_no_action' as const,
     deliveryId: 'delivery',
-    sourceId: 'source',
+    sourceId: 'social-hub-continue',
+    deliveryStatus: 'succeeded' as const,
+    attempt: 1,
+    generationCreatedAt: 123,
+    settledAt: 456,
     agentId: 'staff',
     messageId: 'hub',
     ownerUserId: null,
     tenantId: 'tenant',
-    executionId: 'execution',
+    executionId: 'execution-run',
     conversationId: 'staff-chat',
     parentMessageId: 'parent',
     inputMessageId: 'input',
-    responseMessageId: 'response',
   },
 };
 
 it('accepts only continuation evidence matching the exact receipt binding', async () => {
   const app = express();
   app.use(express.json());
-  let current = evidence;
+  let current: AgentReceiptAuthorityEvidence = evidence;
   app.post(
     '/receipt',
     createAgentReceiptAuthorizationHandler({
@@ -116,16 +128,18 @@ it('accepts only continuation evidence matching the exact receipt binding', asyn
     binding: continuation,
     authorityEvidence: {
       acceptedContinue: {
+        status: 'succeeded',
+        outcome: 'completed_no_action',
+        executionId: 'execution-run',
         conversationId: 'staff-chat',
         parentMessageId: 'parent',
         inputMessageId: 'input',
-        responseMessageId: 'response',
       },
     },
   });
   current = {
     ...evidence,
-    acceptedContinue: { ...evidence.acceptedContinue, responseMessageId: 'different' },
+    acceptedContinue: { ...evidence.acceptedContinue, status: 'failed', outcome: 'failed' },
   };
   await request(app).post('/receipt').set('Authorization', 'Bearer token').send(body).expect(503);
   await request(app)
@@ -133,4 +147,92 @@ it('accepts only continuation evidence matching the exact receipt binding', asyn
     .set('Authorization', 'Bearer token')
     .send({ ...body, capability: { ...capability, inputMessageId: undefined } })
     .expect(400);
+});
+
+it('accepts a direct fire ACK only when durable terminal evidence matches exactly', async () => {
+  const fireCapability = {
+    ...capability,
+    executionId: 'fire-execution',
+    ...continuation,
+    executionMode: 'fire' as const,
+    executionStatus: 'succeeded' as const,
+    executionOutcome: 'applied' as const,
+    sourceId: 'hub-direct-agent',
+    conversationId: undefined,
+    parentMessageId: undefined,
+    inputMessageId: undefined,
+    responseMessageId: undefined,
+  };
+  const fireEvidence: AgentReceiptAuthorityEvidence = {
+    ...evidence,
+    acceptedContinue: undefined,
+    acceptedFire: {
+      status: 'succeeded',
+      outcome: 'applied',
+      deliveryId: 'delivery',
+      sourceId: 'hub-direct-agent',
+      deliveryStatus: 'succeeded',
+      attempt: 1,
+      generationCreatedAt: 123,
+      settledAt: 456,
+      agentId: 'staff',
+      messageId: 'hub',
+      ownerUserId: null,
+      tenantId: 'tenant',
+      executionId: 'fire-execution',
+    },
+  };
+  const app = express();
+  app.use(express.json());
+  app.post(
+    '/receipt',
+    createAgentReceiptAuthorizationHandler({
+      getConfig: () => ({ issuer: 'i', audience: 'a', publicKey: 'unused', subject: 'hub' }),
+      verifyToken: async () => ({
+        sub: 'hub',
+        scope: 'riverchat.receipt.authorize',
+        jti: 'fire-token',
+        iat: 900,
+        exp: 2000,
+      }),
+      now: () => 1000000,
+      checkCurrent: async () => fireEvidence,
+    }),
+  );
+  const body = {
+    schemaVersion: 1,
+    requestId: '2c0b0e8e-1791-40ec-a7fb-56b634297159',
+    capability: fireCapability,
+  };
+  const result = await request(app)
+    .post('/receipt')
+    .set('Authorization', 'Bearer token')
+    .send(body);
+  expect(result).toMatchObject({ status: 200, body: { decision: 'allow' } });
+  const changed = {
+    ...fireEvidence,
+    acceptedFire: { ...fireEvidence.acceptedFire!, settledAt: 457 },
+  };
+  const changedApp = express();
+  changedApp.use(express.json());
+  changedApp.post(
+    '/receipt',
+    createAgentReceiptAuthorizationHandler({
+      getConfig: () => ({ issuer: 'i', audience: 'a', publicKey: 'unused', subject: 'hub' }),
+      verifyToken: async () => ({
+        sub: 'hub',
+        scope: 'riverchat.receipt.authorize',
+        jti: 'fire-token-changed',
+        iat: 900,
+        exp: 2000,
+      }),
+      now: () => 1000000,
+      checkCurrent: async () => changed,
+    }),
+  );
+  await request(changedApp)
+    .post('/receipt')
+    .set('Authorization', 'Bearer token')
+    .send(body)
+    .expect(503);
 });

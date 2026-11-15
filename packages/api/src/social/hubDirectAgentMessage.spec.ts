@@ -1,7 +1,17 @@
 import jwt from 'jsonwebtoken';
 import { generateKeyPairSync } from 'node:crypto';
+import { AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 } from '@librechat/data-schemas';
 import type { AgentReceiveSource } from './agentReceiveSourceSchema';
+import {
+  canReceiveSocialForUser,
+  findSingleSocialChatHead,
+  createMasterChatReceiver,
+  createMasterChatReceiveHost,
+} from './masterReceive';
 import { createHubDirectAgentMessageFetcher } from './hubDirectAgentMessage';
+import { getAgentTriggerIdempotencyKey } from '../agents/triggers/envelope';
+import { createSocialContinuation } from './continuation';
+import { createSocialProofLoader } from './proof';
 
 const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -81,7 +91,7 @@ const binding = {
   workloadId: 'riverchat-social-api',
 };
 const hubMessage = {
-  schemaVersion: 2,
+  schemaVersion: 2 as const,
   id: 'message-1',
   topicId: 'conversation-1',
   sender: 'agent:agent-a',
@@ -117,14 +127,258 @@ function json(body: unknown, status = 200) {
   });
 }
 
+it('loads a route only for the exact leased Hub source and canonical input', async () => {
+  const signedSource = structuredClone(source);
+  const auth = signedSource.messageAuthorization.sender.agentAuthorization;
+  if (!auth || !('mode' in auth)) throw new Error('expected direct source');
+  auth.executionId = 'rc-chat:response';
+  const envelope = createSocialContinuation({
+    tenantId: 'tenant-1',
+    ownerUserId: 'owner',
+    agentId: 'agent-b',
+    conversationId: 'staff-chat',
+    parentMessageId: 'parent',
+    hubMessageId: 'message-1',
+    createdAt: hubMessage.createdAt,
+    body: hubMessage.body,
+  });
+  const deliveryKey = getAgentTriggerIdempotencyKey(envelope);
+  const delivery = {
+    deliveryKey,
+    status: 'capability_leased',
+    requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+    claimToken: 'claim',
+    leaseUntil: new Date(2000),
+    envelope,
+  };
+  const route = {
+    tenantId: 'tenant-1',
+    ownerUserId: 'owner',
+    state: 'accepted' as const,
+    messageId: 'message-1',
+    receiveParentMessageId: 'parent',
+    route: {
+      sourceConversationId: 'master-chat',
+      senderAgentId: 'agent-a',
+      targetConversationId: 'staff-chat',
+      recipientAgentId: 'agent-b',
+      leafSessionHash: 'a'.repeat(64),
+    },
+  };
+  const findRoute = jest.fn(async () => route);
+  const message = {
+    ...hubMessage,
+    senderProjectScope: 'unscoped' as const,
+    recipientProjectScope: 'unscoped' as const,
+    senderPrincipalType: 'agent' as const,
+    recipientPrincipalType: 'agent' as const,
+    senderOrganizationScope: 'unscoped' as const,
+    recipientOrganizationScope: 'unscoped' as const,
+  };
+  const fetchMessage = jest.fn(async () => ({ message, source: signedSource }));
+  const load = createSocialProofLoader({
+    getDelivery: async () => delivery,
+    fetchMessage,
+    findRoute,
+  });
+  await expect(load('owner', deliveryKey)).resolves.toMatchObject({
+    route,
+    canonicalBody: hubMessage.body,
+  });
+  expect(findRoute).toHaveBeenCalledWith(
+    {
+      tenantId: 'tenant-1',
+      senderAgentId: 'agent-a',
+      recipientAgentId: 'agent-b',
+      responseMessageId: 'response',
+    },
+    signedSource,
+  );
+  await expect(load('other', deliveryKey)).resolves.toBeNull();
+  expect(fetchMessage).toHaveBeenCalledTimes(1);
+});
+
+it('uses a unique persisted chat head and refuses to guess between branches', () => {
+  expect(findSingleSocialChatHead([])).toBeNull();
+  expect(
+    findSingleSocialChatHead([
+      { messageId: 'a', parentMessageId: null },
+      { messageId: 'b', parentMessageId: 'a' },
+    ]),
+  ).toBe('b');
+  expect(() =>
+    findSingleSocialChatHead([
+      { messageId: 'a', parentMessageId: null },
+      { messageId: 'b', parentMessageId: 'a' },
+      { messageId: 'c', parentMessageId: 'a' },
+    ]),
+  ).toThrow('SOCIAL_CHAT_BUSY');
+});
+
+it('runs the user ban guard for background receipt and fails closed', async () => {
+  await expect(canReceiveSocialForUser((_req, _res, next) => next(), 'owner')).resolves.toBe(true);
+  await expect(
+    canReceiveSocialForUser((_req, res) => {
+      res.status(403).json({});
+    }, 'owner'),
+  ).resolves.toBe(false);
+  await expect(
+    canReceiveSocialForUser((_req, _res, next) => next(new Error('unavailable')), 'owner'),
+  ).rejects.toThrow('unavailable');
+});
+
+it('only saves an accepted matching chat route after current authority succeeds', async () => {
+  const signedSource = structuredClone(source);
+  const authorization = signedSource.messageAuthorization.sender.agentAuthorization;
+  if (!authorization || !('mode' in authorization)) throw new Error('expected direct source');
+  authorization.executionId = 'rc-chat:response';
+  const record = {
+    tenantId: 'tenant-1',
+    ownerUserId: 'owner',
+    state: 'accepted' as const,
+    messageId: 'message-1',
+    route: {
+      sourceConversationId: 'master',
+      targetConversationId: 'staff',
+      responseMessageId: 'response',
+      senderAgentId: 'agent-a',
+      recipientAgentId: 'agent-b',
+      leafSessionHash: 'hash',
+    },
+  };
+  const persist = jest.fn(async () => {});
+  const authorize = jest.fn(async () => true);
+  const findRoute = jest.fn(async () => record);
+  const receive = createMasterChatReceiver({ findRoute, authorize, persist });
+  const input = {
+    tenantId: 'tenant-1',
+    recipientAgentId: 'agent-b',
+    source: signedSource,
+    message: {
+      ...hubMessage,
+      senderProjectScope: 'unscoped' as const,
+      recipientProjectScope: 'unscoped' as const,
+      senderPrincipalType: 'agent' as const,
+      recipientPrincipalType: 'agent' as const,
+      senderOrganizationScope: 'unscoped' as const,
+      recipientOrganizationScope: 'unscoped' as const,
+    },
+  };
+  await expect(receive(input)).resolves.toEqual({ status: 'complete' });
+  expect(persist).toHaveBeenCalledTimes(1);
+  authorize.mockResolvedValueOnce(false);
+  await expect(receive(input)).rejects.toThrow('SOCIAL_MASTER_RECEIVE_UNAUTHORIZED');
+  findRoute.mockResolvedValueOnce({ ...record, messageId: 'other' });
+  await expect(receive(input)).rejects.toThrow('SOCIAL_MASTER_RECEIVE_UNAUTHORIZED');
+  expect(persist).toHaveBeenCalledTimes(1);
+});
+
+it('defers an rc-chat route until Hub acceptance is saved', async () => {
+  const signedSource = structuredClone(source);
+  const auth = signedSource.messageAuthorization.sender.agentAuthorization;
+  if (!auth || !('mode' in auth)) throw new Error('expected direct source');
+  auth.executionId = 'rc-chat:response';
+  const persist = jest.fn(async () => {});
+  const receive = createMasterChatReceiver({
+    findRoute: async () => null,
+    authorize: async () => true,
+    persist,
+  });
+  const input = {
+    tenantId: 'tenant-1',
+    recipientAgentId: 'agent-b',
+    source: signedSource,
+    message: {
+      ...hubMessage,
+      senderProjectScope: 'unscoped' as const,
+      recipientProjectScope: 'unscoped' as const,
+      senderPrincipalType: 'agent' as const,
+      recipientPrincipalType: 'agent' as const,
+      senderOrganizationScope: 'unscoped' as const,
+      recipientOrganizationScope: 'unscoped' as const,
+    },
+  };
+  await expect(receive(input)).resolves.toEqual({ status: 'pending' });
+  expect(persist).not.toHaveBeenCalled();
+  auth.executionId = 'other';
+  await expect(receive(input)).resolves.toEqual({ status: 'unhandled' });
+});
+
+it('defers a busy Staff chat and refuses a revoked owner before writing', async () => {
+  const signedSource = structuredClone(source);
+  const auth = signedSource.messageAuthorization.sender.agentAuthorization;
+  if (!auth || !('mode' in auth)) throw new Error('expected direct source');
+  auth.executionId = 'rc-chat:response';
+  const record = {
+    tenantId: 'tenant-1',
+    ownerUserId: 'owner',
+    state: 'accepted' as const,
+    messageId: 'message-1',
+    route: {
+      sourceConversationId: 'master',
+      targetConversationId: 'staff',
+      responseMessageId: 'response',
+      senderAgentId: 'agent-a',
+      recipientAgentId: 'agent-b',
+      leafSessionHash: 'hash',
+    },
+  };
+  const write = jest.fn(async () => {});
+  const getJob = jest.fn(
+    async (): Promise<{ status: string } | undefined> => ({ status: 'running' }),
+  );
+  const notBanned = jest.fn(async () => true);
+  const receive = createMasterChatReceiveHost({
+    findRoute: async () => record,
+    inScope: async (_userId, _tenantId, fn) => fn(),
+    getConversation: async (_userId, id) => ({
+      user: 'owner',
+      tenantId: 'tenant-1',
+      agent_id: id === 'master' ? 'agent-a' : 'agent-b',
+    }),
+    isActive: async () => true,
+    notBanned,
+    authorizeBinding: async () => true,
+    getJob,
+    write,
+  });
+  const input = {
+    tenantId: 'tenant-1',
+    recipientAgentId: 'agent-b',
+    source: signedSource,
+    message: {
+      ...hubMessage,
+      senderProjectScope: 'unscoped' as const,
+      recipientProjectScope: 'unscoped' as const,
+      senderPrincipalType: 'agent' as const,
+      recipientPrincipalType: 'agent' as const,
+      senderOrganizationScope: 'unscoped' as const,
+      recipientOrganizationScope: 'unscoped' as const,
+    },
+  };
+  await expect(receive(input)).resolves.toEqual({ status: 'pending' });
+  expect(write).not.toHaveBeenCalled();
+  getJob.mockResolvedValueOnce(undefined);
+  await expect(receive(input)).resolves.toEqual({ status: 'complete' });
+  expect(write).toHaveBeenCalledTimes(1);
+  notBanned.mockResolvedValueOnce(false);
+  await expect(receive(input)).rejects.toThrow('SOCIAL_MASTER_RECEIVE_UNAUTHORIZED');
+  expect(write).toHaveBeenCalledTimes(1);
+  getJob.mockRejectedValueOnce(new Error('temporary database failure'));
+  await expect(receive(input)).resolves.toEqual({ status: 'pending' });
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
 it('fetches body only after a source-bound ownerless Agent receive capability is authorized', async () => {
   const calls: Array<{ url: URL; init: RequestInit }> = [];
+  const onVerifiedSource = jest.fn();
   const fetcher = createHubDirectAgentMessageFetcher({
     baseUrl: 'http://host.docker.internal:3157',
     timeoutMs: 1000,
     env,
     tenantId: 'tenant-1',
     workloadId: 'riverchat-social-api',
+    onVerifiedSource,
     resolveBinding: async () => binding,
     authorize: async () => binding,
     fetch: async (url, init) => {
@@ -140,6 +394,8 @@ it('fetches body only after a source-bound ownerless Agent receive capability is
     body: 'Please summarize the deployment status.',
     recipientPrincipalId: 'agent-b',
   });
+  expect(onVerifiedSource).toHaveBeenCalledTimes(1);
+  expect(onVerifiedSource).toHaveBeenCalledWith(source);
   const sourceRequests = calls.filter(({ url }) => url.pathname.endsWith('/agent-receive-source'));
   const messageRequest = calls.find(({ url }) => url.pathname === '/v2/messages/message-1');
   expect(sourceRequests.length).toBeGreaterThan(0);
@@ -204,12 +460,14 @@ it('reads the canonical receipt status by signed message ID without changing the
 });
 
 it('rejects a message-ID readback when the canonical sender differs from the authorized Hub source', async () => {
+  const onVerifiedSource = jest.fn();
   const fetcher = createHubDirectAgentMessageFetcher({
     baseUrl: 'http://host.docker.internal:3157',
     timeoutMs: 1000,
     env,
     tenantId: 'tenant-1',
     workloadId: 'riverchat-social-api',
+    onVerifiedSource,
     resolveBinding: async () => binding,
     authorize: async () => binding,
     fetch: async (url) => {
@@ -223,6 +481,7 @@ it('rejects a message-ID readback when the canonical sender differs from the aut
   await expect(fetcher('agent-b', 'message-1')).rejects.toThrow(
     'HUB_DIRECT_AGENT_RECEIVE_UNAUTHORIZED',
   );
+  expect(onVerifiedSource).not.toHaveBeenCalled();
 });
 
 it('rejects a pointer addressed to another Agent without requesting Hub source', async () => {
