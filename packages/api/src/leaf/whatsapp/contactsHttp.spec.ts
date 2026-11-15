@@ -32,6 +32,7 @@ integration('Contacts HTTP and current display with real isolated PostgreSQL/SQL
   const tenantId = `contacts-http-${randomUUID()}`;
   const direct = '60111111111@s.whatsapp.net';
   const lid = '90111111111@lid';
+  const deviceLid = '90111111111:2@lid';
   const group = '120363001001@g.us';
   const noHistory = '60222222222@s.whatsapp.net';
   const missingContact = '60333333333@s.whatsapp.net';
@@ -182,6 +183,16 @@ integration('Contacts HTTP and current display with real isolated PostgreSQL/SQL
     expect(page.nextCursor).toBeNull();
     expect(Number.isFinite(Date.parse(page.sourceReadAt))).toBe(true);
     expect(JSON.stringify(page)).not.toContain(directory);
+  });
+  test('omits device LID addresses while loading direct contacts and preserves exact chat selection', async () => {
+    database
+      .prepare('INSERT INTO contacts(jid,system_name,updated_at) VALUES(?,?,?)')
+      .run(deviceLid, 'Device LID contact', 1791252000);
+    const response: WhatsAppContactsPage = (await get('/contacts').expect(200)).body;
+    expect(response.items.map((contact) => contact.id)).toContain(direct);
+    expect(response.items.map((contact) => contact.id)).not.toContain(deviceLid);
+    const chat = await get(`/contacts/${encodeURIComponent(direct)}/chat`).expect(200);
+    expect(chat.body).toMatchObject({ id: direct, title: 'Current alias' });
   });
   test('traverses contacts through HTTP and rejects reuse across query/account scope', async () => {
     const insert = database.prepare('INSERT INTO contacts(jid,full_name,updated_at) VALUES(?,?,?)');

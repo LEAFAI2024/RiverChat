@@ -18,6 +18,7 @@ describe('WhatsApp contacts from real read-only SQLite', () => {
   let binding: WhatsAppBinding;
   const jid = '60111111111@s.whatsapp.net';
   const lid = '90111111111@lid';
+  const deviceLid = '90111111111:2@lid';
   const updated = 1791252000;
   const read = (query?: string, cursor?: string) =>
     readWhatsAppContactsSource(path, binding, query, cursor);
@@ -100,6 +101,18 @@ describe('WhatsApp contacts from real read-only SQLite', () => {
     expect(contacts.map((item) => item.id)).toEqual([jid, lid]);
     expect(contacts[0].phone).toBe('+60 111-111-111');
     expect(contacts[1]).not.toHaveProperty('phone');
+  });
+
+  test('excludes device LID addresses from direct contacts without inventing phone identities', () => {
+    insert(deviceLid, 'Device LID name', '90111111111');
+    expect(read().items).toEqual([]);
+    expect(readWhatsAppContactNames(database, [deviceLid])).toEqual(new Map());
+    expect(() => readWhatsAppContactSource(path, binding.accountId, deviceLid)).toThrow(
+      'WHATSAPP_CONTACT_ID_INVALID',
+    );
+    insert(lid, 'Canonical LID name');
+    expect(read().items.map((item) => item.id)).toEqual([lid]);
+    expect(read().items[0].displayName).toBe('Canonical LID name');
   });
 
   test.each(['123@lid', ' 6011@s.whatsapp.net ', '12-34@g.us', '123@C.US'])(
