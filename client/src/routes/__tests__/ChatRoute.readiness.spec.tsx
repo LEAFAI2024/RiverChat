@@ -551,14 +551,30 @@ describe('ChatRoute required-read readiness', () => {
     },
   );
   test('initializes an ordinary new chat with the configured Master agent', async () => {
-    const { client, view } = setup(
-      undefined,
-      '/c/new',
-      false,
-      undefined,
-      true,
-      'master-agent',
-    );
+    const { client, view } = setup(undefined, '/c/new', false, undefined, true, 'master-agent');
+    try {
+      await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
+      expect(mockNewConversation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          preset: expect.objectContaining({
+            endpoint: EModelEndpoint.agents,
+            agent_id: 'master-agent',
+          }),
+        }),
+      );
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+  test('replaces a stale Operating draft with the configured Master on bare /c/new', async () => {
+    mockConversation = {
+      ...conversation,
+      endpoint: EModelEndpoint.agents,
+      agent_id: 'operating-agent',
+    };
+    mockHasSetConversation.current = true;
+    const { client, view } = setup(undefined, '/c/new', false, undefined, true, 'master-agent');
     try {
       await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
       expect(mockNewConversation).toHaveBeenCalledWith(

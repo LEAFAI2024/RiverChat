@@ -234,8 +234,14 @@ export default function ChatRoute({ defaultAgentId }: { defaultAgentId?: string 
     const draftProjectMismatch = verifiedChatProjectId
       ? conversation?.chatProjectId !== verifiedChatProjectId
       : conversation?.chatProjectId != null;
+    const draftMasterMismatch =
+      isNewConvo &&
+      Boolean(defaultAgentId) &&
+      (conversation?.endpoint !== EModelEndpoint.agents ||
+        conversation?.agent_id !== defaultAgentId);
     const newConvoNeedsInit =
-      isNewConvo && (!conversation || (isDraftNewConvo && draftProjectMismatch));
+      isNewConvo &&
+      (!conversation || (isDraftNewConvo && draftProjectMismatch) || draftMasterMismatch);
     const shouldSetConvo =
       (startupConfig &&
         rolesLoaded &&
