@@ -219,6 +219,12 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
        *  asks for it explicitly with `+pinnedOrder`. */
       select: false,
     },
+    agentAppearance: {
+      type: Map,
+      of: String,
+      default: () => new Map(),
+      select: false,
+    },
     skillStates: {
       type: Map,
       of: Boolean,

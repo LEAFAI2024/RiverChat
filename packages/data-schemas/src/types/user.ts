@@ -82,6 +82,7 @@ export interface IUser extends Document {
   /** Display order for the sidebar's Pinned section: favorite and pinned-chat
    *  entry keys interleaved (`agent:`, `spec:`, `model:`, `convo:` prefixes). */
   pinnedOrder?: string[];
+  agentAppearance?: Record<string, string>;
   /** Per-skill active/inactive overrides. Key = skillId, value = active state. */
   skillStates?: Record<string, boolean>;
   createdAt?: Date;

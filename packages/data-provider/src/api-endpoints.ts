@@ -723,6 +723,7 @@ export const adminLangfuseSessionLink = (conversationId: string) =>
 
 /* Combined Pinned-section display order: favorite and pinned-chat entry keys interleaved. */
 export const pinnedOrder = () => `${BASE_URL}/api/user/settings/pinned-order`;
+export const agentAppearance = () => `${BASE_URL}/api/user/settings/agent-appearance`;
 
 /* Tool favorites (starred marketplace items) */
 export const toolFavorites = () => `${BASE_URL}/api/user/settings/favorites/tools`;
