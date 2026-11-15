@@ -3,13 +3,14 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createSocialReplyAttemptMethods } from './socialReplyAttempt';
 import { tenantStorage } from '~/config/tenantContext';
 
-it('allows only one attempt and does not reopen a sending or accepted delivery', async () => {
+it('reopens only a delivery proved not sent, and keeps sending or accepted deliveries closed', async () => {
   const server = await MongoMemoryServer.create();
   const db = new mongoose.Mongoose();
   try {
     await db.connect(server.getUri(), { autoIndex: false });
     const methods = createSocialReplyAttemptMethods(
       db,
+      async () => true,
       async () => true,
       async () => true,
     );
@@ -35,6 +36,13 @@ it('allows only one attempt and does not reopen a sending or accepted delivery',
       deliveryId: key.deliveryId,
     };
     expect(await run(() => methods.get(selector))).toMatchObject({ state: 'sending' });
+    expect(await run(() => methods.markNotSent(key))).toBe('released');
+    expect(await run(() => methods.get(selector))).toMatchObject({ state: 'not_sent' });
+    const retryOutcomes = await Promise.all(
+      Array.from({ length: 5 }, () => run(() => methods.begin(key))),
+    );
+    expect(retryOutcomes.filter((value) => value === 'started')).toHaveLength(1);
+    expect(retryOutcomes.filter((value) => value === 'existing')).toHaveLength(4);
     expect(await run(() => methods.markAccepted({ ...key, messageId: 'reply' }))).toBe('accepted');
     expect(await run(() => methods.get(selector))).toMatchObject({
       state: 'accepted',
@@ -52,19 +60,18 @@ it('allows only one attempt and does not reopen a sending or accepted delivery',
       recipientAgentId: 'b',
       leafSessionHash: 'c'.repeat(64),
     };
-    const routed = { ...key, deliveryId: 'routed', route };
-    expect(await run(() => methods.begin(routed))).toBe('started');
-    expect(await run(() => methods.begin(routed))).toBe('existing');
     const routeSelector = {
       tenantId: 'tenant',
       senderAgentId: 'a',
       recipientAgentId: 'b',
       responseMessageId: 'response',
     };
-    expect(await run(() => methods.findRoute(routeSelector))).toMatchObject({
-      state: 'sending',
-      route,
-    });
+    const routed = { ...key, deliveryId: 'routed', route };
+    expect(await run(() => methods.begin(routed))).toBe('started');
+    expect(await run(() => methods.markNotSent(routed))).toBe('released');
+    expect(await run(() => methods.findRoute(routeSelector))).toBeNull();
+    expect(await run(() => methods.begin(routed))).toBe('started');
+    expect(await run(() => methods.begin(routed))).toBe('existing');
     const noLookup = createSocialReplyAttemptMethods(db, async () => true);
     await expect(run(() => noLookup.findRoute(routeSelector))).rejects.toThrow(
       'SOCIAL_REPLY_FORBIDDEN',
@@ -85,6 +92,26 @@ it('allows only one attempt and does not reopen a sending or accepted delivery',
       messageId: 'hub',
       route,
     });
+    const pin = { ...selector, deliveryId: 'routed', messageId: 'hub' };
+    const noPinAuthorization = createSocialReplyAttemptMethods(
+      db,
+      async () => true,
+      async () => true,
+    );
+    await expect(
+      run(() => noPinAuthorization.pinReceiveParent({ ...pin, parentMessageId: 'unverified' })),
+    ).rejects.toThrow('SOCIAL_REPLY_FORBIDDEN');
+    const pinned = await Promise.all([
+      run(() => methods.pinReceiveParent({ ...pin, parentMessageId: 'parent-a' })),
+      run(() => methods.pinReceiveParent({ ...pin, parentMessageId: 'parent-b' })),
+    ]);
+    expect(pinned[0]).toBe(pinned[1]);
+    expect(['parent-a', 'parent-b']).toContain(pinned[0]);
+    await expect(
+      run(() =>
+        methods.pinReceiveParent({ ...pin, messageId: 'wrong', parentMessageId: 'parent' }),
+      ),
+    ).rejects.toThrow('SOCIAL_REPLY_PARENT_UNAVAILABLE');
     const collection = db.models.SocialReplyAttempt.collection;
     const originalCreateIndex = collection.createIndex.bind(collection);
     const indexFailure = jest

@@ -64,6 +64,7 @@ function createAuthority(
     getDelivery?: jest.Mock;
     getModelResult?: jest.Mock;
     getHubReceiptStatus?: jest.Mock;
+    getContinuationEvidence?: jest.Mock;
   } = {},
 ) {
   const getAgent = overrides.getAgent ?? jest.fn(async () => agent);
@@ -82,6 +83,7 @@ function createAuthority(
       getDelivery,
       getModelResult,
       getHubReceiptStatus,
+      getContinuationEvidence: overrides.getContinuationEvidence,
     }),
     getAgent,
     getDelivery,
@@ -163,4 +165,62 @@ it('requires the currently active, ownerless Agent mapping', async () => {
     })),
   });
   await expect(authority(capability)).resolves.toBeNull();
+});
+
+it('authorizes a one-way continuation receipt from the saved Agent chat', async () => {
+  const continuation = {
+    deliveryId,
+    executionId: 'assistant-response-1',
+    conversationId: 'staff-chat',
+    parentMessageId: 'staff-parent',
+    inputMessageId: 'hub-input-row',
+    responseMessageId: 'assistant-response-1',
+  };
+  const getContinuationEvidence = jest.fn(async () => continuation);
+  const { authority } = createAuthority({ getContinuationEvidence });
+  const directAck = {
+    ...capability,
+    executionMode: 'continue' as const,
+    conversationId: continuation.conversationId,
+    parentMessageId: continuation.parentMessageId,
+    inputMessageId: continuation.inputMessageId,
+    responseMessageId: continuation.responseMessageId,
+  };
+
+  await expect(authority(directAck)).resolves.toMatchObject({
+    inbox: { connectorReceiptState: 'sent' },
+    acceptedFire: null,
+    acceptedContinue: {
+      status: 'succeeded',
+      deliveryId,
+      sourceId: 'social-hub-continue',
+      messageId: 'hub-message-1',
+      conversationId: 'staff-chat',
+      parentMessageId: 'staff-parent',
+      inputMessageId: 'hub-input-row',
+      responseMessageId: 'assistant-response-1',
+    },
+  });
+  expect(getContinuationEvidence).toHaveBeenCalledWith({
+    capability: directAck,
+    userId: 'user-1',
+  });
+});
+
+it('authorizes the continuation connector receipt without requiring a chat reply', async () => {
+  const getContinuationEvidence = jest.fn(async () => ({ deliveryId, executionId: null }));
+  const { authority, getModelResult } = createAuthority({ getContinuationEvidence });
+  const connectorCapability = {
+    ...capability,
+    kind: 'connector_persisted' as const,
+    actorType: 'connector' as const,
+    actorId: 'riverchat-social-api',
+    executionId: null,
+  };
+
+  await expect(authority(connectorCapability)).resolves.toMatchObject({
+    inbox: { connectorReceiptState: 'pending' },
+    acceptedFire: null,
+  });
+  expect(getModelResult).not.toHaveBeenCalled();
 });

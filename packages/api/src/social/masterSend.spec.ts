@@ -22,16 +22,19 @@ function setup() {
   const send = jest.fn().mockResolvedValue({ status: 'accepted', messageId: 'hub-1' });
   const begin = jest.fn().mockResolvedValue({ status: 'started' });
   const markAccepted = jest.fn().mockResolvedValue('accepted');
+  const markNotSent = jest.fn().mockResolvedValue('released');
   return {
     loadAuthorizedEvidence,
     send,
     begin,
     markAccepted,
+    markNotSent,
     dispatch: createMasterConversationSender({
       loadAuthorizedEvidence,
       send,
       begin,
       markAccepted,
+      markNotSent,
     }),
   };
 }
@@ -120,6 +123,21 @@ it('requires an atomic journal claim before concurrent sends', async () => {
   const results = await Promise.all([d.dispatch(selection), d.dispatch(selection)]);
   expect(results).toContainEqual({ status: 'unknown_delivery' });
   expect(d.send).toHaveBeenCalledTimes(1);
+});
+
+it('releases a claim after a failure before Hub transport and allows a safe retry', async () => {
+  const d = setup();
+  d.send.mockRejectedValueOnce(new Error('signing failed'));
+  await expect(d.dispatch(selection)).rejects.toThrow('SOCIAL_MASTER_SEND_NOT_SENT');
+  expect(d.markNotSent).toHaveBeenCalledWith(d.begin.mock.calls[0][0], d.begin.mock.calls[0][1]);
+  expect(d.send).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the claim ambiguous when the send failure cannot be recorded as not sent', async () => {
+  const d = setup();
+  d.send.mockRejectedValueOnce(new Error('signing failed'));
+  d.markNotSent.mockResolvedValue('unknown');
+  await expect(d.dispatch(selection)).resolves.toEqual({ status: 'unknown_delivery' });
 });
 
 it('validates the transport request before claiming a delivery', async () => {

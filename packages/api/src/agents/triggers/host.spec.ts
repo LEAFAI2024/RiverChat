@@ -626,6 +626,8 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
         streamId: 'conversation-1',
         conversationId: 'conversation-1',
         generationCreatedAt: 50,
+        inputMessageId: 'social-input-1',
+        responseMessageId: 'social-response-1',
         status: 'started',
       }),
     );
@@ -636,6 +638,8 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
       streamId: 'conversation-1',
       conversationId: 'conversation-1',
       generationCreatedAt: 50,
+      inputMessageId: 'social-input-1',
+      responseMessageId: 'social-response-1',
       status: 'started',
     });
     const [input, init] = fetcher.mock.calls[0];

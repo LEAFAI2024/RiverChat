@@ -46,7 +46,6 @@ export function createHubDirectAgentSender(input: {
       return input.loadAuthorizedEvidence(workloadId, request);
     },
   });
-
   return async (request: HubSubmitRequest): Promise<HubSubmitResult> => {
     const token = await issue(input.workloadId, request);
     const submit = createHubV2Submit({

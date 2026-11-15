@@ -42,6 +42,7 @@ import { pendingApprovalActionFamily } from './approval/state';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { composerLiftFamily } from './Input/Composer/state';
 import { OwnerTextProvider } from './Messages/PrivateText';
+import MasterSend from '~/components/Social/MasterSend';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { useLatestMessage } from '~/hooks/Messages';
 import { AskAnswerHostProvider } from './ask/state';
@@ -331,6 +332,26 @@ function ChatView({
                             {!isLandingPage && chatProjectId && (
                               <ProjectBadge projectId={chatProjectId} />
                             )}
+                            {isMaster &&
+                              conversationId &&
+                              latestMessage?.messageId &&
+                              latestMessage.isCreatedByUser === false &&
+                              latestMessage.isUserSubmitted === false &&
+                              latestMessage.error === false &&
+                              latestMessage.unfinished === false &&
+                              !latestMessage.userSubmittedPaths?.length &&
+                              !latestMessage.userSubmittedMessageFieldPaths?.length &&
+                              !isSubmitting &&
+                              !isFetching &&
+                              !isError &&
+                              !routePending && (
+                                <MasterSend
+                                  key={`${conversationId}:${latestMessage.messageId}`}
+                                  conversationId={conversationId}
+                                  responseMessageId={latestMessage.messageId}
+                                  userId={user?.id ?? ''}
+                                />
+                              )}
                             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
                               <div
                                 data-chat-pane={index}

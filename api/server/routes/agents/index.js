@@ -24,6 +24,7 @@ const {
   saveAbortedUserMessage,
   isAgentTriggerRequest,
   getSocialAgentTriggerId,
+  getSocialContinuationClaim,
   exemptAgentTriggerFromIpLimiter,
   captureScheduleFireContext,
   exemptFromUserLimiter: exemptScheduleFromUserLimiter,
@@ -162,9 +163,16 @@ router.use(rejectDisabledLeafGeneration);
 // Capture the short-lived trigger identity immediately after authentication. Downstream
 // middleware reads this stable decision instead of re-verifying an expired token.
 router.use((req, res, next) => {
-  const socialAgentId = getSocialAgentTriggerId(req);
-  if (socialAgentId && socialAgentId !== req.body?.agent_id) {
+  const socialContinuationClaim = getSocialContinuationClaim(req);
+  const socialAgentId = socialContinuationClaim?.agentId ?? getSocialAgentTriggerId(req);
+  if (
+    (socialAgentId && socialAgentId !== req.body?.agent_id) ||
+    (socialContinuationClaim && socialContinuationClaim.userId !== req.user?.id)
+  ) {
     return res.status(403).json({ code: 'SOCIAL_AGENT_UNAVAILABLE', write_allowed: false });
+  }
+  if (socialContinuationClaim) {
+    req._socialContinuationClaim = Object.freeze({ ...socialContinuationClaim });
   }
   req._isAgentTrigger = socialAgentId != null || isAgentTriggerRequest(req);
   req._isSocialAgentTrigger = socialAgentId != null;

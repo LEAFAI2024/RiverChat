@@ -8,6 +8,7 @@ export type { AgentTriggerExpectedAction } from './types';
 
 export const AGENT_TRIGGER_ENVELOPE_VERSION = 1 as const;
 export const AGENT_TRIGGER_IDEMPOTENCY_PREFIX = 'trigger_';
+export const SOCIAL_CONTINUATION_SOURCE = 'social-hub-continue';
 const MAX_EXPECTED_ACTION_TOOL_NAME_LENGTH = 256;
 
 export type AgentTriggerMode = 'continue' | 'fire' | 'steer';

@@ -11,6 +11,7 @@ import {
   getLeafRequestSessionId,
   prepareLeafRequestSession as prepareSession,
 } from './session';
+import { generateSocialContinuationToken, getSocialContinuationClaim } from '../../crypto/jwt';
 import { createLeafNativeSessionIssuer, createSystemScopedNativeUserLookup } from './session';
 import { nativePrincipalGuard, resolveNativeRequestTenantId } from '../../middleware/tenant';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
@@ -302,6 +303,57 @@ function prepareLeafRequestSession(req: Request, resolve: () => Promise<string |
 
 describe('request-only LEAF session binding', () => {
   const sessionId = 'a'.repeat(64);
+  it('allows only a signed Social lease to reach its proof resolver and invalidates on text changes', async () => {
+    const oldSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = 'leaf-social-session-test-secret';
+    try {
+      const req = request();
+      req.body.text = 'trusted input';
+      req.body.parentMessageId = 'trusted parent';
+      delete req.body.agentContinuationAdmission;
+      Object.assign(req, {
+        headers: {
+          'x-lc-agent-trigger': '1',
+          authorization: `Bearer ${generateSocialContinuationToken(
+            String((req.user as { id: string }).id),
+            { agentId: 'agent-target', deliveryKey: 'admission', claimToken: 'claim' },
+          )}`,
+        },
+      });
+      Object.assign(req, {
+        _socialContinuationClaim: Object.freeze(getSocialContinuationClaim(req)),
+      });
+      const admittedClaim = getSocialContinuationClaim(req);
+      const withCookie = request();
+      Object.assign(withCookie, { headers: { ...req.headers } });
+      withCookie.headers.authorization = `Bearer ${generateSocialContinuationToken(
+        String((req.user as { id: string }).id),
+        { agentId: 'agent-target', deliveryKey: 'admission', claimToken: 'claim' },
+        '-1s',
+      )}`;
+      Object.assign(withCookie, {
+        _socialContinuationClaim: admittedClaim,
+      });
+      withCookie.cookies[LEAF_SESSION_COOKIE] = 'b'.repeat(64);
+      await expect(prepareLeafRequestSession(withCookie, async () => sessionId)).rejects.toThrow(
+        'SESSION_INVALID',
+      );
+      expect(await prepareLeafRequestSession(req, async () => sessionId)).toBe(sessionId);
+      req.body.text = 'changed';
+      expect(getLeafRequestSessionId(req)).toBeUndefined();
+      const forged = request();
+      delete forged.body.agentContinuationAdmission;
+      Object.assign(forged, {
+        headers: { 'x-lc-agent-trigger': '1', authorization: 'Bearer invalid' },
+      });
+      const resolve = jest.fn(async () => sessionId);
+      expect(await prepareLeafRequestSession(forged, resolve)).toBeUndefined();
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      if (oldSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = oldSecret;
+    }
+  });
   it('does not consult a resolver for an ordinary request or replace an existing browser cookie', async () => {
     let calls = 0;
     const resolve = async () => {

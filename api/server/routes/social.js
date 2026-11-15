@@ -14,6 +14,7 @@ const {
   createSocialRoomsListHandler,
   createSocialSessionHandler,
   createSocialTenantContextGuard,
+  createSocialMasterRecipientsHandler,
   getLeafRequestSessionId,
 } = require('@librechat/api');
 const {
@@ -34,6 +35,7 @@ const checkAgentUse = generateCheckAccess({
   getRoleByName: db.getRoleByName,
 });
 const agentRouter = express.Router();
+const masterRouter = express.Router();
 agentRouter.use(
   createSocialHubRouter({
     db,
@@ -95,7 +97,26 @@ const getOpenIMConfig = () => {
   return { apiUrl, apiAddr, wsAddr, adminUserId, secret, timeoutMs };
 };
 const logError = (message) => logger.error(message);
-agentRouter.post(
+masterRouter.get(
+  '/master/:conversationId/recipients',
+  requireJwtAuth,
+  checkBan,
+  requireSocialTenantContext,
+  checkAgentUse,
+  configMiddleware,
+  createSocialMasterRecipientsHandler({
+    capture: (req, res, id) =>
+      leaf
+        ? leaf.captureConversation(req, res, id, false, 2)
+        : Promise.reject(new Error('LEAF_UNAVAILABLE')),
+    list: (req, res) => leaf.listSocialMasterTargets(req, res),
+    userId: getUserId,
+    tenantId: () => getConfiguredSocialTenantId(process.env),
+    getConversation: (userId, id) => db.getConvo(userId, id),
+    reportFailure: () => logger.error('[Social] SOCIAL_MASTER_RECIPIENTS_FAILED'),
+  }),
+);
+masterRouter.post(
   '/master/:conversationId/send/:recipientAgentId',
   requireJwtAuth,
   checkBan,
@@ -314,6 +335,7 @@ agentRouter.post(
     }
   },
 );
+router.use(masterRouter);
 if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
   router.use(agentRouter);
 }

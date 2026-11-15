@@ -288,6 +288,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
     creationAttemptId?: string,
     expectedPredecessorCreatedAt?: number,
     rejectActivePredecessor?: boolean,
+    socialHubContinuation?: boolean,
   ): Promise<CreatedJobData> {
     if (typeof userId !== 'string' || userId.length === 0) {
       throw new Error('Generation job requires a non-empty user id');
@@ -311,6 +312,9 @@ export class InMemoryJobStore implements IJobStoreV2 {
     }
     if (rejectActivePredecessor != null && typeof rejectActivePredecessor !== 'boolean') {
       throw new Error('Invalid active generation predecessor policy');
+    }
+    if (socialHubContinuation != null && typeof socialHubContinuation !== 'boolean') {
+      throw new Error('Invalid Social continuation replacement policy');
     }
     const providerExecutionId = initialMetadata.providerExecutionId;
     if (
@@ -372,13 +376,15 @@ export class InMemoryJobStore implements IJobStoreV2 {
     const assertExpectedPredecessorCompatible = (): void => {
       const current = this.jobs.get(streamId);
       const currentCreatedAt = current?.createdAt ?? this.getRetainedGenerationEpoch(streamId);
+      const currentIsActive =
+        current?.status === 'running' ||
+        current?.status === 'requires_action' ||
+        current?.terminalPersistencePending === true;
       if (
         current?.terminalHostActionPending === true ||
         current?.preserveForScheduleReconcile === true ||
-        (rejectActivePredecessor === true &&
-          (current?.status === 'running' ||
-            current?.status === 'requires_action' ||
-            current?.terminalPersistencePending === true))
+        (current?.socialHubContinuation === true && currentIsActive) ||
+        (rejectActivePredecessor === true && currentIsActive)
       ) {
         throw new JobPredecessorMismatchError({
           createdAt: current.createdAt,

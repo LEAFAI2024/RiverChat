@@ -149,6 +149,8 @@ export interface AgentTriggerContinueResult {
   conversationId: string;
   streamId?: string;
   generationCreatedAt?: number;
+  inputMessageId?: string;
+  responseMessageId?: string;
 }
 
 export type AgentTriggerExecutionResult =
@@ -603,12 +605,28 @@ function parseStartResult(
   const generationCreatedAt = requireSafeInteger(
     'generationCreatedAt' in payload ? payload.generationCreatedAt : undefined,
   );
+  const inputMessageId = requireString(
+    'inputMessageId' in payload ? payload.inputMessageId : undefined,
+  );
+  const responseMessageId = requireString(
+    'responseMessageId' in payload ? payload.responseMessageId : undefined,
+  );
+  if (
+    ('inputMessageId' in payload && inputMessageId == null) ||
+    ('responseMessageId' in payload && responseMessageId == null) ||
+    (inputMessageId == null) !== (responseMessageId == null)
+  ) {
+    return undefined;
+  }
   return {
     mode,
     status,
     conversationId,
     ...(streamId != null && { streamId }),
     ...(generationCreatedAt != null && { generationCreatedAt }),
+    ...(mode === 'continue' && inputMessageId != null && responseMessageId != null
+      ? { inputMessageId, responseMessageId }
+      : {}),
   };
 }
 

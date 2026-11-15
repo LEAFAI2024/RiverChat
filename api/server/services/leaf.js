@@ -20,6 +20,7 @@ const {
   GenerationJobManager,
   resolveNativeRequestTenantId,
   createWorkspaceSessionResolver,
+  createSocialSessionResolver,
   createLeafFeatureAuthorizer,
   createNativeInstructionImageOpener,
   createPrivateEmailHostOptions,
@@ -73,6 +74,7 @@ const { getAppConfig } = require('~/server/services/Config');
 const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
 const { loginController } = require('~/server/controllers/auth/LoginController');
 const getLogStores = require('~/cache/getLogStores');
+const socialRuntime = require('~/server/services/socialRuntime');
 const middleware = require('~/server/middleware');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 
@@ -93,8 +95,26 @@ const privateEmail = createPrivateEmailHostOptions({
     logger.error('[leaf-email] private mailbox connection failed', { stage, code }),
 });
 
-module.exports = createLeafRuntime({
+const leafRuntime = createLeafRuntime({
   getNativeTenantId: resolveNativeRequestTenantId,
+  resolveSocialSession: (req, bridge) =>
+    createSocialSessionResolver({
+      load: (userId, key) => socialRuntime.loadSocialSessionProof(userId, key),
+      tenantId: () => process.env.LEAF_TENANT_ID,
+      resolveSession: (userId, hash) => bridge.resolveSessionReference(userId, hash),
+      authorize: ({ userId, tenantId, conversationId, agentId, sessionHash, route }) => {
+        if (!route.route) return Promise.resolve(false);
+        return socialRuntime.authorizeSocialContinuation({
+          tenantId,
+          ownerUserId: userId,
+          sourceConversationId: route.route.sourceConversationId,
+          targetConversationId: conversationId,
+          senderAgentId: route.route.senderAgentId,
+          recipientAgentId: agentId,
+          sessionHash,
+        });
+      },
+    })(req),
   resolveWorkspaceSession: createWorkspaceSessionResolver({
     store: createWorkspaceMethods(mongoose),
     getConversation: getConvo,
@@ -260,3 +280,9 @@ module.exports = createLeafRuntime({
     else logger.error(message);
   },
 });
+
+socialRuntime.registerLeafSocialAuthority({
+  authorizeSocialReceive: leafRuntime.authorizeSocialReceive,
+});
+
+module.exports = leafRuntime;

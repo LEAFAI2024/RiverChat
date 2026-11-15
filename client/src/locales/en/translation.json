@@ -1,4 +1,13 @@
 {
+  "com_social_master_loading": "Loading available assistants…",
+  "com_social_master_recipients_error": "Could not load available assistants.",
+  "com_social_master_recipient": "Send this reply to",
+  "com_social_master_select": "Choose an assistant",
+  "com_social_master_send": "Send reply",
+  "com_social_master_sending": "Sending…",
+  "com_social_master_failed": "Could not send this reply.",
+  "com_social_master_accepted": "Message accepted.",
+  "com_social_master_unknown": "Delivery is unconfirmed. Check before retrying.",
   "com_social_agent_inbox_title": "OpenIM Agent inbox",
   "com_social_agent_inbox_description": "Keep this page open to receive Hub message pointers for the selected Agent.",
   "com_social_agent_inbox_agent": "Saved Agent",

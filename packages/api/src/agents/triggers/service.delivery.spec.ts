@@ -6,6 +6,7 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
   getTenantId,
   SYSTEM_TENANT_ID,
 } from '@librechat/data-schemas';
@@ -64,6 +65,27 @@ const boundEnvelope = () =>
       source: { id: 'source-key-1', type: 'remote_api_key' },
     },
     input: 'Make the next move.',
+  });
+
+const socialHubEnvelope = () =>
+  createAgentTriggerEnvelope({
+    mode: 'continue',
+    requestId: 'request-social-1',
+    deliveryId: 'hub_delivery_1',
+    receivedAt: 20,
+    principal: { id: '507f1f77bcf86cd799439011', tenantId: 'tenant-1' },
+    target: {
+      agentId: 'agent-1',
+      conversationId: 'conversation-1',
+      parentMessageId: 'parent-1',
+    },
+    event: {
+      id: 'hub-message-1',
+      type: 'messenger_hub.message',
+      occurredAt: 10,
+      source: { id: 'social-hub-continue', type: 'internal' },
+    },
+    input: 'Process this incoming message.',
   });
 
 function deliveryRecord(overrides: Partial<AgentTriggerStoredRecord> = {}) {
@@ -475,6 +497,27 @@ describe('durable agent trigger service', () => {
     expect(methods.enqueueAgentTriggerDelivery).toHaveBeenNthCalledWith(
       2,
       expect.not.objectContaining({ awaitTerminalHandling: expect.anything() }),
+    );
+    await service.stop();
+  });
+
+  it('keeps Social Hub continuations until their Agent turn is terminal', async () => {
+    const methods = deliveryMethods();
+    const service = createAgentTriggerService({
+      methods,
+      deliveryOptions: { concurrency: 1, tickMs: 60_000 },
+    });
+    await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+
+    await service.enqueue(socialHubEnvelope(), {
+      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+    });
+
+    expect(methods.enqueueAgentTriggerDelivery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        awaitTerminalHandling: true,
+        requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+      }),
     );
     await service.stop();
   });

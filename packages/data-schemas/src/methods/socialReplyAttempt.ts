@@ -45,9 +45,10 @@ const beginSchema = z
   .strict();
 export type SocialReplyAttempt = SocialReplyKey & {
   requestHash: string;
-  state: 'sending' | 'accepted';
+  state: 'sending' | 'accepted' | 'not_sent';
   messageId?: string;
   route?: SocialReplyRoute;
+  receiveParentMessageId?: string;
 };
 const routeMongooseSchema = new Schema(
   {
@@ -69,6 +70,7 @@ const schema = new Schema<SocialReplyAttempt>(
     requestHash: { type: String, required: true, immutable: true },
     state: { type: String, required: true },
     messageId: { type: String },
+    receiveParentMessageId: { type: String },
     route: { type: routeMongooseSchema, immutable: true, default: undefined },
   },
   { versionKey: false },
@@ -88,6 +90,11 @@ export function createSocialReplyAttemptMethods(
       recipientAgentId: string;
       responseMessageId: string;
     }>,
+  ) => Promise<boolean>,
+  authorizeReceiveParent?: (
+    key: Readonly<SocialReplyKey>,
+    messageId: string,
+    parentMessageId: string,
   ) => Promise<boolean>,
 ) {
   const model = () =>
@@ -131,7 +138,11 @@ export function createSocialReplyAttemptMethods(
     if (rows.length > 1) throw new Error('SOCIAL_REPLY_ATTEMPT_AMBIGUOUS');
     if (!rows[0]) return null;
     const parsed = beginSchema
-      .extend({ state: z.enum(['sending', 'accepted']), messageId: id.optional() })
+      .extend({
+        state: z.enum(['sending', 'accepted', 'not_sent']),
+        messageId: id.optional(),
+        receiveParentMessageId: id.optional(),
+      })
       .strict()
       .parse(rows[0]);
     if ((parsed.state === 'accepted') !== (parsed.messageId !== undefined))
@@ -139,6 +150,61 @@ export function createSocialReplyAttemptMethods(
     return parsed;
   }
   return {
+    /** First accepted receipt pins one branch for the lifetime of this Hub delivery.
+     * The caller must revalidate the returned parent and conversation before dispatch. */
+    async pinReceiveParent(
+      raw: SocialReplyKey & { messageId: string; parentMessageId: string },
+    ): Promise<string> {
+      const input = z
+        .object({
+          tenantId: id,
+          ownerUserId: id,
+          deliveryId: id,
+          messageId: id,
+          parentMessageId: id,
+        })
+        .strict()
+        .parse(raw);
+      const key = keySchema.parse({
+        tenantId: input.tenantId,
+        ownerUserId: input.ownerUserId,
+        deliveryId: input.deliveryId,
+      });
+      await check(key);
+      if (
+        !authorizeReceiveParent ||
+        !(await authorizeReceiveParent(
+          Object.freeze({ ...key }),
+          input.messageId,
+          input.parentMessageId,
+        ))
+      )
+        throw new Error('SOCIAL_REPLY_FORBIDDEN');
+      const result = await model()
+        .findOneAndUpdate(
+          {
+            ...key,
+            state: 'accepted',
+            messageId: input.messageId,
+            route: { $exists: true },
+            receiveParentMessageId: { $exists: false },
+          },
+          { $set: { receiveParentMessageId: input.parentMessageId } },
+          { new: true, writeConcern: { w: 'majority', j: true } },
+        )
+        .lean()
+        .exec();
+      if (result?.receiveParentMessageId) return result.receiveParentMessageId;
+      const current = await read(key);
+      if (
+        !current?.route ||
+        current.state !== 'accepted' ||
+        current.messageId !== input.messageId ||
+        !current.receiveParentMessageId
+      )
+        throw new Error('SOCIAL_REPLY_PARENT_UNAVAILABLE');
+      return current.receiveParentMessageId;
+    },
     async get(raw: SocialReplyKey): Promise<SocialReplyAttempt | null> {
       const key = keySchema.parse(raw);
       await check(key);
@@ -168,6 +234,7 @@ export function createSocialReplyAttemptMethods(
       const rows = await model()
         .find({
           tenantId: input.tenantId,
+          state: 'accepted',
           'route.senderAgentId': input.senderAgentId,
           'route.recipientAgentId': input.recipientAgentId,
           'route.responseMessageId': input.responseMessageId,
@@ -215,14 +282,60 @@ export function createSocialReplyAttemptMethods(
         if (error && typeof error === 'object' && 'code' in error && error.code === 11000) {
           const current = await read(key);
           if (!current) throw new Error('SOCIAL_REPLY_ATTEMPT_OUTCOME_UNKNOWN');
-          return current.requestHash === input.requestHash &&
-            isDeepStrictEqual(current.route, input.route)
+          if (
+            current.requestHash !== input.requestHash ||
+            !isDeepStrictEqual(current.route, input.route)
+          )
+            return 'conflict';
+          if (current.state !== 'not_sent') return 'existing';
+          const retry = await model()
+            .updateOne(
+              { ...key, requestHash: input.requestHash, state: 'not_sent' },
+              { $set: { state: 'sending' } },
+              { writeConcern: { w: 'majority', j: true } },
+            )
+            .exec();
+          if (retry.modifiedCount === 1) return 'started';
+          const afterRetry = await read(key);
+          if (!afterRetry) throw new Error('SOCIAL_REPLY_ATTEMPT_OUTCOME_UNKNOWN');
+          return afterRetry.requestHash === input.requestHash &&
+            isDeepStrictEqual(afterRetry.route, input.route)
             ? 'existing'
             : 'conflict';
         }
         throw error;
       }
       return 'started';
+    },
+    /** A throwing sender is guaranteed to have failed before the Hub transport started. */
+    async markNotSent(
+      raw: SocialReplyKey & { requestHash: string },
+    ): Promise<'released' | 'unknown'> {
+      const input = beginSchema.parse(raw);
+      const key = keySchema.parse({
+        tenantId: input.tenantId,
+        ownerUserId: input.ownerUserId,
+        deliveryId: input.deliveryId,
+      });
+      await check(key);
+      await model().createIndexes();
+      const result = await model()
+        .updateOne(
+          {
+            ...key,
+            requestHash: input.requestHash,
+            state: 'sending',
+            messageId: { $exists: false },
+          },
+          { $set: { state: 'not_sent' } },
+          { writeConcern: { w: 'majority', j: true } },
+        )
+        .exec();
+      if (result.modifiedCount === 1) return 'released';
+      const current = await read(key);
+      return current?.requestHash === input.requestHash && current.state === 'not_sent'
+        ? 'released'
+        : 'unknown';
     },
     async markAccepted(
       raw: SocialReplyKey & { requestHash: string; messageId: string },

@@ -1,0 +1,94 @@
+import type { Request } from 'express';
+import { getSocialContinuationClaim, type SocialContinuationExecutionProof } from '../crypto/jwt';
+import { resolveSocialAdmission } from './admission';
+
+type AdmissionInput = Parameters<typeof resolveSocialAdmission>[0];
+
+/** Host loads canonical Hub data and durable queue/route records; the request cannot supply them. */
+export function createSocialSessionResolver(deps: {
+  load: (
+    userId: string,
+    deliveryKey: string,
+  ) => Promise<{
+    delivery: AdmissionInput['delivery'];
+    route: AdmissionInput['route'];
+    canonicalBody: string;
+  } | null>;
+  resolveSession: (userId: string, sessionHash: string) => Promise<string>;
+  tenantId: (req: Request) => string | undefined;
+  authorize: (input: {
+    userId: string;
+    tenantId: string;
+    conversationId: string;
+    agentId: string;
+    sessionHash: string;
+    hubMessageId: string;
+    route: NonNullable<AdmissionInput['route']>;
+  }) => Promise<boolean>;
+  now?: () => number;
+}) {
+  return async (req: Request): Promise<string | undefined> => {
+    const claim = getSocialContinuationClaim(req);
+    const user = req.user as { id?: string; tenantId?: string } | undefined;
+    const tenantId = deps.tenantId(req);
+    if (
+      !claim ||
+      user?.id !== claim.userId ||
+      !tenantId ||
+      req.body?.agent_id !== claim.agentId ||
+      req.body?.clientRequestId !== claim.deliveryKey ||
+      typeof req.body?.conversationId !== 'string' ||
+      typeof req.body?.text !== 'string' ||
+      typeof req.body?.parentMessageId !== 'string'
+    )
+      return undefined;
+    const loaded = await deps.load(claim.userId, claim.deliveryKey);
+    if (!loaded) return undefined;
+    const proof = resolveSocialAdmission({
+      userId: claim.userId,
+      tenantId,
+      conversationId: req.body.conversationId,
+      agentId: claim.agentId,
+      deliveryKey: claim.deliveryKey,
+      claimToken: claim.claimToken,
+      canonicalBody: loaded.canonicalBody,
+      requestText: req.body.text,
+      requestParentMessageId: req.body.parentMessageId,
+      delivery: loaded.delivery,
+      route: loaded.route,
+      now: (deps.now ?? Date.now)(),
+    });
+    if (
+      !proof ||
+      !loaded.route ||
+      !(await deps.authorize({
+        userId: claim.userId,
+        tenantId,
+        conversationId: req.body.conversationId,
+        agentId: claim.agentId,
+        sessionHash: proof.sessionHash,
+        hubMessageId: proof.hubMessageId,
+        route: loaded.route,
+      }))
+    )
+      return undefined;
+    const sessionId = await deps.resolveSession(claim.userId, proof.sessionHash);
+    const request = req as Request & {
+      _socialContinuationProof?: SocialContinuationExecutionProof;
+    };
+    if (request._socialContinuationProof) return undefined;
+    Object.defineProperty(request, '_socialContinuationProof', {
+      value: Object.freeze({
+        ...claim,
+        tenantId,
+        conversationId: req.body.conversationId,
+        parentMessageId: req.body.parentMessageId,
+        hubMessageId: proof.hubMessageId,
+      }),
+      configurable: false,
+      enumerable: false,
+      writable: false,
+    });
+    return sessionId;
+  };
+}

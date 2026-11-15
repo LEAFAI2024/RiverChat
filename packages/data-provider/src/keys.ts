@@ -1,4 +1,5 @@
 export enum QueryKeys {
+  socialMasterRecipients = 'socialMasterRecipients',
   leafPrivateEmailSearch = 'leafPrivateEmailSearch',
   leafRcAccounts = 'leafRcAccounts',
   leafRcEnsure = 'leafRcEnsure',
@@ -185,6 +186,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  socialMasterSend = 'socialMasterSend',
   socialAgentOpenIMSession = 'socialAgentOpenIMSession',
   socialAgentHubMessage = 'socialAgentHubMessage',
   socialAgentHubMessageProcess = 'socialAgentHubMessageProcess',

@@ -10,12 +10,17 @@ const {
   BACKGROUND_TOOL_COMPLETION_SOURCE,
   createAgentQueuedTurnLifecycle,
   AGENT_QUEUED_TURN_SOURCE,
+  createSocialContinueResolver,
+  SOCIAL_CONTINUATION_SOURCE,
+  findSingleSocialChatHead,
   GenerationJobManager,
 } = require('@librechat/api');
+const { Constants } = require('librechat-data-provider');
 const methods = require('~/models');
 const { createSocialModelResultReader } = require('./socialTrigger');
 const { createSocialGenerationReader, readSocialModelResult } = require('@librechat/api');
 const { runAsSystem, tenantStorage } = require('@librechat/data-schemas');
+const socialRuntime = require('~/server/services/socialRuntime');
 
 const getSocialModelResult = createSocialModelResultReader({
   createGenerationReader: createSocialGenerationReader,
@@ -29,7 +34,6 @@ const getSocialModelResult = createSocialModelResultReader({
   getGenerationJob: (streamId) => GenerationJobManager.getJob(streamId),
   getMessage: ({ user, messageId }) => runAsSystem(() => methods.getMessage({ user, messageId })),
 });
-
 
 const getGenerationAdmissionEvidence = (userId, clientRequestId, streamId, conversationId) =>
   GenerationJobManager.getGenerationAdmissionEvidence(
@@ -72,6 +76,58 @@ const eventActorAdapter = createAgentEventContinueResolver({
   methods,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
 });
+const socialHubContinuationAdapter = createSocialContinueResolver({
+  loadProof: async (envelope, context) => {
+    const loaded = await socialRuntime.loadSocialSessionProof(
+      envelope.principal.userId,
+      context.idempotencyKey,
+    );
+    const route = loaded?.route;
+    const target = route?.route;
+    if (
+      !loaded ||
+      route?.state !== 'accepted' ||
+      !route.messageId ||
+      !route.receiveParentMessageId ||
+      !target
+    )
+      return null;
+    return {
+      tenantId: route.tenantId,
+      ownerUserId: route.ownerUserId,
+      hubMessageId: route.messageId,
+      agentId: target.recipientAgentId,
+      conversationId: target.targetConversationId,
+      parentMessageId: route.receiveParentMessageId,
+      deliveryKey: context.idempotencyKey,
+      body: loaded.canonicalBody,
+      sourceConversationId: target.sourceConversationId,
+      senderAgentId: target.senderAgentId,
+      sessionHash: target.leafSessionHash,
+    };
+  },
+  authorize: (proof) => socialRuntime.authorizeSocialContinuation(proof),
+  currentHead: async (proof) => {
+    const messages = await runAsSystem(() =>
+      tenantStorage.run({ tenantId: proof.tenantId, userId: proof.ownerUserId }, () =>
+        methods.getMessages(
+          { user: proof.ownerUserId, conversationId: proof.conversationId },
+          'messageId parentMessageId',
+        ),
+      ),
+    );
+    return findSingleSocialChatHead(messages) ?? Constants.NO_PARENT;
+  },
+  isBusy: async (conversationId) => {
+    const job = await GenerationJobManager.getJob(conversationId);
+    return !!(
+      job &&
+      (job.status === 'running' ||
+        job.status === 'requires_action' ||
+        job.metadata?.terminalPersistencePending)
+    );
+  },
+});
 let service;
 const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
   methods,
@@ -97,8 +153,15 @@ service = createAgentTriggerService({
       [SUBAGENT_COMPLETION_SOURCE, subagentCompletionAdapter],
       [BACKGROUND_TOOL_COMPLETION_SOURCE, backgroundToolCompletionAdapter],
       [AGENT_QUEUED_TURN_SOURCE, queuedTurnLifecycle.prepareContinue],
+      [SOCIAL_CONTINUATION_SOURCE, socialHubContinuationAdapter],
     ]),
   }),
+});
+
+socialRuntime.registerAgentTriggerService({
+  enqueueAgentTrigger: service.enqueue,
+  getAgentTriggerDelivery: service.getDelivery,
+  getSocialModelResult,
 });
 
 const initializeAgentTriggerService = async (options) => {

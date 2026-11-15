@@ -130,6 +130,50 @@ describe('generation predecessor create fence', () => {
     }
   });
 
+  test('an ordinary turn cannot replace an active Social continuation', async () => {
+    const store = new InMemoryJobStore();
+    const streamId = 'in-memory-social-continuation-fence';
+    try {
+      const continuation = await store.createJob(
+        streamId,
+        'owner-1',
+        streamId,
+        undefined,
+        { generationProtocolVersion: 2, socialHubContinuation: true },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'social-continuation-attempt',
+        undefined,
+        false,
+        true,
+      );
+
+      await expect(
+        store.createJob(streamId, 'owner-1', streamId, undefined, {
+          generationProtocolVersion: 2,
+        }),
+      ).rejects.toMatchObject({
+        code: 'GENERATION_PREDECESSOR_MISMATCH',
+        currentJob: {
+          createdAt: continuation.createdAt,
+          active: true,
+          verified: true,
+          status: 'running',
+        },
+      });
+      await expect(store.getJob(streamId)).resolves.toMatchObject({
+        createdAt: continuation.createdAt,
+        socialHubContinuation: true,
+        status: 'running',
+      });
+    } finally {
+      await store.destroy();
+    }
+  });
+
   test('in-memory ordinary appends accept active states and reject retained terminal epochs', async () => {
     const store = new InMemoryJobStore();
     const streamId = 'in-memory-terminal-append-fence';

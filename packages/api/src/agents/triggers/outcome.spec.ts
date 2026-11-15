@@ -12,6 +12,9 @@ jest.mock('./actor', () => ({
   cancelAgentEventActor: jest.fn(),
 }));
 const mockedCancelAgentEventActor = jest.mocked(cancelAgentEventActor);
+type TerminalMessage = Awaited<
+  ReturnType<Parameters<typeof createAgentEventTerminalHandlerImpl>[0]['getMessage']>
+>;
 
 const createAgentEventTerminalHandler = (
   methods: Pick<
@@ -115,6 +118,126 @@ describe('agent event terminal outcomes', () => {
   beforeEach(() => {
     mockedCancelAgentEventActor.mockReset();
     mockedCancelAgentEventActor.mockResolvedValue({ status: 'cancelled' });
+  });
+
+  it('settles a Social Hub delivery only after its exact input and response rows are complete', async () => {
+    const settleAgentTriggerHandlingOutcome = jest.fn().mockResolvedValue(true);
+    const rows = new Map([
+      [
+        'social-input',
+        {
+          user: 'user-1',
+          tenantId: 'tenant-1',
+          conversationId: 'conversation-1',
+          messageId: 'social-input',
+          parentMessageId: 'parent-1',
+          isCreatedByUser: true,
+          text: 'Hub input',
+        },
+      ],
+      [
+        'social-response',
+        {
+          user: 'user-1',
+          tenantId: 'tenant-1',
+          conversationId: 'conversation-1',
+          messageId: 'social-response',
+          parentMessageId: 'social-input',
+          isCreatedByUser: false,
+          error: false,
+          unfinished: false,
+        },
+      ],
+    ]);
+    const getMessage = jest.fn(
+      async ({ messageId }: { messageId: string }): Promise<TerminalMessage> =>
+        rows.get(messageId) as TerminalMessage,
+    );
+    const handler = createAgentEventTerminalHandler({
+      settleAgentTriggerHandlingOutcome,
+      getMessage,
+    });
+
+    await handler(
+      'conversation-1',
+      job({
+        tenantId: 'tenant-1',
+        agentEventDeliveryKey: 'social-delivery',
+        socialHubContinuation: true,
+        userMessage: {
+          messageId: 'social-input',
+          parentMessageId: 'parent-1',
+          conversationId: 'conversation-1',
+          text: 'Hub input',
+        },
+        responseMessageId: 'social-response',
+      }),
+      [],
+    );
+
+    expect(settleAgentTriggerHandlingOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deliveryKey: 'social-delivery',
+        conversationId: 'conversation-1',
+        generationCreatedAt: job().createdAt,
+        status: 'completed_no_action',
+      }),
+    );
+  });
+
+  it('does not mark a Social Hub delivery successful for an unfinished response row', async () => {
+    const settleAgentTriggerHandlingOutcome = jest.fn().mockResolvedValue(true);
+    const getMessage = jest.fn(
+      async ({ messageId }: { messageId: string }): Promise<TerminalMessage> =>
+        (messageId === 'social-input'
+          ? {
+              user: 'user-1',
+              tenantId: 'tenant-1',
+              conversationId: 'conversation-1',
+              messageId,
+              parentMessageId: 'parent-1',
+              isCreatedByUser: true,
+              text: 'Hub input',
+            }
+          : {
+              user: 'user-1',
+              tenantId: 'tenant-1',
+              conversationId: 'conversation-1',
+              messageId,
+              parentMessageId: 'social-input',
+              isCreatedByUser: false,
+              error: false,
+              unfinished: true,
+            }) as TerminalMessage,
+    );
+    const handler = createAgentEventTerminalHandler({
+      settleAgentTriggerHandlingOutcome,
+      getMessage,
+    });
+
+    await handler(
+      'conversation-1',
+      job({
+        tenantId: 'tenant-1',
+        agentEventDeliveryKey: 'social-delivery',
+        socialHubContinuation: true,
+        userMessage: {
+          messageId: 'social-input',
+          parentMessageId: 'parent-1',
+          conversationId: 'conversation-1',
+          text: 'Hub input',
+        },
+        responseMessageId: 'social-response',
+      }),
+      [],
+    );
+
+    expect(settleAgentTriggerHandlingOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'failed',
+        error: 'Social continuation response was not fully persisted',
+      }),
+    );
   });
 
   it('hands a terminal internal suspension to the durable resume adapter without settling', async () => {

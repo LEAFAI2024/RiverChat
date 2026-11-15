@@ -32,15 +32,15 @@ import type { AgentTriggerEnqueueOptions, PreparedAgentTriggerDelivery } from '.
 import type { TodoWakeSource, TodoWakeScope, TodoWakeSnapshot } from '../../todo/wake';
 import type { BoundAddress } from '../../app/origin';
 import { AgentTriggerDeliveryDeferredError, createAgentTriggerDeliveryEngine } from './engine';
+import { generateAgentTriggerToken, generateSocialContinuationToken } from '../../crypto/jwt';
 import { AgentTriggerExecutionError, createAgentTriggerExecutionHost } from './host';
+import { parseAgentTriggerEnvelope, SOCIAL_CONTINUATION_SOURCE } from './envelope';
 import { BACKGROUND_TOOL_COMPLETION_SOURCE } from '../backgroundCompletionWakeup';
 import { isShutdownInProgress, registerShutdownTask } from '../../app/shutdown';
 import { SUBAGENT_COMPLETION_SOURCE } from '../subagentCompletionWakeup';
 import { createTodoWakeDispatchGuard } from '../../todo/wake';
-import { generateAgentTriggerToken } from '../../crypto/jwt';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { selfOriginFromAddress } from '../../app/origin';
-import { parseAgentTriggerEnvelope } from './envelope';
 import { createIdleRecoveryLoop } from '../recovery';
 import { WAITING_RETRY_CAP_MS } from './backoff';
 
@@ -398,16 +398,30 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     mintToken:
       deps.mintToken ??
       ((principal, envelope, context) =>
-        generateAgentTriggerToken(
-          principal.userId,
-          AGENT_TRIGGER_TOKEN_TTL,
-          context.requiredWorkerCapability ===
-            AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 &&
-            context.deliveryClaimToken &&
-            envelope.mode === 'fire'
-            ? envelope.target.agentId
-            : undefined,
-        )),
+        context.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 &&
+        context.deliveryClaimToken &&
+        envelope.mode === 'continue' &&
+        envelope.event.source.type === 'internal' &&
+        envelope.event.source.id === SOCIAL_CONTINUATION_SOURCE
+          ? generateSocialContinuationToken(
+              principal.userId,
+              {
+                agentId: envelope.target.agentId,
+                deliveryKey: context.idempotencyKey,
+                claimToken: context.deliveryClaimToken,
+              },
+              AGENT_TRIGGER_TOKEN_TTL,
+            )
+          : generateAgentTriggerToken(
+              principal.userId,
+              AGENT_TRIGGER_TOKEN_TTL,
+              context.requiredWorkerCapability ===
+                AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 &&
+                context.deliveryClaimToken &&
+                envelope.mode === 'fire'
+                ? envelope.target.agentId
+                : undefined,
+            )),
     ...(deps.fetch != null && { fetch: deps.fetch }),
     ...(deps.getTimezone != null && { getTimezone: deps.getTimezone }),
     ...(deps.prepareContinue != null && {
@@ -755,8 +769,10 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       const prepared = prepareAgentTriggerDelivery(envelope, options);
       const awaitTerminalHandling =
         prepared.envelope.mode === 'continue' &&
-        prepared.envelope.target.bindingId != null &&
-        prepared.envelope.target.sourceKeyId != null;
+        ((prepared.envelope.target.bindingId != null &&
+          prepared.envelope.target.sourceKeyId != null) ||
+          prepared.requiredWorkerCapability ===
+            AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1);
       const durableDelivery: PreparedAgentTriggerDelivery = {
         ...prepared,
         ...(awaitTerminalHandling && { awaitTerminalHandling: true }),

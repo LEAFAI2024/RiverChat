@@ -2629,6 +2629,7 @@ class GenerationJobManagerClass {
         creationAttemptId,
         options.expectedPredecessorCreatedAt,
         options.rejectActivePredecessor,
+        initialMetadata.socialHubContinuation === true,
       );
     } catch (error) {
       if (error instanceof JobPredecessorMismatchError) {
@@ -3146,6 +3147,7 @@ class GenerationJobManagerClass {
         retentionExpiresAt: jobData.retentionExpiresAt,
         agentEventDeliveryKey: jobData.agentEventDeliveryKey,
         whatsAppActionRun: jobData.whatsAppActionRun,
+        socialHubContinuation: jobData.socialHubContinuation,
         agentEventInvocationKey: jobData.agentEventInvocationKey,
         agentEventInvocationGenerationCreatedAt: jobData.agentEventInvocationGenerationCreatedAt,
         agentEventDetachedActionProducerRequired: jobData.agentEventDetachedActionProducerRequired,

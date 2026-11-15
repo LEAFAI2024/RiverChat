@@ -62,6 +62,8 @@ export interface GenerationJobMetadata {
   agentEventDeliveryKey?: string;
   /** Server-only marker set after a WhatsApp action plan is durably queued. */
   whatsAppActionRun?: true;
+  /** Prevents an ordinary turn from replacing an active, admitted Social continuation. */
+  socialHubContinuation?: true;
   /** Original actor invocation when the current mailbox delivery is an internal completion. */
   agentEventInvocationKey?: string;
   /** Original actor invocation generation retained across completion HITL resumes. */

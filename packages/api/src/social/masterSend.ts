@@ -40,6 +40,8 @@ export function createMasterConversationSender(deps: {
     requestHash: string,
     messageId: string,
   ) => Promise<'accepted' | 'unknown'>;
+  /** Releases a durable claim only when send() failed before it could call the Hub. */
+  markNotSent: (deliveryId: string, requestHash: string) => Promise<'released' | 'unknown'>;
   send: (senderAgentId: string, request: HubSubmitRequest) => Promise<HubSubmitResult>;
 }) {
   return async (selection: Selection): Promise<HubSubmitResult> => {
@@ -112,7 +114,19 @@ export function createMasterConversationSender(deps: {
     if (state.status === 'conflict') throw new Error('SOCIAL_MASTER_SEND_CONFLICT');
     if (state.status === 'accepted') return { status: 'accepted', messageId: state.messageId };
     if (state.status !== 'started') return { status: 'unknown_delivery' };
-    const result = await deps.send(current.senderAgentId, request);
+    let result: HubSubmitResult;
+    try {
+      result = await deps.send(current.senderAgentId, request);
+    } catch {
+      let released: 'released' | 'unknown';
+      try {
+        released = await deps.markNotSent(idempotencyKey, requestHash);
+      } catch {
+        return { status: 'unknown_delivery' };
+      }
+      if (released !== 'released') return { status: 'unknown_delivery' };
+      throw new Error('SOCIAL_MASTER_SEND_NOT_SENT');
+    }
     if (result.status !== 'accepted') return result;
     const saved = await deps.markAccepted(idempotencyKey, requestHash, result.messageId);
     return saved === 'accepted' ? result : { status: 'unknown_delivery' };

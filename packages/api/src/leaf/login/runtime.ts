@@ -137,6 +137,7 @@ import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
 } from '../workorders/permissions';
+import { getAdmittedSocialContinuationClaim, getSocialContinuationClaim } from '../../crypto/jwt';
 import { createAuthorizedWhatsAppConversationLinkResolver } from '../whatsapp/conversationLink';
 import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 import { createFilexCapabilityTools, requireFilexConversationGroup } from '../filex/runtime';
@@ -340,6 +341,10 @@ export interface LeafRuntimeOptions
   ) => Promise<unknown>;
   removeNewSpecialConversation?: (request: Request, id: string) => Promise<void>;
   resolveWorkspaceSession?: WorkspaceSessionResolver;
+  resolveSocialSession?: (
+    req: Request,
+    bridge: Pick<LeafLoginBridge, 'resolveSessionReference'>,
+  ) => Promise<string | undefined>;
   canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
   findRolesByNames?: (names: string[], fields?: string | string[]) => Promise<IRole[]>;
@@ -380,6 +385,19 @@ export function requiredLeafAccessSecret(env: Record<string, string | undefined>
 }
 
 export function createLeafRuntime(options: LeafRuntimeOptions): {
+  authorizeSocialReceive: (input: {
+    tenantId: string;
+    ownerUserId: string;
+    sourceConversationId: string;
+    targetConversationId: string;
+    senderAgentId: string;
+    recipientAgentId: string;
+    sessionHash: string;
+  }) => Promise<boolean>;
+  listSocialMasterTargets: (
+    req: Request,
+    res: Response,
+  ) => Promise<Array<{ agentId: string; conversationId: string }>>;
   resolveSocialMasterTarget: (
     req: Request,
     res: Response,
@@ -484,6 +502,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
 } {
   if (options.env.LEAF_LOGIN_ENABLED !== 'true') {
     return {
+      authorizeSocialReceive: async () => false,
+      listSocialMasterTargets: async () => [],
       resolveSocialMasterTarget: async () => {
         throw new FoundationError('SESSION_INVALID');
       },
@@ -1470,7 +1490,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     protocol: number,
   ): Promise<boolean> => {
     if (!allowLeafGeneration(req, res, protocol, options.env)) return false;
-    if (!options.isLeafUser(req)) return true;
+    if (!options.isLeafUser(req)) {
+      if (getAdmittedSocialContinuationClaim(req) || getSocialContinuationClaim(req)) {
+        res.status(403).json({ code: 'SOCIAL_AGENT_UNAVAILABLE', write_allowed: false });
+        return false;
+      }
+      return true;
+    }
     const authorizeFeature = createLeafFeatureAuthorizer(req, featureDependencies);
     bindLeafFeatureAuthorizer(res, authorizeFeature);
     res.locals.leafReadRoleForMaster = (name: string) => readRoleForRequest(req, name);
@@ -1482,13 +1508,16 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       await ready;
       await prepareLeafRequestSession(
         req,
-        async () =>
-          options.resolveWorkspaceSession?.(
+        async () => {
+          if (getAdmittedSocialContinuationClaim(req) || getSocialContinuationClaim(req))
+            return options.resolveSocialSession?.(req, bridge);
+          return options.resolveWorkspaceSession?.(
             req,
             bridge,
             conversations,
             roleScope.withQueuedSession,
-          ),
+          );
+        },
         {
           capturePrincipal: () => nativePrincipalGuard(req),
           readNativeTenant: () => resolveNativeRequestTenantId(req),
@@ -2838,6 +2867,106 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }),
   );
   return {
+    authorizeSocialReceive: async (input) => {
+      await ready;
+      if (input.tenantId !== required('LEAF_TENANT_ID')) return false;
+      const native = await findNativeUserInSystem(input.ownerUserId);
+      if (
+        !native ||
+        native._id.toString() !== input.ownerUserId ||
+        native.provider !== 'leaf' ||
+        (Object.prototype.hasOwnProperty.call(native, 'tenantId') &&
+          native.tenantId !== input.tenantId) ||
+        !native.idOnTheSource ||
+        !native.role
+      )
+        return false;
+      const sessionId = await bridge.resolveSessionReference(input.ownerUserId, input.sessionHash);
+      const owner = await bridge.context(input.ownerUserId, sessionId);
+      if (
+        owner.tenantId !== input.tenantId ||
+        owner.riverUserId !== input.ownerUserId ||
+        owner.leafUserId !== native.idOnTheSource
+      )
+        return false;
+      const room = await conversations.get(owner, input.sourceConversationId);
+      if (!room || room.state !== 'READY') return false;
+      const scope = { type: room.type, groupIds: room.groupIds };
+      const master = await conversations.resolveMasterBinding(
+        owner,
+        input.sourceConversationId,
+        scope,
+      );
+      if (
+        !master.isMaster ||
+        master.agentId !== input.senderAgentId ||
+        (await conversations.agentConversation(owner, input.recipientAgentId, scope)) !==
+          input.targetConversationId ||
+        !(await options.getOwnedConversation?.(input.ownerUserId, input.targetConversationId))
+      )
+        return false;
+      // This request context is server-created from the already verified native user and the
+      // original live bridge session; it is never accepted from the Hub or a caller.
+      const req = {
+        user: {
+          id: input.ownerUserId,
+          _id: native._id,
+          provider: native.provider,
+          idOnTheSource: native.idOnTheSource,
+          ...(Object.prototype.hasOwnProperty.call(native, 'tenantId')
+            ? { tenantId: native.tenantId }
+            : {}),
+          role: native.role,
+        },
+        cookies: { [LEAF_SESSION_COOKIE]: sessionId },
+      } as unknown as Request;
+      const allowed = await Promise.all(
+        [input.senderAgentId, input.recipientAgentId].map(
+          (id) =>
+            options.canUseSpecialAgent?.(req, id, (name) => readRoleForRequest(req, name)) ??
+            Promise.resolve(false),
+        ),
+      );
+      return allowed.every(Boolean);
+    },
+    listSocialMasterTargets: async (req, res) => {
+      await ready;
+      if (!options.isLeafUser(req) || res.locals.leafMasterConversation !== true)
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const sessionId = getLeafRequestSessionId(req);
+      if (!sessionId) throw new FoundationError('SESSION_INVALID');
+      const owner = await bridge.context(options.getNativeUserId(req), sessionId);
+      const sourceId = req.params.conversationId;
+      const room = await conversations.get(owner, sourceId);
+      if (!room || room.state !== 'READY')
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const scope = { type: room.type, groupIds: room.groupIds };
+      const master = await conversations.resolveMasterBinding(owner, sourceId, scope);
+      if (!master.isMaster || !master.agentId || master.agentId !== res.locals.leafMasterAgentId)
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const allow = (agentId: string) =>
+        options.canUseSpecialAgent?.(req, agentId, (name) => readRoleForRequest(req, name)) ??
+        Promise.resolve(false);
+      if (!(await allow(master.agentId)))
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const bindings = await conversations.agentBindings(owner, scope);
+      const checked = await Promise.all(
+        bindings.map(async (binding) => {
+          if (
+            binding.agentId === master.agentId ||
+            !(await allow(binding.agentId)) ||
+            !(await options.getOwnedConversation?.(owner.riverUserId, binding.conversationId)) ||
+            (await conversations.agentConversation(owner, binding.agentId, scope)) !==
+              binding.conversationId
+          )
+            return null;
+          return binding;
+        }),
+      );
+      return checked.filter(
+        (entry): entry is { agentId: string; conversationId: string } => entry !== null,
+      );
+    },
     resolveSocialMasterTarget: async (req, res, recipientAgentId) => {
       await ready;
       if (

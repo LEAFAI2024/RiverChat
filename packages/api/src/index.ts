@@ -16,6 +16,18 @@ export { createDirectAgentReceiptAuthority } from './social/directAgentReceiptAu
 export { createHubDirectAgentMessageFetcher } from './social/hubDirectAgentMessage';
 export { createHubDirectAgentSender } from './social/hubDirectAgentSend';
 export { createMasterConversationSender } from './social/masterSend';
+export { createSocialMasterRecipientsHandler } from './social/masterRecipients';
+export { createSocialProofLoader } from './social/proof';
+export { createSocialSessionResolver } from './social/continuationSession';
+export { createSocialContinuation, createSocialContinueResolver } from './social/continuation';
+export { SOCIAL_CONTINUATION_SOURCE } from './agents/triggers/envelope';
+export {
+  createMasterChatReceiver,
+  createMasterChatReceiveHost,
+  allowsVerifiedChatRoute,
+  findSingleSocialChatHead,
+} from './social/masterReceive';
+export { canReceiveSocialForUser } from './social/masterReceive';
 export { createDirectAgentReceiptIssuer } from './social/agentReceiptIssuer';
 export { sendAgentReceipt } from './social/agentReceiptClient';
 export { createAgentReply } from './social/agentReply';
