@@ -1,3 +1,4 @@
+import { configSchema } from 'librechat-data-provider';
 import type { BrowserTransportSchedulerOptions } from './browserTransportScheduler';
 import type { CapabilityHubJwksResponse } from './capabilityHubLocalProvider';
 import type { CapabilityHubBrowserManifest } from './capabilityHubRuntime';
@@ -35,6 +36,13 @@ type LocalPocSettings = Settings & {
 type ResolveServer = (serverName: string) => Promise<ParsedServerConfig | undefined>;
 type Bootstrap = { initialize: (getServerConfig: ResolveServer) => Promise<void> };
 
+/** Custom YAML is kept sparse, so resolve Browser scheduling defaults here too. */
+export function resolveBrowserTransportSchedulerOptions(
+  configured: Partial<BrowserTransportSchedulerOptions> | undefined,
+): BrowserTransportSchedulerOptions {
+  return configSchema.shape.capabilityHub.parse({ browserTransport: configured }).browserTransport;
+}
+
 /** Composes the local provider only from explicitly configured, resolved MCP sources. */
 export function createCapabilityHubLocalBootstrap({
   app,
@@ -54,7 +62,7 @@ export function createCapabilityHubLocalBootstrap({
           capabilityHub?: {
             localTest?: Settings;
             localPoc?: LocalPocSettings;
-            browserTransport?: BrowserTransportSchedulerOptions;
+            browserTransport?: Partial<BrowserTransportSchedulerOptions>;
           };
         };
       }
@@ -134,7 +142,9 @@ export function createCapabilityHubLocalBootstrap({
         port: provider.port,
         resolveSourceRevision: provider.resolveSourceRevision,
         createCleanupSignal: () => AbortSignal.timeout(settings.cleanupTimeoutMs),
-        browserSchedulerOptions: appConfig?.config?.capabilityHub?.browserTransport,
+        browserSchedulerOptions: resolveBrowserTransportSchedulerOptions(
+          appConfig?.config?.capabilityHub?.browserTransport,
+        ),
         resolveBrowserManifest: ({ tenantId, serverName }) => {
           const candidates = settings.sources.filter((source) => source.serverName === serverName);
           if (!candidates.length) return undefined;
