@@ -24,6 +24,8 @@ export type HubSubmitResult =
 
 const text = (v: unknown): v is string =>
   typeof v === 'string' && v.length > 0 && v.length <= 1024 && v.trim() === v;
+const MAX_HUB_MESSAGE_BYTES = 60 * 1024;
+const MAX_HUB_REQUEST_BYTES = 64 * 1024;
 const scoped = (scope: HubProjectScope, id: string | null) =>
   scope === 'project' ? text(id) : ['individual', 'unscoped'].includes(scope) && id === null;
 const privateHost = (hostname: string) => {
@@ -62,6 +64,9 @@ export function serializeHubV2Request(request: HubSubmitRequest): string {
     request.body.length === 0
   )
     throw new Error('INVALID_HUB_V2_SUBMIT');
+  if (request.idempotencyKey.length > 255) throw new Error('HUB_V2_IDEMPOTENCY_KEY_TOO_LONG');
+  if (Buffer.byteLength(request.body, 'utf8') > MAX_HUB_MESSAGE_BYTES)
+    throw new Error('HUB_V2_BODY_TOO_LARGE');
   const recipient = request.recipient;
   const payload = JSON.stringify({
     projectId: request.projectId,
@@ -80,7 +85,8 @@ export function serializeHubV2Request(request: HubSubmitRequest): string {
     body: request.body,
     idempotencyKey: request.idempotencyKey,
   });
-  if (Buffer.byteLength(payload, 'utf8') > 64 * 1024) throw new Error('INVALID_HUB_V2_SUBMIT');
+  if (Buffer.byteLength(payload, 'utf8') > MAX_HUB_REQUEST_BYTES)
+    throw new Error('HUB_V2_REQUEST_TOO_LARGE');
   return payload;
 }
 
