@@ -6,7 +6,6 @@ import { useLocalize } from '~/hooks';
 import ChatRoute from './ChatRoute';
 
 const preservedParams = ['prompt', 'q', 'submit', 'projectId'] as const;
-const preservedParamSet = new Set<string>(preservedParams);
 
 export default function MasterNewChatRoute() {
   const lifecycle = useOptionalLeafLifecycle();
@@ -16,8 +15,15 @@ export default function MasterNewChatRoute() {
   const params = new URLSearchParams(location.search);
 
   if (conversationId !== Constants.NEW_CONVO) return <ChatRoute />;
-  if (params.get('endpoint') === EModelEndpoint.agents && params.get('agent_id')?.trim()) {
-    return <ChatRoute />;
+  const selectedAgentId =
+    params.get('endpoint') === EModelEndpoint.agents ? params.get('agent_id')?.trim() : undefined;
+  if (selectedAgentId) {
+    const masterAgentId = lifecycle?.context.data?.masterAgentId;
+    return selectedAgentId === masterAgentId ? (
+      <ChatRoute defaultAgentId={masterAgentId} />
+    ) : (
+      <ChatRoute />
+    );
   }
   if (!lifecycle) return <ChatRoute />;
 
@@ -35,9 +41,6 @@ export default function MasterNewChatRoute() {
       </div>
     );
   }
-
-  const hasExistingSelection = Array.from(params.keys()).some((key) => !preservedParamSet.has(key));
-  if (!hasExistingSelection) return <ChatRoute defaultAgentId={masterAgentId} />;
 
   const masterParams = new URLSearchParams();
   for (const key of preservedParams) {

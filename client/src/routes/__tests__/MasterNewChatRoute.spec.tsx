@@ -21,7 +21,7 @@ jest.mock('@librechat/client', () => ({
 }));
 jest.mock('../ChatRoute', () => ({
   __esModule: true,
-  default: ({ defaultAgentId }: { defaultAgentId?: string }) => {
+  default: function MockChatRoute({ defaultAgentId }: { defaultAgentId?: string }) {
     const { useLocation, useParams } = jest.requireActual('react-router-dom');
     const location = useLocation();
     const { conversationId } = useParams();
@@ -54,7 +54,7 @@ beforeEach(() => {
   mockRefetch.mockReset();
 });
 
-it('passes the configured Master directly when the new-chat URL has no selection', () => {
+it('redirects bare new-chat URLs to the configured Master and preserves URL context', () => {
   renderRoute('/c/new?prompt=hello+world&q=one&q=two&submit=true&projectId=p1#anchor');
 
   const chatRoute = screen.getByTestId('chat-route');
@@ -62,10 +62,21 @@ it('passes the configured Master directly when the new-chat URL has no selection
   expect(chatRoute).toHaveAttribute('data-conversation-id', 'new');
   expect(chatRoute).toHaveAttribute('data-default-agent-id', 'master-agent');
   expect(chatRoute).toHaveAttribute('data-hash', '#anchor');
-  expect(chatRoute).toHaveAttribute(
-    'data-search',
-    '?prompt=hello+world&q=one&q=two&submit=true&projectId=p1',
-  );
+  const params = new URLSearchParams(chatRoute.getAttribute('data-search') ?? '');
+  expect(params.get('endpoint')).toBe('agents');
+  expect(params.get('agent_id')).toBe('master-agent');
+  expect(params.get('prompt')).toBe('hello world');
+  expect(params.getAll('q')).toEqual(['one', 'two']);
+  expect(params.get('submit')).toBe('true');
+  expect(params.get('projectId')).toBe('p1');
+});
+
+it('redirects an unqualified /c/new URL directly to the configured Master', () => {
+  renderRoute('/c/new');
+
+  const chatRoute = screen.getByTestId('chat-route');
+  expect(chatRoute).toHaveAttribute('data-search', '?endpoint=agents&agent_id=master-agent');
+  expect(chatRoute).toHaveAttribute('data-default-agent-id', 'master-agent');
 });
 
 it('normalizes an old provider selection to Master and preserves URL context', () => {
@@ -74,7 +85,7 @@ it('normalizes an old provider selection to Master and preserves URL context', (
   );
 
   const chatRoute = screen.getByTestId('chat-route');
-  expect(chatRoute).not.toHaveAttribute('data-default-agent-id');
+  expect(chatRoute).toHaveAttribute('data-default-agent-id', 'master-agent');
   expect(chatRoute).toHaveAttribute('data-search');
   const params = new URLSearchParams(chatRoute.getAttribute('data-search') ?? '');
   expect(params.get('endpoint')).toBe('agents');
@@ -97,6 +108,15 @@ it('keeps an explicitly selected marketplace agent', () => {
   expect(chatRoute).not.toHaveAttribute('data-default-agent-id');
   expect(chatRoute).toHaveAttribute('data-search', search);
   expect(chatRoute).toHaveAttribute('data-hash', '#marketplace');
+});
+
+it('passes the configured Master to ChatRoute when the URL already selects it', () => {
+  const search = '?endpoint=agents&agent_id=master-agent';
+  renderRoute(`/c/new${search}`);
+
+  const chatRoute = screen.getByTestId('chat-route');
+  expect(chatRoute).toHaveAttribute('data-search', search);
+  expect(chatRoute).toHaveAttribute('data-default-agent-id', 'master-agent');
 });
 
 it('preserves existing conversation route parameters without redirecting', () => {
