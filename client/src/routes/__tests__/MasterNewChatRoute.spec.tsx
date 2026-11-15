@@ -1,0 +1,93 @@
+import { MemoryRouter } from 'react-router-dom';
+import { fireEvent, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import MasterNewChatRoute from '../MasterNewChatRoute';
+
+let mockLifecycleEnabled = true;
+let mockMasterAgentId: string | undefined = 'master-agent';
+const mockRefetch = jest.fn();
+
+jest.mock('~/data-provider/Leaf/provider', () => ({
+  useOptionalLeafLifecycle: () =>
+    mockLifecycleEnabled
+      ? { context: { data: { masterAgentId: mockMasterAgentId }, refetch: mockRefetch } }
+      : null,
+}));
+jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('@librechat/client', () => ({
+  Button: ({ children, onClick }: { children: ReactNode; onClick: () => void }) => (
+    <button onClick={onClick}>{children}</button>
+  ),
+}));
+jest.mock('../ChatRoute', () => ({
+  __esModule: true,
+  default: () => {
+    const { useLocation } = jest.requireActual('react-router-dom');
+    const location = useLocation();
+    return (
+      <div
+        data-testid="chat-route"
+        data-path={location.pathname}
+        data-search={location.search}
+        data-hash={location.hash}
+      />
+    );
+  },
+}));
+
+function renderRoute(entry: string) {
+  return render(
+    <MemoryRouter initialEntries={[entry]}>
+      <MasterNewChatRoute />
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  mockLifecycleEnabled = true;
+  mockMasterAgentId = 'master-agent';
+  mockRefetch.mockReset();
+});
+
+it('routes ordinary Leaf new chats to Master and preserves context parameters and hash', () => {
+  renderRoute('/c/new?endpoint=chatgpt&model=gpt-test&prompt=hello+world&q=one&q=two&submit=true&projectId=p1#anchor');
+
+  const chatRoute = screen.getByTestId('chat-route');
+  expect(chatRoute).toHaveAttribute('data-path', '/c/new');
+  expect(chatRoute).toHaveAttribute('data-hash', '#anchor');
+  const params = new URLSearchParams(chatRoute.getAttribute('data-search') ?? '');
+  expect(params.get('endpoint')).toBe('agents');
+  expect(params.get('agent_id')).toBe('master-agent');
+  expect(params.get('prompt')).toBe('hello world');
+  expect(params.getAll('q')).toEqual(['one', 'two']);
+  expect(params.get('submit')).toBe('true');
+  expect(params.get('projectId')).toBe('p1');
+  expect(params.has('model')).toBe(false);
+});
+
+it('keeps an explicitly selected marketplace agent', () => {
+  mockMasterAgentId = undefined;
+  const search = '?endpoint=agents&agent_id=staff-agent&prompt=keep';
+  renderRoute(`/c/new${search}#marketplace`);
+
+  const chatRoute = screen.getByTestId('chat-route');
+  expect(chatRoute).toHaveAttribute('data-search', search);
+  expect(chatRoute).toHaveAttribute('data-hash', '#marketplace');
+});
+
+it('leaves non-Leaf new-chat behavior unchanged', () => {
+  mockLifecycleEnabled = false;
+  const search = '?endpoint=chatgpt&prompt=unchanged';
+  renderRoute(`/c/new${search}`);
+
+  expect(screen.getByTestId('chat-route')).toHaveAttribute('data-search', search);
+});
+
+it('shows a retryable error when Leaf has no configured Master agent', () => {
+  mockMasterAgentId = undefined;
+  renderRoute('/c/new');
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_workspace_master_error');
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
+  expect(mockRefetch).toHaveBeenCalledTimes(1);
+});

@@ -22,3 +22,9 @@ The snapshot branch is based on Git commit `04629977b1365a27591b007c082ad4ef1007
 At capture time, `riverchat-api-1` used image `sha256:0d50819f3252a9a37511c289ed799638c5e1cc400af14da95d56444d050437bd`. The `riverchat-web-1` container served `127.0.0.1:33090` from image `sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236`. These deployment image IDs are recorded separately; this snapshot does not claim the builder image alone represents every API or web overlay in the deployed runtime.
 
 No `.env`, PEM/private-key, database, upload, or log files were imported. A source scan found no private-key PEM, AWS access-key, or common provider-key markers. The imported material is source-tree content only; no runtime data or credential values were read.
+
+## Preserved overlay and Master new-chat fix
+
+Commit `d17edae8c4126aa278a5fe09e0ef1714d28bbda7` restores the six verified G avatar frontend overlay files from `04629977b1365a27591b007c082ad4ef100735ac`. The working frontend candidate is therefore the captured builder source plus those six exact overlay files and the route change described here; the source snapshot still does not claim to reproduce every deployed API/runtime file.
+
+The new `/c/new` route sends ordinary Leaf new chats to the `masterAgentId` supplied by the Leaf lifecycle. It retains an explicitly selected Marketplace agent (`endpoint=agents&agent_id=...`), leaves non-Leaf behavior unchanged, and preserves prompt, repeated `q`, submit, projectId, and hash context. The browser address remains `/c/new`; the selected agent is carried in its query parameters. Focused tests cover these cases and a retryable missing-Master configuration error.

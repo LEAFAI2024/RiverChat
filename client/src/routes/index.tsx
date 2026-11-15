@@ -20,6 +20,7 @@ import EmailPage from '~/components/Leaf/Email/Workspace';
 import AdminErrorLogs from '~/components/Admin/ErrorLogs';
 import OnlyOfficeWorkspace from './OnlyOfficeWorkspace';
 import RouteErrorBoundary from './RouteErrorBoundary';
+import MasterNewChatRoute from './MasterNewChatRoute';
 import FilesPage from '~/components/Leaf/Filex/Page';
 import { TasksWorkspace } from '~/components/Leaf';
 import Notebook from '~/components/Leaf/Notebook';
@@ -181,6 +182,10 @@ export const router = createBrowserRouter(
                 {
                   path: 'workspace',
                   element: <Workspace />,
+                },
+                {
+                  path: 'c/new',
+                  element: <MasterNewChatRoute />,
                 },
                 {
                   path: 'c/:conversationId',
