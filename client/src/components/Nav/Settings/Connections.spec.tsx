@@ -1,5 +1,6 @@
 import i18next from 'i18next';
 import { I18nextProvider } from 'react-i18next';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { WhatsAppCompanySetupLine } from 'librechat-data-provider';
 import type { ButtonHTMLAttributes } from 'react';
@@ -56,6 +57,14 @@ jest.mock('~/data-provider/Leaf/whatsapp', () => ({
   }),
 }));
 jest.mock('~/data-provider/Leaf/whatsappConnection', () => ({
+  useWhatsAppOwnerScope: () => ({
+    active: true,
+    session: { generation: 1 },
+    queryClient: { invalidateQueries: jest.fn(), removeQueries: jest.fn() },
+    check: jest.fn(),
+    key: ['leaf-whatsapp', 'synthetic-user', 1, 'synthetic-account'],
+  }),
+  whatsappAccountUrl: (accountId: string) => `/whatsapp/accounts/${accountId}`,
   useWhatsAppFeatures: () => ({
     data: { connections: mockConnectionsEnabled },
     isLoading: false,
@@ -75,6 +84,9 @@ jest.mock('~/data-provider/Leaf/whatsappConnection', () => ({
         phase: mockPhase,
         desiredRunning: mockDesiredRunning ?? mockPhase !== 'idle',
         verifiedConnected: mockPhase === 'connected',
+        ...(mockPhase === 'connected' || mockPhase === 'stopped'
+          ? { lastConnectedAt: '2026-11-12T00:00:00.000Z' }
+          : {}),
         ...(mockPhase === 'pairing' && includeQr
           ? { qrCode: 'synthetic-qr', qrExpiresAt: mockQrExpiresAt }
           : {}),
@@ -88,10 +100,14 @@ jest.mock('~/data-provider/Leaf/whatsappConnection', () => ({
 }));
 
 const i18n = i18next.createInstance();
+let queryClient: QueryClient;
 beforeAll(async () => {
   await i18n.init({ lng: 'en', resources: { en: { translation } } });
 });
 beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
   mockAccounts = [mockAccount];
   mockConnectionsEnabled = true;
   mockSetupActive = true;
@@ -108,10 +124,16 @@ beforeEach(() => {
 });
 
 function mount() {
-  return render(
+  return render(renderTree());
+}
+
+function renderTree() {
+  return (
     <I18nextProvider i18n={i18n}>
-      <Connections />
-    </I18nextProvider>,
+      <QueryClientProvider client={queryClient}>
+        <Connections />
+      </QueryClientProvider>
+    </I18nextProvider>
   );
 }
 
@@ -130,12 +152,7 @@ test('keeps the assigned number in place when setup refreshes in the background'
   mockSetupLoaded = false;
   const rendered = mount();
   expect(screen.getByText(translation.com_ui_loading)).toBeInTheDocument();
-  const refresh = () =>
-    rendered.rerender(
-      <I18nextProvider i18n={i18n}>
-        <Connections />
-      </I18nextProvider>,
-    );
+  const refresh = () => rendered.rerender(renderTree());
   mockSetupLoaded = true;
   mockSetupFetching = false;
   refresh();
@@ -154,11 +171,7 @@ test('does not start pairing on load and requests then displays the QR on demand
   await waitFor(() => expect(mockStart).toHaveBeenCalledTimes(1));
   expect(mockStart).toHaveBeenCalledWith({ kind: 'start' });
   mockPhase = 'pairing';
-  rendered.rerender(
-    <I18nextProvider i18n={i18n}>
-      <Connections />
-    </I18nextProvider>,
-  );
+  rendered.rerender(renderTree());
   expect(
     screen.getByTitle('In WhatsApp, open Linked devices and scan this QR code.'),
   ).toBeInTheDocument();
@@ -172,11 +185,7 @@ test('requests an existing pairing QR explicitly instead of showing it on page l
   const title = 'In WhatsApp, open Linked devices and scan this QR code.';
   expect(screen.queryByTitle(title)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Request QR code' }));
-  rendered.rerender(
-    <I18nextProvider i18n={i18n}>
-      <Connections />
-    </I18nextProvider>,
-  );
+  rendered.rerender(renderTree());
   expect(screen.getByTitle(title)).toBeInTheDocument();
   expect(mockIncludeQr).toBe(true);
 });
@@ -223,6 +232,29 @@ test('a private assigned number can request pairing without a company policy', a
   fireEvent.click(screen.getByRole('button', { name: 'Request QR code' }));
   await waitFor(() => expect(mockStart).toHaveBeenCalledWith({ kind: 'start' }));
   expect(screen.queryByText('Receiving: On')).not.toBeInTheDocument();
+});
+
+test('lets a verified private number stop and resume receiving without requesting a QR', () => {
+  mockAccounts = [
+    { ...mockAccount, numberType: 'private', identity: 'verified', policy: null, canPair: false },
+  ];
+  const rendered = mount();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Stop receiving' }));
+  expect(mockStart).toHaveBeenCalledWith({ kind: 'stop' });
+
+  mockStart.mockClear();
+  mockPhase = 'stopped';
+  mockDesiredRunning = false;
+  rendered.rerender(renderTree());
+
+  expect(screen.getByText('Receiving stopped.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Start receiving' }));
+  expect(mockStart).toHaveBeenCalledWith({ kind: 'resume' });
+  expect(mockIncludeQr).toBe(false);
+  expect(
+    screen.queryByTitle('In WhatsApp, open Linked devices and scan this QR code.'),
+  ).not.toBeInTheDocument();
 });
 
 test('a company number with no policy cannot pair', () => {
@@ -284,21 +316,13 @@ test.each(['setup error', 'setup inactive', 'connection error', 'connection inac
     const title = 'In WhatsApp, open Linked devices and scan this QR code.';
     expect(screen.queryByTitle(title)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Request QR code' }));
-    rendered.rerender(
-      <I18nextProvider i18n={i18n}>
-        <Connections />
-      </I18nextProvider>,
-    );
+    rendered.rerender(renderTree());
     expect(screen.getByTitle(title)).toBeInTheDocument();
     if (failure === 'setup error') mockSetupError = true;
     if (failure === 'setup inactive') mockSetupActive = false;
     if (failure === 'connection error') mockConnectionError = true;
     if (failure === 'connection inactive') mockConnectionActive = false;
-    rendered.rerender(
-      <I18nextProvider i18n={i18n}>
-        <Connections />
-      </I18nextProvider>,
-    );
+    rendered.rerender(renderTree());
     expect(screen.queryByTitle(title)).not.toBeInTheDocument();
     expect(mockStart).not.toHaveBeenCalled();
   },

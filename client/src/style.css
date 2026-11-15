@@ -1477,47 +1477,6 @@ html {
 /* Auto-height reveals over a grid (rows 0fr to 1fr) share the resize tween with
  * `Collapse`, `McpOAuthDialog`, `MCPToolItem` and `McpSection`; pair with
  * `motion-reduce:transition-none`. */
-@utility convo-running-avatar {
-  display: inline-flex;
-  transform-origin: center;
-  animation: convo-avatar-working 1.7s ease-in-out infinite;
-}
-
-@keyframes convo-avatar-working {
-  0%,
-  68%,
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) rotate(0) scale(1);
-  }
-
-  73% {
-    opacity: 0.72;
-    transform: translate3d(-1px, 0, 0) rotate(-8deg) scale(1.14);
-  }
-
-  78% {
-    opacity: 1;
-    transform: translate3d(2px, 0, 0) rotate(7deg) scale(1.12);
-  }
-
-  84% {
-    opacity: 0.78;
-    transform: translate3d(-1px, 0, 0) rotate(-4deg) scale(1.07);
-  }
-
-  91% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) rotate(0) scale(1);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .convo-running-avatar {
-    animation: none;
-  }
-}
-
 @utility resize-rows {
   transition-property: grid-template-rows;
   transition-duration: var(--resize-dur);

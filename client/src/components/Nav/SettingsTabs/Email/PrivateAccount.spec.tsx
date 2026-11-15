@@ -3,6 +3,8 @@ import PrivateAccount from './PrivateAccount';
 
 const mockUsePrivateEmailMailboxes = jest.fn();
 const mockUseConnectPrivateEmailMailbox = jest.fn();
+const mockUsePrivateEmailReviewMode = jest.fn();
+const mockReviewMutate = jest.fn();
 const mockMutate = jest.fn();
 const mockRefetch = jest.fn();
 const mockGetResponseErrorCode = jest.fn();
@@ -11,6 +13,7 @@ const mockGetResponseStatus = jest.fn();
 jest.mock('~/data-provider/Leaf/privateEmail', () => ({
   usePrivateEmailMailboxes: (...args: unknown[]) => mockUsePrivateEmailMailboxes(...args),
   useConnectPrivateEmailMailbox: (...args: unknown[]) => mockUseConnectPrivateEmailMailbox(...args),
+  usePrivateEmailReviewMode: (...args: unknown[]) => mockUsePrivateEmailReviewMode(...args),
 }));
 
 jest.mock('~/hooks', () => ({
@@ -34,6 +37,10 @@ beforeEach(() => {
     refetch: mockRefetch,
   });
   mockUseConnectPrivateEmailMailbox.mockReturnValue({ isLoading: false, mutate: mockMutate });
+  mockUsePrivateEmailReviewMode.mockReturnValue({
+    query: { data: { mode: 'risk_policy' }, isLoading: false, isError: false },
+    mutation: { mutate: mockReviewMutate, isLoading: false, isError: false },
+  });
 });
 
 it('connects the signed-in user’s own email and clears the password after success', () => {
@@ -82,6 +89,9 @@ it('connects the signed-in user’s own email and clears the password after succ
   expect(
     screen.getByText('owner@example.test · com_ui_email_connection_active'),
   ).toBeInTheDocument();
+  expect(mockUsePrivateEmailReviewMode).toHaveBeenCalledWith('owner-a', '0123456789abcdef01234567');
+  fireEvent.click(screen.getByRole('radio', { name: 'com_ui_whatsapp_review_mode_manual' }));
+  expect(mockReviewMutate).toHaveBeenCalledWith('manual_review');
 });
 
 it('shows the provider credential rejection without disclosing server diagnostics', () => {

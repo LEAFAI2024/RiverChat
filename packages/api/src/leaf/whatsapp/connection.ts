@@ -67,6 +67,7 @@ export type ConnectionRegistry = Pick<
   | 'preferredAccount'
   | 'get'
   | 'enable'
+  | 'enableAuthenticated'
   | 'disable'
   | 'cancelPairing'
   | 'claim'
@@ -526,6 +527,37 @@ export class WhatsAppConnections {
     return this.state(owner, id);
   }
 
+  /** Resume a previously authenticated private receiver without permitting QR pairing. */
+  async resumePrivateReceiving(
+    owner: WhatsAppOwner,
+    id: string,
+    authorize: ConnectionAuthorize,
+  ): Promise<WhatsAppConnectionState> {
+    const binding = await this.owned(owner, id);
+    await this.registry.enableAuthenticated(
+      binding,
+      this.authorizeBinding(owner, id, binding, authorize),
+    );
+    try {
+      await this.launch(
+        binding,
+        this.authorizeBinding(owner, id, binding, authorize),
+        true,
+        undefined,
+        true,
+      );
+    } catch (error) {
+      if (error instanceof FoundationError && error.code === 'WHATSAPP_CONNECTION_AUTH_REQUIRED') {
+        await this.registry.disable(
+          binding,
+          this.authorizeBinding(owner, id, binding, authorize),
+        );
+      }
+      throw error;
+    }
+    return this.state(owner, id);
+  }
+
   async disconnect(
     owner: WhatsAppOwner,
     id: string,
@@ -955,6 +987,7 @@ export class WhatsAppConnections {
     authorize: ConnectionAuthorize,
     recovery: boolean,
     operation?: ReceiverOperation,
+    authenticatedOnly = false,
   ): Promise<void> {
     if (this.closing) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
     const active = this.operations.get(binding.accountId);
@@ -968,7 +1001,7 @@ export class WhatsAppConnections {
     ]);
     if (!receivers.has(binding.accountId) && receivers.size >= this.options.config.maxReceivers)
       throw new FoundationError('WHATSAPP_CONNECTION_CAPACITY');
-    const start = this.start(binding, authorize, recovery, operation);
+    const start = this.start(binding, authorize, recovery, operation, authenticatedOnly);
     this.starting.set(binding.accountId, start);
     try {
       await start;
@@ -982,6 +1015,7 @@ export class WhatsAppConnections {
     authorize: ConnectionAuthorize,
     recovery: boolean,
     operation?: ReceiverOperation,
+    authenticatedOnly = false,
   ): Promise<void> {
     await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_EXECUTABLE_FAILED', () =>
       verifyWhatsAppExecutable(this.options.config),
@@ -999,6 +1033,8 @@ export class WhatsAppConnections {
       if (recovery) this.reportRecoveryCode('WHATSAPP_RECOVERY_ROW_FAILED');
       throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
     }
+    if (authenticatedOnly && !row.authenticated)
+      throw new FoundationError('WHATSAPP_CONNECTION_AUTH_REQUIRED');
     // This path is reached only after the authenticated owner explicitly starts
     // the connection. An unverified account needs QR pairing before it can send;
     // startup recovery remains limited to rows already marked authenticated.

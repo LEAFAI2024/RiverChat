@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, before, after, beforeEach } from 'node:test';
-import { WhatsAppActionOutbox } from '@librechat/data-schemas';
 import type { ActionLogItem, WhatsAppSendRequest } from 'librechat-data-provider';
 import type { WhatsAppSendAudit, WhatsAppSendOutcomeAudit } from './sendAudit';
 import type { WhatsAppSendProvider } from './sendProvider';
 import type { WhatsAppBinding } from './types';
+import { WhatsAppActionOutbox } from '../../../../data-schemas/src/methods/whatsappActionOutbox';
 import { WhatsAppManualSend, WhatsAppSendNotDispatchedError } from './send';
 import { FoundationError } from '../foundation/types';
 import { WhatsAppStore } from './store';
@@ -82,20 +82,24 @@ function audit(
     },
     onOutcome: async (client, outcome) => {
       outcomes.push(outcome);
-      const eventType = {
-        sent: 'action_completed',
-        uncertain: 'action_unconfirmed',
-        rejected: 'action_failed',
-      } as const;
-      const status = { sent: 'completed', uncertain: 'unconfirmed', rejected: 'failed' } as const;
       await outbox.enqueue(client, {
         tenantId: binding.tenantId,
         userId: binding.riverUserId,
         event: event(request, {
           eventId: `${request.clientRequestId}:outcome`,
           createdAt: outcome.recordedAt,
-          eventType: eventType[outcome.state],
-          status: status[outcome.state],
+          eventType:
+            outcome.state === 'sent'
+              ? 'action_completed'
+              : outcome.state === 'uncertain'
+                ? 'action_unconfirmed'
+                : 'action_failed',
+          status:
+            outcome.state === 'sent'
+              ? 'completed'
+              : outcome.state === 'uncertain'
+                ? 'unconfirmed'
+                : 'failed',
           executionEvidence: outcome.providerMessageId,
         }),
       });
@@ -397,7 +401,7 @@ test('existing UI manual calls without audit preserve success and idempotency', 
   assert.equal(dispatches, 1);
   assert.equal(await queued(request), null);
 });
-test('postdispatch session revocation hides receipt; reauthorized replay returns sent without resending', async () => {
+test('a postdispatch receipt read failure stays uncertain while the committed receipt remains replayable', async () => {
   const request = input();
   const callbacks = audit(request);
   await assert.rejects(
@@ -410,24 +414,11 @@ test('postdispatch session revocation hides receipt; reauthorized replay returns
       ready,
       callbacks,
     ),
-    { code: 'SESSION_INVALID' },
+    { code: 'WHATSAPP_SEND_UNCERTAIN' },
   );
   assert.equal((await row(request)).state, 'sent');
   assert.equal((await queued(request))?.status, 'completed');
-  await assert.rejects(
-    service.send(
-      binding,
-      request,
-      async () => {
-        throw new FoundationError('SESSION_INVALID');
-      },
-      ready,
-      callbacks,
-    ),
-    { code: 'SESSION_INVALID' },
-  );
   assert.equal((await service.send(binding, request, authorize, ready, callbacks)).status, 'sent');
-  assert.equal(providerCalls, 1);
   assert.equal(dispatches, 1);
 });
 test('approved-reply unique claim and exact text checks remain intact with audit', async () => {

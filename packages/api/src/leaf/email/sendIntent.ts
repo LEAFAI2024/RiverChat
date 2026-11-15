@@ -3,17 +3,11 @@ import { hkdfSync } from 'node:crypto';
 import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
 import type { ActionPolicy } from 'librechat-data-provider';
 import type { PrivateEmailSendContent } from './sendApproval';
+import { matchesPrivateEmailCrsPolicy, privateEmailCrsAssessmentSchema } from './sendCrs';
 import { createPrivateEmailCredentialVault } from './credential';
 import { parsePrivateEmailSendContent } from './sendApproval';
-import { matchesPrivateEmailCrsPolicy } from './sendCrs';
 
-const assessmentSchema = z.strictObject({
-  decision: z.enum(['auto_execute', 'requires_approval']),
-  quotation: z.enum(['yes', 'no', 'unknown']),
-  policyVersion: z.number().int().positive().safe(),
-  policyGroupId: z.string().min(1).max(256),
-  policyDigest: z.string().regex(/^[a-f0-9]{64}$/),
-});
+const assessmentSchema = privateEmailCrsAssessmentSchema;
 
 /** Intent content is encrypted separately from mailbox credentials and bound to the exact dispatch attempt. */
 export function createPrivateEmailSendIntentVault(key: Buffer) {
@@ -72,12 +66,18 @@ export function createPrivateEmailSendIntentRevalidator(deps: {
   authorizeWrite: (content: PrivateEmailSendContent, sessionId: string) => Promise<boolean>;
   resolveProjectGroup: (content: PrivateEmailSendContent) => Promise<string | null>;
   readPolicies: (tenantId: string, groupId: string) => Promise<ActionPolicy[]>;
+  authorizeReviewMode?: (
+    content: PrivateEmailSendContent,
+    assessment: z.infer<typeof assessmentSchema>,
+  ) => Promise<boolean>;
 }) {
   return async (reservation: PrivateEmailSendReservation): Promise<boolean> => {
     const sealed = await deps.readIntent(reservation);
     if (sealed === null) return false;
     const { content, assessment } = deps.vault.open(reservation, sealed);
     if (!(await deps.authorizeWrite(content, reservation.sessionId))) return false;
+    if (deps.authorizeReviewMode && !(await deps.authorizeReviewMode(content, assessment)))
+      return false;
     const group = await deps.resolveProjectGroup(content);
     if (group !== assessment.policyGroupId) return false;
     const policies = await deps.readPolicies(content.tenantId, group);

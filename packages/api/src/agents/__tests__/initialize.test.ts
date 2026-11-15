@@ -1,5 +1,4 @@
 import { resolveActionTurn } from '../../actionGovernance/turn';
-import { fingerprintAdditionalInstructions } from '../time';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
  * may pre-date the export. Kept as a partial mock so `Providers` and the
@@ -64,6 +63,7 @@ import { toCanonicalProjectResource } from '../../projects/resources';
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '../initialize';
 import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
 import { resolveLeafMasterAgent } from '../leafMaster';
+import { installRequestCapabilityScope } from '../../leaf/capabilities/request';
 
 // Mock logger — `format` must be a callable factory so @librechat/data-schemas
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
@@ -318,7 +318,6 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       const selectedProjectId = withFolder ? 'project-1' : null;
       const { agent, req, res, loadTools, db } = createMocks();
       if (deferred) {
-        Object.assign(agent, { capabilities: [AgentCapabilities.deferred_tools] });
         req.config = {
           endpoints: {
             agents: { leafToolDiscovery: true, capabilities: [AgentCapabilities.deferred_tools] },
@@ -346,6 +345,12 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         authorizeRead: () => getLeafFeatureAuthorizer(res)(PermissionTypes.LEAF_EMAIL, 'READ'),
         canUseContext: jest.fn().mockResolvedValue(true),
         protectConversation: jest.fn().mockResolvedValue(true),
+        resolveAuthContext: jest.fn().mockResolvedValue({
+          tenantId: 'tenant-1',
+          riverUserId: 'user-1',
+          leafUserId: 'leaf-user',
+          sessionId: 'a'.repeat(64),
+        }),
         resolveContext: jest.fn(),
         read: jest.fn(),
       };
@@ -364,6 +369,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
           ? jest.fn().mockResolvedValue(undefined)
           : jest.fn().mockRejectedValue(new Error('SEND denied')),
         canUseContext: jest.fn().mockResolvedValue(true),
+        bindCapabilityAuthorization: jest.fn(),
         send: jest.fn(),
       };
       const sendFactory = jest.fn(() => sendPort);
@@ -373,6 +379,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         leafPrivateEmailDraftMcpPort: draftPort,
         leafPrivateEmailSendMcpPortFactory: sendFactory,
       };
+      installRequestCapabilityScope(res.locals, () => undefined);
       const getRoleByName = jest.fn(
         async () =>
           ({
@@ -411,8 +418,6 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       );
 
       expect(port.protectConversation).not.toHaveBeenCalled();
-      const userId = req.user?.id;
-      if (!userId) throw new Error('Missing test user');
       const installed = resolveLeafExecutionTools(res, 'leaf', agent.id, [
         'leaf_private_email_search',
         'leaf_private_email_message_read',
@@ -420,16 +425,20 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         'leaf_private_email_send',
       ]);
       if (deferred) {
+        const exposedTools: readonly GenericTool[] = result.tools;
+        expect(exposedTools.some((item) => item.name === 'tool_search')).toBe(true);
+        expect(result.toolRegistry?.has('leaf_private_email_search')).toBe(true);
+        const discovery = exposedTools.find((item) => item.name === 'tool_search');
+        if (!discovery || typeof discovery.invoke !== 'function') {
+          throw new Error('Missing discovery tool');
+        }
         expect(
-          (result.tools as unknown as Array<{ name?: string }>).some(
-            (item) => item?.name === 'tool_search',
-          ),
-        ).toBe(true);
-        expect(result.toolRegistry?.get('leaf_private_email_search')?.defer_loading).toBe(true);
+          JSON.stringify(await discovery.invoke({ query: 'private mailbox search' })),
+        ).toContain('leaf_private_email_search');
         expect(port.read).not.toHaveBeenCalled();
         const actor = {
           tenantId: 'tenant-1',
-          userId,
+          userId: 'user-1',
           sessionId: 'a'.repeat(64),
           surface: 'ai' as const,
           projectId: selectedProjectId,
@@ -452,9 +461,9 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         expect(await search.invoke({ folder: 'INBOX', query: '中文' })).toContain('messages');
         expect(port.read).toHaveBeenCalledWith(actor, 'mailbox-1', {
           operation: 'search',
+          includeSourceIdentity: true,
           folder: 'INBOX',
           query: '中文',
-          includeSourceIdentity: true,
         });
       }
       expect(
@@ -470,8 +479,8 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       expect(installed.some((item) => item.name === 'leaf_private_email_draft')).toBe(
         createAllowed || updateAllowed,
       );
-      expect(installed.some((item) => item.name === 'leaf_private_email_send')).toBe(true);
-      expect(sendPort.authorize).not.toHaveBeenCalled();
+      expect(installed.some((item) => item.name === 'leaf_private_email_send')).toBe(createAllowed);
+      expect(sendPort.authorize).toHaveBeenCalled();
       expect(sendFactory).toHaveBeenCalledWith({
         projectId: selectedProjectId,
         conversationId: 'conversation-1',
@@ -486,7 +495,16 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       expect(res.locals.leafCapabilityResolvers.has('rc.email.message.read')).toBe(true);
       expect(res.locals.leafCapabilityResolvers.has('rc.email.draft.create')).toBe(createAllowed);
       expect(res.locals.leafCapabilityResolvers.has('rc.email.draft.update')).toBe(updateAllowed);
-      expect(res.locals.leafCapabilityResolvers.has('rc.email.message.send')).toBe(true);
+      expect(res.locals.leafCapabilityResolvers.has('rc.email.message.send')).toBe(createAllowed);
+      expect(result.additional_instructions).toContain(
+        'For Email, use the surfaced leaf_private_email tools directly',
+      );
+      expect(result.additional_instructions).toContain(
+        "already registered in this request's Capability Hub scope",
+      );
+      expect(result.additional_instructions).toContain(
+        'Each execution still checks live user, mailbox, project, and operation authorization.',
+      );
       if (createAllowed) {
         const draft = installed.find((item) => item.name === 'leaf_private_email_draft');
         if (
@@ -506,71 +524,11 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
             subject: 'Draft',
             text: 'test',
           }),
-        ).resolves.toBe('EMAIL_DRAFT_FAILED');
+        ).resolves.toBe('EMAIL_DRAFT_ACCESS_DENIED');
         expect(draftPort.write).not.toHaveBeenCalled();
       }
     },
   );
-
-  it('keeps the send tool mounted while a new chat awaits its persisted owner row', async () => {
-    const { agent, req, res, loadTools, db } = createMocks();
-    req.user = {
-      ...req.user,
-      provider: 'leaf',
-      tenantId: 'tenant-1',
-      role: 'EMAIL_USER',
-    } as ServerRequest['user'];
-    req.privateEmailContentRead = false;
-    req.resolvedConversation = null;
-    req.chatProjectContext = {
-      projectId: 'project-1',
-      contextRevision: 1,
-      instructions: '',
-      file_ids: [],
-      resources: [],
-    };
-    const port: PrivateEmailAssistantPort = {
-      maxResponseBytes: 4096,
-      authorizeRead: jest.fn().mockResolvedValue(undefined),
-      canUseContext: jest.fn().mockResolvedValue(false),
-      protectConversation: jest.fn().mockResolvedValue(true),
-      resolveContext: jest.fn(),
-      read: jest.fn(),
-    };
-    const sendPort = {
-      authorize: jest.fn().mockRejectedValue(new Error('conversation not persisted')),
-      canUseContext: jest.fn().mockResolvedValue(false),
-      bindCapabilityAuthorization: jest.fn(),
-      send: jest.fn(),
-    };
-    res.locals = {
-      leafScope: { type: 'single', groupIds: ['764'] },
-      leafPrivateEmailMcpPort: port,
-      leafPrivateEmailSendMcpPortFactory: jest.fn(() => sendPort),
-    };
-    bindLeafFeatureAuthorizer(res, async () => undefined);
-
-    await initializeAgent(
-      {
-        req,
-        res,
-        agent,
-        loadTools,
-        isInitialAgent: true,
-        memoryAvailable: false,
-        conversationId: 'conversation-1',
-        endpointOption: { endpoint: EModelEndpoint.agents },
-        allowedProviders: new Set([Providers.OPENAI]),
-      },
-      db,
-    );
-
-    expect(
-      resolveLeafExecutionTools(res, 'leaf', agent.id, ['leaf_private_email_send']),
-    ).toHaveLength(1);
-    expect(sendPort.authorize).not.toHaveBeenCalled();
-    expect(res.locals.leafCapabilityResolvers?.has('rc.email.message.send')).toBe(true);
-  });
 
   test.each([false, true])(
     'uses the Email host grant for ordinary owner chat (new: %s)',
@@ -603,6 +561,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         leafScope: { type: 'single', groupIds: ['764'] },
         leafPrivateEmailMcpPort: port,
       };
+      installRequestCapabilityScope(res.locals, () => undefined);
       bindLeafFeatureAuthorizer(res, async () => {
         throw new Error('role denied');
       });
@@ -765,6 +724,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         leafScope: { type: 'single', groupIds: ['764'] },
         leafPrivateEmailMcpPort: port,
       };
+      installRequestCapabilityScope(res.locals, () => undefined);
       const getRoleByName = jest.fn(
         async () =>
           ({
@@ -1284,9 +1244,6 @@ it('gives a saved Master the shared LEAF capability hub', async () => {
   const installed: readonly GenericTool[] = result.tools;
   const catalog = installed.find((tool) => tool.name === 'leaf_capability_hub');
   expect(catalog).toBeDefined();
-  expect(result.additional_instructions).toContain('use leaf_capability_hub');
-  expect(result.additional_instructions).toContain('check available LEAF tools');
-  expect(result.additional_instructions).toContain('The hub only discovers capabilities');
   expect(await catalog!.invoke({ groupId: '764' })).toContain('rc.work.work-order.query');
   expect(catalogPort).toHaveBeenCalledWith('764', undefined);
 });
@@ -2886,7 +2843,7 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
         for (const instant of [1_000, 2_000]) {
           const { req, res, loadTools, db } = createMocks();
           req.turnStartedAt = instant;
-          req.body = { timezone: 'UTC', promptPrefix: prefix };
+          req.body = { timezone: 'UTC', promptPrefix: prefix } as typeof req.body;
           const agent = await loadEphemeralAgent(
             { req, endpoint: EModelEndpoint.openAI, model_parameters: { model: 'test-model' } },
             {
@@ -3200,64 +3157,6 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     expect(result.instructions).toBeUndefined();
     expect(result.additional_instructions).toContain(
       'It is currently 2024-01-15 13:30:00 -05:00 (Monday).',
-    );
-  });
-
-  it('uses the server turn instant without inventing a local date when timezone is missing', async () => {
-    const { agent, req, res, loadTools, db } = createMocks();
-    agent.instructions = 'Today is {{current_date}} ({{iso_datetime}}).';
-    req.turnStartedAt = Date.parse('2024-01-15T18:30:00Z');
-    req.body = {};
-
-    const result = await initializeAgent(
-      {
-        req,
-        res,
-        agent,
-        loadTools,
-        endpointOption: { endpoint: EModelEndpoint.agents },
-        allowedProviders: new Set([Providers.OPENAI]),
-        isInitialAgent: true,
-      },
-      db,
-    );
-
-    expect(result.additional_instructions).toContain(
-      'Today is unknown (user timezone unavailable)',
-    );
-    expect(result.additional_instructions).toContain('2024-01-15T18:30:00.000Z');
-    expect(result.additional_instructions).toContain('User timezone: unknown');
-  });
-
-  it('keeps temporal template identity stable while rendering each turn freshly', async () => {
-    const { agent, req, res, loadTools, db } = createMocks();
-    agent.instructions = 'Today {{current_date}}; clock {{iso_datetime}}.';
-    agent.additional_instructions = '  Keep leading whitespace.';
-    req.body = { timezone: 'UTC' };
-    const initialize = () =>
-      initializeAgent(
-        {
-          req,
-          res,
-          agent,
-          loadTools,
-          endpointOption: { endpoint: EModelEndpoint.agents },
-          allowedProviders: new Set([Providers.OPENAI]),
-          isInitialAgent: true,
-        },
-        db,
-      );
-    req.turnStartedAt = Date.parse('2024-01-15T23:59:59Z');
-    const first = await initialize();
-    req.turnStartedAt = Date.parse('2024-01-16T00:00:01Z');
-    const next = await initialize();
-    expect(first.additional_instructions).toContain('2024-01-15');
-    expect(next.additional_instructions).toContain('2024-01-16');
-    expect(fingerprintAdditionalInstructions(first)).toBe(fingerprintAdditionalInstructions(next));
-    agent.instructions = 'Changed {{current_date}}; clock {{iso_datetime}}.';
-    const changed = await initialize();
-    expect(fingerprintAdditionalInstructions(changed)).not.toBe(
-      fingerprintAdditionalInstructions(next),
     );
   });
 

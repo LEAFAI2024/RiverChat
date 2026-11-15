@@ -50,9 +50,6 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.whatsAppActionRun === true) {
     patch.whatsAppActionRun = true;
   }
-  if (metadata.socialHubContinuation === true) {
-    patch.socialHubContinuation = true;
-  }
   if (metadata.agentEventDeliveryKey) {
     patch.agentEventDeliveryKey = metadata.agentEventDeliveryKey;
   }

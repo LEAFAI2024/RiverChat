@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { constants, DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 import type {
@@ -12,19 +13,13 @@ interface WorkSqlRequest {
   sql: string;
   sources: ('tasks' | 'work_orders' | 'company_data')[];
   rows: WorkSqlRow[];
+  sourceCompleteness?: 'complete' | 'not_established';
   groupId?: string;
   companyForms?: CompanyFormDefinition[];
   companyRows?: CompanyFormSqlRow[];
   companyCatalog?: CompanyFormCatalogEntry[];
   currentUserId: string;
   assigneeReadAllowed: boolean;
-}
-
-function isValidFormGroupId(value: unknown): value is string | null {
-  return (
-    value === null ||
-    (typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)))
-  );
 }
 
 const allowedFunctions = new Set([
@@ -77,6 +72,10 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
   const db = new DatabaseSync(':memory:', { allowExtension: false });
   try {
     db.enableDefensive(true);
+    const taskRows = request.rows.filter((row) => row.source === 'tasks');
+    const taskSubtasksComplete =
+      request.sourceCompleteness === 'complete' &&
+      taskRows.every((row) => row.subtasksNormalized === true);
     for (const source of request.sources) {
       if (source === 'company_data') continue;
       if (source !== 'tasks' && source !== 'work_orders') throw new Error('invalid source');
@@ -99,29 +98,29 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
       )
         throw new Error('invalid company snapshot');
       db.exec(`CREATE TABLE application_form_definitions (
-        group_id TEXT NOT NULL, form_group_id TEXT, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
         title TEXT NOT NULL, form_kind TEXT NOT NULL, submission_count INTEGER NOT NULL,
         source_read_at TEXT NOT NULL, schema_json TEXT NOT NULL
       )`);
       db.exec(`CREATE TABLE application_form_catalog (
-        group_id TEXT NOT NULL, form_group_id TEXT, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
         title TEXT NOT NULL, submission_count INTEGER NOT NULL,
         source_read_at TEXT NOT NULL, schema_json TEXT NOT NULL
       )`);
       db.exec(`CREATE TABLE application_form_submissions (
-        group_id TEXT NOT NULL, form_group_id TEXT, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
         submission_id TEXT NOT NULL, form_title TEXT NOT NULL, form_kind TEXT NOT NULL,
         submitted_at TEXT NOT NULL, source TEXT, platform TEXT,
         record_status TEXT NOT NULL, source_read_at TEXT NOT NULL, data_json TEXT NOT NULL
       )`);
       db.exec(`CREATE TABLE company_profiles (
-        group_id TEXT NOT NULL, form_group_id TEXT, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
         submission_id TEXT NOT NULL, form_title TEXT NOT NULL,
         submitted_at TEXT NOT NULL, source TEXT, platform TEXT,
         source_read_at TEXT NOT NULL, profile_json TEXT NOT NULL
       )`);
       db.exec(`CREATE TABLE vendor_contacts (
-        group_id TEXT NOT NULL, form_group_id TEXT, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
         submission_id TEXT NOT NULL, form_title TEXT NOT NULL,
         submitted_at TEXT NOT NULL, source TEXT, platform TEXT,
         source_read_at TEXT NOT NULL, contact_json TEXT NOT NULL
@@ -142,29 +141,29 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         ? db.prepare(`INSERT INTO work_order_assignees
           (work_order_id,group_id,name,is_current_user) VALUES (?,?,?,?)`)
         : null;
-    const insertSubtask = request.sources.includes('tasks')
+    const insertSubtask = request.sources.includes('tasks') && taskSubtasksComplete
       ? db.prepare(`INSERT INTO subtasks
           (id,task_id,work_order_id,group_id,status,source_json) VALUES (?,?,?,?,?,?)`)
       : null;
     if (request.sources.includes('company_data')) {
       const definitions = db.prepare(`INSERT INTO application_form_definitions
-        (group_id,form_group_id,thread_id,form_id,title,form_kind,submission_count,source_read_at,schema_json)
-        VALUES (?,?,?,?,?,?,?,?,?)`);
-      const catalog = db.prepare(`INSERT INTO application_form_catalog
-        (group_id,form_group_id,thread_id,form_id,title,submission_count,source_read_at,schema_json)
+        (group_id,thread_id,form_id,title,form_kind,submission_count,source_read_at,schema_json)
         VALUES (?,?,?,?,?,?,?,?)`);
+      const catalog = db.prepare(`INSERT INTO application_form_catalog
+        (group_id,thread_id,form_id,title,submission_count,source_read_at,schema_json)
+        VALUES (?,?,?,?,?,?,?)`);
       const submissions = db.prepare(`INSERT INTO application_form_submissions
-        (group_id,form_group_id,thread_id,form_id,submission_id,form_title,form_kind,submitted_at,
+        (group_id,thread_id,form_id,submission_id,form_title,form_kind,submitted_at,
          source,platform,record_status,source_read_at,data_json)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
       const profiles = db.prepare(`INSERT INTO company_profiles
-        (group_id,form_group_id,thread_id,form_id,submission_id,form_title,submitted_at,source,platform,
+        (group_id,thread_id,form_id,submission_id,form_title,submitted_at,source,platform,
          source_read_at,profile_json)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+        VALUES (?,?,?,?,?,?,?,?,?,?)`);
       const contacts = db.prepare(`INSERT INTO vendor_contacts
-        (group_id,form_group_id,thread_id,form_id,submission_id,form_title,submitted_at,source,platform,
+        (group_id,thread_id,form_id,submission_id,form_title,submitted_at,source,platform,
          source_read_at,contact_json)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+        VALUES (?,?,?,?,?,?,?,?,?,?)`);
       const formByKey = new Map<string, CompanyFormDefinition>();
       const catalogByKey = new Map<string, CompanyFormCatalogEntry>();
       for (const entry of request.companyCatalog ?? []) {
@@ -177,7 +176,6 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         }
         if (
           entry.groupId !== request.groupId ||
-          !isValidFormGroupId(entry.formGroupId) ||
           !entry.threadId.trim() ||
           !entry.formId.trim() ||
           !entry.title.trim() ||
@@ -193,7 +191,6 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         catalogByKey.set(formKey, entry);
         catalog.run(
           entry.groupId,
-          entry.formGroupId,
           entry.threadId,
           entry.formId,
           entry.title,
@@ -213,14 +210,12 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         }
         if (
           form.groupId !== request.groupId ||
-          !isValidFormGroupId(form.formGroupId) ||
           !form.threadId.trim() ||
           !form.formId.trim() ||
           !form.title.trim() ||
           !['business_operating_hours', 'vendor_registration'].includes(form.kind) ||
           !catalogEntry ||
           catalogEntry.title !== form.title ||
-          catalogEntry.formGroupId !== form.formGroupId ||
           catalogEntry.submissionCount !== form.submissionCount ||
           catalogEntry.schemaJson !== form.schemaJson ||
           !Number.isSafeInteger(form.submissionCount) ||
@@ -235,7 +230,6 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         formByKey.set(formKey, form);
         definitions.run(
           form.groupId,
-          form.formGroupId,
           form.threadId,
           form.formId,
           form.title,
@@ -259,8 +253,6 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         if (
           !form ||
           row.groupId !== request.groupId ||
-          !isValidFormGroupId(row.formGroupId) ||
-          row.formGroupId !== form.formGroupId ||
           form.kind !== row.kind ||
           form.title !== row.title ||
           !row.submissionId.trim() ||
@@ -280,7 +272,6 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         submissionKeys.add(submissionKey);
         submissions.run(
           row.groupId,
-          row.formGroupId,
           row.threadId,
           row.formId,
           row.submissionId,
@@ -297,7 +288,6 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
           const target = row.kind === 'business_operating_hours' ? profiles : contacts;
           target.run(
             row.groupId,
-            row.formGroupId,
             row.threadId,
             row.formId,
             row.submissionId,
@@ -318,6 +308,7 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         ai_tasks?: { id_house?: number | null };
         item?: { id_house?: number | null; ai_subtasks_id?: number | null };
         ai_subtasks?: object[];
+        sourcePayload?: unknown;
       };
       const source = row.source === 'tasks' ? payload.ai_tasks : payload.item;
       const houseId = source?.id_house;
@@ -328,6 +319,17 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         (subtaskId != null && (!Number.isSafeInteger(subtaskId) || subtaskId < 0))
       )
         throw new Error('invalid snapshot');
+      const sqlPayload = { ...payload };
+      delete sqlPayload.ai_subtasks;
+      if (
+        sqlPayload.sourcePayload !== null &&
+        typeof sqlPayload.sourcePayload === 'object' &&
+        !Array.isArray(sqlPayload.sourcePayload)
+      ) {
+        const sourcePayload = { ...sqlPayload.sourcePayload } as Record<string, unknown>;
+        delete sourcePayload.ai_subtasks;
+        sqlPayload.sourcePayload = sourcePayload;
+      }
       insert.run(
         row.id,
         row.groupId,
@@ -337,7 +339,7 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         row.title,
         row.status,
         row.sourceReadAt,
-        row.sourceJson,
+        JSON.stringify(sqlPayload),
         row.source === 'work_orders' ? Number(Array.isArray(row.assignees)) : null,
       );
       if (row.source === 'work_orders' && insertAssignee && Array.isArray(row.assignees)) {
@@ -362,40 +364,89 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         }
       }
       if (row.source !== 'tasks' || !insertSubtask) continue;
-      if (!Array.isArray(payload.ai_subtasks)) throw new Error('invalid snapshot');
-      for (const subtask of payload.ai_subtasks) {
-        const item = subtask as {
-          ai_subtasks_id?: number;
-          ai_tasks_id?: number;
-          id_work_order?: number | null;
-          status?: string | null;
-        };
+      if (!Array.isArray(row.subtasks) || !Array.isArray(payload.ai_subtasks))
+        throw new Error('invalid snapshot');
+      const sourceSubtasksById = new Map<number, object>();
+      for (const sourceSubtask of payload.ai_subtasks) {
         if (
-          !Number.isSafeInteger(item.ai_subtasks_id) ||
-          item.ai_tasks_id !== row.id ||
-          (item.id_work_order != null &&
-            (!Number.isSafeInteger(item.id_work_order) || item.id_work_order < 0))
+          sourceSubtask === null ||
+          typeof sourceSubtask !== 'object' ||
+          !Number.isSafeInteger((sourceSubtask as { ai_subtasks_id?: number }).ai_subtasks_id)
         )
           throw new Error('invalid snapshot');
+        const sourceSubtaskId = (sourceSubtask as { ai_subtasks_id: number }).ai_subtasks_id;
+        if (sourceSubtasksById.has(sourceSubtaskId)) throw new Error('invalid snapshot');
+        sourceSubtasksById.set(sourceSubtaskId, sourceSubtask);
+      }
+      if (
+        row.subtasks.length !== payload.ai_subtasks.length ||
+        row.subtasks.some((item) => {
+          let normalized: unknown;
+          try {
+            normalized = JSON.parse(item.sourceJson) as unknown;
+          } catch {
+            return true;
+          }
+          return !isDeepStrictEqual(normalized, sourceSubtasksById.get(item.id));
+        })
+      )
+        throw new Error('invalid snapshot');
+      const ids = new Set<number>();
+      for (const item of row.subtasks) {
+        if (
+          row.subtasksNormalized !== true ||
+          item.taskId !== row.id ||
+          item.groupId !== row.groupId ||
+          !Number.isSafeInteger(item.id) ||
+          item.id < 1 ||
+          ids.has(item.id) ||
+          (item.workOrderId !== null &&
+            (!Number.isSafeInteger(item.workOrderId) || item.workOrderId < 1))
+        )
+          throw new Error('invalid snapshot');
+        let subtask: Record<string, unknown>;
+        try {
+          subtask = JSON.parse(item.sourceJson) as Record<string, unknown>;
+        } catch {
+          throw new Error('invalid snapshot');
+        }
+        if (
+          subtask.ai_subtasks_id !== item.id ||
+          subtask.ai_tasks_id !== row.id ||
+          (((subtask.id_work_order as number | null | undefined) ?? 0) > 0) !==
+            (item.workOrderId !== null) ||
+          (item.workOrderId !== null && subtask.id_work_order !== item.workOrderId)
+        )
+          throw new Error('invalid snapshot');
+        ids.add(item.id);
         insertSubtask.run(
-          item.ai_subtasks_id!,
+          item.id,
           row.id,
-          item.id_work_order && item.id_work_order > 0 ? item.id_work_order : null,
+          item.workOrderId,
           row.groupId,
-          item.status ?? null,
-          JSON.stringify(subtask),
+          item.status,
+          item.sourceJson,
         );
       }
     }
+    let deniedIncompleteSubtaskRead = false;
     const workOrderSubtaskLinks =
-      request.sources.includes('tasks') && request.sources.includes('work_orders')
+      taskSubtasksComplete &&
+      request.sources.includes('tasks') &&
+      request.sources.includes('work_orders')
         ? (() => {
+            db.exec(
+              'CREATE INDEX subtasks_relation_lookup ON subtasks(group_id, id, work_order_id)',
+            );
             const result = db
               .prepare(
                 `SELECT COUNT(*) AS referenced,
-            COUNT(*) FILTER (WHERE EXISTS (
+            COUNT(*) FILTER (WHERE 1 = (
+              SELECT COUNT(*) FROM subtasks s
+              WHERE s.group_id=w.group_id AND s.id=w.subtask_id
+            ) AND EXISTS (
               SELECT 1 FROM subtasks s
-              WHERE s.id=w.subtask_id AND s.work_order_id=w.id
+              WHERE s.group_id=w.group_id AND s.id=w.subtask_id AND s.work_order_id=w.id
             )) AS verified
             FROM work_orders w WHERE w.subtask_id IS NOT NULL`,
               )
@@ -411,6 +462,15 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         : null;
     db.setAuthorizer((action, table, functionName, database) => {
       if (action === constants.SQLITE_SELECT) return constants.SQLITE_OK;
+      if (
+        action === constants.SQLITE_READ &&
+        table === 'subtasks' &&
+        request.sources.includes('tasks') &&
+        !taskSubtasksComplete
+      ) {
+        deniedIncompleteSubtaskRead = true;
+        return constants.SQLITE_DENY;
+      }
       if (action === constants.SQLITE_READ)
         if (
           database == null &&
@@ -447,14 +507,20 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
     let bytes = 0;
     let truncated = false;
     const query = request.sql.trim().replace(/;$/, '');
-    for (const row of db.prepare(`SELECT * FROM (${query}) LIMIT 101`).iterate()) {
-      if (rows.length === 100) {
-        truncated = true;
-        break;
+    try {
+      for (const row of db.prepare(`SELECT * FROM (${query}) LIMIT 101`).iterate()) {
+        if (rows.length === 100) {
+          truncated = true;
+          break;
+        }
+        bytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
+        if (bytes > 512 * 1024) throw new Error('result too large');
+        rows.push(row);
       }
-      bytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
-      if (bytes > 512 * 1024) throw new Error('result too large');
-      rows.push(row);
+    } catch (error) {
+      if (deniedIncompleteSubtaskRead) throw new Error('incomplete subtask snapshot');
+      if (error instanceof Error && error.message === 'result too large') throw error;
+      throw error;
     }
     return { rows, truncated, workOrderSubtaskLinks };
   } finally {
@@ -472,6 +538,8 @@ if (parentPort) {
       code = 'WORK_SQL_RESULT_TOO_LARGE';
     else if (error instanceof Error && error.message === 'invalid snapshot')
       code = 'INVALID_STORED_WORK_PAYLOAD';
+    else if (error instanceof Error && error.message === 'incomplete subtask snapshot')
+      code = 'INCOMPLETE_SUBTASK_SNAPSHOT';
     parentPort.postMessage({
       success: false,
       code,

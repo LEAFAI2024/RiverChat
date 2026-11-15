@@ -57,9 +57,11 @@ function makeService(
   getActiveRunsForUser: jest.Mock<Promise<ActiveRun[]>, [string]>,
   getAppConfig?: SchedulesServiceDeps['getAppConfig'],
   enqueueAgentTrigger: SchedulesServiceDeps['enqueueAgentTrigger'] = jest.fn(async () => undefined),
+  getConvo = jest.fn(async (_user: string, _conversationId: string) => null),
 ): ReturnType<typeof createSchedulesService> {
   recordRunOutcome = jest.fn(async () => undefined);
   const methods = {
+    getConvo,
     suspendUserSchedulesForDeletion: jest.fn(async () => undefined),
     restoreUserSchedulesFromDeletion: jest.fn(async () => undefined),
     getActiveRunsForUser,
@@ -106,6 +108,40 @@ describe('shutdown wiring', () => {
     // per-pass wrapper), so the shutdown gate must live on the base deps or a
     // manual Run Now POSTs into a closing listener.
     expect(service.engineDeps.isShuttingDown).toBe(isShutdownInProgress);
+  });
+});
+
+describe('scheduled conversation lookup', () => {
+  it('looks up the destination with the owner and rejects another agent or an archived chat', async () => {
+    const getConvo = jest.fn().mockResolvedValue({
+      endpoint: 'agents',
+      agent_id: 'agent-1',
+      lastResponseMessageId: 'message-1',
+      chatProjectId: 'project-1',
+      isArchived: false,
+    });
+    const service = makeService(
+      jest.fn(async (_userId: string) => []),
+      undefined,
+      undefined,
+      getConvo,
+    );
+    const lookup = service.engineDeps.getScheduledConversation;
+    expect(await lookup('conversation-1', 'agent-1', { id: 'owner-1' })).toEqual({
+      parentMessageId: 'message-1',
+      chatProjectId: 'project-1',
+    });
+    expect(getConvo).toHaveBeenCalledWith('owner-1', 'conversation-1');
+    expect(await lookup('conversation-1', 'agent-2', { id: 'owner-1' })).toBeNull();
+    getConvo.mockResolvedValueOnce({ endpoint: 'agents', agent_id: 'agent-1', isArchived: true });
+    expect(await lookup('conversation-1', 'agent-1', { id: 'owner-1' })).toBeNull();
+    getConvo.mockResolvedValueOnce(null);
+    expect(await lookup('conversation-1', 'agent-1', { id: 'other-user' })).toBeNull();
+    expect(getConvo).toHaveBeenLastCalledWith('other-user', 'conversation-1');
+    getConvo.mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(lookup('conversation-1', 'agent-1', { id: 'owner-1' })).rejects.toThrow(
+      'database unavailable',
+    );
   });
 });
 

@@ -1,30 +1,41 @@
 import { z } from 'zod';
 import { hkdfSync } from 'node:crypto';
-import type {
-  AppConfig,
-  PrivateEmailSendReceipt,
-  PrivateEmailSendReservation,
-} from '@librechat/data-schemas';
+import type { AppConfig, PrivateEmailSendReservation } from '@librechat/data-schemas';
 import type { OwnedNativeUserInstructionReader } from 'librechat-data-provider';
 import type { createPrivateEmailApprovalStore } from '@librechat/data-schemas';
 import type { createActionGovernanceMethods } from '@librechat/data-schemas';
 import type { createPrivateEmailSendJournal } from '@librechat/data-schemas';
 import type { createPrivateDraftJournal } from '@librechat/data-schemas';
+import type { PrivateEmailDraftPreview } from 'librechat-data-provider';
+import type { PrivateEmailSentPreview } from 'librechat-data-provider';
+import type { Request } from 'express';
 import type { GenerationJobManagerClass } from '../../stream/GenerationJobManager';
 import type { PrivateEmailDraftHost, PrivateEmailSendHost } from './hostTypes';
 import type { PrivateEmailApprovalExpectation } from './sendApprovalHost';
+import type { PrivateEmailAssistantPort } from './assistantTools';
 import type { createDraftStorageReader } from './draftStorage';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { LeafPrivateEmailHostOptions } from './runtime';
+import type { PrivateEmailCrsAssessment } from './sendCrs';
+import type { ManualDraftScope } from './draftManualSend';
+import type { PrivateDraftContents } from './draftParse';
 import type { PrivateEmailActor } from './private';
+import {
+  ActionApprovalError,
+  bindActionApprovalDecisionRecorder,
+  resolveActionApprovalGeneration,
+  digestActionApprovalArguments,
+  privateEmailSendActionToolName,
+} from '../../actionGovernance/approval';
 import {
   createPrivateDraftGenerationVerifier,
   createPrivateDraftContextOperationResolver,
 } from './draftInvocation';
 import {
-  resolveActionApprovalGeneration,
-  digestActionApprovalArguments,
-} from '../../actionGovernance/approval';
+  applyPrivateEmailReviewMode,
+  createPrivateEmailCrsAssessor,
+  matchesPrivateEmailCrsPolicy,
+} from './sendCrs';
 import {
   createPrivateEmailSendIntentVault,
   createPrivateEmailSendIntentRevalidator,
@@ -33,18 +44,24 @@ import {
   createPrivateEmailWriteAccess,
   createPrivateEmailSendWriteAuthorization,
 } from './writeAccess';
-import { createPrivateEmailCrsAssessor, matchesPrivateEmailCrsPolicy } from './sendCrs';
 import { createPrivateEmailSendInstructionResolver } from './sendInstruction';
+import { createPrivateEmailDecisionRecorder } from './sendNativeApproval';
+import { createPrivateDraftReadAuthority } from './draftReadAuthority';
 import { createPrivateEmailApprovalHost } from './sendApprovalHost';
 import { createPrivateEmailSendRequestPort } from './sendRequest';
 import { createPrivateEmailSendAuthority } from './sendAuthority';
 import { createPrivateEmailSendGrantService } from './sendGrant';
 import { createDraftAttachmentAccess } from './draftAttachments';
+import { createPrivateEmailDraftSource } from './draftSource';
 import { createPrivateEmailSendService } from './sendService';
 import { parsePrivateEmailSendContent } from './sendApproval';
 import { createRoundcubeDeadlineFetch } from './hostOptions';
+import { getApprovalTtlMs } from '../../agents/checkpointer';
 import { createPrivateEmailSendProvider } from './sendHost';
 import { openPrivateEmailBundle } from './credentialBundle';
+import { createManualDraftRiskHost } from './draftRiskHost';
+import { createManualDraftHost } from './draftManualHost';
+import { createManualDraftCrsAssessor } from './draftCrs';
 import { createPrivateEmailDraftHost } from './draftHost';
 import { buildPrivateEmailSendMime } from './sendMime';
 import { createDraftLocalOpener } from './draftLocal';
@@ -68,6 +85,7 @@ export type PrivateEmailSenderDependencies = {
   fetch: Parameters<typeof createRoundcubeDeadlineFetch>[0];
   journal: ReturnType<typeof createPrivateEmailSendJournal>;
   drafts: ReturnType<typeof createPrivateDraftJournal>;
+  draftReadGrants?: Parameters<typeof createPrivateDraftReadAuthority>[0]['store'];
   approvals: ReturnType<typeof createPrivateEmailApprovalStore>;
   generation: Pick<GenerationJobManagerClass, 'getJob'>;
   sources: OwnedNativeUserInstructionReader;
@@ -77,12 +95,24 @@ export type PrivateEmailSenderDependencies = {
   /** Optional trusted storage adapter; otherwise use the configured Linux local storage. */
   openStorage?: Storage['openStorage'];
   loadConfig: () => Promise<AppConfig>;
+  /** Optional until the hosting runtime supplies a configured evaluator and review lifetime. */
+  manualDraft?: {
+    reviewLifetimeMs: number;
+    assess: (
+      scope: ManualDraftScope,
+      draft: PrivateEmailDraftPreview,
+      contents: PrivateDraftContents,
+      request?: Request,
+    ) => Promise<PrivateEmailCrsAssessment>;
+  };
+  manualRisk?: Parameters<typeof createManualDraftRiskHost>[0];
 };
 
 /** Assemble the actual request sender and the durable redemption side from the same stores. */
 export function createPrivateEmailSender(
   deps: PrivateEmailSenderDependencies & {
     host: LeafPrivateEmailHostOptions;
+    authorizeManualDraftActor?: (scope: ManualDraftScope) => Promise<boolean>;
     /** Revalidates session, selected PMS Group, membership and durable private conversation. */
     resolveGroup: (scope: Scope) => Promise<string | null>;
   },
@@ -92,7 +122,15 @@ export function createPrivateEmailSender(
     bridgeKey: Buffer;
     consume: ReturnType<typeof createPrivateEmailDraftHost>['draftGrant']['consumeHashes'];
   };
+  draftReadBridge?: ReturnType<typeof createPrivateDraftReadAuthority>['bridgeOptions'];
+  draftSource?: ReturnType<typeof createPrivateEmailDraftSource>;
   sendRequest: PrivateEmailSendHost;
+  bindSendApprovalRecorder: (response: object, readPort: PrivateEmailAssistantPort) => void;
+  manualDraftService?: ReturnType<typeof createManualDraftHost>['service'];
+  manualDraftReceipts?: (
+    scope: ManualDraftScope,
+    draft: PrivateEmailDraftPreview,
+  ) => Promise<PrivateEmailSentPreview[]>;
   sendBridge: {
     bridgeKey: Buffer;
     consume: ReturnType<typeof createPrivateEmailSendGrantService>['consumeHashes'];
@@ -107,7 +145,40 @@ export function createPrivateEmailSender(
       tenantId,
       scopes: [{ scopeType: 'project', scopeId: groupId }],
     });
+  const reviewMode = async (
+    content: Pick<PrivateEmailSendContent, 'tenantId' | 'userId' | 'mailboxId'>,
+  ) => {
+    // A mixed-version host that cannot read the preference must never auto-send.
+    if (!deps.host.readReviewMode || !deps.host.withReviewFence) return 'manual_review' as const;
+    const mode = await deps.host.readReviewMode(
+      { tenantId: content.tenantId, userId: content.userId },
+      content.mailboxId,
+    );
+    if (!mode) throw new Error('EMAIL_REVIEW_MODE_UNAVAILABLE');
+    return mode;
+  };
   const verifyGeneration = createPrivateDraftGenerationVerifier(deps.generation);
+  const bindSendApprovalRecorder = (response: object, readPort: PrivateEmailAssistantPort) => {
+    const record = createPrivateEmailDecisionRecorder({
+      readReview: (identity) =>
+        deps.runAsOwner(identity, () => deps.approvals.readReview(identity)),
+      finalizeReview: (identity, receipt, originalDigest) =>
+        deps.runAsOwner(identity, () =>
+          deps.approvals.finalizeReview(identity, receipt, originalDigest),
+        ),
+    });
+    bindActionApprovalDecisionRecorder(
+      response,
+      privateEmailSendActionToolName,
+      async (receipt) => {
+        await readPort.authorizeRead();
+        const owner = await readPort.resolveAuthContext?.();
+        if (!owner || owner.tenantId !== receipt.tenantId || owner.riverUserId !== receipt.userId)
+          throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+        await record(receipt);
+      },
+    );
+  };
   const asActor = (scope: Scope): PrivateEmailActor => ({ ...scope, surface: 'ai' });
   const ownerScope = async (scope: Scope) => {
     if (!(await deps.resolveGroup(scope))) return false;
@@ -173,23 +244,38 @@ export function createPrivateEmailSender(
       digestActionApprovalArguments(content.attachments)
     );
   };
+  let manualHost: ReturnType<typeof createManualDraftHost> | undefined;
   const grant = createPrivateEmailSendGrantService({
     key,
     lifetimeMs: 30_000,
     arm: deps.journal.armGrant,
     consume: deps.journal.consumeGrant,
     runAsOwner: deps.runAsOwner,
+    ...(deps.host.withReviewFence && {
+      withReviewFence: (
+        reservation: PrivateEmailSendReservation,
+        operation: () => Promise<boolean>,
+      ) => deps.host.withReviewFence!(reservation, operation),
+    }),
     authorizeCurrent: (reservation) =>
-      deps.runAsOwner(reservation, () =>
-        createPrivateEmailSendIntentRevalidator({
+      deps.runAsOwner(reservation, async () => {
+        const sealed = await deps.journal.readIntent(reservation);
+        if (!sealed) return false;
+        if (sealed.startsWith('manual-draft-v1:')) {
+          return (await manualHost?.authorizeGrant(reservation, sealed)) === true;
+        }
+        return createPrivateEmailSendIntentRevalidator({
           vault: intentVault,
-          readIntent: deps.journal.readIntent,
+          readIntent: async () => sealed,
           authorizeWrite: authorizeDetached,
           resolveProjectGroup: (content) =>
             deps.resolveGroup(scopeFor(content, reservation.sessionId)),
           readPolicies,
-        })(reservation),
-      ),
+          authorizeReviewMode: async (content, assessment) =>
+            (await reviewMode(content)) !== 'manual_review' ||
+            assessment.decision !== 'auto_execute',
+        })(reservation);
+      }),
   });
   const provider = createPrivateEmailSendProvider({
     baseUrl: deps.baseUrl,
@@ -204,6 +290,27 @@ export function createPrivateEmailSender(
   );
   const authorizeDraft = async (scope: Scope) =>
     (await ownerScope(scope)) && (await deps.host.isOwnerPrivateConversation?.(scope)) === true;
+  const authorizeDraftSource: Parameters<
+    typeof createPrivateEmailDraftSource
+  >[0]['authorize'] = async (actor, identity) => {
+    if (actor.surface !== 'ai' || !actor.conversationId) return false;
+    return authorizeDraft({
+      ...actor,
+      conversationId: actor.conversationId,
+      mailboxId: identity.mailboxId,
+      mailboxRevision: identity.mailboxRevision,
+    });
+  };
+  const draftRead =
+    deps.draftReadGrants &&
+    createPrivateDraftReadAuthority({
+      grantKey: draftKey,
+      bridgeKey: deps.host.signInBridgeKey,
+      lifetimeMs: 30_000,
+      store: deps.draftReadGrants,
+      runAsOwner: deps.runAsOwner,
+      authorizeCurrent: authorizeDraftSource,
+    });
   const draftFilesMatch = async (
     scope: Scope,
     manifest: Awaited<ReturnType<typeof filesFor>>['manifest'],
@@ -300,7 +407,12 @@ export function createPrivateEmailSender(
       saveProvider: draftHost.saveProvider,
     },
   };
-  const connectionFor = async (content: PrivateEmailSendContent) => {
+  const connectionFor = async (
+    content: Pick<
+      PrivateEmailSendContent,
+      'tenantId' | 'userId' | 'mailboxId' | 'mailboxRevision' | 'from'
+    >,
+  ) => {
     const credential = await deps.host.readCredential(
       content,
       content.mailboxId,
@@ -371,17 +483,6 @@ export function createPrivateEmailSender(
     };
     const resolveGroup = async (content: PrivateEmailSendContent) =>
       deps.resolveGroup(await currentScope(content));
-    const readPolicy = async (content: PrivateEmailSendContent) => {
-      const group = await resolveGroup(content);
-      if (!group) throw new Error('EMAIL_SEND_POLICY_UNAVAILABLE');
-      const policies = await requestPolicies(content.tenantId, group);
-      if (policies.length !== 1) throw new Error('EMAIL_SEND_POLICY_UNAVAILABLE');
-      return {
-        policyVersion: policies[0].version,
-        policyGroupId: group,
-        policyDigest: digestActionApprovalArguments(policies[0]),
-      };
-    };
     const approvalScope = (expected: PrivateEmailApprovalExpectation) => {
       return {
         tenantId: expected.tenantId,
@@ -444,8 +545,21 @@ export function createPrivateEmailSender(
       lookup: (r: PrivateEmailSendReservation) => deps.runAsOwner(r, () => deps.journal.lookup(r)),
       reserve: (r: PrivateEmailSendReservation) =>
         deps.runAsOwner(r, () => deps.journal.reserve(r)),
-      complete: (r: PrivateEmailSendReservation, receipt: PrivateEmailSendReceipt) =>
-        deps.runAsOwner(r, () => deps.journal.complete(r, receipt)),
+      complete: (...args: Parameters<typeof deps.journal.complete>) =>
+        deps.runAsOwner(args[0], () => deps.journal.complete(...args)),
+      readSentEvidence: async (r: PrivateEmailSendReservation) => {
+        const evidence = await deps.runAsOwner(r, () => deps.journal.readSentEvidence(r));
+        if (!evidence) return null;
+        const { sentCopy, sealedIntent, attemptId } = evidence;
+        if (!sealedIntent) return { sentCopy };
+        try {
+          const { assessment } = intentVault.open({ ...r, attemptId }, sealedIntent);
+          return { sentCopy, report: assessment.report, policyGroupId: assessment.policyGroupId };
+        } catch {
+          // A legacy or unverifiable intent cannot establish the original assessment.
+          return { sentCopy };
+        }
+      },
       releaseBeforeDispatch: (r: PrivateEmailSendReservation) =>
         deps.runAsOwner(r, () => deps.journal.releaseBeforeDispatch(r)),
       cancelBeforeProviderCall: (r: PrivateEmailSendReservation) =>
@@ -453,6 +567,7 @@ export function createPrivateEmailSender(
     };
     return createPrivateEmailSendRequestPort({
       request,
+      identity: { userId: nativeUserId, tenantId: nativeTenantId },
       readPort,
       context,
       resolveContent,
@@ -467,10 +582,12 @@ export function createPrivateEmailSender(
           deps.runAsOwner(review, () => deps.approvals.recordReview(review)),
         readReview: (identity) =>
           deps.runAsOwner(identity, () => deps.approvals.readReview(identity)),
-        finalizeReview: (identity, receipt) =>
-          deps.runAsOwner(identity, () => deps.approvals.finalizeReview(identity, receipt)),
+        finalizeReview: (identity, receipt, originalDigest) =>
+          deps.runAsOwner(identity, () =>
+            deps.approvals.finalizeReview(identity, receipt, originalDigest),
+          ),
       },
-      createSend: (assessContent) =>
+      createSend: (assessContent, authorizeCapability) =>
         createPrivateEmailSendService({
           operationKey: key,
           journal: scopedJournal,
@@ -480,15 +597,31 @@ export function createPrivateEmailSender(
             userId: nativeUserId,
             nativeTenantId,
             sources: deps.sources,
+            generation: deps.generation,
           }),
-          authorize: authorizeWrite,
-          assess: createPrivateEmailCrsAssessor({
-            resolveProjectGroup: resolveGroup,
-            readPolicies: requestPolicies,
-            assessContent,
-          }),
-          hasApproval: async (content, digest) =>
-            approval.hasApproval(content, digest, await readPolicy(content)),
+          authorize: async (content, sessionId, receipt) => {
+            if (!(await authorizeWrite(content, sessionId))) return false;
+            if (!receipt) return true;
+            try {
+              await authorizeCapability();
+              const group = await resolveGroup(content);
+              return (
+                group !== null &&
+                (receipt.policyGroupId === undefined || group === receipt.policyGroupId)
+              );
+            } catch {
+              return false;
+            }
+          },
+          assess: async (content) => {
+            const assessment = await createPrivateEmailCrsAssessor({
+              resolveProjectGroup: resolveGroup,
+              readPolicies: requestPolicies,
+              assessContent,
+            })(content);
+            return applyPrivateEmailReviewMode(assessment, await reviewMode(content));
+          },
+          hasApproval: approval.hasApproval,
           prepareMime: async (content, operationId) => {
             const scope = await currentScope(content);
             const prepared = await filesFor(scope, content.attachments);
@@ -517,6 +650,9 @@ export function createPrivateEmailSender(
             });
           },
           authorizeAndBegin: createPrivateEmailSendAuthority({
+            authorizeCapability,
+            authorizeReviewMode: async (content, approvalRequired) =>
+              (await reviewMode(content)) !== 'manual_review' || approvalRequired,
             authorizeWrite,
             resolveProjectGroup: resolveGroup,
             readPolicies: requestPolicies,
@@ -531,19 +667,86 @@ export function createPrivateEmailSender(
             },
             markDispatch: (reservation, sealed) =>
               deps.runAsOwner(reservation, () => deps.journal.markDispatch(reservation, sealed)),
+            cancelBeforeProviderCall: (reservation) =>
+              deps.runAsOwner(reservation, () =>
+                deps.journal.cancelBeforeProviderCall(reservation),
+              ),
           }),
           send: async (envelope, mime, dispatch, signal) =>
             provider(await connectionFor(dispatch.content), envelope, mime, dispatch, signal),
         }),
     });
   };
+  const draftSource = draftRead
+    ? createPrivateEmailDraftSource({
+        baseUrl: deps.baseUrl,
+        fetch: createRoundcubeDeadlineFetch(deps.fetch, 20_000),
+        maxBodyBytes: deps.host.maxResponseBytes,
+        vault: deps.host.vault,
+        findMailbox: deps.host.findMailbox,
+        readCredential: deps.host.readCredential,
+        authorize: authorizeDraftSource,
+        issue: draftRead.issue,
+      })
+    : undefined;
+  if (draftSource && (deps.manualDraft || deps.manualRisk)) {
+    const manualScope = (scope: ManualDraftScope, draft: PrivateEmailDraftPreview): Scope => ({
+      ...scope,
+      projectId: draft.projectId,
+      conversationId: draft.conversationId,
+      mailboxId: draft.mailboxId,
+      mailboxRevision: draft.mailboxRevision,
+    });
+    const manualDraft =
+      deps.manualDraft ??
+      (deps.manualRisk && {
+        reviewLifetimeMs: getApprovalTtlMs(undefined),
+        assess: createManualDraftCrsAssessor({
+          resolveGroup: (scope, draft) => deps.resolveGroup(manualScope(scope, draft)),
+          readPolicies: (scope, groupId) =>
+            deps.runAsOwner(scope, () => readPolicies(scope.tenantId, groupId)),
+          classify: createManualDraftRiskHost(deps.manualRisk),
+        }),
+      });
+    if (!manualDraft) throw new Error('EMAIL_DRAFT_REVIEW_UNAVAILABLE');
+    manualHost = createManualDraftHost({
+      key,
+      reviewLifetimeMs: manualDraft.reviewLifetimeMs,
+      now: Date.now,
+      source: draftSource,
+      journal: deps.journal,
+      runAsOwner: deps.runAsOwner,
+      authorize: async (scope, draft) => {
+        return (
+          (await deps.authorizeManualDraftActor?.(scope)) === true &&
+          (await authorizeDraft(manualScope(scope, draft)))
+        );
+      },
+      resolveGroup: (scope, draft) => deps.resolveGroup(manualScope(scope, draft)),
+      readPolicies: (scope, groupId) =>
+        deps.runAsOwner(scope, () => readPolicies(scope.tenantId, groupId)),
+      assess: manualDraft.assess,
+      connectionFor: (scope, draft, from) =>
+        connectionFor({
+          ...scope,
+          mailboxId: draft.mailboxId,
+          mailboxRevision: draft.mailboxRevision,
+          from,
+        }),
+      provider,
+    });
+  }
   return {
     draftRequest,
+    ...(draftRead && draftSource && { draftReadBridge: draftRead.bridgeOptions, draftSource }),
+    ...(manualHost && { manualDraftService: manualHost.service }),
+    ...(manualHost?.listReceipts && { manualDraftReceipts: manualHost.listReceipts }),
     draftBridge: {
       bridgeKey: deps.host.signInBridgeKey,
       consume: draftHost.draftGrant.consumeHashes,
     },
     sendRequest,
+    bindSendApprovalRecorder,
     sendBridge: { bridgeKey: deps.host.signInBridgeKey, consume: grant.consumeHashes },
   };
 }

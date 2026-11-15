@@ -44,8 +44,8 @@ const selection: FileSelection = {
   userId: 'user-1',
   projectId: '764',
   resourceId: 'files-1',
-  path: 'minutes.pdf',
-  name: 'Minutes.pdf',
+  path: 'minutes.txt',
+  name: 'Minutes.txt',
 };
 
 function mountPreview() {
@@ -68,22 +68,21 @@ beforeEach(() => {
 
 it('loads content with an abort signal, previews it, and offers a named download', async () => {
   jest.mocked(dataService.getFilexFileContent).mockResolvedValue({
-    data: new Blob(['pdf content'], { type: 'application/pdf' }),
+    data: new Blob(['minutes'], { type: 'text/plain' }),
   } as never);
   const view = mountPreview();
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
-  const preview = await screen.findByTitle('Minutes.pdf');
-  expect(preview.tagName).toBe('OBJECT');
-  expect(preview).toHaveAttribute('data', 'blob:file-preview');
-  expect(preview).toHaveAttribute('type', 'application/pdf');
-  expect(document.querySelector('iframe')).toBeNull();
+  const preview = await screen.findByTitle('Minutes.txt');
+  expect(preview.tagName).toBe('IFRAME');
+  expect(preview).toHaveAttribute('src', 'blob:file-preview');
+  expect(preview).toHaveAttribute('sandbox', 'allow-scripts');
   expect(screen.getByRole('link', { name: 'com_ui_download' })).toHaveAttribute(
     'download',
-    'Minutes.pdf',
+    'Minutes.txt',
   );
   expect(dataService.getFilexFileContent).toHaveBeenCalledWith(
     '764',
-    'minutes.pdf',
+    'minutes.txt',
     'files-1',
     expect.any(AbortSignal),
   );
@@ -121,7 +120,7 @@ it('shows an error and can retry the file request', async () => {
     'com_ui_nextcloud_file_content_failed',
   );
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-  const preview = await screen.findByTitle('Minutes.pdf');
+  const preview = await screen.findByTitle('Minutes.txt');
   expect(preview.tagName).toBe('IFRAME');
   expect(preview).toHaveAttribute('sandbox', 'allow-scripts');
   expect(document.querySelector('object')).toBeNull();

@@ -15,6 +15,7 @@ jest.mock('~/hooks/AuthContext', () => ({
 }));
 jest.mock('~/hooks/Conversations/useNavigateToConvo', () => ({
   __esModule: true,
+  supersedeNavigation: jest.fn(),
   default: () => ({ navigateToConvo: mockNavigate }),
 }));
 jest.mock('./requestRoom', () => ({ getLeafRequestRoom: () => mockRoom }));

@@ -1,5 +1,4 @@
 import { context, ROOT_CONTEXT } from '@opentelemetry/api';
-import { AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 } from '@librechat/data-schemas';
 import type {
   AgentTriggerDeliveryFailure,
   AgentTriggerDeliveryRecord,
@@ -300,69 +299,6 @@ describe('createAgentTriggerDeliveryEngine', () => {
     expect(store.complete).toHaveBeenCalledWith(
       expect.objectContaining({
         awaitTerminalHandling: true,
-        handling: {
-          status: 'started',
-          conversationId: 'conversation-1',
-          streamId: 'conversation-1',
-          generationCreatedAt: 1_787_000_000_000,
-          startedAt: START,
-        },
-      }),
-    );
-  });
-
-  it('records Social Hub continuation handling without an Agent-event binding', async () => {
-    const envelope = createAgentTriggerEnvelope({
-      mode: 'continue',
-      requestId: 'social-request-1',
-      deliveryId: 'social-delivery-1',
-      receivedAt: 10,
-      principal: { id: 'user-1', tenantId: 'tenant-1' },
-      target: {
-        agentId: 'agent-1',
-        conversationId: 'conversation-1',
-        parentMessageId: 'parent-1',
-      },
-      event: {
-        id: 'hub-message-1',
-        type: 'messenger_hub.message',
-        occurredAt: 9,
-        source: { id: 'social-hub-continue', type: 'internal' },
-      },
-      input: 'Continue from the Hub message.',
-    });
-    const store = storeWith({
-      claimNext: jest.fn(async () =>
-        delivery({
-          envelope,
-          requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
-          awaitTerminalHandling: true,
-        }),
-      ),
-    });
-    const result: AgentTriggerExecutionResult = {
-      mode: 'continue',
-      status: 'started',
-      conversationId: 'conversation-1',
-      streamId: 'conversation-1',
-      generationCreatedAt: 1_787_000_000_000,
-      inputMessageId: 'input-1',
-      responseMessageId: 'response-1',
-    };
-    const engine = createAgentTriggerDeliveryEngine(
-      { store, dispatch: jest.fn(async () => result), now: () => START, workerId: 'worker-1' },
-      { concurrency: 1 },
-    );
-
-    await engine.runTick();
-
-    expect(store.complete).toHaveBeenCalledWith(
-      expect.objectContaining({
-        awaitTerminalHandling: true,
-        result: expect.objectContaining({
-          inputMessageId: 'input-1',
-          responseMessageId: 'response-1',
-        }),
         handling: {
           status: 'started',
           conversationId: 'conversation-1',

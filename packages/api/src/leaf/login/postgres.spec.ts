@@ -274,6 +274,149 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
     );
   });
 
+  it('serializes a room write against bridge logout without revoking another session', async () => {
+    const first = await bridge.login('bridge@example.org', 'password');
+    const second = await bridge.login('bridge@example.org', 'password');
+    const owner = await bridge.context(first.riverUserId, first.sessionId);
+    await bridge.refresh(owner, 'manual', randomUUID());
+    let entered!: () => void;
+    let release!: () => void;
+    const writing = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gated = new LeafFoundation({
+      pool: {
+        connect: async () => {
+          const connection = await pool.connect();
+          return {
+            query: async (sql: string, values?: unknown[]) => {
+              if (sql.includes('INSERT INTO leaf_foundation.rooms')) {
+                entered();
+                await gate;
+              }
+              return connection.query(sql, values);
+            },
+            release: () => connection.release(),
+          };
+        },
+      } as never,
+      accessClient: { getUserAccess: jest.fn() },
+    });
+    const selection = gated.selectRoom(owner, { type: 'single', groupIds: ['764'] });
+    let logout: Promise<void> | undefined;
+    try {
+      await writing;
+      await expect(
+        pool.query(
+          `SELECT session_hash FROM leaf_foundation.sessions
+           WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3 FOR UPDATE NOWAIT`,
+          [owner.tenantId, owner.riverUserId, hash(owner.sessionId)],
+        ),
+      ).rejects.toMatchObject({ code: '55P03' });
+      logout = bridge.logout(owner);
+      let logoutWaiting = false;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const blocked = await pool.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+             WHERE datname=current_database() AND wait_event_type='Lock'
+               AND query LIKE 'UPDATE leaf_foundation.sessions SET revoked_at=clock_timestamp()%'
+           ) AS waiting`,
+        );
+        if (blocked.rows[0]?.waiting) {
+          logoutWaiting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(logoutWaiting).toBe(true);
+    } finally {
+      release();
+    }
+    await selection;
+    await logout;
+    await expect(
+      foundation.selectRoom(owner, { type: 'single', groupIds: ['764'] }),
+    ).rejects.toThrow('SESSION_INVALID');
+    await expect(bridge.context(second.riverUserId, second.sessionId)).resolves.toBeDefined();
+  });
+
+  it('rejects a room selection waiting behind bridge logout without writing a room', async () => {
+    const first = await bridge.login('bridge@example.org', 'password');
+    const second = await bridge.login('bridge@example.org', 'password');
+    const owner = await bridge.context(first.riverUserId, first.sessionId);
+    await bridge.refresh(owner, 'manual', randomUUID());
+    let entered!: () => void;
+    let release!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const logoutPool = {
+      connect: async () => {
+        const client = await pool.connect();
+        return {
+          query: async (sql: string, values?: unknown[]) => {
+            const result = await client.query(sql, values);
+            if (sql.includes('INSERT INTO leaf_foundation.audits') && sql.includes("'logout'")) {
+              entered();
+              await gate;
+            }
+            return result;
+          },
+          release: () => client.release(),
+        };
+      },
+    };
+    const delayedLogout = new LeafLoginBridge({
+      pool: logoutPool as unknown as Pool,
+      foundation,
+      tenantId,
+      encryptionKey: key,
+      sessionTtlMs: 7 * 86400000,
+      loginClient: {} as LeafLoginClient,
+      provisionUser: async () => undefined,
+    });
+    const logout = delayedLogout.logout(owner);
+    let selection: Promise<unknown> | undefined;
+    try {
+      await holding;
+      selection = foundation.selectRoom(owner, { type: 'single', groupIds: ['764'] });
+      void selection.catch(() => undefined);
+      let selectionWaiting = false;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const blocked = await pool.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+             WHERE datname=current_database() AND wait_event_type='Lock'
+               AND query LIKE '%SELECT i.leaf_user_id FROM leaf_foundation.identities i%'
+           ) AS waiting`,
+        );
+        if (blocked.rows[0]?.waiting) {
+          selectionWaiting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(selectionWaiting).toBe(true);
+    } finally {
+      release();
+    }
+    await logout;
+    await expect(selection).rejects.toThrow('SESSION_INVALID');
+    const rooms = await pool.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM leaf_foundation.rooms WHERE tenant_id=$1 AND river_user_id=$2',
+      [tenantId, owner.riverUserId],
+    );
+    expect(rooms.rows[0].count).toBe('0');
+    await expect(bridge.context(second.riverUserId, second.sessionId)).resolves.toBeDefined();
+  });
+
   it('atomically revokes both session records and accepts repeated logout', async () => {
     const session = await bridge.login('bridge@example.org', 'password');
     const context = await bridge.context(session.riverUserId, session.sessionId);

@@ -169,6 +169,8 @@ export interface SerializableJobData {
 
   /** Response message ID for reconnection */
   responseMessageId?: string;
+  /** Server-created, persistent Capability Hub identity; not a client message ID. */
+  capabilityHubRunId?: string;
 
   /** Whether this generation replaces an existing assistant branch. */
   isRegenerate?: boolean;
@@ -346,8 +348,6 @@ export interface SerializableJobData {
   agentEventDeliveryKey?: string;
   /** Server-only marker set after a WhatsApp action plan is durably queued. */
   whatsAppActionRun?: true;
-  /** Protects an admitted Social continuation from an ordinary job replacement. */
-  socialHubContinuation?: true;
   /** Original actor invocation when an internal completion delivery owns this generation. */
   agentEventInvocationKey?: string;
   /** Original actor invocation generation retained across completion HITL resumes. */
@@ -490,6 +490,7 @@ export type JobMetadataPatch = Partial<
   Pick<
     SerializableJobData,
     | 'responseMessageId'
+    | 'capabilityHubRunId'
     | 'isRegenerate'
     | 'compact'
     | 'mcpRequestBody'
@@ -506,7 +507,6 @@ export type JobMetadataPatch = Partial<
     | 'retentionExpiresAt'
     | 'agentEventDeliveryKey'
     | 'whatsAppActionRun'
-    | 'socialHubContinuation'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'
     | 'agentEventDetachedActionProducerRequired'
@@ -1129,7 +1129,6 @@ export interface IJobStoreV2 extends IJobStore {
     creationAttemptId?: string,
     expectedPredecessorCreatedAt?: number,
     rejectActivePredecessor?: boolean,
-    socialHubContinuation?: boolean,
   ): Promise<CreatedJobData>;
 
   /** Remove transaction-time predecessor receipts after their handoff was

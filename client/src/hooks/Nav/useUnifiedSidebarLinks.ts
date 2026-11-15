@@ -34,6 +34,7 @@ import { useAuthContext } from '~/hooks';
 import store from '~/store';
 
 const defaultInterface = getConfigDefaults().interface;
+const hiddenSidebarIds = new Set(['skills', 'memories', 'bookmarks', 'mcp-builder']);
 
 export default function useUnifiedSidebarLinks() {
   const navigate = useNavigate();
@@ -123,6 +124,9 @@ export default function useUnifiedSidebarLinks() {
 
   const links = useMemo(() => {
     const isLeafNativeUser = isAuthenticated && user?.provider === 'leaf';
+    const visibleSideNavLinks = sideNavLinks.filter(
+      (link) => !link.id || !hiddenSidebarIds.has(link.id),
+    );
     const conversationLink: NavLink = {
       title: 'com_ui_chat_history',
       label: '',
@@ -249,7 +253,7 @@ export default function useUnifiedSidebarLinks() {
           ]
         : []),
     ];
-    const baseLinks = [conversationLink, ...featureLinks, ...sideNavLinks];
+    const baseLinks = [conversationLink, ...featureLinks, ...visibleSideNavLinks];
 
     if (
       !insightsFeatureEnabled ||
@@ -270,9 +274,7 @@ export default function useUnifiedSidebarLinks() {
         }
       },
     };
-    const mcpIndex = sideNavLinks.findIndex((link) => link.id === 'mcp-builder');
-    const nextLinks = [...sideNavLinks];
-    nextLinks.splice(mcpIndex >= 0 ? mcpIndex + 1 : nextLinks.length, 0, insightsLink);
+    const nextLinks = [...visibleSideNavLinks, insightsLink];
 
     return [conversationLink, ...featureLinks, ...nextLinks];
   }, [

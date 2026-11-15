@@ -458,7 +458,14 @@ const wrapTool = (card: ReactNode, { toolCall, isSubmitting, attachments }: Tool
     !toolCall.backgroundTask &&
     (send || !pendingApproval)
   ) {
-    if (send && pendingApproval && toolCall.approval) {
+    if (
+      send &&
+      toolCall.approval?.decision == null &&
+      noOutput &&
+      toolCall.runStepStatus !== 'failed' &&
+      toolCall.runStepStatus !== 'cancelled' &&
+      toolCall.approval
+    ) {
       return (
         <ToolApproval
           approval={toolCall.approval}
@@ -471,6 +478,8 @@ const wrapTool = (card: ReactNode, { toolCall, isSubmitting, attachments }: Tool
     return (
       <WhatsAppReceipt
         output={toolCall.output}
+        args={toolCall.args}
+        toolCallId={toolCall.id}
         readOnly={!send}
         approvalDecision={toolCall.approval?.decision}
         failed={toolCall.runStepStatus === 'failed'}

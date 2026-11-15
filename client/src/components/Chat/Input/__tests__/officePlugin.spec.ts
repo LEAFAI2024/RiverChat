@@ -1,0 +1,738 @@
+import vm from 'node:vm';
+import path from 'node:path';
+import { readFileSync } from 'node:fs';
+
+const pluginSource = readFileSync(
+  path.resolve(__dirname, '../../../../../public/assets/onlyoffice/riverchat/plugin.js'),
+  'utf8',
+);
+
+function createPlugin(
+  selection: string,
+  fileHtml?: string,
+  spreadsheet?: { address: string; values: unknown[][]; formulas: unknown[][] },
+  readSelection?: (callback: (value: string) => void) => void,
+  historyCheckpointCreated: boolean | undefined = true,
+  editorType?: 'word' | 'slide',
+  pasteFailure = false,
+) {
+  const messages: Array<Record<string, unknown>> = [];
+  const commandResults: unknown[] = [];
+  let holdCallbacks = false;
+  const heldCallbacks: Array<() => void> = [];
+  const historyPoints: string[] = [];
+  const writeOrder: string[] = [];
+  let parentPort: {
+    onmessage: ((event: MessageEvent) => void) | null;
+    postMessage: (data: unknown) => void;
+  } | null = null;
+  let scheduledCapture: (() => void) | undefined;
+  let selectionChanged: (() => void) | undefined;
+  let pollSelection: (() => Promise<void>) | undefined;
+  const editorEvents = new Map<string, () => void>();
+  const status = { textContent: '' };
+  const range = {
+    GetCellsCount: () => spreadsheet?.values.flat().length ?? 1,
+    GetAddress: () => spreadsheet?.address ?? 'A1',
+    GetValue: () => spreadsheet?.values ?? [['value']],
+    GetFormula: () => spreadsheet?.formulas ?? [['']],
+    SetValue: jest.fn(() => {
+      historyPoints.push('write');
+      writeOrder.push('write');
+      return true;
+    }),
+  };
+  const plugin: Record<string, unknown> = {
+    info: {
+      editorType: spreadsheet ? 'cell' : (editorType ?? 'word'),
+      options: {
+        sessionId: 'session-1',
+        conversationId: 'conversation-1',
+        riverChatOrigin: 'https://chat.example.test',
+      },
+    },
+    executeMethod(method: string, _args: unknown[], callback: (value: unknown) => void) {
+      if (method === 'PasteText') writeOrder.push('write');
+      if (method === 'PasteText' && pasteFailure) {
+        callback(null);
+        return;
+      }
+      if (method === 'PasteText') {
+        callback(true);
+        return;
+      }
+      if (method === 'GetSelectedText' && readSelection) {
+        readSelection(callback);
+      } else {
+        callback(method === 'GetSelectedText' ? selection : (fileHtml ?? ''));
+      }
+    },
+    callCommand(
+      command: () => unknown,
+      _close: boolean,
+      _return: boolean,
+      callback: (value: unknown) => void,
+    ) {
+      try {
+        // ONLYOFFICE serializes callCommand functions into the editor's separate context.
+        const result = vm.runInNewContext(`(${command.toString()})()`, {
+          Api: api,
+          Asc: window.Asc,
+        });
+        commandResults.push(result);
+        if (holdCallbacks) heldCallbacks.push(() => callback(result));
+        else callback(result);
+      } catch (error) {
+        commandResults.push(String(error));
+        callback({ onlyoffice_id_error_message: String(error) });
+      }
+    },
+    attachEditorEvent(event: string, callback: () => void) {
+      editorEvents.set(event, callback);
+      if (event === 'onTargetPositionChanged') selectionChanged = callback;
+    },
+    detachEditorEvent() {},
+  };
+  const window: {
+    Asc: { plugin: Record<string, unknown>; scope: Record<string, unknown> };
+    top: {
+      postMessage: (
+        message: Record<string, unknown>,
+        origin?: string,
+        ports?: Array<{
+          onmessage: ((event: MessageEvent) => void) | null;
+          postMessage: (data: unknown) => void;
+          start: () => void;
+        }>,
+      ) => void;
+    };
+  } = {
+    Asc: { plugin, scope: {} },
+    top: {
+      postMessage(message, _origin, ports) {
+        messages.push(message);
+        if (message.type === 'LEAF_OFFICE_BRIDGE_CONNECT' && ports?.[0]) {
+          parentPort = ports[0];
+          parentPort.onmessage = (event) => {
+            messages.push(event.data as Record<string, unknown>);
+          };
+        }
+      },
+    },
+  };
+
+  class TestMessageChannel {
+    port1: {
+      onmessage: ((event: MessageEvent) => void) | null;
+      postMessage: (data: unknown) => void;
+      start: () => void;
+    } = {
+      onmessage: null,
+      postMessage: () => undefined,
+      start: () => undefined,
+    };
+    port2: {
+      onmessage: ((event: MessageEvent) => void) | null;
+      postMessage: (data: unknown) => void;
+      start: () => void;
+    } = {
+      onmessage: null,
+      postMessage: () => undefined,
+      start: () => undefined,
+    };
+    constructor() {
+      this.port1.postMessage = (data) => this.port2.onmessage?.({ data } as MessageEvent);
+      this.port2.postMessage = (data) => this.port1.onmessage?.({ data } as MessageEvent);
+    }
+  }
+
+  const checkpoint = jest.fn(() => {
+    historyPoints.push('checkpoint');
+    writeOrder.push('checkpoint');
+    return historyCheckpointCreated;
+  });
+  const api = {
+    CreateNewHistoryPoint: checkpoint,
+    GetDocument: () => ({ CreateNewHistoryPoint: checkpoint }),
+    GetPresentation: () => ({
+      CreateNewHistoryPoint: () => {
+        checkpoint();
+      },
+    }),
+    GetActiveSheet: () => ({ GetName: () => 'Costs' }),
+    GetSelection: () => range,
+  };
+
+  vm.runInNewContext(pluginSource, {
+    window,
+    Asc: window.Asc,
+    MessageChannel: TestMessageChannel,
+    document: { getElementById: () => status },
+    DOMParser,
+    Api: api,
+    clearTimeout: () => undefined,
+    clearInterval: () => undefined,
+    setInterval: (callback: () => Promise<void>) => {
+      pollSelection = callback;
+      return 1;
+    },
+    setTimeout: (callback: () => void) => {
+      scheduledCapture = callback;
+      return 1;
+    },
+  });
+  plugin.init = window.Asc.plugin.init;
+  const init = plugin.init;
+  if (typeof init !== 'function') throw new Error('ONLYOFFICE plugin init was not loaded');
+  init();
+
+  return {
+    messages,
+    commandResults,
+    status,
+    moveSelection() {
+      selectionChanged?.();
+    },
+    fireEditorEvent(event: string) {
+      const callback = editorEvents.get(event);
+      if (!callback) throw new Error(`Editor event not registered: ${event}`);
+      callback();
+    },
+    async poll() {
+      if (!pollSelection) throw new Error('Spreadsheet selection polling not started');
+      await pollSelection();
+    },
+    fireCapture() {
+      scheduledCapture?.();
+    },
+    async capture() {
+      scheduledCapture?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    },
+    async apply(command: Record<string, unknown>) {
+      if (!parentPort) throw new Error('ONLYOFFICE bridge did not connect');
+      return await new Promise<Record<string, unknown>>((resolve) => {
+        parentPort!.onmessage = (event) => resolve(event.data as Record<string, unknown>);
+        parentPort!.postMessage(command);
+      });
+    },
+    failCommandSynchronously() {
+      plugin.callCommand = () => {
+        throw new Error('editor unavailable');
+      };
+    },
+    holdCommands() {
+      holdCallbacks = true;
+    },
+    releaseCommand() {
+      heldCallbacks.shift()?.();
+    },
+    range,
+    historyPoints,
+    writeOrder,
+  };
+}
+
+describe('ONLYOFFICE editor plugin document context', () => {
+  it('waits for the selection read before dispatching an overlapping apply command', async () => {
+    const instance = createPlugin('', undefined, {
+      address: '$A$1:$B$2',
+      values: [
+        ['1', '2'],
+        ['3', '4'],
+      ],
+      formulas: [
+        ['', ''],
+        ['', ''],
+      ],
+    });
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+    instance.holdCommands();
+    const polling = instance.poll();
+    await Promise.resolve();
+    const before = instance.commandResults.length;
+    const applying = instance.apply({
+      type: 'apply',
+      requestId: 'queued',
+      target,
+      text: 'a\tb\nc\td',
+      cellValues: [
+        ['a', 'b'],
+        ['c', 'd'],
+      ],
+    });
+    await Promise.resolve();
+    expect(instance.commandResults).toHaveLength(before);
+    expect(instance.range.SetValue).not.toHaveBeenCalled();
+    instance.releaseCommand();
+    await polling;
+    await Promise.resolve();
+    expect(instance.range.SetValue).toHaveBeenCalledTimes(1);
+    instance.releaseCommand();
+    expect(await applying).toMatchObject({ requestId: 'queued', accepted: true });
+  });
+  it('reports exceptions raised inside the serialized spreadsheet command', async () => {
+    const instance = createPlugin('', undefined, {
+      address: '$A$1:$B$2',
+      values: [
+        ['1', '2'],
+        ['3', '4'],
+      ],
+      formulas: [
+        ['', ''],
+        ['', ''],
+      ],
+    });
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+    instance.range.SetValue.mockImplementation(() => {
+      throw new Error('editor failure');
+    });
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'failed-inner-command',
+      target,
+      text: 'a\tb\nc\td',
+      cellValues: [
+        ['a', 'b'],
+        ['c', 'd'],
+      ],
+    });
+    expect(result).toMatchObject({
+      requestId: 'failed-inner-command',
+      accepted: false,
+      code: 'EDITOR_WRITE_FAILED',
+    });
+  });
+  it('reports synchronous editor command failures instead of leaving the request pending', async () => {
+    const instance = createPlugin('', undefined, {
+      address: '$A$1:$B$2',
+      values: [
+        ['1', '2'],
+        ['3', '4'],
+      ],
+      formulas: [
+        ['', ''],
+        ['', ''],
+      ],
+    });
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+    instance.failCommandSynchronously();
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'failed-command',
+      target,
+      text: 'a\tb\nc\td',
+      cellValues: [
+        ['a', 'b'],
+        ['c', 'd'],
+      ],
+    });
+    expect(result).toMatchObject({
+      requestId: 'failed-command',
+      accepted: false,
+      code: 'EDITOR_WRITE_FAILED',
+    });
+    expect(instance.range.SetValue).not.toHaveBeenCalled();
+  });
+  it('preserves a multi-paragraph selection as the exact target and context', async () => {
+    const selectedText = 'First line\nSecond line\nThird line';
+    const instance = createPlugin(selectedText);
+
+    await instance.capture();
+
+    const message = instance.messages.find((item) => item.type === 'LEAF_OFFICE_SELECTION');
+    expect(message?.context).toContain(`Selected content:\n${selectedText}`);
+    expect(message?.selection).toMatchObject({ kind: 'word', selectedText });
+  });
+
+  it('attaches extracted document text when there is no highlighted selection', async () => {
+    const instance = createPlugin(
+      '',
+      '<html><head><style>.private{}</style></head><body><p>Current document text</p><script>ignored()</script></body></html>',
+    );
+
+    await instance.capture();
+
+    const selectionMessages = instance.messages.filter(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    );
+    expect(selectionMessages).toHaveLength(1);
+    expect(selectionMessages[0].context).toContain('Document content:\nCurrent document text');
+    expect(selectionMessages[0].context).not.toContain('ignored()');
+  });
+
+  it('does not publish a fake whole-document context when the read fails', async () => {
+    const instance = createPlugin('');
+
+    await instance.capture();
+
+    expect(
+      instance.messages.filter((message) => message.type === 'LEAF_OFFICE_SELECTION'),
+    ).toHaveLength(0);
+    expect(instance.status.textContent).toContain('will not include document context');
+  });
+
+  it('attaches spreadsheet cells using their absolute A1 addresses and formulas', async () => {
+    const instance = createPlugin('', undefined, {
+      address: '$C$7:$D$8',
+      values: [
+        ['120', '130'],
+        ['=SUM(C7:D7)', '250'],
+      ],
+      formulas: [
+        ['', ''],
+        ['=SUM(C7:D7)', ''],
+      ],
+    });
+
+    await instance.capture();
+
+    const selectionMessage = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    );
+    expect(selectionMessage).toBeDefined();
+    expect(selectionMessage?.context).toContain('Sheet: Costs');
+    expect(selectionMessage?.context).toContain('Range: $C$7:$D$8');
+    expect(selectionMessage?.context).toContain('C7: 120');
+    expect(selectionMessage?.context).toContain('D7: 130');
+    expect(selectionMessage?.context).toContain('C8: =SUM(C7:D7) (formula: =SUM(C7:D7))');
+    expect(selectionMessage?.context).toContain('D8: 250');
+  });
+
+  it.each(['onExternalMouseUp', 'onChangeCurrentSheet', 'onClick'])(
+    'refreshes the spreadsheet range after %s',
+    async (event) => {
+      const spreadsheet = { address: '$A$1', values: [['one']], formulas: [['']] };
+      const instance = createPlugin('', undefined, spreadsheet);
+      await instance.capture();
+      spreadsheet.address = '$A$2:$B$3';
+      spreadsheet.values = [
+        ['a', 'b'],
+        ['c', 'd'],
+      ];
+      spreadsheet.formulas = [
+        ['', ''],
+        ['', ''],
+      ];
+      instance.fireEditorEvent(event);
+      await instance.capture();
+      const selections = instance.messages.filter(
+        (message) => message.type === 'LEAF_OFFICE_SELECTION',
+      );
+      expect(selections.at(-1)?.selection).toMatchObject({ range: '$A$2:$B$3', cellCount: 4 });
+      expect(selections.at(-1)?.context).toContain('B3: d');
+    },
+  );
+
+  it('ignores a stale selection read that finishes after a newer selection', async () => {
+    const pendingReads: Array<(value: string) => void> = [];
+    const instance = createPlugin('', undefined, undefined, (callback) => {
+      pendingReads.push(callback);
+    });
+
+    instance.fireCapture();
+    instance.moveSelection();
+    instance.fireCapture();
+    expect(pendingReads).toHaveLength(2);
+
+    pendingReads[1]('Latest selection');
+    await Promise.resolve();
+    pendingReads[0]('Stale selection');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const selectionMessages = instance.messages.filter(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    );
+    expect(selectionMessages).toHaveLength(1);
+    expect(selectionMessages[0].context).toContain('Latest selection');
+    expect(selectionMessages[0].context).not.toContain('Stale selection');
+  });
+
+  it('invalidates the previous selection before reading a new one', async () => {
+    const spreadsheet = { address: '$A$1', values: [['one']], formulas: [['']] };
+    const instance = createPlugin('', undefined, spreadsheet);
+    await instance.capture();
+    instance.fireEditorEvent('onExternalMouseUp');
+    expect(instance.messages.at(-1)).toMatchObject({
+      type: 'LEAF_OFFICE_SELECTION_INVALIDATED',
+      sessionId: 'session-1',
+      conversationId: 'conversation-1',
+    });
+    spreadsheet.address = '$B$2';
+    await instance.capture();
+    expect(instance.messages.at(-1)?.selection).toMatchObject({ range: '$B$2' });
+  });
+
+  it('detects a changed multi-cell selection when the editor emits no selection event', async () => {
+    const spreadsheet = { address: '$A$1', values: [['one']], formulas: [['']] };
+    const instance = createPlugin('', undefined, spreadsheet);
+    await instance.capture();
+    const messagesBefore = instance.messages.length;
+    await instance.poll();
+    expect(instance.messages).toHaveLength(messagesBefore);
+    spreadsheet.address = '$B$3:$C$4';
+    spreadsheet.values = [
+      ['a', 'b'],
+      ['c', 'd'],
+    ];
+    spreadsheet.formulas = [
+      ['', ''],
+      ['', ''],
+    ];
+    await instance.poll();
+    expect(instance.messages.at(-1)?.type).toBe('LEAF_OFFICE_SELECTION_INVALIDATED');
+    await instance.capture();
+    expect(instance.messages.at(-1)?.selection).toMatchObject({ range: '$B$3:$C$4', cellCount: 4 });
+  });
+
+  it('applies an exact-shape multi-cell response only to the unchanged captured range', async () => {
+    const instance = createPlugin('', undefined, {
+      address: '$A$1:$B$2',
+      values: [
+        ['1', '2'],
+        ['3', '4'],
+      ],
+      formulas: [
+        ['', ''],
+        ['', ''],
+      ],
+    });
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'apply-1',
+      target,
+      text: '10\t20\n30\t40',
+      cellValues: [
+        ['10', '20'],
+        ['30', '40'],
+      ],
+    });
+
+    expect(result.code).toBe('APPLIED');
+    expect(result).toMatchObject({ type: 'apply-result', requestId: 'apply-1', accepted: true });
+    expect(instance.range.SetValue).toHaveBeenCalledWith([
+      ['10', '20'],
+      ['30', '40'],
+    ]);
+    expect(instance.historyPoints).toEqual(['write']);
+    expect(instance.writeOrder).toEqual(['write']);
+  });
+
+  it('uses the native paste action to replace selected document text', async () => {
+    const instance = createPlugin('Selected text');
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'apply-word',
+      target,
+      text: 'Updated text',
+    });
+
+    expect(result).toMatchObject({ accepted: true, code: 'APPLIED' });
+    expect(instance.writeOrder).toEqual(['write']);
+  });
+
+  it('refuses to replace text when the selection changed after the request', async () => {
+    let currentSelection = 'First line\nSecond line\nThird line';
+    const instance = createPlugin('', undefined, undefined, (callback) =>
+      callback(currentSelection),
+    );
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+    currentSelection = 'A different selection';
+
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'apply-stale-selection',
+      target,
+      text: 'Replacement',
+    });
+
+    expect(result).toMatchObject({ accepted: false, code: 'SELECTION_CHANGED' });
+    expect(instance.writeOrder).toEqual([]);
+  });
+
+  it('distinguishes a changed selection revision from changed text', async () => {
+    const instance = createPlugin('Selected text');
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+    instance.moveSelection();
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'apply-stale-revision',
+      target,
+      text: 'Replacement',
+    });
+    expect(result).toMatchObject({ accepted: false, code: 'SELECTION_REVISION_CHANGED' });
+    expect(instance.writeOrder).toEqual([]);
+  });
+
+  it('rejects a selection moved while the editor is reading the selected text', async () => {
+    let reads = 0;
+    let finishRead: ((value: string) => void) | undefined;
+    const instance = createPlugin('', undefined, undefined, (callback) => {
+      reads += 1;
+      if (reads === 1) callback('Selected text');
+      else finishRead = callback;
+    });
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+    const result = instance.apply({
+      type: 'apply',
+      requestId: 'apply-moving-selection',
+      target,
+      text: 'Replacement',
+    });
+    instance.moveSelection();
+    if (!finishRead) throw new Error('Expected editor selection read');
+    finishRead('Selected text');
+    expect(await result).toMatchObject({ accepted: false, code: 'SELECTION_REVISION_CHANGED' });
+    expect(instance.writeOrder).toEqual([]);
+  });
+
+  it('reports a failed editor paste rather than claiming the document was changed', async () => {
+    const instance = createPlugin(
+      'Selected text',
+      undefined,
+      undefined,
+      undefined,
+      true,
+      'word',
+      true,
+    );
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'apply-failed',
+      target,
+      text: 'Replacement',
+    });
+
+    expect(result).toMatchObject({ accepted: false, code: 'EDITOR_WRITE_FAILED' });
+  });
+
+  it('accepts the presentation history checkpoint API, which returns no value', async () => {
+    const instance = createPlugin(
+      'Selected slide text',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'slide',
+    );
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'apply-slide',
+      target,
+      text: 'Updated slide text',
+    });
+
+    expect(result).toMatchObject({ accepted: true, code: 'APPLIED' });
+    expect(instance.writeOrder).toEqual(['checkpoint', 'write']);
+  });
+
+  it('uses the editor paste history for document text without a separate checkpoint', async () => {
+    const instance = createPlugin('Selected text', undefined, undefined, undefined, false, 'word');
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'apply-word-checkpoint-failure',
+      target,
+      text: 'Replacement',
+    });
+
+    expect(result).toMatchObject({ accepted: true, code: 'APPLIED' });
+    expect(instance.writeOrder).toEqual(['write']);
+  });
+
+  it('writes a spreadsheet without requiring a separate native history checkpoint', async () => {
+    const instance = createPlugin(
+      '',
+      undefined,
+      { address: '$A$1', values: [['1']], formulas: [['']] },
+      undefined,
+      false,
+    );
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'apply-checkpoint-failure',
+      target,
+      text: '10',
+    });
+
+    expect(result).toMatchObject({
+      type: 'apply-result',
+      requestId: 'apply-checkpoint-failure',
+      accepted: true,
+      code: 'APPLIED',
+    });
+    expect(instance.range.SetValue).toHaveBeenCalledWith('10');
+    expect(instance.historyPoints).toEqual(['write']);
+  });
+
+  it.each([1, 2])('reports an editor refusal for a %s-cell selection', async (count) => {
+    const instance = createPlugin('', undefined, {
+      address: count === 1 ? '$A$1' : '$A$1:$B$1',
+      values: [Array.from({ length: count }, (_, index) => String(index))],
+      formulas: [Array.from({ length: count }, () => '')],
+    });
+    instance.range.SetValue.mockReturnValue(false);
+    await instance.capture();
+    const target = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    )?.selection;
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'refused-write',
+      target,
+      text: count === 1 ? '10' : '10\t20',
+      ...(count === 2 ? { cellValues: [['10', '20']] } : {}),
+    });
+    expect(instance.range.SetValue).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ accepted: false, code: 'EDITOR_WRITE_FAILED' });
+  });
+});

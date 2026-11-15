@@ -16,6 +16,7 @@ import type { MCPAppOperationContext, MCPAppValidationContext } from './apps';
 import type { ScheduledMCPBearerInvocation } from '~/schedules/bearer';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import type { AuthIdentityContext } from '~/utils/identity';
+import type { CapabilityBinding } from './capabilityHub';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { FlowStateManager } from '~/flow/manager';
 import type { MCPOAuthTokens } from './oauth';
@@ -61,6 +62,7 @@ import {
   type MCPAppRuntimeTarget,
 } from './apps/binding';
 import { getMCPAppToolsPublicationGeneration, getMCPToolsChangedGeneration } from './toolsChanged';
+import { assertCapabilityBindingSource, createCapabilitySourceIdentity } from './capabilityHub';
 import { mcpOptionsContainGraphTokenPlaceholder, preProcessGraphTokens } from '~/utils/graph';
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from './openid';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
@@ -70,6 +72,7 @@ import { ScheduledMCPPolicyError } from '~/schedules/authorization/policy';
 import { formatToolContent, selectResolvedAppResource } from './parsers';
 import { MCPServersInitializer } from './registry/MCPServersInitializer';
 import { OboTokenResolutionError, resolveOboToken } from '~/mcp/oauth';
+import { isCapabilityHubBrowserConfig } from './capabilityHubRuntime';
 import { MCPServerCatalogRecoveryTracker } from './catalog/recovery';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { getToolUiResourceUri, isToolHiddenFromApp } from './apps';
@@ -496,7 +499,8 @@ export class MCPManager extends UserConnectionManager {
     if (
       connectionTarget &&
       userId &&
-      (connectionTarget.connectionOwner === 'principal' ||
+      (args.ephemeralConnection === true ||
+        connectionTarget.connectionOwner === 'principal' ||
         requiresUserScopedConnection(connectionTarget.serverConfig) ||
         capabilityProfile === MCP_APPS_CAPABILITY_PROFILE)
     ) {
@@ -530,6 +534,63 @@ export class MCPManager extends UserConnectionManager {
       ErrorCode.InvalidRequest,
       `No connection found for server ${args.serverName}`,
     );
+  }
+
+  /**
+   * Initialize a run-owned Browser transport after Hub discovery and authorization.
+   * The revision must come from the trusted runtime resolver, not the request or binding.
+   */
+  public async initializeBrowserTransport({
+    serverName,
+    serverConfig,
+    sourceRevision,
+    binding,
+    user,
+    browserTransport,
+    signal,
+    mcpApps,
+  }: {
+    serverName: string;
+    serverConfig: t.ParsedServerConfig;
+    sourceRevision: string;
+    binding: CapabilityBinding;
+    user: IUser;
+    browserTransport: {
+      connections: t.RequestScopedMCPConnectionStore;
+      resolveRequestHeaders: t.MCPRequestHeaderResolver;
+    };
+    signal: AbortSignal;
+    mcpApps?: TMCPAppsPolicy;
+  }): Promise<void> {
+    if (
+      !user?.id ||
+      typeof sourceRevision !== 'string' ||
+      !sourceRevision.trim() ||
+      !binding ||
+      !isCapabilityHubBrowserConfig(serverConfig) ||
+      browserTransport.resolveRequestHeaders.authorizeDelete !== true ||
+      typeof browserTransport.resolveRequestHeaders.claimConnection !== 'function'
+    ) {
+      throw new Error('CAPABILITY_NOT_REGISTERED');
+    }
+    assertCapabilityBindingSource(
+      binding,
+      createCapabilitySourceIdentity({
+        serverName,
+        config: serverConfig,
+        sourceRevision,
+      }),
+    );
+    await this.getConnection({
+      serverName,
+      serverConfig,
+      user,
+      ephemeralConnection: true,
+      requestScopedConnections: browserTransport.connections,
+      resolveRequestHeaders: browserTransport.resolveRequestHeaders,
+      capabilityProfile: resolveMCPClientCapabilityProfile(mcpApps),
+      signal,
+    });
   }
 
   /** Checks out a connection together with the exact target used to create or reuse it. */
@@ -1454,9 +1515,17 @@ Please follow these instructions when using tools from the respective MCP server
     onOAuthCredentialsChanging,
     mcpApps,
     scheduledMCPInvocation,
+    capabilityGrant,
+    browserTransport,
   }: {
     scheduledBearerInvocation?: ScheduledMCPBearerInvocation;
     scheduledMCPInvocation?: ScheduledMCPInvocation;
+    /** One-use, server-issued grant for a single Browser MCP dispatch. */
+    capabilityGrant?: string;
+    browserTransport?: {
+      connections: t.RequestScopedMCPConnectionStore;
+      resolveRequestHeaders: t.MCPRequestHeaderResolver;
+    };
     user?: IUser;
     serverName: string;
     /** Pre-resolved config from tool creation context — avoids readThrough TTL and cross-tenant issues */
@@ -1482,7 +1551,20 @@ Please follow these instructions when using tools from the respective MCP server
     onOAuthCredentialsChanging?: t.UserConnectionContext['onOAuthCredentialsChanging'];
     mcpApps?: TMCPAppsPolicy;
   }): Promise<t.FormattedToolResponse> {
+    if (
+      capabilityGrant != null &&
+      (typeof capabilityGrant !== 'string' ||
+        capabilityGrant.trim() !== capabilityGrant ||
+        capabilityGrant.length === 0 ||
+        capabilityGrant.length > 16_384)
+    ) {
+      throw new Error('CAPABILITY_GRANT_INVALID');
+    }
+    if (browserTransport && scheduledBearerInvocation) {
+      throw new Error('MCP_TRANSPORT_AUTH_CONFLICT');
+    }
     if (scheduledBearerInvocation) requestScopedConnections = scheduledBearerInvocation.context;
+    if (browserTransport) requestScopedConnections = browserTransport.connections;
     const userId = user?.id;
     const enforceSchedule =
       scheduledMCPInvocation != null && scheduledMCPInvocation.enrolled !== false;
@@ -1556,6 +1638,10 @@ Please follow these instructions when using tools from the respective MCP server
             customUserVars,
             requestBody,
             requestScopedConnections,
+            ...(browserTransport && {
+              ephemeralConnection: true,
+              resolveRequestHeaders: browserTransport.resolveRequestHeaders,
+            }),
             serverConfig: providedConfig,
             directBearerRecoveryState,
             capabilityProfile,
@@ -1614,7 +1700,8 @@ Please follow these instructions when using tools from the respective MCP server
           );
         }
         const isDbSourced = isUserSourced(rawConfig);
-        const ephemeralConnection = !!userId && requiresEphemeralUserConnection(rawConfig);
+        const ephemeralConnection =
+          !!userId && (browserTransport != null || requiresEphemeralUserConnection(rawConfig));
         disposeAfterCall = ephemeralConnection && !requestScopedConnections;
 
         /** Plugin-authored placeholders must not resolve against the user's Graph token. */
@@ -1951,6 +2038,7 @@ Please follow these instructions when using tools from the respective MCP server
                 },
               ),
             isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery,
+            capabilityGrant != null ? { 'X-Capability-Grant': capabilityGrant } : undefined,
           );
         };
 

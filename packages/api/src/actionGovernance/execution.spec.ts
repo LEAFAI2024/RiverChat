@@ -67,6 +67,8 @@ function setup() {
     },
     policies: { getActionPoliciesForScopes: jest.fn(async () => [policy]) },
     score: jest.fn(async () => undefined),
+    reviewMode: async () => 'risk_policy',
+    lockReviewMode: async () => 'risk_policy',
     now: () => '2026-10-25T00:01:00.000Z',
   };
   return { dependencies, execution: new WhatsAppActionExecution(dependencies), events, policy };

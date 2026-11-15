@@ -2,7 +2,6 @@ import type { Types } from 'mongoose';
 
 export type ObjectId = Types.ObjectId;
 export * from './app';
-export * from './social';
 export * from './cache';
 export * from './compaction';
 export * from './user';

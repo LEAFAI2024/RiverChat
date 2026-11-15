@@ -70,6 +70,12 @@ function isPreview(source: string | null, platform: string | null): boolean {
   );
 }
 
+function isSmokeTest(source: string | null, platform: string | null): boolean {
+  return [source, platform].some(
+    (value) => value?.normalize('NFKC').trim().toLowerCase() === 'smoke-test',
+  );
+}
+
 export interface CompanyFormSyncStatus {
   lastAttemptStatus: 'running' | 'completed' | 'partial' | 'failed' | null;
   lastAttemptAt: string | null;
@@ -768,6 +774,8 @@ export class LeafCompanyFormSync {
           !isPreview(submission.source, submission.platform)) ||
         (submission.recordStatus !== 'preview' &&
           isPreview(submission.source, submission.platform)) ||
+        (isSmokeTest(submission.source, submission.platform) &&
+          !['unverified', 'archived'].includes(submission.recordStatus)) ||
         (submission.recordStatus !== 'archived' &&
           submission.recordStatus !== 'unverified' &&
           submission.archivedAt !== null) ||

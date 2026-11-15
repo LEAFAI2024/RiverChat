@@ -5,12 +5,20 @@ import {
   createOnlyOfficeSession,
   getOnlyOfficeEditedCopies,
   getOnlyOfficeSession,
+  saveOnlyOfficeSession,
 } from 'librechat-data-provider';
 
 export function useCreateOnlyOfficeSession() {
   return useMutation({
     mutationKey: [MutationKeys.createOnlyOfficeSession],
     mutationFn: createOnlyOfficeSession,
+  });
+}
+
+export function useSaveOnlyOfficeSession() {
+  return useMutation({
+    mutationKey: [MutationKeys.saveOnlyOfficeSession],
+    mutationFn: saveOnlyOfficeSession,
   });
 }
 

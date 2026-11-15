@@ -1,16 +1,9 @@
-import { Schema } from 'mongoose';
 import type * as t from '~/types/session';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { signPayload, hashToken } from '~/crypto';
 import logger from '~/config/winston';
 
 type UpdateExpirationOptions = { expiresIn?: number };
-
-const leafBindingIndexSchema = new Schema({}, { autoCreate: false, autoIndex: false });
-leafBindingIndexSchema.index(
-  { leafSessionHash: 1 },
-  { unique: true, partialFilterExpression: { leafSessionHash: { $type: 'string' } } },
-);
 
 export class SessionError extends Error {
   public code: string;
@@ -62,7 +55,6 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
   ) => Promise<{ deletedCount?: number }>;
 } {
   let sessionIndexesPromise: Promise<void> | null = null;
-  let leafBindingIndexPromise: Promise<void> | null = null;
 
   function ensureSessionIndexes(): Promise<void> {
     if (!sessionIndexesPromise) {
@@ -72,26 +64,6 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
       });
     }
     return sessionIndexesPromise;
-  }
-
-  /** Build only when Social binding is used; ordinary login retains its existing index path. */
-  function ensureLeafBindingIndex(): Promise<void> {
-    if (!leafBindingIndexPromise) {
-      // The secondary model only builds an index; all session data access stays on Session.
-      const sessionCollection = mongoose.models.Session.collection;
-      const indexModel =
-        mongoose.models.SocialLeafSessionBindingIndex ||
-        mongoose.model(
-          'SocialLeafSessionBindingIndex',
-          leafBindingIndexSchema,
-          sessionCollection.name,
-        );
-      leafBindingIndexPromise = createIndexesWithRetry(indexModel).catch((error) => {
-        leafBindingIndexPromise = null;
-        throw error;
-      });
-    }
-    return leafBindingIndexPromise;
   }
 
   /** Only call with the exact native session issued by the same trusted login. */
@@ -108,7 +80,6 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
       throw new SessionError('Invalid binding identity', 'INVALID_SESSION_BINDING');
     }
     await ensureSessionIndexes();
-    await ensureLeafBindingIndex();
     try {
       const result = await mongoose.models.Session.updateOne(
         {
@@ -141,7 +112,6 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
       throw new SessionError('Invalid binding identity', 'INVALID_SESSION_BINDING');
     }
     await ensureSessionIndexes();
-    await ensureLeafBindingIndex();
     const found = await mongoose.models.Session.exists({
       user: input.userId,
       leafSessionHash: input.leafSessionHash,

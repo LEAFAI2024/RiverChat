@@ -1,13 +1,17 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { Provider as JotaiProvider, createStore } from 'jotai';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { Agents } from 'librechat-data-provider';
+import {
+  pendingApprovalActionFamily,
+  approvalPanelOpenFamily,
+  whatsappReviewActionFamily,
+} from '../state';
+import ApprovalProvider, { useApprovalContext } from '../../Messages/Content/ApprovalContext';
 import { PendingToolApprovalButton, PendingToolApprovalPanel } from '../Review';
 import { composerOverlayCountFamily } from '~/components/Chat/Input/overlay';
-import ApprovalProvider from '../../Messages/Content/ApprovalContext';
 import { InteractionHost } from '~/components/InteractionHost';
-import { pendingApprovalActionFamily } from '../state';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string | number, string | number>) => {
@@ -39,6 +43,27 @@ jest.mock('~/hooks', () => ({
       com_ui_whatsapp_send_all: 'Approve and send all included messages',
       com_ui_whatsapp_cancel_all: 'Cancel all messages',
       com_ui_whatsapp_exclude_draft: 'Exclude this message from sending',
+      com_ui_email_view_draft: 'View email draft',
+      com_ui_email_open_approval_draft: 'View email draft',
+      com_ui_email_draft_ready: "I've prepared your email draft.",
+      com_ui_email_awaiting_approval: 'Awaiting your approval',
+      com_ui_email_review_unavailable: 'This email draft is no longer available.',
+      com_ui_email_draft: 'Email draft',
+      com_ui_email_crs_score: `CRS score: ${values?.score}`,
+      com_ui_email_crs_original_score: `Original email CRS score: ${values?.score}`,
+      com_ui_email_draft_to: 'To',
+      com_ui_email_draft_cc: 'Cc',
+      com_ui_email_draft_bcc: 'Bcc',
+      com_ui_email_draft_subject: 'Subject',
+      com_ui_email_draft_body: 'Message',
+      com_ui_email_edit_message: 'Edit message',
+      com_ui_email_discard_edit: 'Discard edits',
+      com_ui_email_cancel_message: 'Cancel message',
+      com_ui_email_send_message: 'Send message',
+      com_ui_email_draft_unavailable: "This email draft can't be displayed. Cancel the message.",
+      com_ui_email_invalid_draft:
+        'Check the email addresses, subject, and message, then try again.',
+      com_ui_email_attachments_included: `${values?.[0]} attachment(s) are included and can't be reviewed here.`,
     };
     return labels[key] ?? key;
   },
@@ -94,7 +119,10 @@ const pendingAction: Agents.PendingAction = {
   },
 };
 
-function renderWhatsAppRequests(requests: Agents.ToolApprovalInterruptPayload['action_requests']) {
+function renderWhatsAppRequests(
+  requests: Agents.ToolApprovalInterruptPayload['action_requests'],
+  observer?: React.ReactNode,
+) {
   const action: Agents.PendingAction = {
     ...pendingAction,
     payload: {
@@ -116,12 +144,29 @@ function renderWhatsAppRequests(requests: Agents.ToolApprovalInterruptPayload['a
           <ApprovalProvider pendingAction={action}>
             <PendingToolApprovalPanel conversationId="conversation-1" />
             <PendingToolApprovalButton conversationId="conversation-1" />
+            {observer}
           </ApprovalProvider>
         </InteractionHost>
       </JotaiProvider>
     </RecoilRoot>,
   );
   return { store, action };
+}
+
+function openWhatsAppFromThread(store: ReturnType<typeof createStore>, actionId: string) {
+  act(() => {
+    store.set(whatsappReviewActionFamily('conversation-1'), actionId);
+    store.set(approvalPanelOpenFamily('conversation-1'), true);
+  });
+}
+
+function DecisionObserver({ actionId, toolCallId }: { actionId: string; toolCallId: string }) {
+  const { getDecision } = useApprovalContext();
+  return (
+    <output data-testid="email-decision">
+      {JSON.stringify(getDecision(actionId, toolCallId))}
+    </output>
+  );
 }
 
 const whatsappRequest = {
@@ -131,6 +176,142 @@ const whatsappRequest = {
 };
 
 describe('PendingToolApproval', () => {
+  test('shows the supplied email icon and full email, keeps it editable, and sends only after approval', async () => {
+    const body = Array.from(
+      { length: 700 },
+      (_, index) => `Full email paragraph ${index + 1}`,
+    ).join('\n');
+    const action: Agents.PendingAction = {
+      ...pendingAction,
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            name: 'leaf_private_email_send',
+            tool_call_id: 'call-email',
+            description: 'CRS score 9 · review threshold 16 · CRS_MANDATORY_APPROVAL',
+            arguments: {
+              action: 'send',
+              to: ['recipient@example.test'],
+              cc: [],
+              bcc: [],
+              subject: 'A long email',
+              text: body,
+              attachments: [],
+            },
+          },
+        ],
+        review_configs: [
+          {
+            action_name: 'leaf_private_email_send',
+            tool_call_id: 'call-email',
+            allowed_decisions: ['approve', 'reject', 'edit'],
+          },
+        ],
+      },
+    };
+    const store = createStore();
+    store.set(pendingApprovalActionFamily('conversation-1'), action);
+    render(
+      <RecoilRoot>
+        <JotaiProvider store={store}>
+          <InteractionHost>
+            <ApprovalProvider pendingAction={action}>
+              <PendingToolApprovalPanel conversationId="conversation-1" />
+              <PendingToolApprovalButton conversationId="conversation-1" />
+              <DecisionObserver actionId="action-1" toolCallId="call-email" />
+            </ApprovalProvider>
+          </InteractionHost>
+        </JotaiProvider>
+      </RecoilRoot>,
+    );
+
+    const panel = await screen.findByRole('dialog', { name: 'Email draft' });
+    const entry = screen.getByRole('button', { name: /View email draft/ });
+    expect(entry.querySelector('img')).toHaveAttribute('src', '/assets/email-approval-icon.png');
+    expect(entry).toHaveClass('w-fit', 'text-link');
+    expect(entry).not.toHaveClass('w-full', 'bg-button-primary');
+    expect(entry).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(screen.getByText('Awaiting your approval')).toBeVisible();
+    expect(within(panel).getAllByText('recipient@example.test')).toHaveLength(2);
+    expect(within(panel).getByText('A long email')).toBeVisible();
+    expect(within(panel).getByText('CRS score: 9')).toBeVisible();
+    expect(
+      within(panel).getByText('Full email paragraph 700', { exact: false }),
+    ).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'Cancel message' })).toBeEnabled();
+    expect(within(panel).getByRole('button', { name: 'Send message' })).toBeEnabled();
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit message' }));
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'To' }), {
+      target: { value: 'final@example.test' },
+    });
+    expect(within(panel).getByText('Original email CRS score: 9')).toBeVisible();
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Subject' }), {
+      target: { value: 'Final subject' },
+    });
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Message' }), {
+      target: { value: 'Final message' },
+    });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Send message' }));
+    expect(screen.getByTestId('email-decision')).toHaveTextContent('"decision":"edit"');
+    expect(screen.getByTestId('email-decision')).toHaveTextContent('"to":["final@example.test"]');
+    expect(screen.getByTestId('email-decision')).toHaveTextContent('"subject":"Final subject"');
+    expect(screen.getByTestId('email-decision')).toHaveTextContent('"text":"Final message"');
+  });
+
+  test('does not enable sending when the email draft cannot be parsed', async () => {
+    const action: Agents.PendingAction = {
+      ...pendingAction,
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            name: 'leaf_private_email_send',
+            tool_call_id: 'call-email',
+            arguments: {
+              action: 'send',
+              to: [],
+              cc: [],
+              bcc: [],
+              subject: 'Missing recipient',
+              text: '',
+              attachments: [],
+            },
+          },
+        ],
+        review_configs: [
+          {
+            action_name: 'leaf_private_email_send',
+            tool_call_id: 'call-email',
+            allowed_decisions: ['approve', 'reject', 'edit'],
+          },
+        ],
+      },
+    };
+    const store = createStore();
+    store.set(pendingApprovalActionFamily('conversation-1'), action);
+    render(
+      <RecoilRoot>
+        <JotaiProvider store={store}>
+          <InteractionHost>
+            <ApprovalProvider pendingAction={action}>
+              <PendingToolApprovalPanel conversationId="conversation-1" />
+              <PendingToolApprovalButton conversationId="conversation-1" />
+            </ApprovalProvider>
+          </InteractionHost>
+        </JotaiProvider>
+      </RecoilRoot>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /View email draft/ }));
+    const panel = await screen.findByRole('dialog', { name: 'Email draft' });
+    expect(within(panel).getByRole('alert')).toHaveTextContent(
+      "This email draft can't be displayed.",
+    );
+    expect(within(panel).getByRole('button', { name: 'Send message' })).toBeDisabled();
+    expect(within(panel).getByRole('button', { name: 'Cancel message' })).toBeEnabled();
+  });
+
   test('allows rejection of unreadable WhatsApp arguments without enabling approval', () => {
     renderWhatsAppRequests([
       { ...whatsappRequest, arguments: { chatId: '60164154938@s.whatsapp.net' } },
@@ -141,7 +322,7 @@ describe('PendingToolApproval', () => {
   });
 
   test('keeps multi-message approval closed and offers an explicit complete-batch send', () => {
-    renderWhatsAppRequests([
+    const { store, action } = renderWhatsAppRequests([
       whatsappRequest,
       {
         ...whatsappRequest,
@@ -150,7 +331,7 @@ describe('PendingToolApproval', () => {
       },
     ]);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /View WhatsApp draft/ }));
+    openWhatsAppFromThread(store, action.actionId);
     expect(screen.getByText('+60123456789')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument();
@@ -162,7 +343,7 @@ describe('PendingToolApproval', () => {
     ).toBeEnabled();
   });
 
-  test('keeps WhatsApp drafts closed until clicked and preserves exact edits across popup close', () => {
+  test('opens WhatsApp drafts from the thread and preserves exact edits across popup close', () => {
     const whatsappAction: Agents.PendingAction = {
       ...pendingAction,
       payload: {
@@ -204,7 +385,7 @@ describe('PendingToolApproval', () => {
     );
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(store.get(composerOverlayCountFamily('conversation-1'))).toBe(0);
-    fireEvent.click(screen.getByRole('button', { name: /View WhatsApp draft/ }));
+    openWhatsAppFromThread(store, whatsappAction.actionId);
     expect(screen.getByRole('dialog', { name: 'Review WhatsApp message' })).toBeInTheDocument();
     expect(screen.getByText('+60164154938')).toBeInTheDocument();
     expect(
@@ -220,7 +401,7 @@ describe('PendingToolApproval', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(store.get(pendingApprovalActionFamily('conversation-1'))).toEqual(whatsappAction);
-    fireEvent.click(screen.getByRole('button', { name: /View WhatsApp draft/ }));
+    openWhatsAppFromThread(store, whatsappAction.actionId);
     expect(screen.getByRole('textbox', { name: 'Message text' })).toHaveValue(
       '  Human final text\nunchanged whitespace  ',
     );
@@ -291,38 +472,50 @@ describe('PendingToolApproval', () => {
   });
 });
 
-test('opens a pending email with the supplied icon and enables valid draft edits', async () => {
+test('shows the actual risk status in a mixed email batch and disallows malformed approval', () => {
   renderWhatsAppRequests([
     {
       name: 'leaf_private_email_send',
-      tool_call_id: 'email-draft',
-      arguments: {
-        action: 'send',
+      tool_call_id: 'email-valid',
+      description: 'CRS could not score this email · CRS_POLICY_REQUIRED',
+      arguments: JSON.stringify({
         to: ['customer@example.test'],
         cc: [],
         bcc: [],
-        subject: 'Synthetic email',
-        text: 'Original message',
-        attachments: [{ fileId: 'file-1', version: '1' }],
-      },
+        subject: 'Quotation',
+        text: 'Exact body',
+        attachments: [],
+      }),
     },
+    { name: 'leaf_private_email_send', tool_call_id: 'email-invalid', arguments: '{malformed' },
   ]);
-  const entry = screen.getByRole('button', { name: 'com_ui_email_view_draft' });
-  expect(entry).toHaveClass('w-fit');
-  expect(entry.querySelector('img')).toHaveAttribute('src', '/assets/email-approval-icon.png');
-  expect(await screen.findByRole('dialog', { name: 'com_ui_email_draft' })).toBeVisible();
-  expect(screen.getByText('Original message')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'com_ui_email_cancel_message' })).toBeEnabled();
-  expect(screen.getByRole('button', { name: 'com_ui_email_send_message' })).toBeEnabled();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_edit_message' }));
-  const body = screen.getByRole('textbox', { name: 'com_ui_email_draft_body' });
-  fireEvent.change(body, { target: { value: '' } });
-  expect(screen.getByRole('button', { name: 'com_ui_email_send_message' })).toBeEnabled();
-  const recipient = screen.getByRole('textbox', { name: 'com_ui_email_draft_to' });
-  fireEvent.change(recipient, { target: { value: '' } });
-  expect(screen.getByRole('button', { name: 'com_ui_email_send_message' })).toBeDisabled();
-  fireEvent.change(recipient, { target: { value: 'customer@example.test' } });
-  expect(screen.getByRole('button', { name: 'com_ui_email_send_message' })).toBeEnabled();
-  fireEvent.change(body, { target: { value: 'Edited message' } });
-  expect(screen.getByRole('button', { name: 'com_ui_email_send_message' })).toBeEnabled();
+  expect(screen.getByText('Exact body')).toBeVisible();
+  expect(screen.getByText('com_ui_email_crs_unscorable')).toBeVisible();
+  expect(screen.queryByText(/CRS_POLICY_REQUIRED/)).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_preview_failed');
+  expect(screen.getAllByRole('button', { name: 'Approve' })).toHaveLength(1);
+});
+
+test('cancels an unscorable email with a rejection decision', () => {
+  renderWhatsAppRequests(
+    [
+      {
+        name: 'leaf_private_email_send',
+        tool_call_id: 'email-cancel',
+        description: 'CRS could not score this email · CRS_POLICY_REQUIRED',
+        arguments: {
+          action: 'send',
+          to: ['customer@example.test'],
+          cc: [],
+          bcc: [],
+          subject: 'Test',
+          text: 'Test',
+          attachments: [],
+        },
+      },
+    ],
+    <DecisionObserver actionId="action-1" toolCallId="email-cancel" />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel message' }));
+  expect(screen.getByTestId('email-decision')).toHaveTextContent('reject');
 });

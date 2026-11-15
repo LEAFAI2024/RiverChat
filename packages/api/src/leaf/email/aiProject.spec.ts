@@ -169,6 +169,20 @@ it('authorizes a no-chat-folder private conversation only through its unchanged 
   await expect(f.check(privateActor)).resolves.toBe(false);
 });
 
+it.each([
+  ['missing binding', null],
+  ['all-group with only one group', { type: 'all-group', state: 'READY', groupIds: ['764'] }],
+  ['revoked single group', { type: 'single', state: 'REVOKED', groupIds: ['764'] }],
+])(
+  'does not infer personal Email authorization from no chat folder and %s',
+  async (_case, room) => {
+    const f = setup();
+    f.get.mockResolvedValue(room);
+    await expect(f.check({ ...actor, projectId: null })).resolves.toBe(false);
+    expect(f.verifyUserGroupAccess).not.toHaveBeenCalled();
+  },
+);
+
 it.each(['same', 'different', 'missing', 'revoked', 'selection-changed'])(
   'admits first-turn only against its captured PMS conversation Group: %s',
   async (state) => {

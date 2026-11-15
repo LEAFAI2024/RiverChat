@@ -32,6 +32,32 @@ describe('private mailbox repository', () => {
     await model.deleteMany({});
   });
 
+  it('persists the review choice only for the owner and connected mailbox', async () => {
+    const id = new mongoose.Types.ObjectId().toString();
+    const other = { ...owner, userId: 'other' };
+    await tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, async () => {
+      await methods.create(owner, {
+        id,
+        emailAddress: 'owner@example.com',
+        authMode: 'password',
+        sealedCredential: ciphertext,
+      });
+      expect(await methods.readReviewMode(owner, id)).toBe('risk_policy');
+      expect(await methods.writeReviewMode(owner, id, 'manual_review')).toBe(true);
+      expect(await methods.readReviewMode(owner, id)).toBe('manual_review');
+      expect((await methods.find(owner, id))?.revision).toBe(1);
+    });
+    await tenantStorage.run({ tenantId: other.tenantId, userId: other.userId }, async () => {
+      expect(await methods.readReviewMode(other, id)).toBeNull();
+      expect(await methods.writeReviewMode(other, id, 'risk_policy')).toBe(false);
+    });
+    await tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, async () => {
+      expect(await methods.readReviewMode(owner, id)).toBe('manual_review');
+      expect(await methods.writeReviewMode(owner, id, 'risk_policy')).toBe(true);
+      expect(await methods.readReviewMode(owner, id)).toBe('risk_policy');
+    });
+  });
+
   it('stores only sealed credentials and never includes them in mailbox identity', async () => {
     const id = new mongoose.Types.ObjectId().toString();
     const created = await tenantStorage.run(

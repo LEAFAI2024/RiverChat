@@ -57,8 +57,11 @@ const reasonKeys: Record<string, TranslationKeys> = {
   CRS_SCORE_OVERFLOW: 'com_ui_action_log_reason_score',
   CRS_SCOPE_REQUIRED: 'com_ui_action_log_reason_scope',
   CRS_MANDATORY_APPROVAL: 'com_ui_action_log_reason_approval',
+  CRS_FINANCIAL_CONTENT_APPROVAL: 'com_ui_whatsapp_crs_reason_financial_content',
+  CRS_CLASSIFICATION_UNKNOWN: 'com_ui_whatsapp_crs_reason_classification_unknown',
   CRS_FINANCIAL_APPROVAL_REQUIRED: 'com_ui_action_log_reason_financial',
   CRS_SCORE_ABOVE_THRESHOLD: 'com_ui_action_log_reason_threshold',
+  CRS_USER_REVIEW_SELECTED: 'com_ui_whatsapp_crs_reason_user_review',
   CRS_AUTOMATION_DISABLED: 'com_ui_action_log_reason_disabled',
   CRS_AUTO_EXECUTION_ALLOWED: 'com_ui_action_log_reason_allowed',
 };
@@ -184,13 +187,9 @@ function ActionEvent({ item }: { item: ActionLogItem }) {
           </div>
         )}
       </dl>
-      {whatsappSend && sent && (
+      {whatsappSend && sent && delivery === 'delivered' && (
         <p className="text-text-secondary text-sm">
-          {localize(
-            delivery === 'delivered'
-              ? 'com_ui_action_log_delivery_delivered'
-              : 'com_ui_action_log_delivery_unconfirmed',
-          )}
+          {localize('com_ui_action_log_delivery_delivered')}
         </p>
       )}
       {item.sourceKind === 'message' && item.conversationId && (
@@ -215,9 +214,6 @@ export default function ActionLog({ userId }: { userId: string | undefined }) {
   return (
     <section aria-label={localize('com_ui_action_log_title')} className="min-w-0 space-y-3">
       <p className="text-text-secondary text-sm">{localize('com_ui_action_log_description')}</p>
-      <p className="text-text-secondary text-sm">
-        {localize('com_ui_action_log_reporting_notice')}
-      </p>
       <Button
         type="button"
         variant="outline"

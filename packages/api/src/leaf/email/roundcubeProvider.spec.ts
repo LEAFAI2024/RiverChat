@@ -1,8 +1,10 @@
 import {
   createRoundcubePrivateDraftProvider,
+  createRoundcubePrivateDraftSourceProvider,
   createRoundcubePrivateReadProvider,
 } from './roundcubeProvider';
 import { createRoundcubeReadTransport } from './readTransport';
+import * as cookieModule from './cookie';
 
 const identity = {
   username: 'owner@example.test',
@@ -74,13 +76,142 @@ function setup(providerIdentity = identity) {
   return { deps, read: createRoundcubePrivateReadProvider(deps) };
 }
 
+it('binds draft source reads to the logged-in Roundcube principal and rechecks owner authorization', async () => {
+  const { deps } = setup();
+  const readSession = jest.fn().mockResolvedValue(Buffer.from('synthetic draft'));
+  const authorize = jest.fn().mockResolvedValue(true);
+  const read = createRoundcubePrivateDraftSourceProvider({ ...deps, readSession, authorize });
+  expect((await read(connection)).toString()).toBe('synthetic draft');
+  expect(authorize).toHaveBeenCalledTimes(4);
+  expect(readSession.mock.calls[0][0].cookieHeader()).toBe('');
+});
+
+it('rejects the wrong Roundcube principal before reading another mailbox', async () => {
+  const { deps } = setup({ ...identity, username: 'other@example.test' });
+  const readSession = jest.fn();
+  const read = createRoundcubePrivateDraftSourceProvider({
+    ...deps,
+    readSession,
+    authorize: async () => true,
+  });
+  await expect(read(connection)).rejects.toThrow('EMAIL_LOGIN_IDENTITY_MISMATCH');
+  expect(readSession).not.toHaveBeenCalled();
+});
+
+it('withholds read bytes if owner access is revoked while reading', async () => {
+  const { deps } = setup();
+  const authorize = jest
+    .fn()
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(false);
+  const read = createRoundcubePrivateDraftSourceProvider({
+    ...deps,
+    readSession: async () => Buffer.from('private'),
+    authorize,
+  });
+  await expect(read(connection)).rejects.toThrow('EMAIL_ACCESS_DENIED');
+});
+
+it('captures the original principal and secret before an asynchronous authorization', async () => {
+  const { deps } = setup();
+  const mutable = { ...connection, identity: { ...identity } };
+  let release!: (value: boolean) => void;
+  const authorize = jest
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
+    )
+    .mockResolvedValue(true);
+  const read = createRoundcubePrivateDraftSourceProvider({
+    ...deps,
+    readSession: async () => Buffer.from('draft'),
+    authorize,
+  });
+  const pending = read(mutable);
+  mutable.identity.username = 'other@example.test';
+  mutable.secret = 'other-secret';
+  release(true);
+  await expect(pending).rejects.toThrow('EMAIL_DRAFT_IDENTITY_CHANGED');
+  const loginCall = deps.fetch.mock.calls.find(([, init]) => init.method === 'POST');
+  expect(loginCall).toBeUndefined();
+});
+
+it('rejects identity replacement while draft reading is pending', async () => {
+  const { deps } = setup();
+  const mutable = { ...connection, identity: { ...identity } };
+  let release!: (value: Buffer) => void;
+  let entered!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const read = createRoundcubePrivateDraftSourceProvider({
+    ...deps,
+    authorize: async () => true,
+    readSession: () =>
+      new Promise<Buffer>((resolve) => {
+        release = resolve;
+        entered();
+      }),
+  });
+  const pending = read(mutable);
+  await ready;
+  mutable.identity = { ...identity, username: 'other@example.test' };
+  release(Buffer.from('draft'));
+  await expect(pending).rejects.toThrow('EMAIL_DRAFT_IDENTITY_CHANGED');
+});
+
+it('rejects identity changes while the isolated cookie jar is being cleared', async () => {
+  const { deps } = setup();
+  const mutable = { ...connection, identity: { ...identity } };
+  let release!: () => void;
+  let entered!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const original = cookieModule.createRoundcubeCookieJar;
+  const spy = jest.spyOn(cookieModule, 'createRoundcubeCookieJar').mockImplementation((url) => {
+    const jar = original(url);
+    let clears = 0;
+    return {
+      ...jar,
+      clearCookies: async () => {
+        await jar.clearCookies();
+        clears += 1;
+        if (clears > 1)
+          await new Promise<void>((resolve) => {
+            release = resolve;
+            entered();
+          });
+      },
+    };
+  });
+  try {
+    const read = createRoundcubePrivateDraftSourceProvider({
+      ...deps,
+      readSession: async () => Buffer.from('draft'),
+      authorize: async () => true,
+    });
+    const pending = read(mutable);
+    await ready;
+    mutable.identity.username = 'other@example.test';
+    release();
+    await expect(pending).rejects.toThrow('EMAIL_DRAFT_IDENTITY_CHANGED');
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it('uses one login and one provider read for a multi-message batch, then clears its session', async () => {
   const { deps, read } = setup();
   const batch = {
     operation: 'read_many' as const,
     folder: 'INBOX',
     uids: ['1', '2', '3', '4', '5'],
-    bodyMaxBytes: 1024,
+    bodyMaxBytes: 2048,
     uidValidity: '12',
   };
   await read(connection, batch);
@@ -90,7 +221,7 @@ it('uses one login and one provider read for a multi-message batch, then clears 
   expect(deps.readSession.mock.calls[0][0].cookieHeader()).toBe('');
 });
 
-it('reduces ten isolated login/read exchanges to one compact batch using the real HTTP transport', async () => {
+it('reduces twenty isolated login/read exchanges to one batch using the real HTTP transport', async () => {
   const fetch = jest.fn(async (url: URL, init: RequestInit) => {
     if (url.searchParams.get('_task') === 'login') {
       if (init.method === 'GET')
@@ -119,11 +250,21 @@ it('reduces ten isolated login/read exchanges to one compact batch using the rea
     if (action === 'plugin.riverchat_email_read') {
       const request = JSON.parse(String(init.body));
       const message = (uid: string) => ({
-        message: { uid, subject: 'Synthetic', from: '', date: '' },
+        message: {
+          uid,
+          subject: 'Synthetic',
+          from: '',
+          to: '',
+          cc: '',
+          date: '',
+          size: 1,
+          flags: [],
+        },
         body: 'Synthetic excerpt',
         bodyTruncated: false,
         bodyUnavailable: false,
-        attachmentsOmitted: true,
+        attachments: [],
+        attachmentsTruncated: false,
       });
       return new Response(
         JSON.stringify(
@@ -149,20 +290,20 @@ it('reduces ten isolated login/read exchanges to one compact batch using the rea
     ...deps,
     readSession: createRoundcubeReadTransport(deps),
   });
-  const uids = Array.from({ length: 10 }, (_, i) => String(i + 1));
+  const uids = Array.from({ length: 20 }, (_, i) => String(i + 1));
   for (const uid of uids) await read(connection, { operation: 'read', folder: 'INBOX', uid });
   const before = fetch.mock.calls.length;
   expect(
     fetch.mock.calls.filter(
       ([url, init]) => url.searchParams.get('_task') === 'login' && init.method === 'POST',
     ),
-  ).toHaveLength(10);
+  ).toHaveLength(20);
   fetch.mockClear();
   const result = await read(connection, {
     operation: 'read_many',
     folder: 'INBOX',
     uids,
-    bodyMaxBytes: 1024,
+    bodyMaxBytes: 2048,
     uidValidity: '12',
   });
   expect(result).toMatchObject({ messages: uids.map((uid) => ({ message: { uid } })) });
@@ -172,7 +313,7 @@ it('reduces ten isolated login/read exchanges to one compact batch using the rea
     ),
   ).toHaveLength(1);
   expect(fetch.mock.calls).toHaveLength(6);
-  expect(before).toBe(60);
+  expect(before).toBe(120);
 });
 
 it('binds the draft sender to the verified mailbox and clears its session', async () => {

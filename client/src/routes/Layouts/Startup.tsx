@@ -6,6 +6,7 @@ import {
   DEFAULT_APP_TITLE,
   setDocumentTitle,
   getPostLoginRedirect,
+  getDefaultChatDestination,
   isRequiredTwoFactorSetupRoute,
 } from '~/utils';
 import { TranslationKeys, useLocalize } from '~/hooks';
@@ -21,7 +22,13 @@ const headerMap: Record<string, TranslationKeys> = {
   '/login/2fa/setup': 'com_auth_two_factor_setup_required',
 };
 
-export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: boolean }) {
+export default function StartupLayout({
+  isAuthenticated,
+  provider,
+}: {
+  isAuthenticated?: boolean;
+  provider?: string;
+}) {
   const [error, setError] = useState<TranslationKeys | null>(null);
   const [headerText, setHeaderText] = useState<TranslationKeys | null>(null);
   const [startupConfig, setStartupConfig] = useState<TStartupConfig | null>(null);
@@ -53,7 +60,8 @@ export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: b
       return;
     }
     const destination =
-      getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
+      getPostLoginRedirect(new URLSearchParams(window.location.search)) ??
+      getDefaultChatDestination(provider);
     navigateRef.current(destination, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only by design; see comment above
   }, []);

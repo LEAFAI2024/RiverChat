@@ -342,7 +342,7 @@ export function overrideDeferLoadingForDiscoveredTools(
   return overrideCount;
 }
 
-const customProviders = new Set([
+const customProviders = new Set<string>([
   Providers.XAI,
   Providers.DEEPSEEK,
   Providers.MOONSHOT,
@@ -2357,24 +2357,11 @@ export async function createRun({
   // Detached completion turns cannot yet restore enrolled schedule authority.
   const activeSubagentTasks =
     runFilesActive || scheduledMCPExecution?.enrolled === true ? undefined : subagentTasks;
-  /**
-   * Only extract discovered tools if:
-   * 1. We have message history to parse
-   * 2. At least one agent has deferred tools (using precomputed flag)
-   *
-   * This optimization avoids iterating through messages in the ~95% of cases
-   * where no agent uses deferred tool loading.
-   */
+  /** Deferred discovery belongs to a run, not the whole conversation. */
   const hasAnyDeferredTools = agents.some((agent) => agent.hasDeferredTools === true);
 
   const discoveredTools = new Set<string>();
   if (hasAnyDeferredTools) {
-    // Normal path: extract from this run's message history (tool_search results).
-    if (messages?.length) {
-      for (const name of extractDiscoveredToolsFromHistory(messages)) {
-        discoveredTools.add(name);
-      }
-    }
     // Resume path: replay names captured at pause, since `messages` is empty (the
     // paused run's tool_search results live only in the checkpoint, not here).
     if (discoveredToolNames?.length) {

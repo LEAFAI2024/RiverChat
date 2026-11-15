@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-
-import { createWhatsAppCompanyLineAnalysisWorkItem } from './analysis';
 import type {
   WhatsAppCompanyLineAnalysisWorkItem,
   WhatsAppCompanyLineAnalysisWorkInput,
 } from './analysis';
 import type { PostgresPool } from './postgres';
+import { createWhatsAppCompanyLineAnalysisWorkItem } from './analysis';
 import { WhatsAppCompanyLineError } from './types';
 
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
@@ -23,7 +22,8 @@ const analysisErrorCodes = [
 
 export type WhatsAppCompanyLineAnalysisErrorCode = (typeof analysisErrorCodes)[number];
 
-export interface ClaimedWhatsAppCompanyLineAnalysisWorkItem extends WhatsAppCompanyLineAnalysisWorkItem {
+export interface ClaimedWhatsAppCompanyLineAnalysisWorkItem
+  extends WhatsAppCompanyLineAnalysisWorkItem {
   readonly attemptCount: number;
   readonly leaseWorkerId: string;
   readonly leaseToken: string;
@@ -54,7 +54,8 @@ export interface WhatsAppCompanyLineAnalysisCheckpointKey {
   readonly pipelineId: string;
 }
 
-export interface WhatsAppCompanyLineAnalysisCheckpoint extends WhatsAppCompanyLineAnalysisCheckpointKey {
+export interface WhatsAppCompanyLineAnalysisCheckpoint
+  extends WhatsAppCompanyLineAnalysisCheckpointKey {
   readonly checkpointVersion: string;
   readonly sourceCursor: string | null;
   readonly coverageStartedAt: string | null;
@@ -62,7 +63,8 @@ export interface WhatsAppCompanyLineAnalysisCheckpoint extends WhatsAppCompanyLi
   readonly processedWorkCount: string;
 }
 
-export interface WhatsAppCompanyLineAnalysisCheckpointUpdate extends WhatsAppCompanyLineAnalysisCheckpointKey {
+export interface WhatsAppCompanyLineAnalysisCheckpointUpdate
+  extends WhatsAppCompanyLineAnalysisCheckpointKey {
   readonly expectedVersion: string;
   readonly sourceCursor: string;
   readonly coverageStartedAt: string;
@@ -340,13 +342,22 @@ export class WhatsAppCompanyLineAnalysisStore {
 
     const client = await this.pool.connect();
     try {
-      const result = await client.query<{ readonly work_item_id: string }>(
-        `INSERT INTO leaf_whatsapp_company.analysis_work_items (
+      const result = await client.query<{
+        readonly eligible: boolean;
+        readonly work_item_id: string | null;
+      }>(
+        `WITH eligible AS MATERIALIZED (
+          SELECT 1 FROM leaf_whatsapp_company.lines
+          WHERE tenant_id=$1 AND line_id=$2 AND number_type='company' FOR SHARE
+        ), inserted AS (
+        INSERT INTO leaf_whatsapp_company.analysis_work_items (
           tenant_id, line_id, identity_generation, work_item_id, pipeline_id, source_kind,
           source_id, source_revision, operation, source_observed_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz)
+        ) SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz FROM eligible WHERE true
         ON CONFLICT (tenant_id, line_id, identity_generation, work_item_id) DO NOTHING
-        RETURNING work_item_id`,
+        RETURNING work_item_id
+        ) SELECT EXISTS (SELECT 1 FROM eligible) AS eligible,
+          (SELECT work_item_id FROM inserted) AS work_item_id`,
         [
           workItem.tenantId,
           workItem.lineId,
@@ -360,10 +371,11 @@ export class WhatsAppCompanyLineAnalysisStore {
           workItem.sourceObservedAt,
         ],
       );
-      if (result.rows.length > 1) {
+      if (result.rows.length !== 1 || typeof result.rows[0]?.eligible !== 'boolean') {
         throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
       }
-      return result.rows.length === 1 ? 'inserted' : 'already_exists';
+      if (!result.rows[0].eligible) throw new WhatsAppCompanyLineError('COMPANY_LINE_NOT_FOUND');
+      return result.rows[0].work_item_id ? 'inserted' : 'already_exists';
     } finally {
       client.release();
     }
@@ -391,6 +403,9 @@ export class WhatsAppCompanyLineAnalysisStore {
           SELECT tenant_id, line_id, identity_generation, work_item_id
           FROM leaf_whatsapp_company.analysis_work_items
           WHERE tenant_id = $1
+            AND EXISTS (SELECT 1 FROM leaf_whatsapp_company.lines line
+              WHERE line.tenant_id=analysis_work_items.tenant_id
+                AND line.line_id=analysis_work_items.line_id AND line.number_type='company')
             AND (
               (state = 'queued' AND available_at <= clock_timestamp())
               OR (state = 'processing' AND lease_expires_at <= clock_timestamp())
@@ -398,15 +413,20 @@ export class WhatsAppCompanyLineAnalysisStore {
           ORDER BY available_at, created_at, line_id, identity_generation, work_item_id
           FOR UPDATE SKIP LOCKED
           LIMIT 1
+        ), eligible AS MATERIALIZED (
+          SELECT line.tenant_id,line.line_id FROM leaf_whatsapp_company.lines line
+          JOIN candidate ON candidate.tenant_id=line.tenant_id AND candidate.line_id=line.line_id
+          WHERE line.number_type='company' FOR SHARE OF line SKIP LOCKED
         )
         UPDATE leaf_whatsapp_company.analysis_work_items AS item
         SET state = 'processing', attempt_count = item.attempt_count + 1,
             lease_worker_id = $2, lease_token = $3::uuid,
             lease_expires_at = clock_timestamp() + ($4 * interval '1 millisecond'),
             completed_at = NULL, updated_at = clock_timestamp()
-        FROM candidate
+        FROM candidate, eligible
         WHERE item.tenant_id = candidate.tenant_id
           AND item.line_id = candidate.line_id
+          AND eligible.tenant_id = item.tenant_id AND eligible.line_id = item.line_id
           AND item.identity_generation = candidate.identity_generation
           AND item.work_item_id = candidate.work_item_id
         RETURNING item.tenant_id, item.line_id, item.identity_generation, item.work_item_id,

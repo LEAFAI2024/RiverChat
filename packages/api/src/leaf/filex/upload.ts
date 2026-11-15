@@ -143,46 +143,48 @@ export async function filexUploadAllowed(session: FilexSession): Promise<boolean
 /** The host confirms single-shot uploads by reading the stored bytes back. */
 export function createFilexUploadHandlers(deps: FilexDependencies): {
   multipart: RequestHandler;
+  native: RequestHandler;
   capability: RequestHandler;
 } {
   const access = createFilexAccess(deps, 'upload');
-  return {
-    capability: async (req, res) => {
-      res.setHeader('Cache-Control', 'no-store');
-      try {
-        const groupId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
-        const resourceId = typeof req.query.resourceId === 'string' ? req.query.resourceId : '';
-        if (!resourceId) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
-        const result = await access(
-          req as FilexActorRequest,
-          groupId,
-          async (session) => {
-            if (!(await filexUploadAllowed(session))) return { status: 'disabled' as const };
-            return {
-              status: 'ready' as const,
-              resourceId,
-              maxUploadBytes: session.config.maxFileBytes,
-            };
-          },
-          resourceId,
-        );
-        res.json(result);
-      } catch (error) {
-        if (
-          error instanceof FilexAccessError &&
-          ['FILEX_UPLOAD_DISABLED', 'FILEX_UPLOAD_DENIED'].includes(error.code)
-        ) {
-          res.json({ status: 'disabled' });
-          return;
-        }
-        deps.logError('[filex] Upload capability failed', getSafeErrorMetadata(error));
-        res.status(error instanceof FilexAccessError ? error.status : 503).json({
-          success: false,
-          error_code: error instanceof FilexAccessError ? error.code : 'FILEX_UPLOAD_UNAVAILABLE',
-        });
+  const capability: RequestHandler = async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const groupId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
+      const resourceId = typeof req.query.resourceId === 'string' ? req.query.resourceId : '';
+      if (!resourceId) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+      const result = await access(
+        req as FilexActorRequest,
+        groupId,
+        async (session) => {
+          if (!(await filexUploadAllowed(session))) return { status: 'disabled' as const };
+          return {
+            status: 'ready' as const,
+            resourceId,
+            maxUploadBytes: session.config.maxFileBytes,
+          };
+        },
+        resourceId,
+      );
+      res.json(result);
+    } catch (error) {
+      if (
+        error instanceof FilexAccessError &&
+        ['FILEX_UPLOAD_DISABLED', 'FILEX_UPLOAD_DENIED'].includes(error.code)
+      ) {
+        res.json({ status: 'disabled' });
+        return;
       }
-    },
-    multipart: async (req, res) => {
+      deps.logError('[filex] Upload capability failed', getSafeErrorMetadata(error));
+      res.status(error instanceof FilexAccessError ? error.status : 503).json({
+        success: false,
+        error_code: error instanceof FilexAccessError ? error.code : 'FILEX_UPLOAD_UNAVAILABLE',
+      });
+    }
+  };
+  const multipart =
+    (native: boolean): RequestHandler =>
+    async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       const controller = new AbortController();
       const abort = () => controller.abort();
@@ -192,7 +194,8 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
       req.once('aborted', abort);
       res.once('close', closed);
       try {
-        const groupId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
+        const groupId = native ? req.params[0] : req.query.projectId;
+        if (typeof groupId !== 'string') throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
         const resourceId = typeof req.query.resourceId === 'string' ? req.query.resourceId : '';
         if (!resourceId) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
         const result = await access(
@@ -217,19 +220,17 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
             const form = await new globalThis.Response(new Uint8Array(req.body).buffer, {
               headers: { 'Content-Type': req.get('content-type') ?? '' },
             }).formData();
-            if (
-              [...form.keys()].some(
-                (key) =>
-                  ![
-                    'file[]',
-                    'name[]',
-                    'relativePath[]',
-                    'onlyOfficeOperationId',
-                    'onlyOfficeSessionId',
-                    'onlyOfficeCurrentSessionId',
-                  ].includes(key),
-              )
-            )
+            const allowedFields = native
+              ? ['file[]', 'name[]', 'path']
+              : [
+                  'file[]',
+                  'name[]',
+                  'relativePath[]',
+                  'onlyOfficeOperationId',
+                  'onlyOfficeSessionId',
+                  'onlyOfficeCurrentSessionId',
+                ];
+            if ([...form.keys()].some((key) => !allowedFields.includes(key)))
               throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
             const files = form.getAll('file[]');
             const names = form.getAll('name[]');
@@ -237,6 +238,30 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
             const operationIds = form.getAll('onlyOfficeOperationId');
             const officeSessionIds = form.getAll('onlyOfficeSessionId');
             const officeCurrentSessionIds = form.getAll('onlyOfficeCurrentSessionId');
+            let nativeParent = '';
+            if (native) {
+              const values = form.getAll('path');
+              if (values.length !== 1 || typeof values[0] !== 'string')
+                throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+              const storage = session.resource.rootPath.slice(
+                0,
+                session.resource.rootPath.indexOf('://'),
+              );
+              const prefix = `brf://${storage}/`;
+              const selected = values[0].startsWith(prefix)
+                ? `${storage}://${values[0].slice(prefix.length)}`
+                : values[0];
+              try {
+                nativeParent = filexRelativePath(session.resource.rootPath, selected);
+              } catch (error) {
+                if (
+                  error instanceof Error &&
+                  ['FILEX_PATH_OUTSIDE_ROOT', 'FILEX_PATH_INVALID'].includes(error.message)
+                )
+                  throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+                throw error;
+              }
+            }
             if (
               files.length !== 1 ||
               names.length !== 1 ||
@@ -250,7 +275,9 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
               throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
             const normalized = files.map((file, index) => {
               const name = names[index];
-              const relativePath = paths.length ? paths[index] : name;
+              let relativePath = paths.length ? paths[index] : name;
+              if (native && typeof name === 'string' && nativeParent)
+                relativePath = `${nativeParent}/${name}`;
               if (
                 typeof file === 'string' ||
                 typeof name !== 'string' ||
@@ -260,7 +287,7 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
                 !isSafeFilexPath(name) ||
                 typeof relativePath !== 'string' ||
                 !safeRelativePath(relativePath) ||
-                relativePath.slice(relativePath.lastIndexOf('/') + 1) !== name
+                relativePath.split('/').pop() !== name
               )
                 throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
               return { file, name, relativePath };
@@ -294,7 +321,8 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
               .digest('hex');
             const absolutePath = `${session.resource.rootPath.replace(/\/$/, '')}/${relativePath}`;
             const officeUserId = session.userId;
-            const officeAccessScopeId = session.tenantId ?? officeUserId;
+            const officeTenantId = (req as FilexActorRequest).user?.tenantId?.toString();
+            const officeAccessScopeId = officeTenantId ?? officeUserId;
             if (officeOperationId && (!officeUserId || !officeAccessScopeId)) {
               throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 403);
             }
@@ -305,7 +333,7 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
               officeOperationId && officeSessionId && officeCurrentSessionId
                 ? {
                     userId: officeUserId,
-                    tenantId: session.tenantId,
+                    ...(officeTenantId ? { tenantId: officeTenantId } : {}),
                     accessScopeId: officeAccessScopeId,
                     filexProjectId: groupId,
                     filexResourceId: `${session.resource.id}:${session.resource.revision}`,
@@ -347,7 +375,7 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
             );
             if (response.status !== 200) {
               await response.body?.cancel();
-              if (officeEvidence && response.status === 409) {
+              if (officeEvidence && [409, 412].includes(response.status)) {
                 const listing = await readListing(
                   session,
                   `${session.resource.rootPath.replace(/\/$/, '')}/${parentPath}`,
@@ -374,7 +402,7 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
                     await readback.body?.cancel();
                   }
                 }
-                throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 409);
+                throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', response.status);
               }
               throw new FilexAccessError(
                 'FILEX_UPLOAD_UNCONFIRMED',
@@ -414,7 +442,9 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
             if (officeEvidence) {
               await deps.completeOnlyOfficeFilexSaveOperation!(officeEvidence);
             }
-            return { name, path: relativePath, size: bytes.length, sha256: digest };
+            return native
+              ? { dirname: listing.dirname, files: listing.files }
+              : { name, path: relativePath, size: bytes.length, sha256: digest };
           },
           resourceId,
         );
@@ -430,6 +460,6 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
         req.off('aborted', abort);
         res.off('close', closed);
       }
-    },
-  };
+    };
+  return { capability, multipart: multipart(false), native: multipart(true) };
 }

@@ -324,7 +324,6 @@ describe('fireSchedule', () => {
     expect([...runs.values()][0].conversationId).toBe('conversation-1');
     expect(enqueueTrigger.mock.calls[0][0]).toMatchObject({
       mode: 'continue',
-      timezone: 'America/New_York',
       target: {
         agentId: 'agent-1',
         conversationId: 'conversation-1',
@@ -332,9 +331,6 @@ describe('fireSchedule', () => {
       },
       event: { type: 'schedule.occurrence', source: { type: 'schedule', id: 'sched-1' } },
       metadata: { manual: false },
-    });
-    expect(enqueueTrigger.mock.calls[0][1]).toMatchObject({
-      requiredWorkerCapability: 'schedule_timezone_v1',
     });
   });
 

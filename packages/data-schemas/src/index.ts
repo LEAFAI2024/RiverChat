@@ -11,6 +11,8 @@ export { createMailboxAddressClaimModel } from './models/mailboxAddressClaim';
 export { createMailboxWriteFenceModel } from './models/mailboxWriteFence';
 export { createPrivateMailboxMethods } from './methods/privateMailbox';
 export { createPrivateDraftJournal } from './methods/privateDraftJournal';
+export { createPrivateDraftReadGrantStore } from './methods/privateDraftReadGrant';
+export type { DraftReadScope, DraftReadProof } from './methods/privateDraftReadGrant';
 export { createPrivateEmailSendJournal } from './methods/privateEmailSendJournal';
 export { createPrivateEmailApprovalStore } from './methods/privateEmailApproval';
 export type {
@@ -20,7 +22,6 @@ export type {
   PrivateEmailReviewIdentity,
 } from './methods/privateEmailApproval';
 export type {
-  PrivateEmailSendReceipt,
   PrivateEmailSendReservation,
   PrivateEmailSendGrant,
   PrivateEmailSendJournal,
@@ -30,7 +31,6 @@ export type { PrivateEmailConversationCreateResult } from './methods/conversatio
 
 export { createSocialMethods } from './methods/social';
 export { createSocialReplyAttemptMethods } from './methods/socialReplyAttempt';
-export { createSocialChatMessageWriter } from './methods/socialChatMessage';
 export { createSocialAgentPrincipalMethods } from './methods/socialAgentPrincipal';
 export type {
   SocialAgentPrincipalMethods,
@@ -138,6 +138,12 @@ export {
   createOwnedNativeInstructionImageResolver,
   createOwnedNativeInstructionImageMethods,
 } from './methods/nativeActionSource';
+export {
+  WHATSAPP_REVIEW_PREFERENCE_SCHEMA,
+  readWhatsAppReviewMode,
+  writeWhatsAppReviewMode,
+} from './methods/whatsappReviewPreference';
+export type { WhatsAppReviewMode, WhatsAppReviewScope } from './methods/whatsappReviewPreference';
 export {
   WhatsAppActionOutbox,
   WhatsAppActionOutboxError,
@@ -274,7 +280,6 @@ export {
   AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
-  AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1,
 } from './types/triggerDelivery';
 export type * from './types';
 export type * from './methods';
@@ -307,6 +312,7 @@ export {
   SYSTEM_TENANT_ID,
 } from './config/tenantContext';
 export type { TenantContext, NativeDataScope } from './config/tenantContext';
+export { resetTenantStrictCache } from './tenant/policy';
 export {
   assertCompanyMailboxMigrationTarget,
   MCPServerNameMigrationError,
@@ -423,3 +429,5 @@ export type {
 export { runUserRoleMergeCli } from './migrations/userRoleCli';
 
 export { createUserRoleMergeRuntimeOperator } from './migrations/userRole';
+
+export { applyTenantIsolation } from './models/plugins/tenantIsolation';

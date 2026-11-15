@@ -25,8 +25,7 @@ export function privateEmailEnvelope(
   if (
     input.operation === 'read' &&
     'message' in parsed.data &&
-    (parsed.data.message.uid !== input.uid ||
-      (input.uidValidity !== undefined && parsed.data.uidValidity !== input.uidValidity))
+    parsed.data.message.uid !== input.uid
   ) {
     return null;
   }
@@ -35,7 +34,6 @@ export function privateEmailEnvelope(
     const uids = input.uids;
     if (
       !uids ||
-      !input.uidValidity ||
       !Array.isArray(parsed.data.messages) ||
       parsed.data.messages.length !== uids.length ||
       input.uidValidity !== parsed.data.uidValidity
@@ -44,7 +42,8 @@ export function privateEmailEnvelope(
     for (const [index, item] of parsed.data.messages.entries()) {
       if (
         item.message.uid !== uids[index] ||
-        Buffer.byteLength(item.body, 'utf8') > (input.bodyMaxBytes ?? 1024)
+        (input.bodyMaxBytes !== undefined &&
+          Buffer.byteLength(item.body, 'utf8') > input.bodyMaxBytes)
       )
         return null;
     }
@@ -67,9 +66,6 @@ export function privateEmailEnvelope(
       mailboxRevision: result.source.mailboxRevision,
       responseSha256,
       ...(input.operation === 'read' ? { folder: input.folder, messageUid: input.uid } : {}),
-      ...(input.operation === 'read' && input.uidValidity
-        ? { uidValidity: input.uidValidity }
-        : {}),
       ...(input.operation === 'read_many' ? { folder: input.folder, messageUids: input.uids } : {}),
       ...(input.operation === 'read_many' ? { uidValidity: parsed.data.uidValidity } : {}),
     },

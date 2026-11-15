@@ -263,7 +263,11 @@ it('rejects oversized provider results', async () => {
 it('returns the same exact search count over real MCP without claiming a total', async () => {
   const harness = await setup();
   try {
-    harness.deps.readMailbox.mockResolvedValueOnce({ messages: [], truncated: true });
+    harness.deps.readMailbox.mockResolvedValueOnce({
+      messages: [],
+      truncated: true,
+      uidValidity: '12',
+    });
     const result = await harness.client.callTool({
       name: 'private_email_read',
       arguments: { operation: 'search', folder: 'INBOX', query: '中文' },

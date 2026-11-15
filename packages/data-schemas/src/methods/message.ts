@@ -738,6 +738,7 @@ export interface PrivateTextWrite {
   readonly envelope: string;
   readonly revision: string;
 }
+const voiceInputInsert = Symbol('trusted voice input insert');
 
 export interface PrivateTextRead {
   readonly _id?: unknown;
@@ -777,6 +778,11 @@ export interface MessageMethods {
       contextMeta?: IMessage['contextMeta'] | null;
     },
     metadata?: { context?: string; privateText?: PrivateTextWrite; insertOnly?: boolean },
+  ): Promise<IMessage | null | undefined>;
+  saveVoiceInputMessage(
+    ctx: Parameters<MessageMethods['saveMessage']>[0],
+    params: Parameters<MessageMethods['saveMessage']>[1],
+    privateText?: PrivateTextWrite,
   ): Promise<IMessage | null | undefined>;
   /**
    * Reads the references a trace viewer needs for one of the user's
@@ -1164,6 +1170,7 @@ export function createMessageMethods(
       contextMeta?: IMessage['contextMeta'] | null;
     },
     metadata?: { context?: string; privateText?: PrivateTextWrite; insertOnly?: boolean },
+    source?: symbol,
   ) {
     if (!userId) {
       throw new Error('User not authenticated');
@@ -1302,11 +1309,11 @@ export function createMessageMethods(
       const stampModelOutputOnInsert =
         params.isCreatedByUser === false && params.isUserSubmitted === undefined;
       if (metadata?.insertOnly === true) {
-        if (metadata.privateText != null) {
+        if (metadata.privateText != null && source !== voiceInputInsert) {
           throw new Error('A private message cannot use the ordinary insert-only writer.');
         }
         const now = new Date();
-        const existingOrInserted = await Message.findOneAndUpdate(
+        const query = Message.findOneAndUpdate(
           { messageId: params.messageId, user: userId },
           {
             $setOnInsert: {
@@ -1320,6 +1327,8 @@ export function createMessageMethods(
           },
           { upsert: true, new: true, timestamps: false },
         );
+        if (source === voiceInputInsert) query.select('+privateText');
+        const existingOrInserted = await query;
         return existingOrInserted?.toObject();
       }
       const message = await writeMessage(
@@ -1406,6 +1415,22 @@ export function createMessageMethods(
 
       throw err;
     }
+  }
+
+  /** Trusted voice ingress preserves encrypted source rows without overwriting an existing item. */
+  async function saveVoiceInputMessage(
+    ctx: Parameters<MessageMethods['saveMessage']>[0],
+    params: Parameters<MessageMethods['saveMessage']>[1],
+    privateText?: PrivateTextWrite,
+  ) {
+    if (params.isCreatedByUser !== true || params.newMessageId || params.contextMeta !== undefined)
+      throw new Error('Invalid voice input source.');
+    return saveMessage(
+      ctx,
+      params,
+      { context: 'voice input source', insertOnly: true, privateText },
+      voiceInputInsert,
+    );
   }
 
   /**
@@ -4420,6 +4445,7 @@ export function createMessageMethods(
     getPersistedPrivateTextId,
     getPrivateMessageTexts,
     saveMessage,
+    saveVoiceInputMessage,
     bulkSaveMessages,
     updateToolCallResult,
     claimBackgroundToolResults,

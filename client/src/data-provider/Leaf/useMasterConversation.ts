@@ -16,7 +16,12 @@ import { useAuthContext } from '~/hooks/AuthContext';
 import { getLeafRequestRoom } from './requestRoom';
 
 /** Every Master entry uses the same server-bound identity and guarded opening path. */
-export default function useMasterConversation(onNavigate: () => void, onError?: () => void) {
+export default function useMasterConversation(
+  onNavigate: () => void,
+  onError?: () => void,
+  navigation?: { replace: boolean },
+  options?: { allowBootstrap?: boolean },
+) {
   const { user } = useAuthContext();
   const queryClient = useQueryClient();
   const { data: startupConfig } = useGetStartupConfig();
@@ -76,9 +81,11 @@ export default function useMasterConversation(onNavigate: () => void, onError?: 
           !room.groupIds.every((id) => latest.groupIds.includes(id))
         )
           throw new Error('MASTER_SCOPE_CHANGED');
-        navigateToConvo(conversation);
+        if (navigation) navigateToConvo(conversation, navigation);
+        else navigateToConvo(conversation);
         onNavigate();
       } else {
+        if (options?.allowBootstrap === false) throw new Error('MASTER_CONVERSATION_UNAVAILABLE');
         const specs = startupConfig?.modelSpecs;
         const spec = specs?.enforce && specs.list?.length === 1 ? specs.list[0] : undefined;
         const model = spec?.preset.model;
@@ -110,7 +117,8 @@ export default function useMasterConversation(onNavigate: () => void, onError?: 
           !room.groupIds.every((id) => latest.groupIds.includes(id))
         )
           throw new Error('MASTER_SCOPE_CHANGED');
-        navigateToConvo(target);
+        if (navigation) navigateToConvo(target, navigation);
+        else navigateToConvo(target);
         onNavigate();
       }
     } catch {

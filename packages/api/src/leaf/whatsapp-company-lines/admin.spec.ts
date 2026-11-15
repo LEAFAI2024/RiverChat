@@ -270,7 +270,7 @@ test('administrator reads and changes an assigned number classification with a r
 
   const updated = await request(state.app)
     .put(`/admin/whatsapp-company-lines/lines/${lineId}/privacy`)
-    .send({ numberType: 'private', expectedRevision: 0, reason: 'Set private ownership' })
+    .send({ numberType: 'private', expectedRevision: 0 })
     .expect(200);
   expect(updated.body).toEqual({ lineId, numberType: 'private', revision: 1 });
   expect(state.recordMutationIntent).toHaveBeenCalledWith(
@@ -279,7 +279,7 @@ test('administrator reads and changes an assigned number classification with a r
       tenantId,
       resourceId: lineId,
       changedByUserId: actorUserId,
-      reason: 'Set private ownership',
+      reason: 'Administrator action recorded: number.type',
     }),
   );
   expect(state.registryStore.setNumberType).toHaveBeenCalledWith(
@@ -289,7 +289,7 @@ test('administrator reads and changes an assigned number classification with a r
       numberType: 'private',
       expectedRevision: 0,
       actorUserId,
-      reason: 'Set private ownership',
+      reason: 'Administrator action recorded: number.type',
     }),
   );
 });
@@ -482,7 +482,7 @@ test('administrator assigns a Number directly to an eligible system User', async
 
   const response = await request(state.app)
     .put(`/admin/whatsapp-company-lines/numbers/${lineId}/assignment`)
-    .send({ userId: platformUserId, expectedRevision: 0, reason });
+    .send({ userId: platformUserId, expectedRevision: 0 });
 
   expect(response.status).toBe(200);
   expect(state.isEligiblePlatformUser).toHaveBeenCalledWith(
@@ -496,7 +496,7 @@ test('administrator assigns a Number directly to an eligible system User', async
       userId: platformUserId,
       expectedRevision: 0,
       actorUserId,
-      reason,
+      reason: 'Administrator action recorded: number.user_assignment',
     }),
   );
   expect(state.recordMutationIntent).not.toHaveBeenCalled();
@@ -977,12 +977,12 @@ it('returns a generic 503 failure when the store or a trusted adapter fails unex
   expect(JSON.stringify(result.body)).not.toContain('private database details');
 });
 
-it('creates a pending line with server-generated scope and records its reasoned audit intent first', async () => {
+it('creates a pending line and records an automatic audit entry first', async () => {
   const state = setup();
 
   const result = await request(state.app)
     .post('/admin/whatsapp-company-lines/lines')
-    .send({ displayName: 'Sales line', reason });
+    .send({ displayName: 'Sales line' });
 
   expect(result.status).toBe(201);
   expect(result.body.line).toMatchObject({
@@ -997,7 +997,7 @@ it('creates a pending line with server-generated scope and records its reasoned 
       tenantId,
       resourceId: result.body.line.lineId,
       changedByUserId: actorUserId,
-      reason,
+      reason: 'Administrator action recorded: line.create_pending',
       auditId: result.body.auditId,
     }),
   );
@@ -1019,7 +1019,7 @@ it('fails closed when the audit-intent sink cannot record a mutation', async () 
 
   const result = await request(state.app)
     .post('/admin/whatsapp-company-lines/lines')
-    .send({ displayName: 'Sales line', reason });
+    .send({ displayName: 'Sales line' });
 
   expect(result.status).toBe(503);
   expect(result.body.success).toBe(false);
@@ -1144,7 +1144,7 @@ it('refuses identity confirmation when the server-side line is not pending', asy
 
 describe('administrator Number display names', () => {
   const endpoint = `/admin/whatsapp-company-lines/lines/${lineId}/display-name`;
-  const change = { displayName: 'Operations mobile', expectedRevision: 1, reason };
+  const change = { displayName: 'Operations mobile', expectedRevision: 1 };
 
   test('reads the name revision and renames under trusted tenant and administrator audit', async () => {
     const state = setup();
@@ -1165,13 +1165,14 @@ describe('administrator Number display names', () => {
         resourceId: lineId,
         tenantId,
         changedByUserId: actorUserId,
-        reason,
+        reason: 'Administrator action recorded: line.display_name.rename',
       }),
     );
     expect(state.registryStore.updateNumberName).toHaveBeenCalledWith({
       tenantId,
       lineId,
       ...change,
+      reason: 'Administrator action recorded: line.display_name.rename',
       auditId: result.body.auditId,
       actorUserId,
     });

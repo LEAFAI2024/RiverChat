@@ -9,6 +9,7 @@ export {
   decodePrivateEmailCredentialKey,
 } from './email/storageVerifier';
 export { createPrivateEmailHostOptions, createPrivateEmailOwnerRunner } from './email/hostOptions';
+export { createManualDraftAgentResolver } from './email/draftAgent';
 export type { PrivateEmailHostDependencies, PrivateEmailHostOptions } from './email/hostOptions';
 export { createRoundcubeCredentialVerifier } from './email/verifyCredentials';
 export { createRoundcubePrivateReadProvider } from './email/roundcubeProvider';

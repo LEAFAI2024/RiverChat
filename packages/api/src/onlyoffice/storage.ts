@@ -2,6 +2,7 @@ import path from 'path';
 import axios from 'axios';
 import { createHash } from 'crypto';
 import { randomUUID } from 'crypto';
+import { tenantStorage } from '@librechat/data-schemas';
 import type { OnlyOfficeSessionRecord } from './http';
 import type { ServerRequest } from '~/types';
 import { applySSRFSafeAgentIfDirect } from '~/auth/agent';
@@ -187,24 +188,37 @@ export function createOnlyOfficeStorage(deps: OnlyOfficeStorageDependencies): On
         tenantId: session.tenantId,
       });
       const storageMetadata = getStorageMetadata({ filepath, source });
-      const savedFile = await deps.createFile(
-        {
-          file_id: fileId,
-          user: session.userId,
-          tenantId: session.tenantId,
-          conversationId: session.conversationId,
-          filename,
-          filepath,
-          ...storageMetadata,
-          source,
-          bytes: buffer.length,
-          type: contentType,
-          object: 'file',
-          context: 'message_attachment',
-          metadata: { onlyOfficeSourceFileId: session.sourceFileId },
-        },
-        complete,
-      );
+      const createEditedFile = async () =>
+        deps.createFile(
+          {
+            file_id: fileId,
+            user: session.userId,
+            tenantId: session.tenantId,
+            conversationId: session.conversationId,
+            filename,
+            filepath,
+            ...storageMetadata,
+            source,
+            bytes: buffer.length,
+            type: contentType,
+            object: 'file',
+            context: 'message_attachment',
+            metadata: { onlyOfficeSourceFileId: session.sourceFileId },
+          },
+          complete,
+        );
+      // Document Server callbacks authenticate the session, not a RiverChat user request.
+      const savedFile = session.tenantId
+        ? await tenantStorage.run(
+            {
+              ...tenantStorage.getStore(),
+              tenantId: session.tenantId,
+              userId: session.userId,
+              nativeDataScope: { kind: 'tenant', tenantId: session.tenantId },
+            },
+            createEditedFile,
+          )
+        : await createEditedFile();
       if (!savedFile) throw new Error('ONLYOFFICE_FILE_SAVE_FAILED');
       return { fileId };
     },

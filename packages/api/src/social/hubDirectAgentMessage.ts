@@ -47,7 +47,6 @@ export function createHubDirectAgentMessageFetcher(input: {
   fetch?: Fetch;
   resolveBinding: (agentId: string, source: AgentReceiveSource) => Promise<DirectBinding | null>;
   authorize: (binding: DirectBinding, source: AgentReceiveSource) => Promise<DirectBinding | null>;
-  onVerifiedSource?: (source: AgentReceiveSource) => void;
 }) {
   const fetchImpl = input.fetch ?? fetch;
   const key = getHubOidcKey(input.env);
@@ -221,7 +220,6 @@ export function createHubDirectAgentMessageFetcher(input: {
       message.senderOrganizationScope !== sender.organizationScope
     )
       throw new Error('HUB_DIRECT_AGENT_RECEIVE_UNAUTHORIZED');
-    input.onVerifiedSource?.(source);
     return message;
   };
 }

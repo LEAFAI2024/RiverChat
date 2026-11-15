@@ -49,6 +49,7 @@ import {
   isSafeRedirect,
   setTTSCacheOwner,
   getPostLoginRedirect,
+  getDefaultChatDestination,
   clearPostLoginRedirect,
   persistRedirectToSession,
   clearComposerDraftStorage,
@@ -71,6 +72,7 @@ import { resetFacetsAtom } from '~/components/Conversations/facets';
 import { restoreLeafStartup } from '~/data-provider/Leaf/startup';
 import { leafContextKey } from '~/data-provider/Leaf/hooks';
 import { favoritesAtom } from '~/store/favorites';
+import { accessReadRequestId } from './accessReadDiagnostic';
 import useLocalize from './useLocalize';
 import useTimeout from './useTimeout';
 import store from '~/store';
@@ -79,6 +81,7 @@ type AuthContextValue = TAuthContext & {
   recoveryFailed: boolean;
   retryRecovery: () => void;
   roleLoadFailed: boolean;
+  roleLoadRequestId?: string;
   retryRoles: () => void;
 };
 
@@ -349,7 +352,8 @@ const AuthContextProvider = ({
       recoveryPaused.current = false;
       setRecoveryFailed(false);
       const redirect =
-        getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
+        getPostLoginRedirect(new URLSearchParams(window.location.search)) ??
+        getDefaultChatDestination(user.provider);
       setUserContext({ token, isAuthenticated: true, user, redirect });
     },
     onError: (error: TResError | unknown) => {
@@ -420,7 +424,8 @@ const AuthContextProvider = ({
   const completeAuthentication = useCallback(
     (authenticatedToken: string, authenticatedUser: t.TUser) => {
       const redirect =
-        getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
+        getPostLoginRedirect(new URLSearchParams(window.location.search)) ??
+        getDefaultChatDestination(authenticatedUser.provider);
       const attempt = beginAuthAttempt('login');
       if (authenticatedUser.provider === 'leaf') beginLeafSession(authenticatedUser.id, attempt);
       finishAuthAttempt(attempt);
@@ -558,7 +563,7 @@ const AuthContextProvider = ({
             return;
           }
           if (recoverRole && user) queryClient.setQueryData([QueryKeys.user], user);
-          const redirect = isLoginRoute() ? '/c/new' : undefined;
+          const redirect = isLoginRoute() ? getDefaultChatDestination(user?.provider) : undefined;
           setUserContext(
             { user, token, isAuthenticated: true, redirect },
             attempt,
@@ -751,6 +756,7 @@ const AuthContextProvider = ({
     };
   }, [clearAuthenticationForRedirect]);
 
+  const roleLoadRequestId = accessReadRequestId([userQuery.error, userRoleQuery.error, adminRoleQuery.error, customRoleQuery.error]);
   const rolesUnavailable =
     roleLoadFailed ||
     userQuery.isError ||
@@ -774,6 +780,7 @@ const AuthContextProvider = ({
       recoveryFailed,
       retryRecovery,
       roleLoadFailed: roleLoadFailed || userQuery.isError,
+      roleLoadRequestId,
       retryRoles,
       isAuthReady,
     }),
@@ -796,6 +803,7 @@ const AuthContextProvider = ({
       retryRecovery,
       rolesUnavailable,
       roleLoadFailed,
+      roleLoadRequestId,
       userQuery.isError,
       retryRoles,
       completeAuthentication,

@@ -121,6 +121,34 @@ export function createPrivateMailboxMethods(
       return record ? identity(record) : null;
     },
 
+    /** Missing preference keeps the existing CRS policy behaviour for connected mailboxes. */
+    async readReviewMode(
+      owner: Owner,
+      mailboxId: string,
+    ): Promise<'risk_policy' | 'manual_review' | null> {
+      const record = await PrivateMailbox.findOne(filter(owner, mailboxId)).select('aiReviewMode');
+      if (!record) return null;
+      if (record.aiReviewMode === undefined || record.aiReviewMode === 'risk_policy')
+        return 'risk_policy';
+      if (record.aiReviewMode === 'manual_review') return 'manual_review';
+      throw new Error('PRIVATE_MAILBOX_REVIEW_MODE_INVALID');
+    },
+
+    async writeReviewMode(
+      owner: Owner,
+      mailboxId: string,
+      mode: 'risk_policy' | 'manual_review',
+    ): Promise<boolean> {
+      if (mode !== 'risk_policy' && mode !== 'manual_review')
+        throw new Error('PRIVATE_MAILBOX_REVIEW_MODE_INVALID');
+      const result = await PrivateMailbox.updateOne(
+        filter(owner, mailboxId),
+        { $set: { aiReviewMode: mode } },
+        { runValidators: true },
+      );
+      return result.matchedCount === 1;
+    },
+
     async readCredential(
       owner: Owner,
       mailboxId: string,

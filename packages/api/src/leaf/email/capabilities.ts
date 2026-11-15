@@ -2,11 +2,15 @@ import { z } from 'zod';
 import { toJsonSchema } from '@librechat/agents';
 import { tool } from '@librechat/agents/langchain/tools';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { CapabilityResolver as HubCapabilityResolver } from '../capabilities/catalog';
+import type { RequestCapabilityScope } from '../capabilities/request';
 import type { PrivateEmailAssistantPort } from './assistantTools';
 import type { PrivateEmailDraftAssistantPort } from './draftMcp';
 import type { PrivateEmailSendAssistantPort } from './sendMcp';
+import type { AuthContext } from '../foundation/types';
 import type { PrivateEmailToolInput } from './input';
 import { createPrivateEmailAssistantReadTool } from './assistantTools';
+import { registerOutboundCapability } from '../capabilities/outbound';
 import { createPrivateEmailAssistantDraftTool } from './draftMcp';
 import { safeText, imapIdentity, emailSearchDate } from './input';
 import { createPrivateEmailAssistantSendTool } from './sendMcp';
@@ -29,7 +33,7 @@ type CapabilityDescriptor = {
   parameters: ReturnType<typeof toJsonSchema>;
 };
 
-type CapabilityResolver = (groupId: string) => Promise<CapabilityDescriptor>;
+type EmailCapabilityResolver = HubCapabilityResolver;
 
 /** Request-owned capability descriptors; actual reads use the same reauthorizing MCP tool. */
 export function createPrivateEmailReadCapabilities(options: {
@@ -38,6 +42,7 @@ export function createPrivateEmailReadCapabilities(options: {
   conversationId: string;
   groupId: string;
   maxResultChars: number;
+  authorizeDispatch: (capabilityId: string, identity: AuthContext) => Promise<void>;
   /** Rechecks the separately stored PMS group binding for this conversation. */
   isGroupAllowed: (scope: {
     groupId: string;
@@ -46,7 +51,7 @@ export function createPrivateEmailReadCapabilities(options: {
   }) => Promise<boolean>;
 }): {
   tools: readonly [StructuredToolInterface, StructuredToolInterface];
-  resolvers: Map<string, CapabilityResolver>;
+  resolvers: Map<string, EmailCapabilityResolver>;
 } {
   const { port, projectId, conversationId, groupId } = options;
   const scope = Object.freeze({ groupId, projectId, conversationId });
@@ -57,9 +62,24 @@ export function createPrivateEmailReadCapabilities(options: {
     options.maxResultChars,
   );
   const execute = async (input: PrivateEmailToolInput) => {
-    if (!(await options.isGroupAllowed(scope))) return 'EMAIL_ACCESS_DENIED';
+    const capabilityId =
+      input.operation === 'search' ? privateEmailSearchCapabilityId : privateEmailReadCapabilityId;
+    let identity: AuthContext;
+    try {
+      if (!port.resolveAuthContext) return 'EMAIL_ACCESS_DENIED';
+      identity = await port.resolveAuthContext();
+      await options.authorizeDispatch(capabilityId, identity);
+      if (!(await options.isGroupAllowed(scope))) return 'EMAIL_ACCESS_DENIED';
+    } catch {
+      return 'EMAIL_ACCESS_DENIED';
+    }
     const result = await readTool.invoke(input);
-    if (!(await options.isGroupAllowed(scope))) return 'EMAIL_ACCESS_DENIED';
+    try {
+      await options.authorizeDispatch(capabilityId, identity);
+      if (!(await options.isGroupAllowed(scope))) return 'EMAIL_ACCESS_DENIED';
+    } catch {
+      return 'EMAIL_ACCESS_DENIED';
+    }
     return result;
   };
   const searchTool = tool(
@@ -77,42 +97,61 @@ export function createPrivateEmailReadCapabilities(options: {
     },
   );
   const messageTool = tool(
-    async (input) => execute({ operation: 'uids' in input ? 'read_many' : 'read', ...input }),
+    async (input) => execute({ operation: input.uids ? 'read_many' : 'read', ...input }),
     {
       name: 'leaf_private_email_message_read',
       description:
-        'Read messages in the current user’s private mailbox. Supply exactly one of uid (single full message) or uids (batch of up to 10). Pass uidValidity from the latest search result for a guarded single read. Every batch must include uidValidity from the latest search response; later batches must use the epoch returned by the previous batch. A changed folder epoch is rejected so old UIDs cannot identify different messages. Batch reads return compact headers and up to 1 KiB of each body; attachment metadata and recipient headers are omitted. bodyTruncated marks incomplete evidence, so read a full individual message when needed. Do not repeat an unchanged Hub contract lookup in the same turn.',
+        'Read messages in the current user’s private mailbox. Supply exactly one of uid (single full message) or uids (batch). Multiple selected messages should use one uids call and one mailbox session. For importance triage, prefer small batches with bodyMaxBytes=2048; bodyTruncated marks incomplete evidence, so read a full individual message when needed. Use the search response uidValidity on the first batch; batch returns uidValidity, so pass it on later batches to reject a reset folder. bodyMaxBytes and uidValidity are batch-only. Do not repeat an unchanged Hub contract lookup in the same turn.',
       schema: z
         .strictObject({
           folder: safeText(255),
           uid: imapIdentity.optional(),
-          uids: z.array(imapIdentity).min(1).max(10).optional(),
-          bodyMaxBytes: z.number().int().min(1).max(1024).optional(),
+          uids: z.array(imapIdentity).min(1).max(50).optional(),
+          bodyMaxBytes: z.number().int().min(1).max(16384).optional(),
           uidValidity: imapIdentity.optional(),
         })
         .superRefine((input, ctx) => {
           if (
             (input.uid === undefined) === (input.uids === undefined) ||
-            (input.uids && new Set(input.uids).size !== input.uids.length) ||
             (input.uids !== undefined && input.uidValidity === undefined) ||
-            (!input.uids && input.bodyMaxBytes !== undefined)
+            (input.uids && new Set(input.uids).size !== input.uids.length) ||
+            (!input.uids && (input.bodyMaxBytes !== undefined || input.uidValidity !== undefined))
           )
             ctx.addIssue({
               code: 'custom',
-              message: 'Supply exactly one of uid or unique uids; batches require uidValidity',
+              message:
+                'Supply exactly one of uid or unique uids; batches require the search UID epoch',
             });
         }),
     },
   );
   const resolve =
     (id: string, selectedTool: typeof searchTool | typeof messageTool) =>
-    async (requestedGroupId: string): Promise<CapabilityDescriptor> => {
+    async (
+      requestedGroupId: string,
+      resolution?: Parameters<HubCapabilityResolver>[1],
+    ): Promise<CapabilityDescriptor> => {
       if (requestedGroupId !== groupId) throw new FoundationError('LEAF_FEATURE_DENIED');
       if (!(await options.isGroupAllowed(scope))) throw new FoundationError('LEAF_FEATURE_DENIED');
       await port.authorizeRead();
       if (!(await port.canUseContext(projectId, conversationId)))
         throw new FoundationError('LEAF_FEATURE_DENIED');
       const context = await port.resolveContext(projectId, conversationId);
+      if (resolution?.authorize) {
+        if (!port.resolveAuthContext) throw new FoundationError('LEAF_FEATURE_DENIED');
+        const authenticated = await resolution.authorize();
+        const current = await port.resolveAuthContext();
+        if (
+          authenticated.tenantId !== current.tenantId ||
+          authenticated.riverUserId !== current.riverUserId ||
+          authenticated.leafUserId !== current.leafUserId ||
+          authenticated.sessionId !== current.sessionId ||
+          current.tenantId !== context.actor.tenantId ||
+          current.riverUserId !== context.actor.userId ||
+          current.sessionId !== context.actor.sessionId
+        )
+          throw new FoundationError('LEAF_FEATURE_DENIED');
+      }
       if (
         context.actor.surface !== 'ai' ||
         context.actor.projectId !== projectId ||
@@ -150,7 +189,7 @@ export function createPrivateEmailReadCapabilities(options: {
     };
   return {
     tools: [searchTool, messageTool] as const,
-    resolvers: new Map([
+    resolvers: new Map<string, EmailCapabilityResolver>([
       [privateEmailSearchCapabilityId, resolve(privateEmailSearchCapabilityId, searchTool)],
       [privateEmailReadCapabilityId, resolve(privateEmailReadCapabilityId, messageTool)],
     ]),
@@ -159,21 +198,46 @@ export function createPrivateEmailReadCapabilities(options: {
 
 /** Same Hub resolver contract as the host; write tools retain native approval and grant handling. */
 export function createPrivateEmailCapabilities(
-  options: Parameters<typeof createPrivateEmailReadCapabilities>[0] & {
+  options: Omit<Parameters<typeof createPrivateEmailReadCapabilities>[0], 'authorizeDispatch'> & {
     draftPort?: PrivateEmailDraftAssistantPort;
     /** Omit create discovery when the current request only has UPDATE permission. */
     draftCreateAllowed?: boolean;
     sendPort?: PrivateEmailSendAssistantPort;
+    /** The same per-request resolver map used by the Capability Hub. */
+    resolvers: Map<string, HubCapabilityResolver>;
+    /** Request-scoped Hub revalidation, repeated immediately before SMTP dispatch. */
+    outbound: RequestCapabilityScope['outbound'];
   },
-): { tools: StructuredToolInterface[]; resolvers: Map<string, CapabilityResolver> } {
-  const read = createPrivateEmailReadCapabilities(options);
+): { tools: StructuredToolInterface[]; resolvers: Map<string, HubCapabilityResolver> } {
+  if (!(options.resolvers instanceof Map) || typeof options.outbound !== 'function')
+    throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
+  const read = createPrivateEmailReadCapabilities({
+    ...options,
+    authorizeDispatch: async (id, identity): Promise<void> => {
+      const expected = read.resolvers.get(id);
+      if (!expected || options.resolvers.get(id) !== expected)
+        throw new FoundationError('LEAF_FEATURE_DENIED');
+      await options.outbound(id)(options.groupId, { authorize: async () => identity });
+      if (options.resolvers.get(id) !== expected) throw new FoundationError('LEAF_FEATURE_DENIED');
+    },
+  });
   const tools: StructuredToolInterface[] = [...read.tools];
-  const resolvers: Map<string, CapabilityResolver> = new Map(read.resolvers);
-  const authorizeContext = async () => {
+  const { resolvers, draftPort: draft, sendPort: sender } = options;
+  const registerDraftCreate = draft != null && options.draftCreateAllowed !== false;
+  const registerDraftUpdate = draft?.authorizeUpdate != null;
+  const ids = [...read.resolvers.keys()];
+  if (registerDraftCreate) ids.push(privateEmailDraftCreateCapabilityId);
+  if (registerDraftUpdate) ids.push(privateEmailDraftUpdateCapabilityId);
+  if (sender) ids.push(privateEmailSendCapabilityId);
+  if (ids.some((id) => resolvers.has(id)))
+    throw new FoundationError('CAPABILITY_HUB_REGISTRATION_INVALID');
+
+  for (const [id, resolver] of read.resolvers) registerOutboundCapability(resolvers, id, resolver);
+  const authorizeContext = async (resolution?: Parameters<HubCapabilityResolver>[1]) => {
     // Reuse discovery's exact owner/session/Project binding checks at execution as well.
     const resolve = read.resolvers.get(privateEmailReadCapabilityId);
     if (!resolve) throw new FoundationError('LEAF_FEATURE_DENIED');
-    await resolve(options.groupId);
+    await resolve(options.groupId, resolution);
   };
   const register = (
     id: string,
@@ -182,11 +246,11 @@ export function createPrivateEmailCapabilities(
     parameters: CapabilityDescriptor['parameters'] = toJsonSchema(selectedTool.schema),
   ): void => {
     if (!tools.includes(selectedTool)) tools.push(selectedTool);
-    resolvers.set(id, async (groupId) => {
+    registerOutboundCapability(resolvers, id, async (groupId, resolution) => {
       if (groupId !== options.groupId) throw new FoundationError('LEAF_FEATURE_DENIED');
-      await authorizeContext();
+      await authorizeContext(resolution);
       await authorizeWrite();
-      await authorizeContext();
+      await authorizeContext(resolution);
       return {
         id,
         revision: 1,
@@ -198,8 +262,8 @@ export function createPrivateEmailCapabilities(
       };
     });
   };
-  const draft = options.draftPort;
   if (draft) {
+    const draftResolvers = new Map<string, HubCapabilityResolver>();
     const authorizeDraft = async (operation: 'create' | 'update') => {
       try {
         await authorizeContext();
@@ -212,6 +276,22 @@ export function createPrivateEmailCapabilities(
       else if (draft.authorizeUpdate) await draft.authorizeUpdate();
       else throw new FoundationError('LEAF_FEATURE_DENIED');
     };
+    const authorizeDraftFromHub = async (operation: 'create' | 'update') => {
+      const id =
+        operation === 'create'
+          ? privateEmailDraftCreateCapabilityId
+          : privateEmailDraftUpdateCapabilityId;
+      try {
+        const expected = draftResolvers.get(id);
+        if (!expected || resolvers.get(id) !== expected || !options.port.resolveAuthContext)
+          throw new FoundationError('LEAF_FEATURE_DENIED');
+        const identity = await options.port.resolveAuthContext();
+        await options.outbound(id)(options.groupId, { authorize: async () => identity });
+        if (resolvers.get(id) !== expected) throw new FoundationError('LEAF_FEATURE_DENIED');
+      } catch {
+        throw new Error('EMAIL_DRAFT_ACCESS_DENIED');
+      }
+    };
     const selectedTool = createPrivateEmailAssistantDraftTool(
       {
         canUseContext: options.port.canUseContext,
@@ -222,26 +302,33 @@ export function createPrivateEmailCapabilities(
       },
       options.projectId,
       options.conversationId,
-      authorizeDraft,
+      authorizeDraftFromHub,
     );
-    if (options.draftCreateAllowed !== false) {
+    if (registerDraftCreate) {
       register(
         privateEmailDraftCreateCapabilityId,
         selectedTool,
         () => authorizeDraft('create'),
         toJsonSchema(privateEmailDraftSchema.options[0].omit({ operationId: true })),
       );
+      draftResolvers.set(
+        privateEmailDraftCreateCapabilityId,
+        resolvers.get(privateEmailDraftCreateCapabilityId)!,
+      );
     }
-    if (draft.authorizeUpdate) {
+    if (registerDraftUpdate) {
       register(
         privateEmailDraftUpdateCapabilityId,
         selectedTool,
         () => authorizeDraft('update'),
         toJsonSchema(privateEmailDraftSchema.options[1].omit({ operationId: true })),
       );
+      draftResolvers.set(
+        privateEmailDraftUpdateCapabilityId,
+        resolvers.get(privateEmailDraftUpdateCapabilityId)!,
+      );
     }
   }
-  const sender = options.sendPort;
   if (sender) {
     const authorizeSend = async () => {
       await authorizeContext();
@@ -254,12 +341,26 @@ export function createPrivateEmailCapabilities(
           (await sender.canUseContext(projectId, conversationId)) === true &&
           (await options.port.canUseContext(projectId, conversationId)) === true &&
           (await options.port.protectConversation(projectId, conversationId)) === true,
+        bindCapabilityAuthorization: sender.bindCapabilityAuthorization,
         send: sender.send,
       },
       options.projectId,
       options.conversationId,
     );
     register(privateEmailSendCapabilityId, selectedTool, authorizeSend);
+    const registeredSend = resolvers.get(privateEmailSendCapabilityId);
+    sender.bindCapabilityAuthorization(async () => {
+      if (!registeredSend || resolvers.get(privateEmailSendCapabilityId) !== registeredSend)
+        throw new FoundationError('LEAF_FEATURE_DENIED');
+      await options.outbound(privateEmailSendCapabilityId)(options.groupId, {
+        authorize: async () => {
+          if (!options.port.resolveAuthContext) throw new FoundationError('LEAF_FEATURE_DENIED');
+          return options.port.resolveAuthContext();
+        },
+      });
+      if (resolvers.get(privateEmailSendCapabilityId) !== registeredSend)
+        throw new FoundationError('LEAF_FEATURE_DENIED');
+    });
   }
   return { tools, resolvers };
 }

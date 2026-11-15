@@ -130,6 +130,17 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.agents.pullRequests.host',
   'endpoints.agents.pullRequests.oauth',
   'endpoints.agents.pullRequests.sharedCacheSlots',
+  'capabilityHub.browserTransport',
+  'capabilityHub.localTest.enabled',
+  'capabilityHub.localTest.maxOutcomeRecords',
+  'capabilityHub.localTest.cleanupTimeoutMs',
+  'capabilityHub.localTest.sources',
+  'capabilityHub.localPoc.enabled',
+  'capabilityHub.localPoc.profile',
+  'capabilityHub.localPoc.viewerUrl',
+  'capabilityHub.localPoc.maxOutcomeRecords',
+  'capabilityHub.localPoc.cleanupTimeoutMs',
+  'capabilityHub.localPoc.sources',
 ] as const;
 
 export const defaultRetrievalModels = [
@@ -2876,16 +2887,6 @@ export const interfaceSchema = z
     landingFooter: z.boolean().optional(),
     /** Roundcube webmail URL, configured by the deployment administrator. */
     roundcubeUrl: roundcubeUrlSchema.optional(),
-    /** Optional Nextcloud app URLs. Role permissions independently control visibility. */
-    nextcloud: z
-      .object({
-        calendarUrl: z
-          .string()
-          .url()
-          .refine((value) => value.startsWith('https://'))
-          .optional(),
-      })
-      .optional(),
     mcpServers: mcpServersSchema.optional(),
     modelSelect: z.boolean().optional(),
     /** Set to false during a rolling upgrade, until every API replica supports title ownership and old title jobs drain. */
@@ -4394,6 +4395,14 @@ export const configSchema = z.object({
                 )
                 .min(1)
                 .superRefine((identities, ctx) => {
+                  if (
+                    identities.some((identity) => identity.readGrant && identity.uploadTokenEnv)
+                  ) {
+                    ctx.addIssue({
+                      code: z.ZodIssueCode.custom,
+                      message: 'An individual FileX read grant cannot include an upload credential',
+                    });
+                  }
                   const credentials = identities.flatMap((identity) =>
                     identity.uploadTokenEnv
                       ? [identity.tokenEnv, identity.uploadTokenEnv]
@@ -4410,14 +4419,6 @@ export const configSchema = z.object({
                       code: z.ZodIssueCode.custom,
                       message: 'Duplicate FileX user binding',
                     });
-                  for (const identity of identities) {
-                    if (identity.readGrant === true && identity.uploadTokenEnv !== undefined) {
-                      ctx.addIssue({
-                        code: z.ZodIssueCode.custom,
-                        message: 'Read-only FileX grants cannot include upload credentials',
-                      });
-                    }
-                  }
                 }),
             })
             .strict(),
@@ -4427,10 +4428,9 @@ export const configSchema = z.object({
     .strict()
     .superRefine((config, ctx) => {
       const ids = new Set<string>();
-      const groups = new Set<string>();
+      const actors = new Set<string>();
       const companies = new Set<string>();
       for (const resource of config.resources) {
-        const group = JSON.stringify([resource.tenantId, resource.groupId]);
         if (!z.string().url().safeParse(resource.serverUrl).success) continue;
         const url = new URL(resource.serverUrl);
         const company = JSON.stringify([
@@ -4438,13 +4438,21 @@ export const configSchema = z.object({
           url.pathname.replace(/\/+$/, ''),
           resource.realm,
         ]);
-        if (ids.has(resource.id) || groups.has(group) || companies.has(company))
+        if (ids.has(resource.id) || companies.has(company))
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
-            message: 'FileX resources require unique IDs, tenant/group bindings and company realms',
+            message: 'FileX resources require unique IDs and company realms',
           });
         ids.add(resource.id);
-        groups.add(group);
+        for (const identity of resource.identities) {
+          const actor = JSON.stringify([resource.tenantId, resource.groupId, identity.riverUserId]);
+          if (actors.has(actor))
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: 'FileX resources require unique user bindings within each tenant and group',
+            });
+          actors.add(actor);
+        }
         companies.add(company);
       }
     })
@@ -4460,21 +4468,24 @@ export const configSchema = z.object({
       documentServerInternalUrl: z.string().trim().url().optional(),
       /** Base URL the Document Server can use to reach RiverChat fetch/callback routes. */
       riverChatUrl: z.string().trim().url().optional(),
+      /** Browser-visible RiverChat origin for the ONLYOFFICE plugin. */
+      browserRiverChatUrl: z.string().trim().url().optional(),
       maxFileBytes: z.number().int().min(1_048_576).max(104_857_600).default(52_428_800),
       sessionTtlSeconds: z.number().int().min(60).max(3_600).default(900),
     })
     .strict()
     .superRefine((config, ctx) => {
-      if (config.enabled && (!config.documentServerUrl || !config.riverChatUrl)) {
+      if (config.enabled && (!config.documentServerUrl || !config.riverChatUrl || !config.browserRiverChatUrl)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Enabled ONLYOFFICE integration requires documentServerUrl and riverChatUrl',
+          message: 'Enabled ONLYOFFICE integration requires documentServerUrl, riverChatUrl and browserRiverChatUrl',
         });
       }
       for (const key of [
         'documentServerUrl',
         'documentServerInternalUrl',
         'riverChatUrl',
+        'browserRiverChatUrl',
       ] as const) {
         const value = config[key];
         if (!value) continue;
@@ -4505,6 +4516,195 @@ export const configSchema = z.object({
   includedTools: z.array(z.string()).optional(),
   filteredTools: z.array(z.string()).optional(),
   mcpServers: MCPServersSchema.optional(),
+  /** Process-local Browser authorities. localTest stays non-production; localPoc is explicit and operator-owned. */
+  capabilityHub: z
+    .object({
+      browserTransport: z
+        .object({
+          maximumLifetimeMs: z.number().int().positive().default(300_000),
+          renewBeforeMs: z.number().int().positive().default(30_000),
+          createTimeoutMs: z.number().int().positive().default(10_000),
+          drainTimeoutMs: z.number().int().positive().default(30_000),
+          cleanupTimeoutMs: z.number().int().positive().default(30_000),
+        })
+        .strict()
+        .default(() => ({
+          maximumLifetimeMs: 300_000,
+          renewBeforeMs: 30_000,
+          createTimeoutMs: 10_000,
+          drainTimeoutMs: 30_000,
+          cleanupTimeoutMs: 30_000,
+        })),
+      localTest: z
+        .object({
+          enabled: z.boolean().default(false),
+          maxOutcomeRecords: z.number().int().min(1).max(10_000).default(500),
+          cleanupTimeoutMs: z.number().int().min(1000).max(120_000).default(30_000),
+          sources: z
+            .array(
+              z
+                .object({
+                  tenantId: z.string().trim().min(1).max(256),
+                  serverName: z.string().trim().min(1).max(256),
+                  sourceRef: z.string().regex(/^rcs_[a-f0-9]{32}$/),
+                  sourceRevision: z.string().trim().min(1).max(256),
+                  enabled: z.boolean().default(false),
+                  manifest: z
+                    .object({
+                      sourceRevision: z.string().trim().min(1).max(256),
+                      tools: z
+                        .array(
+                          z
+                            .object({
+                              name: z.string().trim().min(1).max(256),
+                              description: z.string().max(10000),
+                              inputSchema: z.record(z.unknown()),
+                              outputSchema: z.record(z.unknown()).optional(),
+                            })
+                            .strict(),
+                        )
+                        .max(100),
+                    })
+                    .strict()
+                    .optional(),
+                })
+                .strict(),
+            )
+            .max(100)
+            .default([]),
+        })
+        .strict()
+        .default(() => ({
+          enabled: false,
+          maxOutcomeRecords: 500,
+          cleanupTimeoutMs: 30_000,
+          sources: [],
+        })),
+      /** Explicit single-process local Browser POC authority; never backed by AWS or durable state. */
+      localPoc: z
+        .object({
+          enabled: z.boolean().default(false),
+          profile: z.literal('single-process-local').optional(),
+          viewerUrl: z
+            .string()
+            .url()
+            .refine((value) => {
+              try {
+                const url = new URL(value);
+                return (
+                  ['http:', 'https:'].includes(url.protocol) &&
+                  !url.username &&
+                  !url.password &&
+                  url.pathname === '/viewer' &&
+                  !url.search &&
+                  !url.hash
+                );
+              } catch {
+                return false;
+              }
+            })
+            .optional(),
+          maxOutcomeRecords: z.number().int().min(1).max(10_000).default(500),
+          cleanupTimeoutMs: z.number().int().min(1000).max(120_000).default(30_000),
+          sources: z
+            .array(
+              z
+                .object({
+                  tenantId: z
+                    .string()
+                    .trim()
+                    .min(1)
+                    .max(256)
+                    .refine((value) => !['*', 'default'].includes(value.toLowerCase())),
+                  serverName: z
+                    .string()
+                    .trim()
+                    .min(1)
+                    .max(256)
+                    .refine((value) => value !== '*'),
+                  sourceRef: z.string().regex(/^rcs_[a-f0-9]{32}$/),
+                  sourceRevision: z.string().trim().min(1).max(256),
+                  enabled: z.boolean().default(false),
+                  manifest: z
+                    .object({
+                      sourceRevision: z.string().trim().min(1).max(256),
+                      tools: z
+                        .array(
+                          z
+                            .object({
+                              name: z.string().trim().min(1).max(256),
+                              description: z.string().max(10000),
+                              inputSchema: z.record(z.unknown()),
+                              outputSchema: z.record(z.unknown()).optional(),
+                            })
+                            .strict(),
+                        )
+                        .max(100),
+                    })
+                    .strict()
+                    .optional(),
+                })
+                .strict(),
+            )
+            .max(100)
+            .default([]),
+        })
+        .strict()
+        .superRefine((settings, context) => {
+          if (!settings.enabled) return;
+          if (settings.profile !== 'single-process-local') {
+            context.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['profile'],
+              message: 'Enabled localPoc requires profile: single-process-local',
+            });
+          }
+          const enabledSources = settings.sources.filter((source) => source.enabled);
+          if (enabledSources.length === 0) {
+            context.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['sources'],
+              message: 'Enabled localPoc requires at least one enabled source',
+            });
+          }
+          for (const [index, source] of settings.sources.entries()) {
+            if (source.enabled && !source.manifest) {
+              context.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['sources', index, 'manifest'],
+                message: 'Enabled localPoc sources require a pinned manifest',
+              });
+            } else if (
+              source.manifest &&
+              source.manifest.sourceRevision !== source.sourceRevision
+            ) {
+              context.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['sources', index, 'manifest', 'sourceRevision'],
+                message: 'Manifest sourceRevision must match the registered sourceRevision',
+              });
+            }
+          }
+        })
+        .default(() => ({
+          enabled: false,
+          maxOutcomeRecords: 500,
+          cleanupTimeoutMs: 30_000,
+          sources: [],
+        })),
+    })
+    .strict()
+    .default(() => ({
+      browserTransport: {
+        maximumLifetimeMs: 300_000,
+        renewBeforeMs: 30_000,
+        createTimeoutMs: 10_000,
+        drainTimeoutMs: 30_000,
+        cleanupTimeoutMs: 30_000,
+      },
+      localTest: { enabled: false, maxOutcomeRecords: 500, cleanupTimeoutMs: 30_000, sources: [] },
+      localPoc: { enabled: false, maxOutcomeRecords: 500, cleanupTimeoutMs: 30_000, sources: [] },
+    })),
   mcpAppSandbox: z
     .object({
       url: z

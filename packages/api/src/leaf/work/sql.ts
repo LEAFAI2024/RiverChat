@@ -30,6 +30,7 @@ export async function executeAuthorizedWorkSql(
   companyRows: CompanyFormSqlRow[] = [],
   companyCatalog: CompanyFormCatalogEntry[] = [],
   groupId?: string,
+  sourceCompleteness: 'complete' | 'not_established' = 'not_established',
 ): Promise<{
   rows: object[];
   truncated: boolean;
@@ -58,6 +59,7 @@ export async function executeAuthorizedWorkSql(
       companyRows,
       companyCatalog,
       groupId,
+      sourceCompleteness,
     },
     resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16 },
   });

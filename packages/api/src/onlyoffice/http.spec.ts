@@ -74,6 +74,7 @@ function setup(
         enabled: true,
         documentServerUrl: 'http://onlyoffice.test',
         riverChatUrl: 'http://riverchat.test',
+        browserRiverChatUrl: 'http://browser.riverchat.test',
         maxFileBytes: 1024,
         sessionTtlSeconds: 900,
       },

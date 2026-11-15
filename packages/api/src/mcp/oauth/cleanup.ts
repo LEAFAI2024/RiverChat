@@ -2,20 +2,11 @@ import { logger, getTenantId } from '@librechat/data-schemas';
 import { Constants, PrincipalType, type MCPOptions } from 'librechat-data-provider';
 import type { TokenMethods } from '@librechat/data-schemas';
 import type { FlowStateManager } from '~/flow/manager';
-import type { ParsedServerConfig } from '~/mcp/types';
 import type { MCPOAuthTokens } from './types';
-import { getMCPAppToolsPublicationGeneration } from '~/mcp/toolsChanged';
 import { getMCPOAuthLeaseId, MCPTokenStorage } from './tokens';
 import { MCPOAuthHandler } from './handler';
 import { isOAuthServer } from '~/mcp/utils';
-
-export function getMCPServerGeneration(config: ParsedServerConfig): string {
-  const definitionGeneration = getMCPAppToolsPublicationGeneration(config);
-  if (config.dbId) {
-    return `db:${config.dbId}:${definitionGeneration}`;
-  }
-  return `config:${definitionGeneration}`;
-}
+export { getMCPServerGeneration } from '~/mcp/generation';
 
 interface CleanupConfig {
   mcpSettings?: {

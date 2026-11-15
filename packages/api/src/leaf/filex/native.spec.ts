@@ -45,11 +45,10 @@ function setup() {
     },
   } as unknown as Request;
   const handlers = createFilexNativeHandlers({
-    withTenantContext: jest.fn(),
+    resolvePrincipal: jest.fn().mockResolvedValue({ tenantId: 'tenant', riverUserId: 'employee' }),
     getConfig: async () => config,
     getSecret: () => 'server-credential',
-    resolvePrincipal: async () => ({ tenantId: 'tenant', riverUserId: 'employee' }),
-    getRoleByName: async (_req, _role) => ({
+    getRoleByName: async () => ({
       permissions: {
         [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.READ]: true, [Permissions.USE]: true },
       },
@@ -73,16 +72,19 @@ it('bootstraps the original UI without exposing a FileX token or server origin',
   expect(JSON.stringify(t.json.mock.calls)).not.toContain('server-credential');
 });
 
-it.each(['api/admin/users', 'api/tokens', 'api/auth/logout', 'api/ai/upload'])(
-  'refuses non-reader endpoint %s before provider access',
-  async (endpoint) => {
-    const t = setup();
-    t.req.params[1] = endpoint;
-    await t.handlers.read(t.req, t.res);
-    expect(t.res.status).toHaveBeenCalledWith(403);
-    expect(t.fetcher).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  'api/admin/users',
+  'api/tokens',
+  'api/auth/logout',
+  'api/ai/upload',
+  'api/files/pdf/notice.pdf',
+])('refuses non-reader endpoint %s before provider access', async (endpoint) => {
+  const t = setup();
+  t.req.params[1] = endpoint;
+  await t.handlers.read(t.req, t.res);
+  expect(t.res.status).toHaveBeenCalledWith(403);
+  expect(t.fetcher).not.toHaveBeenCalled();
+});
 
 it('refuses a manager mutation disguised as a GET', async () => {
   const t = setup();
@@ -137,7 +139,7 @@ it('removes global storage IDs from capabilities before sending them to the conf
       }),
     );
   await t.handlers.read(t.req, t.res);
-  expect(t.send).toHaveBeenCalledWith(Buffer.from('{"pdf_preview":true,"release":"v0.59.0"}'));
+  expect(t.send).toHaveBeenCalledWith(Buffer.from('{"release":"v0.59.0"}'));
 });
 
 it('withholds the native listing if membership is revoked while reading', async () => {

@@ -141,6 +141,7 @@ import { createConfiguredContentInspector, inspectContent } from '../protection/
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { createWorkspaceTools, masterWorkspaceInstructions } from '../workspace/tools';
 import { createOutboundMessageAssessor } from '../actionGovernance/messageRisk';
+import { requireRequestCapabilityScope } from '../leaf/capabilities/request';
 import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
@@ -2506,13 +2507,13 @@ export async function initializeAgent(
                 }),
               })
             : undefined;
-        // Do not evaluate context-bound authorization while assembling tools: a
-        // new Agent conversation may not yet have a persisted owner row. The
-        // capability resolver and invocation reauthorize before any send.
-        const sendPortAvailable =
+        // New conversations may not be persisted at discovery time. The request-bound
+        // capability and dispatch paths recheck authorization before any send.
+        const sendAllowed =
           sendPort &&
           typeof sendPort.authorize === 'function' &&
           typeof sendPort.send === 'function';
+        const capabilityScope = requireRequestCapabilityScope(res.locals);
         const emailCapabilities = createPrivateEmailCapabilities({
           port: emailPort,
           projectId: privateProjectId,
@@ -2521,16 +2522,10 @@ export async function initializeAgent(
           maxResultChars: maxToolResultCharsResolved,
           isGroupAllowed,
           ...(capabilityDraftPort ? { draftPort: capabilityDraftPort, draftCreateAllowed } : {}),
-          ...(sendPortAvailable && sendPort ? { sendPort } : {}),
+          ...(sendAllowed && sendPort ? { sendPort } : {}),
+          resolvers: capabilityScope.resolvers,
+          outbound: capabilityScope.outbound,
         });
-        const resolvers =
-          res.locals?.leafCapabilityResolvers instanceof Map
-            ? res.locals.leafCapabilityResolvers
-            : new Map<string, unknown>();
-        if (res.locals?.leafCapabilityResolvers !== resolvers) {
-          res.locals.leafCapabilityResolvers = resolvers;
-        }
-        for (const [id, resolver] of emailCapabilities.resolvers) resolvers.set(id, resolver);
         privateEmailExecutionTools.push(...emailCapabilities.tools);
       }
     }
@@ -2583,10 +2578,17 @@ export async function initializeAgent(
           maxToolResultCharsResolved,
         ),
       );
-      appendAdditionalInstructions(
-        agent,
-        'For a LEAF-backed request, use leaf_capability_hub with an exact Group ID from the current authorized LEAF conversation scope and capabilityId "list" to discover Hub capabilities. Request a returned capability ID when you need its contract, then invoke the matching available LEAF tool; use tool_search if that tool is deferred. If no Hub capability matches, check available LEAF tools before concluding the operation is unavailable. The hub only discovers capabilities and never performs the requested operation. Do not guess Group IDs or claim an operation succeeded without its tool result.',
-      );
+      if (privateEmailExecutionTools.length > 0) {
+        appendAdditionalInstructions(
+          agent,
+          "For Email, use the surfaced leaf_private_email tools directly; they are already registered in this request's Capability Hub scope. Do not call the Hub or tool_search to rediscover them. Each execution still checks live user, mailbox, project, and operation authorization.",
+        );
+      } else {
+        appendAdditionalInstructions(
+          agent,
+          'For a LEAF-backed request, use leaf_capability_hub with an exact Group ID from the current authorized LEAF conversation scope and capabilityId "list" to discover Hub capabilities. Request a returned capability ID when you need its contract, then invoke the matching available LEAF tool; use tool_search if that tool is deferred. If no Hub capability matches, check available LEAF tools before concluding the operation is unavailable. The hub only discovers capabilities and never performs the requested operation. Do not guess Group IDs or claim an operation succeeded without its tool result.',
+        );
+      }
     }
     if (typeof res.locals?.leafWhatsAppActionPort === 'function') {
       if (appConfig?.endpoints?.agents?.toolApproval?.enabled !== true)
@@ -2816,7 +2818,12 @@ export async function initializeAgent(
     appConfig?.endpoints?.agents?.leafToolDiscovery === true &&
     appConfig.endpoints.agents.capabilities?.includes(AgentCapabilities.deferred_tools) !== false
   ) {
-    const discovery = discoverLeafTools(structuredTools, toolRegistry, toolDefinitions);
+    const discovery = discoverLeafTools(
+      structuredTools,
+      toolRegistry,
+      toolDefinitions,
+      privateEmailExecutionTools,
+    );
     toolRegistry = discovery.registry;
     toolDefinitions = discovery.definitions;
     structuredTools = discovery.tools;

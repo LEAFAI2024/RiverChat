@@ -1,5 +1,6 @@
 import { encodeEphemeralAgentId } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
+import { createPrivateDraftReadBridge } from './draftReadBridge';
 import { getLeafRequestSessionId } from '../login/session';
 import { createLeafPrivateEmailRuntime } from './runtime';
 import { LEAF_SESSION_COOKIE } from '../login/http';
@@ -12,7 +13,11 @@ const owner = {
   sessionId: 'a'.repeat(64),
 };
 
-function makeRuntime(allowed = true, createFailure?: Error) {
+function makeRuntime(
+  allowed = true,
+  createFailure?: Error,
+  draftReadBridge?: Parameters<typeof createPrivateDraftReadBridge>[0],
+) {
   const createConversation = jest.fn(async () => {
     if (createFailure) throw createFailure;
     return { ok: true as const, shellId: 'shell-1' };
@@ -26,6 +31,7 @@ function makeRuntime(allowed = true, createFailure?: Error) {
   );
   const authorizeAdmission = jest.fn(async () => allowed);
   const runtime = createLeafPrivateEmailRuntime({
+    ...(draftReadBridge && { draftReadBridge }),
     admissionKey: Buffer.alloc(32, 7),
     createConversation,
     resolveAdmissionScope,
@@ -78,6 +84,16 @@ function makeRuntime(allowed = true, createFailure?: Error) {
     authorizeAdmission,
   };
 }
+
+it('forwards only an explicitly supplied draft read authority router', () => {
+  const bridge = {
+    bridgeKey: Buffer.alloc(32, 8),
+    maxBodyBytes: 16384,
+    consume: async () => false,
+  };
+  expect(makeRuntime().runtime.draftReadRedeemRouter).toBeUndefined();
+  expect(makeRuntime(true, undefined, bridge).runtime.draftReadRedeemRouter).toBeDefined();
+});
 
 const input = {
   projectId: '64b000000000000000000001',

@@ -44,6 +44,10 @@ export function createPrivateEmailSendGrantService(deps: {
   /** Revalidate current owner, session, Project, private context and approved policy before CAS. */
   authorizeCurrent: (reservation: PrivateEmailSendReservation) => Promise<boolean>;
   runAsOwner: <T>(reservation: PrivateEmailSendReservation, fn: () => Promise<T>) => Promise<T>;
+  withReviewFence?: (
+    reservation: PrivateEmailSendReservation,
+    fn: () => Promise<boolean>,
+  ) => Promise<boolean>;
 }) {
   if (
     !Buffer.isBuffer(deps.key) ||
@@ -120,8 +124,13 @@ export function createPrivateEmailSendGrantService(deps: {
       )
         return false;
       return deps.runAsOwner(payload.reservation, async () => {
-        if (!(await deps.authorizeCurrent(payload.reservation))) return false;
-        return deps.consume(payload.reservation, grantRecord(payload));
+        const consume = async () => {
+          if (!(await deps.authorizeCurrent(payload.reservation))) return false;
+          return deps.consume(payload.reservation, grantRecord(payload));
+        };
+        return deps.withReviewFence
+          ? deps.withReviewFence(payload.reservation, consume)
+          : consume();
       });
     },
   };

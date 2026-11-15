@@ -363,61 +363,6 @@ export function createAgentEventTerminalHandler(
         throw new Error(`Failed to settle internal completion delivery ${completionDeliveryKey}`);
       }
     };
-    if (job.socialHubContinuation === true) {
-      const userMessage = job.userMessage;
-      const responseMessageId = job.responseMessageId;
-      if (
-        !job.agentEventDeliveryKey ||
-        !userMessage?.messageId ||
-        !userMessage.parentMessageId ||
-        userMessage.conversationId !== conversationId ||
-        typeof userMessage.text !== 'string' ||
-        !responseMessageId
-      ) {
-        throw new Error('Social continuation terminal identity is incomplete');
-      }
-      const [inputRow, responseRow] = await Promise.all([
-        methods.getMessage({ user: job.userId, messageId: userMessage.messageId }),
-        methods.getMessage({ user: job.userId, messageId: responseMessageId }),
-      ]);
-      const complete =
-        job.status === 'complete' &&
-        inputRow != null &&
-        String(inputRow.user) === job.userId &&
-        inputRow.tenantId === job.tenantId &&
-        inputRow.conversationId === conversationId &&
-        inputRow.messageId === userMessage.messageId &&
-        inputRow.parentMessageId === userMessage.parentMessageId &&
-        inputRow.isCreatedByUser === true &&
-        inputRow.text === userMessage.text &&
-        responseRow != null &&
-        String(responseRow.user) === job.userId &&
-        responseRow.tenantId === job.tenantId &&
-        responseRow.conversationId === conversationId &&
-        responseRow.messageId === responseMessageId &&
-        responseRow.parentMessageId === userMessage.messageId &&
-        responseRow.isCreatedByUser === false &&
-        responseRow.error === false &&
-        responseRow.unfinished === false;
-      let status: 'completed_no_action' | 'cancelled' | 'failed' = 'failed';
-      if (complete) {
-        status = 'completed_no_action';
-      } else if (job.status === 'aborted') {
-        status = 'cancelled';
-      }
-      const settled = await methods.settleAgentTriggerHandlingOutcome({
-        deliveryKey: job.agentEventDeliveryKey,
-        conversationId,
-        generationCreatedAt: job.createdAt,
-        status,
-        settledAt,
-        ...(!complete && { error: 'Social continuation response was not fully persisted' }),
-      });
-      if (!settled) {
-        throw new Error(`Failed to settle Social continuation ${job.agentEventDeliveryKey}`);
-      }
-      return;
-    }
     let committedAction: AgentEventAppliedAction | undefined;
     let detachedTerminalFailure: string | undefined;
     let detachedTerminalRetiredWithoutSuspension = false;

@@ -5,26 +5,36 @@ it('accepts a bounded unique batch with an explicit excerpt limit', () => {
     operation: 'read_many',
     folder: 'INBOX',
     uids: ['1', '2'],
-    bodyMaxBytes: 1024,
+    bodyMaxBytes: 2048,
     uidValidity: '12',
   };
   expect(privateEmailReadSchema.parse(input)).toEqual(input);
 });
 
 it.each([
-  { uids: ['1'] },
   { uids: [] },
   { uids: ['1', '1'] },
   { uids: ['0'] },
   { uids: ['1'], uid: '1' },
   { uids: ['1'], bodyMaxBytes: 0 },
-  { uids: ['1'], bodyMaxBytes: 1025 },
+  { uids: ['1'], bodyMaxBytes: 16385 },
   { uids: ['1'], query: 'x' },
   { uids: ['1'], since: '2026-11-02' },
-  { uids: Array.from({ length: 11 }, (_, i) => String(i + 1)) },
+  { uids: Array.from({ length: 51 }, (_, i) => String(i + 1)) },
 ])('rejects malformed or ambiguous batches: %j', (fields) => {
   expect(
-    privateEmailReadSchema.safeParse({ operation: 'read_many', folder: 'INBOX', ...fields })
+    privateEmailReadSchema.safeParse({
+      operation: 'read_many',
+      folder: 'INBOX',
+      uidValidity: '12',
+      ...fields,
+    }).success,
+  ).toBe(false);
+});
+
+it('requires the search UID epoch before reading a batch', () => {
+  expect(
+    privateEmailReadSchema.safeParse({ operation: 'read_many', folder: 'INBOX', uids: ['1'] })
       .success,
   ).toBe(false);
 });
@@ -81,19 +91,6 @@ it('accepts a valid IMAP UID and rejects values outside the protocol range', () 
   }
 });
 
-it('accepts a single read bound to the search UIDVALIDITY epoch', () => {
-  const input = { operation: 'read', folder: 'INBOX', uid: '42', uidValidity: '12' };
-  expect(privateEmailReadSchema.parse(input)).toEqual(input);
-  expect(
-    privateEmailReadSchema.safeParse({
-      operation: 'read',
-      folder: 'INBOX',
-      uid: '42',
-      uidValidity: '4294967296',
-    }).success,
-  ).toBe(false);
-});
-
 it('accepts an authenticated reply Message-ID and rejects header injection or malformed identifiers', () => {
   const source = {
     message: {
@@ -136,7 +133,7 @@ it('rejects provider message identifiers outside the IMAP range', () => {
     size: null,
     flags: [],
   };
-  const result = { messages: [message], truncated: false };
+  const result = { messages: [message], truncated: false, uidValidity: '12' };
   expect(privateEmailResponses.search.safeParse(result).success).toBe(true);
   expect(
     privateEmailResponses.search.safeParse({

@@ -1,3 +1,4 @@
+import { workOrderSearchResponseSchema } from 'librechat-data-provider';
 import type { SystemWorkSyncStatus, WorkSqlRow } from '../work/system-sync';
 import type { AuthContext } from '../foundation/types';
 import { workOrderReadPermission } from './permissions';
@@ -64,6 +65,18 @@ function harness(rows: WorkSqlRow[]) {
 }
 
 describe('Work Order keyword search over verified Group captures', () => {
+  test('retains the source subtask reference in the authorized work order list', async () => {
+    const row = order(1201, 'Fixture', null);
+    const payload = JSON.parse(row.sourceJson);
+    payload.item.ai_subtasks_id = 6655;
+    row.sourceJson = JSON.stringify(payload);
+    const { service } = harness([row]);
+    const response = await service.search(owner, '764', {});
+    expect(workOrderSearchResponseSchema.parse(response).orders[0]).toMatchObject({
+      id: 1201,
+      sourceSubtaskId: 6655,
+    });
+  });
   test('matches title and content case-insensitively with typed identity and truthful freshness', async () => {
     const { service, createScope, read } = harness([
       order(1202, 'Inspect fixture', 'Repair LEAK in ceiling'),

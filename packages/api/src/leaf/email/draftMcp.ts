@@ -12,7 +12,11 @@ import { LeafFeatureError } from '../features/permissions';
 import { privateEmailDraftSchema } from './draft';
 
 type Result =
-  | { ok: true; draft: { uid: number; uidValidity: number } }
+  | {
+      ok: true;
+      draft: { uid: number; uidValidity: number; folder?: string };
+      mailboxRevision?: number;
+    }
   | { ok: false; code: string };
 type DraftContext = { actor: PrivateEmailActor; mailboxId: string };
 type Dependencies = {
@@ -65,6 +69,7 @@ const safeCodes = new Set([
 const receipt = z.strictObject({
   uid: z.number().int().min(1).max(0xffffffff),
   uidValidity: z.number().int().min(1).max(0xffffffff),
+  folder: z.string().min(1).max(1024).optional(),
 });
 
 async function closeMcp(client: Client, server: Server): Promise<void> {
@@ -118,7 +123,22 @@ export function registerPrivateEmailDraftTool(server: McpServer, deps: Dependenc
         const parsed = receipt.safeParse(result.draft);
         if (!parsed.success)
           return { isError: true, content: [{ type: 'text', text: 'EMAIL_DRAFT_FAILED' }] };
-        return { content: [{ type: 'text', text: JSON.stringify(parsed.data) }] };
+        const { folder, ...message } = parsed.data;
+        const preview =
+          folder && result.mailboxRevision
+            ? {
+                folder,
+                mailboxId,
+                mailboxRevision: result.mailboxRevision,
+                projectId: actor.projectId,
+                conversationId: actor.conversationId,
+              }
+            : undefined;
+        return {
+          content: [
+            { type: 'text', text: JSON.stringify({ ...message, ...(preview && { preview }) }) },
+          ],
+        };
       } catch (error) {
         const denied =
           (error instanceof LeafFeatureError && error.status === 403) ||

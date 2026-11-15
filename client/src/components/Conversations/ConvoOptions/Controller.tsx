@@ -6,12 +6,21 @@ import { useParams, useNavigate } from 'react-router-dom';
 import type { MouseEvent, MutableRefObject } from 'react';
 import type { TMessage } from 'librechat-data-provider';
 import {
+  leaveArchivedChat,
+  leaveRemovedChat,
+  captureArchiveSession,
+  isArchiveSessionCurrent,
+  useConversationRouteRevision,
+} from '~/hooks/Conversations/archiveDestination';
+import {
   useDeleteConversationMutation,
   useArchiveConvoMutation,
   usePinConversationMutation,
   useMarkConversationUnreadMutation,
 } from '~/data-provider';
+import { captureConversationNavigationEpoch } from '~/hooks/Conversations/useNavigateToConvo';
 import { useChatContext, useLiveAnnouncer } from '~/Providers';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { useLocalize, useNewConvo } from '~/hooks';
 import { NotificationSeverity } from '~/common';
 
@@ -52,6 +61,11 @@ function ConvoMenuController({
   onLoadingChange: (loading: ConvoMenuLoading) => void;
 }) {
   const localize = useLocalize();
+  const { user } = useAuthContext();
+  const providerRef = useRef(user?.provider);
+  providerRef.current = user?.provider;
+  const accountRef = useRef(user?.id);
+  accountRef.current = user?.id;
   const queryClient = useQueryClient();
   const { setConversation } = useChatContext();
   const { showToast } = useToastContext();
@@ -61,6 +75,7 @@ function ConvoMenuController({
 
   const navigate = useNavigate();
   const { conversationId: currentConvoId } = useParams();
+  const routeRevision = useConversationRouteRevision(currentConvoId);
   /* A mutation callback outlives the click that made it: the route it should compare
      against is whichever chat is open when the request resolves, not the one that was
      open when the menu item was pressed. */
@@ -68,15 +83,94 @@ function ConvoMenuController({
   openConvoIdRef.current = currentConvoId;
   const { newConversation } = useNewConvo();
 
-  const archiveConvoMutation = useArchiveConvoMutation();
+  const archiveAttempts = useRef(
+    new WeakMap<
+      object,
+      {
+        accountId: string | undefined;
+        session: ReturnType<typeof captureArchiveSession>;
+        revision: number;
+        navigationEpoch: number;
+        location: string;
+      }
+    >(),
+  );
+  const archiveConvoMutation = useArchiveConvoMutation({
+    onSuccess: (_data, vars) => {
+      const attempt = archiveAttempts.current.get(vars);
+      archiveAttempts.current.delete(vars);
+      if (
+        !attempt ||
+        !attempt.accountId ||
+        accountRef.current !== attempt.accountId ||
+        !isArchiveSessionCurrent(attempt.session)
+      )
+        return;
+      setConversation((prev) =>
+        prev?.conversationId === vars.conversationId
+          ? { ...prev, isArchived: vars.isArchived }
+          : prev,
+      );
+      announcePolite({
+        message: localize(vars.isArchived ? 'com_ui_convo_archived' : 'com_ui_convo_unarchived'),
+        isStatus: true,
+      });
+      if (
+        vars.isArchived &&
+        openConvoIdRef.current === vars.conversationId &&
+        routeRevision.current.revision === attempt.revision &&
+        captureConversationNavigationEpoch() === attempt.navigationEpoch &&
+        window.location.href === attempt.location
+      ) {
+        leaveArchivedChat(providerRef.current, navigate, newConversation);
+      }
+      retainView();
+      setIsPopoverActive(false);
+    },
+    onError: (_error, vars) => {
+      const attempt = archiveAttempts.current.get(vars);
+      archiveAttempts.current.delete(vars);
+      if (!attempt || !isArchiveSessionCurrent(attempt.session)) return;
+      showToast({
+        message: localize(vars.isArchived ? 'com_ui_archive_error' : 'com_ui_unarchive_error'),
+        severity: NotificationSeverity.ERROR,
+        showIcon: true,
+      });
+    },
+  });
   const pinConvoMutation = usePinConversationMutation();
   const markUnreadMutation = useMarkConversationUnreadMutation();
 
+  const deleteAttempts = useRef(
+    new WeakMap<
+      object,
+      {
+        accountId: string | undefined;
+        session: ReturnType<typeof captureArchiveSession>;
+        revision: number;
+        navigationEpoch: number;
+        location: string;
+      }
+    >(),
+  );
   const deleteMutation = useDeleteConversationMutation({
-    onSuccess: () => {
-      if (currentConvoId === conversationId || currentConvoId === 'new') {
-        newConversation();
-        navigate('/c/new', { replace: true });
+    onSuccess: (_data, vars) => {
+      const attempt = deleteAttempts.current.get(vars);
+      deleteAttempts.current.delete(vars);
+      if (
+        !attempt ||
+        !attempt.accountId ||
+        accountRef.current !== attempt.accountId ||
+        !isArchiveSessionCurrent(attempt.session)
+      )
+        return;
+      if (
+        openConvoIdRef.current === vars.conversationId &&
+        routeRevision.current.revision === attempt.revision &&
+        captureConversationNavigationEpoch() === attempt.navigationEpoch &&
+        window.location.href === attempt.location
+      ) {
+        leaveRemovedChat(providerRef.current, navigate, newConversation);
       }
       retainView();
       showToast({
@@ -101,12 +195,21 @@ function ConvoMenuController({
       if (!convoId) {
         return;
       }
+
       const messages = queryClient.getQueryData<TMessage[]>([QueryKeys.messages, convoId]);
       const thread_id = messages?.[messages.length - 1]?.thread_id;
       const endpoint = messages?.[messages.length - 1]?.endpoint;
-      deleteMutation.mutate({ conversationId: convoId, thread_id, endpoint, source: 'button' });
+      const vars = { conversationId: convoId, thread_id, endpoint, source: 'button' as const };
+      deleteAttempts.current.set(vars, {
+        accountId: user?.id,
+        session: captureArchiveSession(user?.id, user?.provider),
+        revision: routeRevision.current.revision,
+        navigationEpoch: captureConversationNavigationEpoch(),
+        location: window.location.href,
+      });
+      deleteMutation.mutate(vars);
     },
-    [conversationId, deleteMutation, queryClient],
+    [conversationId, deleteMutation, queryClient, user?.id, routeRevision],
   );
 
   const archive = useCallback(
@@ -117,51 +220,17 @@ function ConvoMenuController({
         return;
       }
 
-      archiveConvoMutation.mutate(
-        { conversationId: convoId, isArchived: !isArchived },
-        {
-          onSuccess: () => {
-            /* The request outlives the row: by the time it resolves the user may have opened
-               another chat, so the open conversation is identified at commit time rather than
-               from the one this callback closed over. */
-            setConversation((prev) =>
-              prev?.conversationId === convoId ? { ...prev, isArchived: !isArchived } : prev,
-            );
-            announcePolite({
-              message: localize(isArchived ? 'com_ui_convo_unarchived' : 'com_ui_convo_archived'),
-              isStatus: true,
-            });
-            const openConvoId = openConvoIdRef.current;
-            if (!isArchived && (openConvoId === convoId || openConvoId === 'new')) {
-              newConversation();
-              navigate('/c/new', { replace: true });
-            }
-            retainView();
-            setIsPopoverActive(false);
-          },
-          onError: () => {
-            showToast({
-              message: localize(isArchived ? 'com_ui_unarchive_error' : 'com_ui_archive_error'),
-              severity: NotificationSeverity.ERROR,
-              showIcon: true,
-            });
-          },
-        },
-      );
+      const vars = { conversationId: convoId, isArchived: !isArchived };
+      archiveAttempts.current.set(vars, {
+        accountId: user?.id,
+        session: captureArchiveSession(user?.id, user?.provider),
+        revision: routeRevision.current.revision,
+        navigationEpoch: captureConversationNavigationEpoch(),
+        location: window.location.href,
+      });
+      archiveConvoMutation.mutate(vars);
     },
-    [
-      conversationId,
-      isArchived,
-      setConversation,
-      archiveConvoMutation,
-      navigate,
-      newConversation,
-      retainView,
-      setIsPopoverActive,
-      announcePolite,
-      showToast,
-      localize,
-    ],
+    [conversationId, user?.id, routeRevision, isArchived, archiveConvoMutation],
   );
 
   const pin = useCallback(() => {

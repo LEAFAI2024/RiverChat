@@ -167,6 +167,7 @@ describe('system-owned work sync', () => {
     const query = jest.fn(async (sql: string, values?: unknown[]) => {
       if (
         sql.includes('FROM leaf_foundation.work_system_tasks') &&
+        sql.includes('SELECT task_id::text AS id') &&
         sql.includes('source_json,source_hash')
       ) {
         expect(values).toEqual(['tenant', '764']);
@@ -181,10 +182,12 @@ describe('system-owned work sync', () => {
               source_read_at: new Date('2026-10-16T00:00:00Z'),
               source_json: source,
               source_hash: hash,
+              subtasks_normalized: true,
             },
           ],
         };
       }
+      if (sql.includes('FROM leaf_foundation.work_system_subtasks')) return { rows: [] };
       return {
         rows: [
           {
@@ -194,6 +197,7 @@ describe('system-owned work sync', () => {
             order_total: 0,
             order_captured: 0,
             stored_tasks: '1',
+            stored_tasks_with_normalized_subtasks: '1',
             stored_orders: '0',
             stored_orders_with_assignees: '0',
           },
@@ -210,7 +214,7 @@ describe('system-owned work sync', () => {
       rows: [{ source: 'tasks', id: 2032, groupId: '764', sourceJson: source }],
       sourceCompleteness: 'complete',
     });
-    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledTimes(3);
   });
 
   it('restricts an exact Work Order export at the database boundary', async () => {
@@ -301,6 +305,7 @@ describe('system-owned work sync', () => {
             order_total: 1,
             order_captured: 1,
             stored_tasks: '0',
+            stored_tasks_with_normalized_subtasks: '0',
             stored_orders: '1',
             stored_orders_with_assignees: '1',
           },
@@ -360,6 +365,7 @@ describe('system-owned work sync', () => {
             order_total: 1,
             task_captured: 1,
             order_captured: 1,
+            stored_tasks_with_normalized_subtasks: '1',
             stored_orders_with_assignees: '0',
           },
         ],
@@ -395,6 +401,7 @@ describe('system-owned work sync', () => {
             order_total: 0,
             task_captured: 1,
             order_captured: 0,
+            stored_tasks_with_normalized_subtasks: '1',
             stored_orders_with_assignees: '0',
           },
         ],
@@ -440,6 +447,69 @@ describe('system-owned work sync', () => {
     expect(queries.some(({ sql }) => sql.includes('river_user_id'))).toBe(false);
   });
 
+  it('commits normalized Task and Subtask projections in the same transaction', async () => {
+    const { sync, client, queries } = fixture();
+    const subtask = {
+      ai_subtasks_id: 9512,
+      ai_tasks_id: 2032,
+      id_work_order: 1110,
+      status: 'pending',
+    };
+    (client.getTask as jest.Mock).mockResolvedValueOnce({
+      sourcePayload: {
+        ai_tasks: {
+          ai_tasks_id: 2032,
+          id_group: 764,
+          name: 'Work Permit Application',
+          status: 'pending',
+          id_house: 160016,
+          entry_date: '2026-10-15 09:00:00',
+        },
+        ai_subtasks: [subtask],
+        assigned_admin: null,
+      },
+      task: {
+        ai_tasks_id: 2032,
+        id_group: 764,
+        name: 'Work Permit Application',
+        status: 'pending',
+        id_house: 160016,
+        entry_date: '2026-10-15 09:00:00',
+      },
+      subtasks: [subtask],
+      subtasksComplete: true,
+      sourceTool: 'get_ai_task_details',
+      sourceReadAt: new Date('2026-10-15T09:00:00Z'),
+    });
+
+    await expect(sync.syncGroup('764')).resolves.toBe('completed');
+    const parentInsert = queries.findIndex(({ sql }) =>
+      sql.includes('INSERT INTO leaf_foundation.work_system_tasks'),
+    );
+    const childInsert = queries.findIndex(({ sql }) =>
+      sql.includes('INSERT INTO leaf_foundation.work_system_subtasks'),
+    );
+    const commit = queries.findIndex(({ sql }) => sql === 'COMMIT');
+    expect(queries[parentInsert]?.sql).toContain('subtasks_normalized');
+    expect(queries[childInsert]?.values).toEqual([
+      'tenant',
+      '764',
+      2032,
+      JSON.stringify([
+        {
+          ai_subtasks_id: 9512,
+          id_work_order: 1110,
+          status: 'pending',
+          source_json: JSON.stringify(subtask),
+          source_hash: createHash('sha256').update(JSON.stringify(subtask)).digest('hex'),
+        },
+      ]),
+    ]);
+    expect(queries.findIndex(({ sql }) => sql === 'BEGIN')).toBeLessThan(parentInsert);
+    expect(parentInsert).toBeLessThan(childInsert);
+    expect(childInsert).toBeLessThan(commit);
+  });
+
   it('does not store a Task whose source Group differs from the requested Group', async () => {
     const { sync, queries } = fixture(765);
     await expect(sync.syncGroup('764')).resolves.toBe('partial');
@@ -464,7 +534,9 @@ describe('system-owned work sync', () => {
     expect(
       queries.some(
         ({ sql, values }) =>
-          sql.includes('work_system_tasks SET active=false') && values?.[2] === 2032,
+          sql.includes('UPDATE leaf_foundation.work_system_tasks') &&
+          sql.includes('active=false') &&
+          values?.[2] === 2032,
       ),
     ).toBe(true);
     expect(queries.some(({ sql }) => sql.includes('work_system_orders SET active=false'))).toBe(
@@ -580,14 +652,33 @@ describe('system-owned work sync', () => {
       source_hash: createHash('sha256').update(source).digest('hex'),
       source_read_at: new Date('2026-10-15T09:00:00Z'),
     };
-    const query = jest.fn(async (sql: string, values?: unknown[]) => {
-      void values;
+    const query = jest.fn(async (sql: string, _values?: unknown[]) => {
       if (sql.includes('COUNT(*)::text AS total')) return { rows: [{ total: '1' }] };
-      if (
-        sql.includes('SELECT task_id::text AS task_id') &&
-        sql.includes('source_json,source_hash')
-      )
+      if (sql.includes('SELECT task_id::text AS task_id') && sql.includes('source_json,source_hash'))
         return { rows: [row] };
+      if (sql.includes('FROM leaf_foundation.work_system_subtasks'))
+        return {
+          rows: [
+            {
+              task_id: '2032',
+              subtask_id: '9512',
+              work_order_id: '1110',
+              status: null,
+              source_json: JSON.stringify({
+                ai_subtasks_id: 9512,
+                ai_tasks_id: 2032,
+                id_work_order: 1110,
+              }),
+              source_hash: createHash('sha256')
+                .update(JSON.stringify({
+                  ai_subtasks_id: 9512,
+                  ai_tasks_id: 2032,
+                  id_work_order: 1110,
+                }))
+                .digest('hex'),
+            },
+          ],
+        };
       if (sql.includes('FROM leaf_foundation.work_system_sync_runs'))
         return {
           rows: [
@@ -598,6 +689,7 @@ describe('system-owned work sync', () => {
               task_captured: 1,
               order_captured: 0,
               stored_tasks: '1',
+              stored_tasks_with_normalized_subtasks: '1',
               stored_orders: '0',
               stored_orders_with_assignees: '0',
             },
@@ -689,7 +781,7 @@ describe('system-owned work sync', () => {
   });
 
   it('requires exact Subtask identity and parent Task when finding Work Order relationships', async () => {
-    const query = jest.fn(async (sql: string) => {
+    const query = jest.fn(async (sql: string, _values?: unknown[]) => {
       if (sql.includes('COUNT(*)::text AS total')) return { rows: [{ total: '0' }] };
       if (sql.includes('SELECT task_id')) return { rows: [] };
       return {
@@ -720,13 +812,11 @@ describe('system-owned work sync', () => {
     });
     const relationshipQueries = query.mock.calls
       .map(([sql]) => sql)
-      .filter((sql) => sql.includes("subtask->>'id_work_order'=$3"));
+      .filter((sql) => sql.includes('FROM leaf_foundation.work_system_subtasks'));
     expect(relationshipQueries).toHaveLength(2);
     for (const sql of relationshipQueries) {
-      expect(sql).toContain("jsonb_typeof(subtask->'ai_subtasks_id')='number'");
-      expect(sql).toContain("jsonb_typeof(subtask->'ai_tasks_id')='number'");
-      expect(sql).toContain("subtask->>'ai_tasks_id'=task_id::text");
-      expect(sql).toContain("jsonb_typeof(subtask->'id_work_order')='number'");
+      expect(sql).toContain('subtasks_normalized=true');
+      expect(sql).toContain('subtask.task_id=work_system_tasks.task_id');
     }
   });
 

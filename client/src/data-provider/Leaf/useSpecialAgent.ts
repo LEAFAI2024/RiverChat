@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { atom, useSetAtom } from 'jotai';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
-import useNavigateToConvo from '~/hooks/Conversations/useNavigateToConvo';
+import useNavigateToConvo, { supersedeNavigation } from '~/hooks/Conversations/useNavigateToConvo';
 import { captureLeafSession, isLeafSessionCurrent } from './session';
 import { getNewConversationDraftToken } from '~/utils';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -20,6 +20,7 @@ const resolution = z.union([
   z.object({ conversationId: z.string().uuid() }),
 ]);
 export function cancelSpecialAgentOpening() {
+  supersedeNavigation();
   return ++generation;
 }
 export const isAssistantOpeningCurrent = (attempt: number) => attempt === generation;
@@ -37,6 +38,7 @@ export default function useSpecialAgent() {
   });
   return async (agentId: string) => {
     if (user?.provider !== 'leaf') return false;
+    supersedeNavigation();
     const attempt = ++generation;
     const route = window.location.href;
     const draft = getNewConversationDraftToken(0);

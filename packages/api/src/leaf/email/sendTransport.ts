@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { privateEmailSentReferenceSchema } from 'librechat-data-provider';
 import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
+import type { PrivateEmailSentReference } from 'librechat-data-provider';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { RoundcubeReadSession } from './readTransport';
 import { PRIVATE_DRAFT_MIME_MAX_BYTES } from './draftMime';
@@ -8,14 +10,8 @@ import { readBoundedUtf8 } from './response';
 
 type Dispatch = {
   reservation: Readonly<PrivateEmailSendReservation>;
-  content: Readonly<PrivateEmailSendContent>;
+  content: Readonly<Pick<PrivateEmailSendContent, 'from' | 'envelopeFrom' | 'envelopeRecipients'>>;
   beforeDispatch: () => Promise<void>;
-};
-
-export type RoundcubeSentReference = { folder: string; uid: string; uidValidity: string };
-export type RoundcubeEmailSendResult = {
-  status: 'accepted';
-  sentReference: RoundcubeSentReference;
 };
 
 type Dependencies = {
@@ -35,20 +31,12 @@ const reservationSchema = z.object({
   digest: z.string().regex(/^[a-f0-9]{64}$/),
 });
 const tokenSchema = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9]{16,128}$/) });
-const imapIdSchema = z
-  .string()
-  .regex(/^[1-9][0-9]{0,9}$/)
-  .refine((value) => Number(value) <= 0xffffffff);
-const sentReferenceSchema: z.ZodType<RoundcubeSentReference> = z.strictObject({
-  folder: z
-    .string()
-    .min(1)
-    .max(255)
-    .refine((value) => !/\p{Cc}/u.test(value)),
-  uid: imapIdSchema,
-  uidValidity: imapIdSchema,
-});
-const receiptSchema = z.strictObject({ accepted: z.literal(true), sent: sentReferenceSchema });
+export type RoundcubeSendOutcome =
+  | 'accepted'
+  | 'unknown'
+  | { status: 'accepted'; sent: PrivateEmailSentReference };
+
+const receiptSchema = z.strictObject({ accepted: z.literal(true), sent: z.unknown().optional() });
 const jsonContent = /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?\s*$/i;
 const MAX_COOKIE_HEADER_BYTES = 16 * 1024;
 
@@ -97,7 +85,7 @@ export function createRoundcubeEmailSendTransport(deps: Dependencies) {
     mime: Buffer,
     dispatch: Dispatch,
     signal?: AbortSignal,
-  ): Promise<RoundcubeEmailSendResult> => {
+  ): Promise<RoundcubeSendOutcome> => {
     const parsedEnvelope = z
       .strictObject({
         from: z.string().email().max(254),
@@ -179,6 +167,7 @@ export function createRoundcubeEmailSendTransport(deps: Dependencies) {
           'content-type': 'application/json',
           'x-roundcube-request': token.data.token,
           'x-riverchat-send-grant': grant,
+          'x-riverchat-sent-receipt': '1',
           cookie,
         },
         body: JSON.stringify({
@@ -204,16 +193,17 @@ export function createRoundcubeEmailSendTransport(deps: Dependencies) {
         session.updateCookies(responseCookies);
         await session.verifyIdentity();
       }
-      const body = await readBoundedUtf8(response, 1024, 'EMAIL_SEND_OUTCOME_UNCERTAIN');
+      const body = await readBoundedUtf8(response, 2048, 'EMAIL_SEND_OUTCOME_UNCERTAIN');
       let receipt: unknown;
       try {
         receipt = JSON.parse(body);
       } catch {
         throw new Error('EMAIL_SEND_OUTCOME_UNCERTAIN');
       }
-      const parsedReceipt = receiptSchema.safeParse(receipt);
-      if (!parsedReceipt.success) throw new Error('EMAIL_SEND_OUTCOME_UNCERTAIN');
-      return { status: 'accepted', sentReference: parsedReceipt.data.sent };
+      const accepted = receiptSchema.safeParse(receipt);
+      if (!accepted.success) throw new Error('EMAIL_SEND_OUTCOME_UNCERTAIN');
+      const sent = privateEmailSentReferenceSchema.safeParse(accepted.data.sent);
+      return sent.success ? { status: 'accepted', sent: sent.data } : 'accepted';
     } catch {
       // Once the POST may have reached Roundcube, every failure is non-retryable.
       throw new Error('EMAIL_SEND_OUTCOME_UNCERTAIN');

@@ -181,6 +181,9 @@ export class MCPConnectionFactory {
       (isDirectOpenIDBearerRecoveryEnabled(runtime.serverConfig)
         ? (runtime.serverConfig as t.ParsedServerConfig)
         : undefined);
+    if (directBearerSourceConfig && runtime.resolveRequestHeaders?.claimConnection) {
+      throw new Error('MCP_TRANSPORT_AUTH_CONFLICT');
+    }
     const create = async (candidate: t.BasicConnectionOptions): Promise<MCPConnection> => {
       const prepared = await this.prepareBasicConnectionOptions(
         { ...candidate, directBearerSourceConfig, directBearerRecoveryState },
@@ -189,6 +192,7 @@ export class MCPConnectionFactory {
       if (directBearerSourceConfig && !directBearerRecoveryState.resolvedConfig) {
         directBearerRecoveryState.resolvedConfig = prepared.serverConfig;
       }
+      prepared.resolveRequestHeaders?.claimConnection?.();
       const factory = new this(prepared, oauth);
       return factory.createConnection();
     };
@@ -335,6 +339,9 @@ export class MCPConnectionFactory {
       config: (basic.serverDefinition ?? basic.serverConfig) as t.ParsedServerConfig,
       context: options?.requestScopedConnections,
     });
+    if (resolveRequestHeaders && basic.resolveRequestHeaders) {
+      throw new Error('MCP_TRANSPORT_AUTH_CONFLICT');
+    }
     const scheduledConfig = await resolveScheduledMCPBearerConfig({
       user: options?.user,
       serverName: basic.serverName,

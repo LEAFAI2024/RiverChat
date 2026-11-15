@@ -68,6 +68,7 @@ import {
 import { isRecoveredSteerPayload, RecoveredSteerPayloadMismatchError } from './SteerRecovery';
 import { projectTerminalEvent } from './terminalProjection';
 import { assertJobStoreV2 } from './jobStoreCapabilities';
+import { finishCapabilityHubJob } from '~/mcp/lifecycle';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 /**
@@ -2594,6 +2595,7 @@ class GenerationJobManagerClass {
     const { steerQuotesCapable, ...storedMetadata } = sanitizedMetadata;
     const initialMetadata = {
       ...storedMetadata,
+      capabilityHubRunId: creationAttemptId,
       ...(steerQuotesCapable === true && {
         steerQuotesExecutionId: creationAttemptId,
       }),
@@ -2629,7 +2631,6 @@ class GenerationJobManagerClass {
         creationAttemptId,
         options.expectedPredecessorCreatedAt,
         options.rejectActivePredecessor,
-        initialMetadata.socialHubContinuation === true,
       );
     } catch (error) {
       if (error instanceof JobPredecessorMismatchError) {
@@ -3130,6 +3131,7 @@ class GenerationJobManagerClass {
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,
         responseMessageId: jobData.responseMessageId,
+        capabilityHubRunId: jobData.capabilityHubRunId,
         isRegenerate: jobData.isRegenerate,
         mcpRequestBody: jobData.mcpRequestBody,
         userSubmittedPaths: jobData.userSubmittedPaths,
@@ -3147,7 +3149,6 @@ class GenerationJobManagerClass {
         retentionExpiresAt: jobData.retentionExpiresAt,
         agentEventDeliveryKey: jobData.agentEventDeliveryKey,
         whatsAppActionRun: jobData.whatsAppActionRun,
-        socialHubContinuation: jobData.socialHubContinuation,
         agentEventInvocationKey: jobData.agentEventInvocationKey,
         agentEventInvocationGenerationCreatedAt: jobData.agentEventInvocationGenerationCreatedAt,
         agentEventDetachedActionProducerRequired: jobData.agentEventDetachedActionProducerRequired,
@@ -4563,6 +4564,16 @@ class GenerationJobManagerClass {
           recordGenerationStreamAttachment(this.storeLabel, 'never_attached');
         }
         this.releaseAbortSubscription(runtime);
+        try {
+          let reason: 'completed' | 'failed' | 'cancelled' = 'cancelled';
+          if (status === 'complete') reason = 'completed';
+          if (status === 'error') reason = 'failed';
+          await finishCapabilityHubJob(runtime.abortController.signal, reason);
+        } catch {
+          logger.error('[GenerationJobManager] Capability Hub cleanup failed', {
+            code: 'CAPABILITY_CLEANUP_FAILED',
+          });
+        }
         runtime.abortController.abort();
         if (status === 'error') {
           runtime.startupTelemetry?.end('error', new Error(error ?? 'Generation failed'));

@@ -63,7 +63,7 @@ it.each([
   { content: JSON.stringify({ ...assessment, quotation: 'safe' }) },
   { content: JSON.stringify({ ...assessment, factors: { ...assessment.factors, risk: -1 } }) },
   { content: JSON.stringify({ ...assessment, approved: true }) },
-  { content: [{ type: 'text', text: JSON.stringify(assessment) }] },
+  { content: [{ type: 'image', text: JSON.stringify(assessment) }] },
 ])(
   'rejects malformed classifier output without inventing a low-risk result: %j',
   async (response) => {
@@ -73,6 +73,13 @@ it.each([
     );
   },
 );
+
+it('accepts classifier text blocks containing a valid assessment', async () => {
+  const invoke = jest
+    .fn()
+    .mockResolvedValue({ content: [{ type: 'text', text: JSON.stringify(assessment) }] });
+  await expect(createPrivateEmailRiskAssessor({ invoke })(content)).resolves.toEqual(assessment);
+});
 
 it('propagates classifier outage and cancellation instead of authorizing a send', async () => {
   const failure = new Error('provider unavailable');

@@ -8,7 +8,6 @@ export type { AgentTriggerExpectedAction } from './types';
 
 export const AGENT_TRIGGER_ENVELOPE_VERSION = 1 as const;
 export const AGENT_TRIGGER_IDEMPOTENCY_PREFIX = 'trigger_';
-export const SOCIAL_CONTINUATION_SOURCE = 'social-hub-continue';
 const MAX_EXPECTED_ACTION_TOOL_NAME_LENGTH = 256;
 
 export type AgentTriggerMode = 'continue' | 'fire' | 'steer';
@@ -103,8 +102,6 @@ export interface AgentFireTriggerEnvelope extends AgentTriggerEnvelopeBase {
 export interface AgentContinueTriggerEnvelope extends AgentTriggerEnvelopeBase {
   mode: 'continue';
   target: AgentContinueTarget;
-  /** Timezone from the trusted source, when available. */
-  timezone?: string;
 }
 
 export interface AgentSteerTriggerEnvelope extends AgentTriggerEnvelopeBase {
@@ -137,7 +134,6 @@ export type CreateAgentTriggerEnvelopeInput =
   | (CreateAgentTriggerEnvelopeBase & {
       mode: 'continue';
       target: AgentContinueTarget;
-      timezone?: string;
     })
   | (CreateAgentTriggerEnvelopeBase & {
       mode: 'steer';
@@ -318,7 +314,6 @@ export function createAgentTriggerEnvelope(
     return {
       ...base,
       mode: input.mode,
-      ...(input.timezone != null && { timezone: requireString(input.timezone, 'timezone') }),
       target: {
         agentId: requireString(input.target?.agentId, 'target.agentId'),
         conversationId: requireString(input.target?.conversationId, 'target.conversationId'),
@@ -413,7 +408,6 @@ export function parseAgentTriggerEnvelope(input: unknown): AgentTriggerEnvelope 
     return {
       ...base,
       mode,
-      ...(envelope.timezone != null && { timezone: requireString(envelope.timezone, 'timezone') }),
       target: {
         agentId: requireString(target.agentId, 'target.agentId'),
         conversationId: requireString(target.conversationId, 'target.conversationId'),

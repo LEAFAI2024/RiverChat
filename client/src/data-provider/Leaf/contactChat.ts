@@ -31,9 +31,7 @@ export function parseContactChatLink(search: string) {
   };
 }
 
-export function whatsappChatSourcePath(accountId: string, chatId: string): string {
-  return `/whatsapp?${new URLSearchParams({ accountId, chatId, source: 'chat' }).toString()}`;
-}
+export { whatsappChatSourcePath } from 'librechat-data-provider';
 
 export function useContactChat(
   userId: string,

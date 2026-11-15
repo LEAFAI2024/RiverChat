@@ -269,6 +269,7 @@ export const whatsappOutboundPresentationSchema = z
     assessment: outboundAssessmentSchema.optional(),
     draftLink: safeRelativeOutboundLinkSchema.optional(),
     sentLink: safeRelativeOutboundLinkSchema.optional(),
+    uncertainLink: safeRelativeOutboundLinkSchema.optional(),
     code: z
       .string()
       .min(1)

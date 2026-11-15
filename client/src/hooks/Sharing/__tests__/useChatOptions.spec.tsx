@@ -37,6 +37,20 @@ const mockNavigate = jest.fn();
 const mockNewConversation = jest.fn();
 const mockSetConversation = jest.fn();
 const mockAnnounce = jest.fn();
+let mockProvider = 'local';
+let mockAccountId = 'user-1';
+jest.mock('~/data-provider/Leaf/session', () => ({
+  ...jest.requireActual('~/data-provider/Leaf/session'),
+  captureAuthAttempt: () => 1,
+  isAuthAttemptCurrent: () => true,
+  captureLeafSession: () => ({ generation: 1, accountId: 'user-1' }),
+  isLeafSessionCurrent: () => true,
+}));
+
+jest.mock('~/hooks/Conversations/useNavigateToConvo', () => ({ captureConversationNavigationEpoch: () => 0 }));
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { id: mockAccountId, provider: mockProvider } }),
+}));
 
 jest.mock('recoil', () => ({ useRecoilValue: () => mockState.conversation }));
 jest.mock('@tanstack/react-query', () => ({ useQueryClient: () => mockClient.current }));
@@ -149,6 +163,8 @@ const find = (items: MenuItemProps[], label: string) => {
 describe('useChatOptions', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockAccountId = 'user-1';
+    mockProvider = 'local';
     mockState.conversation = { conversationId: 'convo-1', title: 'Hello', pinned: false };
     mockState.cached = undefined;
     mockClient.current = new (jest.requireActual('@tanstack/react-query').QueryClient)();
@@ -731,6 +747,7 @@ describe('useChatOptions', () => {
   });
 
   it('leaves an archived chat for a new one once the archive lands', () => {
+    mockProvider = 'local';
     const { result } = setup();
 
     act(() => find(result.current.items, 'com_ui_archive').onClick?.({} as never));
@@ -739,6 +756,64 @@ describe('useChatOptions', () => {
 
     expect(mockNewConversation).toHaveBeenCalledTimes(1);
     expect(mockNavigate).toHaveBeenCalledWith('/c/new', { replace: true });
+  });
+
+  it('opens the fixed assistant after archiving a LEAF chat', () => {
+    mockProvider = 'leaf';
+    const { result } = setup();
+    act(() => find(result.current.items, 'com_ui_archive').onClick?.({} as never));
+    const [, callbacks] = mockArchive.mock.calls[0];
+    act(() => callbacks.onSuccess());
+    expect(mockNewConversation).not.toHaveBeenCalled();
+    expect(mockNavigate).toHaveBeenCalledWith('/assistant', {
+      replace: true,
+      state: { existingMasterOnly: true },
+    });
+    mockProvider = 'local';
+  });
+
+  it('does not offer archive or delete for a fixed assistant', () => {
+    mockState.conversation = {
+      conversationId: 'convo-1',
+      title: 'Staff Agent',
+      leafFixedAssistant: true,
+    };
+    const { result } = setup();
+    expect(labels(result.current.items)).not.toContain('com_ui_archive');
+    expect(labels(result.current.items)).not.toContain('com_ui_delete');
+  });
+
+  it('does not interrupt a new chat opened while archiving', () => {
+    const { result, rerender } = setup();
+    act(() => find(result.current.items, 'com_ui_archive').onClick?.({} as never));
+    mockState.route = 'new';
+    rerender();
+    const [, callbacks] = mockArchive.mock.calls[0];
+    act(() => callbacks.onSuccess());
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('does not override a later A to B to A navigation when archiving settles', () => {
+    const { result, rerender } = setup();
+    act(() => find(result.current.items, 'com_ui_archive').onClick?.({} as never));
+    mockState.route = 'convo-2';
+    rerender();
+    mockState.route = 'convo-1';
+    rerender();
+    const [, callbacks] = mockArchive.mock.calls[0];
+    act(() => callbacks.onSuccess());
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('does not change a different account after the archive request settles', () => {
+    const { result, rerender } = setup();
+    act(() => find(result.current.items, 'com_ui_archive').onClick?.({} as never));
+    mockAccountId = 'user-2';
+    rerender();
+    const [, callbacks] = mockArchive.mock.calls[0];
+    act(() => callbacks.onSuccess());
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(mockSetConversation).not.toHaveBeenCalled();
   });
 
   it('stays on a chat it just restored from the archive', () => {

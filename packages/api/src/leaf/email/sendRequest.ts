@@ -1,23 +1,32 @@
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import type { Request } from 'express';
+import type { PrivateEmailSendAssistantPort, PrivateEmailSendToolInput } from './sendMcp';
 import type { PrivateEmailApprovalExpectation } from './sendApprovalHost';
 import type { PrivateEmailAssistantPort } from './assistantTools';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { PrivateEmailSendContext } from './hostTypes';
 import type { PrivateEmailActor } from './private';
 import {
-  parsePrivateEmailSendToolInput,
-  type PrivateEmailSendAssistantPort,
-  type PrivateEmailSendToolInput,
-} from './sendMcp';
-import { resolveActionApprovalGeneration } from '../../actionGovernance/approval';
-import { bindPrivateEmailNativeApproval } from './sendNativeApproval';
+  digestActionApprovalArguments,
+  hasConsumedActionApproval,
+  resolveActionApprovalGeneration,
+  resolveConsumedActionSourceReceipt,
+  privateEmailSendActionToolName,
+} from '../../actionGovernance/approval';
+import {
+  bindPrivateEmailNativeApproval,
+  createPrivateEmailDecisionRecorder,
+} from './sendNativeApproval';
+import { snapshotPrivateDraftInvocation } from './draftInvocation';
 import { parsePrivateEmailSendContent } from './sendApproval';
 import { createPrivateEmailSendService } from './sendService';
+import { parsePrivateEmailSendToolInput } from './sendMcp';
+import { describePrivateEmailCrsReport } from './report';
 
 /** Create one sender port bound to one authenticated request and one private chat context. */
 export function createPrivateEmailSendRequestPort(deps: {
   request: Request;
+  identity: { userId: string; tenantId?: string };
   readPort: PrivateEmailAssistantPort;
   context: PrivateEmailSendContext;
   authorizeSend: (request: Request) => Promise<void>;
@@ -33,6 +42,7 @@ export function createPrivateEmailSendRequestPort(deps: {
   ) => Promise<PrivateEmailSendContent>;
   createSend: (
     assessContent: PrivateEmailSendContext['assessContent'],
+    authorizeCapability: () => Promise<void>,
   ) => ReturnType<typeof createPrivateEmailSendService>;
 }): PrivateEmailSendAssistantPort {
   if (
@@ -40,7 +50,11 @@ export function createPrivateEmailSendRequestPort(deps: {
     !deps.context.conversationId.trim()
   )
     throw new Error('EMAIL_SEND_REQUEST_SCOPE_INVALID');
-  const sendService = deps.createSend(deps.context.assessContent);
+  let authorizeCapability: () => Promise<void> = async () => {
+    throw new Error('CAPABILITY_HUB_NOT_AVAILABLE');
+  };
+  let capabilityAuthorizationBound = false;
+  const sendService = deps.createSend(deps.context.assessContent, () => authorizeCapability());
 
   const resolveCurrentContext = async () => {
     await deps.readPort.authorizeRead();
@@ -72,102 +86,103 @@ export function createPrivateEmailSendRequestPort(deps: {
     return { actor, mailboxId };
   };
 
-  let approvalBinding: Promise<void> | undefined;
-  const bindApprovalForCurrentActor = async () => {
-    const context = await resolveCurrentContext();
-    approvalBinding ??= Promise.resolve().then(() => {
-      bindPrivateEmailNativeApproval(deps.context.response, {
-        tenantId: context.actor.tenantId,
-        userId: context.actor.userId,
-        store: deps.store,
-        prepareReview: async (input, signal) => {
-          const current = await resolveCurrentContext();
-          if (
-            current.actor.tenantId !== context.actor.tenantId ||
-            current.actor.userId !== context.actor.userId ||
-            current.mailboxId !== context.mailboxId
-          )
-            throw new Error('EMAIL_SEND_ACCESS_DENIED');
-          if (!input.toolInput || !input.toolUseId)
-            return {
-              review: { decision: 'deny', reason: 'EMAIL_SEND_INVALID' },
-              expectation: null,
-            };
-          let content: PrivateEmailSendContent;
-          try {
-            const toolInput = parsePrivateEmailSendToolInput(input.toolInput);
-            content = parsePrivateEmailSendContent(
-              await deps.resolveContent(toolInput, current.actor, current.mailboxId),
-            );
-          } catch {
-            return {
-              review: { decision: 'deny', reason: 'EMAIL_SEND_INVALID' },
-              expectation: null,
-            };
-          }
-          if (
-            content.tenantId !== current.actor.tenantId ||
-            content.userId !== current.actor.userId ||
-            content.projectId !== deps.context.projectId ||
-            content.conversationId !== deps.context.conversationId ||
-            content.mailboxId !== current.mailboxId
-          )
-            return {
-              review: { decision: 'deny', reason: 'EMAIL_SEND_ACCESS_DENIED' },
-              expectation: null,
-            };
-          const generation = resolveActionApprovalGeneration(
-            deps.context.response,
-            current.actor.userId,
-          );
-          const invocation = {
-            toolCall: { id: input.toolUseId },
-            configurable: {
-              [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: JSON.stringify([
-                generation.assistantMessageId,
-                generation.runEpoch,
-              ]),
-            },
-          };
-          const plan = await sendService.prepareReviewPlan(
-            content,
-            current.actor.sessionId,
-            invocation,
-            signal,
-          );
-          const expectation: PrivateEmailApprovalExpectation | null = plan.approvalRequired
-            ? {
-                tenantId: current.actor.tenantId,
-                userId: current.actor.userId,
-                projectId: deps.context.projectId,
-                conversationId: deps.context.conversationId,
-                mailboxId: current.mailboxId,
-                approvalDigest: plan.digest,
-                generation: {
-                  responseMessageId: generation.assistantMessageId,
-                  generationCreatedAt: generation.runEpoch,
-                },
-                policyVersion: plan.assessment.policyVersion,
-                policyGroupId: plan.assessment.policyGroupId,
-                policyDigest: plan.assessment.policyDigest,
-              }
-            : null;
+  const bindApprovalForCurrentActor = () => {
+    bindPrivateEmailNativeApproval(deps.context.response, {
+      tenantId: deps.identity.tenantId,
+      userId: deps.identity.userId,
+      store: deps.store,
+      prepareReview: async (input, signal) => {
+        const current = await resolveCurrentContext();
+        if (
+          (deps.identity.tenantId !== undefined &&
+            current.actor.tenantId !== deps.identity.tenantId) ||
+          current.actor.userId !== deps.identity.userId
+        )
+          throw new Error('EMAIL_SEND_ACCESS_DENIED');
+        if (!input.toolInput || !input.toolUseId)
           return {
-            review: plan.approvalRequired
-              ? { decision: 'ask', reason: 'EMAIL_SEND_APPROVAL_REQUIRED' }
-              : { decision: 'allow' },
-            expectation,
+            review: { decision: 'deny', reason: 'EMAIL_SEND_INVALID' },
+            expectation: null,
           };
-        },
-      });
+        let content: PrivateEmailSendContent;
+        try {
+          const toolInput = parsePrivateEmailSendToolInput(input.toolInput);
+          content = parsePrivateEmailSendContent(
+            await deps.resolveContent(toolInput, current.actor, current.mailboxId),
+          );
+        } catch {
+          return {
+            review: { decision: 'deny', reason: 'EMAIL_SEND_INVALID' },
+            expectation: null,
+          };
+        }
+        if (
+          content.tenantId !== current.actor.tenantId ||
+          content.userId !== current.actor.userId ||
+          content.projectId !== deps.context.projectId ||
+          content.conversationId !== deps.context.conversationId ||
+          content.mailboxId !== current.mailboxId
+        )
+          return {
+            review: { decision: 'deny', reason: 'EMAIL_SEND_ACCESS_DENIED' },
+            expectation: null,
+          };
+        const generation = resolveActionApprovalGeneration(
+          deps.context.response,
+          current.actor.userId,
+        );
+        const invocation = {
+          toolCall: { id: input.toolUseId },
+          configurable: {
+            [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: JSON.stringify([
+              generation.assistantMessageId,
+              generation.runEpoch,
+            ]),
+          },
+        };
+        const plan = await sendService.prepareReviewPlan(
+          content,
+          current.actor.sessionId,
+          invocation,
+          signal,
+        );
+        const expectation: PrivateEmailApprovalExpectation | null = plan.approvalRequired
+          ? {
+              tenantId: current.actor.tenantId,
+              userId: current.actor.userId,
+              projectId: deps.context.projectId,
+              conversationId: deps.context.conversationId,
+              mailboxId: current.mailboxId,
+              approvalDigest: plan.digest,
+              generation: {
+                responseMessageId: generation.assistantMessageId,
+                generationCreatedAt: generation.runEpoch,
+              },
+              policyVersion: plan.assessment.policyVersion,
+              policyGroupId: plan.assessment.policyGroupId,
+              policyDigest: plan.assessment.policyDigest,
+            }
+          : null;
+        const reason =
+          describePrivateEmailCrsReport(plan.assessment.report) ?? 'EMAIL_SEND_APPROVAL_REQUIRED';
+        return {
+          review: plan.approvalRequired ? { decision: 'ask', reason } : { decision: 'allow' },
+          expectation,
+        };
+      },
     });
-    await approvalBinding;
   };
+  bindApprovalForCurrentActor();
 
   return {
+    bindCapabilityAuthorization: (authorize) => {
+      if (capabilityAuthorizationBound || typeof authorize !== 'function')
+        throw new Error('CAPABILITY_HUB_NOT_AVAILABLE');
+      authorizeCapability = authorize;
+      capabilityAuthorizationBound = true;
+    },
     authorize: async () => {
       await resolveCurrentContext();
-      await bindApprovalForCurrentActor();
     },
     canUseContext: async (projectId, conversationId) => {
       if (projectId !== deps.context.projectId || conversationId !== deps.context.conversationId)
@@ -183,13 +198,14 @@ export function createPrivateEmailSendRequestPort(deps: {
       let actor: PrivateEmailActor;
       let mailboxId: string;
       let content: PrivateEmailSendContent;
+      let toolInput: PrivateEmailSendToolInput;
       try {
         const context = await resolveCurrentContext();
-        await bindApprovalForCurrentActor();
         actor = context.actor;
         mailboxId = context.mailboxId;
+        toolInput = parsePrivateEmailSendToolInput(input);
         content = parsePrivateEmailSendContent(
-          await deps.resolveContent(parsePrivateEmailSendToolInput(input), actor, mailboxId),
+          await deps.resolveContent(toolInput, actor, mailboxId),
         );
         if (
           content.tenantId !== actor.tenantId ||
@@ -203,6 +219,79 @@ export function createPrivateEmailSendRequestPort(deps: {
         if (error instanceof Error && error.message === 'EMAIL_SEND_FORWARD_UNAVAILABLE')
           return { ok: false, code: 'EMAIL_SEND_FORWARD_UNAVAILABLE' };
         return { ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' };
+      }
+      try {
+        await authorizeCapability();
+      } catch {
+        return { ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' };
+      }
+      if (
+        hasConsumedActionApproval(
+          deps.context.response,
+          actor.userId,
+          privateEmailSendActionToolName,
+        )
+      ) {
+        const snapshot = snapshotPrivateDraftInvocation(invocation);
+        if (!snapshot) return { ok: false, code: 'EMAIL_SEND_INVALID' };
+        const receipt = resolveConsumedActionSourceReceipt(
+          deps.context.response,
+          actor.userId,
+          snapshot.toolCall.id,
+        );
+        if (receipt?.toolName === privateEmailSendActionToolName) {
+          if (receipt.decision === 'edit') {
+            if (
+              !receipt.emailOriginalText ||
+              digestActionApprovalArguments(toolInput) !== receipt.argumentsDigest
+            )
+              return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
+            try {
+              // Rebuild the original MIME to detect a changed mailbox, message source, or attachment.
+              const originalContent = parsePrivateEmailSendContent(
+                await deps.resolveContent(
+                  { ...toolInput, ...receipt.emailOriginalText },
+                  actor,
+                  mailboxId,
+                ),
+              );
+              const originalDigest = await sendService.prepareApprovalDigest(
+                originalContent,
+                actor.sessionId,
+                snapshot,
+                signal,
+              );
+              const plan = await sendService.prepareReviewPlan(
+                content,
+                actor.sessionId,
+                snapshot,
+                signal,
+              );
+              await createPrivateEmailDecisionRecorder(deps.store)(receipt, {
+                tenantId: actor.tenantId,
+                userId: actor.userId,
+                projectId: deps.context.projectId,
+                conversationId: deps.context.conversationId,
+                mailboxId,
+                approvalDigest: plan.digest,
+                originalDigest,
+                generation: {
+                  responseMessageId: receipt.assistantMessageId,
+                  generationCreatedAt: receipt.runEpoch,
+                },
+                policyVersion: plan.assessment.policyVersion,
+                policyGroupId: plan.assessment.policyGroupId,
+                policyDigest: plan.assessment.policyDigest,
+              });
+            } catch {
+              return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
+            }
+            return sendService(content, actor.sessionId, snapshot, signal, true);
+          }
+          if (receipt.decision === 'reject') return { ok: false, code: 'EMAIL_SEND_CANCELLED' };
+          return sendService(content, actor.sessionId, snapshot, signal, true);
+        }
+        return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
       }
       return sendService(content, actor.sessionId, invocation, signal);
     },

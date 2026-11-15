@@ -3,6 +3,7 @@ import express from 'express';
 import request from 'supertest';
 import cookieParser from 'cookie-parser';
 import type { IUser } from '@librechat/data-schemas';
+import type { VoiceInputRepository, VoiceInputRow } from './input';
 import type { VoiceAdmissionQueryExecutor } from './admissions';
 import type { VoiceConversationIdentity } from './http';
 import type { EngineCapabilities } from './client';
@@ -35,7 +36,7 @@ async function waitForSignal(signal: Promise<void>, message: string): Promise<vo
   }
 }
 
-function setup(authenticated = true) {
+function setup(authenticated = true, inputRepository?: VoiceInputRepository) {
   let admissionClosed = false;
   let engineClosed = false;
   let closeClaimToken: string | null = null;
@@ -256,6 +257,7 @@ function setup(authenticated = true) {
       conversations,
       admissions,
       journal,
+      inputRepository: inputRepository ? () => inputRepository : undefined,
       settings,
       credentials,
       publicOrigin: origin,
@@ -336,6 +338,54 @@ async function expectJoinDeniedAfterAuthorizationRevocation(
   expect(joinErrorCode).toBe(expectedCode);
   expect(test.engine.join).not.toHaveBeenCalled();
 }
+
+it('persists the complete input chain only for the authorized open voice binding', async () => {
+  const rows = new Map<string, VoiceInputRow>();
+  const attach = jest.fn(async () => undefined);
+  const insert = jest.fn(async (_user: string, row: VoiceInputRow) => {
+    if (!rows.has(row.messageId)) rows.set(row.messageId, row);
+    return rows.get(row.messageId)!;
+  });
+  const test = setup(true, {
+    read: async (_user, _conversation, id) => rows.get(id) ?? null,
+    insert,
+    attach,
+  });
+  const text = 'Which one is cheaper?';
+  const body = {
+    conversation_id: conversationId,
+    parent_message_id: '00000000-0000-0000-0000-000000000000',
+    text,
+    input_context: {
+      source: 'livekit-chat-context-v1',
+      selected_item_id: 'item_tail',
+      items: [
+        { item_id: 'item_prefix', text: 'If you compare France and USA,' },
+        { item_id: 'item_tail', text },
+      ],
+    },
+  };
+  const send = (value: typeof body, requestOrigin = origin) =>
+    request(test.app)
+      .post(`/voice/admission/${voiceSessionId}/input`)
+      .set('Origin', requestOrigin)
+      .set('Cookie', 'leaf_bridge=session')
+      .send(value);
+  await send(body, 'http://other.invalid').expect(403);
+  await send({ ...body, conversation_id: '12345678-1234-4234-8234-123456789abc' }).expect(403);
+  expect(insert).not.toHaveBeenCalled();
+  const response = await send(body).expect(201);
+  expect(rows.size).toBe(2);
+  expect(rows.get(response.body.messageId)?.parentMessageId).toBe(response.body.parentMessageId);
+  expect(rows.get(response.body.parentMessageId)?.text).toBe('If you compare France and USA,');
+  await send(body).expect(201);
+  expect(rows.size).toBe(2);
+  test.settings.isEnabled.mockResolvedValue(false);
+  insert.mockClear();
+  await send(body).expect(403);
+  expect(insert).not.toHaveBeenCalled();
+  expect(test.engine.join).not.toHaveBeenCalled();
+});
 
 it('persists timing without accepting transcripts and reads after a fresh request', async () => {
   const test = setup();

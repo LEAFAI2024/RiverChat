@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo } from 'react';
+import { z } from 'zod';
 import { useAtom, useAtomValue } from 'jotai';
 import { Button, TooltipAnchor } from '@librechat/client';
 import { ChevronDown, ChevronUp, ShieldQuestion, TriangleAlert } from 'lucide-react';
@@ -6,25 +7,51 @@ import type { Agents } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import {
   approvalPanelOpenFamily,
+  emailReviewActionFamily,
   pendingApprovalActionFamily,
   whatsappReviewActionFamily,
   whatsappDismissedReviewFamily,
 } from '~/components/Chat/approval/state';
 import {
+  buildApprovalPreview,
+  buildApprovalPreviews,
+  parseArguments,
+} from '~/components/Chat/approval/preview';
+import {
   useApprovalContext,
   useResumeSubmit,
 } from '~/components/Chat/Messages/Content/ApprovalContext';
 import { isWhatsAppBatch, whatsappDraft, whatsappRecipient, whatsappSurfaceKey } from './whatsapp';
-import { buildApprovalPreview, buildApprovalPreviews } from '~/components/Chat/approval/preview';
+import { parsePrivateEmailCrsReport } from '~/components/Leaf/Email/report';
 import ToolApproval from '~/components/Chat/Messages/Content/ToolApproval';
 import { useInteractionNavigation } from '~/components/InteractionHost';
 import { useComposerOverlay } from '~/components/Chat/Input/overlay';
 import EmailReviewButton from './EmailReviewButton';
-import { isPrivateEmailSendBatch } from './email';
-import { useLocalize } from '~/hooks';
+import { emailSurfaceKey } from './email';
 import EmailDraft from './EmailDraft';
+import { useLocalize } from '~/hooks';
 import WhatsAppDraft from './Draft';
 import WhatsAppMark from './Mark';
+
+const emailSendTool = 'leaf_private_email_send';
+const emailDraftSchema = z.object({
+  to: z.array(z.string()),
+  cc: z.array(z.string()),
+  bcc: z.array(z.string()),
+  subject: z.string(),
+  text: z.string(),
+  attachments: z.array(z.object({ fileId: z.string(), version: z.string() })),
+});
+
+function emailReviewTitle(
+  name: string,
+  preview: ReturnType<typeof buildApprovalPreview>,
+  localize: ReturnType<typeof useLocalize>,
+) {
+  if (name === emailSendTool) return localize('com_ui_email_open_approval_draft');
+  if (name === 'leaf_company_whatsapp_send') return localize('com_ui_whatsapp_review_message');
+  return previewTitle(preview, localize);
+}
 
 function usePendingToolApproval(conversationId: string) {
   const pendingAction = useAtomValue(pendingApprovalActionFamily(conversationId));
@@ -69,36 +96,71 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
   const pendingAction = usePendingToolApproval(conversationId);
   const [open, setOpen] = useAtom(approvalPanelOpenFamily(conversationId));
   const openedWhatsAppAction = useAtomValue(whatsappReviewActionFamily(conversationId));
+  const [openedEmailAction, setOpenedEmailAction] = useAtom(
+    emailReviewActionFamily(conversationId),
+  );
   const navigate = useInteractionNavigation();
   const { getDecisions, getStatus, isActionCurrent, isReady } = useApprovalContext();
   const { submitToolApproval } = useResumeSubmit();
   const actionId = pendingAction?.actionId;
   const isWhatsApp =
     pendingAction != null && isWhatsAppBatch(pendingAction.payload.action_requests);
-  const isEmail =
-    pendingAction != null && isPrivateEmailSendBatch(pendingAction.payload.action_requests);
-  const surfaceKey = pendingAction
-    ? whatsappSurfaceKey(pendingAction.actionId, pendingAction.payload.action_requests)
-    : undefined;
+  const isSingleEmail =
+    pendingAction?.payload.action_requests.length === 1 &&
+    pendingAction.payload.action_requests[0].name === emailSendTool;
+  let surfaceKey: string | undefined;
+  if (pendingAction) {
+    surfaceKey = isSingleEmail
+      ? emailSurfaceKey(pendingAction.actionId, pendingAction.payload.action_requests)
+      : whatsappSurfaceKey(pendingAction.actionId, pendingAction.payload.action_requests);
+  }
 
   useEffect(() => {
     if (
+      isSingleEmail &&
       actionId != null &&
-      !isWhatsApp &&
-      (!isEmail || (isActionCurrent(actionId) && getStatus(actionId) !== 'expired'))
+      isActionCurrent(actionId) &&
+      getStatus(actionId) !== 'expired'
     ) {
+      setOpenedEmailAction(actionId);
       setOpen(true);
+      return;
     }
-  }, [actionId, getStatus, isActionCurrent, isEmail, isWhatsApp, setOpen]);
+    if (actionId != null && !isWhatsApp && !isSingleEmail) setOpen(true);
+  }, [
+    actionId,
+    getStatus,
+    isActionCurrent,
+    isSingleEmail,
+    isWhatsApp,
+    setOpen,
+    setOpenedEmailAction,
+  ]);
 
-  // The child registers without activating; only the user's explicit open intent activates it.
   useEffect(() => {
-    if (isWhatsApp && open && openedWhatsAppAction === actionId && surfaceKey) {
+    if (
+      ((isWhatsApp && openedWhatsAppAction === actionId) ||
+        (isSingleEmail && openedEmailAction === actionId)) &&
+      open &&
+      surfaceKey
+    ) {
       navigate(surfaceKey);
     }
-  }, [actionId, isWhatsApp, navigate, open, openedWhatsAppAction, surfaceKey]);
+  }, [
+    actionId,
+    isSingleEmail,
+    isWhatsApp,
+    navigate,
+    open,
+    openedEmailAction,
+    openedWhatsAppAction,
+    surfaceKey,
+  ]);
 
-  useComposerOverlay(conversationId, !isWhatsApp && !isEmail && open && pendingAction != null);
+  useComposerOverlay(
+    conversationId,
+    !isWhatsApp && !isSingleEmail && open && pendingAction != null,
+  );
 
   const reviews = useMemo(() => {
     if (pendingAction == null) return [];
@@ -111,13 +173,20 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
       config: configById.get(request.tool_call_id),
       preview: previews[index],
       whatsapp: whatsappDraft(request.name, request.arguments),
+      emailCrsReport:
+        request.name === emailSendTool ? parsePrivateEmailCrsReport(request.description) : null,
+      email:
+        request.name === emailSendTool
+          ? emailDraftSchema.safeParse(parseArguments(request.arguments))
+          : null,
     }));
   }, [pendingAction]);
 
   if (
     !open ||
     pendingAction == null ||
-    (isWhatsApp && openedWhatsAppAction !== pendingAction.actionId)
+    (isWhatsApp && openedWhatsAppAction !== pendingAction.actionId) ||
+    (isSingleEmail && openedEmailAction !== pendingAction.actionId)
   ) {
     return null;
   }
@@ -126,7 +195,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
     return <WhatsAppDraft action={pendingAction} onClose={() => setOpen(false)} />;
   }
 
-  if (isEmail) {
+  if (isSingleEmail) {
     return (
       <EmailDraft
         key={pendingAction.actionId}
@@ -139,6 +208,14 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
   const decisions = getDecisions(pendingAction.actionId);
   const status = getStatus(pendingAction.actionId);
   const locked = status === 'submitting' || status === 'submitted' || status === 'expired';
+  const hasInvalidApproval = reviews.some(
+    ({ email, request }) =>
+      email?.success === false &&
+      decisions.some(
+        (decision) =>
+          decision.tool_call_id === request.tool_call_id && decision.decision !== 'reject',
+      ),
+  );
 
   return (
     <div
@@ -175,7 +252,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
           />
         </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-          {reviews.map(({ request, config, preview, whatsapp }, index) => (
+          {reviews.map(({ request, config, preview, whatsapp, email, emailCrsReport }, index) => (
             <section
               key={request.tool_call_id}
               aria-labelledby={`approval-${request.tool_call_id}`}
@@ -186,9 +263,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
                   className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]"
                 >
                   {reviews.length > 1 && `${index + 1}. `}
-                  {request.name === 'leaf_company_whatsapp_send'
-                    ? localize('com_ui_whatsapp_review_message')
-                    : previewTitle(preview, localize)}
+                  {emailReviewTitle(request.name, preview, localize)}
                 </h3>
                 <p className="text-text-secondary text-xs">
                   {localize(
@@ -213,7 +288,63 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
               {request.name === 'leaf_company_whatsapp_send' && whatsapp == null && (
                 <p role="alert">{localize('com_ui_whatsapp_draft_unavailable')}</p>
               )}
-              {request.name !== 'leaf_company_whatsapp_send' && (
+              {email?.success && (
+                <div className="space-y-2 break-words">
+                  <p>
+                    {localize('com_ui_email_draft_recipient')}: {email.data.to.join(', ')}
+                  </p>
+                  {email.data.cc.length > 0 && (
+                    <p>
+                      {localize('com_ui_email_draft_cc')}: {email.data.cc.join(', ')}
+                    </p>
+                  )}
+                  {email.data.bcc.length > 0 && (
+                    <p>
+                      {localize('com_ui_email_draft_bcc')}: {email.data.bcc.join(', ')}
+                    </p>
+                  )}
+                  <p className="font-medium">
+                    {localize('com_ui_email_draft_subject')}: {email.data.subject}
+                  </p>
+                  <pre className="border-border-light bg-surface-tertiary max-h-52 overflow-auto rounded-lg border p-3 text-sm break-words whitespace-pre-wrap">
+                    {email.data.text}
+                  </pre>
+                  {email.data.attachments.length > 0 && (
+                    <ul aria-label={localize('com_ui_attachments')}>
+                      {email.data.attachments.map((file, index) => (
+                        <li key={index}>
+                          {file.fileId} ({file.version})
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+              {email && !email.success && (
+                <p role="alert">{localize('com_ui_email_preview_failed')}</p>
+              )}
+              {emailCrsReport && (
+                <div className="text-text-secondary space-y-1 text-xs">
+                  {emailCrsReport.score != null && emailCrsReport.threshold != null && (
+                    <p>
+                      {localize('com_ui_email_crs_score_threshold', {
+                        0: emailCrsReport.score,
+                        1: emailCrsReport.threshold,
+                      })}
+                    </p>
+                  )}
+                  {emailCrsReport.outcome === 'auto' && (
+                    <p>{localize('com_ui_email_crs_auto_allowed')}</p>
+                  )}
+                  {emailCrsReport.outcome === 'approval' && (
+                    <p>{localize('com_ui_email_crs_approval_required')}</p>
+                  )}
+                  {emailCrsReport.outcome === 'unscorable' && (
+                    <p>{localize('com_ui_email_crs_unscorable')}</p>
+                  )}
+                </div>
+              )}
+              {!email && request.name !== 'leaf_company_whatsapp_send' && (
                 <>
                   <pre className="border-border-light bg-surface-tertiary text-text-primary max-h-52 overflow-auto rounded-lg border p-3 font-mono text-xs break-words whitespace-pre-wrap">
                     {preview.body || localize('com_ui_no_arguments')}
@@ -229,10 +360,15 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
                 <ToolApproval
                   approval={{
                     actionId: pendingAction.actionId,
-                    allowed_decisions: config.allowed_decisions,
+                    allowed_decisions: email
+                      ? config.allowed_decisions.filter(
+                          (decision) =>
+                            decision === 'reject' || (email.success && decision === 'approve'),
+                        )
+                      : config.allowed_decisions,
                     remember_scope: config.remember_scope,
                     remember_unavailable: config.remember_unavailable,
-                    description: preview.description,
+                    description: email ? undefined : preview.description,
                     allow_always: config.allow_always === true,
                   }}
                   toolCallId={request.tool_call_id}
@@ -269,7 +405,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
               type="button"
               size="sm"
               variant="submit"
-              disabled={!isReady(pendingAction.actionId) || locked}
+              disabled={!isReady(pendingAction.actionId) || locked || hasInvalidApproval}
               onClick={() => submitToolApproval(pendingAction.actionId)}
             >
               {status === 'submitting'
@@ -291,83 +427,102 @@ export const PendingToolApprovalButton = memo(function PendingToolApprovalButton
   const localize = useLocalize();
   const pendingAction = usePendingToolApproval(conversationId);
   const [open, setOpen] = useAtom(approvalPanelOpenFamily(conversationId));
+  const [, setOpenedEmailAction] = useAtom(emailReviewActionFamily(conversationId));
   const [, setOpenedWhatsAppAction] = useAtom(whatsappReviewActionFamily(conversationId));
-  const navigate = useInteractionNavigation();
-  const { getStatus, isActionCurrent } = useApprovalContext();
   const [dismissed, setDismissed] = useAtom(whatsappDismissedReviewFamily(conversationId));
+  const { getStatus, isActionCurrent } = useApprovalContext();
+  const navigate = useInteractionNavigation();
 
-  if (pendingAction == null) {
-    return null;
-  }
-
-  if (isPrivateEmailSendBatch(pendingAction.payload.action_requests)) {
+  if (pendingAction == null) return null;
+  if (isWhatsAppBatch(pendingAction.payload.action_requests)) {
+    const unavailable =
+      !isActionCurrent(pendingAction.actionId) || getStatus(pendingAction.actionId) === 'expired';
+    if (unavailable && dismissed === pendingAction.actionId) return null;
     return (
-      <EmailReviewButton
-        label={localize('com_ui_email_view_draft')}
-        onClick={() => setOpen(true)}
-      />
-    );
-  }
-
-  const count = pendingAction.payload.action_requests.length;
-  const isWhatsApp = isWhatsAppBatch(pendingAction.payload.action_requests);
-  const unavailable =
-    isWhatsApp &&
-    (!isActionCurrent(pendingAction.actionId) || getStatus(pendingAction.actionId) === 'expired');
-  if (unavailable && dismissed === pendingAction.actionId) return null;
-  let label: TranslationKeys = count === 1 ? 'com_ui_review_action' : 'com_ui_review_actions';
-  if (isWhatsApp) label = 'com_ui_whatsapp_view_draft';
-  return (
-    <span className={isWhatsApp ? 'inline-flex flex-wrap items-center gap-2' : undefined}>
-      <Button
-        type="button"
-        variant={isWhatsApp ? 'hyperlink' : 'quiet'}
-        size={isWhatsApp ? 'bare' : 'sm'}
-        aria-expanded={isWhatsApp ? undefined : open}
-        aria-controls={isWhatsApp ? undefined : 'pending-tool-approval-panel'}
-        aria-haspopup={isWhatsApp ? 'dialog' : undefined}
-        onClick={() => {
-          if (isWhatsApp) {
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="hyperlink"
+          size="bare"
+          aria-haspopup="dialog"
+          data-testid="pending-tool-approval-button"
+          onClick={() => {
             setOpenedWhatsAppAction(pendingAction.actionId);
             setOpen(true);
             navigate(
               whatsappSurfaceKey(pendingAction.actionId, pendingAction.payload.action_requests),
             );
-          } else setOpen((current) => !current);
-        }}
-        data-testid="pending-tool-approval-button"
-      >
-        <span className="inline-flex items-center gap-1.5">
-          {isWhatsApp ? <WhatsAppMark /> : <ShieldQuestion className="size-4" aria-hidden="true" />}
-          <span>{localize(label, { 0: count })}</span>
-          {!isWhatsApp &&
-            (open ? (
-              <ChevronDown className="size-3.5" aria-hidden="true" />
-            ) : (
-              <ChevronUp className="size-3.5" aria-hidden="true" />
-            ))}
-        </span>
-      </Button>
-      {isWhatsApp && (
+          }}
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <WhatsAppMark />
+            <span>{localize('com_ui_whatsapp_view_draft')}</span>
+          </span>
+        </Button>
         <span className="text-text-primary text-xs">
           {localize(
             unavailable ? 'com_ui_approval_unavailable' : 'com_ui_whatsapp_awaiting_approval',
           )}
         </span>
-      )}
-      {unavailable && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
+        {unavailable && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setDismissed(pendingAction.actionId);
+              setOpen(false);
+            }}
+          >
+            {localize('com_ui_whatsapp_dismiss_reminder')}
+          </Button>
+        )}
+      </span>
+    );
+  }
+
+  const count = pendingAction.payload.action_requests.length;
+  const isEmail = count === 1 && pendingAction.payload.action_requests[0]?.name === emailSendTool;
+  if (isEmail) {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <EmailReviewButton
+          label={localize('com_ui_email_open_approval_draft')}
+          testId="pending-tool-approval-button"
           onClick={() => {
-            setDismissed(pendingAction.actionId);
-            setOpen(false);
+            setOpenedEmailAction(pendingAction.actionId);
+            setOpen(true);
+            navigate(
+              emailSurfaceKey(pendingAction.actionId, pendingAction.payload.action_requests),
+            );
           }}
-        >
-          {localize('com_ui_whatsapp_dismiss_reminder')}
-        </Button>
-      )}
-    </span>
+        />
+        <span className="text-text-primary text-xs">
+          {localize('com_ui_email_awaiting_approval')}
+        </span>
+      </span>
+    );
+  }
+  const label: TranslationKeys = count === 1 ? 'com_ui_review_action' : 'com_ui_review_actions';
+  return (
+    <Button
+      type="button"
+      variant="quiet"
+      size="sm"
+      aria-expanded={open}
+      aria-controls="pending-tool-approval-panel"
+      onClick={() => setOpen((current) => !current)}
+      data-testid="pending-tool-approval-button"
+    >
+      <span className="inline-flex items-center gap-1.5">
+        <ShieldQuestion className="size-4" aria-hidden="true" />
+        <span>{localize(label, { 0: count })}</span>
+        {open ? (
+          <ChevronDown className="size-3.5" aria-hidden="true" />
+        ) : (
+          <ChevronUp className="size-3.5" aria-hidden="true" />
+        )}
+      </span>
+    </Button>
   );
 });

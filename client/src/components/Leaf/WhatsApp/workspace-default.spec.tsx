@@ -609,7 +609,7 @@ test.each([
     if (!disconnected)
       expect(status).not.toHaveTextContent(translation.com_ui_whatsapp_connection_disconnected);
     const dot = status?.querySelector('[aria-hidden="true"]');
-    if (connected) expect(dot).toHaveClass('bg-status-success');
+    if (connected) expect(dot).toHaveClass('bg-status-success-strong', 'dark:bg-status-success');
     else if (disconnected) expect(dot).toHaveClass('bg-text-destructive');
     else expect(dot).toHaveClass('bg-text-secondary');
   },

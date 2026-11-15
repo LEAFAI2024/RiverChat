@@ -15,7 +15,6 @@ const scope = {
   attemptId: 'attempt',
   digest: 'b'.repeat(64),
 };
-const receipt = { folder: 'INBOX.Sent', uid: '42', uidValidity: '7' };
 const owner = <T>(fn: () => Promise<T>) => tenantStorage.run(scope, fn);
 
 describe('private email send journal', () => {
@@ -40,19 +39,30 @@ describe('private email send journal', () => {
     await owner(async () => {
       const attempts = [scope, { ...scope, attemptId: 'second' }];
       const result = await Promise.all(attempts.map((entry) => journal.reserve(entry)));
-      expect(result.map((entry) => entry.status).sort()).toEqual(['acquired', 'pending']);
-      const winner = attempts[result.findIndex((entry) => entry.status === 'acquired')];
+      expect([...result].sort()).toEqual(['acquired', 'pending']);
+      const winner = attempts[result.indexOf('acquired')];
       const dispatches = await Promise.allSettled([
         journal.markDispatch(winner),
         journal.markDispatch(winner),
       ]);
       expect(dispatches.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
       expect(dispatches.filter((result) => result.status === 'rejected')).toHaveLength(1);
-      await journal.complete(winner, receipt);
-      await expect(journal.reserve({ ...scope, attemptId: 'retry' })).resolves.toEqual({
-        status: 'sent',
-        receipt,
+      const sentCopy = { folder: 'Sent', uid: '42', uidValidity: '12' };
+      await journal.complete(winner, sentCopy);
+      const retry = { ...scope, attemptId: 'retry' };
+      await expect(journal.reserve(retry)).resolves.toBe('sent');
+      await expect(journal.readSentEvidence(retry)).resolves.toEqual({
+        attemptId: winner.attemptId,
+        sentCopy,
       });
+      for (const changes of [
+        { projectId: 'another-project' },
+        { sessionId: 'c'.repeat(64) },
+        { mailboxRevision: 2 },
+        { digest: 'd'.repeat(64) },
+      ]) {
+        await expect(journal.readSentEvidence({ ...retry, ...changes })).resolves.toBeNull();
+      }
       const db = mongoose.connection.db;
       if (!db) throw new Error('Test database unavailable');
       const stored = await db.collection('private_email_send_journal').findOne({});
@@ -63,14 +73,40 @@ describe('private email send journal', () => {
   it('binds a confirmed absent chat folder distinctly from a named folder', async () => {
     await owner(async () => {
       const reservation = { ...scope, projectId: null };
-      await expect(journal.reserve(reservation)).resolves.toEqual({ status: 'acquired' });
-      await expect(journal.lookup(scope)).resolves.toEqual({ status: 'conflict' });
+      await expect(journal.reserve(reservation)).resolves.toBe('acquired');
+      await expect(journal.lookup(scope)).resolves.toBe('conflict');
       await journal.markDispatch(reservation);
-      await journal.complete(reservation, receipt);
-      await expect(journal.reserve({ ...reservation, attemptId: 'retry' })).resolves.toEqual({
-        status: 'sent',
-        receipt,
-      });
+      await journal.complete(reservation);
+      await expect(journal.reserve({ ...reservation, attemptId: 'retry' })).resolves.toBe('sent');
+    });
+  });
+
+  it('persists only completed draft references for the owner and exact chat', async () => {
+    const key = 'c'.repeat(64);
+    const sent = { folder: 'Sent', uid: '7', uidValidity: '8' };
+    const receiptScope = {
+      tenantId: scope.tenantId,
+      userId: scope.userId,
+      projectId: scope.projectId,
+      conversationId: scope.conversationId,
+      mailboxId: scope.mailboxId,
+      mailboxRevision: scope.mailboxRevision,
+    };
+    await owner(async () => {
+      expect(journal.listDraftSent).toBeDefined();
+      if (!journal.listDraftSent) throw new Error('Receipt lookup unavailable');
+      await journal.reserve(scope);
+      await journal.markDispatch(scope, 'sealed', key);
+      expect(await journal.listDraftSent(receiptScope, key)).toEqual([]);
+      await journal.complete(scope, sent);
+      expect(await journal.listDraftSent(receiptScope, key)).toEqual([sent]);
+      expect(
+        await journal.listDraftSent({ ...receiptScope, conversationId: 'other' }, key),
+      ).toEqual([]);
+      expect(await journal.listDraftSent(receiptScope, 'd'.repeat(64))).toEqual([]);
+      await expect(
+        journal.listDraftSent({ ...receiptScope, userId: 'other' }, key),
+      ).rejects.toThrow('EMAIL_SEND_JOURNAL_SCOPE_MISMATCH');
     });
   });
 
@@ -106,7 +142,7 @@ describe('private email send journal', () => {
       await expect(journal.cancelBeforeProviderCall(scope)).rejects.toThrow(
         'EMAIL_SEND_JOURNAL_CONFLICT',
       );
-      await expect(journal.lookup(scope)).resolves.toEqual({ status: 'pending' });
+      await expect(journal.lookup(scope)).resolves.toBe('pending');
     });
   });
 
@@ -131,42 +167,32 @@ describe('private email send journal', () => {
 
   it('keeps an uncertain dispatch reserved and refuses changed content or another owner', async () => {
     await owner(async () => {
-      expect(await journal.reserve(scope)).toEqual({ status: 'acquired' });
+      expect(await journal.reserve(scope)).toBe('acquired');
       await journal.markDispatch(scope);
-      await expect(journal.reserve({ ...scope, attemptId: 'retry' })).resolves.toEqual({
-        status: 'pending',
-      });
+      await expect(journal.reserve({ ...scope, attemptId: 'retry' })).resolves.toBe('pending');
       await expect(journal.releaseBeforeDispatch(scope)).rejects.toThrow(
         'EMAIL_SEND_JOURNAL_CONFLICT',
       );
-      await expect(journal.reserve({ ...scope, digest: 'c'.repeat(64) })).resolves.toEqual({
-        status: 'conflict',
-      });
+      await expect(journal.reserve({ ...scope, digest: 'c'.repeat(64) })).resolves.toBe('conflict');
     });
     await tenantStorage.run({ tenantId: scope.tenantId, userId: 'other' }, async () => {
       await expect(journal.reserve(scope)).rejects.toThrow('EMAIL_SEND_JOURNAL_SCOPE_MISMATCH');
-      await expect(journal.reserve({ ...scope, userId: 'other' })).resolves.toEqual({
-        status: 'conflict',
-      });
+      await expect(journal.reserve({ ...scope, userId: 'other' })).resolves.toBe('conflict');
     });
   });
 
   it('retains the content binding after a pre-dispatch release', async () => {
     await owner(async () => {
-      expect(await journal.reserve(scope)).toEqual({ status: 'acquired' });
+      expect(await journal.reserve(scope)).toBe('acquired');
       await journal.releaseBeforeDispatch(scope);
-      expect(await journal.lookup({ ...scope, digest: 'c'.repeat(64) })).toEqual({
-        status: 'conflict',
-      });
-      expect(await journal.reserve({ ...scope, digest: 'c'.repeat(64) })).toEqual({
-        status: 'conflict',
-      });
+      expect(await journal.lookup({ ...scope, digest: 'c'.repeat(64) })).toBe('conflict');
+      expect(await journal.reserve({ ...scope, digest: 'c'.repeat(64) })).toBe('conflict');
       const attempts = [
         { ...scope, attemptId: 'retry-a' },
         { ...scope, attemptId: 'retry-b' },
       ];
       const results = await Promise.all(attempts.map((attempt) => journal.reserve(attempt)));
-      expect(results.map((entry) => entry.status).sort()).toEqual(['acquired', 'pending']);
+      expect([...results].sort()).toEqual(['acquired', 'pending']);
     });
   });
 

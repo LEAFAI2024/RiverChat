@@ -162,31 +162,6 @@ export class LeafConversationStore {
     return conversationId;
   }
 
-  /** Enumerate fixed Agent bindings for an already authorized room scope. */
-  async agentBindings(
-    context: AuthContext,
-    requestedRoom: unknown,
-  ): Promise<Array<{ agentId: string; conversationId: string }>> {
-    const scope = this.masterScope(requestedRoom);
-    const groups = await this.foundation.listGroupsForHistory(context);
-    if (
-      scope.groupIds.some((id) => {
-        const group = groups.find((entry) => entry.groupId === id);
-        return !group?.snapshot || !['FRESH', 'CACHED'].includes(group.state);
-      })
-    )
-      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-    const result = await this.pool.query<{ agent_id: string; conversation_id: string }>(
-      `SELECT agent_id, conversation_id FROM leaf_foundation.personal_agent_chats
-       WHERE tenant_id=$1 AND river_user_id=$2 AND scope_key=$3 ORDER BY agent_id`,
-      [context.tenantId, context.riverUserId, scope.key],
-    );
-    return result.rows.map((row) => ({
-      agentId: row.agent_id,
-      conversationId: row.conversation_id,
-    }));
-  }
-
   /** The first authorized claim wins; a later claim cannot replace its history. */
   async claimAgentConversation(
     context: AuthContext,

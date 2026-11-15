@@ -16,6 +16,8 @@ export default function InteractionPanel({
   onAskAI,
   surfaceKey,
   activateOnMount = true,
+  showSingleTab = false,
+  compact = false,
 }: {
   title: string;
   target: string;
@@ -25,6 +27,8 @@ export default function InteractionPanel({
   onAskAI?: () => void;
   surfaceKey?: string;
   activateOnMount?: boolean;
+  showSingleTab?: boolean;
+  compact?: boolean;
 }) {
   const localize = useLocalize();
   const zIndex = usePopoverZIndex();
@@ -74,9 +78,9 @@ export default function InteractionPanel({
         bottom: composerClearance,
         maxHeight: `max(0px, calc(100dvh - ${composerClearance + 16}px))`,
       }}
-      className={`bg-surface-dialog text-text-primary border-border-medium fixed right-4 w-[min(42rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border shadow-lg ${surface.visible ? 'flex' : 'hidden'}`}
+      className={`bg-surface-dialog text-text-primary border-border-medium fixed right-4 ${compact ? 'w-[min(30rem,calc(100vw-2rem))]' : 'w-[min(42rem,calc(100vw-2rem))]'} flex-col overflow-hidden rounded-xl border shadow-lg ${surface.visible ? 'flex' : 'hidden'}`}
     >
-      <InteractionTabs surface={surface} />
+      <InteractionTabs surface={surface} showSingle={showSingleTab} />
       <header className="border-border-medium flex shrink-0 items-start justify-between gap-4 border-b px-4 py-3">
         <div className="min-w-0">
           <h2 id={titleId} className="text-text-primary truncate font-semibold">

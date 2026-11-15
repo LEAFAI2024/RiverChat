@@ -354,6 +354,19 @@ describe('system-owned Wiki application form sync', () => {
     ).toBe(true);
   });
 
+  test('rejects a smoke-test record mislabeled as submitted', async () => {
+    const source = snapshot();
+    source.submissions[1]!.source = 'staff-entry';
+    source.submissions[1]!.platform = 'smoke-test';
+    source.submissions[1]!.recordStatus = 'submitted';
+    const { sync, queries } = createFixture(source);
+
+    await expect(sync.syncGroup('764')).resolves.toBe('failed');
+
+    expect(queries.some(({ sql }) => sql === 'ROLLBACK')).toBe(true);
+    expect(queries.some(({ sql }) => sql.includes('SET active=false'))).toBe(false);
+  });
+
   test('accepts archived source records without an archive timestamp', async () => {
     const source = snapshot();
     source.submissions[0]!.recordStatus = 'archived';

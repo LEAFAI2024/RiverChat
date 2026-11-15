@@ -1,6 +1,6 @@
 import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
-import { createFilexHandlers } from './filex';
+import { createFilexHandlers, findFilexResource } from './filex';
 
 function setup() {
   const config = configSchema.shape.filex.parse({
@@ -24,13 +24,7 @@ function setup() {
   const status = jest.fn().mockReturnValue({ json, send });
   const res = { status, json, send, setHeader: jest.fn() } as unknown as Response;
   const req = {
-    user: {
-      _id: { toString: () => 'actor' },
-      tenantId: 'tenant-a',
-      role: 'USER',
-      provider: 'leaf',
-      idOnTheSource: 'leaf-actor',
-    },
+    user: { _id: { toString: () => 'actor' }, role: 'USER' },
     query: { projectId: '764', path: '', resourceId: 'alpha:1' },
   } as unknown as Request;
   const fetcher = jest
@@ -54,10 +48,9 @@ function setup() {
       }),
     );
   const deps = {
-    withTenantContext: jest.fn(),
+    resolvePrincipal: jest.fn().mockResolvedValue({ tenantId: 'tenant-a', riverUserId: 'actor' }),
     getConfig: jest.fn().mockResolvedValue(config),
     getSecret: jest.fn().mockReturnValue('private-read-token'),
-    resolvePrincipal: jest.fn().mockResolvedValue({ tenantId: 'tenant-a', riverUserId: 'actor' }),
     getRoleByName: jest.fn().mockResolvedValue({
       permissions: {
         [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.USE]: true, [Permissions.READ]: true },
@@ -80,6 +73,49 @@ function setup() {
   };
 }
 
+it('cancels a rejected identity response before closing its connection and fails closed', async () => {
+  const t = setup();
+  const cancel = jest.fn();
+  const response = new Response(new ReadableStream({ cancel }), { status: 401 });
+  t.fetcher.mockReset().mockResolvedValue(response);
+  await t.handlers.listEntries(t.req, t.res);
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(t.fetcher).toHaveBeenCalledTimes(1);
+  expect(t.status).toHaveBeenCalledWith(503);
+  expect(t.json).toHaveBeenCalledWith({ success: false, error_code: 'FILEX_UNAVAILABLE' });
+  expect(t.deps.logError).toHaveBeenCalledWith('[filex] Access failed during provider identity', {
+    type: 'Error',
+    status: 401,
+  });
+  expect(t.deps.logError).toHaveBeenCalledWith('[filex] Read failed', {
+    type: 'Error',
+    status: 401,
+  });
+});
+
+it('grants read to the exact legacy account without changing its native tenant or role', async () => {
+  const t = setup();
+  const user = t.req.user;
+  t.deps.getRoleByName.mockResolvedValue(null);
+  t.config.resources[0].identities[0].readGrant = true;
+  await t.handlers.listEntries(t.req, t.res);
+  expect(t.status).toHaveBeenLastCalledWith(200);
+  expect(t.req.user).toBe(user);
+  expect(t.req.user).not.toHaveProperty('tenantId');
+  delete t.config.resources[0].identities[0].readGrant;
+  await t.handlers.listEntries(t.req, t.res);
+  expect(t.status).toHaveBeenLastCalledWith(403);
+});
+
+it('requires current project membership even when the individual read grant exists', async () => {
+  const t = setup();
+  t.config.resources[0].identities[0].readGrant = true;
+  t.deps.isProjectMember.mockResolvedValue(false);
+  await t.handlers.listEntries(t.req, t.res);
+  expect(t.status).toHaveBeenLastCalledWith(403);
+  expect(t.fetcher).not.toHaveBeenCalled();
+});
+
 it('uses the authenticated tenant/group binding and returns only relative paths', async () => {
   const t = setup();
   await t.handlers.listEntries(t.req, t.res);
@@ -99,24 +135,6 @@ it('uses the authenticated tenant/group binding and returns only relative paths'
 
 it('refuses a non-member before calling FileX', async () => {
   const t = setup();
-  t.deps.isProjectMember.mockResolvedValue(false);
-  await t.handlers.listEntries(t.req, t.res);
-  expect(t.status).toHaveBeenCalledWith(403);
-  expect(t.fetcher).not.toHaveBeenCalled();
-});
-
-it('allows an explicit read grant only for a verified project member', async () => {
-  const t = setup();
-  t.config.resources[0].identities[0].readGrant = true;
-  t.deps.getRoleByName.mockResolvedValue(null);
-  await t.handlers.listEntries(t.req, t.res);
-  expect(t.status).toHaveBeenCalledWith(200);
-  expect(t.deps.getRoleByName).not.toHaveBeenCalled();
-});
-
-it('does not apply an explicit read grant to a non-member', async () => {
-  const t = setup();
-  t.config.resources[0].identities[0].readGrant = true;
   t.deps.isProjectMember.mockResolvedValue(false);
   await t.handlers.listEntries(t.req, t.res);
   expect(t.status).toHaveBeenCalledWith(403);
@@ -273,23 +291,29 @@ it('rejects two RiverChat users sharing the same FileX account binding', () => {
   ).toThrow();
 });
 
-it('rejects a read-only FileX grant that also carries upload credentials', () => {
+it('routes each authenticated identity to its own FileX server within a project', async () => {
   const t = setup();
-  expect(() =>
-    configSchema.shape.filex.parse({
-      ...t.config,
-      resources: [
-        {
-          ...t.config.resources[0],
-          identities: [
-            {
-              ...t.config.resources[0].identities[0],
-              readGrant: true,
-              uploadTokenEnv: 'FILEX_ALPHA_UPLOAD_TOKEN',
-            },
-          ],
-        },
-      ],
-    }),
-  ).toThrow('Read-only FileX grants cannot include upload credentials');
+  const [original] = t.config.resources;
+  const other = {
+    ...original,
+    id: 'other',
+    serverUrl: 'https://127.0.0.2',
+    identities: [{ riverUserId: 'other-actor', filexUserId: 8, tokenEnv: 'FILEX_OTHER_TOKEN' }],
+  };
+  const config = configSchema.shape.filex.parse({ ...t.config, resources: [other, original] });
+  t.deps.getConfig.mockResolvedValue(config);
+  await t.handlers.listEntries(t.req, t.res);
+
+  expect(t.status).toHaveBeenCalledWith(200);
+  expect(new URL(t.fetcher.mock.calls[0][0]).origin).toBe(original.serverUrl);
+  expect(findFilexResource(config, 'tenant-a', '764', 'other-actor')?.serverUrl).toBe(
+    other.serverUrl,
+  );
+  expect(findFilexResource(config, 'tenant-a', '764', 'unassigned')).toBeUndefined();
+  expect(
+    configSchema.shape.filex.safeParse({
+      ...config,
+      resources: [original, { ...other, identities: original.identities }],
+    }).success,
+  ).toBe(false);
 });

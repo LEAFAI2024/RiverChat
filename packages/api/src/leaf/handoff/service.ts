@@ -825,7 +825,11 @@ export class WorkHandoffService {
       workOrderId: record.workOrderId,
     });
     if (result.status !== 'updated') return result;
-    if (result.record.recipientUserId !== parsed.data.recipientUserId)
+    if (
+      result.record.recipientUserId !== parsed.data.recipientUserId ||
+      result.record.status !== 'pending' ||
+      result.record.workOrderId !== record.workOrderId
+    )
       throw new FoundationError('WORK_HANDOFF_RECORD_INVALID');
     return {
       status: 'updated' as const,

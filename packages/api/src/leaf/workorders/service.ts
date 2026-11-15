@@ -230,6 +230,10 @@ const sourceOrder = z.object({
   due_date: z.string().nullable().optional(),
 });
 const sourceFullOrder = sourceOrder.extend({
+  ai_subtasks_id: z
+    .union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)])
+    .nullable()
+    .optional(),
   ticket_number: z.union([z.string(), z.number().int().safe()]).nullable().optional(),
   severity: z.union([z.string(), z.number().int().safe()]).nullable().optional(),
   source: z.string().nullable().optional(),
@@ -353,6 +357,8 @@ export function parseWorkOrderDetail(
   const subcategoryId = item.sub_id_category == null ? undefined : Number(item.sub_id_category);
   const assetId = item.id_asset == null ? item.id_asset : Number(item.id_asset);
   const locationId = item.id_location == null ? item.id_location : Number(item.id_location);
+  const sourceSubtaskId =
+    item.ai_subtasks_id == null ? item.ai_subtasks_id : Number(item.ai_subtasks_id);
   const actorIds = [
     item.in_progress_by_id_user,
     item.acknowledged_by_id_user,
@@ -364,6 +370,7 @@ export function parseWorkOrderDetail(
     (subcategoryId !== undefined && !Number.isSafeInteger(subcategoryId)) ||
     (assetId != null && !Number.isSafeInteger(assetId)) ||
     (locationId != null && !Number.isSafeInteger(locationId)) ||
+    (sourceSubtaskId != null && !Number.isSafeInteger(sourceSubtaskId)) ||
     actorIds.some((id) => id != null && !Number.isSafeInteger(id))
   )
     throw new FoundationError('WORK_ORDER_SOURCE_INVALID');
@@ -377,6 +384,7 @@ export function parseWorkOrderDetail(
       : {}),
     ...(item.source !== undefined ? { source: item.source } : {}),
     content: item.content,
+    ...(item.ai_subtasks_id !== undefined ? { sourceSubtaskId } : {}),
     ...(item.date !== undefined ? { date: item.date } : {}),
     ...(item.due_date !== undefined ? { dueDate: item.due_date } : {}),
     ...(categoryId !== undefined ? { categoryId } : {}),

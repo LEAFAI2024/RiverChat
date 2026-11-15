@@ -1,6 +1,10 @@
 import { actionLogItemSchema, actionPolicySchema } from 'librechat-data-provider';
 import type { ActionGovernanceMethods, ActionLogItem, ActionPolicy } from 'librechat-data-provider';
-import type { WhatsAppActionOutbox } from '@librechat/data-schemas';
+import type {
+  WhatsAppActionOutbox,
+  WhatsAppReviewMode,
+  WhatsAppReviewScope,
+} from '@librechat/data-schemas';
 import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
 import type { OutboundMessageAssessment } from './messageRisk';
@@ -43,6 +47,11 @@ export interface WhatsAppExecutionDependencies {
     identity: WhatsAppExecutionIdentity,
     input: Record<string, unknown>,
   ) => Promise<CrsFactors | undefined>;
+  reviewMode: (scope: WhatsAppReviewScope) => Promise<WhatsAppReviewMode>;
+  lockReviewMode: (
+    client: Parameters<WhatsAppSendAudit['onFence']>[0],
+    scope: WhatsAppReviewScope,
+  ) => Promise<WhatsAppReviewMode>;
   now: () => string;
 }
 
@@ -167,6 +176,17 @@ export class WhatsAppActionExecution {
     ) => this.dependencies.outbox.enqueue(client, { ...scope(plan.source), event });
     return {
       onFence: async (client, fence) => {
+        if (approvalStatus === 'not_required') {
+          const accountId = plan.input.accountId;
+          if (typeof accountId !== 'string' || !accountId.trim())
+            throw new FoundationError('WHATSAPP_REVIEW_SCOPE_INVALID');
+          const mode = await this.dependencies.lockReviewMode(client, {
+            tenantId: plan.source.tenantId,
+            userId: plan.source.userId,
+            accountId,
+          });
+          if (mode === 'manual_review') throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+        }
         await enqueue(
           client,
           actionEvent({
@@ -257,15 +277,24 @@ export class WhatsAppActionExecution {
     const normalized = { ...input };
     delete normalized.policyVersion;
     if (policy) normalized.policyVersion = policy.version;
+    let userRequiresReview = false;
+    if (sending) {
+      if (typeof normalized.accountId !== 'string' || !normalized.accountId.trim())
+        throw new FoundationError('WHATSAPP_REVIEW_SCOPE_INVALID');
+      userRequiresReview =
+        (await this.dependencies.reviewMode({
+          tenantId: source.tenantId,
+          userId: source.userId,
+          accountId: normalized.accountId,
+        })) === 'manual_review';
+    }
     let factors: CrsFactors | undefined;
-    let mandatoryApproval: boolean | undefined;
     let scoreUnavailable = false;
     if (sending && policy) {
       if (messageScoring) {
         try {
           const scored = await messageScoring.assess(normalized, messageScoring.signal);
           factors = scored?.factors;
-          mandatoryApproval = scored !== undefined && scored.quotation !== 'no';
         } catch {
           messageScoring.signal?.throwIfAborted();
           scoreUnavailable = true;
@@ -279,7 +308,7 @@ export class WhatsAppActionExecution {
           factors,
           scopes: [{ scopeType: 'project', scopeId: source.projectId }],
           policies,
-          mandatoryApproval,
+          userRequiresReview,
         })
       : undefined;
     if (scoreUnavailable && assessment?.reasonCode === 'CRS_SCORE_REQUIRED')

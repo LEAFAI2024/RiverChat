@@ -12,6 +12,7 @@ export interface WorkOrderRecord {
   createdBy: string;
   entryDate?: string;
   content?: string | null;
+  sourceSubtaskId?: number | null;
   date?: string | null;
   dueDate?: string | null;
   categoryId?: number;
@@ -213,6 +214,7 @@ export const workOrderRecordSchema: z.ZodType<WorkOrderRecord> = z.object({
   createdBy: z.string().min(1),
   entryDate: z.string().min(1).optional(),
   content: z.string().nullable().optional(),
+  sourceSubtaskId: z.number().int().nonnegative().safe().nullable().optional(),
   date: z.string().nullable().optional(),
   dueDate: z.string().nullable().optional(),
   categoryId: z.number().int().nonnegative().safe().optional(),

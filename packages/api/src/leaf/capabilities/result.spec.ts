@@ -145,17 +145,3 @@ it('does not resolve references for uncertain outcomes', async () => {
   });
   expect(deps.resolve).not.toHaveBeenCalled();
 });
-
-it('preserves uncertain status when a verified conversation link is available', async () => {
-  const deps = setup();
-  const result = await presentOutboundResult({
-    ...deps,
-    outcome: { status: 'uncertain', reference: 'action-1' },
-  });
-  expect(result).toMatchObject({
-    status: 'uncertain',
-    linkAvailability: 'available',
-    uncertainLink: '/email/draft/1',
-  });
-  expect(deps.resolve).toHaveBeenCalledWith('owner', 'uncertain', 'action-1');
-});

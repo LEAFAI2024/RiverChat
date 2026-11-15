@@ -23,14 +23,12 @@ export interface MemoryCoreCaptureRecord extends MemoryCoreOwner, MemoryCoreCapt
   generation: string;
   contentHash: string;
   idempotencyKey: string;
-  state: 'pending' | 'claimed' | 'sending' | 'delivered' | 'failed' | 'unknown';
+  state: 'pending' | 'claimed' | 'delivered' | 'failed';
   attempts: number;
   leaseToken?: string;
   leaseExpiresAt?: Date;
   retryAt?: Date;
   errorCode?: string;
-  reconciledAt?: Date;
-  reconciliationRef?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -48,10 +46,7 @@ export interface MemoryCoreCaptureSources extends MemoryCoreCaptureRefs {
 
 export type MemoryCoreCaptureOutcome =
   | { state: 'delivered' }
-  | { state: 'failed'; errorCode: string; retryAt?: Date }
-  | { state: 'unknown'; errorCode: string };
-
-export type MemoryCoreCaptureResolution = 'confirmed_delivered' | 'confirmed_not_accepted';
+  | { state: 'failed'; errorCode: string; retryAt?: Date };
 
 export type MemoryCoreSourceInput = MemoryCoreCaptureRefs & {
   owner: MemoryCoreOwner;
@@ -85,12 +80,6 @@ export type MemoryCoreScopeValidation =
     };
 
 export interface MemoryCoreMethods {
-  /** Serializes private-email protection with automatic Memory source delivery. */
-  withMemoryCoreSourceLock<T>(input: {
-    owner: MemoryCoreOwner;
-    conversationId: string;
-    operation: (fence: () => Promise<void>, signal: AbortSignal) => Promise<T>;
-  }): Promise<T>;
   /** Server-only: turnId must come from trusted server state, never tool/model/client input.
    * Reservations consume calls permanently, including retries. Changed limits are rejected.
    * Invalid arguments throw MEMORYCORE_INVALID_ARGUMENT; operational failures propagate.
@@ -131,33 +120,12 @@ export interface MemoryCoreMethods {
     leaseMs: number;
     maxAttempts: number;
   }): Promise<MemoryCoreCaptureRecord | null>;
-  markMemoryCoreCaptureSending(input: {
-    owner: MemoryCoreOwner;
-    generation: string;
-    captureId: string;
-    leaseToken: string;
-  }): Promise<boolean>;
-  renewMemoryCoreCaptureLease(input: {
-    owner: MemoryCoreOwner;
-    generation: string;
-    captureId: string;
-    leaseToken: string;
-    leaseMs: number;
-  }): Promise<boolean>;
   settleMemoryCoreCapture(input: {
     owner: MemoryCoreOwner;
     generation: string;
     captureId: string;
     leaseToken: string;
     outcome: MemoryCoreCaptureOutcome;
-  }): Promise<boolean>;
-  /** Resolves an ambiguous external write only after provider-side reconciliation. */
-  reconcileMemoryCoreCapture(input: {
-    owner: MemoryCoreOwner;
-    generation: string;
-    captureId: string;
-    resolution: MemoryCoreCaptureResolution;
-    reconciliationRef: string;
   }): Promise<boolean>;
   getMemoryCoreCaptureSources(
     input: MemoryCoreSourceInput,
@@ -181,7 +149,8 @@ export interface MemoryCoreBudgetInput {
 }
 
 export type MemoryCoreBudgetResult =
-  { ok: true; tokens: number } | { ok: false; code: 'MEMORY_TURN_BUDGET_REACHED' };
+  | { ok: true; tokens: number }
+  | { ok: false; code: 'MEMORY_TURN_BUDGET_REACHED' };
 
 export interface MemoryCoreBudgetRecord extends MemoryCoreOwner {
   turnId: string;

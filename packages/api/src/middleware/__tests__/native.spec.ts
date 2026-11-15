@@ -2,7 +2,7 @@ import express from 'express';
 import { createHash } from 'node:crypto';
 import mongoose, { Schema } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { getTenantId, getNativeTenantId, tenantStorage } from '@librechat/data-schemas';
+import { getTenantId, getNativeTenantId, tenantStorage, createNotebookModels, applyTenantIsolation } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { ServerRequest } from '~/types/http';
@@ -15,8 +15,6 @@ import {
   nativePrincipalGuard,
   resolveNativeOwnerTenantId,
 } from '../tenant';
-import { applyTenantIsolation } from '../../../../data-schemas/src/models/plugins/tenantIsolation';
-import { createNotebookModel } from '../../../../data-schemas/src/models/notebook';
 import { createNativeNamespaceTenantMiddleware } from '../native';
 import { createNotebookHandlers } from '../../notebook/handlers';
 
@@ -66,7 +64,7 @@ const loadConfig = async () => {
 const identitySchema = new Schema({ tenantId: String, label: String });
 applyTenantIsolation(identitySchema);
 const Identity = mongoose.model('NativeHttpIdentity', identitySchema);
-const Notebook = createNotebookModel(mongoose);
+const { Notebook } = createNotebookModels(mongoose);
 let mongo: MongoMemoryServer;
 let server: Server;
 let base: string;

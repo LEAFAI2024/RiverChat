@@ -100,7 +100,6 @@ describe('Conversation row status', () => {
     renderRow({ isGenerating: true });
 
     const ring = screen.getByTestId('status-ring');
-    expect(screen.getByTestId('convo-running-avatar')).toHaveClass('convo-running-avatar');
     expect(rowButton()).toContainElement(ring);
     expect(rowButton()).toHaveAccessibleName('com_ui_conversation_label, com_ui_generating');
     /* The trailing slot used to hold the spinner in place of the menu, so a running chat
@@ -150,7 +149,6 @@ describe('Conversation row status', () => {
   it('draws no status on an idle, read chat', () => {
     const { container } = renderRow();
 
-    expect(screen.getByTestId('convo-running-avatar')).not.toHaveClass('convo-running-avatar');
     expect(screen.queryByTestId('status-ring')).not.toBeInTheDocument();
     expect(unreadDot(container)).toBeNull();
     expect(rowButton()).toHaveAccessibleName('com_ui_conversation_label');

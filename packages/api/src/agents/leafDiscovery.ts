@@ -1,11 +1,19 @@
 import { createToolSearch, toJsonSchema } from '@librechat/agents';
 import type { GenericTool, LCToolRegistry, LCTool } from '@librechat/agents';
 
+const directlyAvailableEmailTools = new Set([
+  'leaf_private_email_search',
+  'leaf_private_email_message_read',
+  'leaf_private_email_draft',
+  'leaf_private_email_send',
+]);
+
 /** Keep the catalog available and defer LEAF execution tools without changing their callbacks. */
 export function discoverLeafTools(
   tools: GenericTool[],
   existingRegistry?: LCToolRegistry,
   existingDefinitions: LCTool[] = [],
+  requestScopedEmailTools: readonly object[] = [],
 ): {
   registry: LCToolRegistry;
   deferred: boolean;
@@ -17,10 +25,13 @@ export function discoverLeafTools(
     existingDefinitions.map((definition) => [definition.name, definition]),
   );
   const directTools: GenericTool[] = [];
+  const requestScopedEmailToolSet = new Set(requestScopedEmailTools);
   let deferred = false;
   for (const candidate of tools) {
     if (
       candidate.name === 'leaf_capability_hub' ||
+      (directlyAvailableEmailTools.has(candidate.name) &&
+        requestScopedEmailToolSet.has(candidate)) ||
       !candidate.name.startsWith('leaf_') ||
       !('schema' in candidate)
     ) {

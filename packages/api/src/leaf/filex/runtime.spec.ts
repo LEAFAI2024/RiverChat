@@ -25,10 +25,11 @@ function setup() {
   const dependencies: FilexDependencies = {
     getConfig: jest.fn().mockResolvedValue(config),
     getSecret: jest.fn().mockReturnValue('backend-secret'),
+    getRoleByName: jest
+      .fn()
+      .mockResolvedValue({ permissions: { NEXTCLOUD_FILES: { USE: true, READ: true } } }),
+    isProjectMember: jest.fn().mockResolvedValue(true),
     resolvePrincipal: jest.fn().mockResolvedValue({ tenantId: 'tenant', riverUserId: 'employee' }),
-    getRoleByName: jest.fn(),
-    isProjectMember: jest.fn(),
-    withTenantContext: jest.fn(),
     logError: jest.fn(),
     fetcher: Object.assign(jest.fn(), { preconnect: jest.fn() }),
   };
@@ -38,7 +39,7 @@ function setup() {
     dependencies,
     resolvers,
     authorizeGroup,
-    request: { user: { _id: 'employee', tenantId: 'tenant' } } as unknown as FilexActorRequest,
+    request: { user: { _id: 'employee', role: 'USER' } } as unknown as FilexActorRequest,
     maxResultChars: 64000,
     parseDocument: jest.fn(),
   });

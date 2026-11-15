@@ -1,22 +1,5 @@
 import request from './request';
 
-export function getSocialMasterRecipients(
-  conversationId: string,
-): Promise<{ agents: Array<{ agentId: string }> }> {
-  return request.get(`/api/social/master/${encodeURIComponent(conversationId)}/recipients`);
-}
-
-export function sendSocialMasterTurn(input: {
-  conversationId: string;
-  responseMessageId: string;
-  recipientAgentId: string;
-}): Promise<{ status: 'accepted'; messageId: string } | { status: 'unknown_delivery' }> {
-  return request.post(
-    `/api/social/master/${encodeURIComponent(input.conversationId)}/send/${encodeURIComponent(input.recipientAgentId)}`,
-    { responseMessageId: input.responseMessageId },
-  );
-}
-
 export type SocialOpenIMSession = {
   schemaVersion: 1;
   tenantId: string;

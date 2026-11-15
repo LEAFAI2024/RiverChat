@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 interface MCPRequestScope {
   signal: AbortSignal;
+  dispatchHeaders?: Readonly<Record<string, string>>;
   failure?: Promise<never>;
   onSettled: Array<() => void>;
 }
@@ -22,6 +23,11 @@ export function getMCPDispatchSignal(): AbortSignal | undefined {
   return requestScopes.getStore()?.signal;
 }
 
+/** Per-call transport headers are visible only inside the owning MCP dispatch scope. */
+export function getMCPDispatchHeaders(): Readonly<Record<string, string>> | undefined {
+  return requestScopes.getStore()?.dispatchHeaders;
+}
+
 /** A known denial must settle admission before a competing SDK deadline can reach its caller. */
 export function holdMCPRequestFailure(failure: Promise<never>): void {
   const scope = requestScopes.getStore();
@@ -39,8 +45,9 @@ export async function withMCPRequestSignal<T>(
   parent: AbortSignal | undefined,
   request: (signal: AbortSignal | undefined) => Promise<T>,
   bindTransport = false,
+  dispatchHeaders?: Readonly<Record<string, string>>,
 ): Promise<T> {
-  if (!parent && !bindTransport) return request(undefined);
+  if (!parent && !bindTransport && !dispatchHeaders) return request(undefined);
   parent?.throwIfAborted();
   const controller = parent ? new AbortController() : undefined;
   const onAbort = () => controller?.abort(parent?.reason);
@@ -50,10 +57,11 @@ export async function withMCPRequestSignal<T>(
       onAbort();
       parent.throwIfAborted();
     }
-    if (!bindTransport) return await request(controller?.signal);
+    if (!bindTransport && !dispatchHeaders) return await request(controller?.signal);
     const dispatch = new AbortController();
     const scope: MCPRequestScope = {
       signal: controller ? AbortSignal.any([controller.signal, dispatch.signal]) : dispatch.signal,
+      ...(dispatchHeaders && { dispatchHeaders: Object.freeze({ ...dispatchHeaders }) }),
       onSettled: [],
     };
     return await requestScopes.run(scope, async () => {

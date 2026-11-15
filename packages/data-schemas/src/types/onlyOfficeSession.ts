@@ -38,6 +38,8 @@ export interface IOnlyOfficeSession extends Document {
 export interface OnlyOfficeSaveReceiptRecord {
   receiptId: string;
   resultFileId: string;
+  sha256?: string;
+  bytes?: number;
 }
 
 export interface OnlyOfficeFilexSaveOperationRecord {
@@ -96,6 +98,8 @@ export interface OnlyOfficeSessionScope {
 export interface OnlyOfficeSaveReceiptInput extends OnlyOfficeSessionScope {
   receiptId: string;
   resultFileId: string;
+  sha256?: string;
+  bytes?: number;
   /** Status 2 is the final save; status 6 is a force-save while editing continues. */
   complete?: boolean;
 }

@@ -40,7 +40,9 @@ import ReportResult, { parseLeafReportResult } from './Parts/ReportResult';
 import { MediaContext, MessageContext, SearchContext } from '~/Providers';
 import MemoryArtifacts, { hasMemoryArtifacts } from './MemoryArtifacts';
 import { hasParallelLanes, parallelLaneGroups } from '~/utils/lanes';
+import DraftEmailLink from '~/components/Leaf/Email/DraftEmailLink';
 import { useMCPAppsPolicy } from '~/Providers/MCPAppsPolicyContext';
+import SentEmailLink from '~/components/Leaf/Email/SentEmailLink';
 import { selectToolCallUIResources } from '~/utils/mcpApps';
 import PendingSkillCall from './Parts/PendingSkillCall';
 import ActivityPhaseGroup from './ActivityPhaseGroup';
@@ -1502,6 +1504,26 @@ const ContentParts = memo(function ContentParts(props: ContentPartsProps) {
                 </SoleToolContext.Provider>
               </MCPAppSuppressionContext.Provider>
             )}
+            {!props.edit &&
+              props.content?.map((part, index) => {
+                if (part?.type !== ContentTypes.TOOL_CALL) return null;
+                const call = part.tool_call;
+                if (
+                  call.runStepStatus !== 'completed' ||
+                  !('name' in call) ||
+                  !('output' in call) ||
+                  typeof call.output !== 'string'
+                ) {
+                  return null;
+                }
+                if (call.name === 'leaf_private_email_draft') {
+                  return <DraftEmailLink key={index} output={call.output} />;
+                }
+                if (call.name === 'leaf_private_email_send') {
+                  return <SentEmailLink key={index} output={call.output} />;
+                }
+                return null;
+              })}
           </ToolDisclosureContext.Provider>
         </ReasoningDisclosureContext.Provider>
       </MediaContext.Provider>

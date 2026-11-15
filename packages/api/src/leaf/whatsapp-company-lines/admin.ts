@@ -223,7 +223,7 @@ const createLineBodySchema = z
       .max(200)
       .refine((value) => value.trim() === value)
       .optional(),
-    reason: reasonSchema,
+    reason: reasonSchema.optional(),
   })
   .strict();
 const migrationInventoryBodySchema = z.object({ reason: reasonSchema }).strict();
@@ -232,7 +232,7 @@ const numberUserAssignmentBodySchema = z
   .object({
     userId: actorIdSchema.nullable(),
     expectedRevision: z.number().int().min(0).max(2147483646),
-    reason: reasonSchema,
+    reason: reasonSchema.optional(),
   })
   .strict();
 
@@ -441,6 +441,17 @@ function auditIntent(
   };
 }
 
+/**
+ * Routine number administration does not ask an administrator to write a motive.
+ * The audit schema still requires a non-empty note, so record the action itself
+ * without implying why the administrator chose it.
+ */
+function systemAuditNote(
+  action: WhatsAppCompanyLineAdminMutationAction | 'number.user_assignment',
+): string {
+  return `Administrator action recorded: ${action}`;
+}
+
 /** Creates an admin API surface; tenant, actor, and identity evidence come only from injected server callbacks. */
 export function createWhatsAppCompanyLineAdminRouter(
   options: WhatsAppCompanyLineAdminOptions,
@@ -506,12 +517,13 @@ export function createWhatsAppCompanyLineAdminRouter(
           .object({
             numberType: z.enum(['private', 'company']),
             expectedRevision: z.number().int().min(0).max(2147483646),
-            reason: reasonSchema,
+            reason: reasonSchema.optional(),
           })
           .strict(),
         request.body,
       );
-      const intent = auditIntent(context, 'number.type', lineId, input.reason);
+      const reason = input.reason ?? systemAuditNote('number.type');
+      const intent = auditIntent(context, 'number.type', lineId, reason);
       await options.recordMutationIntent(intent);
       const result = await options.registryStore.setNumberType({
         tenantId: context.tenantId,
@@ -520,7 +532,7 @@ export function createWhatsAppCompanyLineAdminRouter(
         expectedRevision: input.expectedRevision,
         auditId: intent.auditId,
         actorUserId: context.actorUserId,
-        reason: input.reason,
+        reason,
       });
       response.json(result);
     });
@@ -540,12 +552,13 @@ export function createWhatsAppCompanyLineAdminRouter(
               .max(200)
               .refine((value) => !value.includes('\0')),
             expectedRevision: z.number().int().min(1).max(2147483646),
-            reason: reasonSchema,
+            reason: reasonSchema.optional(),
           })
           .strict(),
         request.body,
       );
-      const intent = auditIntent(context, 'line.display_name.rename', lineId, input.reason);
+      const reason = input.reason ?? systemAuditNote('line.display_name.rename');
+      const intent = auditIntent(context, 'line.display_name.rename', lineId, reason);
       await options.recordMutationIntent(intent);
       const displayName = await options.registryStore.updateNumberName({
         tenantId: context.tenantId,
@@ -554,7 +567,7 @@ export function createWhatsAppCompanyLineAdminRouter(
         expectedRevision: input.expectedRevision,
         auditId: intent.auditId,
         actorUserId: context.actorUserId,
-        reason: input.reason,
+        reason,
       });
       response.json({ displayName, auditId: intent.auditId });
     });
@@ -847,7 +860,8 @@ export function createWhatsAppCompanyLineAdminRouter(
     await execute(request, response, 'manage', async (context) => {
       const input = parseBody(createLineBodySchema, request.body);
       const lineId = randomUUID();
-      const intent = auditIntent(context, 'line.create_pending', lineId, input.reason);
+      const reason = input.reason ?? systemAuditNote('line.create_pending');
+      const intent = auditIntent(context, 'line.create_pending', lineId, reason);
       await options.recordMutationIntent(intent);
       const createInput: CreateCompanyLineInput = {
         tenantId: context.tenantId,
@@ -955,7 +969,7 @@ export function createWhatsAppCompanyLineAdminRouter(
         expectedRevision: input.expectedRevision,
         auditId: randomUUID(),
         actorUserId: context.actorUserId,
-        reason: input.reason,
+        reason: input.reason ?? systemAuditNote('number.user_assignment'),
       });
       response.json({ assignment });
     });

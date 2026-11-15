@@ -14,9 +14,7 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
-  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1,
-  AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1,
 } from '~/types/triggerDelivery';
 import {
   AgentTriggerDeliveryConflictError,
@@ -111,30 +109,6 @@ function enqueueInput(
   };
 }
 
-test('Social agent deliveries are queued and claimed only by capable workers', async () => {
-  await expect(
-    methods.enqueueAgentTriggerDelivery(
-      enqueueInput({ requiredWorkerCapability: 'unknown_worker' }),
-    ),
-  ).rejects.toThrow('unsupported worker capability');
-  const queued = await methods.enqueueAgentTriggerDelivery(
-    enqueueInput({ requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 }),
-  );
-  const options = {
-    workerId: 'worker',
-    claimToken: 'claim',
-    now: START,
-    leaseUntil: new Date(START.getTime() + 60_000),
-  };
-  await expect(methods.claimNextAgentTriggerDelivery(options)).resolves.toBeNull();
-  await expect(
-    methods.claimNextAgentTriggerDelivery({
-      ...options,
-      workerCapabilities: [AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1],
-    }),
-  ).resolves.toMatchObject({ id: queued.delivery.id });
-});
-
 function transientFailure(overrides: Partial<AgentTriggerDeliveryFailure> = {}) {
   return {
     code: 'RATE_LIMITED',
@@ -148,66 +122,6 @@ function transientFailure(overrides: Partial<AgentTriggerDeliveryFailure> = {}) 
 }
 
 describe('agent trigger delivery methods', () => {
-  it('fences new schedule timezone deliveries and preserves legacy replay', async () => {
-    const base = enqueueInput({
-      envelope: { mode: 'continue', event: { source: { type: 'schedule' } } },
-    });
-    const modern = {
-      ...base,
-      envelope: {
-        mode: 'continue',
-        event: { source: { type: 'schedule' } },
-        timezone: 'America/New_York',
-      },
-      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1,
-    };
-    const first = await methods.enqueueAgentTriggerDelivery(modern);
-    expect(
-      await Delivery.findOne({
-        status: 'pending',
-        availableAt: { $lte: START },
-      }).lean(),
-    ).toBeNull();
-    expect(await methods.enqueueAgentTriggerDelivery(base)).toMatchObject({
-      replayed: true,
-      delivery: { id: first.delivery.id },
-    });
-    await expect(
-      methods.enqueueAgentTriggerDelivery({
-        ...modern,
-        envelope: { ...modern.envelope, timezone: 'Asia/Singapore' },
-      }),
-    ).rejects.toBeInstanceOf(AgentTriggerDeliveryConflictError);
-    const lease = new Date(START.getTime() + 60_000);
-    await expect(
-      methods.claimNextAgentTriggerDelivery({
-        workerId: 'old',
-        claimToken: 'old',
-        now: START,
-        leaseUntil: lease,
-      }),
-    ).resolves.toBeNull();
-    await expect(
-      methods.claimNextAgentTriggerDelivery({
-        workerId: 'new',
-        claimToken: 'new',
-        now: START,
-        leaseUntil: lease,
-        workerCapabilities: [AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1],
-      }),
-    ).resolves.toMatchObject({ id: first.delivery.id });
-    const legacy = enqueueInput({
-      envelope: { mode: 'continue', event: { source: { type: 'schedule' } } },
-    });
-    const oldFirst = await methods.enqueueAgentTriggerDelivery(legacy);
-    const newRetry = await methods.enqueueAgentTriggerDelivery({
-      ...legacy,
-      envelope: { mode: 'continue', event: { source: { type: 'schedule' } }, timezone: 'UTC' },
-      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1,
-    });
-    expect(newRetry).toMatchObject({ replayed: true, delivery: { id: oldFirst.delivery.id } });
-    expect(newRetry.delivery.requiredWorkerCapability).toBeUndefined();
-  });
   it('never lets receipt metric failures affect storage correctness', () => {
     setAgentEventActorReceiptMetricObserver(() => {
       throw new Error('metrics unavailable');

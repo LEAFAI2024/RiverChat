@@ -83,3 +83,28 @@ it('preserves durable consumer rejection and outages', async () => {
   f.consume.mockRejectedValue(new Error('database unavailable'));
   await expect(f.grant.consumeHashes(token, bindings)).rejects.toThrow('database unavailable');
 });
+
+it('holds the review preference fence across authorization and the one-use grant consume', async () => {
+  let locked = false;
+  const grant = createPrivateEmailSendGrantService({
+    key: Buffer.alloc(32, 7),
+    lifetimeMs: 60_000,
+    arm: async () => {},
+    runAsOwner: async (_reservation, fn) => fn(),
+    withReviewFence: async (_reservation, fn) => {
+      locked = true;
+      try {
+        return await fn();
+      } finally {
+        locked = false;
+      }
+    },
+    authorizeCurrent: async () => locked,
+    consume: async () => locked,
+  });
+  const token = await grant.issue(reservation, hashes);
+  await expect(
+    grant.consumeHashes(token, { ...hashes, operationId: reservation.operationId }),
+  ).resolves.toBe(true);
+  expect(locked).toBe(false);
+});

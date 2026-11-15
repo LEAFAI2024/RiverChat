@@ -6,6 +6,7 @@ import {
   getPrivateEmailSourceDetail,
   issuePrivateEmailSearchReference,
 } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import { isLeafSessionCurrent } from '~/data-provider/Leaf/session';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -18,6 +19,7 @@ export default function EmailPreview({
   uid,
   uidValidity,
   onBack,
+  sourceAction,
 }: {
   userId: string;
   generation: number;
@@ -26,7 +28,8 @@ export default function EmailPreview({
   folder: string;
   uid: string;
   uidValidity: string;
-  onBack: () => void;
+  onBack?: () => void;
+  sourceAction?: ReactNode;
 }) {
   const localize = useLocalize();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -51,7 +54,7 @@ export default function EmailPreview({
       assertCurrent();
       const reference = await issuePrivateEmailSearchReference(
         mailboxId,
-        { folder, uid, uidValidity },
+        { folder, uid, uidValidity, mailboxRevision },
         signal,
       );
       assertCurrent();
@@ -74,12 +77,16 @@ export default function EmailPreview({
   );
   return (
     <section className="space-y-3" aria-label={localize('com_ui_email_preview')}>
-      <Button type="button" variant="outline" size="sm" onClick={onBack}>
-        {localize('com_ui_back')}
-      </Button>
-      <h3 ref={heading} tabIndex={-1} className="font-semibold break-words">
-        {localize('com_ui_email_preview')}
-      </h3>
+      {onBack && (
+        <>
+          <Button type="button" variant="outline" size="sm" onClick={onBack}>
+            {localize('com_ui_back')}
+          </Button>
+          <h3 ref={heading} tabIndex={-1} className="font-semibold break-words">
+            {localize('com_ui_email_preview')}
+          </h3>
+        </>
+      )}
       {detail.isFetching && <p role="status">{localize('com_ui_loading')}</p>}
       {detail.isError && (
         <div role="alert" className="space-y-2">
@@ -91,6 +98,7 @@ export default function EmailPreview({
       )}
       {!detail.isFetching && !detail.isError && detail.data && (
         <>
+          {sourceAction}
           <h4 className="font-medium break-words">
             {detail.data.message.subject || localize('com_ui_leaf_search_email_no_subject')}
           </h4>

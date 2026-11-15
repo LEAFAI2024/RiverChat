@@ -1,6 +1,16 @@
 import type { AuditLogMethods } from '@librechat/data-schemas';
 import { FoundationError } from '../foundation/types';
 
+type AuditReceipt = Pick<
+  NonNullable<Awaited<ReturnType<AuditLogMethods['recordAuditEntry']>>>,
+  'action' | 'category' | 'outcome' | 'tenantId' | 'actor' | 'target' | 'metadata' | 'createdAt'
+>;
+export interface HandoffAuditStore {
+  recordAuditEntry: (
+    ...args: Parameters<AuditLogMethods['recordAuditEntry']>
+  ) => Promise<AuditReceipt | null>;
+}
+
 const objectId = /^[a-f\d]{24}$/;
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[1-8][a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i;
 const positiveId = /^[1-9]\d*$/;
@@ -17,7 +27,7 @@ export interface AdministrativeHandoffReadEvent {
 
 /** A privileged read must not return content without a persisted tenant-scoped audit entry. */
 export function createAdministrativeHandoffReadAudit(
-  store: Pick<AuditLogMethods, 'recordAuditEntry'>,
+  store: HandoffAuditStore,
 ): (event: AdministrativeHandoffReadEvent) => Promise<void> {
   return async (event) => {
     if (
@@ -75,7 +85,7 @@ export function createAdministrativeHandoffReadAudit(
 
 /** Every successful collection query, including an empty page, must leave a durable audit row. */
 export function createAdministrativeHandoffListAudit(
-  store: Pick<AuditLogMethods, 'recordAuditEntry'>,
+  store: HandoffAuditStore,
 ): (event: {
   tenantId: string;
   actorUserId: string;

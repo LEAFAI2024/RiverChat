@@ -30,6 +30,7 @@ import {
 import { useLocalize, useExpandCollapse, scheduleMessageContentLayoutReconcile } from '~/hooks';
 import { ASK_USER_QUESTION, getSubmittedAskAnswer } from '~/utils/approval';
 import { isCompanyWhatsAppTool } from '~/components/Chat/approval/whatsapp';
+import { isPrivateEmailSendTool } from '~/components/Chat/approval/email';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import { ToolAuthWarning, ToolAuthWarningContext } from './auth';
 import { LoneGroupContext, SoleToolContext } from './disclosure';
@@ -43,6 +44,11 @@ import { StackedToolIcons } from './ToolOutput';
 import { mapAttachments } from '~/utils/map';
 import { getSourceDomains } from './sources';
 import SearchVerticals from './verticals';
+
+const WHATSAPP_PREPARATION_READS = new Set([
+  'leaf_private_email_search',
+  'leaf_private_email_message_read',
+]);
 
 interface ToolCallGroupProps {
   parts: PartWithIndex[];
@@ -639,7 +645,9 @@ export default function ToolCallGroup({
     !groupAttachments?.length &&
     !sourceAttachments?.length &&
     !hasPendingAuthRequest &&
-    toolMetadata.some((tool) => isCompanyWhatsAppTool(tool.name)) &&
+    toolMetadata.some(
+      (tool) => isCompanyWhatsAppTool(tool.name) || isPrivateEmailSendTool(tool.name),
+    ) &&
     parts.every(({ part }) => {
       // Generated reasoning/activity labels are engineering trace, not message content.
       if (part.type === ContentTypes.THINK || part.type === ContentTypes.ACTIVITY_LABEL)
@@ -648,7 +656,11 @@ export default function ToolCallGroup({
       const call = part[ContentTypes.TOOL_CALL];
       if (!('name' in call) || call.auth || call.backgroundTask) return false;
       if (call.name === 'tool_search') return true;
+      if (isPrivateEmailSendTool(call.name)) return call.approval != null;
       if (call.name === 'leaf_capability_hub') {
+        return call.approval == null;
+      }
+      if (call.name && WHATSAPP_PREPARATION_READS.has(call.name)) {
         return call.approval == null;
       }
       if (!isCompanyWhatsAppTool(call.name)) return false;
@@ -659,6 +671,7 @@ export default function ToolCallGroup({
         (call.output?.length ?? 0) > 0
       );
     });
+  const emailChannel = toolMetadata.some((tool) => isPrivateEmailSendTool(tool.name));
   if (channelOnly) {
     return (
       <div className="space-y-2" ref={rootRef}>
@@ -666,16 +679,26 @@ export default function ToolCallGroup({
           activityLabel?.status === 'partial' ||
           toolMetadata.some(
             (tool) =>
-              (tool.name === 'tool_search' || tool.name === 'leaf_capability_hub') &&
+              (tool.name === 'tool_search' ||
+                tool.name === 'leaf_capability_hub' ||
+                (tool.name != null && WHATSAPP_PREPARATION_READS.has(tool.name))) &&
               (tool.failed || tool.cancelled),
           )) && (
           <p role="alert" className="text-text-warning text-sm">
-            {localize('com_ui_whatsapp_result_incomplete')}
+            {localize(
+              emailChannel
+                ? 'com_ui_email_send_failed_contact_admin'
+                : 'com_ui_whatsapp_result_incomplete',
+            )}
           </p>
         )}
         {parts.map(({ part, idx }) => {
           const call = part.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : null;
-          if (call && 'name' in call && isCompanyWhatsAppTool(call.name)) {
+          if (
+            call &&
+            'name' in call &&
+            (isCompanyWhatsAppTool(call.name) || isPrivateEmailSendTool(call.name))
+          ) {
             return renderPart(part, idx, isLast && idx === lastContentIdx);
           }
           return null;

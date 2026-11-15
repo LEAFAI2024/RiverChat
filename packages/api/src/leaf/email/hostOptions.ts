@@ -76,6 +76,16 @@ type OwnerPrivateConversationScope = {
 };
 
 type MailboxRepository = {
+  withReviewFence?: <T>(owner: Owner, operation: () => Promise<T>) => Promise<T>;
+  readReviewMode?: (
+    owner: Owner,
+    mailboxId: string,
+  ) => Promise<'risk_policy' | 'manual_review' | null>;
+  writeReviewMode?: (
+    owner: Owner,
+    mailboxId: string,
+    mode: 'risk_policy' | 'manual_review',
+  ) => Promise<boolean>;
   create: (
     owner: Owner,
     input: {
@@ -174,6 +184,16 @@ export type PrivateEmailHostDependencies = {
 };
 
 export type PrivateEmailHostOptions = {
+  withReviewFence?: <T>(owner: Owner, operation: () => Promise<T>) => Promise<T>;
+  readReviewMode?: (
+    owner: Owner,
+    mailboxId: string,
+  ) => Promise<'risk_policy' | 'manual_review' | null>;
+  writeReviewMode?: (
+    owner: Owner,
+    mailboxId: string,
+    mode: 'risk_policy' | 'manual_review',
+  ) => Promise<boolean>;
   createConversation?: ConversationMethods['createPrivateEmailConversation'];
   admissionKey?: Buffer;
   vault: ReturnType<typeof createPrivateEmailCredentialVault>;
@@ -447,6 +467,16 @@ export function createPrivateEmailHostOptions(
           : null;
       }),
     listMailboxes: (owner: Owner) => withOwner(owner, () => deps.privateMailboxes.list(owner)),
+    ...(deps.privateMailboxes.readReviewMode &&
+      deps.privateMailboxes.writeReviewMode &&
+      deps.privateMailboxes.withReviewFence && {
+        withReviewFence: <T>(owner: Owner, operation: () => Promise<T>) =>
+          withOwner(owner, () => deps.privateMailboxes.withReviewFence!(owner, operation)),
+        readReviewMode: (owner: Owner, mailboxId: string) =>
+          withOwner(owner, () => deps.privateMailboxes.readReviewMode!(owner, mailboxId)),
+        writeReviewMode: (owner: Owner, mailboxId: string, mode: 'risk_policy' | 'manual_review') =>
+          withOwner(owner, () => deps.privateMailboxes.writeReviewMode!(owner, mailboxId, mode)),
+      }),
     readCredential: (owner: Owner, mailboxId: string, revision: number) =>
       withOwner(owner, () => deps.privateMailboxes.readCredential(owner, mailboxId, revision)),
     issueSignInTicket: async (

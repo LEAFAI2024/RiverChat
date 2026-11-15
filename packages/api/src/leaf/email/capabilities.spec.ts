@@ -1,4 +1,5 @@
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY, toJsonSchema } from '@librechat/agents';
+import type { CapabilityRequestLocals } from '../capabilities/request';
 import type { PrivateEmailAssistantPort } from './assistantTools';
 import {
   createPrivateEmailCapabilities,
@@ -9,6 +10,10 @@ import {
   privateEmailReadCapabilityId,
   privateEmailSearchCapabilityId,
 } from './capabilities';
+import {
+  installRequestCapabilityScope,
+  requireRequestCapabilityScope,
+} from '../capabilities/request';
 
 const actor = {
   userId: 'user',
@@ -24,6 +29,12 @@ function setup() {
     canUseContext: jest.fn().mockResolvedValue(true),
     protectConversation: jest.fn().mockResolvedValue(true),
     resolveContext: jest.fn().mockResolvedValue({ actor, mailboxId: 'mailbox' }),
+    resolveAuthContext: jest.fn().mockResolvedValue({
+      tenantId: 'tenant',
+      riverUserId: 'user',
+      leafUserId: 'leaf-user',
+      sessionId: 'session',
+    }),
     read: jest.fn().mockResolvedValue({
       ok: true,
       value: { folders: ['INBOX'] },
@@ -58,6 +69,7 @@ function setup() {
       groupId: '123',
       maxResultChars: 4096,
       isGroupAllowed,
+      authorizeDispatch: async () => undefined,
     }),
   };
 }
@@ -75,7 +87,9 @@ it('registers search and read descriptors for the existing authorized MCP tool',
       revision: index === 0 ? 4 : 2,
       tool: tools[index].name,
     });
-    expect(descriptor?.parameters).toBeDefined();
+    expect(toJsonSchema(tools[index].schema)).toMatchObject({
+      definitions: { '': { type: 'object' } },
+    });
   }
   await expect(tools[0].invoke({ operation: 'read', folder: 'INBOX', uid: '1' })).rejects.toThrow();
   await expect(
@@ -90,7 +104,7 @@ it('registers search and read descriptors for the existing authorized MCP tool',
 
 it.each([false, true])('reads selected messages in one MCP call; revoked=%s', async (revoked) => {
   const { port, tools, isGroupAllowed } = setup();
-  const input = { folder: 'INBOX', uids: ['1', '2'], bodyMaxBytes: 1024, uidValidity: '12' };
+  const input = { folder: 'INBOX', uids: ['1', '2'], bodyMaxBytes: 2048, uidValidity: '12' };
   jest.mocked(port.read).mockImplementationOnce(async () => {
     if (revoked) isGroupAllowed.mockResolvedValue(false);
     return {
@@ -109,12 +123,17 @@ it.each([false, true])('reads selected messages in one MCP call; revoked=%s', as
             uid,
             subject: 'Synthetic',
             from: '',
+            to: '',
+            cc: '',
             date: '',
+            size: 1,
+            flags: [],
           },
           body: 'Synthetic excerpt',
           bodyTruncated: true,
           bodyUnavailable: false,
-          attachmentsOmitted: true,
+          attachments: [],
+          attachmentsTruncated: false,
         })),
       },
     };
@@ -126,57 +145,48 @@ it.each([false, true])('reads selected messages in one MCP call; revoked=%s', as
   else expect(JSON.parse(result).data.messages).toHaveLength(2);
 });
 
-it('forwards search UIDVALIDITY when the assistant reads one full message', async () => {
-  const { port, tools } = setup();
-  const message = {
-    uid: '7',
-    subject: 'Synthetic',
-    from: 'sender@example.test',
-    to: '',
-    cc: '',
-    date: '',
-    size: null,
-    flags: [],
-  };
-  const input = { folder: 'INBOX', uid: '7', uidValidity: '12' };
-  jest.mocked(port.read).mockResolvedValueOnce({
-    ok: true,
-    source: {
-      classification: 'private_personal',
-      tenantId: 'tenant',
-      ownerUserId: 'user',
-      mailboxId: 'mailbox',
-      mailboxRevision: 1,
-    },
-    value: {
-      message,
-      body: 'Synthetic body',
-      bodyTruncated: false,
-      bodyUnavailable: false,
-      attachments: [],
-      attachmentsTruncated: false,
-      uidValidity: '12',
-    },
-  });
-  const result = await tools[1].invoke(input);
-  expect(port.read).toHaveBeenCalledWith(actor, 'mailbox', { ...input, operation: 'read' });
-  expect(JSON.parse(result).data.uidValidity).toBe('12');
-});
-
 it.each([
   {},
   { uid: '1', uids: ['1'] },
-  { uid: '1', bodyMaxBytes: 1025 },
-  { uids: ['1', '1'], uidValidity: '12' },
+  { uid: '1', bodyMaxBytes: 2048 },
   { uids: ['1'] },
+  { uids: ['1', '1'], uidValidity: '12' },
 ])('rejects ambiguous read selections at the discovered tool boundary: %j', async (selection) => {
   const { tools, port } = setup();
   await expect(tools[1].invoke({ folder: 'INBOX', ...selection })).rejects.toThrow();
   expect(port.read).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['create', privateEmailDraftCreateCapabilityId],
+  ['update', privateEmailDraftUpdateCapabilityId],
+] as const)(
+  'does not write a %s draft if its Hub permission is revoked during preparation',
+  async (operation, id) => {
+    const f = writeSetup();
+    f.draftPort.resolveOperationId.mockImplementationOnce(async () => {
+      f.capabilityScope.resolvers.delete(id);
+      return '11111111-1111-4111-8111-111111111111';
+    });
+    const draft = f.tools.find((entry) => entry.name === 'leaf_private_email_draft')!;
+    expect(
+      await draft.invoke({
+        operation,
+        to: [],
+        cc: [],
+        subject: 'Synthetic',
+        text: 'Draft',
+        ...(operation === 'update' ? { previous: { uid: 3, uidValidity: 42 } } : {}),
+      }),
+    ).toBe('EMAIL_DRAFT_ACCESS_DENIED');
+    expect(f.draftPort.write).not.toHaveBeenCalled();
+  },
+);
+
 function writeSetup(allowUpdate = true) {
   const base = setup();
+  const locals: CapabilityRequestLocals = {};
+  const capabilityScope = installRequestCapabilityScope(locals, () => undefined);
   const draftPort = {
     authorizeCreate: jest.fn().mockResolvedValue(undefined),
     ...(allowUpdate ? { authorizeUpdate: jest.fn().mockResolvedValue(undefined) } : {}),
@@ -186,22 +196,15 @@ function writeSetup(allowUpdate = true) {
   const sendPort = {
     authorize: jest.fn().mockResolvedValue(undefined),
     canUseContext: jest.fn().mockResolvedValue(true),
-    send: jest.fn().mockResolvedValue({
-      ok: true as const,
-      status: 'sent' as const,
-      sentReference: {
-        folder: 'INBOX.Sent',
-        uid: '64',
-        uidValidity: '991',
-        mailboxId: 'a'.repeat(24),
-        mailboxRevision: 1,
-      },
-    }),
+    bindCapabilityAuthorization: jest.fn(),
+    send: jest.fn().mockResolvedValue({ ok: true as const, status: 'sent' as const }),
   };
   return {
     ...base,
     draftPort,
     sendPort,
+    capabilityScope,
+    locals,
     ...createPrivateEmailCapabilities({
       port: base.port,
       isGroupAllowed: base.isGroupAllowed,
@@ -211,6 +214,8 @@ function writeSetup(allowUpdate = true) {
       maxResultChars: 4096,
       draftPort,
       sendPort,
+      resolvers: capabilityScope.resolvers,
+      outbound: capabilityScope.outbound,
     }),
   };
 }
@@ -248,6 +253,35 @@ it('discovers draft and send schemas without writing or consuming approval', asy
   expect(sendPort.send).not.toHaveBeenCalled();
 });
 
+it('binds send revalidation to the request Project group', async () => {
+  const { sendPort, port } = writeSetup();
+  const authorize = jest.mocked(sendPort.bindCapabilityAuthorization).mock.calls[0]?.[0];
+  expect(authorize).toEqual(expect.any(Function));
+  await expect(authorize?.()).resolves.toBeUndefined();
+  expect(port.resolveAuthContext).toHaveBeenCalled();
+});
+
+it('rejects send Hub revalidation when the authenticated LEAF identity changes mid-check', async () => {
+  const f = writeSetup();
+  const authorize = jest.mocked(f.sendPort.bindCapabilityAuthorization).mock.calls[0]?.[0];
+  jest
+    .mocked(f.port.resolveAuthContext!)
+    .mockResolvedValueOnce({
+      tenantId: 'tenant',
+      riverUserId: 'user',
+      leafUserId: 'leaf-user',
+      sessionId: 'session',
+    })
+    .mockResolvedValueOnce({
+      tenantId: 'tenant',
+      riverUserId: 'other-user',
+      leafUserId: 'other-leaf-user',
+      sessionId: 'other-session',
+    });
+
+  await expect(authorize?.()).rejects.toMatchObject({ code: 'LEAF_FEATURE_DENIED' });
+});
+
 it('exposes every Email tool with an object-shaped provider function schema', () => {
   const { tools } = writeSetup();
   expect(tools.map((tool) => tool.name).sort()).toEqual([
@@ -271,13 +305,7 @@ it('executes send through the existing MCP tool with actual SDK invocation coord
     toolConfig,
   );
   expect(result.content).toBe(
-    `EMAIL_SEND_ACCEPTED\nEMAIL_SENT_REFERENCE ${JSON.stringify({
-      folder: 'INBOX.Sent',
-      uid: '64',
-      uidValidity: '991',
-      mailboxId: 'a'.repeat(24),
-      mailboxRevision: 1,
-    })}`,
+    'EMAIL_SEND_ACCEPTED\nOriginal CRS assessment could not be verified.',
   );
   expect(sendPort.send).toHaveBeenCalledWith(
     sendInput,
@@ -297,8 +325,13 @@ it('describes draft create and update separately and omits an unconnected update
     [privateEmailDraftUpdateCapabilityId, 'update'],
   ]) {
     const descriptor = await f.resolvers.get(id)?.('123');
-    expect(descriptor?.parameters).toMatchObject({
-      definitions: { '': { properties: { operation: { const: operation } } } },
+    expect(descriptor).toMatchObject({ id, source: 'private-email:mcp' });
+    expect(
+      toJsonSchema(f.tools.find((entry) => entry.name === 'leaf_private_email_draft')!.schema),
+    ).toMatchObject({
+      definitions: {
+        '': { properties: { operation: { enum: expect.arrayContaining([operation]) } } },
+      },
     });
   }
   expect(f.tools.filter((entry) => entry.name === 'leaf_private_email_draft')).toHaveLength(1);
@@ -323,6 +356,30 @@ it('rejects send after discovery when group or private protection has been revok
   expect((await invoke()).content).toBe('EMAIL_SEND_ACCESS_DENIED');
   expect(f.sendPort.send).not.toHaveBeenCalled();
 });
+
+it.each(['scope', 'remove', 'replace', 'group', 'role'] as const)(
+  'rejects dispatch when Email send registration or authorization changes: %s',
+  async (mode) => {
+    const f = writeSetup();
+    const authorize = f.sendPort.bindCapabilityAuthorization.mock.calls[0][0];
+    await expect(authorize()).resolves.toBeUndefined();
+
+    const replacement = jest.fn().mockResolvedValue({
+      id: privateEmailSendCapabilityId,
+      revision: 1,
+      source: 'replacement',
+    });
+    if (mode === 'scope') f.locals.leafCapabilityScope = undefined;
+    if (mode === 'remove') f.resolvers.delete(privateEmailSendCapabilityId);
+    if (mode === 'replace') f.resolvers.set(privateEmailSendCapabilityId, replacement);
+    if (mode === 'group') f.isGroupAllowed.mockResolvedValue(false);
+    if (mode === 'role') f.sendPort.authorize.mockRejectedValue(new Error('SEND denied'));
+
+    await expect(authorize()).rejects.toThrow();
+    expect(replacement).not.toHaveBeenCalled();
+    expect(f.sendPort.send).not.toHaveBeenCalled();
+  },
+);
 
 it('uses the same draft MCP for saving and modifying, and denies revoked access before writing', async () => {
   const f = writeSetup();
@@ -354,8 +411,37 @@ it('uses the same draft MCP for saving and modifying, and denies revoked access 
   expect(f.draftPort.write).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+  ['create', privateEmailDraftCreateCapabilityId, privateEmailDraftUpdateCapabilityId],
+  ['update', privateEmailDraftUpdateCapabilityId, privateEmailDraftCreateCapabilityId],
+] as const)(
+  'denies %s when its request scope or Hub capability is no longer valid',
+  async (operation, id, otherId) => {
+    for (const mode of ['scope', 'remove', 'replace'] as const) {
+      const f = writeSetup();
+      if (mode === 'scope') f.locals.leafCapabilityScope = undefined;
+      if (mode === 'remove') f.capabilityScope.resolvers.delete(id);
+      if (mode === 'replace')
+        f.capabilityScope.resolvers.set(id, f.capabilityScope.resolvers.get(otherId)!);
+      const draft = f.tools.find((entry) => entry.name === 'leaf_private_email_draft')!;
+      expect(
+        await draft.invoke({
+          operation,
+          to: [],
+          cc: [],
+          subject: 'Synthetic',
+          text: 'Draft',
+          ...(operation === 'update' ? { previous: { uid: 3, uidValidity: 42 } } : {}),
+        }),
+      ).toBe('EMAIL_DRAFT_ACCESS_DENIED');
+      expect(f.draftPort.write).not.toHaveBeenCalled();
+    }
+  },
+);
+
 it('does not advertise write operations without a connected host', () => {
   const base = setup();
+  const capabilityScope = installRequestCapabilityScope({}, () => undefined);
   const capabilities = createPrivateEmailCapabilities({
     port: base.port,
     isGroupAllowed: base.isGroupAllowed,
@@ -363,10 +449,155 @@ it('does not advertise write operations without a connected host', () => {
     conversationId: 'conversation',
     groupId: '123',
     maxResultChars: 4096,
+    resolvers: capabilityScope.resolvers,
+    outbound: capabilityScope.outbound,
   });
   expect(capabilities.resolvers.has(privateEmailDraftCreateCapabilityId)).toBe(false);
   expect(capabilities.resolvers.has(privateEmailDraftUpdateCapabilityId)).toBe(false);
   expect(capabilities.resolvers.has(privateEmailSendCapabilityId)).toBe(false);
+});
+
+function scopedReadSetup() {
+  const base = setup();
+  const locals: Parameters<typeof installRequestCapabilityScope>[0] = {};
+  const scope = installRequestCapabilityScope(locals, () => undefined);
+  const capabilities = createPrivateEmailCapabilities({
+    port: base.port,
+    isGroupAllowed: base.isGroupAllowed,
+    projectId: 'private-project',
+    conversationId: 'conversation',
+    groupId: '123',
+    maxResultChars: 4096,
+    resolvers: scope.resolvers,
+    outbound: scope.outbound,
+  });
+  return { ...base, ...capabilities, scope, locals };
+}
+
+it('requires a request-owned Hub for read capabilities', () => {
+  const f = scopedReadSetup();
+  expect(() =>
+    createPrivateEmailCapabilities({
+      port: f.port,
+      isGroupAllowed: f.isGroupAllowed,
+      projectId: 'private-project',
+      conversationId: 'conversation',
+      groupId: '123',
+      maxResultChars: 4096,
+      resolvers: f.scope.resolvers,
+      outbound: undefined as never,
+    }),
+  ).toThrow('CAPABILITY_HUB_NOT_AVAILABLE');
+});
+
+it('rejects a duplicate write ID before registering any email tools or binding dispatch', () => {
+  const f = setup();
+  const locals: CapabilityRequestLocals = {};
+  expect(() => requireRequestCapabilityScope(locals)).toThrow('CAPABILITY_HUB_NOT_AVAILABLE');
+  const scope = installRequestCapabilityScope(locals, () => undefined);
+  const existing = jest.fn();
+  scope.resolvers.set(privateEmailSendCapabilityId, existing);
+  const sender = {
+    authorize: jest.fn(),
+    canUseContext: jest.fn(),
+    bindCapabilityAuthorization: jest.fn(),
+    send: jest.fn(),
+  };
+
+  expect(() =>
+    createPrivateEmailCapabilities({
+      port: f.port,
+      isGroupAllowed: f.isGroupAllowed,
+      projectId: 'private-project',
+      conversationId: 'conversation',
+      groupId: '123',
+      maxResultChars: 4096,
+      resolvers: scope.resolvers,
+      outbound: scope.outbound,
+      sendPort: sender,
+    }),
+  ).toThrow('CAPABILITY_HUB_REGISTRATION_INVALID');
+  expect([...scope.resolvers]).toEqual([[privateEmailSendCapabilityId, existing]]);
+  expect(sender.bindCapabilityAuthorization).not.toHaveBeenCalled();
+});
+
+it.each(['remove', 'replace', 'resolver', 'revoke'])(
+  'denies search before provider when Hub access is %s',
+  async (mode) => {
+    const f = scopedReadSetup();
+    if (mode === 'remove') f.scope.resolvers.delete(privateEmailSearchCapabilityId);
+    if (mode === 'replace') f.locals.leafCapabilityScope = undefined;
+    if (mode === 'resolver')
+      f.scope.resolvers.set(
+        privateEmailSearchCapabilityId,
+        f.scope.resolvers.get(privateEmailReadCapabilityId)!,
+      );
+    if (mode === 'revoke') f.isGroupAllowed.mockResolvedValue(false);
+    expect(await f.tools[0].invoke({ folder: 'INBOX' })).toBe('EMAIL_ACCESS_DENIED');
+    expect(f.port.read).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['remove', 'replace', 'resolver', 'revoke'])(
+  'withholds read results when Hub access is %s during provider read',
+  async (mode) => {
+    const f = scopedReadSetup();
+    jest.mocked(f.port.read).mockImplementationOnce(async () => {
+      if (mode === 'remove') f.scope.resolvers.delete(privateEmailReadCapabilityId);
+      if (mode === 'replace') f.locals.leafCapabilityScope = undefined;
+      if (mode === 'resolver')
+        f.scope.resolvers.set(
+          privateEmailReadCapabilityId,
+          f.scope.resolvers.get(privateEmailSearchCapabilityId)!,
+        );
+      if (mode === 'revoke') f.isGroupAllowed.mockResolvedValue(false);
+      return {
+        ok: true,
+        value: { folders: ['INBOX'] },
+        source: {
+          classification: 'private_personal',
+          tenantId: 'tenant',
+          ownerUserId: 'user',
+          mailboxId: 'mailbox',
+          mailboxRevision: 1,
+        },
+      };
+    });
+    expect(await f.tools[1].invoke({ folder: 'INBOX', uid: '1' })).toBe('EMAIL_ACCESS_DENIED');
+    expect(f.port.read).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('withholds a read when the authenticated identity changes during the provider call', async () => {
+  const f = scopedReadSetup();
+  jest.mocked(f.port.read).mockImplementationOnce(async () => {
+    jest.mocked(f.port.resolveAuthContext!).mockResolvedValue({
+      tenantId: 'tenant',
+      riverUserId: 'user',
+      leafUserId: 'another-leaf-user',
+      sessionId: 'session',
+    });
+    return {
+      ok: true,
+      value: { folders: ['INBOX'] },
+      source: {
+        classification: 'private_personal',
+        tenantId: 'tenant',
+        ownerUserId: 'user',
+        mailboxId: 'mailbox',
+        mailboxRevision: 1,
+      },
+    };
+  });
+  expect(await f.tools[1].invoke({ folder: 'INBOX', uid: '1' })).toBe('EMAIL_ACCESS_DENIED');
+});
+
+it('reads the owner mailbox through the registered Hub capability', async () => {
+  const f = scopedReadSetup();
+  expect(await f.tools[0].invoke({ folder: 'INBOX', query: '中文' })).not.toBe(
+    'EMAIL_ACCESS_DENIED',
+  );
+  expect(f.port.read).toHaveBeenCalledTimes(1);
 });
 
 it.each([{ query: '中文' }, { since: '2026-11-02', before: '2026-11-09' }])(

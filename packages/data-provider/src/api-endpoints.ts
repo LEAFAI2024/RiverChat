@@ -27,6 +27,8 @@ export const notebook = (): string => `${BASE_URL}/api/notebook`;
 export const actionLog = (): string => `${BASE_URL}/api/auth/leaf/actions`;
 export const leafPrivateEmailMailboxes = (): string =>
   `${BASE_URL}/api/auth/leaf/email/private/mailboxes`;
+export const leafPrivateEmailReviewMode = (mailboxId: string): string =>
+  `${leafPrivateEmailMailboxes()}/${encodeURIComponent(mailboxId)}/review-mode`;
 export const leafPrivateEmailStatus = (): string =>
   `${BASE_URL}/api/auth/leaf/email/private/status`;
 export const leafPrivateEmailConnect = (): string =>
@@ -35,6 +37,17 @@ export const leafPrivateEmailSignInTicket = (): string =>
   `${BASE_URL}/api/auth/leaf/email/private/session-tickets`;
 export const leafPrivateEmailSourceDetail = (): string =>
   `${BASE_URL}/api/auth/leaf/email/private/source-detail`;
+export const leafPrivateEmailDraftPreview = (): string =>
+  `${BASE_URL}/api/auth/leaf/email/private/drafts/preview`;
+
+export const leafPrivateEmailDraftReview = (): string =>
+  `${BASE_URL}/api/auth/leaf/email/private/drafts/preview/review`;
+export const leafPrivateEmailManualReview = (): string =>
+  `${BASE_URL}/api/auth/leaf/email/private/drafts/manual/review`;
+export const leafPrivateEmailManualSend = (): string =>
+  `${BASE_URL}/api/auth/leaf/email/private/drafts/manual/send`;
+export const leafPrivateEmailManualReceipts = (): string =>
+  `${BASE_URL}/api/auth/leaf/email/private/drafts/manual/receipts`;
 
 export const apiBaseUrl = () => BASE_URL;
 
@@ -523,6 +536,7 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
 };
 
 export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
+export const browserViewer = () => `${BASE_URL}/api/agents/chat/browser-viewer`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
 export const agentQueuedTurns = (protocolVersion?: 2) =>

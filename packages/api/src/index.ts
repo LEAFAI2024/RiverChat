@@ -9,25 +9,11 @@ export { createSocialHubRouter } from './social/hub';
 export { createHubOidcJwksRouter, getHubOidcKey } from './social/oidc';
 export { getBrowserOpenIMAddresses } from './social/browserSession';
 export { createPlatformSocialAgentProvisioner } from './social/agentProvision';
-export { SocialSendStageError, withSocialSendStage } from './social/sendStage';
 export { createDirectAgentCapabilityAuthority } from './social/directAgentCapabilityAuthority';
 export { createDirectAgentReceiveAuthority } from './social/directAgentReceiveAuthority';
 export { createDirectAgentReceiptAuthority } from './social/directAgentReceiptAuthority';
 export { createHubDirectAgentMessageFetcher } from './social/hubDirectAgentMessage';
 export { createHubDirectAgentSender } from './social/hubDirectAgentSend';
-export { createMasterConversationSender } from './social/masterSend';
-export { createSocialMasterRecipientsHandler } from './social/masterRecipients';
-export { createSocialProofLoader } from './social/proof';
-export { createSocialSessionResolver } from './social/continuationSession';
-export { createSocialContinuation, createSocialContinueResolver } from './social/continuation';
-export { SOCIAL_CONTINUATION_SOURCE } from './agents/triggers/envelope';
-export {
-  createMasterChatReceiver,
-  createMasterChatReceiveHost,
-  allowsVerifiedChatRoute,
-  findSingleSocialChatHead,
-} from './social/masterReceive';
-export { canReceiveSocialForUser } from './social/masterReceive';
 export { createDirectAgentReceiptIssuer } from './social/agentReceiptIssuer';
 export { sendAgentReceipt } from './social/agentReceiptClient';
 export { createAgentReply } from './social/agentReply';
@@ -62,9 +48,16 @@ export * from './auth';
 export * from './apiKeys';
 /* MCP */
 export * from './mcp/mcpConfig';
-export * from './mcp/codexAccess';
 export * from './mcp/capabilities';
 export * from './mcp/authority';
+export * from './mcp/capabilityHub';
+export * from './mcp/capabilityHubRuntime';
+export * from './mcp/browserTransportScheduler';
+export * from './mcp/browserRun';
+export * from './mcp/capabilityHubBootstrap';
+export * from './mcp/capabilityHubMCP';
+export * from './mcp/capabilityHubLocalProvider';
+export * from './mcp/viewerHandler';
 export * from './mcp/registry/MCPServersRegistry';
 export * from './mcp/MCPManager';
 export * from './mcp/connection';
@@ -180,6 +173,7 @@ export { memoryDiagnostics } from './utils/memory';
 export { observeAuthRefresh } from './auth/diagnostics';
 /* RUM */
 export * from './rum/proxy';
+export * from './leaf/email/rawBody';
 export * from './rum/limiter';
 /* OpenAPI */
 export { createOpenApiRouter } from './openapi/router';
@@ -213,6 +207,9 @@ export type {
   NotebookDailySchedulerDependencies,
 } from './notebook/scheduler';
 export { createVoiceBootstrapHandler } from './voice/bootstrap';
+export { createVoiceInputProtection } from './voice/protection';
+export { createVoiceInputRepository } from './voice/persistence';
+export { preserveVoiceInput } from './voice/input';
 export { createMasterAdminHandlers } from './leaf/login/masterAdmin';
 export { createLeafAgentAdminScope } from './leaf/login/agentAdminScope';
 export {
@@ -247,3 +244,6 @@ export * from './actionGovernance/turn';
 export * from './actionGovernance/approval';
 export * from './actionGovernance/terminal';
 export { createWorkspaceHandlers } from './workspace/handlers';
+
+export { SocialSendStageError, withSocialSendStage } from './social/sendStage';
+export { createUserAgentMiddleware } from './middleware/userAgent';

@@ -404,6 +404,9 @@ export class LeafCompanyFormClient {
         const isPreview = [source, platform].some(
           (value) => value?.normalize('NFKC').trim().toLowerCase() === 'form-preview',
         );
+        const isSmokeTest = [source, platform].some(
+          (value) => value?.normalize('NFKC').trim().toLowerCase() === 'smoke-test',
+        );
         if (
           (row.archived_at !== null && row.archived_at !== undefined && !archivedAt) ||
           (archivedAt !== null &&
@@ -415,7 +418,10 @@ export class LeafCompanyFormClient {
         let recordStatus: CompanyFormSubmission['recordStatus'];
         if (sourceStatus === 'archived') recordStatus = 'archived';
         else if (isPreview) recordStatus = 'preview';
-        else if (sourceStatus === 'active') recordStatus = 'submitted';
+        else if (isSmokeTest) {
+          recordStatus = 'unverified';
+          complete = false;
+        } else if (sourceStatus === 'active') recordStatus = 'submitted';
         else {
           recordStatus = 'unverified';
           complete = false;

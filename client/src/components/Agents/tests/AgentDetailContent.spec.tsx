@@ -3,7 +3,6 @@ jest.mock('~/data-provider/Leaf/useSpecialAgent', () => ({
   __esModule: true,
   default: () => async () => false,
 }));
-jest.mock('../Appearance', () => () => <div data-testid="agent-avatar" />);
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';

@@ -162,7 +162,10 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
       input.filexPath.length > 2048 ||
       input.filexPath.startsWith('/') ||
       input.filexPath.split('/').some((part) => !part || part === '.' || part === '..') ||
-      !OFFICE_EXTENSION.test(input.sourceFilename) ||
+      !(
+        OFFICE_EXTENSION.test(input.sourceFilename) ||
+        (input.mode === 'view' && /\.pdf$/i.test(input.sourceFilename))
+      ) ||
       !Number.isSafeInteger(input.sourceBytes) ||
       input.sourceBytes < 1 ||
       input.sourceBytes > input.maxFileBytes ||
@@ -315,7 +318,13 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
       !input.receiptId ||
       input.receiptId.length > 200 ||
       !input.resultFileId ||
-      input.resultFileId.length > 256
+      input.resultFileId.length > 256 ||
+      ((input.sha256 !== undefined || input.bytes !== undefined) &&
+        (!input.sha256 ||
+          !/^[a-f0-9]{64}$/.test(input.sha256) ||
+          input.bytes === undefined ||
+          !Number.isSafeInteger(input.bytes) ||
+          input.bytes < 1))
     ) {
       throw new Error('ONLYOFFICE_SAVE_RECEIPT_INVALID');
     }
@@ -330,7 +339,12 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
       {
         $addToSet: { saveReceiptIds: input.receiptId },
         $push: {
-          saveReceipts: { receiptId: input.receiptId, resultFileId: input.resultFileId },
+          saveReceipts: {
+            receiptId: input.receiptId,
+            resultFileId: input.resultFileId,
+            sha256: input.sha256,
+            bytes: input.bytes,
+          },
         },
         $set: {
           resultFileId: input.resultFileId,
@@ -390,7 +404,9 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
       mode: 'edit',
       state: { $in: ['open', 'saved'] },
       expiresAt: { $gt: new Date() },
-      saveReceipts: { $elemMatch: { resultFileId: input.resultFileId } },
+      saveReceipts: {
+        $elemMatch: { resultFileId: input.resultFileId, sha256: input.sha256, bytes: input.bytes },
+      },
     }).exec();
     if (!session || !session.filexProjectId || !session.filexResourceId || !session.filexPath) {
       throw new Error('ONLYOFFICE_FILEX_SAVE_OPERATION_UNAUTHORIZED');
@@ -465,7 +481,13 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
           mode: 'edit',
           state: { $in: ['open', 'saved'] },
           expiresAt: { $gt: new Date() },
-          'saveReceipts.resultFileId': input.resultFileId,
+          saveReceipts: {
+            $elemMatch: {
+              resultFileId: input.resultFileId,
+              sha256: input.sha256,
+              bytes: input.bytes,
+            },
+          },
           $and: [
             { filexSaveOperations: { $not: { $elemMatch: { operationId: input.operationId } } } },
             { filexSaveOperations: { $not: { $elemMatch: { status: 'pending' } } } },

@@ -7,14 +7,12 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { DropdownPopup, useToastContext } from '@librechat/client';
 import { ArchiveRestore, Check, Ellipsis, Mail, Pencil, X } from 'lucide-react';
-import type { Agent } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
 import type { AssistantFaceMood } from '~/components/UnifiedSidebar/AssistantFaceIcon';
 import { useArchiveConvoMutation, useMarkConversationUnreadMutation } from '~/data-provider';
 import useMasterConversation from '~/data-provider/Leaf/useMasterConversation';
 import { assistantNameAtom } from '~/components/UnifiedSidebar/assistantState';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
-import AgentAppearance from '~/components/Agents/Appearance';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { NotificationSeverity } from '~/common';
@@ -28,20 +26,12 @@ type PrimaryAssistantProps = {
   compact?: boolean;
   statusLabel?: string;
   masterId?: string | null;
-  masterAgentId?: string | null;
 };
 
 /** A fixed entry point for the primary LEAF assistant, separate from chat search and history. */
 const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>(
   function PrimaryAssistant(
-    {
-      onNavigate,
-      mood = 'neutral',
-      compact = false,
-      statusLabel,
-      masterId,
-      masterAgentId,
-    }: PrimaryAssistantProps,
+    { onNavigate, mood = 'neutral', compact = false, statusLabel, masterId }: PrimaryAssistantProps,
     ref,
   ) {
     const localize = useLocalize();
@@ -73,15 +63,6 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     const wasEditing = useRef(false);
     const defaultName = localize('com_ui_leaf_assistant');
     const label = savedName.trim() || defaultName;
-    const assistantAvatar = (className: string) =>
-      masterAgentId ? (
-        <AgentAppearance
-          agent={{ id: masterAgentId, name: 'LEAF Assistant' } as Agent}
-          size="sidebar"
-        />
-      ) : (
-        <AssistantFaceIcon animated mood={mood} className={className} />
-      );
 
     useEffect(() => {
       const failed = () => setOpenError(true);
@@ -150,7 +131,11 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
             : 'text-text-primary focus-visible:ring-border-heavy flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none motion-reduce:transition-none',
         )}
       >
-        {assistantAvatar(compact ? 'size-7' : 'size-7 shrink-0 md:size-9')}
+        <AssistantFaceIcon
+          animated
+          mood={mood}
+          className={compact ? 'size-7' : 'size-7 shrink-0 md:size-9'}
+        />
         {!compact && <span className="truncate">{label}</span>}
         {isConversationUnseen(masterQuery.data) && (
           <span
@@ -180,7 +165,7 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
       <div className="shrink-0 px-3 pb-1">
         {isEditing ? (
           <form className="flex h-12 items-center gap-1.5" onSubmit={saveName}>
-            {assistantAvatar('size-7 shrink-0 md:size-9')}
+            <AssistantFaceIcon mood={mood} className="size-7 shrink-0 md:size-9" />
             <input
               ref={nameInputRef}
               className="text-text-primary bg-surface-primary border-border-medium focus:border-border-heavy min-w-0 flex-1 rounded-md border px-2 py-1 text-sm outline-none"

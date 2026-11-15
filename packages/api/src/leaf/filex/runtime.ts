@@ -8,6 +8,7 @@ import {
   createFilexAssistantTools,
   filexReadCapabilities,
 } from './tools';
+import { authorizeFilexProject, FilexAccessError } from '../filex';
 import { FoundationError } from '../foundation/types';
 
 export interface FilexCapabilityOptions {
@@ -50,14 +51,15 @@ export function createFilexCapabilityTools(
     if (!tool) throw new Error('FILEX_TOOL_REGISTRATION_INVALID');
     options.resolvers.set(definition.id, async (groupId) => {
       await options.authorizeGroup(groupId);
-      const config = await options.dependencies.getConfig();
-      const resource = config.resources.find(
-        (item) => item.tenantId === options.request.user?.tenantId && item.groupId === groupId,
-      );
-      const binding = resource?.identities.find(
-        (item) => item.riverUserId === options.request.user?._id?.toString(),
-      );
-      if (!resource || !binding || !options.dependencies.getSecret(binding.tokenEnv))
+      const { binding } = await authorizeFilexProject(
+        options.dependencies,
+        options.request,
+        groupId,
+      ).catch((error: unknown) => {
+        if (error instanceof FilexAccessError) throw new FoundationError('PERMISSION_DENIED');
+        throw error;
+      });
+      if (!options.dependencies.getSecret(binding.tokenEnv))
         throw new FoundationError('PERMISSION_DENIED');
       return {
         id: definition.id,

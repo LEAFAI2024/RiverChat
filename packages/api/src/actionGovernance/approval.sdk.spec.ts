@@ -45,7 +45,6 @@ test.each([
   ['reject', false, false, false, true],
   ['edit', false, false, false, false],
   ['edit', false, false, false, true],
-  ['edit', false, true, true, false],
   ['edit_scope', false, false, false, false],
 ] as const)(
   'real SDK honors %s rewrite=%s serverAllow=%s staticAsk=%s singleTenant=%s',
@@ -79,16 +78,8 @@ test.each([
               ...scope,
               toolCallId: input.toolUseId,
               toolName: input.toolName,
-              arguments:
-                serverAllow && staticAsk && decision === 'edit'
-                  ? { ...input.toolInput, policyVersion: 1 }
-                  : input.toolInput,
+              arguments: input.toolInput,
             });
-          }
-          if (serverAllow && staticAsk && decision === 'edit') {
-            return response === initialResponse
-              ? { decision: 'allow', updatedInput: { ...input.toolInput, policyVersion: 1 } }
-              : { decision: 'allow', updatedInput: { ...input.toolInput, policyVersion: 1 } };
           }
           return serverAllow ? { decision: 'allow' } : {};
         },
@@ -133,7 +124,6 @@ test.each([
             accountId: z.string(),
             chatId: z.string(),
             text: z.string(),
-            policyVersion: z.number().optional(),
           }),
         },
       );
@@ -206,13 +196,9 @@ test.each([
     expect(interrupt?.payload.type).toBe('tool_approval');
     expect(sent).not.toHaveBeenCalled();
     const payload = interrupt!.payload as Agents.ToolApprovalInterruptPayload;
-    const expectedProposal =
-      serverAllow && staticAsk && decision === 'edit'
-        ? { ...proposed, policyVersion: 1 }
-        : proposed;
     expect(payload.action_requests[0]).toMatchObject({
       name,
-      arguments: expectedProposal,
+      arguments: proposed,
       tool_call_id: 'call-1',
     });
     expect(payload.review_configs[0].allowed_decisions).toEqual(['approve', 'reject', 'edit']);
@@ -221,7 +207,7 @@ test.each([
       ? {
           type: 'edit' as const,
           updatedInput: {
-            ...expectedProposal,
+            ...proposed,
             text: finalText,
             ...(decision === 'edit_scope' ? { chatId: '60222222222@s.whatsapp.net' } : {}),
           },
@@ -270,13 +256,13 @@ test.each([
     );
     if (edited) {
       expect(sent).toHaveBeenCalledWith(
-        { ...expectedProposal, text: finalText },
+        { ...proposed, text: finalText },
         expect.objectContaining({
           decision: 'edit',
-          finalArguments: { ...expectedProposal, text: finalText },
+          finalArguments: { ...proposed, text: finalText },
         }),
       );
-      expect(resumedReviews).toEqual([serverAllow && staticAsk ? proposed : expectedProposal]);
+      expect(resumedReviews).toEqual([proposed]);
       expect(recordDecision.mock.invocationCallOrder[0]).toBeLessThan(
         sent.mock.invocationCallOrder[0],
       );

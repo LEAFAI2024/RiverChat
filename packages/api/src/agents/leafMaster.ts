@@ -23,16 +23,22 @@ export function resolveLeafMasterEndpoint(options: {
   agentId: string;
   modelEndpoint: string | undefined;
   defaultEndpoint: string;
+  enforcedPresetAgentId?: string;
+  initializedModelEndpoint?: string;
 }): string {
   if (!options.isMaster || !options.configuredAgentId) return options.defaultEndpoint;
-  if (
-    options.agentId !== options.configuredAgentId ||
-    !options.modelEndpoint ||
-    options.modelEndpoint === 'agents'
-  ) {
+  if (options.agentId !== options.configuredAgentId) {
     throw new Error('MASTER_MODEL_ENDPOINT_INVALID');
   }
-  return options.modelEndpoint;
+  const endpoint =
+    options.modelEndpoint === 'agents' &&
+    options.enforcedPresetAgentId === options.configuredAgentId
+      ? options.initializedModelEndpoint
+      : options.modelEndpoint;
+  if (!endpoint || endpoint === 'agents') {
+    throw new Error('MASTER_MODEL_ENDPOINT_INVALID');
+  }
+  return endpoint;
 }
 
 /** Apply the administrator's saved definition only to a server-verified fixed Master chat. */

@@ -3,9 +3,8 @@ import type {
   CapabilityResolver,
   LeafCapabilityHubPort,
 } from './catalog';
-import { createOutboundCapabilityCheck } from './outbound';
+import { createCapabilityHub, resolveRegisteredCapability } from './catalog';
 import { FoundationError } from '../foundation/types';
-import { createCapabilityHub } from './catalog';
 
 export interface RequestCapabilityScope {
   readonly resolvers: Map<string, CapabilityResolver>;
@@ -21,7 +20,7 @@ export interface CapabilityRequestLocals {
   leafCapabilityScope?: RequestCapabilityScope;
 }
 
-/** The authenticated request owner installs once only when Hub is enabled for that request. */
+/** Install one resolver map and Hub per authenticated request. */
 export function installRequestCapabilityScope(
   locals: CapabilityRequestLocals,
   validateGroup: (groupId: string) => void,
@@ -32,29 +31,30 @@ export function installRequestCapabilityScope(
     locals.leafCapabilityHubPort !== undefined
   )
     throw new FoundationError('CAPABILITY_HUB_ALREADY_INSTALLED');
+
   const resolvers = new Map<string, CapabilityResolver>();
-  const resolveHub = createCapabilityHub(resolvers, validateGroup);
-  const hub: LeafCapabilityHubPort = async (groupId, capabilityId) => {
-    if (requireRequestCapabilityScope(locals) !== scope)
-      throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
-    const result = await resolveHub(groupId, capabilityId);
-    if (requireRequestCapabilityScope(locals) !== scope)
-      throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
-    return result;
-  };
+  const hub = createCapabilityHub(resolvers, validateGroup);
   const scope: RequestCapabilityScope = Object.freeze({
     resolvers,
     hub,
     outbound: (capabilityId: string) => {
-      const check = createOutboundCapabilityCheck(resolvers, validateGroup, capabilityId);
+      if (!capabilityId.trim() || capabilityId !== capabilityId.trim())
+        throw new FoundationError('CAPABILITY_HUB_REGISTRATION_INVALID');
       return async (groupId: string, context?: CapabilityResolutionContext) => {
         if (requireRequestCapabilityScope(locals) !== scope)
           throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
+        validateGroup(groupId);
         const resolver = resolvers.get(capabilityId);
-        await check(groupId, context);
+        if (!resolver) throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
+        const descriptor = await resolveRegisteredCapability(
+          resolvers,
+          groupId,
+          capabilityId,
+          context,
+        );
         if (
+          descriptor.id !== capabilityId ||
           requireRequestCapabilityScope(locals) !== scope ||
-          !resolver ||
           resolvers.get(capabilityId) !== resolver
         )
           throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
@@ -67,7 +67,7 @@ export function installRequestCapabilityScope(
   return scope;
 }
 
-/** No implicit fallback or creation; legacy, missing and mismatched wiring fail closed. */
+/** A missing or replaced request scope never falls back to a sidecar resolver map. */
 export function requireRequestCapabilityScope(
   locals: CapabilityRequestLocals,
 ): RequestCapabilityScope {

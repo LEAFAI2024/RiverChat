@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
+import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
 import type { createPrivateEmailSendGrantService } from './sendGrant';
-import type { createPrivateEmailSendService } from './sendService';
+import type { PrivateEmailSendContent } from './sendApproval';
+import type { RoundcubeSendOutcome } from './sendTransport';
 import type { RoundcubeIdentity } from './identity';
 import { createRoundcubeIdentityTransport } from './identityTransport';
 import { createRoundcubeEmailSendTransport } from './sendTransport';
@@ -8,7 +10,18 @@ import { verifyRoundcubeIdentity } from './identity';
 import { createRoundcubeCookieJar } from './cookie';
 import { loginRoundcube } from './login';
 
-type Send = Parameters<typeof createPrivateEmailSendService>[0]['send'];
+type Send = (
+  envelope: { from: string; recipients: string[] },
+  mime: Buffer,
+  dispatch: {
+    reservation: Readonly<PrivateEmailSendReservation>;
+    content: Readonly<
+      Pick<PrivateEmailSendContent, 'from' | 'envelopeFrom' | 'envelopeRecipients'>
+    >;
+    beforeDispatch: () => Promise<void>;
+  },
+  signal?: AbortSignal,
+) => Promise<RoundcubeSendOutcome>;
 type Connection = {
   emailAddress: string;
   authMode: 'password' | 'oauth2';

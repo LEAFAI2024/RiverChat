@@ -42,7 +42,6 @@ import { pendingApprovalActionFamily } from './approval/state';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { composerLiftFamily } from './Input/Composer/state';
 import { OwnerTextProvider } from './Messages/PrivateText';
-import MasterSend from '~/components/Social/MasterSend';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { useLatestMessage } from '~/hooks/Messages';
 import { AskAnswerHostProvider } from './ask/state';
@@ -56,7 +55,7 @@ import { TraceSurface } from './Trace';
 import Lia from '~/components/Lia';
 import Landing from './Landing';
 import Header from './Header';
-import { cn } from '~/utils';
+import { cn, getAllContentText } from '~/utils';
 import store from '~/store';
 
 function LoadingSpinner() {
@@ -175,6 +174,30 @@ function ChatView({
 
   const { data: messages, isLoading, isFetching, isError, refetch } = messagesQuery;
   const latestMessage = useLatestMessage(index, conversationId);
+  useEffect(() => {
+    const replyText = getAllContentText(latestMessage);
+    if (
+      index !== 0 ||
+      isSubmitting ||
+      !conversationId ||
+      conversationId === Constants.NEW_CONVO ||
+      latestMessage?.isCreatedByUser !== false ||
+      !replyText ||
+      typeof latestMessage.parentMessageId !== 'string' ||
+      typeof BroadcastChannel === 'undefined'
+    ) {
+      return;
+    }
+    const channel = new BroadcastChannel('leaf-office-assistant-v1');
+    channel.postMessage({
+      type: 'assistant-reply',
+      conversationId,
+      messageId: latestMessage.messageId,
+      parentMessageId: latestMessage.parentMessageId,
+      text: replyText.slice(0, 60_000),
+    });
+    channel.close();
+  }, [conversationId, index, isSubmitting, latestMessage]);
   const messagesTree = useMemo(() => {
     if (messages == null) return null;
     const dataTree = buildTree({ messages, fileMap });
@@ -332,26 +355,6 @@ function ChatView({
                             {!isLandingPage && chatProjectId && (
                               <ProjectBadge projectId={chatProjectId} />
                             )}
-                            {isMaster &&
-                              conversationId &&
-                              latestMessage?.messageId &&
-                              latestMessage.isCreatedByUser === false &&
-                              latestMessage.isUserSubmitted === false &&
-                              latestMessage.error === false &&
-                              latestMessage.unfinished === false &&
-                              !latestMessage.userSubmittedPaths?.length &&
-                              !latestMessage.userSubmittedMessageFieldPaths?.length &&
-                              !isSubmitting &&
-                              !isFetching &&
-                              !isError &&
-                              !routePending && (
-                                <MasterSend
-                                  key={`${conversationId}:${latestMessage.messageId}`}
-                                  conversationId={conversationId}
-                                  responseMessageId={latestMessage.messageId}
-                                  userId={user?.id ?? ''}
-                                />
-                              )}
                             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
                               <div
                                 data-chat-pane={index}

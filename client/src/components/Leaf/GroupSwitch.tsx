@@ -1,3 +1,4 @@
+import { supersedeNavigation } from '~/hooks/Conversations/useNavigateToConvo';
 import { useEffect, useId, useState } from 'react';
 import { Ellipsis } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
@@ -76,6 +77,7 @@ function AccountGroupSwitch({
     group.name || localize('com_ui_leaf_group_id', { id: group.groupId });
   const sortedGroups = sortLeafGroups(groups, name);
   const choose = async (type: 'single' | 'all-group', groupIds: string[]) => {
+    supersedeNavigation();
     if (bindingPending) return;
     try {
       await selectRoom.mutateAsync({ type, groupIds });

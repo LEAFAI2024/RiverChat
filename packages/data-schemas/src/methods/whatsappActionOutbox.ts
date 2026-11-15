@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { actionLogItemSchema } from 'librechat-data-provider';
 import type { ActionLogItem } from 'librechat-data-provider';
+import { WHATSAPP_REVIEW_PREFERENCE_SCHEMA } from './whatsappReviewPreference';
 
 interface QueryResult<Row extends object> {
   rows: Row[];
@@ -342,6 +343,7 @@ export class WhatsAppActionOutbox {
       await client.query(gate);
       await client.query('CREATE SCHEMA IF NOT EXISTS leaf_whatsapp');
       await client.query(WHATSAPP_ACTION_OUTBOX_SCHEMA);
+      await client.query(WHATSAPP_REVIEW_PREFERENCE_SCHEMA);
       await client.query(`CREATE INDEX IF NOT EXISTS action_outbox_pending
         ON leaf_whatsapp.action_outbox (id) WHERE delivered_at IS NULL`);
       await client.query(`CREATE INDEX IF NOT EXISTS action_outbox_source_pending

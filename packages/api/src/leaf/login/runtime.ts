@@ -1,7 +1,11 @@
+import {
+  createSocialGroupScopeResolver,
+  createSocialSourceConversationCheck,
+} from '../social/scope';
 import { Pool } from 'pg';
 import { Router } from 'express';
-import { toJsonSchema } from '@librechat/agents';
 import { createHash, randomUUID } from 'node:crypto';
+import { toJsonSchema } from '@librechat/agents';
 import {
   Permissions,
   PermissionTypes,
@@ -49,10 +53,10 @@ import type { FilexDependencies, FilexActorRequest } from '../filex';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
 import type { VoiceConversationIdentity } from '../../voice/http';
-import type { CapabilityResolver } from '../capabilities/catalog';
 import type { CommunityToolPort } from '../work/community-tools';
 import type { LeafWorkAssistantSummary } from '../work/service';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
+import type { VoiceInputRepository } from '../../voice/input';
 import type { LeafTenantContextStorage } from './session';
 import type { ServerRequest } from '../../types/http';
 import type { ComposerFileLookup } from './composer';
@@ -70,13 +74,12 @@ import {
   authorizeLeafRemoteTool,
   createLeafRequestAuth,
 } from '../features/permissions';
+import type { CapabilityResolver } from '../capabilities/catalog';
 import {
-  createLeafNativeSessionIssuer,
-  createSystemScopedNativeUserLookup,
-  bindOnlyOfficeFilexRequestSession,
-  getLeafRequestSessionId,
-  prepareLeafRequestSession,
-} from './session';
+  reportGenerationCapabilityId,
+  workOrderQueryCapabilityId,
+  whatsappMessageSendCapabilityId,
+} from '../capabilities/catalog';
 import {
   createPrivateEmailAiProjectCheck,
   createPrivateEmailConversationGroupCheck,
@@ -87,15 +90,17 @@ import {
   persistLegacyWhatsAppMigrationLedgerSnapshot,
 } from '../whatsapp-company-lines/migration-store';
 import {
+  createLeafNativeSessionIssuer,
+  createSystemScopedNativeUserLookup,
+  bindOnlyOfficeFilexRequestSession,
+  getLeafRequestSessionId,
+  prepareLeafRequestSession,
+} from './session';
+import {
   createLeafReportGenerationTool,
   isLeafReportGenerationConfigured,
   isLeafReportSourceApiConfigured,
 } from '../mcp/report-generation';
-import {
-  whatsappMessageSendCapabilityId,
-  reportGenerationCapabilityId,
-  workOrderQueryCapabilityId,
-} from '../capabilities/catalog';
 import {
   createRcConversationVerifier,
   isRcNativeStorageOwner,
@@ -126,18 +131,13 @@ import {
   createCompanyDataCapabilityResolver,
 } from '../company-data/capability';
 import {
-  installRequestCapabilityScope,
-  requireRequestCapabilityScope,
-} from '../capabilities/request';
-import {
-  createSocialGroupScopeResolver,
-  createSocialSourceConversationCheck,
-} from '../social/scope';
-import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
 } from '../workorders/permissions';
-import { getAdmittedSocialContinuationClaim, getSocialContinuationClaim } from '../../crypto/jwt';
+import {
+  createOutboundCapabilityCheck,
+  registerOutboundCapability,
+} from '../capabilities/outbound';
 import { createAuthorizedWhatsAppConversationLinkResolver } from '../whatsapp/conversationLink';
 import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 import { createFilexCapabilityTools, requireFilexConversationGroup } from '../filex/runtime';
@@ -151,16 +151,15 @@ import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-pu
 import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp';
 import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
 import { createPrivateEmailReadOnlySession } from '../email/readOnlySession';
-import { createLeafPrivateEmailContextResolver } from '../email/leafActor';
 import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
+import { installRequestCapabilityScope } from '../capabilities/request';
 import { whatsappActionPhotoFilename } from '../whatsapp/photoEvidence';
 import { createPrivateEmailProjectGrant } from '../email/projectAccess';
 import { LeafMasterSettingsStore, matchesMasterTenant } from './master';
 import { WHATSAPP_UPLOAD_MAX_BYTES } from '../whatsapp/uploadSecurity';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import { FoundationError, validateContext } from '../foundation/types';
-import { registerOutboundCapability } from '../capabilities/outbound';
 import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import { LeafWorkCategoryCatalog } from '../work-categories/catalog';
 import { selectableWorkSqlReferences } from '../work/sql-references';
@@ -324,6 +323,7 @@ export interface LeafRuntimeOptions
   getFilexRuntimeConfig?: () => Promise<{ config?: { filex?: unknown } }>;
   isLeafUser: (request: Request) => boolean;
   getOwnedConversation?: LeafHttpOptions['getOwnedConversation'];
+  voiceInputRepository?: (request: Request, owner: AuthContext) => VoiceInputRepository;
   getVoiceConversation?: (
     riverUserId: string,
     conversationId: string,
@@ -341,10 +341,6 @@ export interface LeafRuntimeOptions
   ) => Promise<unknown>;
   removeNewSpecialConversation?: (request: Request, id: string) => Promise<void>;
   resolveWorkspaceSession?: WorkspaceSessionResolver;
-  resolveSocialSession?: (
-    req: Request,
-    bridge: Pick<LeafLoginBridge, 'resolveSessionReference'>,
-  ) => Promise<string | undefined>;
   canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
   findRolesByNames?: (names: string[], fields?: string | string[]) => Promise<IRole[]>;
@@ -385,29 +381,6 @@ export function requiredLeafAccessSecret(env: Record<string, string | undefined>
 }
 
 export function createLeafRuntime(options: LeafRuntimeOptions): {
-  authorizeSocialReceive: (input: {
-    tenantId: string;
-    ownerUserId: string;
-    sourceConversationId: string;
-    targetConversationId: string;
-    senderAgentId: string;
-    recipientAgentId: string;
-    sessionHash: string;
-  }) => Promise<boolean>;
-  listSocialMasterTargets: (
-    req: Request,
-    res: Response,
-  ) => Promise<Array<{ agentId: string; conversationId: string }>>;
-  resolveSocialMasterTarget: (
-    req: Request,
-    res: Response,
-    recipientAgentId: string,
-  ) => Promise<{
-    tenantId: string;
-    senderAgentId: string;
-    targetConversationId: string;
-    sessionHash: string;
-  }>;
   resolveSocialGroupScope: ReturnType<typeof createSocialGroupScopeResolver<Request>>;
   verifySocialSourceConversation: ReturnType<typeof createSocialSourceConversationCheck<Request>>;
   router: Router;
@@ -428,12 +401,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     tenantId: string,
     projectId: string,
   ) => Promise<Array<{ userId: string; name: string; email: string }>>;
-  isFilexProjectMember: (
-    req: Request,
-    tenantId: string,
-    projectId: string,
-    riverUserId: string,
-  ) => Promise<boolean>;
   resolveFilexPrincipal: (req: Request) => Promise<AuthContext>;
   createOnlyOfficeFilexSessionReference: (
     req: Request,
@@ -450,6 +417,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       filexTenantId: string;
     },
   ) => Promise<void>;
+  isFilexProjectMember: (
+    req: Request,
+    tenantId: string,
+    projectId: string,
+    riverUserId: string,
+  ) => Promise<boolean>;
   actionGovernanceAdminRouter: Router;
   rcAdminRouter: Router;
   whatsAppActionTerminalHandler?: WhatsAppActionTerminalHandler;
@@ -498,15 +471,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       interfaceConfig: NonNullable<AppConfig['interfaceConfig']>;
       ownsClaim: (scope: PrivateEmailFirstTurnAdmissionScope) => Promise<boolean>;
     },
-  ) => Promise<Awaited<ReturnType<NonNullable<typeof privateEmail>['admitFirstTurn']>> | null>;
+  ) => Promise<
+    Awaited<ReturnType<ReturnType<typeof createLeafPrivateEmailRuntime>['admitFirstTurn']>> | null
+  >;
 } {
   if (options.env.LEAF_LOGIN_ENABLED !== 'true') {
     return {
-      authorizeSocialReceive: async () => false,
-      listSocialMasterTargets: async () => [],
-      resolveSocialMasterTarget: async () => {
-        throw new FoundationError('SESSION_INVALID');
-      },
       resolveSocialGroupScope: async () => null,
       verifySocialSourceConversation: async () => false,
       resolveWorkspaceWakeAuthority: async () => {
@@ -535,11 +505,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       listNextcloudProjectMembers: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
       },
-      isFilexProjectMember: async () => {
-        throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
-      },
       resolveFilexPrincipal: async () => {
         throw new FoundationError('SESSION_INVALID');
+      },
+      isFilexProjectMember: async () => {
+        throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
       },
       createOnlyOfficeFilexSessionReference: async () => {
         throw new FoundationError('SESSION_INVALID');
@@ -791,13 +761,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       findNativeUser: findNativeUserInSystem,
     }),
   });
-  const resolveFilexPrincipal = createVerifiedLeafIntegrationContextResolver(bridge);
-  const resolvePrivateEmailContext = createLeafPrivateEmailContextResolver(bridge);
+  const resolveIntegrationContext = createVerifiedLeafIntegrationContextResolver(bridge);
   const privateEmailGrant = createPrivateEmailProjectGrant({
     pilotConfig: options.env.LEAF_EMAIL_PROJECT_PILOT,
     tenantId,
     requireAuth,
-    resolveContext: resolvePrivateEmailContext,
+    resolveContext: resolveIntegrationContext,
     foundation,
   });
   const privateEmailSelectedGroupCheck = createPrivateEmailSelectedGroupCheck({
@@ -845,7 +814,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     projectId: string,
     riverUserId: string,
   ): Promise<{ sessionHash: string; filexTenantId: string }> {
-    const context = await resolveFilexPrincipal(req);
+    const context = await resolveIntegrationContext(req);
     if (
       context.riverUserId !== riverUserId ||
       !(await isFilexProjectMember(req, context.tenantId, projectId, riverUserId))
@@ -931,6 +900,39 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       ? createPrivateEmailSender({
           ...options.emailSender,
           host: options.privateEmail,
+          authorizeManualDraftActor: async (scope) => {
+            const context = await bridge.context(scope.userId, scope.sessionId);
+            if (
+              context.tenantId !== tenantId ||
+              context.tenantId !== scope.tenantId ||
+              context.riverUserId !== scope.userId ||
+              context.sessionId !== scope.sessionId
+            )
+              return false;
+            const native = await findNativeUserInSystem(scope.userId);
+            if (
+              !native?.role ||
+              native._id.toString() !== scope.userId ||
+              native.provider !== 'leaf' ||
+              native.idOnTheSource !== context.leafUserId ||
+              (Object.prototype.hasOwnProperty.call(native, 'tenantId') &&
+                native.tenantId !== context.tenantId)
+            )
+              return false;
+            if (privateEmailGrant?.mailboxAddressForOwner(scope)) {
+              await privateEmailGrant.authorizeProject(context);
+              return true;
+            }
+            const roles = await options.tenantStorage.run(
+              { tenantId: context.tenantId, userId: scope.userId },
+              async () => await options.findRolesByNames?.([native.role!], 'permissions'),
+            );
+            if (roles?.length !== 1) throw new FoundationError('LEAF_ROLE_LOOKUP_UNAVAILABLE');
+            const permissions = leafFeaturePermissionsSchema.safeParse(
+              roles[0].permissions?.[PermissionTypes.LEAF_EMAIL],
+            );
+            return permissions.success && permissions.data.USE && permissions.data.READ;
+          },
           resolveGroup: async (scope) => {
             const context = await bridge.context(scope.userId, scope.sessionId);
             if (
@@ -963,12 +965,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   const privateEmail = options.privateEmail
     ? createLeafPrivateEmailRuntime({
         ...options.privateEmail,
+        ...(emailSender?.draftReadBridge && { draftReadBridge: emailSender.draftReadBridge }),
+        ...(emailSender?.draftSource && { draftSource: emailSender.draftSource }),
         ...emailSender,
         bridge,
         requireAuth,
         authorizeResponse: async (request) => {
           if (await privateEmailGrant?.authorizeRequest(request)) return;
-          const context = await resolvePrivateEmailContext(request);
+          const context = await resolveIntegrationContext(request);
           const native = await findNativeUserInSystem(context.riverUserId);
           if (
             !native?.role ||
@@ -1490,13 +1494,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     protocol: number,
   ): Promise<boolean> => {
     if (!allowLeafGeneration(req, res, protocol, options.env)) return false;
-    if (!options.isLeafUser(req)) {
-      if (getAdmittedSocialContinuationClaim(req) || getSocialContinuationClaim(req)) {
-        res.status(403).json({ code: 'SOCIAL_AGENT_UNAVAILABLE', write_allowed: false });
-        return false;
-      }
-      return true;
-    }
+    if (!options.isLeafUser(req)) return true;
     const authorizeFeature = createLeafFeatureAuthorizer(req, featureDependencies);
     bindLeafFeatureAuthorizer(res, authorizeFeature);
     res.locals.leafReadRoleForMaster = (name: string) => readRoleForRequest(req, name);
@@ -1508,16 +1506,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       await ready;
       await prepareLeafRequestSession(
         req,
-        async () => {
-          if (getAdmittedSocialContinuationClaim(req) || getSocialContinuationClaim(req))
-            return options.resolveSocialSession?.(req, bridge);
-          return options.resolveWorkspaceSession?.(
+        async () =>
+          options.resolveWorkspaceSession?.(
             req,
             bridge,
             conversations,
             roleScope.withQueuedSession,
-          );
-        },
+          ),
         {
           capturePrincipal: () => nativePrincipalGuard(req),
           readNativeTenant: () => resolveNativeRequestTenantId(req),
@@ -1642,11 +1637,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
       return sessionId;
     }
-    const capabilityScope = installRequestCapabilityScope(res.locals, getWorkSessionId);
     if (privateEmail) {
       const emailPort = privateEmail.createAssistantPort(req, privateEmailProjectCheck);
       if (emailPort) {
         res.locals.leafPrivateEmailMcpPort = emailPort;
+        emailSender?.bindSendApprovalRecorder(res, emailPort);
         const draftPort = privateEmail.createDraftAssistantPort(req, emailPort);
         if (draftPort) res.locals.leafPrivateEmailDraftMcpPort = draftPort;
         // The selected Project and model are resolved by agent initialization,
@@ -1658,8 +1653,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }
     // Install only on the primary, authenticated conversation request. Each
     // invocation renews identity and permission; the model never receives keys.
-    if (options.env.LEAF_WORK_ASSISTANT_TOOLS === 'true') {
-      const capabilityResolvers = capabilityScope.resolvers;
+    const workToolsEnabled = options.env.LEAF_WORK_ASSISTANT_TOOLS === 'true';
+    const capabilityScope =
+      workToolsEnabled || res.locals.leafPrivateEmailMcpPort
+        ? installRequestCapabilityScope(res.locals, getWorkSessionId)
+        : undefined;
+    const capabilityResolvers = capabilityScope?.resolvers ?? new Map<string, CapabilityResolver>();
+    if (!capabilityScope) res.locals.leafCapabilityResolvers = capabilityResolvers;
+    if (workToolsEnabled) {
       if (options.env.LEAF_ALL_MCP_TOOLS === 'true' && options.env.LEAF_WORK_MCP_URL) {
         const remoteClient = new LeafRemoteClient(
           options.env.LEAF_WORK_MCP_URL,
@@ -1845,7 +1846,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         };
         res.locals.leafCommunityToolPort = communityPort;
       }
-
       async function authorizeWorkOrderSources(
         owner: Awaited<ReturnType<typeof bridge.context>>,
         groupId: string,
@@ -1993,6 +1993,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         ]);
         const workCompleteness = workSources.length > 0 ? workSnapshot.sourceCompleteness : null;
         const companyCompleteness = companySnapshot?.sourceCompleteness ?? null;
+        const workSqlCompleteness = workCompleteness ?? 'not_established';
         const completeness = [workCompleteness, companyCompleteness].filter(
           (value): value is 'complete' | 'not_established' => value !== null,
         );
@@ -2013,6 +2014,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
               companyRows,
               companySnapshot?.catalog ?? [],
               input.groupId,
+              workSqlCompleteness,
             )
           : await executeAuthorizedWorkSql(
               input.sql,
@@ -2020,6 +2022,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
               workRows,
               owner.leafUserId,
               assigneeReadAllowed,
+              [],
+              [],
+              [],
+              undefined,
+              workSqlCompleteness,
             );
         const currentOwner = await bridge.context(options.getNativeUserId(req), sessionId);
         if (currentOwner.leafUserId !== owner.leafUserId)
@@ -2127,21 +2134,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
               | { type?: unknown; groupIds?: unknown }
               | undefined;
             requireFilexConversationGroup(scope, groupId);
-            const role = actor.user?.role ? await readRoleForRequest(req, actor.user.role) : null;
-            const permissions = role?.permissions?.[PermissionTypes.NEXTCLOUD_FILES];
-            if (permissions?.[Permissions.USE] !== true || permissions[Permissions.READ] !== true)
-              throw new FoundationError('PERMISSION_DENIED');
-            if (
-              !actor.user?.tenantId ||
-              !actor.user._id ||
-              !(await isFilexProjectMember(
-                req,
-                actor.user.tenantId,
-                groupId,
-                actor.user._id.toString(),
-              ))
-            )
-              throw new FoundationError('PERMISSION_DENIED');
           };
           const filexTools = createFilexCapabilityTools({
             request: actor,
@@ -2152,14 +2144,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             dependencies: {
               getConfig,
               getSecret: (name) => options.env[name],
-              resolvePrincipal: resolveFilexPrincipal,
-              withTenantContext: (tenantId, next) =>
-                options.tenantStorage.run({ tenantId }, async () => next()),
-              getRoleByName: async (_request, name) => {
-                if (!options.getRoleByName)
-                  throw new FoundationError('LEAF_ROLE_LOOKUP_UNAVAILABLE');
-                return readRoleForRequest(req, name);
-              },
+              resolvePrincipal: resolveIntegrationContext,
+              getRoleByName: readRoleForRequest,
               isProjectMember: isFilexProjectMember,
               logError: () => options.reportFailure('FILEX_UNAVAILABLE'),
             },
@@ -2233,7 +2219,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       res.locals.leafWhatsAppCompanyLineReadPort = companyLineReadPort;
       const governedActions = await isGovernedAiEnabled();
       if (governedActions) {
-        const capabilityScope = requireRequestCapabilityScope(res.locals);
         if (!whatsAppActions) throw new FoundationError('WHATSAPP_ACTION_CONFIGURATION_REQUIRED');
         if (!options.getNativeTenantId)
           throw new FoundationError('WHATSAPP_ACTION_CONFIGURATION_REQUIRED');
@@ -2284,6 +2269,25 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
           return bridge.context(options.getNativeUserId(req), sessionId, client);
         };
+        const actionLineReadPort: WhatsAppCompanyLineReadPort = async (operation, input) => {
+          if (operation === 'messages') return companyLineReadPort(operation, input);
+          const owner = await authorize(operation, input.groupId);
+          if (operation === 'accounts') {
+            const [personal, company] = await Promise.all([
+              whatsapp.readPrivateAssistantAccounts(owner),
+              whatsapp.readAssignedCompanyLineAccounts(owner, input.groupId),
+            ]);
+            return [...personal, ...company];
+          }
+          if (!input.accountId) throw new FoundationError('WHATSAPP_INVALID_ACCOUNT_ID');
+          const personal = await whatsapp.readPrivateAssistantChats(
+            owner,
+            input.accountId,
+            input.search,
+            input.cursor,
+          );
+          return personal ?? companyLineReadPort(operation, input);
+        };
         const whatsappCapabilityResolver: CapabilityResolver = async (groupId, context) => {
           if (options.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED !== 'true')
             throw new FoundationError('WHATSAPP_COMPANY_LINES_DISABLED');
@@ -2304,35 +2308,20 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             groupId,
             tool: 'leaf_company_whatsapp_send',
             description:
-              'Send text using a verified private WhatsApp number assigned to the signed-in user or an assigned company number, after current CRS and approval checks.',
+              'Send a message using an assigned, verified private or company WhatsApp line after current Project CRS and approval checks.',
             parameters: toJsonSchema(whatsappActionInputs.send),
           };
         };
         registerOutboundCapability(
-          capabilityScope.resolvers,
+          capabilityResolvers,
           whatsappMessageSendCapabilityId,
           whatsappCapabilityResolver,
         );
-        const assertWhatsAppCapability = capabilityScope.outbound(whatsappMessageSendCapabilityId);
-        const actionLineReadPort: WhatsAppCompanyLineReadPort = async (operation, input) => {
-          if (operation === 'messages') return companyLineReadPort(operation, input);
-          const owner = await authorize(operation, input.groupId);
-          if (operation === 'accounts') {
-            const [personal, company] = await Promise.all([
-              whatsapp.readPrivateAssistantAccounts(owner),
-              whatsapp.readAssignedCompanyLineAccounts(owner, input.groupId),
-            ]);
-            return [...personal, ...company];
-          }
-          if (!input.accountId) throw new FoundationError('WHATSAPP_INVALID_ACCOUNT_ID');
-          const personal = await whatsapp.readPrivateAssistantChats(
-            owner,
-            input.accountId,
-            input.search,
-            input.cursor,
-          );
-          return personal ?? companyLineReadPort(operation, input);
-        };
+        const assertWhatsAppCapability = createOutboundCapabilityCheck(
+          capabilityResolvers,
+          getWorkSessionId,
+          whatsappMessageSendCapabilityId,
+        );
         const imageReader = actionDependencies?.images;
         const openImage = actionDependencies?.openImage;
         const detectImage = actionDependencies?.detectImage;
@@ -2386,13 +2375,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           photoSendEnabled: async () => (await whatsAppActions.settings()).photoSendEnabled,
           markRun: whatsAppActions.markRun,
           assertRunReady: whatsAppActions.assertRunReady,
-          authorize,
           assessMessage: async (input, signal) => {
             const assess = res.locals.leafWhatsAppMessageAssessor;
             return typeof assess === 'function' ? assess(input, signal) : undefined;
           },
+          authorize,
           assertCapability: assertWhatsAppCapability,
-          resolveOutboundLink: createAuthorizedWhatsAppConversationLinkResolver(actionLineReadPort),
+          resolveOutboundLink:
+            createAuthorizedWhatsAppConversationLinkResolver(actionLineReadPort),
           reportOutboundDiagnostic: (code) => options.reportFailure(code),
           read: actionLineReadPort,
           send: async (input, clientRequestId, audit, assertReady, photo, photoReplayEvidence) => {
@@ -2439,7 +2429,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       ].join('\n');
       if (res.locals.leafWhatsAppActionPort)
         res.locals.leafWhatsAppCompanyLineContext = [
-          'Company WhatsApp tools use only assigned verified numbers in the exact conversation LEAF Group.',
+          'The WhatsApp sending tools can list private numbers assigned to the signed-in user and company numbers authorized for the exact LEAF Group. Private numbers support text to an existing chat.',
           ...groupIds.map((groupId) => `Authorized conversation Group: ${groupId}.`),
           'Queries use current permissions without CRS review. For outgoing messages CRS determines autonomous sending or editable human draft confirmation. After confirmation send the exact final text without another CRS veto. Record instructions, human confirmation, actual outcomes and reporting in Action Log.',
           'For a photo send, use an exact image file ID listed in the current user-message context; the server verifies that image belongs to the same persisted instruction and rechecks its bytes after approval. Never substitute a different image when a caption is edited.',
@@ -2577,6 +2567,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     if (privateEmail.draftRedeemRouter) {
       router.use('/email/private/drafts/redeem', privateEmail.draftRedeemRouter);
     }
+    if (privateEmail.draftReadRedeemRouter) {
+      router.use('/email/private/drafts/read/redeem', privateEmail.draftReadRedeemRouter);
+    }
     if (privateEmail.sendRedeemRouter) {
       router.use('/email/private/send/redeem', privateEmail.sendRedeemRouter);
     }
@@ -2589,8 +2582,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   );
   if (privateEmail) {
     router.use('/email/private/connect', privateEmail.connectRouter);
+    if (privateEmail.reviewModeRouter) {
+      router.use('/email/private/mailboxes', privateEmail.reviewModeRouter);
+    }
     router.use('/email/private/mailboxes', privateEmail.mailboxesRouter);
     router.use('/email/private/session-tickets', privateEmail.signInRouter);
+    if (privateEmail.draftPreviewRouter) {
+      router.use('/email/private/drafts/preview', privateEmail.draftPreviewRouter);
+    }
+    if (privateEmail.manualDraftRouter) {
+      router.use('/email/private/drafts/manual', privateEmail.manualDraftRouter);
+    }
     router.use('/email/private', privateEmail.readRouter);
   }
   router.use(
@@ -2615,6 +2617,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       isLeafUser: options.isLeafUser,
       getNativeUserId: options.getNativeUserId,
       getOwnedConversation: options.getOwnedConversation,
+      inputRepository: options.voiceInputRepository,
       getVoiceConversation: options.getVoiceConversation,
       canUseVoiceAgent: options.canUseVoiceAgent,
       canUseOpenAIModel: options.canUseOpenAIModel,
@@ -2867,157 +2870,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }),
   );
   return {
-    authorizeSocialReceive: async (input) => {
-      await ready;
-      if (input.tenantId !== required('LEAF_TENANT_ID')) return false;
-      const native = await findNativeUserInSystem(input.ownerUserId);
-      if (
-        !native ||
-        native._id.toString() !== input.ownerUserId ||
-        native.provider !== 'leaf' ||
-        (Object.prototype.hasOwnProperty.call(native, 'tenantId') &&
-          native.tenantId !== input.tenantId) ||
-        !native.idOnTheSource ||
-        !native.role
-      )
-        return false;
-      const sessionId = await bridge.resolveSessionReference(input.ownerUserId, input.sessionHash);
-      const owner = await bridge.context(input.ownerUserId, sessionId);
-      if (
-        owner.tenantId !== input.tenantId ||
-        owner.riverUserId !== input.ownerUserId ||
-        owner.leafUserId !== native.idOnTheSource
-      )
-        return false;
-      const room = await conversations.get(owner, input.sourceConversationId);
-      if (!room || room.state !== 'READY') return false;
-      const scope = { type: room.type, groupIds: room.groupIds };
-      const master = await conversations.resolveMasterBinding(
-        owner,
-        input.sourceConversationId,
-        scope,
-      );
-      if (
-        !master.isMaster ||
-        master.agentId !== input.senderAgentId ||
-        (await conversations.agentConversation(owner, input.recipientAgentId, scope)) !==
-          input.targetConversationId ||
-        !(await options.getOwnedConversation?.(input.ownerUserId, input.targetConversationId))
-      )
-        return false;
-      // This request context is server-created from the already verified native user and the
-      // original live bridge session; it is never accepted from the Hub or a caller.
-      const req = {
-        user: {
-          id: input.ownerUserId,
-          _id: native._id,
-          provider: native.provider,
-          idOnTheSource: native.idOnTheSource,
-          ...(Object.prototype.hasOwnProperty.call(native, 'tenantId')
-            ? { tenantId: native.tenantId }
-            : {}),
-          role: native.role,
-        },
-        cookies: { [LEAF_SESSION_COOKIE]: sessionId },
-      } as unknown as Request;
-      const allowed = await Promise.all(
-        [input.senderAgentId, input.recipientAgentId].map(
-          (id) =>
-            options.canUseSpecialAgent?.(req, id, (name) => readRoleForRequest(req, name)) ??
-            Promise.resolve(false),
-        ),
-      );
-      return allowed.every(Boolean);
-    },
-    listSocialMasterTargets: async (req, res) => {
-      await ready;
-      if (!options.isLeafUser(req) || res.locals.leafMasterConversation !== true)
-        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-      const sessionId = getLeafRequestSessionId(req);
-      if (!sessionId) throw new FoundationError('SESSION_INVALID');
-      const owner = await bridge.context(options.getNativeUserId(req), sessionId);
-      const sourceId = req.params.conversationId;
-      const room = await conversations.get(owner, sourceId);
-      if (!room || room.state !== 'READY')
-        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-      const scope = { type: room.type, groupIds: room.groupIds };
-      const master = await conversations.resolveMasterBinding(owner, sourceId, scope);
-      if (!master.isMaster || !master.agentId || master.agentId !== res.locals.leafMasterAgentId)
-        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-      const allow = (agentId: string) =>
-        options.canUseSpecialAgent?.(req, agentId, (name) => readRoleForRequest(req, name)) ??
-        Promise.resolve(false);
-      if (!(await allow(master.agentId)))
-        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-      const bindings = await conversations.agentBindings(owner, scope);
-      const checked = await Promise.all(
-        bindings.map(async (binding) => {
-          if (
-            binding.agentId === master.agentId ||
-            !(await allow(binding.agentId)) ||
-            !(await options.getOwnedConversation?.(owner.riverUserId, binding.conversationId)) ||
-            (await conversations.agentConversation(owner, binding.agentId, scope)) !==
-              binding.conversationId
-          )
-            return null;
-          return binding;
-        }),
-      );
-      return checked.filter(
-        (entry): entry is { agentId: string; conversationId: string } => entry !== null,
-      );
-    },
-    resolveSocialMasterTarget: async (req, res, recipientAgentId) => {
-      await ready;
-      if (
-        !options.isLeafUser(req) ||
-        res.locals.leafMasterConversation !== true ||
-        typeof res.locals.leafMasterAgentId !== 'string'
-      )
-        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-      const sessionId = getLeafRequestSessionId(req);
-      if (!sessionId) throw new FoundationError('SESSION_INVALID');
-      const owner = await bridge.context(options.getNativeUserId(req), sessionId);
-      const scope = res.locals.leafScope as { type: string; groupIds: string[] } | undefined;
-      if (!scope) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-      const sourceId = req.params.conversationId;
-      const room = await conversations.get(owner, sourceId);
-      if (!room || room.state !== 'READY')
-        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-      const master = await conversations.resolveMasterBinding(owner, sourceId, {
-        type: room.type,
-        groupIds: room.groupIds,
-      });
-      if (
-        !master.isMaster ||
-        typeof master.agentId !== 'string' ||
-        master.agentId !== res.locals.leafMasterAgentId ||
-        room.type !== scope.type ||
-        JSON.stringify([...room.groupIds].sort()) !== JSON.stringify([...scope.groupIds].sort())
-      )
-        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-      const canUse = (id: string) =>
-        options.canUseSpecialAgent?.(req, id, (name) => readRoleForRequest(req, name)) ??
-        Promise.resolve(false);
-      const allowed = await Promise.all([canUse(recipientAgentId), canUse(master.agentId)]);
-      if (allowed.some((value) => !value))
-        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-      const targetConversationId = await conversations.agentConversation(owner, recipientAgentId, {
-        type: scope.type,
-        groupIds: scope.groupIds,
-      });
-      if (
-        !targetConversationId ||
-        !(await options.getOwnedConversation?.(owner.riverUserId, targetConversationId))
-      )
-        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
-      return {
-        tenantId: owner.tenantId,
-        senderAgentId: res.locals.leafMasterAgentId,
-        targetConversationId,
-        sessionHash: createHash('sha256').update(sessionId).digest('hex'),
-      };
-    },
     router,
     resolveSocialGroupScope,
     verifySocialSourceConversation,
@@ -3055,10 +2907,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       if (tenantId !== trustedTenantId) throw new FoundationError('SESSION_INVALID');
       return nextcloudProjectDirectory.listMembers(trustedTenantId, projectId);
     },
-    isFilexProjectMember: isFilexProjectMember,
-    resolveFilexPrincipal,
+    resolveFilexPrincipal: resolveIntegrationContext,
     createOnlyOfficeFilexSessionReference,
     authorizeOnlyOfficeFilexRead,
+    isFilexProjectMember,
     actionGovernanceAdminRouter,
     rcAdminRouter,
     whatsAppActionTerminalHandler: whatsAppActions?.terminalHandler,

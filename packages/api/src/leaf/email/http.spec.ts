@@ -133,7 +133,7 @@ it('drops search results when the permission is revoked during the provider call
   const { app, deps } = setup();
   deps.readMailbox.mockImplementationOnce(async () => {
     deps.authorizeResponse.mockRejectedValueOnce(new LeafFeatureError('LEAF_FEATURE_DENIED', 403));
-    return { messages: [], truncated: false };
+    return { messages: [], truncated: false, uidValidity: '12' };
   });
   const response = await request(app)
     .post('/email/read')
@@ -233,7 +233,7 @@ it('does not expose malformed or oversized request contents', async () => {
 
 it('returns server-calculated search counts through the authenticated HTTP boundary', async () => {
   const { app, deps } = setup();
-  deps.readMailbox.mockResolvedValueOnce({ messages: [], truncated: true });
+  deps.readMailbox.mockResolvedValueOnce({ messages: [], truncated: true, uidValidity: '12' });
   const response = await request(app)
     .post('/email/read')
     .set('x-test-auth', 'allowed')

@@ -60,7 +60,6 @@ import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/
 import { normalizeWorkspaceUserId, workspaceMasterConversationId } from './workspace';
 import { isAgentFadingTier, isAgentFadingTierEntries } from '~/utils/fading';
 import { isCompactionSemanticIndexProjection } from '~/types/compaction';
-import { withPrivateEmailMemoryLock } from './privateEmailMemoryLock';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { isValidObjectIdString } from '~/utils/objectId';
@@ -619,7 +618,10 @@ export interface ConversationMethods {
     checkpoint: IAgentEventActorReconciliation['checkpoint'];
     expectedActionAdmitted?: boolean;
     resolution:
-      'checkpoint_verified' | 'action_compensated' | 'history_repaired' | 'invocation_abandoned';
+      | 'checkpoint_verified'
+      | 'action_compensated'
+      | 'history_repaired'
+      | 'invocation_abandoned';
   }): Promise<boolean>;
   clearAgentEventActorReconciliation(input: {
     user: string;
@@ -719,10 +721,8 @@ export interface ConversationMethods {
   archiveAllConvos(user: string): Promise<{ archivedCount: number }>;
 }
 
-export interface ConversationMethodDeps extends Pick<
-  MessageMethods,
-  'getMessages' | 'deleteMessages'
-> {
+export interface ConversationMethodDeps
+  extends Pick<MessageMethods, 'getMessages' | 'deleteMessages'> {
   searchMessages?: MessageMethods['searchMessages'];
   deleteAgentQueuedTurns?: (
     user: string,
@@ -1765,7 +1765,10 @@ export function createConversationMethods(
     checkpoint: IAgentEventActorReconciliation['checkpoint'];
     expectedActionAdmitted?: boolean;
     resolution:
-      'checkpoint_verified' | 'action_compensated' | 'history_repaired' | 'invocation_abandoned';
+      | 'checkpoint_verified'
+      | 'action_compensated'
+      | 'history_repaired'
+      | 'invocation_abandoned';
   }): Promise<boolean> {
     if (input.checkpoint.threadId !== input.conversationId) {
       throw new Error('Event actor reconciliation changed its logical thread');
@@ -2068,7 +2071,8 @@ export function createConversationMethods(
     const cutoff = new Date(now.getTime() - AGENT_EVENT_ACTOR_RECEIPT_RETENTION_MS);
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const Delivery = mongoose.models.AgentTriggerDelivery as
-      Model<IAgentTriggerDeliveryDocument> | undefined;
+      | Model<IAgentTriggerDeliveryDocument>
+      | undefined;
     if (Delivery == null) {
       return 0;
     }
@@ -4965,44 +4969,30 @@ export function createConversationMethods(
       !(await getPrivateEmailConversationSnapshot(userId, conversationId))
     )
       return false;
-    try {
-      return await withPrivateEmailMemoryLock(
-        mongoose,
-        { tenantId, userId, conversationId },
-        async (fence) => {
-          if ((await hasPrivateEmailConversationShare(userId, conversationId)) !== false)
-            return false;
-          await fence();
-          const result = await mongoose.models.Conversation.updateOne(
-            {
-              tenantId: getNativeTenantId() === undefined ? { $exists: false } : tenantId,
-              user: userId,
-              conversationId,
-              chatProjectId: projectId,
-              // Set under the shared lease before any Email content is read.
-              isTemporary: { $ne: true },
-              subagentThread: null,
-              workspaceRole: { $ne: 'master' },
-              ...activeExpirationFilter<IConversation>(),
-            },
-            { $set: { privateEmailProtected: true } },
-            { timestamps: false },
-          );
-          return (
-            result.acknowledged &&
-            result.matchedCount === 1 &&
-            (await hasPrivateEmailConversationShare(userId, conversationId)) === false &&
-            (getNativeTenantId() !== undefined ||
-              (await getPrivateEmailConversationSnapshot(userId, conversationId)) !== null)
-          );
-        },
-      );
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith('PRIVATE_EMAIL_MEMORY_LOCK_')) {
-        return false;
-      }
-      throw error;
-    }
+    if ((await hasPrivateEmailConversationShare(userId, conversationId)) !== false) return false;
+    const result = await mongoose.models.Conversation.updateOne(
+      {
+        tenantId: getNativeTenantId() === undefined ? { $exists: false } : getNativeTenantId(),
+        user: userId,
+        conversationId,
+        chatProjectId: projectId,
+        // The persistent barrier is set before any Email content can be read.
+        // Share and generic Memory delivery re-check this marker before returning.
+        isTemporary: { $ne: true },
+        subagentThread: null,
+        workspaceRole: { $ne: 'master' },
+        ...activeExpirationFilter<IConversation>(),
+      },
+      { $set: { privateEmailProtected: true } },
+      { timestamps: false },
+    );
+    return (
+      result.acknowledged &&
+      result.matchedCount === 1 &&
+      (await hasPrivateEmailConversationShare(userId, conversationId)) === false &&
+      (getNativeTenantId() !== undefined ||
+        (await getPrivateEmailConversationSnapshot(userId, conversationId)) !== null)
+    );
   }
 
   return {

@@ -236,9 +236,9 @@ export function useWhatsAppConnection(
 
 type ConnectionAction =
   | { kind: 'create'; input: WhatsAppConnectionCreateInput }
-  | { kind: 'start' | 'stop' | 'cancel' };
+  | { kind: 'start' | 'stop' | 'resume' | 'cancel' };
 
-function connectionActionPath(kind: 'start' | 'stop' | 'cancel') {
+function connectionActionPath(kind: 'start' | 'stop' | 'resume' | 'cancel') {
   switch (kind) {
     case 'start':
       return 'connect';
@@ -246,6 +246,8 @@ function connectionActionPath(kind: 'start' | 'stop' | 'cancel') {
       return 'cancel-pairing';
     case 'stop':
       return 'disconnect';
+    case 'resume':
+      return 'resume';
   }
 }
 

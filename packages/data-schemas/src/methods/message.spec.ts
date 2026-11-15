@@ -116,6 +116,41 @@ afterAll(async () => {
 });
 
 describe('Message Operations', () => {
+  it('inserts a protected voice source once without opening ordinary private insert-only writes', async () => {
+    const methods = createMessageMethods(mongoose);
+    const ctx = { userId: new mongoose.Types.ObjectId().toString() };
+    const source = {
+      messageId: uuidv4(),
+      conversationId: uuidv4(),
+      parentMessageId: String(Constants.NO_PARENT),
+      sender: 'User',
+      isCreatedByUser: true,
+      text: '[EMAIL_1_0123456789abcdef0123456789abcdef]',
+    };
+    const sidecar = {
+      revision: '0123456789abcdef0123456789abcdef',
+      envelope: 'encrypted-source-envelope',
+    };
+    const saved = await methods.saveVoiceInputMessage(ctx, source, sidecar);
+    expect(saved?.text).toBe(source.text);
+    expect(saved?.privateText).toBe(sidecar.envelope);
+    const retried = await methods.saveVoiceInputMessage(
+      ctx,
+      { ...source, text: 'changed' },
+      {
+        ...sidecar,
+        envelope: 'different-envelope',
+      },
+    );
+    expect(retried?.text).toBe(source.text);
+    expect(retried?.privateText).toBe(sidecar.envelope);
+    expect(await Message.countDocuments({ messageId: source.messageId, user: ctx.userId })).toBe(1);
+    const forbidden = { ...source, messageId: uuidv4() };
+    await expect(
+      saveMessage(ctx, forbidden, { insertOnly: true, privateText: sidecar }),
+    ).rejects.toThrow('A private message cannot use the ordinary insert-only writer.');
+    expect(await Message.countDocuments({ messageId: forbidden.messageId })).toBe(0);
+  });
   it('constructs message methods before the host registers models', () => {
     const unregistered = new mongoose.Mongoose();
     expect(unregistered.models.Message).toBeUndefined();

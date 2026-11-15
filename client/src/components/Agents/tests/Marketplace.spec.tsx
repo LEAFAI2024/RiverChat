@@ -48,6 +48,11 @@ const mockLocalize = jest.fn((key: string, options?: { count?: number; category?
 });
 
 let mockHasAccess = true;
+let mockProvider = 'leaf';
+
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { provider: mockProvider } }),
+}));
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => mockLocalize,
@@ -151,6 +156,8 @@ const renderMarketplace = (
         <Routes>
           <Route path="/agents" element={<Marketplace />} />
           <Route path="/agents/:category" element={<Marketplace />} />
+          <Route path="/assistant" element={<div />} />
+          <Route path="/c/new" element={<div />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -162,7 +169,18 @@ const currentUrl = () => screen.getByTestId('location').textContent;
 describe('Marketplace controls and agent results', () => {
   beforeEach(() => {
     mockHasAccess = true;
+    mockProvider = 'leaf';
     marketplace.mockReset();
+  });
+
+  it.each([
+    ['leaf', '/assistant'],
+    ['local', '/c/new'],
+  ])('returns a denied %s user to their chat home', async (provider, destination) => {
+    mockHasAccess = false;
+    mockProvider = provider;
+    renderMarketplace();
+    await waitFor(() => expect(currentUrl()).toBe(destination), { timeout: 3000 });
   });
 
   afterEach(() => {

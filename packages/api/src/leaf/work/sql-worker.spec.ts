@@ -24,6 +24,22 @@ const task: WorkSqlRow = {
     },
     ai_subtasks: [{ ai_subtasks_id: 9300, ai_tasks_id: 2032, id_work_order: 1110, status: 'open' }],
   }),
+  subtasksNormalized: true,
+  subtasks: [
+    {
+      id: 9300,
+      taskId: 2032,
+      workOrderId: 1110,
+      groupId: '764',
+      status: 'open',
+      sourceJson: JSON.stringify({
+        ai_subtasks_id: 9300,
+        ai_tasks_id: 2032,
+        id_work_order: 1110,
+        status: 'open',
+      }),
+    },
+  ],
 };
 const order: WorkSqlRow = {
   source: 'work_orders',
@@ -46,7 +62,7 @@ const order: WorkSqlRow = {
 const companyForms: CompanyFormDefinition[] = [
   {
     groupId: '764',
-    formGroupId: null,
+    formGroupId: '764',
     threadId: 'hours-thread',
     formId: 'hours-form',
     title: 'Business Operating Hours Form',
@@ -57,7 +73,7 @@ const companyForms: CompanyFormDefinition[] = [
   },
   {
     groupId: '764',
-    formGroupId: '765',
+    formGroupId: '764',
     threadId: 'vendor-thread',
     formId: 'vendor-form',
     title: 'Vendor Staff Registration Form',
@@ -70,14 +86,14 @@ const companyForms: CompanyFormDefinition[] = [
 const companyRows: CompanyFormSqlRow[] = [
   {
     groupId: '764',
-    formGroupId: null,
+    formGroupId: '764',
+    archivedAt: null,
     threadId: 'hours-thread',
     formId: 'hours-form',
     submissionId: 'hours-real',
     title: 'Business Operating Hours Form',
     kind: 'business_operating_hours',
     submittedAt: '2026-10-20T09:00:00.000Z',
-    archivedAt: null,
     source: 'staff-entry',
     platform: 'web',
     recordStatus: 'submitted',
@@ -86,14 +102,14 @@ const companyRows: CompanyFormSqlRow[] = [
   },
   {
     groupId: '764',
-    formGroupId: null,
+    formGroupId: '764',
+    archivedAt: null,
     threadId: 'hours-thread',
     formId: 'hours-form',
     submissionId: 'hours-preview',
     title: 'Business Operating Hours Form',
     kind: 'business_operating_hours',
     submittedAt: '2026-10-20T09:30:00.000Z',
-    archivedAt: null,
     source: 'form-preview',
     platform: 'form-preview',
     recordStatus: 'preview',
@@ -102,14 +118,14 @@ const companyRows: CompanyFormSqlRow[] = [
   },
   {
     groupId: '764',
-    formGroupId: '765',
+    formGroupId: '764',
+    archivedAt: null,
     threadId: 'vendor-thread',
     formId: 'vendor-form',
     submissionId: 'vendor-real',
     title: 'Vendor Staff Registration Form',
     kind: 'vendor_registration',
     submittedAt: '2026-10-20T10:00:00.000Z',
-    archivedAt: null,
     source: 'staff-entry',
     platform: 'web',
     recordStatus: 'submitted',
@@ -130,7 +146,7 @@ const companyCatalog: CompanyFormCatalogEntry[] = [
   })),
   {
     groupId: '764',
-    formGroupId: null,
+    formGroupId: '764',
     threadId: 'blank-thread',
     formId: 'blank-form',
     title: 'Blank Form',
@@ -144,6 +160,7 @@ describe('isolated LEAF work SQL sandbox', () => {
   const base = {
     sources: ['tasks', 'work_orders'] as ('tasks' | 'work_orders')[],
     rows: [task, order],
+    sourceCompleteness: 'complete' as const,
     currentUserId: '27',
     assigneeReadAllowed: true,
   };
@@ -194,7 +211,7 @@ describe('isolated LEAF work SQL sandbox', () => {
         ...base,
         sql: "SELECT count(*) AS n FROM tasks t, json_each(t.source_json, '$.ai_subtasks')",
       }).rows,
-    ).toEqual([{ n: 1 }]);
+    ).toEqual([{ n: 0 }]);
     expect(
       executeLocalWorkSql({
         ...base,
@@ -253,6 +270,36 @@ describe('isolated LEAF work SQL sandbox', () => {
     ).toThrow('invalid snapshot');
   });
 
+  test('fails closed when the source snapshot is incomplete and cannot read embedded Subtasks', () => {
+    expect(() =>
+      executeLocalWorkSql({
+        ...base,
+        sourceCompleteness: 'not_established',
+        sql: `SELECT json_extract(source_json,'$.ai_subtasks[0].ai_subtasks_id') FROM tasks`,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      executeLocalWorkSql({
+        ...base,
+        sourceCompleteness: 'not_established',
+        sql: 'SELECT * FROM subtasks',
+      }),
+    ).toThrow('incomplete subtask snapshot');
+  });
+
+  test('preserves terminal semicolons and incomplete snapshot protection together', () => {
+    expect(executeLocalWorkSql({ ...base, sql: 'SELECT id FROM subtasks;' }).rows).toEqual([
+      { id: 9300 },
+    ]);
+    expect(() =>
+      executeLocalWorkSql({
+        ...base,
+        sourceCompleteness: 'not_established',
+        sql: 'SELECT id FROM subtasks;',
+      }),
+    ).toThrow('incomplete subtask snapshot');
+  });
+
   test('does not manufacture a Subtask link from a zero source ID', () => {
     const unlinked = {
       ...order,
@@ -278,6 +325,20 @@ describe('isolated LEAF work SQL sandbox', () => {
         ai_tasks: { ai_tasks_id: 2032, id_group: 764, id_house: 0 },
         ai_subtasks: [{ ai_subtasks_id: 9300, ai_tasks_id: 2032, id_work_order: 0 }],
       }),
+      subtasks: [
+        {
+          id: 9300,
+          taskId: 2032,
+          workOrderId: null,
+          groupId: '764',
+          status: null,
+          sourceJson: JSON.stringify({
+            ai_subtasks_id: 9300,
+            ai_tasks_id: 2032,
+            id_work_order: 0,
+          }),
+        },
+      ],
     };
     const unlinkedOrder = {
       ...order,
@@ -323,6 +384,66 @@ describe('isolated LEAF work SQL sandbox', () => {
         sql: 'SELECT count(*) AS orders FROM work_orders',
       }).workOrderSubtaskLinks,
     ).toBeNull();
+  });
+
+  test('does not verify a work order against a subtask from another group', () => {
+    const otherGroupTask: WorkSqlRow = {
+      ...task,
+      groupId: '765',
+      sourceJson: JSON.stringify({
+        ai_tasks: { ai_tasks_id: 2032, id_group: 765, id_house: 160016 },
+        ai_subtasks: [
+          {
+            ai_subtasks_id: 9300,
+            ai_tasks_id: 2032,
+            id_work_order: 1110,
+            status: 'open',
+          },
+        ],
+      }),
+      subtasks: task.subtasks?.map((child) => ({ ...child, groupId: '765' })),
+    };
+    expect(
+      executeLocalWorkSql({
+        ...base,
+        rows: [otherGroupTask, order],
+        sql: 'SELECT id FROM work_orders',
+      }).workOrderSubtaskLinks,
+    ).toEqual({ referenced: 1, verified: 0, unmatched: 1 });
+  });
+
+  test('does not count a Work Order link as verified when a Subtask ID has two parents', () => {
+    const child = {
+      ai_subtasks_id: 9300,
+      ai_tasks_id: 2033,
+      id_work_order: 1110,
+      status: 'open',
+    };
+    const secondTask: WorkSqlRow = {
+      ...task,
+      id: 2033,
+      sourceJson: JSON.stringify({
+        ai_tasks: { ai_tasks_id: 2033, id_group: 764 },
+        ai_subtasks: [child],
+      }),
+      subtasks: [
+        {
+          id: 9300,
+          taskId: 2033,
+          workOrderId: 1110,
+          groupId: '764',
+          status: 'open',
+          sourceJson: JSON.stringify(child),
+        },
+      ],
+    };
+    expect(
+      executeLocalWorkSql({
+        ...base,
+        rows: [task, secondTask, order],
+        sql: 'SELECT id FROM work_orders',
+      }).workOrderSubtaskLinks,
+    ).toEqual({ referenced: 1, verified: 0, unmatched: 1 });
   });
 
   test('rejects a nonnumeric House ID instead of creating a false join', () => {
@@ -485,36 +606,6 @@ describe('isolated LEAF work SQL sandbox', () => {
     ]);
     expect(
       executeLocalWorkSql({
-        sql: `SELECT form_id,group_id,form_group_id FROM application_form_catalog ORDER BY form_id`,
-        sources: ['company_data'],
-        rows: [],
-        companyForms,
-        companyRows,
-        companyCatalog,
-        groupId: '764',
-        currentUserId: '27',
-        assigneeReadAllowed: false,
-      }).rows,
-    ).toEqual([
-      { form_id: 'blank-form', group_id: '764', form_group_id: null },
-      { form_id: 'hours-form', group_id: '764', form_group_id: null },
-      { form_id: 'vendor-form', group_id: '764', form_group_id: '765' },
-    ]);
-    expect(
-      executeLocalWorkSql({
-        sql: `SELECT form_id,group_id,form_group_id FROM vendor_contacts`,
-        sources: ['company_data'],
-        rows: [],
-        companyForms,
-        companyRows,
-        companyCatalog,
-        groupId: '764',
-        currentUserId: '27',
-        assigneeReadAllowed: false,
-      }).rows,
-    ).toEqual([{ form_id: 'vendor-form', group_id: '764', form_group_id: '765' }]);
-    expect(
-      executeLocalWorkSql({
         sql: `SELECT record_status,platform FROM application_form_submissions
           WHERE record_status='preview'`,
         sources: ['company_data'],
@@ -574,32 +665,6 @@ describe('isolated LEAF work SQL sandbox', () => {
         rows: [],
         companyForms: [{ ...companyForms[0], groupId: '765' }],
         companyRows: [],
-        companyCatalog,
-        groupId: '764',
-        currentUserId: '27',
-        assigneeReadAllowed: false,
-      }),
-    ).toThrow('invalid company snapshot');
-    expect(() =>
-      executeLocalWorkSql({
-        sql: 'SELECT * FROM application_form_catalog',
-        sources: ['company_data'],
-        rows: [],
-        companyForms,
-        companyRows,
-        companyCatalog: [{ ...companyCatalog[0]!, formGroupId: '0' }, ...companyCatalog.slice(1)],
-        groupId: '764',
-        currentUserId: '27',
-        assigneeReadAllowed: false,
-      }),
-    ).toThrow('invalid company snapshot');
-    expect(() =>
-      executeLocalWorkSql({
-        sql: 'SELECT * FROM vendor_contacts',
-        sources: ['company_data'],
-        rows: [],
-        companyForms,
-        companyRows: [{ ...companyRows[2]!, formGroupId: '764' }],
         companyCatalog,
         groupId: '764',
         currentUserId: '27',

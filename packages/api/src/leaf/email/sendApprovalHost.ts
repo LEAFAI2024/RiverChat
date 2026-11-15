@@ -20,9 +20,9 @@ export type PrivateEmailApprovalExpectation = {
   mailboxId: string;
   approvalDigest: string;
   generation: PrivateEmailApprovalGeneration;
-  policyVersion: number;
+  policyVersion: number | null;
   policyGroupId: string;
-  policyDigest: string;
+  policyDigest: string | null;
 };
 
 const receiptSchema = z.strictObject({
@@ -35,9 +35,12 @@ const receiptSchema = z.strictObject({
   approvalDigest: z.string().regex(/^[a-f0-9]{64}$/),
   responseMessageId: id,
   generationCreatedAt: z.number().int().positive().safe(),
-  policyVersion: z.number().int().positive().safe(),
+  policyVersion: z.number().int().positive().safe().nullable(),
   policyGroupId: id,
-  policyDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  policyDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable(),
   decision: z.enum(['approve', 'reject']),
   recordedAt: z.string().datetime({ offset: true }),
 });
@@ -111,7 +114,9 @@ export function createPrivateEmailApprovalHost(deps: {
       mailboxId: content.mailboxId,
       approvalDigest,
       generation,
-      ...policy,
+      policyVersion: policy.policyVersion,
+      policyGroupId: policy.policyGroupId,
+      policyDigest: policy.policyDigest,
     };
     const parsed = receiptSchema.safeParse(await deps.readReceipt(expected));
     if (!parsed.success || !matches(parsed.data, expected)) return null;

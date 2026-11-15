@@ -66,7 +66,7 @@ function boundPreview(
   };
 }
 
-function parseArguments(
+export function parseArguments(
   args: Agents.ToolApprovalRequest['arguments'],
 ): Record<string, unknown> | undefined {
   if (typeof args === 'object' && args !== null && !Array.isArray(args)) {

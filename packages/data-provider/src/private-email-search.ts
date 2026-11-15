@@ -82,7 +82,7 @@ const sourceReference = z.strictObject({
 
 export async function issuePrivateEmailSearchReference(
   mailboxId: string,
-  input: { folder: string; uid: string; uidValidity: string },
+  input: { folder: string; uid: string; uidValidity: string; mailboxRevision?: number },
   signal?: AbortSignal,
 ) {
   const response: unknown = await request.post(`${base()}/source-references`, input, {

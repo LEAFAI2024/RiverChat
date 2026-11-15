@@ -2,18 +2,46 @@ import { z } from 'zod';
 import { SystemMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { PrivateEmailSendContent } from './sendApproval';
+import type { CrsFactors } from '../../actionGovernance/crs';
 import { crsFactorsSchema } from '../../actionGovernance/crs';
+
+export type PrivateEmailRiskContent = Pick<
+  PrivateEmailSendContent,
+  'action' | 'to' | 'cc' | 'bcc' | 'subject' | 'text'
+> & {
+  attachments: Array<
+    Pick<PrivateEmailSendContent['attachments'][number], 'filename' | 'contentType' | 'size'>
+  >;
+};
+type RiskAssessment = { quotation: 'yes' | 'no' | 'unknown'; factors: CrsFactors };
+type RiskAssessor = <T extends PrivateEmailRiskContent>(
+  content: T,
+  signal?: AbortSignal,
+) => Promise<RiskAssessment>;
 
 const resultSchema = z.strictObject({
   quotation: z.enum(['yes', 'no', 'unknown']),
   factors: crsFactorsSchema,
 });
 
+const classifierMessageSchema = z.object({
+  content: z.union([
+    z.string().max(8192),
+    z
+      .array(z.object({ type: z.literal('text'), text: z.string().max(8192) }))
+      .min(1)
+      .max(16),
+  ]),
+});
+
 /** Server-controlled classification call; model assessments are advisory to the authoritative CRS policy. */
 export function createPrivateEmailRiskAssessor(deps: {
   invoke: (messages: BaseMessage[], signal?: AbortSignal) => Promise<unknown>;
-}) {
-  return async (content: PrivateEmailSendContent, signal?: AbortSignal) => {
+}): RiskAssessor {
+  return async <T extends PrivateEmailRiskContent>(
+    content: T,
+    signal?: AbortSignal,
+  ): Promise<RiskAssessment> => {
     const response = await deps.invoke(
       [
         new SystemMessage(
@@ -44,11 +72,16 @@ export function createPrivateEmailRiskAssessor(deps: {
       ],
       signal,
     );
-    const message = z.object({ content: z.string().max(8192) }).safeParse(response);
+    const message = classifierMessageSchema.safeParse(response);
     if (!message.success) throw new Error('EMAIL_SEND_RISK_RESPONSE_INVALID');
+    const body =
+      typeof message.data.content === 'string'
+        ? message.data.content
+        : message.data.content.map(({ text }) => text).join('');
+    if (body.length > 8192) throw new Error('EMAIL_SEND_RISK_RESPONSE_INVALID');
     let json: unknown;
     try {
-      json = JSON.parse(message.data.content);
+      json = JSON.parse(body);
     } catch {
       throw new Error('EMAIL_SEND_RISK_RESPONSE_INVALID');
     }

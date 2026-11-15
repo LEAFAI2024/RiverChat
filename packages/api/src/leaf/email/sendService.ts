@@ -1,38 +1,34 @@
 import { z } from 'zod';
 import { createHmac, randomUUID } from 'node:crypto';
-import type { PrivateEmailSendReceipt, PrivateEmailSendReservation } from '@librechat/data-schemas';
+import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
+import type { PrivateEmailSentReference } from 'librechat-data-provider';
+import type { PrivateEmailCrsAssessment as Assessment } from './sendCrs';
 import type { PrivateEmailSendContent } from './sendApproval';
+import type { RoundcubeSendOutcome } from './sendTransport';
+import type { PrivateEmailCrsReport } from './report';
 import {
   createPrivateDraftContextOperationResolver,
   snapshotPrivateDraftInvocation,
 } from './draftInvocation';
 import { digestPrivateEmailSendApproval, parsePrivateEmailSendContent } from './sendApproval';
+import { privateEmailCrsAssessmentSchema } from './sendCrs';
 
-type Decision = 'auto_execute' | 'requires_approval' | 'blocked' | 'unscorable';
-type Assessment = {
-  decision: Decision;
-  quotation: 'yes' | 'no' | 'unknown';
-  policyVersion: number;
-  policyGroupId: string;
-  policyDigest: string;
-};
 type Journal = {
   lookup: (
     reservation: PrivateEmailSendReservation,
-  ) => Promise<
-    | { status: 'absent' | 'pending' | 'conflict' | 'sent_without_receipt' }
-    | { status: 'sent'; receipt: PrivateEmailSendReceipt }
-  >;
+  ) => Promise<'absent' | 'pending' | 'sent' | 'conflict'>;
   reserve: (
     reservation: PrivateEmailSendReservation,
-  ) => Promise<
-    | { status: 'acquired' | 'pending' | 'conflict' | 'sent_without_receipt' }
-    | { status: 'sent'; receipt: PrivateEmailSendReceipt }
-  >;
+  ) => Promise<'acquired' | 'pending' | 'sent' | 'conflict'>;
   complete: (
     reservation: PrivateEmailSendReservation,
-    receipt: PrivateEmailSendReceipt,
+    sentCopy?: PrivateEmailSentReference,
   ) => Promise<void>;
+  readSentEvidence: (reservation: PrivateEmailSendReservation) => Promise<{
+    sentCopy?: PrivateEmailSentReference;
+    report?: PrivateEmailCrsReport;
+    policyGroupId?: string;
+  } | null>;
   releaseBeforeDispatch: (reservation: PrivateEmailSendReservation) => Promise<void>;
   cancelBeforeProviderCall: (reservation: PrivateEmailSendReservation) => Promise<void>;
 };
@@ -46,13 +42,21 @@ type Dependencies = {
     content: PrivateEmailSendContent,
   ) => Promise<string>;
   /** Trusted host derives the content from current session, Project, mailbox and file evidence. */
-  authorize: (content: PrivateEmailSendContent, sessionId: string) => Promise<boolean>;
+  authorize: (
+    content: PrivateEmailSendContent,
+    sessionId: string,
+    receipt?: { policyGroupId?: string },
+  ) => Promise<boolean>;
   /** Produces the exact MIME and preview from the same authorized server-owned content. */
   prepareMime: (content: PrivateEmailSendContent, operationId: string) => Promise<Buffer>;
   /** Uses the current Project CRS policy and a server-owned quotation assessment. */
   assess: (content: PrivateEmailSendContent) => Promise<Assessment>;
   /** Checks persisted human approval for the exact MIME and envelope digest. */
-  hasApproval: (content: PrivateEmailSendContent, digest: string) => Promise<boolean>;
+  hasApproval: (
+    content: PrivateEmailSendContent,
+    digest: string,
+    assessment: Readonly<Assessment>,
+  ) => Promise<boolean>;
   /** Atomically rechecks access, consumes required approval and marks the journal dispatching. */
   authorizeAndBegin: (
     reservation: PrivateEmailSendReservation,
@@ -71,7 +75,7 @@ type Dependencies = {
       beforeDispatch: () => Promise<void>;
     },
     signal?: AbortSignal,
-  ) => Promise<{ status: 'accepted'; sentReference: PrivateEmailSendReceipt } | 'unknown'>;
+  ) => Promise<RoundcubeSendOutcome>;
 };
 
 function freezeContent(content: PrivateEmailSendContent): PrivateEmailSendContent {
@@ -163,31 +167,14 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     const digest = digestPrivateEmailSendApproval(content, mime);
     return { content, operationId, mime, digest, invocationSnapshot };
   };
-  const parseAssessment = (value: unknown) =>
-    z
-      .strictObject({
-        decision: z.enum(['auto_execute', 'requires_approval', 'blocked', 'unscorable']),
-        quotation: z.enum(['yes', 'no', 'unknown']),
-        policyVersion: z.number().int().positive().safe(),
-        policyGroupId: z
-          .string()
-          .min(1)
-          .max(256)
-          .refine((item) => item === item.trim()),
-        policyDigest: z.string().regex(/^[a-f0-9]{64}$/),
-      })
-      .parse(value);
   const assessPlan = async (plan: Awaited<ReturnType<typeof buildPlan>>) => {
-    const assessment = Object.freeze(parseAssessment(await deps.assess(plan.content)));
-    const policyRequiresReview =
-      assessment.decision === 'blocked' || assessment.decision === 'unscorable';
+    const assessment = Object.freeze(
+      privateEmailCrsAssessmentSchema.parse(await deps.assess(plan.content)),
+    );
     return {
       ...plan,
       assessment,
-      approvalRequired:
-        policyRequiresReview ||
-        assessment.decision === 'requires_approval' ||
-        assessment.quotation !== 'no',
+      approvalRequired: assessment.decision !== 'auto_execute' || assessment.quotation !== 'no',
     };
   };
   const service = async (
@@ -195,6 +182,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     sessionId: string,
     invocation: unknown,
     signal?: AbortSignal,
+    resumedFromReview = false,
   ) => {
     let plan: Awaited<ReturnType<typeof buildPlan>>;
     try {
@@ -219,25 +207,41 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       attemptId: randomUUID(),
       digest,
     });
+    const existingSend = async () => {
+      if (!(await deps.authorize(content, sessionId)))
+        return { ok: false as const, code: 'EMAIL_SEND_ACCESS_DENIED' as const };
+      let evidence: Awaited<ReturnType<Journal['readSentEvidence']>>;
+      try {
+        evidence = await deps.journal.readSentEvidence(reservation);
+      } catch {
+        // A storage failure cannot undo the accepted send or establish its evidence.
+        evidence = null;
+      }
+      if (!(await deps.authorize(content, sessionId, { policyGroupId: evidence?.policyGroupId })))
+        return { ok: false as const, code: 'EMAIL_SEND_ACCESS_DENIED' as const };
+      const sent = evidence?.sentCopy;
+      return {
+        ok: true as const,
+        status: 'sent' as const,
+        ...(evidence?.report && { report: evidence.report }),
+        ...(sent
+          ? {
+              sent: {
+                ...sent,
+                mailboxId: content.mailboxId,
+                mailboxRevision: content.mailboxRevision,
+              },
+            }
+          : {}),
+      };
+    };
     const previous = await deps.journal.lookup(reservation);
-    if (previous.status === 'sent') {
-      return (await deps.authorize(content, sessionId)) === true
-        ? {
-            ok: true as const,
-            status: 'sent' as const,
-            sentReference: {
-              ...previous.receipt,
-              mailboxId: content.mailboxId,
-              mailboxRevision: content.mailboxRevision,
-            },
-          }
-        : { ok: false as const, code: 'EMAIL_SEND_ACCESS_DENIED' as const };
+    if (previous === 'sent') {
+      return existingSend();
     }
-    if (previous.status === 'sent_without_receipt')
-      return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
-    if (previous.status === 'conflict')
+    if (previous === 'conflict')
       return { ok: false as const, code: 'EMAIL_SEND_CONFLICT' as const };
-    if (previous.status !== 'absent')
+    if (previous !== 'absent')
       return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
     let assessed: Awaited<ReturnType<typeof assessPlan>>;
     try {
@@ -245,30 +249,19 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     } catch {
       return { ok: false as const, code: 'EMAIL_SEND_POLICY_DENIED' as const };
     }
-    const { assessment, approvalRequired } = assessed;
-    if (approvalRequired && (await deps.hasApproval(content, digest)) !== true)
+    const { assessment } = assessed;
+    // A policy or classifier change cannot turn an already-reviewed proposal into a bypass.
+    const approvalRequired = assessed.approvalRequired || resumedFromReview;
+    if (approvalRequired && (await deps.hasApproval(content, digest, assessment)) !== true)
       return { ok: false as const, code: 'EMAIL_SEND_APPROVAL_REQUIRED' as const };
     const state = await deps.journal.reserve(reservation);
-    if (state.status === 'sent') {
-      return (await deps.authorize(content, sessionId)) === true
-        ? {
-            ok: true as const,
-            status: 'sent' as const,
-            sentReference: {
-              ...state.receipt,
-              mailboxId: content.mailboxId,
-              mailboxRevision: content.mailboxRevision,
-            },
-          }
-        : { ok: false as const, code: 'EMAIL_SEND_ACCESS_DENIED' as const };
+    if (state === 'sent') {
+      return existingSend();
     }
-    if (state.status === 'sent_without_receipt')
+    if (state === 'conflict') return { ok: false as const, code: 'EMAIL_SEND_CONFLICT' as const };
+    if (state === 'pending')
       return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
-    if (state.status === 'conflict')
-      return { ok: false as const, code: 'EMAIL_SEND_CONFLICT' as const };
-    if (state.status === 'pending')
-      return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
-    if (state.status !== 'acquired')
+    if (state !== 'acquired')
       return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
     const release = async (
       code: 'EMAIL_SEND_ACCESS_DENIED' | 'EMAIL_SEND_CANCELLED' | 'EMAIL_SEND_RETRYABLE',
@@ -313,15 +306,24 @@ export function createPrivateEmailSendService(deps: Dependencies) {
         denied = await release('EMAIL_SEND_CANCELLED');
         throw new Error('EMAIL_SEND_CANCELLED');
       }
-      if (
-        (await deps.authorizeAndBegin(
-          reservation,
-          content,
-          approvalRequired,
-          assessment,
-          invocationSnapshot,
-        )) !== true
-      ) {
+      let authorized = false;
+      try {
+        authorized =
+          (await deps.authorizeAndBegin(
+            reservation,
+            content,
+            approvalRequired,
+            assessment,
+            invocationSnapshot,
+          )) === true;
+      } catch (error) {
+        // The authority already cancelled the dispatch reservation after a final recheck failed.
+        if (error instanceof Error && error.message === 'EMAIL_SEND_ACCESS_DENIED') {
+          denied = { ok: false as const, code: 'EMAIL_SEND_ACCESS_DENIED' as const };
+        }
+        throw error;
+      }
+      if (!authorized) {
         denied = await release('EMAIL_SEND_ACCESS_DENIED');
         throw new Error('EMAIL_SEND_ACCESS_DENIED');
       }
@@ -332,6 +334,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       }
       begun = true;
     };
+    let sent: PrivateEmailSentReference | undefined;
     try {
       const result = await deps.send(
         { from: content.envelopeFrom, recipients: [...content.envelopeRecipients] },
@@ -339,27 +342,50 @@ export function createPrivateEmailSendService(deps: Dependencies) {
         { reservation, content, beforeDispatch },
         signal,
       );
-      if (result === 'unknown' || result.status !== 'accepted' || !begun)
+      const archived = typeof result === 'object' && result?.status === 'accepted';
+      if (!begun || (result !== 'accepted' && !archived))
         return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
-      await deps.journal.complete(reservation, result.sentReference);
-      // Return the committed side effect and its verified receipt even if access changes later.
-      return {
-        ok: true as const,
-        status: 'sent' as const,
-        sentReference: {
-          ...result.sentReference,
-          mailboxId: content.mailboxId,
-          mailboxRevision: content.mailboxRevision,
-        },
-      };
+      if (archived) sent = result.sent;
+      await deps.journal.complete(reservation, sent);
     } catch {
       if (denied) return denied;
       if (!callbackUsed)
         return release(signal?.aborted ? 'EMAIL_SEND_CANCELLED' : 'EMAIL_SEND_RETRYABLE');
       return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
     }
+    // An accepted send remains accepted; mailbox coordinates require current access.
+    if (sent) {
+      try {
+        if (!(await deps.authorize(content, sessionId))) sent = undefined;
+      } catch {
+        sent = undefined;
+      }
+    }
+    // The requester must learn a completed side effect even if access changes after dispatch.
+    return {
+      ok: true as const,
+      status: 'sent' as const,
+      ...(assessment.report ? { report: assessment.report } : {}),
+      ...(sent
+        ? {
+            sent: {
+              ...sent,
+              mailboxId: content.mailboxId,
+              mailboxRevision: content.mailboxRevision,
+            },
+          }
+        : {}),
+    };
   };
   return Object.assign(service, {
+    async prepareApprovalDigest(
+      input: unknown,
+      sessionId: string,
+      invocation: unknown,
+      signal?: AbortSignal,
+    ) {
+      return (await buildPlan(input, sessionId, invocation, signal)).digest;
+    },
     /** Native approval and dispatch share operation ID, trusted content, exact MIME and CRS result. */
     async prepareReviewPlan(
       input: unknown,
@@ -367,7 +393,9 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       invocation: unknown,
       signal?: AbortSignal,
     ) {
-      return assessPlan(await buildPlan(input, sessionId, invocation, signal));
+      const plan = await assessPlan(await buildPlan(input, sessionId, invocation, signal));
+      if (signal?.aborted) throw new Error('EMAIL_SEND_CANCELLED');
+      return plan;
     },
   });
 }

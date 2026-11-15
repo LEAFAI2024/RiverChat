@@ -84,6 +84,17 @@ describe('createAgentTriggerEnvelope', () => {
     expect(parsed.event).not.toBe((serialized as { event: object }).event);
   });
 
+  it('parses and detaches trusted envelope metadata', () => {
+    const created = createAgentTriggerEnvelope({
+      ...createFireInput(),
+      metadata: { adapter: 'trusted-test' },
+    });
+    const parsed = parseAgentTriggerEnvelope(JSON.parse(JSON.stringify(created)) as unknown);
+
+    expect(parsed.metadata).toEqual({ adapter: 'trusted-test' });
+    expect(parsed.metadata).not.toBe(created.metadata);
+  });
+
   it('requires a generation fence for steer deliveries', () => {
     const envelope = createAgentTriggerEnvelope({
       ...createFireInput(),
@@ -109,7 +120,6 @@ describe('createAgentTriggerEnvelope', () => {
     const envelope = createAgentTriggerEnvelope({
       ...createFireInput(),
       mode: 'continue',
-      timezone: 'America/New_York',
       target: {
         agentId: 'agent-1',
         conversationId: 'conversation-1',
@@ -118,7 +128,6 @@ describe('createAgentTriggerEnvelope', () => {
     });
 
     expect(envelope.mode).toBe('continue');
-    expect(envelope).toHaveProperty('timezone', 'America/New_York');
     expect(envelope.target).toEqual({
       agentId: 'agent-1',
       conversationId: 'conversation-1',

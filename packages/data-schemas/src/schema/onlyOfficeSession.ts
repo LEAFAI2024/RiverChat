@@ -29,6 +29,8 @@ const onlyOfficeSessionSchema: Schema<IOnlyOfficeSession> = new Schema<IOnlyOffi
         new Schema(
           {
             receiptId: { type: String, required: true, maxlength: 200 },
+            sha256: { type: String, match: /^[a-f0-9]{64}$/ },
+            bytes: { type: Number, min: 1 },
             resultFileId: { type: String, required: true, maxlength: 256 },
           },
           { _id: false },

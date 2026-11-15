@@ -52,9 +52,9 @@ export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
     before: emailSearchDate.optional(),
     includeSourceIdentity: z.literal(true).optional(),
     uid: imapIdentity.optional(),
-    // Bound batch excerpts so a multi-message tool result stays compact.
-    uids: z.array(imapIdentity).min(1).max(10).optional(),
-    bodyMaxBytes: z.number().int().min(1).max(1024).optional(),
+    // Reuse the existing provider page cap and per-message body ceiling.
+    uids: z.array(imapIdentity).min(1).max(50).optional(),
+    bodyMaxBytes: z.number().int().min(1).max(16384).optional(),
     uidValidity: imapIdentity.optional(),
   })
   .strict()
@@ -77,8 +77,8 @@ export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
       !valid ||
       (value.includeSourceIdentity && value.operation !== 'search') ||
       ((value.since || value.before) && value.operation !== 'search') ||
-      ((value.uids || value.bodyMaxBytes !== undefined) && value.operation !== 'read_many') ||
-      (value.uidValidity !== undefined && !['read', 'read_many'].includes(value.operation)) ||
+      ((value.uids || value.bodyMaxBytes !== undefined || value.uidValidity) &&
+        value.operation !== 'read_many') ||
       (value.uids && new Set(value.uids).size !== value.uids.length) ||
       (value.since && value.before && value.since >= value.before)
     )
@@ -91,8 +91,12 @@ const sourceSelectionFields = {
   uid: imapIdentity,
   uidValidity: imapIdentity,
 };
-export const privateEmailSourceSelection: z.ZodType<SourceSelection> =
-  z.strictObject(sourceSelectionFields);
+export const privateEmailSourceSelection: z.ZodType<
+  SourceSelection & { mailboxRevision?: number }
+> = z.strictObject({
+  ...sourceSelectionFields,
+  mailboxRevision: z.number().int().positive().safe().optional(),
+});
 export const privateEmailSourceDetailRequest: z.ZodType<{ handle: string }> = z.strictObject({
   handle: z.string().min(1).max(4096),
 });
@@ -133,19 +137,7 @@ const messageBody = z.strictObject({
     }),
   ),
   attachmentsTruncated: z.boolean(),
-});
-
-const batchMessageBody = z.strictObject({
-  message: z.strictObject({
-    uid: imapIdentity,
-    subject: z.string().max(256),
-    from: z.string().max(256),
-    date: z.string().max(128),
-  }),
-  body: z.string(),
-  bodyTruncated: z.boolean(),
-  bodyUnavailable: z.boolean(),
-  attachmentsOmitted: z.literal(true),
+  attachmentsOmitted: z.boolean().optional(),
 });
 
 type SourceResponse = {
@@ -189,12 +181,12 @@ export const privateEmailResponses: Record<PrivateEmailToolInput['operation'], z
     .object({
       messages: z.array(header),
       truncated: z.boolean(),
-      uidValidity: imapIdentity.optional(),
+      uidValidity: imapIdentity,
     })
     .strict(),
-  read: messageBody.extend({ uidValidity: imapIdentity.optional() }),
+  read: messageBody,
   read_many: z.strictObject({
-    messages: z.array(batchMessageBody).min(1).max(10),
+    messages: z.array(messageBody).min(1).max(50),
     uidValidity: imapIdentity,
   }),
 };

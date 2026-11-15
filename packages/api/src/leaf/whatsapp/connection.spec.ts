@@ -87,6 +87,15 @@ class RegistryFixture implements ConnectionRegistry {
     return row;
   }
 
+  async enableAuthenticated(binding: WhatsAppBinding, authorize: ConnectionAuthorize) {
+    await authorize(this.client);
+    const row = this.rows.get(binding.accountId);
+    if (!row?.registered || !row.authenticated)
+      throw new FoundationError('WHATSAPP_CONNECTION_AUTH_REQUIRED');
+    row.state.desiredRunning = true;
+    return row;
+  }
+
   async disable(binding: WhatsAppBinding, authorize: ConnectionAuthorize) {
     await authorize(this.client);
     const row = this.rows.get(binding.accountId)!;
@@ -1102,6 +1111,45 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     ).rejects.toMatchObject({ code: 'WHATSAPP_CONNECTION_STOPPED' });
     expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
     expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(false);
+  });
+
+  test('resumes an authenticated private receiver without pairing and rejects missing auth', async () => {
+    const row = registry.rows.get(binding.accountId)!;
+    row.authenticated = true;
+    row.state = {
+      accountId: binding.accountId,
+      phase: 'stopped',
+      desiredRunning: false,
+      verifiedConnected: false,
+      lastConnectedAt: new Date().toISOString(),
+    };
+    await connections.resumePrivateReceiving(owner, binding.accountId, check);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      false,
+    );
+    await receiveConnected();
+    await connections.disconnect(owner, binding.accountId, check);
+    expect(registry.rows.get(binding.accountId)!.state).toMatchObject({
+      phase: 'stopped',
+      desiredRunning: false,
+    });
+    await connections.resumePrivateReceiving(owner, binding.accountId, check);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(2);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      false,
+    );
+
+    await connections.disconnect(owner, binding.accountId, check);
+    row.authenticated = false;
+    await expect(
+      connections.resumePrivateReceiving(owner, binding.accountId, check),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_CONNECTION_AUTH_REQUIRED' });
+    expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(false);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(2);
   });
 
   test('company policy resumes only after current background authorization succeeds', async () => {

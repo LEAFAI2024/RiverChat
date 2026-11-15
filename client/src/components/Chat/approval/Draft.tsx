@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button, Checkbox, Textarea } from '@librechat/client';
 import { dataService, DynamicQueryKeys } from 'librechat-data-provider';
+import { parseWhatsAppOutboundPresentation } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
-import type { TranslationKeys } from '~/hooks';
 import {
   whatsappDraft,
   whatsappRecipient,
@@ -13,10 +13,48 @@ import {
 import { useApprovalContext, useResumeSubmit } from '../Messages/Content/ApprovalContext';
 import InteractionPanel from '~/components/InteractionPanel';
 import { useAuthContext, useLocalize } from '~/hooks';
+import WhatsAppCrsStatus from './Crs';
 import WhatsAppMark from './Mark';
 
 function photoReviewKey(actionId: string, toolCallId: string, fileId: string): string {
   return JSON.stringify([actionId, toolCallId, fileId]);
+}
+
+/** Read-only snapshot of the original proposal after its review has ended. */
+export function WhatsAppDraftSnapshot({
+  actionId,
+  toolCallId,
+  args,
+  description,
+  onClose,
+}: {
+  actionId: string;
+  toolCallId: string;
+  args: string | Record<string, unknown> | undefined;
+  description?: string;
+  onClose: () => void;
+}) {
+  const localize = useLocalize();
+  const draft = useMemo(() => whatsappDraft('leaf_company_whatsapp_send', args), [args]);
+  const presentation = useMemo(() => parseWhatsAppOutboundPresentation(description), [description]);
+  return (
+    <InteractionPanel
+      surfaceKey={whatsappSurfaceKey(actionId, [{ tool_call_id: toolCallId }])}
+      compact
+      title={localize('com_ui_whatsapp_review_message')}
+      target={draft ? whatsappRecipient(draft.chatId) : ''}
+      onClose={onClose}
+    >
+      <div className="space-y-3">
+        {presentation && <WhatsAppCrsStatus presentation={presentation} />}
+        {draft ? (
+          <p className="text-text-primary text-sm break-words whitespace-pre-wrap">{draft.text}</p>
+        ) : (
+          <p role="alert">{localize('com_ui_whatsapp_draft_unavailable')}</p>
+        )}
+      </div>
+    </InteractionPanel>
+  );
 }
 
 /** Human review uses the native action envelope; closing never submits a decision. */
@@ -48,6 +86,7 @@ export default function WhatsAppDraft({
           request,
           config: configs.length === 1 ? configs[0] : undefined,
           draft: whatsappDraft(request.name, request.arguments),
+          crs: parseWhatsAppOutboundPresentation(request.description),
         };
       }),
     [action],
@@ -138,6 +177,7 @@ export default function WhatsAppDraft({
     <InteractionPanel
       surfaceKey={whatsappSurfaceKey(action.actionId, action.payload.action_requests)}
       activateOnMount={false}
+      compact
       title={localize('com_ui_whatsapp_review_message')}
       target={
         singleDraft
@@ -147,7 +187,7 @@ export default function WhatsAppDraft({
       onClose={onClose}
     >
       <div className="space-y-3">
-        {reviews.map(({ request, config, draft }) => {
+        {reviews.map(({ request, config, draft, crs }) => {
           const form = getDecisionDraft(action.actionId, request.tool_call_id);
           const photoFileId = draft?.imageFileId;
           const editing = form?.active === 'edit';
@@ -179,11 +219,16 @@ export default function WhatsAppDraft({
                       }
                     />
                   ) : (
-                    <div className="flex items-start gap-2">
-                      <WhatsAppMark />
-                      <p className="text-text-primary max-h-52 overflow-auto text-sm break-words whitespace-pre-wrap">
-                        {draft.text}
+                    <div className="border-border-light bg-surface-secondary rounded-lg border p-3">
+                      <p className="text-text-secondary mb-1 text-xs font-medium">
+                        {localize('com_ui_whatsapp_approval_text')}
                       </p>
+                      <div className="flex items-start gap-2">
+                        <WhatsAppMark />
+                        <p className="text-text-primary max-h-52 overflow-auto text-sm break-words whitespace-pre-wrap">
+                          {draft.text}
+                        </p>
+                      </div>
                     </div>
                   )}
                   {typeof photoFileId === 'string' && (
@@ -226,6 +271,7 @@ export default function WhatsAppDraft({
               ) : (
                 <p role="alert">{localize('com_ui_whatsapp_draft_unavailable')}</p>
               )}
+              {crs && <WhatsAppCrsStatus presentation={crs} />}
               {!config && <p role="alert">{localize('com_ui_approval_unavailable')}</p>}
               {multiple && config?.allowed_decisions.includes('reject') && (
                 <label className="flex items-center gap-2 text-sm">

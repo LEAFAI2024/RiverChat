@@ -1,8 +1,24 @@
+import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { formatDisplayDateTime } from '~/utils/date';
 import WhatsAppReceipt from '../Receipt';
 
-jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+let mockUseActualTranslations = false;
+jest.mock('~/hooks', () => ({
+  useLocalize: () => {
+    const labels = jest.requireActual('~/locales/en/translation.json');
+    return (key: string, values?: Record<string, string | number>) => {
+      if (!mockUseActualTranslations) return key;
+      return String(labels[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_: string, slot: string) =>
+        String(values?.[slot] ?? ''),
+      );
+    };
+  },
+}));
+
+beforeEach(() => {
+  mockUseActualTranslations = false;
+});
 
 test('keeps receipt time out of the ordinary report and formats details in the browser local zone', () => {
   const timestamp = '2026-10-25T11:16:31.286Z';
@@ -50,6 +66,79 @@ test('shows the confirmed text and keeps provider diagnostics closed until reque
   expect(diagnostics).toBeVisible();
   expect(screen.queryByText(/never-display-provider-secret/)).not.toBeInTheDocument();
 });
+
+test('shows the real CRS decision and does not invent a WhatsApp conversation link', () => {
+  mockUseActualTranslations = true;
+  render(
+    <WhatsAppReceipt
+      output={JSON.stringify({
+        status: 'sent',
+        finalText: 'Accepted wording',
+        outbound: {
+          status: 'sent',
+          scoreAvailability: 'available',
+          thresholdAvailability: 'available',
+          linkAvailability: 'unavailable',
+          assessment: {
+            decision: 'auto_execute',
+            reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED',
+            score: 6,
+            threshold: 10,
+          },
+        },
+      })}
+    />,
+  );
+
+  expect(screen.getByText('CRS assessment')).toBeVisible();
+  expect(screen.getByText('Score: 6')).toBeVisible();
+  expect(screen.getByText('Human review threshold: 10')).toBeVisible();
+  expect(
+    screen.getByText('Automatic sending is allowed by the saved Project policy.'),
+  ).toBeVisible();
+  expect(screen.getByText('No authorized WhatsApp conversation link is available.')).toBeVisible();
+  expect(
+    screen.queryByRole('link', { name: 'Open WhatsApp conversation' }),
+  ).not.toBeInTheDocument();
+});
+
+test.each(['sent', 'uncertain'] as const)(
+  'shows the authorized conversation route on a %s result',
+  (status) => {
+    mockUseActualTranslations = true;
+    const chatPath =
+      '/whatsapp?accountId=12345678-1234-4234-a234-123456789012&chatId=123%40s.whatsapp.net&source=chat';
+    render(
+      <MemoryRouter>
+        <WhatsAppReceipt
+          output={JSON.stringify({
+            status,
+            outbound: {
+              status,
+              scoreAvailability: 'available',
+              thresholdAvailability: 'available',
+              linkAvailability: 'available',
+              [status === 'sent' ? 'sentLink' : 'uncertainLink']: chatPath,
+              assessment: {
+                decision: 'requires_approval',
+                reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD',
+                score: 18,
+                threshold: 16,
+              },
+            },
+          })}
+        />
+      </MemoryRouter>,
+    );
+
+    const conversation = screen.getByRole('link', { name: 'Open WhatsApp conversation' });
+    expect(conversation).toHaveAttribute('href', chatPath);
+    expect(screen.getByText('Score: 18')).toBeVisible();
+    expect(screen.getByText('Human review threshold: 16')).toBeVisible();
+    expect(screen.getByText('The score exceeds the saved review threshold.')).toBeVisible();
+    expect(screen.queryByRole('link', { name: 'Open WhatsApp message' })).not.toBeInTheDocument();
+  },
+);
 
 test.each([
   JSON.stringify({ status: 'unknown', approvalStatus: 'approved' }),

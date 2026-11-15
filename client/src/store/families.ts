@@ -18,6 +18,7 @@ import {
   logger,
 } from '~/utils';
 import { useSetConvoContext } from '~/Providers/SetConvoContext';
+import { isIsolatedPane } from '~/hooks/Chat/paneIsolation';
 
 const conversationByIndex = atomFamily<TConversation | null, string | number>({
   key: 'conversationByIndex',
@@ -31,6 +32,8 @@ const conversationByIndex = atomFamily<TConversation | null, string | number>({
           newValue,
           oldValue,
         });
+        // Standalone embedded panes must not overwrite another window's chat preferences.
+        if (isIsolatedPane(index)) return;
         if (newValue?.assistant_id != null && newValue.assistant_id) {
           localStorage.setItem(
             `${LocalStorageKeys.ASST_ID_PREFIX}${index}${newValue.endpoint}`,

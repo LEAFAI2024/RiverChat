@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import type { WhatsAppConnections } from './connection';
 import type { WhatsAppOwner } from './types';
 import { createWhatsAppConnectionRouter } from './connectionHttp';
+import { FoundationError } from '../foundation/types';
 
 const owner: WhatsAppOwner = { tenantId: 'tenant-a', riverUserId: 'holder-a' };
 const accountId = '811f6b55-a90d-4f67-9896-735df46a5440';
@@ -20,6 +21,7 @@ const pairingState = {
 describe('WhatsApp private number pairing routes', () => {
   let canPair: boolean;
   let connect: jest.Mock;
+  let resumePrivateReceiving: jest.Mock;
   let cancelPairingAccount: jest.Mock;
 
   function createApp() {
@@ -28,6 +30,15 @@ describe('WhatsApp private number pairing routes', () => {
       await authorize(client);
       return pairingState;
     });
+    resumePrivateReceiving = jest.fn(async (_owner, _id, authorize) => {
+      await authorize(client);
+      return {
+        accountId,
+        phase: 'connected' as const,
+        desiredRunning: true,
+        verifiedConnected: true,
+      };
+    });
     cancelPairingAccount = jest.fn(async (_owner, _id, authorize) => {
       await authorize(client);
       return { ...pairingState, phase: 'stopped', qrCode: undefined, qrExpiresAt: undefined };
@@ -35,6 +46,7 @@ describe('WhatsApp private number pairing routes', () => {
     const connections = {
       state: jest.fn(async () => pairingState),
       connect,
+      resumePrivateReceiving,
       cancelPairingAccount,
     } as unknown as WhatsAppConnections;
     const router = createWhatsAppConnectionRouter({
@@ -105,5 +117,38 @@ describe('WhatsApp private number pairing routes', () => {
       .send({})
       .expect(200);
     expect(cancelPairingAccount).toHaveBeenCalledTimes(2);
+  });
+
+  test('resumes an existing private connection without pairing permission or QR', async () => {
+    const app = createApp();
+    const response = await request(app)
+      .post(`/accounts/${accountId}/resume`)
+      .set('origin', 'http://localhost')
+      .send({})
+      .expect(200);
+    expect(response.body.connection).toMatchObject({
+      accountId,
+      phase: 'connected',
+      verifiedConnected: true,
+    });
+    expect(response.body.connection).not.toHaveProperty('qrCode');
+    expect(response.body.connection).not.toHaveProperty('qrExpiresAt');
+    expect(resumePrivateReceiving).toHaveBeenCalledTimes(1);
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  test('reports a missing paired session without starting QR pairing', async () => {
+    const app = createApp();
+    resumePrivateReceiving.mockRejectedValueOnce(
+      new FoundationError('WHATSAPP_CONNECTION_AUTH_REQUIRED'),
+    );
+    const response = await request(app)
+      .post(`/accounts/${accountId}/resume`)
+      .set('origin', 'http://localhost')
+      .send({})
+      .expect(409);
+    expect(response.body.error_code).toBe('WHATSAPP_CONNECTION_AUTH_REQUIRED');
+    expect(response.body).not.toHaveProperty('connection.qrCode');
+    expect(connect).not.toHaveBeenCalled();
   });
 });

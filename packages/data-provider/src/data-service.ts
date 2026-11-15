@@ -109,6 +109,13 @@ import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews
 import { whatsappCompanySetupSchema } from './whatsappSetup';
 import * as permissions from './accessPermissions';
 import * as endpoints from './api-endpoints';
+export const getBrowserViewerConfig = (signal?: AbortSignal) =>
+  request.get<{ viewerUrl: string }>(endpoints.browserViewer(), { signal });
+export const exchangeBrowserViewer = (
+  input: { streamId: string; expectedCreatedAt: number },
+  signal?: AbortSignal,
+): Promise<{ viewerToken: string; sessionId: string; expiresAt: string }> =>
+  request.post(endpoints.browserViewer(), input, { signal });
 import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
 import * as qt from './types/queuedTurns';
@@ -2605,6 +2612,7 @@ export function uploadFilexFile(
   file: File,
   relativePath: string,
   signal: AbortSignal,
+  onlyOffice?: { operationId: string; sessionId: string; currentSessionId: string },
 ): Promise<FilexUploadReceipt> {
   const form = new FormData();
   form.append('file[]', file);
@@ -2613,6 +2621,11 @@ export function uploadFilexFile(
   const name = pathSegments[pathSegments.length - 1] || file.name;
   form.append('name[]', name);
   form.append('relativePath[]', normalizedPath);
+  if (onlyOffice) {
+    form.append('onlyOfficeOperationId', onlyOffice.operationId);
+    form.append('onlyOfficeSessionId', onlyOffice.sessionId);
+    form.append('onlyOfficeCurrentSessionId', onlyOffice.currentSessionId);
+  }
   return request.postMultiPart(endpoints.filexUpload(projectId, resourceId), form, { signal });
 }
 export function getFilexFileContent(
@@ -2629,8 +2642,6 @@ export function getFilexFileContent(
 }
 
 export {
-  getSocialMasterRecipients,
-  sendSocialMasterTurn,
   createSocialAgentOpenIMSession,
   fetchSocialAgentHubMessage,
   processSocialAgentHubMessage,

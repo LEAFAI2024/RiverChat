@@ -1,3 +1,4 @@
+import { createSocialFireResultReader } from './socialFireResult';
 import { createHash, randomUUID } from 'node:crypto';
 import { backgroundResultMetadata } from 'librechat-data-provider';
 import type { FilterQuery, Model, Types } from 'mongoose';
@@ -28,24 +29,11 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
-  AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1,
 } from '~/types/triggerDelivery';
-import { createSocialFireResultReader } from './socialFireResult';
 import { createIndexesWithRetry } from '~/utils/retry';
 import logger from '~/config/winston';
 
 const DUPLICATE_KEY = 11000;
-
-function scheduleContinueTimezone(envelope: unknown): string | undefined {
-  if (envelope == null || typeof envelope !== 'object') return undefined;
-  const value = envelope as {
-    mode?: unknown;
-    timezone?: unknown;
-    event?: { source?: { type?: unknown } };
-  };
-  if (value.mode !== 'continue' || value.event?.source?.type !== 'schedule') return undefined;
-  return typeof value.timezone === 'string' ? value.timezone : undefined;
-}
 const LEASE_SKEW_MARGIN_MS = 30_000;
 const SUCCESS_RETENTION_MS = 90 * 24 * 60 * 60_000;
 const MAX_ERROR_CODE_LENGTH = 128;
@@ -1206,8 +1194,7 @@ export function createAgentTriggerDeliveryMethods(
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2 &&
-      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 &&
-      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SCHEDULE_TIMEZONE_V1
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1
     ) {
       throw new TypeError('Agent trigger delivery requires an unsupported worker capability');
     }
@@ -1254,11 +1241,6 @@ export function createAgentTriggerDeliveryMethods(
         throw error;
       }
       if (existing.fingerprint !== input.fingerprint) {
-        throw new AgentTriggerDeliveryConflictError(input.deliveryKey);
-      }
-      const previousTimezone = scheduleContinueTimezone(existing.envelope);
-      const retryTimezone = scheduleContinueTimezone(input.envelope);
-      if (previousTimezone != null && retryTimezone != null && previousTimezone !== retryTimezone) {
         throw new AgentTriggerDeliveryConflictError(input.deliveryKey);
       }
       if (!isStagingDelivery(existing)) {

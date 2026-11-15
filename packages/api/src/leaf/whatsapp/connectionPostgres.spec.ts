@@ -21,6 +21,85 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 
 /** SQL boundary only; real PostgreSQL acceptance remains explicitly opt-in below. */
 describe('managed allocation before external PostgreSQL writes', () => {
+  test('resume enables only an already authenticated registered row', async () => {
+    const pool = new Pool();
+    const receiverPool = new Pool();
+    const client = Object.assign(new Client(), { release: jest.fn() });
+    const binding: WhatsAppBinding = {
+      tenantId: 'synthetic-resume-tenant',
+      riverUserId: 'synthetic-owner',
+      accountId: 'a712083f-03b4-46fd-b98e-8c0bdd468a91',
+      label: 'Personal',
+      storePath: join(tmpdir(), 'a712083f-03b4-46fd-b98e-8c0bdd468a91'),
+      timeZone: 'Asia/Singapore',
+    };
+    jest.spyOn(pool, 'connect').mockImplementation(async () => client);
+    let row:
+      | {
+          tenant_id: string;
+          river_user_id: string;
+          account_id: string;
+          label: string;
+          store_path: string;
+          time_zone: string;
+          registered: boolean;
+          authenticated: boolean;
+          desired_running: boolean;
+          phase: string;
+          lease_active: boolean;
+          last_connected_at: Date;
+        }
+      | undefined;
+    const query = jest.spyOn(client, 'query').mockImplementation(async (sql) => ({
+      command: 'UPDATE',
+      rowCount: 1,
+      oid: 0,
+      fields: [],
+      rows: String(sql).includes('UPDATE leaf_whatsapp.connections SET desired_running=true')
+        ? row
+          ? [row]
+          : []
+        : [],
+    }));
+    const authorize = jest.fn(async (_client: PoolClient) => {});
+    try {
+      const registry = new WhatsAppConnectionRegistry(pool, tmpdir(), receiverPool);
+      await expect(registry.enableAuthenticated(binding, authorize)).rejects.toMatchObject({
+        code: 'WHATSAPP_CONNECTION_AUTH_REQUIRED',
+      });
+      row = {
+        tenant_id: binding.tenantId,
+        river_user_id: binding.riverUserId,
+        account_id: binding.accountId,
+        label: binding.label,
+        store_path: binding.storePath,
+        time_zone: binding.timeZone,
+        registered: true,
+        authenticated: true,
+        desired_running: true,
+        phase: 'stopped',
+        lease_active: false,
+        last_connected_at: new Date(),
+      };
+      await expect(registry.enableAuthenticated(binding, authorize)).resolves.toMatchObject({
+        registered: true,
+        authenticated: true,
+        state: { desiredRunning: true },
+      });
+      const resume = query.mock.calls.find(([sql]) =>
+        String(sql).includes('UPDATE leaf_whatsapp.connections SET desired_running=true'),
+      );
+      expect(resume?.[0]).toEqual(
+        expect.stringMatching(/registered=true AND authenticated=true/),
+      );
+      expect(resume?.[1]).toEqual([binding.tenantId, binding.accountId]);
+      expect(authorize).toHaveBeenCalledTimes(3);
+    } finally {
+      jest.restoreAllMocks();
+      await Promise.all([pool.end(), receiverPool.end()]);
+    }
+  });
+
   test('claim binds the lease token at the third PostgreSQL parameter', async () => {
     const pool = new Pool();
     const receiverPool = new Pool();

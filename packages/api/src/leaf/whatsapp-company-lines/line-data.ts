@@ -216,12 +216,14 @@ async function requireActiveIdentity(
   scope: WhatsAppCompanyLineDataScope,
 ): Promise<void> {
   const identity = await client.query<{ lifecycle: string }>(
-    `SELECT lifecycle FROM leaf_whatsapp_company.identity_generations
-     WHERE tenant_id=$1 AND line_id=$2 AND generation=$3
-       AND lifecycle='active' AND provider_account_reference=$4
-       AND e164_phone_number IS NOT NULL AND verified_at IS NOT NULL
-       AND verified_by_user_id IS NOT NULL AND verification_reference IS NOT NULL
-     FOR UPDATE`,
+    `SELECT identity.lifecycle FROM leaf_whatsapp_company.identity_generations identity
+     JOIN leaf_whatsapp_company.lines line USING (tenant_id,line_id)
+     WHERE identity.tenant_id=$1 AND identity.line_id=$2 AND identity.generation=$3
+       AND identity.lifecycle='active' AND identity.provider_account_reference=$4
+       AND identity.e164_phone_number IS NOT NULL AND identity.verified_at IS NOT NULL
+       AND identity.verified_by_user_id IS NOT NULL AND identity.verification_reference IS NOT NULL
+       AND line.number_type='company'
+     FOR UPDATE OF line,identity`,
     [scope.tenantId, scope.lineId, scope.identityGeneration, scope.providerAccountReference],
   );
   if (identity.rows.length !== 1) throw new WhatsAppCompanyLineError('LINE_IDENTITY_NOT_VERIFIED');

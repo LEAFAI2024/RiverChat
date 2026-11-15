@@ -3,10 +3,10 @@ import type { RoundcubeReadSession } from './readTransport';
 import type { PrivateEmailProviderInput } from './input';
 import type { RoundcubeIdentity } from './identity';
 import type { FileSnapshot } from './draftFiles';
+import { buildPrivateDraftMime, PRIVATE_DRAFT_MIME_MAX_BYTES } from './draftMime';
 import { createRoundcubeIdentityTransport } from './identityTransport';
 import { verifyRoundcubeIdentity } from './identity';
 import { createRoundcubeCookieJar } from './cookie';
-import { buildPrivateDraftMime } from './draftMime';
 import { loginRoundcube } from './login';
 
 type Connection = {
@@ -54,6 +54,73 @@ export function createRoundcubePrivateReadProvider(deps: Dependencies) {
     } finally {
       await jar.clearCookies();
     }
+  };
+}
+
+type DraftSourceDependencies = Omit<Dependencies, 'readSession'> & {
+  readSession: (session: RoundcubeReadSession) => Promise<Buffer>;
+  /** Host must freshly recheck actor, Project and mailbox at each boundary. */
+  authorize: () => Promise<boolean>;
+};
+
+/** Binds the source read to the mailbox's verified provider identity and isolated cookie jar. */
+export function createRoundcubePrivateDraftSourceProvider(deps: DraftSourceDependencies) {
+  const requestIdentity = createRoundcubeIdentityTransport(deps);
+  return async (connection: Connection): Promise<Buffer> => {
+    const expected = Object.freeze({ ...connection.identity });
+    const authMode = connection.authMode;
+    const secret = connection.secret;
+    const emailAddress = connection.emailAddress;
+    const assertTarget = () => {
+      const current = connection.identity;
+      if (
+        !current ||
+        connection.authMode !== authMode ||
+        connection.secret !== secret ||
+        connection.emailAddress !== emailAddress ||
+        current.username !== expected.username ||
+        current.storageHost !== expected.storageHost ||
+        current.storagePort !== expected.storagePort ||
+        current.storageSecurity !== expected.storageSecurity
+      )
+        throw new Error('EMAIL_DRAFT_IDENTITY_CHANGED');
+    };
+    if (authMode !== 'password') throw new Error('EMAIL_AUTH_MODE_UNSUPPORTED');
+    if ((await deps.authorize()) !== true) throw new Error('EMAIL_ACCESS_DENIED');
+    assertTarget();
+    const jar = createRoundcubeCookieJar(deps.baseUrl);
+    let snapshot: Buffer;
+    try {
+      const verifyIdentity = async () => {
+        assertTarget();
+        await verifyRoundcubeIdentity(expected, {
+          ...jar,
+          requestIdentity,
+          maxAttempts: deps.maxIdentityAttempts,
+        });
+        assertTarget();
+      };
+      await loginRoundcube(
+        { username: expected.username, secret },
+        { ...deps, jar, verifyIdentity },
+      );
+      if ((await deps.authorize()) !== true) throw new Error('EMAIL_ACCESS_DENIED');
+      assertTarget();
+      const mime = await deps.readSession({ ...jar, verifyIdentity });
+      assertTarget();
+      if (!Buffer.isBuffer(mime) || mime.length === 0 || mime.length > PRIVATE_DRAFT_MIME_MAX_BYTES)
+        throw new Error('EMAIL_DRAFT_READ_UNAVAILABLE');
+      snapshot = Buffer.from(mime);
+      await verifyIdentity();
+      if ((await deps.authorize()) !== true) throw new Error('EMAIL_ACCESS_DENIED');
+      assertTarget();
+    } finally {
+      await jar.clearCookies();
+    }
+    assertTarget();
+    if ((await deps.authorize()) !== true) throw new Error('EMAIL_ACCESS_DENIED');
+    assertTarget();
+    return snapshot;
   };
 }
 

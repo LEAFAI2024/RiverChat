@@ -57,9 +57,12 @@ it('uses the verified tenant for a legacy LEAF account without a native tenant f
     provider: principal.provider,
     idOnTheSource: principal.idOnTheSource,
   });
+  const nativeUser = Object.freeze(req.user);
   await expect(
     createLeafPrivateEmailActorResolver({ context: async () => verified })(req),
   ).resolves.toMatchObject({ userId: 'native-user', tenantId: 'tenant-a' });
+  expect(req.user).toBe(nativeUser);
+  expect(req.user).not.toHaveProperty('tenantId');
 });
 
 it('denies missing sessions and non-LEAF principals', async () => {

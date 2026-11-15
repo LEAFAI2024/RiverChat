@@ -30,6 +30,8 @@ export interface GenerationJobMetadata {
   userMessage?: Agents.UserMessageMeta;
   /** Response message ID for tracking */
   responseMessageId?: string;
+  /** Server-created Capability Hub identity for this generation and its resumes. */
+  capabilityHubRunId?: string;
   /** Whether this generation replaces an existing assistant branch. */
   isRegenerate?: boolean;
   /** Whether this generation is a manual context compaction; the abort paths
@@ -62,8 +64,6 @@ export interface GenerationJobMetadata {
   agentEventDeliveryKey?: string;
   /** Server-only marker set after a WhatsApp action plan is durably queued. */
   whatsAppActionRun?: true;
-  /** Prevents an ordinary turn from replacing an active, admitted Social continuation. */
-  socialHubContinuation?: true;
   /** Original actor invocation when the current mailbox delivery is an internal completion. */
   agentEventInvocationKey?: string;
   /** Original actor invocation generation retained across completion HITL resumes. */

@@ -3,7 +3,31 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Workspace from './Workspace';
 
-jest.mock('./View', () => () => <div>{'calendar-view'}</div>);
+jest.mock(
+  './View',
+  () =>
+    ({
+      onSelectEvent,
+      onMoveEvent,
+    }: {
+      onSelectEvent: (id: string) => void;
+      onMoveEvent: (id: string, value: { start: Date; end: Date }) => void;
+    }) => (
+      <div>
+        <button onClick={() => onSelectEvent('event-1')}>calendar-view</button>
+        <button
+          onClick={() =>
+            onMoveEvent('event-1', {
+              start: new Date('2026-11-09T03:00:00Z'),
+              end: new Date('2026-11-09T04:00:00Z'),
+            })
+          }
+        >
+          move-event
+        </button>
+      </div>
+    ),
+);
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: { id: 'owner' } }),
   useLocalize: () => (key: string) => key,
@@ -247,4 +271,69 @@ it('keeps entered text visible if a retried creation conflicts', async () => {
   fireEvent.click(screen.getByText('com_ui_calendar_save'));
   await screen.findByText('com_ui_calendar_create_conflict');
   expect(screen.getByLabelText('com_ui_calendar_event_title')).toHaveValue('Meeting');
+});
+
+it('opens a selected calendar event in the side editor', async () => {
+  jest.spyOn(dataService, 'getCalendarEvents').mockResolvedValue({
+    events: [
+      {
+        id: 'event-1',
+        revision: 0,
+        title: 'Meeting',
+        start: '2026-11-09T01:00:00Z',
+        end: '2026-11-09T02:00:00Z',
+        timezone: 'Asia/Singapore',
+        allDay: false,
+      },
+    ],
+  });
+  renderCalendar();
+  fireEvent.click(await screen.findByText('calendar-view'));
+  const panel = screen.getByRole('complementary', { name: 'com_ui_calendar_events' });
+  expect(panel).toContainElement(screen.getByLabelText('com_ui_calendar_event_title'));
+  expect(screen.getByLabelText('com_ui_calendar_event_title')).toHaveValue('Meeting');
+});
+
+it('persists a moved event with its current revision', async () => {
+  const event = {
+    id: 'event-1',
+    revision: 2,
+    title: 'Meeting',
+    start: '2026-11-09T01:00:00Z',
+    end: '2026-11-09T02:00:00Z',
+    timezone: 'Asia/Singapore',
+    allDay: false,
+  };
+  jest.spyOn(dataService, 'getCalendarEvents').mockResolvedValue({ events: [event] });
+  const update = jest.spyOn(dataService, 'updateCalendarEvent').mockResolvedValue(event);
+  renderCalendar();
+  fireEvent.click(await screen.findByText('move-event'));
+  await waitFor(() =>
+    expect(update).toHaveBeenCalledWith(
+      'event-1',
+      2,
+      expect.objectContaining({
+        start: '2026-11-09T03:00:00.000Z',
+        end: '2026-11-09T04:00:00.000Z',
+        title: 'Meeting',
+      }),
+    ),
+  );
+});
+
+it('reports a failed move without claiming it saved', async () => {
+  const event = {
+    id: 'event-1',
+    revision: 2,
+    title: 'Meeting',
+    start: '2026-11-09T01:00:00Z',
+    end: '2026-11-09T02:00:00Z',
+    timezone: 'Asia/Singapore',
+    allDay: false,
+  };
+  jest.spyOn(dataService, 'getCalendarEvents').mockResolvedValue({ events: [event] });
+  jest.spyOn(dataService, 'updateCalendarEvent').mockRejectedValue(new Error('offline'));
+  renderCalendar();
+  fireEvent.click(await screen.findByText('move-event'));
+  expect(await screen.findByText('com_ui_calendar_save_failed')).toBeInTheDocument();
 });

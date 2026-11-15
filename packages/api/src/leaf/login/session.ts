@@ -2,7 +2,6 @@ import type { TenantContext } from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type { NativeLeafUser } from './provision';
 import type { LeafHttpOptions } from './http';
-import { getAdmittedSocialContinuationClaim, getSocialContinuationClaim } from '../../crypto/jwt';
 import { FoundationError } from '../foundation/types';
 import { LEAF_SESSION_COOKIE } from './http';
 
@@ -87,34 +86,13 @@ export async function prepareLeafRequestSession(
     readNativeTenant: () => string | undefined;
   },
 ): Promise<string | undefined> {
-  const triggerRequest = req as Request & { _isAgentTrigger?: boolean };
-  const admittedSocial = getAdmittedSocialContinuationClaim(triggerRequest);
-  const social = getSocialContinuationClaim(triggerRequest);
-  if (admittedSocial && !social) throw new FoundationError('SESSION_INVALID');
-  if (
-    (admittedSocial || social) &&
-    (req.cookies?.[LEAF_SESSION_COOKIE] !== undefined || sessions.has(req))
-  ) {
-    throw new FoundationError('SESSION_INVALID');
-  }
   if (req.cookies?.[LEAF_SESSION_COOKIE] !== undefined || sessions.has(req)) {
     return getLeafRequestSessionId(req);
   }
-  const user = req.user as { id?: string } | undefined;
-  const isSocial =
-    social != null &&
-    (!admittedSocial ||
-      (admittedSocial.userId === social.userId &&
-        admittedSocial.agentId === social.agentId &&
-        admittedSocial.deliveryKey === social.deliveryKey &&
-        admittedSocial.claimToken === social.claimToken)) &&
-    social.userId === user?.id &&
-    social.agentId === req.body?.agent_id &&
-    social.deliveryKey === req.body?.clientRequestId;
   if (
     !('_isAgentTrigger' in req) ||
     req._isAgentTrigger !== true ||
-    (!isSocial && req.body?.agentContinuationAdmission?.source !== 'agent-queued-turn')
+    req.body?.agentContinuationAdmission?.source !== 'agent-queued-turn'
   ) {
     return undefined;
   }
@@ -126,9 +104,6 @@ export async function prepareLeafRequestSession(
   const clientRequestId: unknown = body?.clientRequestId;
   const admission: unknown = body?.agentContinuationAdmission;
   const admissionIdentity = JSON.stringify(admission);
-  const authorization = req.headers?.authorization;
-  const text = body?.text;
-  const parent = body?.parentMessageId;
   const unchanged = () =>
     principalUnchanged() &&
     authority.readNativeTenant() === tenantId &&
@@ -138,14 +113,8 @@ export async function prepareLeafRequestSession(
     req.body?.conversationId === conversationId &&
     req.body?.agent_id === agentId &&
     req.body?.clientRequestId === clientRequestId &&
-    getAdmittedSocialContinuationClaim(triggerRequest) === admittedSocial &&
     req.body?.agentContinuationAdmission === admission &&
-    JSON.stringify(req.body?.agentContinuationAdmission) === admissionIdentity &&
-    (!isSocial ||
-      (req.headers?.authorization === authorization &&
-        req.body?.text === text &&
-        req.body?.parentMessageId === parent &&
-        getSocialContinuationClaim(triggerRequest)?.claimToken === social.claimToken));
+    JSON.stringify(req.body?.agentContinuationAdmission) === admissionIdentity;
   const sessionId = await resolve();
   if (sessionId === undefined) return undefined;
   if (!unchanged() || !/^[a-f0-9]{64}$/.test(sessionId)) {

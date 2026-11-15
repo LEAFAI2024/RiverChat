@@ -78,11 +78,10 @@ function setup(enabled = true) {
     return Response.json({ success: false }, { status: 404 });
   });
   const handlers = createFilexUploadHandlers({
-    withTenantContext: jest.fn(),
+    resolvePrincipal: async () => ({ tenantId: 'tenant', riverUserId: 'employee' }),
     getConfig: async () => config,
     getSecret: (key) => (key === 'FILEX_UPLOAD' ? 'private-upload' : 'private-read'),
-    resolvePrincipal: async () => ({ tenantId: 'tenant', riverUserId: 'employee' }),
-    getRoleByName: async (_req, _role) => ({
+    getRoleByName: async () => ({
       permissions: {
         [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.USE]: true, [Permissions.READ]: true },
       },
@@ -96,11 +95,12 @@ function setup(enabled = true) {
   const app = express();
   app.use((req, _res, next) => {
     Object.assign(req, {
-      user: { id: 'employee', _id: 'employee', tenantId: 'tenant', role: 'USER' },
+      user: { id: 'employee', _id: 'employee', tenantId: 'native-tenant', role: 'USER' },
     });
     next();
   });
   app.post('/upload', handlers.multipart);
+  app.post(/^\/native\/([1-9]\d*)\/api\/files\/manager$/, handlers.native);
   app.get('/upload-capability', handlers.capability);
   const send = (name = 'evidence.txt', resourceId = 'hillcrest:1', projectId = '764') =>
     request(app)
@@ -135,6 +135,36 @@ function setup(enabled = true) {
     },
   };
 }
+
+it('accepts native multipart in the authorized root and verifies its contents', async () => {
+  const t = setup();
+  const response = await request(t.app)
+    .post('/native/764/api/files/manager?resourceId=hillcrest%3A1&action=upload')
+    .field('path', 'Documents://764')
+    .field('name[]', 'evidence.txt')
+    .attach('file[]', Buffer.from('abc'), 'evidence.txt');
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({
+    dirname: 'Documents://764',
+    files: [{ path: 'Documents://764/evidence.txt' }],
+  });
+  expect(
+    t.provider.mock.calls.some(([url]) => urlOf(url).searchParams.get('action') === 'preview'),
+  ).toBe(true);
+});
+
+it('rejects native upload outside its authorized root', async () => {
+  const t = setup();
+  const response = await request(t.app)
+    .post('/native/764/api/files/manager?resourceId=hillcrest%3A1&action=upload')
+    .field('path', 'Documents://315')
+    .field('name[]', 'evidence.txt')
+    .attach('file[]', Buffer.from('abc'), 'evidence.txt');
+  expect(response.status).toBe(403);
+  expect(
+    t.provider.mock.calls.some(([url]) => urlOf(url).searchParams.get('action') === 'upload'),
+  ).toBe(false);
+});
 
 it('refuses disabled upload before buffering or contacting FileX', async () => {
   const t = setup(false);
@@ -199,8 +229,8 @@ it('completes an Office FileX save operation only after the uploaded bytes are r
   const sha256 = createHash('sha256').update('abc').digest('hex');
   const evidence = {
     userId: 'employee',
-    tenantId: 'tenant',
-    accessScopeId: 'tenant',
+    tenantId: 'native-tenant',
+    accessScopeId: 'native-tenant',
     filexProjectId: '764',
     filexResourceId: 'hillcrest:1',
     sessionId,
@@ -215,21 +245,24 @@ it('completes an Office FileX save operation only after the uploaded bytes are r
   expect(t.getOfficeSaveOperation).toHaveBeenCalledWith(evidence);
   expect(t.completeOfficeSaveOperation).toHaveBeenCalledWith(evidence);
 });
-it('recovers an ambiguous Office upload when FileX already has the exact destination bytes', async () => {
-  const t = setup();
-  t.status(409);
-  t.storedPath('Documents://764/Documents/report (Edited).xlsx');
-  const response = await t
-    .send('report (Edited).xlsx')
-    .field('relativePath[]', 'Documents/report (Edited).xlsx')
-    .field('onlyOfficeOperationId', 'c4464327-c810-4e52-a24c-bf6819e485ce')
-    .field('onlyOfficeSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd')
-    .field('onlyOfficeCurrentSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd');
+it.each([409, 412])(
+  'recovers an ambiguous Office upload on %s only when destination bytes match',
+  async (status) => {
+    const t = setup();
+    t.status(status);
+    t.storedPath('Documents://764/Documents/report (Edited).xlsx');
+    const response = await t
+      .send('report (Edited).xlsx')
+      .field('relativePath[]', 'Documents/report (Edited).xlsx')
+      .field('onlyOfficeOperationId', 'c4464327-c810-4e52-a24c-bf6819e485ce')
+      .field('onlyOfficeSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd')
+      .field('onlyOfficeCurrentSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd');
 
-  expect(response.status).toBe(200);
-  expect(response.body.path).toBe('Documents/report (Edited).xlsx');
-  expect(t.completeOfficeSaveOperation).toHaveBeenCalledTimes(1);
-});
+    expect(response.status).toBe(200);
+    expect(response.body.path).toBe('Documents/report (Edited).xlsx');
+    expect(t.completeOfficeSaveOperation).toHaveBeenCalledTimes(1);
+  },
+);
 it('verifies matching saved bytes when FileX omits the listing entry type', async () => {
   const t = setup();
   t.status(409);
@@ -245,22 +278,25 @@ it('verifies matching saved bytes when FileX omits the listing entry type', asyn
   expect(response.status).toBe(200);
   expect(t.completeOfficeSaveOperation).toHaveBeenCalledTimes(1);
 });
-it('does not complete an ambiguous Office upload when the existing destination differs', async () => {
-  const t = setup();
-  t.status(409);
-  t.storedPath('Documents://764/Documents/report (Edited).xlsx');
-  t.written('different bytes');
-  const response = await t
-    .send('report (Edited).xlsx')
-    .field('relativePath[]', 'Documents/report (Edited).xlsx')
-    .field('onlyOfficeOperationId', 'c4464327-c810-4e52-a24c-bf6819e485ce')
-    .field('onlyOfficeSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd')
-    .field('onlyOfficeCurrentSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd');
+it.each([409, 412])(
+  'does not complete an ambiguous Office upload on %s when the destination differs',
+  async (status) => {
+    const t = setup();
+    t.status(status);
+    t.storedPath('Documents://764/Documents/report (Edited).xlsx');
+    t.written('different bytes');
+    const response = await t
+      .send('report (Edited).xlsx')
+      .field('relativePath[]', 'Documents/report (Edited).xlsx')
+      .field('onlyOfficeOperationId', 'c4464327-c810-4e52-a24c-bf6819e485ce')
+      .field('onlyOfficeSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd')
+      .field('onlyOfficeCurrentSessionId', 'c4464327-c810-4e52-a24c-bf6819e485cd');
 
-  expect(response.status).toBe(409);
-  expect(response.body.error_code).toBe('FILEX_UPLOAD_UNCONFIRMED');
-  expect(t.completeOfficeSaveOperation).not.toHaveBeenCalled();
-});
+    expect(response.status).toBe(status);
+    expect(response.body.error_code).toBe('FILEX_UPLOAD_UNCONFIRMED');
+    expect(t.completeOfficeSaveOperation).not.toHaveBeenCalled();
+  },
+);
 it('refuses an Office upload without a matching durable pending operation', async () => {
   const t = setup();
   t.getOfficeSaveOperation.mockResolvedValueOnce(null);

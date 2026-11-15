@@ -27,6 +27,9 @@ type Snapshot = {
 type ResolvedSnapshot =
   | { ok: true; snapshot: Snapshot; sourceId: string; sourceRevision: string }
   | AttachmentFailure;
+export type PrivateEmailChatResolution =
+  | { ok: true; attachments: { ok: true; sourceId: string; content: Snapshot['content'] }[] }
+  | AttachmentFailure;
 type Dependencies = {
   key: Buffer;
   read: ReturnType<typeof createPrivateEmailService>;
@@ -177,7 +180,10 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
       };
     },
     /** Re-read and independently reconstruct the provider-backed source identity for Memory. */
-    async readForMemory(actor: PrivateEmailActor, source: PrivateEmailSource) {
+    async readForMemory(
+      actor: PrivateEmailActor,
+      source: PrivateEmailSource,
+    ): Promise<{ source: PrivateEmailSource; data: Snapshot['data'] }> {
       if (
         actor.surface !== 'ai' ||
         source.tenantId !== actor.tenantId ||
@@ -204,13 +210,22 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
       return { source: current.source, data: current.data };
     },
 
-    async issue(actor: PrivateEmailActor, mailboxId: string, selection: unknown) {
+    async issue(
+      actor: PrivateEmailActor,
+      mailboxId: string,
+      selection: unknown,
+    ): Promise<
+      | Awaited<ReturnType<ReturnType<typeof createPrivateEmailSourceReferences>['issue']>>
+      | AttachmentFailure
+    > {
       if (actor.surface !== 'human') return denied;
       const parsed = privateEmailSourceSelection.safeParse(selection);
       if (!parsed.success) return invalid;
-      const { folder, uid, uidValidity } = parsed.data;
+      const { folder, uid, uidValidity, mailboxRevision } = parsed.data;
       const current = await snapshot(actor, mailboxId, folder, uid, uidValidity);
       if ('ok' in current) return current;
+      if (mailboxRevision !== undefined && current.source.mailboxRevision !== mailboxRevision)
+        return stale;
       const refs = createPrivateEmailSourceReferences({
         key: deps.key,
         maxHandleBytes,
@@ -231,12 +246,13 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
       actor: PrivateEmailActor,
       handles: unknown,
       guard: {
+        mailboxId: string;
         /** Check the resolved chat and revalidate private scope and USE+READ. */
         canAttach: (actor: PrivateEmailActor) => Promise<boolean>;
         /** Persist private protection and verify Memory exclusion before model input. */
         protectConversation: (actor: PrivateEmailActor) => Promise<boolean>;
       },
-    ) {
+    ): Promise<PrivateEmailChatResolution> {
       if (
         !Array.isArray(handles) ||
         handles.length === 0 ||
@@ -260,6 +276,9 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
         return invalid;
       }
       if (
+        typeof guard.mailboxId !== 'string' ||
+        !guard.mailboxId.trim() ||
+        guard.mailboxId.trim() !== guard.mailboxId ||
         actor.surface !== 'ai' ||
         (actor.projectId !== null &&
           (typeof actor.projectId !== 'string' ||
@@ -275,7 +294,7 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
 
       const results = await Promise.all(
         handles.map(async (handle: string) => {
-          const result = await resolveSnapshot(actor, handle);
+          const result = await resolveSnapshot(actor, handle, guard.mailboxId);
           if (!result.ok) return result;
           return { ok: true as const, sourceId: result.sourceId, content: result.snapshot.content };
         }),

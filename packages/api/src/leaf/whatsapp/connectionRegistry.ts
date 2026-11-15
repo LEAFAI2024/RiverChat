@@ -288,6 +288,19 @@ export class WhatsAppConnectionRegistry {
     });
   }
 
+  async enableAuthenticated(binding: WhatsAppBinding, authorize: ConnectionAuthorize): Promise<ConnectionRecord> {
+    return this.write(authorize, async (client) => {
+      const result = await client.query<ConnectionRow>(
+        `UPDATE leaf_whatsapp.connections SET desired_running=true,qr_code=NULL,qr_expires_at=NULL,error_code=NULL
+        WHERE tenant_id=$1 AND account_id=$2 AND registered=true AND authenticated=true
+        RETURNING ${columns}`,
+        accountScope(binding),
+      );
+      if (!result.rows[0]) throw new FoundationError('WHATSAPP_CONNECTION_AUTH_REQUIRED');
+      return record(result.rows[0]);
+    });
+  }
+
   async disable(binding: WhatsAppBinding, authorize: ConnectionAuthorize): Promise<void> {
     await this.write(authorize, async (client) => {
       await client.query(

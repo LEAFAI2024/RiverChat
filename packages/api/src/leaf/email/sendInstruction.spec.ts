@@ -1,4 +1,9 @@
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
+import {
+  bindActionApprovalDecisionRecorder,
+  bindConsumedActionApprovals,
+  privateEmailSendActionToolName,
+} from '../../actionGovernance/approval';
 import { bindActionPersistence, bindActionTurn } from '../../actionGovernance/turn';
 import { createPrivateEmailSendInstructionResolver } from './sendInstruction';
 import { parsePrivateEmailSendContent } from './sendApproval';
@@ -38,6 +43,86 @@ const persisted = {
     isCreatedByUser: true,
   },
 };
+
+it('uses the same owned instruction after native approval resumes its exact generation', async () => {
+  const response = {};
+  const run = {
+    userId: identity.userId,
+    conversationId: identity.conversationId,
+    assistantMessageId: identity.assistantMessageId,
+    tenantId: content.tenantId,
+    generationTenantId: content.tenantId,
+    runEpoch: 123,
+    providerExecutionId: 'provider-execution',
+  };
+  const job = {
+    streamId: run.conversationId,
+    status: 'running',
+    abortController: new AbortController(),
+    createdAt: run.runEpoch,
+    metadata: {
+      userId: run.userId,
+      conversationId: run.conversationId,
+      tenantId: run.tenantId,
+      responseMessageId: run.assistantMessageId,
+      userMessage: { messageId: identity.instructionMessageId },
+    },
+  };
+  bindActionApprovalDecisionRecorder(response, privateEmailSendActionToolName, async () => {});
+  await bindConsumedActionApprovals(
+    response,
+    {
+      ...run,
+      claimWon: true,
+      pendingAction: {
+        actionId: 'action-1',
+        streamId: run.conversationId,
+        conversationId: run.conversationId,
+        responseMessageId: run.assistantMessageId,
+        createdAt: 124,
+        payload: {
+          type: 'tool_approval',
+          action_requests: [
+            { tool_call_id: 'call-1', name: privateEmailSendActionToolName, arguments: {} },
+          ],
+          review_configs: [
+            {
+              action_name: privateEmailSendActionToolName,
+              tool_call_id: 'call-1',
+              allowed_decisions: ['approve', 'reject'],
+            },
+          ],
+        },
+      },
+      decisions: { 'call-1': { type: 'approve' } },
+    },
+    async () => ({
+      ...run,
+      streamId: job.streamId,
+      createdAt: job.createdAt,
+      lastActiveAt: 125,
+      status: job.status,
+      responseMessageId: run.assistantMessageId,
+    }),
+  );
+  const getJob = jest.fn().mockResolvedValue(job);
+  const read = jest.fn().mockResolvedValue({
+    ok: true,
+    instruction: { messageId: identity.instructionMessageId },
+    nativeScope: { kind: 'tenant', tenantId: content.tenantId },
+  });
+  const resolve = createPrivateEmailSendInstructionResolver({
+    response,
+    userId: identity.userId,
+    nativeTenantId: content.tenantId,
+    generation: { getJob },
+    sources: { resolveOwnedNativeUserInstruction: read },
+  });
+  await expect(resolve(invocation, content)).resolves.toBe(identity.instructionMessageId);
+  getJob.mockResolvedValueOnce({ ...job, createdAt: 999 });
+  await expect(resolve(invocation, content)).rejects.toThrow('EMAIL_SEND_INSTRUCTION_INVALID');
+  expect(read).toHaveBeenCalledTimes(1);
+});
 
 it('resolves the exact persisted owned instruction from the response and source reader', async () => {
   const response = {};

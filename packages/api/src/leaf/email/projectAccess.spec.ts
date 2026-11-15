@@ -243,3 +243,30 @@ it('includes source detail in the same Project grant and still rejects a differe
     ).status,
   ).toBe(403);
 });
+
+it.each([
+  '/email/private/drafts/preview',
+  '/email/private/drafts/manual/receipts',
+  '/email/private/drafts/manual/review',
+  '/email/private/drafts/manual/send',
+])('limits the private draft route %s to the configured user and Project', async (path) => {
+  const { app, verifyUserGroupAccess } = fixture();
+  await request(app).post(path).set('x-fixture-user', '42').expect(204);
+  expect(verifyUserGroupAccess).toHaveBeenCalledTimes(1);
+  await request(app).post(path).set('x-fixture-user', '43').expect(403);
+  verifyUserGroupAccess.mockResolvedValueOnce(false);
+  await request(app).post(path).set('x-fixture-user', '42').expect(403);
+});
+
+it.each(['get', 'patch'] as const)(
+  'limits %s review mode to the pilot owner and active Project',
+  async (method) => {
+    const { app, verifyUserGroupAccess } = fixture();
+    const path = `/email/private/mailboxes/${'a'.repeat(24)}/review-mode`;
+    await request(app)[method](path).set('x-fixture-user', '42').expect(204);
+    await request(app)[method](path).set('x-fixture-user', '43').expect(403);
+    verifyUserGroupAccess.mockResolvedValueOnce(false);
+    await request(app)[method](path).set('x-fixture-user', '42').expect(403);
+    expect(verifyUserGroupAccess).toHaveBeenCalledTimes(2);
+  },
+);

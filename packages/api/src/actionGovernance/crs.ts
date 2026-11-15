@@ -36,6 +36,8 @@ export function assessCrsAction(input: {
   scopes: CrsPolicyScope[];
   policies: ActionPolicy[];
   mandatoryApproval?: boolean;
+  /** A user may require review in addition to the project policy. */
+  userRequiresReview?: boolean;
 }): CrsAssessment {
   if (
     input.scopes.some((scope) => !scope.scopeId.trim()) ||
@@ -68,7 +70,12 @@ export function assessCrsAction(input: {
     return { decision: 'unscorable', reasonCode: 'CRS_SCORE_REQUIRED', threshold, policyVersions };
   }
   if (!crsFactorsSchema.safeParse(input.factors).success)
-    return { decision: 'unscorable', reasonCode: 'CRS_FACTORS_INVALID', threshold, policyVersions };
+    return {
+      decision: 'unscorable',
+      reasonCode: 'CRS_FACTORS_INVALID',
+      threshold,
+      policyVersions,
+    };
 
   const financialWeight = Math.max(...selectedPolicies.map((policy) => policy.financialWeight));
   const amountPoints = {
@@ -96,7 +103,7 @@ export function assessCrsAction(input: {
       Math.max(...selectedPolicies.map((policy) => policy.factorWeights.legalReputation));
 
   if (!Number.isSafeInteger(score)) {
-    return { decision: 'unscorable', reasonCode: 'CRS_SCORE_OVERFLOW', policyVersions };
+    return { decision: 'unscorable', reasonCode: 'CRS_SCORE_OVERFLOW', threshold, policyVersions };
   }
 
   if (input.mandatoryApproval || selectedPolicies.some((policy) => policy.mandatoryApproval)) {
@@ -133,6 +140,16 @@ export function assessCrsAction(input: {
     return {
       decision: 'requires_approval',
       reasonCode: 'CRS_AUTOMATION_DISABLED',
+      score,
+      threshold,
+      breakdown: input.factors,
+      policyVersions,
+    };
+  }
+  if (input.userRequiresReview) {
+    return {
+      decision: 'requires_approval',
+      reasonCode: 'CRS_USER_REVIEW_SELECTED',
       score,
       threshold,
       breakdown: input.factors,

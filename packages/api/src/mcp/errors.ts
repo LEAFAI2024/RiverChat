@@ -10,11 +10,13 @@ import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamable
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { OboTokenResolutionError } from './oauth/obo';
 import { isOwnedAbortError } from '~/utils/errors';
+import { CapabilityHubError } from './capabilityHub';
 
 /** These outcomes must reach the owning run instead of hiding a tool during discovery. */
 export function isMCPInitializationError(error: unknown, signal?: AbortSignal): boolean {
   return (
     isOwnedAbortError(error, signal) ||
+    error instanceof CapabilityHubError ||
     error instanceof ScheduledMCPBearerError ||
     error instanceof MCPAuthenticationRejectedError ||
     error instanceof MCPAuthenticationRefreshError ||

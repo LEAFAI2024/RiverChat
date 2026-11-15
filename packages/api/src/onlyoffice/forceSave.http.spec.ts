@@ -38,6 +38,7 @@ function setup(
         enabled: true,
         documentServerUrl: 'http://docs.test',
         riverChatUrl: 'http://app.test',
+        browserRiverChatUrl: 'http://app.test',
         maxFileBytes: 1024,
         sessionTtlSeconds: 900,
       },
@@ -46,14 +47,6 @@ function setup(
   });
   app.use(
     createOnlyOfficeRouter({
-      ...{
-        createFilexSession: jest.fn(async () => session),
-        createFilexSessionReference: jest.fn(async () => ({
-          sessionHash: 'test',
-          filexTenantId: 'tenant-1',
-        })),
-        authorizeFilexRead: jest.fn(async () => undefined),
-      },
       requireAuth: (_req, _res, next) => next(),
       createSession: jest.fn(async () => session),
       getActiveSession: jest.fn(async () => null),
@@ -152,7 +145,7 @@ it('does not report success when Document Server reports no changes', async () =
     .spyOn(globalThis, 'fetch')
     .mockResolvedValue({ ok: true, json: async () => ({ error: 4 }) } as Response);
   const response = await request(setup(receipt)).post('/sessions/session-1/force-save');
-  expect(response.status).toBe(503);
-  expect(response.body).not.toHaveProperty('saved', true);
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({ error_code: 'ONLYOFFICE_FORCE_SAVE_NO_CHANGES' });
   expect(receipt).not.toHaveBeenCalled();
 });

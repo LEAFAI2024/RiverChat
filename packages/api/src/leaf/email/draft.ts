@@ -55,6 +55,8 @@ export const privateEmailDraftSchema: z.ZodDiscriminatedUnion<
 
 type DraftInput = z.infer<typeof privateEmailDraftSchema>;
 type DraftIdentity = z.infer<typeof draftIdentity>;
+const draftReceipt = draftIdentity.extend({ folder: z.string().min(1).max(1024).optional() });
+type DraftReceipt = DraftIdentity & { folder?: string };
 type Scope = {
   tenantId: string;
   userId: string;
@@ -87,7 +89,9 @@ type FailureCode =
   | 'EMAIL_DRAFT_CANCELLED'
   | 'EMAIL_DRAFT_OUTCOME_UNCERTAIN';
 
-type Result = { ok: true; draft: DraftIdentity } | { ok: false; code: FailureCode };
+type Result =
+  | { ok: true; draft: DraftReceipt; mailboxRevision?: number }
+  | { ok: false; code: FailureCode };
 
 class DraftCancelledBeforeDispatch extends Error {}
 
@@ -214,16 +218,20 @@ export function createPrivateEmailDraftWriter(
       };
     }
     if (reserved.status === 'saved') {
-      const receipt = draftIdentity.safeParse(reserved.draft);
+      const receipt = draftReceipt.safeParse(reserved.draft);
       return receipt.success
-        ? { ok: true, draft: receipt.data }
+        ? {
+            ok: true,
+            draft: receipt.data,
+            ...(receipt.data.folder && { mailboxRevision: scope.mailboxRevision }),
+          }
         : { ok: false, code: 'EMAIL_DRAFT_OUTCOME_UNCERTAIN' };
     }
 
-    let saved: DraftIdentity;
+    let saved: DraftReceipt;
     let dispatched = false;
     try {
-      saved = draftIdentity.parse(
+      saved = draftReceipt.parse(
         await deps.save(
           scope,
           input,
@@ -271,7 +279,7 @@ export function createPrivateEmailDraftWriter(
     }
 
     return matchesScope(scope, await deps.authorize(input.operation))
-      ? { ok: true, draft: saved }
+      ? { ok: true, draft: saved, ...(saved.folder && { mailboxRevision: scope.mailboxRevision }) }
       : { ok: false, code: 'EMAIL_DRAFT_ACCESS_DENIED' };
   };
 }

@@ -6,10 +6,12 @@ import { Button, Spinner, TextareaAutosize, Input } from '@librechat/client';
 import { LocalStorageKeys, PermissionTypes, Permissions } from 'librechat-data-provider';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { getDefaultChatDestination } from '~/utils/redirect';
 import VariablesDropdown from '../editor/VariablesDropdown';
 import CategorySelector from '../fields/CategorySelector';
 import PromptVariables from '../display/PromptVariables';
 import { usePromptGroupsContext } from '~/Providers';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { useCreatePrompt } from '~/data-provider';
 import Description from '../fields/Description';
@@ -46,6 +48,7 @@ const CreatePromptForm = ({
 }) => {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const { user } = useAuthContext();
   const isSmallScreen = useDrawerViewport();
   const { hasAccess: hasUseAccess } = usePromptGroupsContext() ?? {};
   const hasCreateAccess = useHasAccess({
@@ -56,15 +59,17 @@ const CreatePromptForm = ({
 
   useEffect(() => {
     let timeoutId: ReturnType<typeof setTimeout>;
-    if (!hasAccess && !onSuccess) {
+    if (!hasAccess && !onSuccess && user) {
       timeoutId = setTimeout(() => {
-        navigate('/c/new');
+        navigate(getDefaultChatDestination(user.provider), {
+          state: user.provider === 'leaf' ? { existingMasterOnly: true } : undefined,
+        });
       }, 1000);
     }
     return () => {
       clearTimeout(timeoutId);
     };
-  }, [hasAccess, navigate, onSuccess]);
+  }, [hasAccess, navigate, onSuccess, user]);
 
   const methods = useForm({
     defaultValues: {

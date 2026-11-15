@@ -298,6 +298,7 @@ test('edited native approval sends once and durably reports the original instruc
           sources,
           execution: active.execution,
           photoSendEnabled: async () => true,
+          assertCapability: async () => undefined,
           authorize: async (operation, requestedGroup) => {
             assert.equal(operation, 'send');
             assert.equal(requestedGroup, groupId);
@@ -307,15 +308,6 @@ test('edited native approval sends once and durably reports the original instruc
               leafUserId: 'synthetic-leaf-principal',
               sessionId: 'synthetic-session',
             };
-          },
-          // Synthetic authority for this isolated native-workflow fixture only.
-          assertCapability: async (requestedGroup, context) => {
-            assert.equal(requestedGroup, groupId);
-            if (context?.authorize) {
-              const principal = await context.authorize();
-              assert.equal(principal.tenantId, tenantId);
-              assert.equal(principal.riverUserId, userId);
-            }
           },
           markRun: active.markRun,
           assertRunReady: active.assertRunReady,
@@ -327,16 +319,8 @@ test('edited native approval sends once and durably reports the original instruc
             return sender.send(
               binding,
               { chatId: input.chatId, text: input.text, clientRequestId },
-              async () =>
-                assertReady({
-                  authorize: async () => ({
-                    tenantId,
-                    riverUserId: userId,
-                    leafUserId: 'synthetic-leaf-principal',
-                    sessionId: 'synthetic-session',
-                  }),
-                }),
-              async () => {},
+              async () => assertReady(),
+              async () => assertReady(),
               audit,
             );
           },

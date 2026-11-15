@@ -1,15 +1,17 @@
 import express from 'express';
 import request from 'supertest';
 import { Readable } from 'node:stream';
-import { createHash } from 'node:crypto';
 import mongoose, { Schema } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createHash, createHmac, hkdfSync } from 'node:crypto';
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
+import { parsePrivateEmailSentResult, privateEmailSentPreviewUrl } from 'librechat-data-provider';
 import {
   tenantStorage,
   createPrivateMailboxMethods,
   createPrivateEmailSendJournal,
   createPrivateDraftJournal,
+  createPrivateDraftReadGrantStore,
   createPrivateEmailApprovalStore,
   createActionGovernanceMethods,
   createOwnedNativeUserInstructionResolver,
@@ -18,33 +20,26 @@ import {
   mergeActionApprovalHooks,
   bindConsumedActionApprovals,
   privateEmailSendActionToolName,
+  digestActionApprovalArguments,
 } from '../../actionGovernance/approval';
 import { createPrivateEmailCapabilities, privateEmailSendCapabilityId } from './capabilities';
 import { InMemoryEventTransport } from '../../stream/implementations/InMemoryEventTransport';
 import { bindActionTurn, bindActionPersistence } from '../../actionGovernance/turn';
 import { InMemoryJobStore } from '../../stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '../../stream/GenerationJobManager';
+import { installRequestCapabilityScope } from '../capabilities/request';
+import { createPrivateEmailDraftPreviewRouter } from './draftPreview';
 import { createPrivateEmailDraftRequestPort } from './draftRequest';
 import { createPrivateEmailCredentialVault } from './credential';
+import { createPrivateDraftReadBridge } from './draftReadBridge';
 import { createPrivateEmailHostOptions } from './hostOptions';
 import { sealPrivateEmailBundle } from './credentialBundle';
+import { buildPrivateDraftMime } from './draftMime';
 import { createPrivateEmailSender } from './sender';
 
 const db = new mongoose.Mongoose();
 const owner = { tenantId: 'synthetic-email-tenant', userId: '111111111111111111111111' };
 const mailboxId = '0123456789abcdef01234567';
-const expectedSent = {
-  ok: true,
-  status: 'sent',
-  sentReference: {
-    folder: 'INBOX.Sent',
-    uid: '64',
-    uidValidity: '991',
-    mailboxId,
-    mailboxRevision: 1,
-  },
-};
-const expectedMcpSuccess = `EMAIL_SEND_ACCEPTED\nEMAIL_SENT_REFERENCE ${JSON.stringify(expectedSent.sentReference)}`;
 const sessionId = 'a'.repeat(64);
 const identity = {
   username: 'owner@example.test',
@@ -53,6 +48,21 @@ const identity = {
   storageSecurity: 'ssl' as const,
 };
 const key = Buffer.alloc(32, 8);
+const previewMime = buildPrivateDraftMime({
+  from: identity.username,
+  to: ['test@example.test'],
+  cc: [],
+  subject: '測試草稿與附件',
+  text: '合成測試草稿',
+  operationId: '5ba66f5d-f41c-476e-97fa-3f5d457ff1a8',
+  attachments: [
+    {
+      filename: 'test.txt',
+      contentType: 'text/plain',
+      content: Buffer.from('PRIVATE_ATTACHMENT_BYTES'),
+    },
+  ],
+});
 const vault = createPrivateEmailCredentialVault(key);
 const sealed = sealPrivateEmailBundle(
   vault,
@@ -171,10 +181,17 @@ async function setup(
   revokeBeforeRedeem = false,
   sharedConversation = false,
   projectId: string | null = 'project',
+  sentCopy?: { folder: string; uid: string; uidValidity: string },
+  afterApproval?: () => Promise<void>,
+  manual = false,
 ) {
   let delivered = 0;
+  let switchModeBeforeRedeem = false;
+  const assessedRecipients: string[][] = [];
   let drafted = 0;
+  let draftReads = 0;
   let groupAllowed = true;
+  const journal = createPrivateEmailSendJournal(db.connection);
   let failure: unknown;
   const fetchProvider = jest
     .spyOn(globalThis, 'fetch')
@@ -189,8 +206,56 @@ async function setup(
         return new Response('{"token":"abcdefghijklmnop"}', {
           headers: { 'content-type': 'application/json' },
         });
+      if (action === 'plugin.riverchat_draft_read') {
+        if (revokeBeforeRedeem) groupAllowed = false;
+        const headers = new Headers(init.headers);
+        const cookie = headers.get('cookie');
+        const grant = headers.get('x-riverchat-draft-read-grant');
+        if (!cookie || !grant || !sender.draftReadBridge)
+          throw new Error('Draft read binding missing');
+        const path = '/api/auth/leaf/email/private/drafts/read/redeem';
+        const raw = JSON.stringify({
+          grant,
+          sessionHash: createHash('sha256').update(cookie).digest('hex'),
+          identity: JSON.parse(String(init.body)),
+        });
+        const time = String(Math.floor(Date.now() / 1000));
+        const key = Buffer.from(
+          hkdfSync(
+            'sha256',
+            sender.draftReadBridge.bridgeKey,
+            '',
+            'leaf-email-draft-read-bridge-v1/hmac',
+            32,
+          ),
+        );
+        const signature = createHmac('sha256', key)
+          .update(`POST\n${path}\n${time}\n${createHash('sha256').update(raw).digest('hex')}`)
+          .digest('hex');
+        const callback = express().use(path, createPrivateDraftReadBridge(sender.draftReadBridge));
+        const redeem = () =>
+          request(callback)
+            .post(path)
+            .type('json')
+            .set('X-Roundcube-Bridge-Timestamp', time)
+            .set('X-Roundcube-Bridge-Signature', signature)
+            .send(raw);
+        if ((await redeem()).status !== 204) return new Response('{}', { status: 403 });
+        expect((await redeem()).status).toBe(403);
+        draftReads += 1;
+        const mime = previewMime;
+        return Response.json({
+          mime: mime.toString('base64'),
+          sha256: createHash('sha256').update(mime).digest('hex'),
+        });
+      }
       if (action === 'plugin.riverchat_send') {
         if (revokeBeforeRedeem) groupAllowed = false;
+        if (switchModeBeforeRedeem) {
+          await runAsOwner(owner, () =>
+            mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'),
+          );
+        }
         const body = JSON.parse(String(init.body));
         const headers = new Headers(init.headers);
         const cookie = headers.get('cookie');
@@ -207,7 +272,7 @@ async function setup(
         if (!consumed) return new Response('{}', { status: 403 });
         delivered += 1;
         return new Response(
-          '{"accepted":true,"sent":{"folder":"INBOX.Sent","uid":"64","uidValidity":"991"}}',
+          JSON.stringify({ accepted: true, ...(sentCopy && { sent: sentCopy }) }),
           {
             headers: { 'content-type': 'application/json' },
           },
@@ -231,9 +296,12 @@ async function setup(
         });
         if (!consumed) return new Response('{}', { status: 403 });
         drafted += 1;
-        return new Response(JSON.stringify({ uid: 40 + drafted, uidValidity: 20 }), {
-          headers: { 'content-type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify({ uid: 40 + drafted, uidValidity: 20, folder: 'Drafts' }),
+          {
+            headers: { 'content-type': 'application/json' },
+          },
+        );
       }
       if (init.method === 'POST')
         return new Response(null, {
@@ -258,7 +326,7 @@ async function setup(
     credentialKey: key.toString('base64url'),
     signInBridgeKey: Buffer.alloc(32, 9).toString('base64url'),
     runAsOwner,
-    privateMailboxes: mailboxes,
+    privateMailboxes: { ...mailboxes, withReviewFence: async (_owner, operation) => operation() },
     getConversation: async () => ({
       ...owner,
       user: owner.userId,
@@ -277,12 +345,39 @@ async function setup(
     host,
     baseUrl: 'https://roundcube.example.test/',
     fetch: globalThis.fetch,
-    journal: createPrivateEmailSendJournal(db.connection),
+    journal,
     drafts: createPrivateDraftJournal(db.connection),
+    draftReadGrants: createPrivateDraftReadGrantStore(db.connection),
     approvals: createPrivateEmailApprovalStore(db.connection),
     policies,
     generation: manager,
     sources,
+    ...(manual && {
+      authorizeManualDraftActor: async (scope) =>
+        scope.userId === owner.userId &&
+        scope.tenantId === owner.tenantId &&
+        scope.sessionId === sessionId,
+      manualDraft: {
+        reviewLifetimeMs: 60_000,
+        assess: async () => {
+          const current = await runAsOwner(owner, () =>
+            policies.getActionPoliciesForScopes({
+              tenantId: owner.tenantId,
+              scopes: [{ scopeType: 'project', scopeId: '764' }],
+            }),
+          );
+          if (current.length !== 1) throw new Error('Policy unavailable');
+          return {
+            decision: 'requires_approval' as const,
+            quotation: 'yes' as const,
+            policyGroupId: '764',
+            policyVersion: current[0].version,
+            policyDigest: digestActionApprovalArguments(current[0]),
+            report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 9, threshold: 16 },
+          };
+        },
+      },
+    }),
     runAsOwner,
     fileLookup: async (scope, ref) => {
       if (
@@ -318,6 +413,22 @@ async function setup(
     }),
   );
   const app = express();
+  app.use(
+    '/preview',
+    createPrivateEmailDraftPreviewRouter({
+      requireAuth: (_req, _res, next) => next(),
+      requireCsrf: (_req, _res, next) => next(),
+      resolveActor: async (req) => ({
+        ...owner,
+        userId: req.get('x-test-user') ?? owner.userId,
+        sessionId,
+        projectId: null,
+        surface: 'human',
+      }),
+      authorize: async () => undefined,
+      source: sender.draftSource!,
+    }),
+  );
   app.use(express.json());
   app.post(['/send', '/draft'], (req, res, next) => {
     void runAsOwner(owner, async () => {
@@ -341,6 +452,12 @@ async function setup(
         },
         canUseContext: allowed,
         protectConversation: allowed,
+        resolveAuthContext: async () => ({
+          tenantId,
+          riverUserId: userId,
+          leafUserId: 'synthetic-leaf-user',
+          sessionId,
+        }),
         read: async () => {
           throw new Error('Not read in this fixture');
         },
@@ -356,6 +473,7 @@ async function setup(
           authorizeUpdate: authorizeUpdate ? () => authorizeUpdate(req) : undefined,
           resolveScope: (...args) => resolveScope(req, ...args),
         });
+        const draftScope = installRequestCapabilityScope({}, () => undefined);
         const capabilities = createPrivateEmailCapabilities({
           port: readPort,
           draftPort,
@@ -363,6 +481,8 @@ async function setup(
           conversationId: 'conversation',
           groupId: '764',
           maxResultChars: 4096,
+          resolvers: draftScope.resolvers,
+          outbound: draftScope.outbound,
           isGroupAllowed: async ({ groupId }) => groupId === '764' && (await allowed()),
         });
         const tool = capabilities.tools.find((item) => item.name === 'leaf_private_email_draft');
@@ -415,21 +535,25 @@ async function setup(
         projectId,
         conversationId: 'conversation',
         response: res,
-        assessContent: async () => ({
-          quotation: req.body.subject === 'Quotation' ? 'yes' : 'no',
-          factors: {
-            risk: 0,
-            urgency: 0,
-            importance: 0,
-            sensitivity: 0,
-            financialLevel: 0,
-            exposure: 0,
-            contact: 0,
-            amount: 'A0',
-            delayImpact: 0,
-            legalReputation: 0,
-          },
-        }),
+        assessContent: async (candidate) => {
+          assessedRecipients.push([...candidate.to]);
+          if (req.body.unscorable === true) throw new Error('Synthetic classifier unavailable');
+          return {
+            quotation: req.body.subject === 'Quotation' ? 'yes' : 'no',
+            factors: {
+              risk: 0,
+              urgency: 0,
+              importance: 0,
+              sensitivity: 0,
+              financialLevel: 0,
+              exposure: 0,
+              contact: 0,
+              amount: 'A0',
+              delayImpact: 0,
+              legalReputation: 0,
+            },
+          };
+        },
       });
       if (!port) throw new Error('Synthetic port missing');
       const baseInput = {
@@ -473,6 +597,9 @@ async function setup(
             new AbortController().signal,
           );
           expect(review).toMatchObject({ decision: 'ask' });
+          if (req.body.reviewReason) {
+            expect(review.reason).toContain(req.body.reviewReason);
+          }
           await bindConsumedActionApprovals(
             res,
             {
@@ -503,7 +630,11 @@ async function setup(
                   ],
                 },
               },
-              decisions: { [req.body.callId]: { type: 'approve' } },
+              decisions: {
+                [req.body.callId]: req.body.editRecipient
+                  ? { type: 'edit', updatedInput: { ...toolInput, to: [req.body.editRecipient] } }
+                  : { type: 'approve' },
+              },
             },
             async () => ({
               userId,
@@ -517,6 +648,7 @@ async function setup(
               providerExecutionId: 'native-provider-run',
             }),
           );
+          await afterApproval?.();
         }
       }
       const execution = {
@@ -524,21 +656,27 @@ async function setup(
           [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: JSON.stringify(['response', job.createdAt]),
         },
       };
+      const capabilityScope = installRequestCapabilityScope({}, () => undefined);
+      const capabilities = createPrivateEmailCapabilities({
+        port: readPort,
+        sendPort: port,
+        projectId,
+        conversationId: 'conversation',
+        groupId: '123',
+        maxResultChars: 4096,
+        isGroupAllowed: async ({ groupId }) => groupId === '123' && (await allowed()),
+        resolvers: capabilityScope.resolvers,
+        outbound: capabilityScope.outbound,
+      });
       if (req.body.viaMcp === true) {
-        const capabilities = createPrivateEmailCapabilities({
-          port: readPort,
-          sendPort: port,
-          projectId,
-          conversationId: 'conversation',
-          groupId: '123',
-          maxResultChars: 4096,
-          isGroupAllowed: async ({ groupId }) => groupId === '123' && (await allowed()),
-        });
         if (await allowed()) {
           const descriptor = await capabilities.resolvers.get(privateEmailSendCapabilityId)?.(
             '123',
           );
-          expect(descriptor?.tool).toBe('leaf_private_email_send');
+          expect(descriptor).toMatchObject({
+            id: privateEmailSendCapabilityId,
+            source: 'private-email:mcp',
+          });
         }
         const tool = capabilities.tools.find((item) => item.name === 'leaf_private_email_send');
         if (!tool) throw new Error('MCP send tool missing');
@@ -555,7 +693,7 @@ async function setup(
         return;
       }
       const result = await port.send(
-        toolInput,
+        req.body.editRecipient ? { ...toolInput, to: [req.body.editRecipient] } : toolInput,
         {
           toolCall: { id: req.body.callId },
           ...execution,
@@ -570,18 +708,105 @@ async function setup(
   });
   return {
     app,
+    sender,
     fetchProvider,
+    revokeDuringEvidenceRead: () => {
+      const readEvidence = journal.readSentEvidence;
+      jest.spyOn(journal, 'readSentEvidence').mockImplementationOnce(async (reservation) => {
+        const evidence = await readEvidence(reservation);
+        groupAllowed = false;
+        return evidence;
+      });
+    },
     count: () => delivered,
+    requireReviewBeforeRedeem: () => {
+      switchModeBeforeRedeem = true;
+    },
+    assessedRecipients,
     draftCount: () => drafted,
+    draftReadCount: () => draftReads,
+    draftSource: sender.draftSource!,
     error: () => failure,
   };
 }
+
+it('issues and consumes a draft read grant for the owner, rejecting replay and a different owner', async () => {
+  const f = await setup();
+  const actor = {
+    ...owner,
+    sessionId,
+    projectId: 'project',
+    conversationId: 'conversation',
+    surface: 'ai' as const,
+  };
+  const draft = { mailboxId, mailboxRevision: 1, folder: 'Drafts', uid: 41, uidValidity: 20 };
+  await expect(
+    f.draftSource.read({ ...actor, userId: '222222222222222222222222' }, draft),
+  ).resolves.toMatchObject({ ok: false, code: 'EMAIL_DRAFT_DENIED' });
+  expect(f.fetchProvider).not.toHaveBeenCalled();
+  await expect(f.draftSource.read(actor, draft)).resolves.toMatchObject({
+    ok: true,
+    source: { ...draft, tenantId: owner.tenantId, ownerUserId: owner.userId },
+    mime: previewMime,
+  });
+  expect(f.draftReadCount()).toBe(1);
+});
+
+it('previews only the owner’s Roundcube draft text without exposing attachment bytes', async () => {
+  const f = await setup();
+  const input = {
+    mailboxId,
+    mailboxRevision: 1,
+    folder: 'Drafts',
+    uid: 41,
+    uidValidity: 20,
+    projectId: 'project',
+    conversationId: 'conversation',
+  };
+  await request(f.app)
+    .post('/preview')
+    .set('x-test-user', '222222222222222222222222')
+    .send(input)
+    .expect(403);
+  expect(f.fetchProvider).not.toHaveBeenCalled();
+  const preview = await request(f.app).post('/preview').send(input).expect(200);
+  expect(preview.body).toEqual({
+    subject: '測試草稿與附件',
+    text: '合成測試草稿',
+    to: 'test@example.test',
+    cc: '',
+    revision: expect.stringMatching(/^[a-f0-9]{64}$/),
+    attachments: [
+      {
+        filename: 'test.txt',
+        contentType: 'text/plain',
+        size: Buffer.byteLength('PRIVATE_ATTACHMENT_BYTES'),
+      },
+    ],
+  });
+  expect(f.draftReadCount()).toBe(1);
+});
+
+it('refuses to return draft bytes if Project access is revoked between issue and redeem', async () => {
+  const f = await setup(true);
+  const actor = {
+    ...owner,
+    sessionId,
+    projectId: 'project',
+    conversationId: 'conversation',
+    surface: 'ai' as const,
+  };
+  const draft = { mailboxId, mailboxRevision: 1, folder: 'Drafts', uid: 41, uidValidity: 20 };
+  await expect(f.draftSource.read(actor, draft)).rejects.toThrow('EMAIL_DRAFT_READ_UNAVAILABLE');
+  expect(f.draftReadCount()).toBe(0);
+});
 
 it('creates and modifies owner drafts through real MCP and durable grants without duplicate APPEND', async () => {
   const f = await setup();
   const create = { callId: 'draft-create' };
   const first = await request(f.app).post('/draft').send(create).expect(200);
   expect(JSON.stringify(first.body)).toContain('41');
+  expect(JSON.stringify(first.body)).toContain('mailboxRevision');
   await request(f.app).post('/draft').send(create).expect(200, first.body);
   expect(f.draftCount()).toBe(1);
   const update = {
@@ -644,17 +869,93 @@ it('revalidates attachment manifests and consumes the bound grant through the re
   expect(mime).toContain('YWJj');
 });
 
-it('composes real journal, credentials, generation, grant and policy; a retry cannot send twice', async () => {
-  const f = await setup();
+it('returns the same authorized Sent reference after acceptance and on retry without dispatching again', async () => {
+  const sent = { folder: 'Sent', uid: '42', uidValidity: '12' };
+  const f = await setup(false, false, 'project', sent);
   const first = await request(f.app)
     .post('/send')
     .send({ subject: 'Merry Christmas', callId: 'first' });
   if (f.error()) throw f.error();
-  expect(first.body).toEqual(expectedSent);
+  expect(first.body).toEqual({
+    ok: true,
+    status: 'sent',
+    report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 0, threshold: 16 },
+    sent: { ...sent, mailboxId, mailboxRevision: 1 },
+  });
   const retry = await request(f.app)
     .post('/send')
     .send({ subject: 'Merry Christmas', callId: 'retry' });
-  expect(retry.body).toEqual(expectedSent);
+  expect(retry.body).toEqual({
+    ok: true,
+    status: 'sent',
+    report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 0, threshold: 16 },
+    sent: { ...sent, mailboxId, mailboxRevision: 1 },
+  });
+  const other = await request(f.app)
+    .post('/send')
+    .set('x-test-user', 'another-user')
+    .send({ subject: 'Merry Christmas', callId: 'other' });
+  expect(other.body).toEqual({ ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' });
+  expect(f.count()).toBe(1);
+});
+
+it('does not automatically send a low-risk message when the mailbox owner requires review', async () => {
+  const f = await setup();
+  await runAsOwner(owner, () => mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'));
+  const result = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Merry Christmas', callId: 'review-mode' });
+  if (f.error()) throw f.error();
+  expect(result.body).toMatchObject({ ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' });
+  expect(f.count()).toBe(0);
+});
+
+it('refuses an automatic send when the owner switches to review before grant redemption', async () => {
+  const f = await setup();
+  f.requireReviewBeforeRedeem();
+  const result = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Merry Christmas', callId: 'change-mode' });
+  if (f.error()) throw f.error();
+  expect(result.body.ok).toBe(false);
+  expect(f.count()).toBe(0);
+});
+
+it.each(['legacy', 'tampered'])(
+  'keeps accepted %s sends without inventing CRS evidence',
+  async (kind) => {
+    const f = await setup();
+    const subject = 'Merry Christmas';
+    const first = await request(f.app).post('/send').send({ subject, callId: 'initial' });
+    expect(first.body.report).toMatchObject({ score: 0, threshold: 16 });
+    const journal = db.connection.db?.collection('private_email_send_journal');
+    if (!journal) throw new Error('Test database unavailable');
+    const update = await journal.updateOne(
+      { state: 'sent' },
+      kind === 'legacy'
+        ? { $unset: { sealedIntent: '' } }
+        : { $set: { attemptId: 'wrong-attempt' } },
+    );
+    expect(update.modifiedCount).toBe(1);
+    const retry = await request(f.app)
+      .post('/send')
+      .send({ subject, callId: 'retry', viaMcp: true });
+    expect(retry.body).toEqual({
+      content: 'EMAIL_SEND_ACCEPTED\nOriginal CRS assessment could not be verified.',
+      status: 'success',
+    });
+    expect(f.count()).toBe(1);
+  },
+);
+
+it('does not disclose persisted CRS or Sent evidence if access is revoked during its read', async () => {
+  const f = await setup(false, false, 'project', { folder: 'Sent', uid: '42', uidValidity: '12' });
+  const subject = 'Merry Christmas';
+  const first = await request(f.app).post('/send').send({ subject, callId: 'initial' });
+  expect(first.body).toMatchObject({ status: 'sent', report: { score: 0 }, sent: { uid: '42' } });
+  f.revokeDuringEvidenceRead();
+  const retry = await request(f.app).post('/send').send({ subject, callId: 'retry' });
+  expect(retry.body).toEqual({ ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' });
   expect(f.count()).toBe(1);
 });
 
@@ -694,15 +995,95 @@ it('dispatches a quotation only after the native approval is persisted and consu
     .post('/send')
     .send({ subject: 'Quotation', callId: 'quote-approved', approve: true });
   if (f.error()) throw f.error();
-  expect(approved.body).toEqual(expectedSent);
+  expect(approved.body).toEqual({
+    ok: true,
+    status: 'sent',
+    report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 0, threshold: 16 },
+  });
   const retry = await request(f.app)
     .post('/send')
     .send({ subject: 'Quotation', callId: 'quote-retry' });
   if (f.error()) throw f.error();
-  expect(retry.body).toEqual(expectedSent);
+  expect(retry.body).toEqual(approved.body);
   expect(f.count()).toBe(1);
   const receipt = await db.connection.db?.collection('private_email_send_approvals').findOne({});
   expect(receipt?.consumed).toBe(true);
+});
+
+it.each([
+  { missingPolicy: true, reasonCode: 'CRS_POLICY_REQUIRED' },
+  { missingPolicy: false, reasonCode: 'CRS_SCORE_REQUIRED' },
+])(
+  'sends an unscored email only after native approval and preserves its evidence on retry: %j',
+  async ({ missingPolicy, reasonCode }) => {
+    if (missingPolicy)
+      await db.connection.db?.collection('actionpolicies').deleteMany({
+        tenantId: owner.tenantId,
+        scopeId: '764',
+      });
+    const f = await setup(false, false, 'project', {
+      folder: 'Sent',
+      uid: '42',
+      uidValidity: '20',
+    });
+    const subject = 'Synthetic unscored greeting';
+    const pending = await request(f.app).post('/send').send({
+      subject,
+      callId: 'unscored-pending',
+      unscorable: true,
+    });
+    expect(pending.body).toEqual({ ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' });
+    expect(f.fetchProvider).not.toHaveBeenCalled();
+    const approved = await request(f.app)
+      .post('/send')
+      .send({
+        subject,
+        callId: 'unscored-approved',
+        approve: true,
+        unscorable: true,
+        reviewReason: 'CRS could not score this email · ' + reasonCode,
+      });
+    if (f.error()) throw f.error();
+    expect(approved.body).toMatchObject({
+      ok: true,
+      status: 'sent',
+      report: { reasonCode },
+      sent: { folder: 'Sent', uid: '42', uidValidity: '20' },
+    });
+    expect(approved.body.report).not.toHaveProperty('score');
+    if (missingPolicy) expect(approved.body.report).not.toHaveProperty('threshold');
+    const retry = await request(f.app).post('/send').send({
+      subject,
+      callId: 'unscored-retry',
+      unscorable: true,
+    });
+    expect(retry.body).toEqual(approved.body);
+    expect(f.count()).toBe(1);
+    const receipt = await db.connection.db?.collection('private_email_send_approvals').findOne({});
+    expect(receipt?.consumed).toBe(true);
+    expect(receipt?.policyVersion).toBe(missingPolicy ? null : 1);
+  },
+);
+
+it('does not dispatch an unscored approval under a newly saved policy', async () => {
+  const collection = db.connection.db!.collection('actionpolicies');
+  const policyFilter = { tenantId: owner.tenantId, scopeId: '764' };
+  const original = await collection.findOneAndDelete(policyFilter);
+  if (!original) throw new Error('Synthetic project policy missing');
+
+  const f = await setup(false, false, 'project', undefined, async () => {
+    await collection.insertOne(original);
+  });
+  const result = await request(f.app).post('/send').send({
+    subject: 'Synthetic greeting',
+    callId: 'changed-policy',
+    approve: true,
+    reviewReason: 'CRS could not score this email · CRS_POLICY_REQUIRED',
+  });
+  if (f.error()) throw f.error();
+  expect(result.body).toEqual({ ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' });
+  expect(f.fetchProvider).not.toHaveBeenCalled();
+  expect(f.count()).toBe(0);
 });
 
 it('rechecks revocation at grant redemption before the synthetic SMTP side effect', async () => {
@@ -733,7 +1114,11 @@ it('uses Hub-discovered MCP send for greetings and rejects another account witho
       .post('/send')
       .send({ subject: 'Merry Christmas', callId, viaMcp: true });
     if (f.error()) throw f.error();
-    expect(result.body).toEqual({ content: expectedMcpSuccess, status: 'success' });
+    expect(result.body).toEqual({
+      content:
+        'EMAIL_SEND_ACCEPTED\nCRS score 0 · review threshold 16 · CRS_AUTO_EXECUTION_ALLOWED',
+      status: 'success',
+    });
   }
   expect(f.count()).toBe(1);
 });
@@ -750,15 +1135,53 @@ it('keeps native quotation approval and durable no-resend through Hub-discovered
     .post('/send')
     .send({ subject: 'Quotation', callId: 'mcp-quote-approved', viaMcp: true, approve: true });
   if (f.error()) throw f.error();
-  expect(approved.body).toEqual({ content: expectedMcpSuccess, status: 'success' });
+  expect(approved.body).toEqual({
+    content: 'EMAIL_SEND_ACCEPTED\nCRS score 0 · review threshold 16 · CRS_MANDATORY_APPROVAL',
+    status: 'success',
+  });
   const retry = await request(f.app)
     .post('/send')
     .send({ subject: 'Quotation', callId: 'mcp-quote-retry', viaMcp: true });
   if (f.error()) throw f.error();
-  expect(retry.body).toEqual({ content: expectedMcpSuccess, status: 'success' });
+  expect(retry.body).toEqual(approved.body);
   expect(f.count()).toBe(1);
   const receipt = await db.connection.db?.collection('private_email_send_approvals').findOne({});
   expect(receipt?.consumed).toBe(true);
+});
+
+it('carries a reviewed quotation through Hub send to a private sent preview without resending', async () => {
+  const sent = { folder: 'Sent', uid: '42', uidValidity: '12' };
+  const f = await setup(false, false, 'project', sent);
+  const pending = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Quotation', callId: 'preview-pending', viaMcp: true });
+  if (f.error()) throw f.error();
+  expect(pending.body).toEqual({ content: 'EMAIL_SEND_APPROVAL_REQUIRED', status: 'error' });
+  expect(f.count()).toBe(0);
+
+  const approved = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Quotation', callId: 'preview-approved', viaMcp: true, approve: true });
+  if (f.error()) throw f.error();
+  expect(approved.body.status).toBe('success');
+  expect(approved.body.content).toContain(
+    'CRS score 0 · review threshold 16 · CRS_MANDATORY_APPROVAL',
+  );
+  const preview = parsePrivateEmailSentResult(approved.body.content);
+  expect(preview).toEqual({ ...sent, mailboxId, mailboxRevision: 1 });
+  expect(privateEmailSentPreviewUrl(preview!)).toMatch(/^\/email#sent=/);
+
+  const retry = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Quotation', callId: 'preview-retry', viaMcp: true });
+  expect(retry.body).toEqual(approved.body);
+  expect(f.count()).toBe(1);
+  const other = await request(f.app)
+    .post('/send')
+    .set('x-test-user', 'another-user')
+    .send({ subject: 'Quotation', callId: 'preview-other', viaMcp: true });
+  expect(other.body).toEqual({ content: 'EMAIL_SEND_ACCESS_DENIED', status: 'error' });
+  expect(f.count()).toBe(1);
 });
 
 it('supports no-chat-folder draft create/update and approved send with durable single dispatch', async () => {
@@ -788,11 +1211,15 @@ it('supports no-chat-folder draft create/update and approved send with durable s
     .post('/send')
     .send({ subject: 'Quotation', callId: 'no-folder-approved', approve: true });
   if (f.error()) throw f.error();
-  expect(approved.body).toEqual(expectedSent);
+  expect(approved.body).toEqual({
+    ok: true,
+    status: 'sent',
+    report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 0, threshold: 16 },
+  });
   const retry = await request(f.app)
     .post('/send')
     .send({ subject: 'Quotation', callId: 'no-folder-retry' });
-  expect(retry.body).toEqual(expectedSent);
+  expect(retry.body).toEqual(approved.body);
   expect(f.count()).toBe(1);
 });
 
@@ -804,4 +1231,65 @@ it('denies no-chat-folder sends when the separately authorized Group is revoked 
   if (f.error()) throw f.error();
   expect(result.body.ok).toBe(false);
   expect(f.count()).toBe(0);
+});
+
+it('reassesses the final edited recipient and sends once after native approval', async () => {
+  const f = await setup();
+  const result = await request(f.app).post('/send').send({
+    subject: 'Quotation',
+    callId: 'edited-recipient',
+    approve: true,
+    editRecipient: 'edited@example.test',
+  });
+  if (f.error()) throw f.error();
+  expect(result.body).toMatchObject({ ok: true, status: 'sent' });
+  expect(f.assessedRecipients).toContainEqual(['customer@example.test']);
+  expect(f.assessedRecipients).toContainEqual(['edited@example.test']);
+  expect(f.count()).toBe(1);
+});
+
+it('allows a human-reviewed saved draft to send once through the real grant and preserves attachments', async () => {
+  const sent = { folder: 'Sent', uid: '91', uidValidity: '20' };
+  const f = await setup(false, false, 'project', sent, undefined, true);
+  const service = f.sender.manualDraftService;
+  expect(service).toBeDefined();
+  if (!service) throw new Error('Manual draft service unavailable');
+  const draft = {
+    mailboxId,
+    mailboxRevision: 1,
+    folder: 'Drafts',
+    uid: 41,
+    uidValidity: 20,
+    projectId: 'project',
+    conversationId: 'conversation',
+  };
+  const scope = { ...owner, sessionId };
+  const revision = createHash('sha256').update(previewMime).digest('hex');
+  const review = await service.review(scope, draft, revision, {
+    to: ['test@example.test'],
+    cc: [],
+    subject: '測試草稿與附件',
+    text: '合成測試草稿',
+  });
+  expect(review.ok).toBe(true);
+  expect(f.count()).toBe(0);
+  if (!review.ok) return;
+  expect(await service.send(scope, review.ticket)).toEqual({
+    ok: true,
+    status: 'accepted',
+    sent: { ...sent, mailboxId, mailboxRevision: 1 },
+  });
+  expect(f.count()).toBe(1);
+  expect(await f.sender.manualDraftReceipts?.(scope, draft)).toEqual([
+    { ...sent, mailboxId, mailboxRevision: 1 },
+  ]);
+  await expect(
+    f.sender.manualDraftReceipts?.({ ...scope, userId: 'another' }, draft),
+  ).rejects.toThrow('EMAIL_DRAFT_DENIED');
+  expect(await service.send(scope, review.ticket)).toEqual({
+    ok: true,
+    status: 'accepted',
+    sent: { ...sent, mailboxId, mailboxRevision: 1 },
+  });
+  expect(f.count()).toBe(1);
 });

@@ -71,6 +71,23 @@ describe('createOnlyOfficeEditorConfig', () => {
     });
   });
 
+  it('signs a PDF configuration for view mode only', () => {
+    const config = createOnlyOfficeEditorConfig({
+      session: { ...session, sourceFilename: 'notice.PDF', mode: 'view' },
+      user: { id: 'user-1', name: 'Test User' },
+      riverChatUrl: 'http://127.0.0.1:33080',
+      browserRiverChatUrl: 'http://127.0.0.1:33090',
+      signingSecret,
+      now: new Date('2026-11-10T12:00:00.000Z'),
+    });
+
+    expect(jwt.verify(config.token, signingSecret, { algorithms: ['HS256'] })).toMatchObject({
+      documentType: 'pdf',
+      document: { fileType: 'pdf', permissions: { edit: false } },
+      editorConfig: { mode: 'view' },
+    });
+  });
+
   it('creates a read-only document preview when the session is in view mode', () => {
     const config = createOnlyOfficeEditorConfig({
       session: { ...session, mode: 'view' },
@@ -88,6 +105,27 @@ describe('createOnlyOfficeEditorConfig', () => {
       editorConfig: { mode: 'view', customization: { ai: { disabled: true } } },
     });
   });
+
+  it.each([
+    { filename: 'notes.pdf', mode: 'view', type: 'pdf', forceSave: undefined },
+    { filename: 'Budget.xlsx', mode: 'edit', type: 'cell', forceSave: true },
+  ] as const)(
+    'preserves FileX editor behavior for $filename',
+    ({ filename, mode, type, forceSave }) => {
+      const config = createOnlyOfficeEditorConfig({
+        session: { ...session, sourceKind: 'filex', sourceFilename: filename, mode },
+        user: { id: 'user-1', name: 'Test User' },
+        riverChatUrl: 'http://127.0.0.1:33080',
+        browserRiverChatUrl: 'http://127.0.0.1:33090',
+        signingSecret,
+        now: new Date('2026-11-10T12:00:00.000Z'),
+      });
+
+      expect(config.documentType).toBe(type);
+      expect(config.document.permissions.edit).toBe(mode === 'edit');
+      expect(config.editorConfig.customization.forcesave).toBe(forceSave);
+    },
+  );
 
   it('rejects unsupported types, invalid service origins, and expired sessions', () => {
     const baseInput = {

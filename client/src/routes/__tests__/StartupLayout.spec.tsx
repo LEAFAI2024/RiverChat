@@ -48,13 +48,17 @@ function AuthFlipRoute() {
   );
 }
 
-const createTestRouter = (initialEntry: string, isAuthenticated: boolean) =>
+const createTestRouter = (initialEntry: string, isAuthenticated: boolean, provider?: string) =>
   createMemoryRouter(
     [
       {
         path: '/login',
-        element: <StartupLayout isAuthenticated={isAuthenticated} />,
+        element: <StartupLayout isAuthenticated={isAuthenticated} provider={provider} />,
         children: [{ index: true, element: <ChildRoute /> }],
+      },
+      {
+        path: '/assistant',
+        element: <div data-testid="assistant" />,
       },
       {
         path: '/c/new',
@@ -99,10 +103,17 @@ describe('StartupLayout — redirect race condition', () => {
   it('navigates to the URL redirect when authentication completes', async () => {
     window.history.replaceState({}, '', '/login?redirect_to=%2Fc%2Fabc123');
 
-    const router = createTestRouter('/login?redirect_to=%2Fc%2Fabc123', true);
+    const router = createTestRouter('/login?redirect_to=%2Fc%2Fabc123', true, 'leaf');
     render(<RouterProvider router={router} />);
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/c/abc123'));
+  });
+
+  it('opens the Master landing route for LEAF when there is no requested destination', async () => {
+    window.history.replaceState({}, '', '/login');
+    const router = createTestRouter('/login', true, 'leaf');
+    render(<RouterProvider router={router} />);
+    expect(await screen.findByTestId('assistant')).toBeInTheDocument();
   });
 
   it('navigates to the stored redirect when authentication completes', async () => {

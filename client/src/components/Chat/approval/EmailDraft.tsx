@@ -9,9 +9,10 @@ import {
   validPrivateEmailDraft,
 } from './email';
 import { useApprovalContext, useResumeSubmit } from '../Messages/Content/ApprovalContext';
+import { parsePrivateEmailCrsReport } from '~/components/Leaf/Email/report';
 import InteractionPanel from '~/components/InteractionPanel';
+import EmailMark from '~/components/Leaf/Email/Mark';
 import { useLocalize } from '~/hooks';
-import EmailMark from './EmailMark';
 
 type PendingEmailAction = Agents.PendingAction & {
   payload: Agents.ToolApprovalInterruptPayload;
@@ -141,6 +142,7 @@ export default function EmailDraft({
     submitToolApproval(action.actionId, { requirePendingAction: true });
   };
 
+  const report = parsePrivateEmailCrsReport(request?.description);
   const title = localize('com_ui_email_draft');
   const target = content?.to.join(', ') || localize('com_ui_email_awaiting_approval');
 
@@ -155,6 +157,13 @@ export default function EmailDraft({
     >
       <div className="flex max-h-[70vh] min-h-0 flex-col gap-3">
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+          {report?.score !== undefined && (
+            <p className="text-text-secondary text-sm">
+              {localize(changed ? 'com_ui_email_crs_original_score' : 'com_ui_email_crs_score', {
+                score: report.score,
+              })}
+            </p>
+          )}
           {content ? (
             <>
               <div className="flex items-start gap-3">

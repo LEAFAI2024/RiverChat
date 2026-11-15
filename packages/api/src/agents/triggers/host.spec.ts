@@ -1,5 +1,5 @@
+import { getRequestId, getTenantId, getUserId } from '@librechat/data-schemas';
 import { Constants, EModelEndpoint, ReasoningEffort } from 'librechat-data-provider';
-import { getRequestId, getTenantId, getUserId, logger } from '@librechat/data-schemas';
 import type { AgentTriggerExecutionHostDeps, AgentTriggerFetch } from './host';
 import {
   EVENT_ACTOR_DETACHED_COMPLETION_SOURCE,
@@ -294,71 +294,6 @@ describe('createAgentTriggerExecutionHost fire adapter', () => {
     });
   });
 
-  it('logs only safe response types for malformed Social starts', async () => {
-    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const fetcher = fetchMock(async () => {
-      const result = response({ status: 'secret', streamId: 42, body: 'private' });
-      Object.defineProperty(result, 'url', {
-        value: 'http://127.0.0.1:33080/base/api/agents/chat/agents?secret=query',
-      });
-      return result;
-    });
-    const host = createAgentTriggerExecutionHost(deps(fetcher));
-    try {
-      await expect(
-        host.dispatch(createFireEnvelope(), { requiredWorkerCapability: 'social_agent_hub_v1' }),
-      ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringMatching(
-          /^\[Social\] INVALID_START_RESPONSE status=200 originClass=loopback:33080 route=agent-chat redirected=false media=json bodyClass=json contentLength=missing bodyBytes=\d+ jsonObject=true statusType=string conversationIdType=missing streamIdType=number$/,
-        ),
-      );
-      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret|private/);
-      warn.mockClear();
-      await expect(host.dispatch(createFireEnvelope())).rejects.toMatchObject({
-        code: 'INVALID_RESPONSE',
-      });
-      expect(warn).not.toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it.each([
-    ['empty', ''],
-    ['event-stream', ': keepalive\nid: private-id\n\n'],
-    ['html', '<html>private upstream response</html>'],
-    ['text', '上游錯誤 private upstream response'],
-    ['binary', '\u0000private upstream response'],
-    ['binary', new Uint8Array([0xff, 0x70, 0x72, 0x69, 0x76, 0x61, 0x74, 0x65])],
-  ])('classifies a successful %s response without logging its content', async (bodyClass, body) => {
-    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
-    const fetcher = fetchMock(async () => {
-      const result = new Response(body);
-      result.headers.delete('content-type');
-      Object.defineProperty(result, 'url', {
-        value: 'http://127.0.0.1:33080/api/agents/chat/agents',
-      });
-      return result;
-    });
-    const host = createAgentTriggerExecutionHost(deps(fetcher));
-    try {
-      await expect(
-        host.dispatch(createFireEnvelope(), { requiredWorkerCapability: 'social_agent_hub_v1' }),
-      ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringMatching(
-          new RegExp(
-            `^\\[Social\\] INVALID_START_RESPONSE status=200 originClass=loopback:33080 route=agent-chat redirected=false media=missing bodyClass=${bodyClass} contentLength=missing bodyBytes=\\d+ jsonObject=false statusType=missing conversationIdType=missing streamIdType=missing$`,
-          ),
-        ),
-      );
-      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private|上游錯誤/);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
   it('keeps the timeout active while reading the accepted response body', async () => {
     expect.hasAssertions();
     const fetcher = fetchMock(async (_input, init) => {
@@ -626,8 +561,6 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
         streamId: 'conversation-1',
         conversationId: 'conversation-1',
         generationCreatedAt: 50,
-        inputMessageId: 'social-input-1',
-        responseMessageId: 'social-response-1',
         status: 'started',
       }),
     );
@@ -638,8 +571,6 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
       streamId: 'conversation-1',
       conversationId: 'conversation-1',
       generationCreatedAt: 50,
-      inputMessageId: 'social-input-1',
-      responseMessageId: 'social-response-1',
       status: 'started',
     });
     const [input, init] = fetcher.mock.calls[0];
@@ -665,7 +596,6 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
       deliveryId: 'sched:sched-1:2026-10-21T01:00:00Z',
       receivedAt: 100,
       principal: { id: 'user-1', role: 'USER', tenantId: 'tenant-1' },
-      timezone: 'America/New_York',
       target: {
         agentId: 'agent-1',
         conversationId: 'conversation-1',
@@ -694,7 +624,6 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
 
     expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({
       text: 'Good morning',
-      timezone: 'America/New_York',
       conversationId: 'conversation-1',
       parentMessageId: 'assistant-leaf-1',
       agentTrigger: {

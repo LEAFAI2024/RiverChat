@@ -3,9 +3,18 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import '@testing-library/jest-dom';
+import { supersedeNavigation } from '~/hooks/Conversations/useNavigateToConvo';
+let mockNavigationEpoch = 0;
+jest.mock('~/hooks/Conversations/useNavigateToConvo', () => ({
+  captureConversationNavigationEpoch: () => mockNavigationEpoch,
+  supersedeNavigation: () => { mockNavigationEpoch++; },
+}));
+const beginConversationIntent = (_index: number) => { supersedeNavigation(); return Symbol(); };
+const endConversationIntent = (_index: number, _token: symbol) => {};
 import ConvoOptions from '../ConvoOptions';
 
 const mockArchiveMutate = jest.fn();
+const mockDeleteMutate = jest.fn();
 const mockNavigate = jest.fn();
 const mockNewConversation = jest.fn();
 const mockRetainView = jest.fn();
@@ -13,6 +22,18 @@ const mockSetIsPopoverActive = jest.fn();
 const mockAnnouncePolite = jest.fn();
 const mockSetConversation = jest.fn();
 const mockMutationHook = jest.fn();
+let mockProvider = 'local';
+let mockSessionCurrent = true;
+jest.mock('~/data-provider/Leaf/session', () => ({
+  captureAuthAttempt: () => 1,
+  isAuthAttemptCurrent: () => true,
+  captureLeafSession: () => ({ generation: 1, accountId: 'user-1' }),
+  isLeafSessionCurrent: () => mockSessionCurrent,
+}));
+
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { id: 'user-1', provider: mockProvider } }),
+}));
 
 jest.mock('@ariakit/react', () => ({
   MenuButton: jest
@@ -72,14 +93,29 @@ jest.mock('@librechat/client', () => ({
 jest.mock('~/data-provider', () => ({
   useDuplicateConversationMutation: () => ({ mutate: jest.fn(), isLoading: false }),
   useAssignConversationToProjectMutation: () => ({ mutate: jest.fn(), isLoading: false }),
-  useDeleteConversationMutation: () => {
+  useDeleteConversationMutation: (options: {
+    onSuccess: (data: unknown, vars: unknown) => void;
+  }) => {
     mockMutationHook('delete');
-    return { mutate: jest.fn(), isLoading: false };
+    return {
+      mutate: (vars: unknown) => mockDeleteMutate(vars, () => options.onSuccess({}, vars)),
+      isLoading: false,
+    };
   },
   useGetStartupConfig: () => ({ data: { sharedLinksEnabled: false } }),
-  useArchiveConvoMutation: () => {
+  useArchiveConvoMutation: (options: {
+    onSuccess: (data: unknown, vars: unknown) => void;
+    onError: (error: unknown, vars: unknown) => void;
+  }) => {
     mockMutationHook('archive');
-    return { mutate: mockArchiveMutate, isLoading: false };
+    return {
+      mutate: (vars: unknown) =>
+        mockArchiveMutate(vars, {
+          onSuccess: () => options.onSuccess({}, vars),
+          onError: () => options.onError(new Error('failed'), vars),
+        }),
+      isLoading: false,
+    };
   },
   usePinConversationMutation: () => {
     mockMutationHook('pin');
@@ -126,6 +162,7 @@ const renderOptions = (
   isActiveConvo = false,
   isFixedAssistant = false,
   isShiftHeld = false,
+  isPopoverActive = true,
 ) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (active: boolean) => (
@@ -143,7 +180,7 @@ const renderOptions = (
                 isShiftHeld={isShiftHeld}
                 retainView={mockRetainView}
                 renameHandler={jest.fn()}
-                isPopoverActive={true}
+                isPopoverActive={isPopoverActive}
                 setIsPopoverActive={mockSetIsPopoverActive}
                 isActiveConvo={active}
               />
@@ -175,7 +212,60 @@ describe('fixed assistant conversation actions', () => {
   });
 });
 
+describe('quick delete', () => {
+  beforeEach(() => {
+    mockProvider = 'leaf';
+    mockOpenRouteConvoId = 'conversation-1';
+    mockDeleteMutate.mockReset();
+    mockNavigate.mockReset();
+    mockNewConversation.mockReset();
+    mockSessionCurrent = true;
+  });
+
+  it('opens the fixed assistant after deleting the selected chat', () => {
+    renderOptions(false, true, false, true, false);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete' }));
+    act(() => mockDeleteMutate.mock.calls[0][1]());
+    expect(mockNavigate).toHaveBeenCalledWith('/assistant', {
+      replace: true,
+      state: { existingMasterOnly: true },
+    });
+    expect(mockNewConversation).not.toHaveBeenCalled();
+  });
+
+  it('does not override a later selection when deletion resolves', () => {
+    const view = renderOptions(false, true, false, true, false);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete' }));
+    mockOpenRouteConvoId = 'conversation-2';
+    act(() => view.openAnotherChat());
+    act(() => mockDeleteMutate.mock.calls[0][1]());
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(mockNewConversation).not.toHaveBeenCalled();
+  });
+
+  it('does not override a selection that starts before the route changes', () => {
+    renderOptions(false, true, false, true, false);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete' }));
+    const token = beginConversationIntent(0);
+    act(() => mockDeleteMutate.mock.calls[0][1]());
+    expect(mockNavigate).not.toHaveBeenCalled();
+    endConversationIntent(0, token);
+  });
+
+  it('does not navigate after the session is retired', () => {
+    renderOptions(false, true, false, true, false);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete' }));
+    mockSessionCurrent = false;
+    act(() => mockDeleteMutate.mock.calls[0][1]());
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+});
+
 describe('ConvoOptions archive action', () => {
+  beforeEach(() => {
+    mockProvider = 'local';
+    mockSessionCurrent = true;
+  });
   beforeEach(() => {
     jest.useFakeTimers();
     mockArchiveMutate.mockReset();
@@ -240,6 +330,19 @@ describe('ConvoOptions archive action', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/c/new', { replace: true });
   });
 
+  it('opens the fixed assistant instead of a new chat for LEAF', () => {
+    mockProvider = 'leaf';
+    renderOptions(false);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_archive' }));
+    const options = mockArchiveMutate.mock.calls[0][1];
+    act(() => options.onSuccess());
+    expect(mockNewConversation).not.toHaveBeenCalled();
+    expect(mockNavigate).toHaveBeenCalledWith('/assistant', {
+      replace: true,
+      state: { existingMasterOnly: true },
+    });
+  });
+
   /** Archiving the open chat opens a new one in its place, but the request outlives the
    *  click: if the user has opened another chat by then, that is the one on screen and it
    *  must be left alone. */
@@ -253,6 +356,16 @@ describe('ConvoOptions archive action', () => {
     const [, callbacks] = mockArchiveMutate.mock.calls[0];
     act(() => callbacks.onSuccess());
     expect(mockNewConversation).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('does not interrupt a new chat opened while archiving', () => {
+    const { openAnotherChat } = renderOptions(false, true);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_archive' }));
+    mockOpenRouteConvoId = 'new';
+    act(() => openAnotherChat());
+    const [, callbacks] = mockArchiveMutate.mock.calls[0];
+    act(() => callbacks.onSuccess());
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 });

@@ -97,14 +97,19 @@ it('revalidates current ownership and detects policy changes before grant consum
   const readIntent = jest.fn().mockResolvedValue(sealed);
   const authorizeWrite = jest.fn().mockResolvedValue(true);
   const readPolicies = jest.fn().mockResolvedValue([policy]);
+  const authorizeReviewMode = jest.fn().mockResolvedValue(true);
   const check = createPrivateEmailSendIntentRevalidator({
     vault,
     readIntent,
     authorizeWrite,
     readPolicies,
+    authorizeReviewMode,
     resolveProjectGroup: async () => '764',
   });
   await expect(check(scope)).resolves.toBe(true);
+  authorizeReviewMode.mockResolvedValue(false);
+  await expect(check(scope)).resolves.toBe(false);
+  authorizeReviewMode.mockResolvedValue(true);
   readPolicies.mockResolvedValue([{ ...policy, mandatoryApproval: true }]);
   await expect(check(scope)).resolves.toBe(false);
   authorizeWrite.mockResolvedValue(false);

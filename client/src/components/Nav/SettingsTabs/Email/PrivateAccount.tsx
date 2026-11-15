@@ -6,9 +6,23 @@ import type { TranslationKeys } from '~/hooks';
 import {
   useConnectPrivateEmailMailbox,
   usePrivateEmailMailboxes,
+  usePrivateEmailReviewMode,
 } from '~/data-provider/Leaf/privateEmail';
 import { getResponseErrorCode, getResponseStatus } from '~/utils';
 import { useAuthContext, useLocalize } from '~/hooks';
+import EmailReviewMode from './ReviewMode';
+
+function AccountReviewMode({ userId, mailboxId }: { userId: string; mailboxId: string }) {
+  const review = usePrivateEmailReviewMode(userId, mailboxId);
+  return (
+    <EmailReviewMode
+      mode={review.query.data?.mode ?? null}
+      busy={review.query.isLoading || review.mutation.isLoading}
+      error={review.query.isError || review.mutation.isError}
+      onChange={(mode) => review.mutation.mutate(mode)}
+    />
+  );
+}
 
 function connectionError(error: unknown): TranslationKeys {
   const code = getResponseErrorCode<string>(error);
@@ -175,6 +189,13 @@ export default function PrivateAccount() {
           {localize('com_ui_email_connection_private_notice')}
         </p>
       </form>
+      {userId &&
+        mailboxes.data?.mailboxes.map((mailbox) => (
+          <div key={mailbox.id} className="space-y-2">
+            <p className="text-text-secondary text-sm">{mailbox.emailAddress}</p>
+            <AccountReviewMode userId={userId} mailboxId={mailbox.id} />
+          </div>
+        ))}
     </section>
   );
 }

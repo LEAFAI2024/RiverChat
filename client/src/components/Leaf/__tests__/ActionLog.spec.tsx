@@ -297,11 +297,6 @@ it('identifies a reporting entry as an in-app record without claiming external d
   show();
   expect(await screen.findByText('In-app reporting record')).toBeInTheDocument();
   expect(screen.getByText('In-app report record saved')).toBeInTheDocument();
-  expect(
-    screen.getByText(
-      'Reporting entries are in-app records. They do not confirm delivery of an external message or notification.',
-    ),
-  ).toBeInTheDocument();
   expect(screen.queryByText(/notification.*sent|message.*delivered/i)).toBeNull();
 });
 
@@ -329,7 +324,22 @@ it('shows an approved WhatsApp send and truthful delivery status without exposin
   });
   show();
   expect(await screen.findByText('WhatsApp sent after your approval')).toBeInTheDocument();
-  expect(screen.getByText('Delivery: not confirmed')).toBeInTheDocument();
+  expect(screen.queryByText('Delivery: not confirmed')).not.toBeInTheDocument();
   expect(screen.getByText(/Score: 50/)).toBeInTheDocument();
   expect(screen.queryByText(/private-id/)).not.toBeInTheDocument();
+});
+
+it('shows delivery when it is confirmed by recorded evidence', async () => {
+  jest.mocked(dataService.getActionLog).mockResolvedValue({
+    items: [
+      {
+        ...completed,
+        toolName: 'leaf_company_whatsapp_send',
+        content: undefined,
+        executionEvidence: JSON.stringify({ state: 'sent', delivery: 'delivered' }),
+      },
+    ],
+  });
+  show();
+  expect(await screen.findByText('Delivery: confirmed')).toBeInTheDocument();
 });

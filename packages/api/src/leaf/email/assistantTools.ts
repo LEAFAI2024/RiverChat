@@ -4,8 +4,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { PrivateEmailToolInput, PrivateEmailProviderInput } from './input';
 import type { PrivateEmailActor, PrivateEmailReadResult } from './private';
-import type { PrivateEmailToolInput } from './input';
+import type { AuthContext } from '../foundation/types';
 import { FoundationError } from '../foundation/types';
 import { registerPrivateEmailReadTool } from './mcp';
 import { privateEmailReadSchema } from './input';
@@ -21,10 +22,12 @@ export type PrivateEmailAssistantPort = {
     projectId: string | null,
     conversationId: string,
   ) => Promise<{ actor: PrivateEmailActor; mailboxId: string }>;
+  /** Re-resolve the authenticated LEAF identity at Hub/dispatch authorization boundaries. */
+  resolveAuthContext?: () => Promise<AuthContext>;
   read: (
     actor: PrivateEmailActor,
     mailboxId: string,
-    input: PrivateEmailToolInput,
+    input: PrivateEmailProviderInput,
   ) => Promise<PrivateEmailReadResult<unknown>>;
   maxResponseBytes: number;
 };

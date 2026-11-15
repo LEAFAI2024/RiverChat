@@ -6,14 +6,10 @@ import { useSearchParams } from 'react-router-dom';
 import { FileManager } from '@brftech/filex-react';
 import { dataService, filexNativeBase, QueryKeys } from 'librechat-data-provider';
 import type { ExplorerConfig } from '@brftech/filex-react';
-import type { DragEvent } from 'react';
 import type { FileSelection } from './Preview';
-import type { DroppedFile } from './drop';
 import { useLeafContext, useLeafConversationRoom } from '~/data-provider/Leaf/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
-import { collectDroppedFiles } from './drop';
 import Preview from './Preview';
-import Upload from './Upload';
 
 type FilexDownloadErrorKey =
   | 'com_ui_filex_download_failed'
@@ -22,6 +18,19 @@ type FilexDownloadErrorKey =
   | 'com_ui_filex_download_denied'
   | 'com_ui_filex_download_resource_changed'
   | 'com_ui_filex_download_too_large';
+
+function openOfficeWorkspace(selection: FileSelection, conversationId?: string): void {
+  const url = new URL('/office-preview', window.location.origin);
+  url.searchParams.set('sourceKind', 'filex');
+  url.searchParams.set('projectId', selection.projectId);
+  url.searchParams.set('path', selection.path);
+  url.searchParams.set('resourceId', selection.resourceId);
+  url.searchParams.set('fileName', selection.name);
+  if (conversationId && conversationId !== 'new' && conversationId.length <= 256) {
+    url.searchParams.set('conversationId', conversationId);
+  }
+  window.open(url.toString(), '_blank', 'noopener,noreferrer');
+}
 
 /** Native FileX UI, backed by RiverChat authentication and the employee's confined credential. */
 export default function FilexWorkspace() {
@@ -37,17 +46,6 @@ export default function FilexWorkspace() {
   const [downloadCount, setDownloadCount] = useState(0);
   const [downloadError, setDownloadError] = useState<FilexDownloadErrorKey | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const [droppedFiles, setDroppedFiles] = useState<{
-    id: number;
-    resourceId: string;
-    files: DroppedFile[];
-  } | null>(null);
-  const [dropError, setDropError] = useState<'read' | 'unavailable' | null>(null);
-  const [readingDrop, setReadingDrop] = useState(false);
-  const [draggingFiles, setDraggingFiles] = useState(false);
-  const dropGeneration = useRef(0);
-  const dragDepth = useRef(0);
-  const handledDropTransfers = useRef(new WeakSet<DataTransfer>());
   const conversationId = params.get('conversationId') ?? undefined;
   const bound = !!conversationId && conversationId !== 'new';
   const context = useLeafContext(user?.id ?? '');
@@ -62,19 +60,9 @@ export default function FilexWorkspace() {
   useEffect(() => {
     setFailed(false);
     setSelection(null);
-    setDroppedFiles(null);
-    setDropError(null);
-    setReadingDrop(false);
-    setDraggingFiles(false);
-    dragDepth.current = 0;
   }, [groupId, user?.id]);
   const ready =
     !!group?.snapshot && ['FRESH', 'CACHED'].includes(group.state) && room?.state === 'READY';
-  const shouldRetryFilexSession = (failureCount: number, error: unknown): boolean => {
-    if (failureCount >= 1 || !isAxiosError(error)) return false;
-    const status = error.response?.status;
-    return status == null || status === 408 || status === 429 || status >= 500;
-  };
   const session = useQuery(
     [QueryKeys.filexNativeSession, user?.id, groupId],
     () => {
@@ -89,7 +77,7 @@ export default function FilexWorkspace() {
         !context.locked &&
         !context.isError &&
         !(bound && roomQuery.isError),
-      retry: shouldRetryFilexSession,
+      retry: (failureCount, error) => failureCount < 1 && isTransientFilexSessionError(error),
       cacheTime: 0,
       refetchOnWindowFocus: true,
     },
@@ -106,9 +94,29 @@ export default function FilexWorkspace() {
       cacheTime: 0,
     },
   );
+  const capability = uploadCapability.data;
+  const resourceId = session.data?.resourceId;
   const canUpload =
-    uploadCapability.data?.status === 'ready' &&
-    uploadCapability.data.resourceId === session.data?.resourceId;
+    !session.isError &&
+    session.failureCount === 0 &&
+    !failed &&
+    !retrying &&
+    !uploadCapability.isError &&
+    capability?.status === 'ready' &&
+    capability.resourceId === resourceId;
+
+  const retryFilex = async () => {
+    setRetrying(true);
+    try {
+      const result = await session.refetch();
+      if (result.isSuccess) {
+        setFailed(false);
+        setMount((value) => value + 1);
+      }
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   useEffect(() => {
     setDownloadError(null);
@@ -196,62 +204,21 @@ export default function FilexWorkspace() {
     };
   }, [groupId, session.data]);
 
-  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
-    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
-    event.preventDefault();
-    dragDepth.current += 1;
-    setDraggingFiles(true);
-  };
-  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = canUpload ? 'copy' : 'none';
-  };
-  const handleDragLeave = () => {
-    if (dragDepth.current === 0) return;
-    dragDepth.current -= 1;
-    if (dragDepth.current === 0) setDraggingFiles(false);
-  };
-  const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
-    const transfer = event.dataTransfer;
-    if (!Array.from(transfer.types).includes('Files')) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (handledDropTransfers.current.has(transfer)) return;
-    handledDropTransfers.current.add(transfer);
-    dragDepth.current = 0;
-    setDraggingFiles(false);
-    setDropError(null);
-    if (!canUpload || !session.data) {
-      setDropError('unavailable');
-      return;
-    }
-    setReadingDrop(true);
-    try {
-      const files = await collectDroppedFiles(transfer);
-      setDroppedFiles({
-        id: ++dropGeneration.current,
-        resourceId: session.data.resourceId,
-        files,
-      });
-    } catch {
-      setDropError('read');
-    } finally {
-      setReadingDrop(false);
-    }
-  };
   const config = useMemo<ExplorerConfig | undefined>(() => {
     if (!session.data || !groupId || !token || !user) return undefined;
     const base = filexNativeBase(groupId);
     return {
-      // Explicit native endpoints leave unsupported job polling/WebSockets unconfigured.
-      endpoint: `${base}/api/files/manager?uiBase=${encodeURIComponent(new URL(base, window.location.origin).pathname)}`,
+      // FileX operations are confined to the current project and resource revision.
+      endpoint: `${base}/api/files/manager?uiBase=${encodeURIComponent(new URL(base, window.location.origin).pathname)}&resourceId=${encodeURIComponent(session.data.resourceId)}`,
       capabilities: `${base}/api/files/capabilities`,
       limits: `${base}/api/files/limits`,
       me: `${base}/api/auth/me`,
-      pdfPreview: `${base}/api/files/pdf`,
+      copy: `${base}/api/files/copy?resourceId=${encodeURIComponent(session.data.resourceId)}`,
+      opsList: `${base}/api/files/ops?resourceId=${encodeURIComponent(session.data.resourceId)}`,
       // Native 0.59 upload polling/cancellation is not reliable; the host verifies writes.
-      permissions: ['files.download'],
+      permissions: canUpload
+        ? ['files.download', 'files.create', 'files.rename', 'files.delete']
+        : ['files.download'],
       permissionsByFolder: [],
       // This is the host's first-party JWT. FileX credentials stay behind the proxy.
       auth: {
@@ -277,7 +244,7 @@ export default function FilexWorkspace() {
       sideNav: false,
       trashVisible: false,
     };
-  }, [session.data, groupId, token, user]);
+  }, [session.data, groupId, token, user, canUpload]);
   if (context.locked || context.isError || (bound && roomQuery.isError))
     return (
       <Alert variant="error" className="m-4">
@@ -320,23 +287,24 @@ export default function FilexWorkspace() {
         {localize('com_ui_loading')}
       </p>
     );
-  if (session.isError || failed)
-    return (
-      <Alert variant="error" className="m-4">
-        <p>{localize('com_ui_filex_unavailable')}</p>
-        <Button
-          variant="outline"
-          className="mt-2"
-          onClick={() => {
-            setFailed(false);
-            setMount((value) => value + 1);
-            void session.refetch();
-          }}
-        >
-          {localize('com_ui_retry')}
-        </Button>
-      </Alert>
-    );
+  const sessionError = (session.isError || failed) && (
+    <Alert variant="error" className="m-4">
+      <p>{localize('com_ui_filex_unavailable')}</p>
+      <Button
+        variant="outline"
+        className="mt-2"
+        disabled={retrying || session.isFetching}
+        onClick={retryFilex}
+      >
+        {localize('com_ui_retry')}
+      </Button>
+    </Alert>
+  );
+  if (
+    failed ||
+    (session.isError && (!session.data || !isTransientFilexSessionError(session.error)))
+  )
+    return sessionError;
   if (!config || !user)
     return (
       <p role="status" className="p-4">
@@ -344,13 +312,8 @@ export default function FilexWorkspace() {
       </p>
     );
   return (
-    <div
-      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-    >
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {sessionError}
       {downloadCount > 0 && (
         <p role="status" className="px-4 py-2">
           {localize('com_ui_filex_download_in_progress')}
@@ -361,48 +324,11 @@ export default function FilexWorkspace() {
           {localize(downloadError)}
         </Alert>
       )}
-      {dropError && (
-        <Alert variant="error" className="m-4">
-          {localize(
-            dropError === 'unavailable'
-              ? 'com_ui_filex_upload_unavailable'
-              : 'com_ui_filex_drop_failed',
-          )}
-        </Alert>
-      )}
-      {readingDrop && (
-        <p role="status" className="px-4 py-2">
-          {localize('com_ui_filex_drop_reading')}
-        </p>
-      )}
-      {draggingFiles && (
-        <div className="bg-surface-canvas pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-6">
-          <p
-            role="status"
-            className="border-border-light bg-surface-canvas rounded-lg border-2 border-dashed p-8 text-center text-lg shadow"
-          >
-            {localize('com_ui_filex_drop_files')}
-          </p>
-        </div>
-      )}
       {uploadCapability.isError && (
         <Alert variant="error" className="m-4">
           {localize('com_ui_filex_upload_unavailable')}
         </Alert>
       )}
-      {session.data &&
-        uploadCapability.data?.status === 'ready' &&
-        uploadCapability.data.resourceId === session.data.resourceId && (
-          <Upload
-            key={`${user.id}:${groupId}:${session.data.resourceId}`}
-            userId={user.id}
-            projectId={groupId}
-            session={session.data}
-            maxUploadBytes={uploadCapability.data.maxUploadBytes}
-            onRefresh={() => setMount((value) => value + 1)}
-            droppedFiles={droppedFiles}
-          />
-        )}
       {/* FileX owns listing retry states and action errors. Its generic `error` event
           also covers recoverable refreshes; do not turn one into a failed workspace. */}
       <FileManager
@@ -441,13 +367,25 @@ export default function FilexWorkspace() {
             setFailed(true);
             return;
           }
-          setSelection({
+          const nameHasOfficeExtension = /\.(docx|xlsx|pptx|pdf)$/i.test(detail.basename);
+          const pathName = relative.split('/').at(-1) ?? '';
+          const officeFile = nameHasOfficeExtension || /\.(docx|xlsx|pptx|pdf)$/i.test(pathName);
+          const fileSelection = {
             userId: user.id,
             projectId: groupId,
             resourceId: session.data.resourceId,
             path: relative,
-            name: detail.basename,
-          });
+            name: nameHasOfficeExtension
+              ? detail.basename
+              : officeFile
+                ? pathName
+                : detail.basename,
+          };
+          if (officeFile) {
+            openOfficeWorkspace(fileSelection, conversationId);
+            return;
+          }
+          setSelection(fileSelection);
         }}
       />
       {selection &&
@@ -462,6 +400,12 @@ export default function FilexWorkspace() {
         )}
     </div>
   );
+}
+
+function isTransientFilexSessionError(error: unknown): boolean {
+  if (!isAxiosError(error)) return false;
+  const status = error.response?.status;
+  return status == null || status === 408 || status === 429 || status >= 500;
 }
 
 function filexRelativePathFromManagerPath(rootPath: string, path: string | null): string | null {

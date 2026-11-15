@@ -744,6 +744,7 @@ export abstract class UserConnectionManager {
       returnOnOAuth = false,
       connectionTimeout,
       graphTokenResolver,
+      resolveRequestHeaders,
       ephemeralConnection = false,
       capabilityProfile = STANDARD_MCP_CAPABILITY_PROFILE,
       connectionTarget,
@@ -756,7 +757,11 @@ export abstract class UserConnectionManager {
   ): Promise<MCPConnection> {
     signal?.throwIfAborted();
     this.assertCreationNotCancelled(creationGuard, userId, serverName);
+    if (resolveRequestHeaders && !ephemeralConnection) {
+      throw new Error('MCP_TRANSPORT_REQUIRES_EPHEMERAL_CONNECTION');
+    }
     if (
+      !ephemeralConnection &&
       connectionTarget.connectionOwner === 'operator' &&
       canUseAppConnection(connectionTarget.serverConfig) &&
       capabilityProfile !== MCP_APPS_CAPABILITY_PROFILE
@@ -941,6 +946,7 @@ export abstract class UserConnectionManager {
         logPrefix: `[MCP][User: ${userId}]`,
       });
       const basic: t.BasicConnectionOptions = {
+        ...(resolveRequestHeaders && { resolveRequestHeaders }),
         serverConfig: runtimeConfig,
         /** Runtime OAuth detection enriches the connection config. Keep the durable definition
          * separate so callback liveness compares against the config that actually owns it. */
@@ -1061,17 +1067,19 @@ export abstract class UserConnectionManager {
         this.toolConfigGenerations.set(connection, configGeneration);
       }
 
-      connection.on('toolsChanged', (tools: t.MCPTool[], publicationRevision?: string) => {
-        void notifyMCPToolsChanged({
-          tools,
-          userId,
-          serverName,
-          serverConfig: declaredConfig,
-          ...(effectiveGeneration && { publicationGeneration: effectiveGeneration }),
-          ...(publicationRevision && { publicationRevision }),
-          capabilityProfile,
+      if (!resolveRequestHeaders?.claimConnection) {
+        connection.on('toolsChanged', (tools: t.MCPTool[], publicationRevision?: string) => {
+          void notifyMCPToolsChanged({
+            tools,
+            userId,
+            serverName,
+            serverConfig: declaredConfig,
+            ...(effectiveGeneration && { publicationGeneration: effectiveGeneration }),
+            ...(publicationRevision && { publicationRevision }),
+            capabilityProfile,
+          });
         });
-      });
+      }
 
       if (!(await connection?.isConnected())) {
         throw new Error('Failed to establish connection after initialization attempt.');

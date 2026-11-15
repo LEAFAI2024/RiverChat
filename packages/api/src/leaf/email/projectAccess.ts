@@ -14,6 +14,11 @@ const privateEmailRoutes = new Set([
   'POST /email/private/source-references',
   'POST /email/private/source-detail',
   'POST /email/private/session-tickets',
+  'POST /email/private/drafts/preview',
+  'POST /email/private/drafts/preview/review',
+  'POST /email/private/drafts/manual/receipts',
+  'POST /email/private/drafts/manual/review',
+  'POST /email/private/drafts/manual/send',
 ]);
 
 const pilotSchema = z.strictObject({
@@ -97,7 +102,12 @@ export function createPrivateEmailProjectGrant(deps: Dependencies) {
     (standardGate: RequestHandler): RequestHandler =>
     (req, res, next) => {
       const route = req.path.toLowerCase().replace(/\/$/, '');
-      if (!privateEmailRoutes.has(`${req.method} ${route}`)) return standardGate(req, res, next);
+      const reviewMode =
+        /^(?:GET|PATCH) \/email\/private\/mailboxes\/[a-f0-9]{24}\/review-mode$/.test(
+          `${req.method} ${route}`,
+        );
+      if (!privateEmailRoutes.has(`${req.method} ${route}`) && !reviewMode)
+        return standardGate(req, res, next);
 
       return deps.requireAuth(req, res, (error) => {
         if (error) return next(error);

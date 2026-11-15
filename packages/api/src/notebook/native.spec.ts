@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { PermissionTypes } from 'librechat-data-provider';
 import {
+  createModels,
   createNotebookModels,
   createNotebookDailyOwnerMethods,
   getTenantId,
@@ -12,15 +13,12 @@ import {
   tenantStorage,
 } from '@librechat/data-schemas';
 import { createLeafNativeNamespaceAuthority } from '../leaf/login/namespace';
-import { createUserModel } from '../../../data-schemas/src/models/user';
-import { createRoleModel } from '../../../data-schemas/src/models/role';
 import { captureNotebookDailyLogs } from './scheduler';
 import { createNotebookDailyRuntime } from './runtime';
 import { generateDailyLog } from './daily';
 
 let server: MongoMemoryServer;
-const User = createUserModel(mongoose);
-const Role = createRoleModel(mongoose);
+const { User, Role } = createModels(mongoose);
 const models = createNotebookModels(mongoose);
 const owners = createNotebookDailyOwnerMethods(mongoose);
 const owner = new mongoose.Types.ObjectId();

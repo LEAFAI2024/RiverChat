@@ -21,15 +21,6 @@ const mockAgentChats = new Map<string, string>();
 const mockRelease = jest.fn();
 const mockQuery = jest.fn(async (sql: string, _values?: SqlValue[]) => {
   if (sql.includes('leaf_foundation.personal_agent_chats')) {
-    if (sql.includes('SELECT agent_id, conversation_id')) {
-      const rows = [...mockAgentChats.entries()].flatMap(([key, conversation_id]) => {
-        const parts = JSON.parse(key) as string[];
-        return parts[0] === _values?.[0] && parts[1] === _values?.[1] && parts[3] === _values?.[2]
-          ? [{ agent_id: parts[2], conversation_id }]
-          : [];
-      });
-      return { rows, rowCount: null };
-    }
     if (sql.includes('SELECT agent_id,scope_key')) {
       const match = [...mockAgentChats.entries()].find(([key, value]) => {
         const parts = JSON.parse(key) as string[];
@@ -139,10 +130,6 @@ describe('conversation GET authenticating committed Group read', () => {
     const scope = { type: 'single', groupIds: ['1'] };
     expect(await store.claimAgentConversation(owner, 'staff', id, scope)).toBe(id);
     expect(await store.agentConversation(owner, 'staff', scope)).toBe(id);
-    expect(await store.agentBindings(owner, scope)).toEqual([
-      { agentId: 'staff', conversationId: id },
-    ]);
-    expect(await store.agentBindings({ ...owner, riverUserId: 'other' }, scope)).toEqual([]);
     expect(await store.resolveAgentBinding(owner, id, scope)).toBe('staff');
     await expect(
       store.resolveAgentBinding(owner, id, { type: 'single', groupIds: ['2'] }),
@@ -163,9 +150,6 @@ describe('conversation GET authenticating committed Group read', () => {
       store.claimAgentConversation(owner, 'staff', id, { type: 'single', groupIds: ['2'] }),
     ).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
     mockState = 'revoked';
-    await expect(store.agentBindings(owner, scope)).rejects.toThrow(
-      'CONVERSATION_SCOPE_NOT_USABLE',
-    );
     await expect(store.agentConversation(owner, 'staff', scope)).rejects.toThrow(
       'CONVERSATION_SCOPE_NOT_USABLE',
     );

@@ -81,15 +81,9 @@ it('rejects invalid dates, unexpected fields and unbounded ranges', async () => 
     .get('/events')
     .query({ from: '2026-01-01T00:00:00Z', to: '2028-01-01T00:00:00Z' })
     .expect(400);
-  const invalidCursor = await request(app(user))
-    .get('/events')
-    .query({
-      from: '2026-11-09T00:00:00Z',
-      to: '2026-11-10T00:00:00Z',
-      cursorStart: '2026-11-09T01:00:00Z',
-    })
-    .expect(400);
-  expect(invalidCursor.status).toBe(400);
+  await request(app(user)).get('/events').query({
+    from: '2026-11-09T00:00:00Z', to: '2026-11-10T00:00:00Z', cursorStart: '2026-11-09T01:00:00Z',
+  }).expect(400);
 });
 
 it('rejects a scope that does not match the authenticated user', async () => {
@@ -104,8 +98,7 @@ it('rejects a scope that does not match the authenticated user', async () => {
     runStorage: runAsSystem,
   });
   api.post('/events', handlers.create);
-  const response = await request(api).post('/events').send({ requestId, event }).expect(403);
-  expect(response.status).toBe(403);
+  await request(api).post('/events').send({ requestId, event }).expect(403);
 });
 
 it('requires authentication and does not expose storage failures', async () => {

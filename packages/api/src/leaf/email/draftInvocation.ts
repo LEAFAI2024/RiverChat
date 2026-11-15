@@ -51,8 +51,13 @@ export function createPrivateDraftGenerationVerifier(
   };
 }
 
+type DraftInvocation = {
+  readonly toolCall: { readonly id: string };
+  readonly configurable: Readonly<Record<typeof TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY, string>>;
+};
+
 /** Copy only SDK execution coordinates before any asynchronous authorization. */
-export function snapshotPrivateDraftInvocation(config: unknown): unknown {
+export function snapshotPrivateDraftInvocation(config: unknown): DraftInvocation | undefined {
   const parsed = invocation.safeParse(config);
   if (!parsed.success) return undefined;
   return Object.freeze({

@@ -36,6 +36,7 @@ function statusFor(code: string): number {
   if (code === 'WHATSAPP_COMPANY_PAIRING_DENIED') return 403;
   if (code === 'WHATSAPP_ACCOUNT_NOT_FOUND') return 404;
   if (code === 'WHATSAPP_CONNECTION_RUNNING') return 409;
+  if (code === 'WHATSAPP_CONNECTION_AUTH_REQUIRED') return 409;
   if (code === 'WHATSAPP_CONNECTION_PAIRING_NOT_CANCELLABLE') return 409;
   if (
     code === 'WHATSAPP_CONNECTION_INPUT_INVALID' ||
@@ -159,6 +160,22 @@ export function createWhatsAppConnectionRouter(options: WhatsAppConnectionHttpOp
         throw new FoundationError('WHATSAPP_COMPANY_POLICY_ADMIN_ONLY');
       return {
         connection: await options.connections.disconnect(
+          owner,
+          req.params.accountId,
+          authorize(req, owner),
+        ),
+      };
+    }),
+  );
+  router.post(
+    '/accounts/:accountId/resume',
+    handle(async (req, owner) => {
+      if (!z.object({}).strict().safeParse(req.body).success)
+        throw new FoundationError('WHATSAPP_CONNECTION_INPUT_INVALID');
+      if (!(await options.isPrivateAccount?.(owner, req.params.accountId)))
+        throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      return {
+        connection: await options.connections.resumePrivateReceiving(
           owner,
           req.params.accountId,
           authorize(req, owner),

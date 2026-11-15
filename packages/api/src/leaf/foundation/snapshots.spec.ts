@@ -1,3 +1,4 @@
+import type { RcConnection } from '@librechat/data-schemas';
 import {
   FRESH_AGE_MS,
   MAX_CACHE_AGE_MS,
@@ -27,7 +28,10 @@ function row(groupId: string) {
 describe('persisted group snapshot isolation', () => {
   test('transactional RC snapshot check uses the configured expiry and integrity rules', async () => {
     let current = row('1');
-    const connection = { query: jest.fn(async () => ({ rows: [current] })), release: jest.fn() };
+    const connection: RcConnection = {
+      query: jest.fn(async () => ({ rows: [current] })) as RcConnection['query'],
+      release: jest.fn(),
+    };
     const foundation = new LeafFoundation({
       pool: { connect: jest.fn() },
       accessClient: { getUserAccess: jest.fn() },

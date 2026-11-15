@@ -7,20 +7,18 @@ import {
   tenantStorage,
   runAsSystem,
   SystemCapabilities,
+  resetTenantStrictCache,
 } from '@librechat/data-schemas';
 import type { AllMethods, SystemCapability } from '@librechat/data-schemas';
 import type { Response, NextFunction } from 'express';
 import type { ServerRequest } from '~/types/http';
 import { generateCapabilityCheck, capabilityContextMiddleware } from '~/middleware/capabilities';
 import { tenantContextMiddleware, _resetTenantMiddlewareStrictCache } from '~/middleware/tenant';
-import { createContextMetricsMethods } from '../../../data-schemas/src/methods/contextMetrics';
 import { createAdminContextHandler } from './diagnostics';
-import { resetTenantStrictCache } from '~/tenant/policy';
 
 let mongo: MongoMemoryServer;
 let methods: AllMethods;
 let userId: string;
-const metrics = createContextMetricsMethods(mongoose);
 const originalStrict = process.env.TENANT_ISOLATION_STRICT;
 type Reply = {
   status: number;
@@ -122,7 +120,7 @@ function invoke(
     capabilityContextMiddleware,
     requireCapability(SystemCapabilities.ACCESS_ADMIN),
     requireCapability(SystemCapabilities.READ_USAGE),
-    createAdminContextHandler(metrics),
+    createAdminContextHandler(methods),
   ];
   return new Promise((resolve, reject) => {
     let status = 200;

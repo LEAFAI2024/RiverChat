@@ -4442,7 +4442,7 @@ describe('createRun deferred-tool replay (HITL resume)', () => {
     expect(registry.get('deep_tool')?.defer_loading).toBe(false);
   });
 
-  it('unions replayed names with names extracted from message history', async () => {
+  it('replays the current run without restoring unrelated history', async () => {
     const toolSearchResult = {
       _getType: () => 'tool',
       name: 'tool_search',
@@ -4454,7 +4454,39 @@ describe('createRun deferred-tool replay (HITL resume)', () => {
     );
     const names = defNames(agents);
     expect(names).toContain('deep_tool'); // replayed
-    expect(names).toContain('from_history'); // extracted from messages
+    expect(names).not.toContain('from_history');
+  });
+
+  it.each(['leaf_private_email_message_read', 'external_mcp_read'])(
+    'keeps historical %s deferred for a new request',
+    async (toolName) => {
+      const history = {
+        _getType: () => 'tool',
+        name: 'tool_search',
+        content: JSON.stringify({ tools: [{ name: toolName }] }),
+      };
+      const agents = await captureAgents(
+        makeDeferredAgent([[toolName, { name: toolName, defer_loading: true }]]),
+        { messages: [history] },
+      );
+      expect(defNames(agents)).not.toContain(toolName);
+      const registry = agents[0].toolRegistry as Map<string, { defer_loading?: boolean }>;
+      expect(registry.get(toolName)?.defer_loading).toBe(true);
+    },
+  );
+
+  it('restores LEAF tools for the same paused request and ignores unavailable tools', async () => {
+    const agents = await captureAgents(
+      makeDeferredAgent([
+        [
+          'leaf_company_whatsapp_send',
+          { name: 'leaf_company_whatsapp_send', defer_loading: true },
+        ],
+      ]),
+      { messages: [], discoveredToolNames: ['leaf_company_whatsapp_send', 'leaf_revoked'] },
+    );
+    expect(defNames(agents)).toContain('leaf_company_whatsapp_send');
+    expect(defNames(agents)).not.toContain('leaf_revoked');
   });
 
   it('ignores replayed names when the agent has no deferred tools (inert)', async () => {

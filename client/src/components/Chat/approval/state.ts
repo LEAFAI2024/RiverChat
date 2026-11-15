@@ -2,6 +2,7 @@ import { atomFamily } from 'jotai/utils';
 import { atom, useAtomValue } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
+import { isPrivateEmailSendBatch } from './email';
 import { isWhatsAppBatch } from './whatsapp';
 
 /**
@@ -28,6 +29,10 @@ export const whatsappDismissedReviewFamily = atomFamily((_conversationId: string
   atom<string | null>(null),
 );
 
+export const emailReviewActionFamily = atomFamily((_conversationId: string) =>
+  atom<string | null>(null),
+);
+
 /**
  * True while the composer's review panel is open on this tool-approval action.
  * The panel then owns the decisions and the batch submit, and it overlays the
@@ -43,14 +48,19 @@ export function useComposerPresentsApproval(
   const pendingAction = useAtomValue(pendingApprovalActionFamily(key));
   const open = useAtomValue(approvalPanelOpenFamily(key));
   const openedWhatsAppAction = useAtomValue(whatsappReviewActionFamily(key));
+  const openedEmailAction = useAtomValue(emailReviewActionFamily(key));
   const isWhatsApp =
     pendingAction?.payload.type === 'tool_approval' &&
     isWhatsAppBatch(pendingAction.payload.action_requests);
+  const isEmail =
+    pendingAction?.payload.type === 'tool_approval' &&
+    isPrivateEmailSendBatch(pendingAction.payload.action_requests);
   return (
     conversationId != null &&
     open &&
     pendingAction?.actionId === actionId &&
     (!isWhatsApp || openedWhatsAppAction === actionId) &&
+    (!isEmail || openedEmailAction === actionId) &&
     pendingAction.payload.type === 'tool_approval'
   );
 }

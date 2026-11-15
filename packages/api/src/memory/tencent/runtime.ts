@@ -50,18 +50,6 @@ function errorCode(error: unknown): string {
   return error instanceof TencentMemoryError ? error.code : 'MEMORY_SERVICE_UNAVAILABLE';
 }
 
-function isKnownCaptureRejection(error: unknown): boolean {
-  return (
-    error instanceof TencentMemoryError &&
-    [
-      'MEMORY_CONFIG_INVALID',
-      'MEMORY_CAPTURE_INVALID',
-      'MEMORY_SERVICE_NOT_READY',
-      'MEMORY_SERVICE_REJECTED',
-    ].includes(error.code)
-  );
-}
-
 /** Request/worker-scoped orchestration. Native source messages remain authoritative. */
 export function createTencentMemoryRuntime(
   deps: TencentMemoryRuntimeDependencies,
@@ -133,176 +121,68 @@ export function createTencentMemoryRuntime(
       const capture = await deps.repository.claimMemoryCoreCapture({
         owner: identity,
         generation: state.generation,
-        // Budget both upstream requests, source-lock wait, and source validation so a
-        // second worker cannot reclaim this row while the first send is in flight.
-        leaseMs: Math.max(options.captureLeaseMs, options.timeoutMs * 2 + 60_000),
+        leaseMs: options.captureLeaseMs,
         maxAttempts: options.captureMaxAttempts,
       });
       if (!capture) break;
-      const leaseToken = capture.leaseToken;
-      if (!leaseToken) throw new TencentMemoryError('MEMORY_CAPTURE_LEASE_INVALID');
-      let stopBatch = false;
-      let outcomeSettled = false;
-      let captureOutcomeUnknown = false;
-      let remoteCaptureStarted = false;
-      const operationController = new AbortController();
-      let renewalInFlight: Promise<boolean> | undefined;
-      const leaseMs = Math.max(options.captureLeaseMs, options.timeoutMs * 2 + 60_000);
-      const renewLease = () => {
-        if (renewalInFlight) return;
-        renewalInFlight = deps.repository
-          .renewMemoryCoreCaptureLease({
-            owner: identity,
-            generation: state.generation,
-            captureId: capture.id,
-            leaseToken,
-            leaseMs,
-          })
-          .then((renewed) => {
-            if (!renewed) operationController.abort(new Error('MEMORY_CAPTURE_LEASE_LOST'));
-            return renewed;
-          })
-          .catch(() => {
-            operationController.abort(new Error('MEMORY_CAPTURE_LEASE_RENEWAL_FAILED'));
-            return false;
-          })
-          .finally(() => {
-            renewalInFlight = undefined;
-          });
-      };
-      const leaseRenewalTimer = setInterval(renewLease, Math.max(1_000, Math.floor(leaseMs / 3)));
+      if (!capture.leaseToken) throw new TencentMemoryError('MEMORY_CAPTURE_LEASE_INVALID');
       try {
-        await deps.repository.withMemoryCoreSourceLock({
+        const validation = await deps.repository.validateMemoryCoreCaptureSources({
           owner: identity,
+          generation: state.generation,
           conversationId: capture.conversationId,
-          operation: async (fence, signal) => {
-            const abortForSourceLock = () =>
-              operationController.abort(signal.reason ?? new Error('MEMORY_SOURCE_LOCK_LOST'));
-            if (signal.aborted) abortForSourceLock();
-            else signal.addEventListener('abort', abortForSourceLock, { once: true });
-            const operationSignal = operationController.signal;
-            try {
-              const validation = await deps.repository.validateMemoryCoreCaptureSources({
-                owner: identity,
-                generation: state.generation,
-                conversationId: capture.conversationId,
-                userMessageId: capture.userMessageId,
-                responseMessageId: capture.responseMessageId,
-                expectedContentHash: capture.contentHash,
-              });
-              if (!validation.ok) {
-                const code =
-                  validation.code === 'SOURCE_PRIVATE_EMAIL'
-                    ? 'MEMORY_SOURCE_PRIVATE_EMAIL_NOT_SENT'
-                    : `MEMORY_${validation.code}`;
-                throw new TencentMemoryError(code);
-              }
-              if (!(await current(state.generation, 'capture'))) {
-                throw new TencentMemoryError('MEMORY_SOURCE_REVOKED');
-              }
-              // Complete the health gate before the durable sending transition. Once
-              // sending is persisted, a crashed process is treated as ambiguous.
-              await remote.ready();
-              await fence();
-              if (operationSignal.aborted) {
-                throw operationSignal.reason ?? new Error('MEMORY_CAPTURE_LEASE_LOST');
-              }
-              const sending = await deps.repository.markMemoryCoreCaptureSending({
-                owner: identity,
-                generation: state.generation,
-                captureId: capture.id,
-                leaseToken,
-              });
-              if (!sending) {
-                operationController.abort(new Error('MEMORY_CAPTURE_LEASE_LOST'));
-                throw new Error('MEMORY_CAPTURE_LEASE_LOST');
-              }
-              remoteCaptureStarted = true;
-              await remote.capture({
-                conversationId: capture.conversationId,
-                idempotencyKey: capture.idempotencyKey,
-                messages: validation.sources.messages.map((message) => ({
-                  role: message.role,
-                  content: message.text,
-                  timestamp: message.createdAt.toISOString(),
-                })),
-                signal: operationSignal,
-              });
-              if (!(await current(state.generation, 'capture'))) {
-                throw new TencentMemoryError('MEMORY_SCOPE_REVOKED');
-              }
-              const settled = await deps.repository.settleMemoryCoreCapture({
-                owner: identity,
-                generation: state.generation,
-                captureId: capture.id,
-                leaseToken,
-                outcome: { state: 'delivered' },
-              });
-              if (settled) {
-                outcomeSettled = true;
-                delivered++;
-              }
-            } catch (error) {
-              // If the source fence was lost during network I/O, the remote service
-              // may have accepted the request before abort propagated. Never blindly
-              // retry an ambiguous external write; leave it for reconciliation.
-              const outcomeUnknown =
-                remoteCaptureStarted &&
-                (operationSignal.aborted || !isKnownCaptureRejection(error));
-              captureOutcomeUnknown = outcomeUnknown;
-              const code = outcomeUnknown ? 'MEMORY_CAPTURE_OUTCOME_UNKNOWN' : errorCode(error);
-              const settled = await deps.repository.settleMemoryCoreCapture({
-                owner: identity,
-                generation: state.generation,
-                captureId: capture.id,
-                leaseToken,
-                outcome: {
-                  state: outcomeUnknown ? 'unknown' : 'failed',
-                  errorCode: code,
-                  ...(outcomeUnknown ||
-                  /^MEMORY_(?:SOURCE_|SCOPE_REVOKED|STALE_GENERATION)/.test(code)
-                    ? {}
-                    : { retryAt: new Date(now().getTime() + options.captureRetryMs) }),
-                },
-              });
-              if (settled) {
-                outcomeSettled = true;
-                failed++;
-              }
-              stopBatch =
-                operationSignal.aborted ||
-                outcomeUnknown ||
-                (/^MEMORY_(?:SOURCE_|SCOPE_REVOKED|STALE_GENERATION)/.test(code) &&
-                  code !== 'MEMORY_SOURCE_PRIVATE_EMAIL_NOT_SENT');
-            } finally {
-              signal.removeEventListener('abort', abortForSourceLock);
-            }
+          userMessageId: capture.userMessageId,
+          responseMessageId: capture.responseMessageId,
+          expectedContentHash: capture.contentHash,
+        });
+        if (!validation.ok) {
+          const code =
+            validation.code === 'SOURCE_PRIVATE_EMAIL'
+              ? 'MEMORY_SOURCE_PRIVATE_EMAIL_NOT_SENT'
+              : `MEMORY_${validation.code}`;
+          throw new TencentMemoryError(code);
+        }
+        const sources = validation.sources;
+        if (!(await current(state.generation, 'capture'))) {
+          throw new TencentMemoryError('MEMORY_SOURCE_REVOKED');
+        }
+        await remote.capture({
+          conversationId: capture.conversationId,
+          idempotencyKey: capture.idempotencyKey,
+          messages: sources.messages.map((message) => ({
+            role: message.role,
+            content: message.text,
+            timestamp: message.createdAt.toISOString(),
+          })),
+        });
+        if (!(await current(state.generation, 'capture'))) {
+          throw new TencentMemoryError('MEMORY_SCOPE_REVOKED');
+        }
+        const settled = await deps.repository.settleMemoryCoreCapture({
+          owner: identity,
+          generation: state.generation,
+          captureId: capture.id,
+          leaseToken: capture.leaseToken,
+          outcome: { state: 'delivered' },
+        });
+        if (settled) delivered++;
+      } catch (error) {
+        const code = errorCode(error);
+        await deps.repository.settleMemoryCoreCapture({
+          owner: identity,
+          generation: state.generation,
+          captureId: capture.id,
+          leaseToken: capture.leaseToken,
+          outcome: {
+            state: 'failed',
+            errorCode: code,
+            ...(/^MEMORY_(?:SOURCE_|SCOPE_REVOKED|STALE_GENERATION)/.test(code)
+              ? {}
+              : { retryAt: new Date(now().getTime() + options.captureRetryMs) }),
           },
         });
-      } catch (error) {
-        if (!outcomeSettled) {
-          const code = captureOutcomeUnknown ? 'MEMORY_CAPTURE_OUTCOME_UNKNOWN' : errorCode(error);
-          const settled = await deps.repository.settleMemoryCoreCapture({
-            owner: identity,
-            generation: state.generation,
-            captureId: capture.id,
-            leaseToken,
-            outcome: {
-              state: captureOutcomeUnknown ? 'unknown' : 'failed',
-              errorCode: code,
-              ...(captureOutcomeUnknown
-                ? {}
-                : { retryAt: new Date(now().getTime() + options.captureRetryMs) }),
-            },
-          });
-          if (settled) failed++;
-        }
-        stopBatch = true;
-      } finally {
-        clearInterval(leaseRenewalTimer);
-        if (renewalInFlight) await renewalInFlight;
+        failed++;
       }
-      if (stopBatch) break;
     }
     return { delivered, failed };
   }

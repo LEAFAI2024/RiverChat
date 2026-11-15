@@ -1,9 +1,5 @@
+import { AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1, logger, tenantStorage } from '@librechat/data-schemas';
 import { Constants, EModelEndpoint } from 'librechat-data-provider';
-import {
-  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
-  logger,
-  tenantStorage,
-} from '@librechat/data-schemas';
 import type { CodeApprovalMode, TFile, TReasoningOverride } from 'librechat-data-provider';
 import type { ScheduledMCPIdentity } from 'librechat-data-provider';
 import type {
@@ -149,14 +145,10 @@ export interface AgentTriggerContinueResult {
   conversationId: string;
   streamId?: string;
   generationCreatedAt?: number;
-  inputMessageId?: string;
-  responseMessageId?: string;
 }
 
 export type AgentTriggerExecutionResult =
-  | AgentTriggerContinueResult
-  | AgentTriggerFireResult
-  | AgentTriggerSteerResult;
+  AgentTriggerContinueResult | AgentTriggerFireResult | AgentTriggerSteerResult;
 
 export interface AgentTriggerExecutionHostDeps {
   /** Trusted root URL for this LibreChat server. */
@@ -605,28 +597,12 @@ function parseStartResult(
   const generationCreatedAt = requireSafeInteger(
     'generationCreatedAt' in payload ? payload.generationCreatedAt : undefined,
   );
-  const inputMessageId = requireString(
-    'inputMessageId' in payload ? payload.inputMessageId : undefined,
-  );
-  const responseMessageId = requireString(
-    'responseMessageId' in payload ? payload.responseMessageId : undefined,
-  );
-  if (
-    ('inputMessageId' in payload && inputMessageId == null) ||
-    ('responseMessageId' in payload && responseMessageId == null) ||
-    (inputMessageId == null) !== (responseMessageId == null)
-  ) {
-    return undefined;
-  }
   return {
     mode,
     status,
     conversationId,
     ...(streamId != null && { streamId }),
     ...(generationCreatedAt != null && { generationCreatedAt }),
-    ...(mode === 'continue' && inputMessageId != null && responseMessageId != null
-      ? { inputMessageId, responseMessageId }
-      : {}),
   };
 }
 
@@ -747,8 +723,7 @@ async function startRun(
       throw error;
     });
     const run = envelope.mode === 'fire' ? envelope.run : undefined;
-    const timezone =
-      (envelope.mode === 'continue' ? envelope.timezone : run?.timezone) ?? resolvedTimezone;
+    const timezone = run?.timezone ?? resolvedTimezone;
     const url = mode === 'fire' ? fireUrl(baseUrl) : continueUrl(baseUrl);
     const fetcher: AgentTriggerFetch = deps.fetch ?? globalThis.fetch;
     let response: Response;

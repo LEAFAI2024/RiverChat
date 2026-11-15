@@ -1,15 +1,16 @@
+import { privateEmailSentPreviewUrl } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { TModelSpec } from 'librechat-data-provider';
-import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import EmailWorkspace from './Workspace';
 
 let mockIsAuthenticated = true;
 let mockUserId: string | undefined = 'user-a';
 let mockUserRole: string | undefined = 'USER';
+let mockLocationHash = '';
+let mockSessionCurrent = true;
 let mockLocationState: unknown = null;
-let mockHasConversation = true;
 let mockMailboxesQuery: {
-  data?: { mailboxes: Array<{ id: string; emailAddress: string }> };
+  data?: { mailboxes: Array<{ id: string; emailAddress: string; revision?: number }> };
   isLoading: boolean;
   isError: boolean;
   error?: unknown;
@@ -18,30 +19,18 @@ let mockMailboxesQuery: {
 let mockStartupQuery: {
   data?: {
     interface?: { roundcubeUrl?: string };
-    modelSpecs?: { enforce?: boolean; list: TModelSpec[] };
   };
   isLoading: boolean;
   isError: boolean;
   refetch: jest.Mock;
 };
 const mockNavigate = jest.fn();
-const mockNewConversation = jest.fn();
-let mockConversation = {
-  endpoint: 'agents',
-  model: undefined as string | undefined,
-  agent_id: 'selected-agent',
-  spec: undefined as string | undefined,
-  chatProjectId: 'a'.repeat(24) as string | undefined,
-};
-jest.mock('~/hooks/useNewConvo', () => ({
-  __esModule: true,
-  default: () => ({ newConversation: mockNewConversation }),
-}));
-jest.mock('~/hooks/Conversations/useGetConversation', () => ({
-  __esModule: true,
-  default: () => () => (mockHasConversation ? mockConversation : undefined),
-}));
 const mockSignInTicket = jest.fn();
+const mockGetDraftPreview = jest.fn();
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  getPrivateEmailDraftPreview: (...args: unknown[]) => mockGetDraftPreview(...args),
+}));
 const mockSubmittedForms: Array<{
   document: Document;
   referrerPolicy: string | null | undefined;
@@ -53,8 +42,27 @@ const mockSubmittedForms: Array<{
 const mockLocalize = (key: string) => key;
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
-  useLocation: () => ({ state: mockLocationState }),
+  useLocation: () => ({ state: mockLocationState, hash: mockLocationHash }),
   useNavigate: () => mockNavigate,
+}));
+
+jest.mock('~/data-provider/Leaf/session', () => ({
+  captureLeafSession: () => ({ generation: 1 }),
+  subscribeLeafSession: () => () => {},
+  isLeafSessionCurrent: () => mockSessionCurrent,
+}));
+
+jest.mock('~/components/Chat/Input/Composer/EmailPreview', () => ({
+  __esModule: true,
+  default: ({
+    mailboxId,
+    uid,
+    uidValidity,
+  }: {
+    mailboxId: string;
+    uid: string;
+    uidValidity: string;
+  }) => <p>{[mailboxId, uid, uidValidity].join('/')}</p>,
 }));
 
 jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => mockStartupQuery }));
@@ -79,6 +87,34 @@ jest.mock('~/hooks', () => ({
 }));
 
 const roundcubeOrigin = 'https://mail.example.test';
+
+it('opens a saved draft by asking the server for its verified preview', async () => {
+  const draft = {
+    folder: 'Drafts',
+    mailboxId: '0123456789abcdef01234567',
+    mailboxRevision: 1,
+    uid: 7,
+    uidValidity: 13,
+    projectId: 'project',
+    conversationId: 'conversation',
+  };
+  mockLocationHash = '#draft=' + encodeURIComponent(JSON.stringify(draft));
+  mockGetDraftPreview.mockResolvedValueOnce({
+    subject: 'Saved draft',
+    text: 'Preview from Roundcube',
+    to: 'owner@example.test',
+    cc: '',
+  });
+  const queryClient = new QueryClient();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <EmailWorkspace />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText('Preview from Roundcube')).toBeInTheDocument();
+  expect(mockGetDraftPreview).toHaveBeenCalledWith(draft);
+});
+
 const mailboxes = [{ id: 'mailbox-a', emailAddress: 'owner@example.test' }];
 
 function getFrame() {
@@ -128,16 +164,6 @@ async function announceRoundcube(message: Record<string, unknown>, origin = roun
 }
 
 beforeEach(() => {
-  beginLeafSession('user-a');
-  mockHasConversation = true;
-  mockNewConversation.mockReset();
-  mockConversation = {
-    endpoint: 'agents',
-    model: undefined,
-    agent_id: 'selected-agent',
-    spec: undefined,
-    chatProjectId: 'a'.repeat(24),
-  };
   jest.restoreAllMocks();
   mockSubmittedForms.length = 0;
   mockSignInTicket.mockResolvedValue({
@@ -148,6 +174,8 @@ beforeEach(() => {
   mockUserId = 'user-a';
   mockUserRole = 'USER';
   mockLocationState = null;
+  mockLocationHash = '';
+  mockSessionCurrent = true;
   mockNavigate.mockReset();
   mockMailboxesQuery = {
     data: { mailboxes: [] },
@@ -163,59 +191,13 @@ beforeEach(() => {
   };
 });
 
-it('starts a new Email AI chat with the current agent and project, without sending mail', () => {
+it('keeps Email as a mailbox surface and returns to the originating assistant chat', () => {
+  mockLocationState = { returnTo: '/c/conversation-42' };
   renderConnectedMailbox();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  expect(mockNewConversation).toHaveBeenCalledWith(
-    expect.objectContaining({
-      privateEmailIntent: expect.objectContaining({ accountId: 'user-a' }),
-      buildDefault: false,
-      template: expect.objectContaining({
-        conversationId: 'new',
-        agent_id: 'selected-agent',
-        chatProjectId: 'a'.repeat(24),
-      }),
-    }),
-  );
-  expect(mockNavigate).not.toHaveBeenCalled();
-});
 
-it('does not start Email AI chat for a retired session or non-agent selection', () => {
-  renderConnectedMailbox();
-  mockConversation.endpoint = 'openAI';
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_ai_chat_unavailable');
-  mockConversation.endpoint = 'agents';
-  act(() => lockActiveLeafSession());
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  expect(mockNewConversation).not.toHaveBeenCalled();
-});
-
-it('accepts the enforced OpenAI model spec without rejecting a saved server Agent ID', () => {
-  mockStartupQuery.data!.modelSpecs = {
-    enforce: true,
-    list: [
-      { name: 'leaf-assistant', label: 'LEAF', preset: { endpoint: 'openAI', model: 'model' } },
-    ],
-  };
-  mockConversation = {
-    ...mockConversation,
-    endpoint: 'openAI',
-    model: 'model',
-    spec: 'leaf-assistant',
-  };
-  renderConnectedMailbox();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  expect(mockNewConversation).toHaveBeenCalledWith(
-    expect.objectContaining({
-      privateEmailIntent: expect.objectContaining({ accountId: 'user-a' }),
-      template: expect.objectContaining({
-        endpoint: 'openAI',
-        spec: 'leaf-assistant',
-        model: 'model',
-      }),
-    }),
-  );
+  expect(screen.queryByRole('button', { name: /AI assistance/i })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_back_to_chat' }));
+  expect(mockNavigate).toHaveBeenCalledWith('/c/conversation-42');
 });
 
 it('guides a user without a mailbox to Email settings and does not show Roundcube login', () => {
@@ -447,63 +429,28 @@ it('returns to the originating chat and rejects external return paths', () => {
   expect(mockNavigate).toHaveBeenCalledWith('/c/new');
 });
 
-it('starts private Email without a chat project and does not invent an ID', () => {
-  mockConversation.chatProjectId = undefined;
-  renderConnectedMailbox();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  expect(mockNewConversation).toHaveBeenCalledTimes(1);
-  const [request] = mockNewConversation.mock.calls[0];
-  expect(request.privateEmailIntent).toEqual(expect.objectContaining({ accountId: 'user-a' }));
-  expect(request.template).toMatchObject({ agent_id: 'selected-agent', conversationId: 'new' });
-  expect(request.template).not.toHaveProperty('chatProjectId');
-  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-});
-
-it.each(['denied', 'empty', 'ambiguous'] as const)(
-  'does not start private Email when mailbox eligibility is %s',
-  (state) => {
-    const { view } = renderConnectedMailbox();
-    if (state === 'denied') mockMailboxesQuery.isError = true;
-    if (state === 'empty') mockMailboxesQuery.data = { mailboxes: [] };
-    if (state === 'ambiguous')
-      mockMailboxesQuery.data = {
-        mailboxes: [...mailboxes, { id: 'mailbox-b', emailAddress: 'second@example.test' }],
-      };
-    view.rerender(<EmailWorkspace />);
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-    expect(mockNewConversation).not.toHaveBeenCalled();
-  },
-);
-
-it('uses only the enforced single assistant on a direct Email visit without a chat selection', () => {
-  mockHasConversation = false;
-  mockStartupQuery.data!.modelSpecs = {
-    enforce: true,
-    list: [
-      { name: 'leaf-assistant', label: 'LEAF', preset: { endpoint: 'openAI', model: 'model' } },
-    ],
+it('opens a Sent link only for the current session and exact active mailbox revision', () => {
+  const mailboxId = 'a'.repeat(24);
+  const preview = { mailboxId, mailboxRevision: 2, folder: 'Sent', uid: '42', uidValidity: '12' };
+  mockLocationHash = new URL(privateEmailSentPreviewUrl(preview), 'https://app.example.test').hash;
+  mockMailboxesQuery.data = {
+    mailboxes: [{ id: mailboxId, emailAddress: 'owner@example.test', revision: 1 }],
   };
-  renderConnectedMailbox();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  expect(mockNewConversation).toHaveBeenCalledWith(
-    expect.objectContaining({
-      template: expect.objectContaining({
-        endpoint: 'openAI',
-        model: 'model',
-        spec: 'leaf-assistant',
-      }),
-      privateEmailIntent: expect.objectContaining({ accountId: 'user-a' }),
-    }),
-  );
-  const [request] = mockNewConversation.mock.calls[0];
-  expect(request.template).not.toHaveProperty('chatProjectId');
-  expect(request.template.agent_id).toBeUndefined();
-});
+  const view = render(<EmailWorkspace />);
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_preview_failed');
 
-it('does not invent an assistant selection when the server has no enforced default', () => {
-  mockHasConversation = false;
-  renderConnectedMailbox();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_ai_chat' }));
-  expect(mockNewConversation).not.toHaveBeenCalled();
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_ai_chat_unavailable');
+  mockMailboxesQuery.data.mailboxes[0].revision = 2;
+  view.rerender(<EmailWorkspace />);
+  expect(screen.getByText(mailboxId + '/42/12')).toBeInTheDocument();
+  expect(document.querySelector('iframe')).toBeNull();
+
+  mockMailboxesQuery.isError = true;
+  view.rerender(<EmailWorkspace />);
+  expect(screen.queryByText(mailboxId + '/42/12')).not.toBeInTheDocument();
+
+  mockMailboxesQuery.isError = false;
+  mockSessionCurrent = false;
+  view.rerender(<EmailWorkspace />);
+  expect(screen.getByRole('alert')).toBeInTheDocument();
+  expect(screen.queryByText(mailboxId + '/42/12')).not.toBeInTheDocument();
 });

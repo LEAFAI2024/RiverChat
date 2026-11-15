@@ -1,28 +1,21 @@
 import { z } from 'zod';
 import { Agent } from 'undici';
 import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
-import type { NextFunction, Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import { hasControlCharacters, isSafeFilexPath } from './filex/path';
 import { createSSRFSafeUndiciConnect } from '~/auth/agent';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveHostnameSSRF } from '~/auth/domain';
 
 export type FilexActorRequest = Request & {
-  user?: {
-    _id?: { toString(): string };
-    tenantId?: string;
-    role?: string;
-    provider?: string;
-    idOnTheSource?: string | null;
-  };
+  user?: { _id?: { toString(): string }; tenantId?: string; role?: string };
 };
 type FilexConfig = z.infer<typeof configSchema.shape.filex>;
 
 export interface FilexDependencies {
-  withTenantContext: (tenantId: string, next: NextFunction) => unknown;
+  resolvePrincipal: (req: FilexActorRequest) => Promise<{ tenantId: string; riverUserId: string }>;
   getConfig: () => Promise<FilexConfig>;
   getSecret: (name: string) => string | undefined;
-  resolvePrincipal: (req: FilexActorRequest) => Promise<{ tenantId: string; riverUserId: string }>;
   getRoleByName: (
     req: FilexActorRequest,
     role: string,
@@ -51,6 +44,8 @@ export interface FilexDependencies {
   }) => Promise<{ status: 'pending' | 'complete' } | null>;
   completeOnlyOfficeFilexSaveOperation?: (input: {
     userId: string;
+    tenantId?: string;
+    accessScopeId: string;
     filexProjectId: string;
     filexResourceId: string;
     sessionId: string;
@@ -61,13 +56,6 @@ export interface FilexDependencies {
   }) => Promise<unknown>;
   fetcher?: typeof fetch;
 }
-
-type FilexAuthorization = {
-  tenantId: string;
-  riverUserId: string;
-  config: FilexConfig;
-  resource: FilexConfig['resources'][number];
-};
 
 const identitySchema = z.object({
   user: z.object({ id: z.number().int().positive().safe(), role: z.enum(['user', 'viewer']) }),
@@ -168,39 +156,61 @@ export type FilexAccess = <T>(
   expectedResourceId?: string,
 ) => Promise<T>;
 
-/** The caller supplies the authenticated request; model inputs never supply identity or credentials. */
+type FilexResource = FilexConfig['resources'][number];
+type FilexBinding = FilexResource['identities'][number];
+type AuthorizedFilexProject = {
+  config: FilexConfig;
+  resource: FilexResource;
+  binding: FilexBinding;
+};
+
+export function findFilexResource(
+  config: FilexConfig,
+  tenantId: string,
+  groupId: string,
+  riverUserId: string,
+): FilexResource | undefined {
+  return config.resources.find(
+    (resource) =>
+      resource.tenantId === tenantId &&
+      resource.groupId === groupId &&
+      resource.identities.some((identity) => identity.riverUserId === riverUserId),
+  );
+}
+
+/** Resolve service authority without changing the authenticated user's native scope. */
+export async function authorizeFilexProject(
+  deps: FilexDependencies,
+  req: FilexActorRequest,
+  groupId: string,
+  purpose: 'read' | 'upload' = 'read',
+): Promise<AuthorizedFilexProject> {
+  const { tenantId, riverUserId } = await deps.resolvePrincipal(req);
+  const config = await deps.getConfig();
+  const resource = findFilexResource(config, tenantId, groupId, riverUserId);
+  const binding = resource?.identities.find((identity) => identity.riverUserId === riverUserId);
+  if (!binding?.readGrant || purpose !== 'read') {
+    const roleName = req.user?.role;
+    const role = roleName ? await deps.getRoleByName(req, roleName) : null;
+    const permission = role?.permissions?.[PermissionTypes.NEXTCLOUD_FILES];
+    if (permission?.[Permissions.USE] !== true || permission[Permissions.READ] !== true)
+      throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+  }
+  if (!(await deps.isProjectMember(req, tenantId, groupId, riverUserId)))
+    throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+  if (
+    !resource &&
+    !config.resources.some((entry) => entry.tenantId === tenantId && entry.groupId === groupId)
+  )
+    throw new FilexAccessError('FILEX_RESOURCE_UNASSIGNED', 404);
+  if (!resource || !binding) throw new FilexAccessError('FILEX_IDENTITY_UNASSIGNED', 403);
+  return { config, resource, binding };
+}
+
 export function createFilexAccess(
   deps: FilexDependencies,
   purpose: 'read' | 'upload' = 'read',
 ): FilexAccess {
-  async function authorize(
-    req: FilexActorRequest,
-    groupId: string,
-  ): Promise<FilexAuthorization | null> {
-    if (!req.user?._id) return null;
-    const { tenantId, riverUserId } = await deps.resolvePrincipal(req);
-    const roleName = req.user?.role;
-    if (!tenantId || !riverUserId) return null;
-    const member = await deps.isProjectMember(req, tenantId, groupId, riverUserId);
-    if (!member) return null;
-    const config = await deps.getConfig();
-    const resource = config.resources.find(
-      (entry) => entry.tenantId === tenantId && entry.groupId === groupId,
-    );
-    if (!resource) throw new FilexAccessError('FILEX_RESOURCE_UNASSIGNED', 404);
-    const binding = resource?.identities.find((identity) => identity.riverUserId === riverUserId);
-    if (!binding) return null;
-    if (purpose === 'read' && binding.readGrant === true)
-      return { tenantId, riverUserId, config, resource };
-    if (!roleName) return null;
-    const role = await deps.getRoleByName(req, roleName);
-    // During migration both file providers share the existing Files access policy.
-    const permission = role?.permissions?.[PermissionTypes.NEXTCLOUD_FILES];
-    if (permission?.[Permissions.USE] !== true || permission[Permissions.READ] !== true)
-      return null;
-    return { tenantId, riverUserId, config, resource };
-  }
-
   return async function withFilexAccess<T>(
     req: FilexActorRequest,
     groupId: string,
@@ -210,14 +220,16 @@ export function createFilexAccess(
     if (!/^[1-9]\d{0,15}$/.test(groupId)) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
     if (!req.user?._id) throw new FilexAccessError('AUTHENTICATED_ACTOR_REQUIRED', 401);
     let dispatcher: Agent | undefined;
+    let stage = 'project authorization';
     try {
-      const authorization = await authorize(req, groupId);
-      if (!authorization) throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
-      const { tenantId, riverUserId, config, resource } = authorization;
+      const { config, resource, binding } = await authorizeFilexProject(
+        deps,
+        req,
+        groupId,
+        purpose,
+      );
       if (expectedResourceId && expectedResourceId !== `${resource.id}:${resource.revision}`)
         throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
-      const binding = resource.identities.find((identity) => identity.riverUserId === riverUserId);
-      if (!binding) throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
       rootParts(resource.rootPath);
       const tokenEnv = purpose === 'upload' ? binding.uploadTokenEnv : binding.tokenEnv;
       if (!tokenEnv) throw new FilexAccessError('FILEX_UPLOAD_DISABLED', 403);
@@ -256,8 +268,14 @@ export function createFilexAccess(
           dispatcher,
         } as RequestInit & { dispatcher: Agent });
       };
+      stage = 'provider identity';
       const identityResponse = await request('/api/auth/me');
-      if (!identityResponse.ok) throw new Error('FILEX_IDENTITY_FAILED');
+      if (!identityResponse.ok) {
+        await identityResponse.body?.cancel();
+        throw Object.assign(new Error('FILEX_IDENTITY_FAILED'), {
+          status: identityResponse.status,
+        });
+      }
       const identity = identitySchema.parse(
         JSON.parse(
           (await readFilexBytes(identityResponse, config.maxDirectoryResponseBytes)).toString(
@@ -271,29 +289,32 @@ export function createFilexAccess(
         throw new FilexAccessError('FILEX_UPLOAD_DENIED', 403);
 
       const revalidate = async (): Promise<void> => {
-        const current = await authorize(req, groupId);
-        if (!current || current.tenantId !== tenantId || current.riverUserId !== riverUserId)
-          throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
-        const latest = current.resource;
+        const latest = await authorizeFilexProject(deps, req, groupId, purpose);
         if (
-          latest.id !== resource.id ||
-          JSON.stringify(latest) !== JSON.stringify(resource) ||
+          latest.binding.riverUserId !== binding.riverUserId ||
+          JSON.stringify(latest.resource) !== JSON.stringify(resource) ||
           deps.getSecret(tokenEnv) !== token
         )
           throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
       };
+      stage = 'provider operation';
       const userId = req.user._id?.toString();
       if (!userId) throw new FilexAccessError('AUTHENTICATED_ACTOR_REQUIRED', 401);
       const value = await run({
         resource,
         config,
         userId,
-        tenantId,
+        tenantId: resource.tenantId,
         request,
         revalidate,
       });
+      stage = 'authorization recheck';
       await revalidate();
       return value;
+    } catch (error) {
+      if (!(error instanceof FilexAccessError))
+        deps.logError(`[filex] Access failed during ${stage}`, getSafeErrorMetadata(error));
+      throw error;
     } finally {
       await dispatcher?.close();
     }
@@ -391,11 +412,6 @@ export function createFilexHandlers(deps: FilexDependencies) {
     }
   }
   return {
-    tenantContext: (req: FilexActorRequest, res: Response, next: NextFunction): unknown => {
-      if (!req.user?.tenantId)
-        return res.status(403).json({ success: false, error_code: 'TENANT_CONTEXT_REQUIRED' });
-      return deps.withTenantContext(req.user.tenantId, next);
-    },
     listEntries: (req: FilexActorRequest, res: Response): Promise<unknown> =>
       handle(req, res, false),
     readFile: (req: FilexActorRequest, res: Response): Promise<unknown> => handle(req, res, true),

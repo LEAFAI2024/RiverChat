@@ -116,6 +116,7 @@ export class WorkOrderSearchService {
         status: order.status,
         priority: order.priority,
         createdBy: order.createdBy,
+        ...(order.sourceSubtaskId !== undefined ? { sourceSubtaskId: order.sourceSubtaskId } : {}),
         ...(order.entryDate !== undefined ? { entryDate: order.entryDate } : {}),
         sourceReadAt: row.sourceReadAt,
       });

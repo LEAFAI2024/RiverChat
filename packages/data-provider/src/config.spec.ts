@@ -141,13 +141,22 @@ describe('ONLYOFFICE config', () => {
           documentServerUrl: 'http://127.0.0.1:8092',
           documentServerInternalUrl: 'http://host.docker.internal:8092',
           riverChatUrl: 'http://127.0.0.1:33080',
+          browserRiverChatUrl: 'http://127.0.0.1:33090',
         },
       }).onlyOffice,
     ).toMatchObject({
       documentServerUrl: 'http://127.0.0.1:8092',
       documentServerInternalUrl: 'http://host.docker.internal:8092',
       riverChatUrl: 'http://127.0.0.1:33080',
+      browserRiverChatUrl: 'http://127.0.0.1:33090',
     });
+  });
+
+  it('requires a valid browser-visible RiverChat URL when enabled', () => {
+    const base = { version: '1.0', onlyOffice: { enabled: true, documentServerUrl: 'http://docs.test', riverChatUrl: 'http://internal.test' } };
+    expect(configSchema.safeParse(base).success).toBe(false);
+    expect(configSchema.safeParse({ ...base, onlyOffice: { ...base.onlyOffice, browserRiverChatUrl: 'file:///tmp/not-http' } }).success).toBe(false);
+    expect(configSchema.safeParse({ ...base, onlyOffice: { ...base.onlyOffice, browserRiverChatUrl: 'https://example.test' } }).success).toBe(true);
   });
 
   it('rejects internal URLs with credentials', () => {
@@ -3049,29 +3058,17 @@ describe('history message cache limit', () => {
   });
 });
 
-describe('Remaining Calendar URL', () => {
-  it('accepts the Calendar URL and strips retired Files URLs', () => {
-    expect(
-      interfaceSchema.parse({
-        nextcloud: {
-          filesUrl: 'https://cloud.example.com/apps/files',
-          calendarUrl: 'https://cloud.example.com/apps/calendar',
-        },
-      }).nextcloud,
-    ).toEqual({
-      calendarUrl: 'https://cloud.example.com/apps/calendar',
+describe('retired Nextcloud workspace configuration', () => {
+  it('strips retired app URLs while retaining the email configuration', () => {
+    const result = interfaceSchema.parse({
+      roundcubeUrl: 'https://mail.example.com',
+      nextcloud: {
+        filesUrl: 'https://cloud.example.com/apps/files',
+        calendarUrl: 'https://cloud.example.com/apps/calendar',
+      },
     });
-  });
-
-  it('rejects non-HTTPS or malformed app URLs', () => {
-    expect(interfaceSchema.safeParse({ nextcloud: { calendarUrl: 'not-a-url' } }).success).toBe(
-      false,
-    );
-    expect(
-      interfaceSchema.safeParse({
-        nextcloud: { calendarUrl: 'http://cloud.example.com/calendar' },
-      }).success,
-    ).toBe(false);
+    expect(result.roundcubeUrl).toBe('https://mail.example.com');
+    expect(result).not.toHaveProperty('nextcloud');
   });
 });
 

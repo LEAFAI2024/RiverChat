@@ -16,7 +16,7 @@ export type PrivateDraftReservation = {
   previous?: PrivateDraftReceipt;
 };
 
-export type PrivateDraftReceipt = { uid: number; uidValidity: number };
+export type PrivateDraftReceipt = { uid: number; uidValidity: number; folder?: string };
 
 export type PrivateDraftFileBinding = {
   fileId: string;
@@ -201,7 +201,14 @@ export function createPrivateDraftJournal(connection: Connection): PrivateDraftD
           state: 'dispatched',
         },
         {
-          $set: { state: 'saved', draft: { uid: draft.uid, uidValidity: draft.uidValidity } },
+          $set: {
+            state: 'saved',
+            draft: {
+              uid: draft.uid,
+              uidValidity: draft.uidValidity,
+              ...(draft.folder && { folder: draft.folder }),
+            },
+          },
           $unset: { activeDraftKey: '' },
         },
         { writeConcern },

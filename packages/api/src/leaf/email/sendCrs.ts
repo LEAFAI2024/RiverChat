@@ -1,16 +1,76 @@
+import { z } from 'zod';
 import type { ActionPolicy } from 'librechat-data-provider';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { CrsFactors } from '../../actionGovernance/crs';
+import type { PrivateEmailCrsReport } from './report';
 import { digestActionApprovalArguments } from '../../actionGovernance/approval';
 import { assessCrsAction } from '../../actionGovernance/crs';
+import { privateEmailCrsReportSchema } from './report';
+
+export type PrivateEmailCrsAssessment = {
+  decision: 'auto_execute' | 'requires_approval' | 'blocked' | 'unscorable';
+  report?: PrivateEmailCrsReport;
+  quotation: 'yes' | 'no' | 'unknown';
+  policyVersion: number | null;
+  policyGroupId: string;
+  policyDigest: string | null;
+};
+type PrivateEmailCrsResult = PrivateEmailCrsAssessment & { report: PrivateEmailCrsReport };
+export const privateEmailCrsAssessmentSchema: z.ZodType<PrivateEmailCrsAssessment> = z
+  .strictObject({
+    decision: z.enum(['auto_execute', 'requires_approval', 'blocked', 'unscorable']),
+    report: privateEmailCrsReportSchema.optional(),
+    quotation: z.enum(['yes', 'no', 'unknown']),
+    policyVersion: z.number().int().positive().safe().nullable(),
+    policyGroupId: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((value) => value === value.trim()),
+    policyDigest: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .nullable(),
+  })
+  .refine(
+    (value) =>
+      (value.policyVersion === null) === (value.policyDigest === null) &&
+      (value.policyVersion !== null || value.decision === 'unscorable') &&
+      (value.decision !== 'unscorable' ||
+        (value.report !== undefined && value.report.score === undefined)),
+  );
+
+/** A user's manual-review choice can only add an approval requirement. */
+export function applyPrivateEmailReviewMode(
+  assessment: PrivateEmailCrsAssessment,
+  mode: 'risk_policy' | 'manual_review',
+): PrivateEmailCrsAssessment {
+  if (mode !== 'risk_policy' && mode !== 'manual_review') {
+    throw new Error('EMAIL_REVIEW_MODE_INVALID');
+  }
+  if (mode === 'risk_policy' || assessment.decision !== 'auto_execute') return assessment;
+  return privateEmailCrsAssessmentSchema.parse({
+    ...assessment,
+    decision: 'requires_approval',
+    report: { ...assessment.report, reasonCode: 'CRS_USER_APPROVAL_REQUIRED' },
+  });
+}
 
 /** Call immediately before dispatch with freshly loaded, server-owned policy data. */
 export function matchesPrivateEmailCrsPolicy(
-  assessment: { policyVersion: number; policyGroupId: string; policyDigest: string },
+  assessment: { policyVersion: number | null; policyGroupId: string; policyDigest: string | null },
   currentGroup: string | null,
   currentPolicies: ActionPolicy[],
 ): boolean {
-  if (currentGroup !== assessment.policyGroupId || currentPolicies.length !== 1) return false;
+  if (currentGroup !== assessment.policyGroupId) return false;
+  if (assessment.policyVersion === null || assessment.policyDigest === null) {
+    return (
+      assessment.policyVersion === null &&
+      assessment.policyDigest === null &&
+      currentPolicies.length === 0
+    );
+  }
+  if (currentPolicies.length !== 1) return false;
   const policy = currentPolicies[0];
   return (
     policy.scopeType === 'project' &&
@@ -21,28 +81,43 @@ export function matchesPrivateEmailCrsPolicy(
 }
 
 /** Adapter for the existing Project CRS engine. Inputs must be resolved server-side. */
-export function createPrivateEmailCrsAssessor(deps: {
-  resolveProjectGroup: (content: PrivateEmailSendContent) => Promise<string | null>;
+export function createScopedEmailCrsAssessor<T extends { tenantId: string }>(deps: {
+  resolveProjectGroup: (content: T) => Promise<string | null>;
   readPolicies: (tenantId: string, groupId: string) => Promise<ActionPolicy[]>;
-  assessContent: (content: PrivateEmailSendContent) => Promise<{
+  assessContent: (content: T) => Promise<{
     factors?: CrsFactors;
     quotation: 'yes' | 'no' | 'unknown';
   }>;
-}) {
-  return async (content: PrivateEmailSendContent) => {
+}): (content: T) => Promise<PrivateEmailCrsResult> {
+  return async (content: T): Promise<PrivateEmailCrsResult> => {
     const groupId = await deps.resolveProjectGroup(content);
     if (!groupId || groupId.trim() !== groupId) throw new Error('EMAIL_SEND_POLICY_UNAVAILABLE');
-    const [policies, evaluated] = await Promise.all([
-      deps.readPolicies(content.tenantId, groupId),
-      deps.assessContent(content),
-    ]);
-    if (!['yes', 'no', 'unknown'].includes(evaluated.quotation))
+    const policies = await deps.readPolicies(content.tenantId, groupId);
+    if (
+      policies.length > 1 ||
+      policies.some((policy) => policy.scopeType !== 'project' || policy.scopeId !== groupId)
+    )
       throw new Error('EMAIL_SEND_POLICY_UNAVAILABLE');
-    const matching = policies.filter(
-      (policy) => policy.scopeType === 'project' && policy.scopeId === groupId,
-    );
-    if (matching.length !== 1 || policies.length !== 1)
-      throw new Error('EMAIL_SEND_POLICY_UNAVAILABLE');
+
+    // A successful empty policy lookup is evidence of absence. Store it in the
+    // approval and recheck it at dispatch just as we do for a versioned policy.
+    const policy = policies[0];
+    const binding = {
+      policyGroupId: groupId,
+      policyVersion: policy?.version ?? null,
+      policyDigest: policy ? digestActionApprovalArguments(policy) : null,
+    };
+    let evaluated: Awaited<ReturnType<typeof deps.assessContent>> = { quotation: 'unknown' };
+    if (policy) {
+      try {
+        evaluated = await deps.assessContent(content);
+        if (!['yes', 'no', 'unknown'].includes(evaluated.quotation))
+          evaluated = { quotation: 'unknown' };
+      } catch {
+        // An unavailable classifier can require review, but can never authorize automation.
+        evaluated = { quotation: 'unknown' };
+      }
+    }
     const scope = { scopeType: 'project' as const, scopeId: groupId };
     const assessment = assessCrsAction({
       factors: evaluated.factors,
@@ -54,19 +129,25 @@ export function createPrivateEmailCrsAssessor(deps: {
       deps.resolveProjectGroup(content),
       deps.readPolicies(content.tenantId, groupId),
     ]);
-    if (
-      currentGroup !== groupId ||
-      currentPolicies.length !== 1 ||
-      digestActionApprovalArguments(currentPolicies[0]) !==
-        digestActionApprovalArguments(matching[0])
-    )
+    if (assessment.reasonCode === 'CRS_POLICY_INVALID')
+      throw new Error('EMAIL_SEND_POLICY_UNAVAILABLE');
+    if (!matchesPrivateEmailCrsPolicy(binding, currentGroup, currentPolicies))
       throw new Error('EMAIL_SEND_POLICY_CHANGED');
     return {
       decision: assessment.decision,
+      report: privateEmailCrsReportSchema.parse({
+        reasonCode: assessment.reasonCode,
+        score: assessment.score,
+        threshold: assessment.threshold,
+      }),
       quotation: evaluated.quotation,
-      policyVersion: matching[0].version,
-      policyGroupId: groupId,
-      policyDigest: digestActionApprovalArguments(matching[0]),
+      ...binding,
     };
   };
+}
+
+export function createPrivateEmailCrsAssessor(
+  deps: Parameters<typeof createScopedEmailCrsAssessor<PrivateEmailSendContent>>[0],
+): (content: PrivateEmailSendContent) => Promise<PrivateEmailCrsResult> {
+  return createScopedEmailCrsAssessor<PrivateEmailSendContent>(deps);
 }

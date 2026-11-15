@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { tenantStorage } from '@librechat/data-schemas';
 import type { OnlyOfficeSessionRecord } from './http';
 import { createOnlyOfficeStorage, resolveOnlyOfficeDownloadUrl } from './storage';
 
@@ -78,4 +79,37 @@ describe('FileX ONLYOFFICE source reads', () => {
       'ONLYOFFICE_SOURCE_REVISION_CHANGED',
     );
   });
+});
+
+it('persists a callback result in the authenticated Office session tenant', async () => {
+  const createFile = jest.fn(async () => {
+    expect(tenantStorage.getStore()).toMatchObject({
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+      nativeDataScope: { kind: 'tenant', tenantId: 'tenant-1' },
+    });
+    return { file_id: 'stored-copy' };
+  });
+  const storage = createOnlyOfficeStorage({
+    findFileById: jest.fn(),
+    createFile,
+    getStrategyFunctions: () => ({ saveBuffer: async () => '/uploads/edited.xlsx' }),
+    getFileStrategy: () => 'local',
+  });
+  const session = {
+    sourceKind: 'filex',
+    sourceFilename: 'Budget.xlsx',
+    sourceFileId: 'source-1',
+    userId: 'user-1',
+    tenantId: 'tenant-1',
+  } as OnlyOfficeSessionRecord;
+
+  await expect(
+    storage.saveEditedCopy({} as never, session, Buffer.from('edited'), true),
+  ).resolves.toEqual({ fileId: expect.any(String) });
+  expect(createFile).toHaveBeenCalledWith(
+    expect.objectContaining({ tenantId: 'tenant-1', user: 'user-1' }),
+    true,
+  );
+  expect(tenantStorage.getStore()).toBeUndefined();
 });

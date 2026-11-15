@@ -32,8 +32,8 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 
 function jobHashFromCreationCall(call: unknown[]): Record<string, string> {
   const keyCount = Number(call[1]);
-  // JOB_CREATE_LUA receives fourteen scalar arguments before its HSET pairs.
-  const fields = call.slice(16 + keyCount);
+  // JOB_CREATE_LUA receives thirteen scalar arguments before its HSET pairs.
+  const fields = call.slice(15 + keyCount);
   const hash = Object.fromEntries(
     Array.from({ length: fields.length / 2 }, (_, index) => [
       String(fields[index * 2]),
@@ -386,7 +386,6 @@ describe('RedisJobStore', () => {
         ],
       },
       preemptCapable: true,
-      socialHubContinuation: true,
       steerQuotesExecutionId: 'exec-1',
       generationProtocolVersion: 2,
       resolvedAskUserQuestions: [
@@ -410,7 +409,6 @@ describe('RedisJobStore', () => {
      * degrading to ordinary steering in every Redis deployment.
      */
     expect(job.preemptCapable).toBe(true);
-    expect(job.socialHubContinuation).toBe(true);
     /** The abort paths read this flag from a reloaded job, so it has to
      *  survive the Redis round trip for a stopped compaction to be stamped. */
     expect(job.compact).toBe(true);
@@ -537,7 +535,6 @@ describe('RedisJobStore', () => {
         automaticReplay: false,
       }),
       preserveForScheduleReconcile: '1',
-      socialHubContinuation: '1',
       promptTokens: '0',
       discoveredTools: '[]',
       resolvedAskUserQuestions: JSON.stringify([
@@ -553,49 +550,6 @@ describe('RedisJobStore', () => {
         },
       ]),
     });
-  });
-
-  test('persists the Social continuation replacement fence in Redis atomically', async () => {
-    const evalJobCreation = jest
-      .fn()
-      .mockImplementation((...args: unknown[]) => ['', '', args[Number(args[1]) + 3]]);
-    const redis = {
-      isCluster: true,
-      eval: evalJobCreation,
-      hgetall: jest.fn(() => jobHashFromCreationCall(evalJobCreation.mock.calls[0])),
-      sadd: jest.fn().mockResolvedValue(1),
-      srem: jest.fn().mockResolvedValue(1),
-      expire: jest.fn().mockResolvedValue(1),
-    } as unknown as Cluster;
-    const store = new RedisJobStore(redis);
-
-    const job = await store.createJob(
-      'stream-social-continuation',
-      'user-1',
-      'conversation-1',
-      undefined,
-      {
-        generationProtocolVersion: 2,
-        socialHubContinuation: true,
-      },
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      false,
-      true,
-    );
-
-    const call = evalJobCreation.mock.calls[0];
-    const keyCount = Number(call[1]);
-    const socialContinuationArgIndex = 2 + keyCount + 13;
-    expect(call[0]).toContain('if observedActive and replacedSocialHubContinuation == "1" then');
-    expect(call[socialContinuationArgIndex]).toBe('1');
-    expect(job.socialHubContinuation).toBe(true);
-    expect(jobHashFromCreationCall(call).socialHubContinuation).toBe('1');
   });
 
   test.each([

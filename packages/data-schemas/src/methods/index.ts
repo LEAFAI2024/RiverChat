@@ -61,7 +61,10 @@ import {
   type OpenIDRefreshFlightMethods,
 } from './openidRefreshFlight';
 import { createResourceLockMethods, type ResourceLockMethods } from './resourceLock';
-import { createOnlyOfficeSessionMethods, type OnlyOfficeSessionMethods } from './onlyOfficeSession';
+import {
+  createOnlyOfficeSessionMethods,
+  type OnlyOfficeSessionMethods,
+} from './onlyOfficeSession';
 export {
   createMCPAuthorizationFenceRetryStorage,
   type MCPAuthorizationFenceRetryStorage,
@@ -417,7 +420,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   ContextMetricsMethods & { privateMailboxes: PrivateMailboxMethods };
 
 /** Private mailbox methods are namespaced to keep their generic method names isolated. */
-export type PrivateMailboxMethods = ReturnType<typeof createPrivateMailboxMethods>;
+export type PrivateMailboxMethods = ReturnType<typeof guardPrivateMailboxWrites>;
 
 /** Dependencies injected from the api layer into createMethods */
 export interface CreateMethodsDeps {

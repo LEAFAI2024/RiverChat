@@ -4,101 +4,39 @@ import { ToolMessage } from '@librechat/agents/langchain/messages';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer as Server } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  formatPrivateEmailSentResult,
+  privateEmailSentPreviewSchema,
+} from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { PrivateEmailSentPreview } from 'librechat-data-provider';
+import type { PrivateEmailCrsReport } from './report';
+import { describePrivateEmailCrsReport, privateEmailCrsReportSchema } from './report';
 import { snapshotPrivateDraftInvocation } from './draftInvocation';
 
-const address = z
-  .string()
-  .max(254)
-  .email()
-  .regex(/^[\x21-\x7e]+$/);
-const id = z
-  .string()
-  .min(1)
-  .max(256)
-  .refine((value) => value === value.trim() && !/\p{Cc}/u.test(value));
-export type PrivateEmailSendToolInput = {
-  action: 'send' | 'reply' | 'forward';
-  sourceMessage?: { folder: string; uid: number; uidValidity: number };
-  to: string[];
-  cc: string[];
-  bcc: string[];
-  subject: string;
-  text: string;
-  attachments: { fileId: string; version: string }[];
-};
-const inputSchema: z.ZodType<PrivateEmailSendToolInput> = z
-  .strictObject({
-    action: z.enum(['send', 'reply', 'forward']),
-    sourceMessage: z
-      .strictObject({
-        folder: id,
-        uid: z.number().int().min(1).max(0xffffffff),
-        uidValidity: z.number().int().min(1).max(0xffffffff),
-      })
-      .optional(),
-    to: z.array(address).min(1).max(50),
-    cc: z.array(address).max(50),
-    bcc: z.array(address).max(50),
-    subject: z
-      .string()
-      .max(998)
-      .refine((value) => !/\p{Cc}/u.test(value)),
-    text: z
-      .string()
-      .max(64 * 1024)
-      .refine((value) => !value.includes('\0') && Buffer.byteLength(value, 'utf8') <= 64 * 1024),
-    attachments: z.array(z.strictObject({ fileId: id, version: id })).max(10),
-  })
-  .refine(({ action, sourceMessage }) => (action === 'send' ? !sourceMessage : !!sourceMessage));
+export type { PrivateEmailSendToolInput } from './sendInput';
+import type { PrivateEmailSendToolInput } from './sendInput';
+import { privateEmailSendInputSchema } from './sendInput';
 
 type SendInput = PrivateEmailSendToolInput;
 type SendResult =
-  | {
-      ok: true;
-      status: 'sent';
-      sentReference: {
-        folder: string;
-        uid: string;
-        uidValidity: string;
-        mailboxId: string;
-        mailboxRevision: number;
-      };
-    }
+  | { ok: true; status: 'sent'; report?: PrivateEmailCrsReport; sent?: PrivateEmailSentPreview }
   | { ok: false; code: string };
-const sentPreviewSchema = z.strictObject({
-  folder: z
-    .string()
-    .min(1)
-    .max(255)
-    .refine((value) => !/\p{Cc}/u.test(value)),
-  uid: z
-    .string()
-    .regex(/^[1-9][0-9]{0,9}$/)
-    .refine((value) => Number(value) <= 0xffffffff),
-  uidValidity: z
-    .string()
-    .regex(/^[1-9][0-9]{0,9}$/)
-    .refine((value) => Number(value) <= 0xffffffff),
-  mailboxId: z.string().regex(/^[a-f0-9]{24}$/),
-  mailboxRevision: z.number().int().positive().safe(),
-});
-const sentReferenceMarker = 'EMAIL_SENT_REFERENCE ';
-
-function acceptedOutcome(output: string): boolean {
-  const status = output.split('\n', 1)[0];
-  return status === 'EMAIL_SEND_ACCEPTED' || status === 'EMAIL_SEND_ACCEPTED_CLEANUP_FAILED';
-}
+const crsReportMetaKey = 'leaf.emailCrs';
+const sentMetaKey = 'leaf.emailSent';
+const unverifiedCrs = 'Original CRS assessment could not be verified.';
 
 /** Apply the exact MCP schema before any host resolver consumes tool arguments. */
 export function parsePrivateEmailSendToolInput(value: unknown): PrivateEmailSendToolInput {
-  return inputSchema.parse(value);
+  return privateEmailSendInputSchema.parse(value);
 }
 export type PrivateEmailSendAssistantPort = {
   /** Must check current USE, READ and send authorization for the request. */
   authorize: () => Promise<void>;
   canUseContext: (projectId: string | null, conversationId: string) => Promise<boolean>;
+  /** Bound by the Email capability resolver; required again at dispatch time. */
+  bindCapabilityAuthorization: (authorize: () => Promise<void>) => void;
   /** Request-bound host resolves owner, mailbox, sender, files, CRS and approval. */
   send: (input: SendInput, invocation: unknown, signal: AbortSignal) => Promise<SendResult>;
 };
@@ -128,7 +66,7 @@ export function registerPrivateEmailSendTool(
     {
       description:
         'Send email from the current private mailbox. Server policy and any required human approval apply. Never claim delivery if the outcome is uncertain.',
-      inputSchema,
+      inputSchema: privateEmailSendInputSchema,
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
     async (input, extra) => {
@@ -154,19 +92,22 @@ export function registerPrivateEmailSendTool(
             isError: true,
             content: [{ type: 'text', text: 'EMAIL_SEND_OUTCOME_UNCERTAIN' }],
           };
-        const sentPreview = sentPreviewSchema.safeParse(result.sentReference);
-        if (!sentPreview.success)
-          return {
-            isError: true,
-            content: [{ type: 'text', text: 'EMAIL_SEND_OUTCOME_UNCERTAIN' }],
-          };
+        const report = privateEmailCrsReportSchema.safeParse(result.report);
+        const sent = privateEmailSentPreviewSchema.safeParse(result.sent);
         return {
           content: [
+            { type: 'text', text: 'EMAIL_SEND_ACCEPTED' },
             {
               type: 'text',
-              text: `EMAIL_SEND_ACCEPTED\n${sentReferenceMarker}${JSON.stringify(sentPreview.data)}`,
+              text:
+                describePrivateEmailCrsReport(report.success ? report.data : undefined) ??
+                unverifiedCrs,
             },
           ],
+          _meta: {
+            ...(report.success ? { [crsReportMetaKey]: report.data } : {}),
+            ...(sent.success ? { [sentMetaKey]: sent.data } : {}),
+          },
         };
       } catch {
         return {
@@ -209,6 +150,8 @@ export function createPrivateEmailAssistantSendTool(
       const client = new Client({ name: 'leaf-private-email-agent', version: '1.0.0' });
       let invokedTool = false;
       let outcome = 'EMAIL_SEND_FAILED';
+      let report: string | undefined;
+      let sentReference: string | undefined;
       let failed = true;
       try {
         registerPrivateEmailSendTool(server, port, invocation, projectId, conversationId);
@@ -225,34 +168,42 @@ export function createPrivateEmailAssistantSendTool(
           .array(z.object({ type: z.literal('text'), text: z.string() }).passthrough())
           .safeParse(response.content);
         outcome = items.success
-          ? items.data.map((item) => item.text).join('\n') || 'EMAIL_SEND_OUTCOME_UNCERTAIN'
+          ? items.data[0]?.text || 'EMAIL_SEND_OUTCOME_UNCERTAIN'
           : 'EMAIL_SEND_OUTCOME_UNCERTAIN';
-        failed = response.isError === true || !acceptedOutcome(outcome);
+        failed = response.isError === true || outcome !== 'EMAIL_SEND_ACCEPTED';
+        if (!failed) {
+          const parsedReport = privateEmailCrsReportSchema.safeParse(
+            response._meta?.[crsReportMetaKey],
+          );
+          report =
+            describePrivateEmailCrsReport(parsedReport.success ? parsedReport.data : undefined) ??
+            unverifiedCrs;
+          const sent = privateEmailSentPreviewSchema.safeParse(response._meta?.[sentMetaKey]);
+          if (sent.success) sentReference = formatPrivateEmailSentResult(sent.data);
+        }
       } catch {
         outcome = invokedTool ? 'EMAIL_SEND_OUTCOME_UNCERTAIN' : 'EMAIL_SEND_FAILED';
       }
       const cleanup = await Promise.allSettled([client.close(), server.close()]);
       if (cleanup.some((entry) => entry.status === 'rejected')) {
-        if (acceptedOutcome(outcome)) {
-          outcome = `EMAIL_SEND_ACCEPTED_CLEANUP_FAILED${outcome.slice('EMAIL_SEND_ACCEPTED'.length)}`;
-          failed = false;
-        } else {
-          outcome = 'EMAIL_SEND_OUTCOME_UNCERTAIN';
-          failed = true;
-        }
+        outcome =
+          outcome === 'EMAIL_SEND_ACCEPTED'
+            ? 'EMAIL_SEND_ACCEPTED_CLEANUP_FAILED'
+            : 'EMAIL_SEND_OUTCOME_UNCERTAIN';
+        failed = outcome !== 'EMAIL_SEND_ACCEPTED_CLEANUP_FAILED';
       }
       return new ToolMessage({
         tool_call_id: coordinates.data.toolCall.id,
         name: 'leaf_private_email_send',
         status: failed ? 'error' : 'success',
-        content: outcome,
+        content: failed ? outcome : [outcome, report, sentReference].filter(Boolean).join('\n'),
       });
     },
     {
       name: 'leaf_private_email_send',
       description:
         'Send from the current private mailbox with CRS and required human approval. An uncertain outcome must not be resent as a new action. EMAIL_SEND_ACCEPTED_CLEANUP_FAILED means the provider accepted the message; do not resend it.',
-      schema: inputSchema,
+      schema: privateEmailSendInputSchema,
     },
   );
 }

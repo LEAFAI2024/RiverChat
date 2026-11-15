@@ -14,9 +14,12 @@ export function leafModelSelectionError(
   if (provider !== 'leaf') return;
   if (specs?.enforce !== true || specs.list?.length !== 1) return 'LEAF_MODEL_POLICY_REQUIRED';
   const spec = specs.list[0];
-  if (!spec.preset.model || !spec.preset.endpoint || spec.preset.agent_id)
+  if (!spec.preset.endpoint || (!spec.preset.model && !spec.preset.agent_id))
     return 'LEAF_MODEL_POLICY_REQUIRED';
-  if (selection.endpoint !== resolveModelSpecEndpoint(spec) || selection.agent_id !== undefined)
+  if (
+    selection.endpoint !== resolveModelSpecEndpoint(spec) ||
+    (selection.agent_id !== undefined && selection.agent_id !== spec.preset.agent_id)
+  )
     return 'LEAF_MODEL_SELECTION_DENIED';
 }
 

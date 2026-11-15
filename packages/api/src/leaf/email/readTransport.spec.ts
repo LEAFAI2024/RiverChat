@@ -118,29 +118,6 @@ it('preserves a stale batch selection as a typed failure', async () => {
   ).rejects.toBeInstanceOf(RoundcubeSourceStaleError);
 });
 
-it('preserves a stale search folder as a typed failure', async () => {
-  const { read } = setup(new Response('{"code":"EMAIL_SOURCE_STALE"}', { status: 409 }));
-  await expect(
-    read('roundcube_sessid=synthetic', {
-      operation: 'search',
-      folder: 'INBOX',
-      query: 'invoice',
-    }),
-  ).rejects.toBeInstanceOf(RoundcubeSourceStaleError);
-});
-
-it('preserves a stale guarded single-message selection as a typed failure', async () => {
-  const { read } = setup(new Response('{"code":"EMAIL_SOURCE_STALE"}', { status: 409 }));
-  await expect(
-    read('roundcube_sessid=synthetic', {
-      operation: 'read',
-      folder: 'INBOX',
-      uid: '7',
-      uidValidity: '12',
-    }),
-  ).rejects.toBeInstanceOf(RoundcubeSourceStaleError);
-});
-
 it('rejects invalid input before making a network request', async () => {
   const { fetch, read } = setup();
   await expect(read('roundcube_sessid=x\r\nheader: y', { operation: 'folders' })).rejects.toThrow(

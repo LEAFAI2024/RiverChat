@@ -93,6 +93,20 @@ beforeEach(() => {
   mockStartupConfig = { interface: {} };
 });
 
+it.each(['ADMIN', 'USER'])('hides the four management entries from the %s sidebar', (role) => {
+  mockAuthContext.mockReturnValue(authFor(role));
+  mockUseSideNavLinks.mockReturnValue([
+    ...['skills', 'memories', 'bookmarks', 'mcp-builder'].map((id) => ({ ...existingLink, id })),
+    existingLink,
+  ]);
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  const ids = result.current.map(({ id }) => id);
+  for (const id of ['skills', 'memories', 'bookmarks', 'mcp-builder']) {
+    expect(ids).not.toContain(id);
+  }
+  expect(ids).toContain('prompts');
+});
+
 it('shows email and file links from their separate role access', () => {
   const auth = authFor('MANAGER');
   auth.roles.MANAGER.permissions[PermissionTypes.LEAF_EMAIL] = { USE: true, READ: true };

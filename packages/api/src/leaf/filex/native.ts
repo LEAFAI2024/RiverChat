@@ -23,8 +23,12 @@ const routes = new Set([
 export function createFilexNativeHandlers(deps: FilexDependencies): {
   session: (req: Request, res: Response) => Promise<unknown>;
   read: (req: Request, res: Response) => Promise<unknown>;
+  write: (req: Request, res: Response) => Promise<unknown>;
+  operations: (req: Request, res: Response) => Promise<unknown>;
 } {
   const access = createFilexAccess(deps);
+  const writeAccess = createFilexAccess(deps, 'upload');
+  const copyOperations = new Map<string, Set<number>>();
   const failure = (res: Response, error: unknown): unknown => {
     deps.logError('[filex] Native read failed', getSafeErrorMetadata(error));
     return res.status(error instanceof FilexAccessError ? error.status : 503).json({
@@ -33,6 +37,194 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
     });
   };
   return {
+    operations: async (req, res): Promise<unknown> => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const groupId = req.params[0];
+        const resourceId = typeof req.query.resourceId === 'string' ? req.query.resourceId : '';
+        if (!resourceId) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+        const userId = (req as FilexActorRequest).user?._id?.toString();
+        if (!userId) throw new FilexAccessError('AUTHENTICATED_ACTOR_REQUIRED', 401);
+        const operationKey = `${userId}:${groupId}:${resourceId}`;
+        if (!copyOperations.has(operationKey)) return res.json({ ops: [] });
+        const result = await writeAccess(
+          req as FilexActorRequest,
+          groupId,
+          async ({ resource, config, request }) => {
+            const key = `${userId}:${groupId}:${resource.id}:${resource.revision}`;
+            const ids = copyOperations.get(key) ?? new Set<number>();
+            if (!ids.size) return [];
+            const response = await request('/api/files/ops');
+            if (!response.ok) {
+              await response.body?.cancel();
+              throw new FilexAccessError('FILEX_WRITE_FAILED', 502);
+            }
+            const data = z
+              .object({
+                ops: z.array(
+                  z
+                    .object({
+                      id: z.number().int().positive(),
+                      status: z.string(),
+                      op_type: z.string(),
+                      progress_total: z.number().int().nonnegative().optional(),
+                      progress_done: z.number().int().nonnegative().optional(),
+                    })
+                    .passthrough(),
+                ),
+              })
+              .parse(
+                JSON.parse(
+                  (await readFilexBytes(response, config.maxDirectoryResponseBytes)).toString(
+                    'utf8',
+                  ),
+                ),
+              );
+            return data.ops
+              .filter((op) => ids.has(op.id) && op.op_type === 'copy')
+              .map((op) => ({
+                id: op.id,
+                status: op.status,
+                op_type: op.op_type,
+                ...(op.progress_total !== undefined ? { progress_total: op.progress_total } : {}),
+                ...(op.progress_done !== undefined ? { progress_done: op.progress_done } : {}),
+              }));
+          },
+          resourceId,
+        );
+        return res.json({ ops: result });
+      } catch (error) {
+        return failure(res, error);
+      }
+    },
+    write: async (req, res): Promise<unknown> => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const groupId = req.params[0];
+        const resourceId = typeof req.query.resourceId === 'string' ? req.query.resourceId : '';
+        if (!resourceId) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+        const endpoint = `/${req.params[1]}`;
+        const action = typeof req.query.action === 'string' ? req.query.action : '';
+        if (
+          (endpoint !== '/api/files/manager' ||
+            !['newfolder', 'rename', 'delete'].includes(action)) &&
+          endpoint !== '/api/files/copy'
+        ) {
+          throw new FilexAccessError('FILEX_OPERATION_NOT_ALLOWED', 403);
+        }
+        const pathValue = z.string().min(1).max(2048);
+        const nameValue = z
+          .string()
+          .min(1)
+          .max(255)
+          .refine((name) => isSafeFilexPath(name) && !name.includes('/') && !name.includes('\\'));
+        const result = await writeAccess(
+          req as FilexActorRequest,
+          groupId,
+          async ({ resource, config, request }) => {
+            const storage = resource.rootPath.slice(0, resource.rootPath.indexOf('://'));
+            const translate = (value: string): string => {
+              const prefix = `brf://${storage}/`;
+              const path = value.startsWith(prefix)
+                ? `${storage}://${value.slice(prefix.length)}`
+                : value;
+              filexRelativePath(resource.rootPath, path);
+              return path;
+            };
+            let translated: Record<string, unknown>;
+            if (endpoint === '/api/files/copy') {
+              const body = z
+                .object({ source: z.array(pathValue).min(1).max(100), target: pathValue })
+                .strict()
+                .parse(req.body);
+              const source = body.source.map(translate);
+              if (source.some((path) => !filexRelativePath(resource.rootPath, path))) {
+                throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+              }
+              translated = { source, target: translate(body.target) };
+            } else if (action === 'newfolder') {
+              const body = z.object({ path: pathValue, name: nameValue }).strict().parse(req.body);
+              translated = { path: translate(body.path), name: body.name };
+            } else if (action === 'rename') {
+              const body = z
+                .object({ path: pathValue, item: pathValue, name: nameValue })
+                .strict()
+                .parse(req.body);
+              const path = translate(body.path);
+              const item = translate(body.item);
+              if (!item.startsWith(`${path.replace(/\/$/, '')}/`))
+                throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+              translated = { path, item, name: body.name };
+            } else {
+              const body = z
+                .object({
+                  path: pathValue,
+                  items: z
+                    .array(z.object({ path: pathValue }).strict())
+                    .min(1)
+                    .max(100),
+                })
+                .strict()
+                .parse(req.body);
+              const path = translate(body.path);
+              const items = body.items.map((item) => ({ path: translate(item.path) }));
+              if (items.some((item) => !item.path.startsWith(`${path.replace(/\/$/, '')}/`)))
+                throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+              translated = { path, items };
+            }
+            const response = await request(
+              endpoint,
+              endpoint === '/api/files/copy' ? {} : { action },
+              {
+                method: 'POST',
+                contentType: 'application/json',
+                body: JSON.stringify(translated),
+              },
+            );
+            if (!response.ok) {
+              await response.body?.cancel();
+              throw new FilexAccessError(
+                'FILEX_WRITE_FAILED',
+                [400, 401, 403, 404, 409].includes(response.status) ? response.status : 502,
+              );
+            }
+            const bytes = await readFilexBytes(response, config.maxDirectoryResponseBytes);
+            if (endpoint !== '/api/files/copy') return bytes;
+            const data = z
+              .object({
+                op: z
+                  .object({
+                    id: z.number().int().positive(),
+                    status: z.enum([
+                      'pending',
+                      'running',
+                      'done',
+                      'error',
+                      'cancelled',
+                      'cancelling',
+                    ]),
+                  })
+                  .passthrough(),
+              })
+              .parse(JSON.parse(bytes.toString('utf8')));
+            const userId = (req as FilexActorRequest).user?._id?.toString();
+            if (!userId) throw new FilexAccessError('AUTHENTICATED_ACTOR_REQUIRED', 401);
+            const key = `${userId}:${groupId}:${resource.id}:${resource.revision}`;
+            const ids = copyOperations.get(key) ?? new Set<number>();
+            ids.add(data.op.id);
+            copyOperations.set(key, ids);
+            return Buffer.from(
+              JSON.stringify({ op: { id: data.op.id, status: data.op.status, op_type: 'copy' } }),
+            );
+          },
+          resourceId,
+        );
+        res.setHeader('Content-Type', 'application/json');
+        return res.send(result);
+      } catch (error) {
+        return failure(res, error);
+      }
+    },
     session: async (req, res): Promise<unknown> => {
       res.setHeader('Cache-Control', 'no-store');
       try {
@@ -55,13 +247,13 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
         const endpoint = `/${req.params[1]}`;
         if (
           !routes.has(endpoint) &&
-          !/^\/api\/files\/pdf\/[^/]+$/.test(endpoint) &&
           !/^\/api\/files\/thumb\/[1-9]\d*$/.test(endpoint)
         )
           throw new FilexAccessError('FILEX_OPERATION_NOT_ALLOWED', 403);
         const params = z.record(z.string()).parse(req.query);
         const uiBase = params.uiBase;
         delete params.uiBase;
+        delete params.resourceId;
         const listingRequest =
           endpoint === '/api/files/manager' && ['index', 'search'].includes(params.action);
         if (
@@ -104,7 +296,6 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
               );
             }
             const binary =
-              endpoint.startsWith('/api/files/pdf/') ||
               endpoint.startsWith('/api/files/thumb/') ||
               (endpoint === '/api/files/manager' &&
                 ['preview', 'download'].includes(params.action));
@@ -148,6 +339,7 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
             delete capabilities.storage;
             delete capabilities.storage_drivers;
             delete capabilities.public_url;
+            delete capabilities.pdf_preview;
             return { bytes: Buffer.from(JSON.stringify(capabilities)), mime: 'application/json' };
           },
         );

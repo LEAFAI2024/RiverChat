@@ -39,6 +39,7 @@ import {
 import {
   withMCPRequestSignal,
   getMCPDispatchSignal,
+  getMCPDispatchHeaders,
   holdMCPRequestFailure,
   outsideMCPRequestScope,
   captureMCPRequestScope,
@@ -1141,6 +1142,8 @@ export class MCPConnection extends EventEmitter {
   private readonly useSSRFProtection: boolean;
   private readonly allowedAddresses?: string[] | null;
   private readonly ephemeralConnection: boolean;
+
+  private singleSessionConnectionAttempted = false;
   private readonly directBearerRecoveryEnabled: boolean;
   private readonly proxyConfig?: MCPProxyConfig;
   private toolListChangeGeneration = 0;
@@ -1373,6 +1376,9 @@ export class MCPConnection extends EventEmitter {
     const authorizeHeaders = this.resolveRequestHeaders
       ? this.authorizeRequestHeaders.bind(this)
       : undefined;
+    const authorizeTeardown = this.resolveRequestHeaders?.authorizeDelete
+      ? this.resolveRequestHeaders
+      : undefined;
     const trackRequest = this.resolveRequestHeaders ? this.trackRequest.bind(this) : undefined;
     const assertDispatch = this.resolveRequestHeaders
       ? this.assertRequestDispatch.bind(this)
@@ -1469,9 +1475,9 @@ export class MCPConnection extends EventEmitter {
       const { urlString, resolvedInit } = await resolveFetchInput(input, init);
 
       const isGet = (resolvedInit?.method ?? 'GET').toUpperCase() === 'GET';
-      const requestHeaders = getHeaders();
-      const reauthorize =
-        authorizeHeaders && (resolvedInit?.method ?? 'GET').toUpperCase() !== 'DELETE';
+      const requestHeaders = { ...(getHeaders() ?? {}), ...(getMCPDispatchHeaders() ?? {}) };
+      const isDelete = (resolvedInit?.method ?? 'GET').toUpperCase() === 'DELETE';
+      const reauthorize = authorizeHeaders && !isDelete;
       const admissionSignal =
         reauthorize && callerSignal
           ? AbortSignal.any([callerSignal, ...(resolvedInit?.signal ? [resolvedInit.signal] : [])])
@@ -1504,8 +1510,10 @@ export class MCPConnection extends EventEmitter {
           useSSRFProtection,
           currentAllowedAddresses,
         );
-        if (reauthorize) {
-          const authorized = await authorizeHeaders(admissionSignal);
+        if (reauthorize || (isDelete && authorizeTeardown)) {
+          const authorized = reauthorize
+            ? await authorizeHeaders(admissionSignal)
+            : await authorizeTeardown!();
           if (!credentialsStripped) {
             for (const key of Object.keys(authorized ?? {}))
               secretHeaderKeys.add(key.toLowerCase());
@@ -1517,13 +1525,17 @@ export class MCPConnection extends EventEmitter {
                 currentAllowedAddresses,
                 forceRedirectSSRFConnect,
               ),
-              { ...getHeaders(), ...authorized },
+              { ...getHeaders(), ...authorized, ...(getMCPDispatchHeaders() ?? {}) },
             );
           }
         }
         // No await may separate this cutoff from network admission.
         if (reauthorize) assertDispatch?.(admissionSignal);
         const response = await undiciFetch(currentUrlString, currentInit);
+        if (isDelete && authorizeTeardown && response.status === 405) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new Error('MCP_SESSION_TERMINATION_FAILED');
+        }
         if (
           (rejectDirectBearerAuthentication || (reportRejection && reauthorize)) &&
           (response.status === 401 || response.status === 403)
@@ -2056,6 +2068,7 @@ export class MCPConnection extends EventEmitter {
 
   private async handleReconnection(): Promise<void> {
     if (
+      this.resolveRequestHeaders?.claimConnection != null ||
       this.isReconnecting ||
       this.shouldStopReconnecting ||
       this.isInitializing ||
@@ -2564,6 +2577,12 @@ export class MCPConnection extends EventEmitter {
 
   async connect(): Promise<void> {
     try {
+      if (this.resolveRequestHeaders?.claimConnection) {
+        if (this.singleSessionConnectionAttempted) {
+          throw new Error('MCP_TRANSPORT_SESSION_ALREADY_USED');
+        }
+        this.singleSessionConnectionAttempted = true;
+      }
       /**
        * Persistent connections preserve cycle tracking across reconnects so the
        * circuit breaker can detect storms. Request-scoped connections are
@@ -2736,8 +2755,8 @@ export class MCPConnection extends EventEmitter {
    * transport's controller and would cancel the in-flight DELETE.
    *
    * `terminateSession()` no-ops when there is no session id and already tolerates
-   * a 405 (server opts out of termination). Any other failure is non-fatal to
-   * teardown, so it is bounded by a timeout and swallowed.
+   * a 405 (server opts out of termination). Other failures remain non-fatal for
+   * ordinary connections; a run-owned Browser transport also rejects 405.
    *
    * The transport's `onerror` is detached first: on any non-405 failure (the
    * session already expired, a network error, or `client.close()` aborting the
@@ -2760,6 +2779,9 @@ export class MCPConnection extends EventEmitter {
       );
     } catch {
       logger.debug(`${this.getLogPrefix()} Error terminating streamable HTTP session`);
+      if (this.resolveRequestHeaders?.authorizeDelete === true) {
+        throw new Error('MCP_SESSION_TERMINATION_FAILED');
+      }
     }
   }
 
@@ -2780,9 +2802,16 @@ export class MCPConnection extends EventEmitter {
     this.clearToolListRefreshRetry();
     try {
       if (this.transport) {
-        await this.terminateStreamableSession();
-        await this.client.close();
-        this.transport = null;
+        try {
+          await this.terminateStreamableSession();
+        } catch (error) {
+          failure ??= error;
+        }
+        try {
+          await this.client.close();
+        } finally {
+          this.transport = null;
+        }
       }
       if (this.connectionState !== 'disconnected') {
         this.connectionState = 'disconnected';

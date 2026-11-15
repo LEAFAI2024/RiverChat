@@ -93,18 +93,20 @@ export function useInteractionSurface({
 
 export function InteractionTabs({
   surface,
+  showSingle = false,
 }: {
   surface: ReturnType<typeof useInteractionSurface>;
+  showSingle?: boolean;
 }) {
   const localize = useLocalize();
-  if (surface.items.length < 2) return null;
+  if (surface.items.length === 0 || (!showSingle && surface.items.length < 2)) return null;
   return (
     <nav
       aria-label={localize('com_ui_interaction_tabs')}
       className="border-border-medium bg-surface-tertiary flex shrink-0 flex-wrap gap-2 border-b p-3"
     >
       <span className="text-text-primary w-full text-sm font-semibold">
-        {localize('com_ui_interaction_count', { 0: surface.items.length })}
+        {surface.items.length === 1 ? localize('com_ui_interaction_count_one') : localize('com_ui_interaction_count', { 0: surface.items.length })}
       </span>
       {surface.items.map((item) => (
         <Button

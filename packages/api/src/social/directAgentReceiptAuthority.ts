@@ -26,16 +26,6 @@ type TriggerDelivery = {
 };
 
 type ModelResult = { status: string; responseMessageId?: string };
-type ContinuationReceiptEvidence =
-  | { deliveryId: string; executionId: null }
-  | {
-      deliveryId: string;
-      executionId: string;
-      conversationId: string;
-      parentMessageId: string;
-      inputMessageId: string;
-      responseMessageId: string;
-    };
 const text = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.trim() === value;
 
@@ -87,10 +77,6 @@ export function createDirectAgentReceiptAuthority(input: {
     agentId: string;
     messageId: string;
   }) => Promise<string | null>;
-  getContinuationEvidence?: (input: {
-    capability: AgentReceiptCapability;
-    userId: string;
-  }) => Promise<ContinuationReceiptEvidence | null>;
 }) {
   if (!text(input.tenantId)) throw new Error('INVALID_DIRECT_RECEIPT_AUTHORITY_CONFIG');
 
@@ -128,130 +114,6 @@ export function createDirectAgentReceiptAuthority(input: {
       return null;
 
     const userId = currentAgent.savedAgent.author;
-    const continuation = await input.getContinuationEvidence?.({ capability, userId });
-    if (continuation) {
-      if (capability.kind === 'connector_persisted') {
-        if (
-          !('mode' in capability) ||
-          capability.executionMode !== undefined ||
-          continuation.executionId !== null ||
-          capability.executionId !== null
-        )
-          return null;
-        return {
-          schemaVersion: 1,
-          source: 'riverchat.social.agent-receipt',
-          message: { id: capability.messageId },
-          recipient: {
-            tenantId: capability.tenantId,
-            address: capability.recipient,
-            principalId: capability.principalId,
-            principalType: 'agent',
-            ownerId: null,
-            projectId: null,
-            projectScope: 'unscoped',
-            organizationId: null,
-            organizationScope: 'unscoped',
-          },
-          inbox: {
-            source: 'agent_trigger_delivery',
-            persisted: true,
-            connectorReceiptState: 'pending',
-          },
-          agent: {
-            instanceId: principal.instanceId,
-            definitionId: principal.definitionId,
-            principalId: principal.principalId,
-            ownerId: null,
-            revision: principal.revision,
-            state: 'active',
-          },
-          receiveAuthorization: {
-            mode: 'direct',
-            workloadId: capability.workloadId,
-            projectScope: 'unscoped',
-            projectId: null,
-            decision: 'allow',
-            checkedCurrent: true,
-          },
-          policyChecks: { project: true, message: true },
-          acceptedFire: null,
-        };
-      }
-
-      if (
-        !('mode' in capability) ||
-        capability.kind !== 'agent_ack' ||
-        capability.executionMode !== 'continue' ||
-        continuation.executionId === null ||
-        capability.executionId !== continuation.executionId ||
-        capability.conversationId !== continuation.conversationId ||
-        capability.parentMessageId !== continuation.parentMessageId ||
-        capability.inputMessageId !== continuation.inputMessageId ||
-        capability.responseMessageId !== continuation.responseMessageId
-      )
-        return null;
-      const hubStatus = await input.getHubReceiptStatus({
-        tenantId: capability.tenantId,
-        agentId: capability.agentInstanceId,
-        messageId: capability.messageId,
-      });
-      if (hubStatus !== 'connector_persisted' && hubStatus !== 'agent_ack') return null;
-      return {
-        schemaVersion: 1,
-        source: 'riverchat.social.agent-receipt',
-        message: { id: capability.messageId },
-        recipient: {
-          tenantId: capability.tenantId,
-          address: capability.recipient,
-          principalId: capability.principalId,
-          principalType: 'agent',
-          ownerId: null,
-          projectId: null,
-          projectScope: 'unscoped',
-          organizationId: null,
-          organizationScope: 'unscoped',
-        },
-        inbox: {
-          source: 'agent_trigger_delivery',
-          persisted: true,
-          connectorReceiptState: 'sent',
-        },
-        agent: {
-          instanceId: principal.instanceId,
-          definitionId: principal.definitionId,
-          principalId: principal.principalId,
-          ownerId: null,
-          revision: principal.revision,
-          state: 'active',
-        },
-        receiveAuthorization: {
-          mode: 'direct',
-          workloadId: capability.workloadId,
-          projectScope: 'unscoped',
-          projectId: null,
-          decision: 'allow',
-          checkedCurrent: true,
-        },
-        policyChecks: { project: true, message: true },
-        acceptedFire: null,
-        acceptedContinue: {
-          status: 'succeeded',
-          deliveryId: continuation.deliveryId,
-          sourceId: 'social-hub-continue',
-          agentId: capability.agentInstanceId,
-          messageId: capability.messageId,
-          ownerUserId: null,
-          tenantId: capability.tenantId,
-          executionId: continuation.executionId,
-          conversationId: continuation.conversationId,
-          parentMessageId: continuation.parentMessageId,
-          inputMessageId: continuation.inputMessageId,
-          responseMessageId: continuation.responseMessageId,
-        },
-      };
-    }
-    if ('mode' in capability && capability.executionMode === 'continue') return null;
     const deliveryId = `hub_${createHash('sha256')
       .update(
         JSON.stringify([capability.tenantId, capability.agentInstanceId, capability.messageId]),

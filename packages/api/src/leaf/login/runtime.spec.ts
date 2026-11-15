@@ -1,5 +1,6 @@
 import { Pool } from 'pg';
 import express from 'express';
+import supertest from 'supertest';
 import cookieParser from 'cookie-parser';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -39,6 +40,8 @@ import { LeafLoginBridge, sessionDisplayNameFromVerifiedProfile } from './bridge
 import { workOrderAssigneeReadPermission } from '../workorders/permissions';
 import { mergeActionApprovalHooks } from '../../actionGovernance/approval';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
+import { whatsappMessageSendCapabilityId } from '../capabilities/catalog';
+import { createPrivateDraftReadBridge } from '../email/draftReadBridge';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
 import { LeafWorkCategoryCatalog } from '../work-categories/catalog';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
@@ -56,6 +59,7 @@ import { WhatsAppManualSend } from '../whatsapp/send';
 import { FoundationError } from '../foundation/types';
 import { LeafMasterSettingsStore } from './master';
 import { WhatsAppStore } from '../whatsapp/store';
+import * as emailRuntime from '../email/runtime';
 import * as whatsappHttp from '../whatsapp/http';
 import * as contactsHttp from '../contacts/http';
 import { LeafRemoteClient } from '../mcp/tools';
@@ -227,10 +231,14 @@ async function createWorkRuntimeFixture(
     wikiReadAllowed?: boolean;
     wikiSyncEnabled?: boolean;
     companyFormSyncGroupIds?: string[];
+    companySourceCompleteness?: 'complete' | 'not_established';
     companyFormSyncError?: Error;
     companyRefreshResult?: 'completed' | 'partial' | 'failed' | 'skipped';
     companyRefreshError?: Error;
     workSourceEnabled?: boolean;
+    workToolsEnabled?: boolean;
+    emailToolsEnabled?: boolean;
+    draftReadRedeemRouter?: import('express').Router;
     reportSourceApiEnabled?: boolean;
     reportSourceApiLocalOnly?: boolean;
     reportSourceApiUrl?: string;
@@ -352,7 +360,7 @@ async function createWorkRuntimeFixture(
       })),
       forms: companyFormDefinitions,
       rows: [],
-      sourceCompleteness: 'complete',
+      sourceCompleteness: options.companySourceCompleteness ?? 'complete',
     }),
   );
   track(
@@ -457,6 +465,7 @@ async function createWorkRuntimeFixture(
                     task_captured: 0,
                     order_captured: 0,
                     stored_tasks: '0',
+                    stored_tasks_with_normalized_subtasks: '0',
                     stored_orders: '0',
                     stored_orders_with_assignees: '0',
                   },
@@ -487,7 +496,7 @@ async function createWorkRuntimeFixture(
     LEAF_ACCESS_MCP_KEY: 'unit-test-key',
     LEAF_LOGIN_API_BASE: 'http://127.0.0.1:1/api/',
     LEAF_LOGIN_APP_SECRET: 'unit-test-secret',
-    LEAF_WORK_ASSISTANT_TOOLS: 'true',
+    LEAF_WORK_ASSISTANT_TOOLS: options.workToolsEnabled === false ? 'false' : 'true',
     ...(options.workSourceEnabled === false
       ? {}
       : { LEAF_WORK_MCP_URL: 'https://example.invalid/pms/mcp/ai-tools' }),
@@ -551,8 +560,28 @@ async function createWorkRuntimeFixture(
   const roleLookup = jest.fn(async (roleName: string) =>
     roleName === SystemRoles.USER ? userRole : null,
   );
+  if (options.emailToolsEnabled) {
+    const router = express.Router();
+    track(
+      jest.spyOn(emailRuntime, 'createLeafPrivateEmailRuntime').mockReturnValue({
+        createAssistantPort: () => ({}),
+        createDraftAssistantPort: () => undefined,
+        createSendAssistantPort: () => undefined,
+        signInRedeemRouter: router,
+        ...(options.draftReadRedeemRouter && {
+          draftReadRedeemRouter: options.draftReadRedeemRouter,
+        }),
+        connectRouter: router,
+        mailboxesRouter: router,
+        signInRouter: router,
+        readRouter: router,
+        admitFirstTurn: async () => null,
+      } as never),
+    );
+  }
   const runtime = createLeafRuntime({
     env,
+    ...(options.emailToolsEnabled ? { privateEmail: {} as never } : {}),
     isLeafUser: (request) =>
       (request.user as (NonNullable<Request['user']> & { provider?: unknown }) | undefined)
         ?.provider === 'leaf',
@@ -824,6 +853,10 @@ describe('governed WhatsApp fresh role authorization', () => {
         });
         const port: WhatsAppActionPort = fixture.response.locals.leafWhatsAppActionPort;
         expect(typeof port).toBe('function');
+        const hub = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+        await expect(hub('901', whatsappMessageSendCapabilityId)).resolves.toMatchObject({
+          id: whatsappMessageSendCapabilityId,
+        });
         const generation = {
           userId: 'authenticated-river-user-42',
           conversationId: 'authorization-conversation',
@@ -1336,6 +1369,43 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
   });
 });
 
+it('does not install the Hub when work and private Email are unavailable', async () => {
+  const fixture = await createWorkRuntimeFixture(() => false, { workToolsEnabled: false });
+  try {
+    expect(fixture.response.locals.leafCapabilityScope).toBeUndefined();
+    expect(fixture.response.locals.leafCapabilityHubPort).toBeUndefined();
+    expect(fixture.response.locals.leafWorkToolPort).toBeUndefined();
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+it('installs the request Hub for private Email when work tools are disabled', async () => {
+  const fixture = await createWorkRuntimeFixture(() => false, {
+    workToolsEnabled: false,
+    emailToolsEnabled: true,
+  });
+  try {
+    expect(fixture.response.locals.leafPrivateEmailMcpPort).toBeDefined();
+    expect(fixture.response.locals.leafCapabilityScope).toBeDefined();
+    expect(fixture.response.locals.leafCapabilityHubPort).toBeDefined();
+    expect(fixture.response.locals.leafWorkToolPort).toBeUndefined();
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+it('continues to install the Hub for enabled work tools without private Email', async () => {
+  const fixture = await createWorkRuntimeFixture(() => true, { workToolsEnabled: true });
+  try {
+    expect(fixture.response.locals.leafPrivateEmailMcpPort).toBeUndefined();
+    expect(fixture.response.locals.leafCapabilityScope).toBeDefined();
+    expect(fixture.response.locals.leafCapabilityHubPort).toBeDefined();
+  } finally {
+    await fixture.dispose();
+  }
+});
+
 describe('authenticated runtime work SQL identity and assignment permission', () => {
   const input: Parameters<LeafWorkToolPort>[0] = {
     sql: 'SELECT COUNT(*) AS total FROM work_orders',
@@ -1751,7 +1821,39 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
         'authenticated-river-user-42',
         'b'.repeat(64),
       );
-      expect(fixture.executeSql).toHaveBeenCalledWith(input.sql, input.sources, [], '00061', false);
+      expect(fixture.executeSql).toHaveBeenCalledWith(
+        input.sql, input.sources, [], '00061', false, [], [], [], undefined, 'not_established',
+      );
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('keeps Task/Subtask SQL available when the separate Company snapshot is incomplete', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      completeSnapshot: true,
+      wikiReadAllowed: true,
+      companySourceCompleteness: 'not_established',
+    });
+    const sql = 'SELECT COUNT(*) AS total FROM tasks';
+    const sources = ['tasks', 'company_data'] as const;
+    try {
+      const result = (await invoke(fixture, { sql, sources: [...sources], groupId: '901' })) as {
+        sourceCompleteness: string;
+      };
+      expect(result.sourceCompleteness).toBe('not_established');
+      expect(fixture.executeSql).toHaveBeenCalledWith(
+        sql,
+        [...sources],
+        [],
+        '00061',
+        false,
+        expect.any(Array),
+        [],
+        expect.any(Array),
+        '901',
+        'complete',
+      );
     } finally {
       await fixture.dispose();
     }
@@ -1861,7 +1963,9 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     const fixture = await createWorkRuntimeFixture(() => false);
     try {
       await invoke(fixture);
-      expect(fixture.executeSql).toHaveBeenCalledWith(input.sql, input.sources, [], '00061', false);
+      expect(fixture.executeSql).toHaveBeenCalledWith(
+        input.sql, input.sources, [], '00061', false, [], [], [], undefined, 'not_established',
+      );
       expect(fixture.databaseQueries[0]).toContain('FROM leaf_foundation.work_system_orders');
       expect(fixture.databaseQueries[0]).not.toContain(
         'assignees_source_json,assignees_source_hash',
@@ -1875,7 +1979,9 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     const fixture = await createWorkRuntimeFixture(() => true);
     try {
       await invoke(fixture);
-      expect(fixture.executeSql).toHaveBeenCalledWith(input.sql, input.sources, [], '00061', true);
+      expect(fixture.executeSql).toHaveBeenCalledWith(
+        input.sql, input.sources, [], '00061', true, [], [], [], undefined, 'not_established',
+      );
       expect(fixture.databaseQueries[0]).toContain('assignees_source_json,assignees_source_hash');
     } finally {
       await fixture.dispose();
@@ -1887,7 +1993,9 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     try {
       await expect(invoke(fixture)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
       expect(fixture.executeSql).toHaveBeenCalledTimes(1);
-      expect(fixture.executeSql).toHaveBeenCalledWith(input.sql, input.sources, [], '00061', true);
+      expect(fixture.executeSql).toHaveBeenCalledWith(
+        input.sql, input.sources, [], '00061', true, [], [], [], undefined, 'not_established',
+      );
       expect(
         fixture.createScope.mock.calls.filter(
           ([, request]) =>
@@ -2000,6 +2108,28 @@ describe('RC reassigned work-chat message mutation authorization', () => {
   });
 });
 
+it('routes the authenticated draft-read bridge before the ordinary feature gate', async () => {
+  const consume = jest.fn().mockResolvedValue(true);
+  const bridge = createPrivateDraftReadBridge({
+    bridgeKey: Buffer.alloc(32, 8),
+    maxBodyBytes: 16384,
+    consume,
+  });
+  const fixture = await createWorkRuntimeFixture(() => true, {
+    emailToolsEnabled: true,
+    draftReadRedeemRouter: bridge,
+  });
+  const app = express();
+  app.use('/api/auth/leaf', fixture.runtime.router);
+  try {
+    const response = await supertest(app).post('/api/auth/leaf/email/private/drafts/read/redeem');
+    expect(response.status).toBe(403);
+    expect(consume).not.toHaveBeenCalled();
+  } finally {
+    await fixture.dispose();
+  }
+});
+
 describe('authenticated Wiki company-data SQL access', () => {
   const input: Parameters<LeafWorkToolPort>[0] = {
     sql: 'SELECT COUNT(*) AS total FROM company_profiles',
@@ -2042,6 +2172,7 @@ describe('authenticated Wiki company-data SQL access', () => {
         [],
         expect.arrayContaining([expect.objectContaining({ formId: 'hours-form' })]),
         '901',
+        'not_established',
       );
       expect(result).toMatchObject({
         sourceCompleteness: 'complete',

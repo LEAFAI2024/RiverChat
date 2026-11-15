@@ -90,7 +90,7 @@ function Inbox({
   const connectionLabel = localize(connectionCopy);
   const connectionDotTone = {
     connecting: 'bg-text-secondary',
-    connected: 'bg-status-success',
+    connected: 'bg-status-success-strong dark:bg-status-success',
     reconnecting: 'bg-text-secondary',
     disconnecting: 'bg-text-secondary',
     disconnected: 'bg-text-destructive',

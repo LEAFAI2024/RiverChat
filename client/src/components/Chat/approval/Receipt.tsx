@@ -1,7 +1,13 @@
+import { useState } from 'react';
+import { Button } from '@librechat/client';
+import { parseWhatsAppOutboundResult } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { formatDisplayDateTime } from '~/utils/date';
+import { WhatsAppDraftSnapshot } from './Draft';
+import { whatsappDraft } from './whatsapp';
 import { useLocalize } from '~/hooks';
+import WhatsAppCrsStatus from './Crs';
 import WhatsAppMark from './Mark';
 
 const detailFields: readonly [string, TranslationKeys][] = [
@@ -31,19 +37,38 @@ export default function WhatsAppReceipt({
   approvalDecision,
   failed = false,
   pending = false,
+  args,
+  toolCallId,
 }: {
   output?: string | null;
   readOnly?: boolean;
   approvalDecision?: Agents.ToolApprovalDecisionType;
   failed?: boolean;
   pending?: boolean;
+  args?: string | Record<string, unknown>;
+  toolCallId?: string;
 }) {
   const localize = useLocalize();
+  const [snapshotOpen, setSnapshotOpen] = useState(false);
   const result = receiptRecord(output);
+  const draft = whatsappDraft('leaf_company_whatsapp_send', args);
+  const canShowDraft =
+    !readOnly &&
+    result?.status === 'sent' &&
+    result.approvalStatus === 'approved' &&
+    result.contentOrigin === 'ai_draft' &&
+    typeof result.actionId === 'string' &&
+    typeof toolCallId === 'string' &&
+    draft != null &&
+    result.accountId === draft.accountId &&
+    result.chatId === draft.chatId &&
+    result.finalText === draft.text;
+  const outbound = parseWhatsAppOutboundResult(result?.outbound);
   const uncertainSend =
     result?.code === 'WHATSAPP_SEND_UNCERTAIN' ||
     result?.code === 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN' ||
-    result?.status === 'uncertain';
+    result?.status === 'uncertain' ||
+    outbound?.status === 'uncertain';
   let outcome: TranslationKeys = 'com_ui_whatsapp_send_unconfirmed';
   if (!readOnly && result?.status === 'sent') outcome = 'com_ui_whatsapp_send_accepted';
   else if (pending) outcome = 'com_ui_whatsapp_working';
@@ -62,6 +87,7 @@ export default function WhatsAppReceipt({
     if (!Number.isFinite(date.getTime())) return [];
     return [{ field, label, value: formatDisplayDateTime(date, { timeZoneName: 'short' }) }];
   });
+  if (readOnly && !pending && !failed && result?.success === true) return null;
   return (
     <div className="space-y-2 p-3 text-sm">
       <div className="text-text-primary flex items-center gap-2">
@@ -77,6 +103,20 @@ export default function WhatsAppReceipt({
       {!readOnly && result?.approvalStatus === 'approved' && (
         <p className="text-text-secondary text-xs">{localize('com_ui_whatsapp_human_confirmed')}</p>
       )}
+      {canShowDraft && (
+        <Button variant="hyperlink" size="bare" onClick={() => setSnapshotOpen(true)}>
+          {localize('com_ui_whatsapp_view_draft')}
+        </Button>
+      )}
+      {canShowDraft && snapshotOpen && (
+        <WhatsAppDraftSnapshot
+          actionId={result.actionId as string}
+          toolCallId={toolCallId as string}
+          args={args}
+          onClose={() => setSnapshotOpen(false)}
+        />
+      )}
+      {!readOnly && outbound && <WhatsAppCrsStatus presentation={outbound} />}
       {details.length > 0 && (
         <details className="text-text-secondary text-xs">
           <summary className="cursor-pointer">

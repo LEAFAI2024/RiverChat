@@ -325,6 +325,7 @@ it('applies the outer gate before a handler or scope lookup', async () => {
   for (const path of [
     '/work/tasks',
     '/work/orders/1/2',
+    '/work/system/orders/764/971/tasks',
     '/work-orders/1',
     '/whatsapp/accounts',
     '/contacts/groups/1',
@@ -445,35 +446,36 @@ it('classifies every tool in the actual checked-in PMS catalog without guessed t
   expect(authorize).toHaveBeenCalledWith(PermissionTypes.LEAF_WORK_ORDERS, 'UPDATE');
 });
 
-it.each(['/email/private/source-references', '/email/private/source-detail'])(
-  'authorizes read-only private preview POST %s through outer and feature gates',
-  async (path) => {
-    for (const permission of ['allowed', 'no-use', 'no-read']) {
-      const getRoleByName = jest.fn(async () =>
-        role({
-          [PermissionTypes.LEAF_EMAIL]: {
-            USE: permission !== 'no-use',
-            READ: permission !== 'no-read',
-            CREATE: false,
-            UPDATE: false,
-            DELETE: false,
-          },
-        }),
-      );
-      const app = express();
-      const handler = jest.fn((_req, res) => res.sendStatus(204));
-      app.use(
-        auth,
-        createLeafFeatureRouteGate(auth, { getRoleByName }),
-        createLeafFeatureMiddleware({ getRoleByName }, PermissionTypes.LEAF_EMAIL),
-        handler,
-      );
-      const result = await request(app).post(path);
-      expect(result.status).toBe(permission === 'allowed' ? 204 : 403);
-      expect(handler).toHaveBeenCalledTimes(permission === 'allowed' ? 1 : 0);
-    }
-  },
-);
+it.each([
+  '/email/private/source-references',
+  '/email/private/source-detail',
+  '/email/private/drafts/manual/receipts',
+])('authorizes read-only private preview POST %s through outer and feature gates', async (path) => {
+  for (const permission of ['allowed', 'no-use', 'no-read']) {
+    const getRoleByName = jest.fn(async () =>
+      role({
+        [PermissionTypes.LEAF_EMAIL]: {
+          USE: permission !== 'no-use',
+          READ: permission !== 'no-read',
+          CREATE: false,
+          UPDATE: false,
+          DELETE: false,
+        },
+      }),
+    );
+    const app = express();
+    const handler = jest.fn((_req, res) => res.sendStatus(204));
+    app.use(
+      auth,
+      createLeafFeatureRouteGate(auth, { getRoleByName }),
+      createLeafFeatureMiddleware({ getRoleByName }, PermissionTypes.LEAF_EMAIL),
+      handler,
+    );
+    const result = await request(app).post(path);
+    expect(result.status).toBe(permission === 'allowed' ? 204 : 403);
+    expect(handler).toHaveBeenCalledTimes(permission === 'allowed' ? 1 : 0);
+  }
+});
 
 it.each([
   '/email/private/send',
@@ -482,4 +484,15 @@ it.each([
   '/work/source-detail',
 ])('does not classify unrelated or write POST %s as Email preview READ', (path) => {
   expect(leafFeatureAction('POST', path)).toBe('CREATE');
+});
+
+it.each([
+  ['POST', '/email/private/drafts/manual/review'],
+  ['POST', '/email/private/drafts/manual/send'],
+  ['POST', '/email/private/drafts/preview/review'],
+  ['PATCH', `/email/private/mailboxes/${'a'.repeat(24)}/review-mode`],
+])('allows only the explicit scoped Email entry %s %s through the read gate', (method, path) => {
+  expect(leafRouteRequirements(method, path)).toEqual([
+    { feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] },
+  ]);
 });

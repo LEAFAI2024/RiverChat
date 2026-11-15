@@ -10,6 +10,7 @@ export interface IPrivateMailbox {
   signInTicketExpiresAt?: Date;
   active: boolean;
   revision: number;
+  aiReviewMode?: 'risk_policy' | 'manual_review';
 }
 
 export interface IPrivateMailboxDocument extends IPrivateMailbox, Document {}

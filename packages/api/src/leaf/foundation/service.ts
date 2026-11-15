@@ -221,13 +221,17 @@ export class LeafFoundation {
     ]);
   }
 
-  private async authenticate(connection: SqlConnection, context: AuthContext): Promise<void> {
+  private async authenticate(
+    connection: SqlConnection,
+    context: AuthContext,
+    holdSession = false,
+  ): Promise<void> {
     const result = await connection.query<{ leaf_user_id: string }>(
       `
       SELECT i.leaf_user_id FROM leaf_foundation.identities i
       JOIN leaf_foundation.sessions s USING (tenant_id, river_user_id)
       WHERE i.tenant_id=$1 AND i.river_user_id=$2 AND i.leaf_user_id=$3
-        AND s.session_hash=$4 AND s.revoked_at IS NULL AND s.expires_at>$5`,
+        AND s.session_hash=$4 AND s.revoked_at IS NULL AND s.expires_at>$5${holdSession ? ' FOR SHARE OF s' : ''}`,
       [...this.owner(context), context.leafUserId, hash(context.sessionId), this.now()],
     );
     if (result.rows.length !== 1) throw new FoundationError('SESSION_INVALID');
@@ -628,7 +632,8 @@ export class LeafFoundation {
   async selectRoom(context: AuthContext, request: RoomRequest): Promise<SavedRoom> {
     const outcome = await this.transaction(async (connection) => {
       await this.lock(connection, context);
-      await this.authenticate(connection, context);
+      // Bridge logout updates this row without taking the foundation advisory lock.
+      await this.authenticate(connection, context, true);
       const state = this.roomState(await this.readGroups(connection, context), request);
       if (state !== 'READY') {
         await this.audit(connection, context, 'room:denied', null, state);

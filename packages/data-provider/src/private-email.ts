@@ -1,9 +1,34 @@
 import { z } from 'zod';
 import type { TConversation } from './schemas';
 import type { TModelSpec } from './models';
-import { leafPrivateEmailSourceDetail } from './api-endpoints';
+import {
+  leafPrivateEmailDraftPreview,
+  leafPrivateEmailDraftReview,
+  leafPrivateEmailManualReview,
+  leafPrivateEmailManualSend,
+  leafPrivateEmailManualReceipts,
+  leafPrivateEmailReviewMode,
+  leafPrivateEmailSourceDetail,
+} from './api-endpoints';
 import { Time } from './config';
 import request from './request';
+
+export const privateEmailReviewModeSchema = z.enum(['risk_policy', 'manual_review']);
+export type PrivateEmailReviewMode = z.infer<typeof privateEmailReviewModeSchema>;
+const reviewModeResponseSchema = z.strictObject({ mode: privateEmailReviewModeSchema });
+
+export async function getPrivateEmailReviewMode(mailboxId: string) {
+  return reviewModeResponseSchema.parse(await request.get(leafPrivateEmailReviewMode(mailboxId)));
+}
+
+export async function updatePrivateEmailReviewMode(
+  mailboxId: string,
+  mode: PrivateEmailReviewMode,
+) {
+  return reviewModeResponseSchema.parse(
+    await request.patch(leafPrivateEmailReviewMode(mailboxId), { mode }),
+  );
+}
 
 /** Client routing eligibility only. The server must independently authorize the private turn. */
 export function isPrivateEmailOpenAISelection(
@@ -25,6 +50,194 @@ export function isPrivateEmailOpenAISelection(
     selection.spec === spec.name &&
     selection.model === spec.preset.model
   );
+}
+
+export type PrivateEmailSentReference = { folder: string; uid: string; uidValidity: string };
+
+const sentImapId = z
+  .string()
+  .regex(/^[1-9][0-9]{0,9}$/)
+  .refine((id) => Number(id) <= 0xffffffff);
+
+const sentReferenceShape = {
+  folder: z
+    .string()
+    .min(1)
+    .max(255)
+    .refine((folder) => !/\p{Cc}/u.test(folder)),
+  uid: sentImapId,
+  uidValidity: sentImapId,
+};
+
+export const privateEmailSentReferenceSchema: z.ZodType<PrivateEmailSentReference> =
+  z.strictObject(sentReferenceShape);
+
+export type PrivateEmailSentPreview = PrivateEmailSentReference & {
+  mailboxId: string;
+  mailboxRevision: number;
+};
+
+export const privateEmailSentPreviewSchema: z.ZodType<PrivateEmailSentPreview> = z.strictObject({
+  ...sentReferenceShape,
+  mailboxId: z.string().regex(/^[a-f0-9]{24}$/),
+  mailboxRevision: z.number().int().positive().safe(),
+});
+
+const sentMarker = 'EMAIL_SENT_REFERENCE ';
+const sentFragment = '#sent=';
+
+export type PrivateEmailDraftPreview = {
+  folder: string;
+  mailboxId: string;
+  mailboxRevision: number;
+  projectId: string | null;
+  conversationId: string;
+  uid: number;
+  uidValidity: number;
+};
+
+export const privateEmailDraftPreviewSchema: z.ZodType<PrivateEmailDraftPreview> = z.strictObject({
+  folder: z
+    .string()
+    .min(1)
+    .max(1024)
+    .refine((value) => !/\p{Cc}/u.test(value)),
+  mailboxId: z.string().regex(/^[a-f0-9]{24}$/),
+  mailboxRevision: z.number().int().positive().safe(),
+  projectId: z.string().min(1).max(256).nullable(),
+  conversationId: z.string().min(1).max(256),
+  uid: z.number().int().min(1).max(0xffffffff),
+  uidValidity: z.number().int().min(1).max(0xffffffff),
+});
+
+export type PrivateEmailDraftPreviewContent = {
+  subject: string;
+  to: string;
+  cc: string;
+  text: string;
+  revision: string;
+  attachments: { filename: string; contentType: string; size: number }[];
+};
+
+export type PrivateEmailDraftEdit = {
+  to: string[];
+  cc: string[];
+  subject: string;
+  text: string;
+};
+
+export type PrivateEmailDraftReview = { sourceRevision: string; editedRevision: string };
+
+export async function reviewPrivateEmailDraft(input: {
+  draft: PrivateEmailDraftPreview;
+  revision: string;
+  edit: PrivateEmailDraftEdit;
+}): Promise<PrivateEmailDraftReview> {
+  const response: unknown = await request.post(leafPrivateEmailDraftReview(), input);
+  const parsed = z
+    .strictObject({
+      sourceRevision: z.string().regex(/^[a-f0-9]{64}$/),
+      editedRevision: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .parse(response);
+  if (parsed.sourceRevision !== input.revision) throw new Error('EMAIL_DRAFT_STALE');
+  return parsed;
+}
+
+export async function prepareManualEmailDraft(input: {
+  draft: PrivateEmailDraftPreview;
+  revision: string;
+  edit: PrivateEmailDraftEdit;
+}): Promise<{ ticket: string; score?: number }> {
+  const response: unknown = await request.post(leafPrivateEmailManualReview(), input);
+  return z
+    .strictObject({
+      ticket: z
+        .string()
+        .min(1)
+        .max(512 * 1024),
+      score: z.number().int().nonnegative().safe().optional(),
+    })
+    .parse(response);
+}
+
+export async function sendManualEmailDraft(ticket: string): Promise<{
+  status: 'accepted';
+  sent?: PrivateEmailSentPreview;
+}> {
+  const response: unknown = await request.post(leafPrivateEmailManualSend(), { ticket });
+  return z
+    .strictObject({
+      status: z.literal('accepted'),
+      sent: privateEmailSentPreviewSchema.optional(),
+    })
+    .parse(response);
+}
+
+export async function getManualEmailDraftReceipts(
+  draft: PrivateEmailDraftPreview,
+): Promise<PrivateEmailSentPreview[]> {
+  const response: unknown = await request.post(leafPrivateEmailManualReceipts(), draft);
+  return z.strictObject({ sent: z.array(privateEmailSentPreviewSchema).max(100) }).parse(response)
+    .sent;
+}
+
+export function parsePrivateEmailDraftPreview(
+  value: string,
+  fromTool = false,
+): PrivateEmailDraftPreview | undefined {
+  if (value.length > 8192) return;
+  try {
+    const data = JSON.parse(value);
+    if (fromTool && !data?.preview) return;
+    const input = fromTool
+      ? { ...data.preview, uid: data.uid, uidValidity: data.uidValidity }
+      : data;
+    const parsed = privateEmailDraftPreviewSchema.safeParse(input);
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function getPrivateEmailDraftPreview(
+  input: PrivateEmailDraftPreview,
+): Promise<PrivateEmailDraftPreviewContent> {
+  return request.post(leafPrivateEmailDraftPreview(), input);
+}
+
+export function formatPrivateEmailSentResult(preview: PrivateEmailSentPreview): string {
+  return sentMarker + JSON.stringify(privateEmailSentPreviewSchema.parse(preview));
+}
+
+export function parsePrivateEmailSentResult(output: string): PrivateEmailSentPreview | undefined {
+  const lines = output.split('\n');
+  if (!['EMAIL_SEND_ACCEPTED', 'EMAIL_SEND_ACCEPTED_CLEANUP_FAILED'].includes(lines[0])) return;
+  const reference = lines.find((line) => line.startsWith(sentMarker));
+  if (reference) return parseSentPreview(reference.slice(sentMarker.length));
+}
+
+export function privateEmailSentPreviewUrl(preview: PrivateEmailSentPreview): string {
+  return '/email' + sentFragment + encodeURIComponent(JSON.stringify(preview));
+}
+
+export function readPrivateEmailSentPreview(hash: string): PrivateEmailSentPreview | undefined {
+  if (!hash.startsWith(sentFragment) || hash.length > 4096) return;
+  try {
+    return parseSentPreview(decodeURIComponent(hash.slice(sentFragment.length)));
+  } catch {
+    return undefined;
+  }
+}
+
+function parseSentPreview(value: string): PrivateEmailSentPreview | undefined {
+  if (value.length > 1024) return;
+  try {
+    const parsed = privateEmailSentPreviewSchema.safeParse(JSON.parse(value));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export type PrivateEmailSourceDetailRequest = { handle: string };

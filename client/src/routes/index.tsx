@@ -34,6 +34,7 @@ import dashboardRoutes from './Dashboard';
 import AuthLayout from './Layouts/Auth';
 import ShareRoute from './ShareRoute';
 import ChatRoute from './ChatRoute';
+import Assistant from './Assistant';
 import Search from './Search';
 import Root from './Root';
 
@@ -172,6 +173,7 @@ export const router = createBrowserRouter(
                   path: 'c',
                   element: <Navigate to="/c/new" replace={true} />,
                 },
+                { path: 'assistant', element: <Assistant /> },
                 {
                   path: 'social/agent-inbox',
                   lazy: loadSocialAgentInbox,

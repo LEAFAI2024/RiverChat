@@ -347,6 +347,35 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
     expect(uncategorized).not.toHaveProperty('subcategoryId');
   });
 
+  test('preserves a source subtask reference without inventing its parent', () => {
+    for (const id of [6655, '6655']) {
+      expect(
+        parseWorkOrderDetail(
+          JSON.stringify({ item: { ...orderFixture, ai_subtasks_id: id } }),
+          '764',
+          1016,
+        ),
+      ).toMatchObject({ sourceSubtaskId: 6655 });
+    }
+    expect(parseWorkOrderDetail(summary, '764', 1016)).not.toHaveProperty('sourceSubtaskId');
+    expect(
+      parseWorkOrderDetail(
+        JSON.stringify({ item: { ...orderFixture, ai_subtasks_id: null } }),
+        '764',
+        1016,
+      ),
+    ).toMatchObject({ sourceSubtaskId: null });
+    for (const id of ['invalid', '9007199254740992', -1]) {
+      expect(() =>
+        parseWorkOrderDetail(
+          JSON.stringify({ item: { ...orderFixture, ai_subtasks_id: id } }),
+          '764',
+          1016,
+        ),
+      ).toThrow('WORK_ORDER_SOURCE_INVALID');
+    }
+  });
+
   test.each(['invalid', '9007199254740992'])(
     'rejects malformed or unsafe source subcategory ID %s',
     (subcategoryId) => {

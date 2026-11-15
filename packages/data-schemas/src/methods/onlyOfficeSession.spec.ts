@@ -269,6 +269,8 @@ it('persists an idempotent FileX Office save operation and completes only after 
     accessScopeId: 'scope-1',
     receiptId: 'office-receipt-1',
     resultFileId: 'office-result-1',
+    sha256: createHash('sha256').update(content).digest('hex'),
+    bytes: content.length,
   });
   const operationInput = {
     sessionId: session.sessionId,
@@ -280,6 +282,9 @@ it('persists an idempotent FileX Office save operation and completes only after 
     sha256,
     bytes: content.length,
   };
+  await expect(
+    methods.beginOnlyOfficeFilexSaveOperation({ ...operationInput, sha256: 'f'.repeat(64) }),
+  ).rejects.toThrow('ONLYOFFICE_FILEX_SAVE_OPERATION_UNAUTHORIZED');
 
   const started = await methods.beginOnlyOfficeFilexSaveOperation(operationInput);
   expect(started.status).toBe('pending');
@@ -435,6 +440,8 @@ it('does not create a durable FileX save operation from an unbound receipt or de
     accessScopeId: 'scope-1',
     receiptId: 'office-receipt-1',
     resultFileId: 'office-result-1',
+    sha256: createHash('sha256').update(content).digest('hex'),
+    bytes: content.length,
   });
   await expect(
     methods.beginOnlyOfficeFilexSaveOperation({
@@ -469,6 +476,8 @@ it('recovers pending FileX saves through a new Office session after reload', asy
     accessScopeId: 'scope-1',
     receiptId: 'reload-save-receipt',
     resultFileId: 'reload-result-file',
+    sha256: 'd'.repeat(64),
+    bytes: 32,
   });
   const operation = await methods.beginOnlyOfficeFilexSaveOperation({
     sessionId: first.sessionId,
@@ -525,6 +534,8 @@ it('recovers pending FileX saves through a new Office session after reload', asy
     accessScopeId: 'scope-1',
     receiptId: 'new-session-save-receipt',
     resultFileId: 'new-session-result-file',
+    sha256: 'f'.repeat(64),
+    bytes: 32,
   });
   await expect(
     methods.beginOnlyOfficeFilexSaveOperation({
@@ -576,6 +587,8 @@ it('recovers completed but unacknowledged FileX saves through a new Office sessi
     accessScopeId: 'scope-1',
     receiptId: 'lost-response-receipt',
     resultFileId: 'lost-response-result',
+    sha256: 'd'.repeat(64),
+    bytes: 32,
   });
   const operation = await methods.beginOnlyOfficeFilexSaveOperation({
     sessionId: first.sessionId,
@@ -669,6 +682,8 @@ it('rejects revoked owners but permits expired pending saves through a live reco
     accessScopeId: 'scope-1',
     receiptId: 'revoked-session-receipt',
     resultFileId: 'revoked-session-result',
+    sha256: 'd'.repeat(64),
+    bytes: 32,
   });
   const operation = await methods.beginOnlyOfficeFilexSaveOperation({
     sessionId: session.sessionId,
@@ -751,6 +766,8 @@ it('records verified FileX saves when the owner is revoked after upload authoriz
     accessScopeId: 'scope-1',
     receiptId: 'revocation-race-receipt',
     resultFileId: 'revocation-race-result',
+    sha256: 'd'.repeat(64),
+    bytes: 32,
   });
   const operation = await methods.beginOnlyOfficeFilexSaveOperation({
     sessionId: owner.sessionId,
@@ -847,6 +864,8 @@ it('allows only one concurrent FileX save operation across Office sessions', asy
         accessScopeId: 'scope-1',
         receiptId: `parallel-receipt-${index}`,
         resultFileId: `parallel-result-${index}`,
+        sha256: String(index).repeat(64),
+        bytes: 32,
       }),
     ),
   );

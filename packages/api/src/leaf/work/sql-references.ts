@@ -17,12 +17,29 @@ export function selectableWorkSqlReferences(
 ): WorkSqlReference[] {
   const tasks = new Map<number, WorkSqlRow>();
   const orders = new Map<number, WorkSqlRow>();
-  const subtasks = new Map<string, { taskId: number; label: string }>();
+  const subtasks = new Map<string, { taskId: number; label: string; workOrderId?: number }>();
+  const ambiguousSubtasks = new Set<string>();
+  const counts = new Map<string, number>();
   for (const item of snapshot) {
     if (item.groupId !== groupId) continue;
+    const key = `${item.source}:${item.id}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  for (const item of snapshot) {
+    if (item.groupId !== groupId || counts.get(`${item.source}:${item.id}`) !== 1) continue;
     if (item.source === 'tasks') {
       tasks.set(item.id, item);
-      const payload = JSON.parse(item.sourceJson) as { ai_subtasks?: unknown };
+      let payload: { ai_subtasks?: unknown };
+      try {
+        payload = JSON.parse(item.sourceJson) as { ai_subtasks?: unknown };
+      } catch {
+        tasks.delete(item.id);
+        continue;
+      }
+      if (!payload || typeof payload !== 'object') {
+        tasks.delete(item.id);
+        continue;
+      }
       if (!Array.isArray(payload.ai_subtasks)) continue;
       for (const value of payload.ai_subtasks) {
         if (value === null || typeof value !== 'object' || Array.isArray(value)) continue;
@@ -32,8 +49,19 @@ export function selectableWorkSqlReferences(
           Number(row.ai_subtasks_id) > 0 &&
           row.ai_tasks_id === item.id
         ) {
-          subtasks.set(`${item.id}:${Number(row.ai_subtasks_id)}`, {
+          const key = `${item.id}:${Number(row.ai_subtasks_id)}`;
+          if (ambiguousSubtasks.has(key)) continue;
+          if (subtasks.has(key)) {
+            subtasks.delete(key);
+            ambiguousSubtasks.add(key);
+            continue;
+          }
+          subtasks.set(key, {
             taskId: item.id,
+            workOrderId:
+              Number.isSafeInteger(row.id_work_order) && Number(row.id_work_order) > 0
+                ? Number(row.id_work_order)
+                : undefined,
             label:
               typeof row.action === 'string' && row.action.trim()
                 ? row.action.trim().slice(0, 200)
@@ -44,6 +72,7 @@ export function selectableWorkSqlReferences(
     } else orders.set(item.id, item);
   }
   const references: WorkSqlReference[] = [];
+  const relatedOrders: WorkSqlReference[] = [];
   const seen = new Set<string>();
   for (const value of resultRows) {
     const row = value as Record<string, unknown>;
@@ -89,6 +118,34 @@ export function selectableWorkSqlReferences(
       references.push(reference);
       seen.add(reference.sourceId);
     }
+    if (reference?.kind !== 'subtask') continue;
+    const linked = subtasks.get(`${reference.taskId}:${reference.id}`);
+    const linkedId = row.work_order_id;
+    if (!linked?.workOrderId || linkedId !== linked.workOrderId) continue;
+    const order = orders.get(linked.workOrderId);
+    if (!order) continue;
+    let payload: { item?: { id_work_order?: unknown; ai_subtasks_id?: unknown } };
+    try {
+      payload = JSON.parse(order.sourceJson) as typeof payload;
+    } catch {
+      continue;
+    }
+    if (payload?.item?.id_work_order !== order.id || payload.item.ai_subtasks_id !== reference.id)
+      continue;
+    const sourceId = `system:work_order:${order.id}`;
+    relatedOrders.push({
+      kind: 'work_order',
+      groupId,
+      id: order.id,
+      sourceId,
+      label: order.title.slice(0, 200),
+    });
+  }
+  for (const order of relatedOrders) {
+    if (references.length >= 100) break;
+    if (seen.has(order.sourceId)) continue;
+    references.push(order);
+    seen.add(order.sourceId);
   }
   return references;
 }

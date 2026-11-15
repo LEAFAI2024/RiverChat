@@ -1,5 +1,6 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
+import { MemoryRouter } from 'react-router-dom';
 import { Constants, ContentTypes, Tools } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { EventSubmission, TAttachment, TMessageContentParts } from 'librechat-data-provider';
@@ -124,14 +125,16 @@ jest.mock('lucide-react', () => ({
 
 jest.mock('@librechat/client', () => ({
   useMediaQuery: () => false,
-  Button: ({
-    children,
-    variant: _variant,
-    size: _size,
-    ...props
-  }: React.ComponentProps<'button'> & { variant?: string; size?: string }) => (
-    <button {...props}>{children}</button>
-  ),
+  Button: jest
+    .requireActual<typeof import('react')>('react')
+    .forwardRef<
+      HTMLButtonElement,
+      React.ComponentProps<'button'> & { variant?: string; size?: string }
+    >(({ children, variant: _variant, size: _size, ...props }, ref) => (
+      <button ref={ref} {...props}>
+        {children}
+      </button>
+    )),
 }));
 
 jest.mock('../Parts', () => ({
@@ -1341,6 +1344,62 @@ describe('ContentParts: synthesized activity folds', () => {
       'aria-expanded',
       'false',
     );
+  });
+
+  it('shows verified email draft and sent links while tool activity is collapsed', () => {
+    const identity = { mailboxId: 'a'.repeat(24), mailboxRevision: 1 };
+    const completedEmailCall = (name: string, output: string): TMessageContentParts => ({
+      type: ContentTypes.TOOL_CALL,
+      [ContentTypes.TOOL_CALL]: {
+        id: name,
+        name,
+        args: '{}',
+        output,
+        progress: 1,
+        runStepStatus: 'completed',
+      },
+    });
+    const draft = completedEmailCall(
+      'leaf_private_email_draft',
+      JSON.stringify({
+        uid: 57,
+        uidValidity: 12,
+        preview: {
+          ...identity,
+          folder: 'Drafts',
+          projectId: null,
+          conversationId: 'c1',
+        },
+      }),
+    );
+    const sent = completedEmailCall(
+      'leaf_private_email_send',
+      [
+        'EMAIL_SEND_ACCEPTED',
+        'CRS score 2 · review threshold 20 · CRS_AUTO_EXECUTION_ALLOWED',
+        'EMAIL_SENT_REFERENCE ' +
+          JSON.stringify({ ...identity, folder: 'Sent', uid: '5', uidValidity: '13' }),
+      ].join('\n'),
+    );
+    render(
+      <MemoryRouter>
+        <RecoilRoot>
+          <ContentParts {...baseProps} content={[draft, sent]} />
+        </RecoilRoot>
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('button', { name: /^Ran 2 actions/ })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    for (const name of ['com_ui_email_open_approval_draft', 'com_ui_email_open_sent']) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toHaveAttribute('aria-haspopup', 'dialog');
+      expect(button.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    }
+    expect(screen.queryByRole('link', { name: /com_ui_email_open/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/com_ui_email_crs_auto_sent/)).toBeVisible();
+    expect(screen.getByText(/com_ui_email_crs_score_threshold/)).toBeVisible();
   });
 
   const labeledRun = () => [

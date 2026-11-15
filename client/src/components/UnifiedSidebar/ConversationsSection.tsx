@@ -299,12 +299,7 @@ const ConversationsSection = memo(() => {
         />
         <div className="flex items-center pr-3">
           <div className="min-w-0 flex-1">
-            <PrimaryAssistant
-              ref={masterEntryRef}
-              onNavigate={toggleNav}
-              masterId={masterId}
-              masterAgentId={lifecycle?.context.data?.masterAgentId}
-            />
+            <PrimaryAssistant ref={masterEntryRef} onNavigate={toggleNav} masterId={masterId} />
           </div>
           <AgentMarketplaceButton onNavigate={toggleNav} />
         </div>

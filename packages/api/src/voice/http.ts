@@ -9,6 +9,10 @@ import type { EngineAdmission, EngineJoin } from './client';
 import type { LeafLoginBridge } from '../leaf/login/bridge';
 import type { VoiceCredentialsStore } from './credentials';
 import type { VoiceSettingsStore } from './settings';
+import type { VoiceInputRepository } from './input';
+import type { AuthContext } from '../leaf/foundation/types';
+import { isVoiceInputContext } from '../../../../vendor/voice/text-bridge/input';
+import { preserveVoiceInput } from './input';
 import { voiceJournalBatch, createVoiceJournal } from './journal';
 import { FoundationError } from '../leaf/foundation/types';
 import { LEAF_SESSION_COOKIE } from '../leaf/login/http';
@@ -60,6 +64,7 @@ export interface VoiceHttpOptions {
   credentials: Pick<VoiceCredentialsStore, 'client'>;
   publicOrigin: string;
   reportFailure: (code: string, diagnostic?: LeafFailureDiagnostic) => void;
+  inputRepository?: (request: Request, owner: AuthContext) => VoiceInputRepository;
 }
 
 export function createVoiceRouter(options: VoiceHttpOptions): Router {
@@ -157,7 +162,9 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
     else if (
       code === 'VOICE_ADMISSION_REQUEST_INVALID' ||
       code === 'VOICE_SESSION_ID_INVALID' ||
-      code === 'VOICE_JOURNAL_REQUEST_INVALID'
+      code === 'VOICE_JOURNAL_REQUEST_INVALID' ||
+      code === 'VOICE_INPUT_CONTEXT_INVALID' ||
+      code === 'VOICE_INPUT_PARENT_INVALID'
     )
       status = 400;
     else if (code === 'VOICE_ADMISSION_NOT_FOUND' || code === 'CONVERSATION_NOT_FOUND')
@@ -176,7 +183,8 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
       code === 'VOICE_JOURNAL_WRITE_FAILED'
     )
       status = 503;
-    else if (code === 'VOICE_ADMISSION_CLOSE_IN_PROGRESS') status = 409;
+    else if (code === 'VOICE_ADMISSION_CLOSE_IN_PROGRESS' || code === 'VOICE_INPUT_SOURCE_CONFLICT')
+      status = 409;
     res.status(status).json({ success: false, error_code: code, write_allowed: false });
   }
 
@@ -259,6 +267,68 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
       throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
     }
   }
+
+  router.post('/admission/:sessionId/input', async (req, res) => {
+    const phases = createPhaseTracker('input-origin-validation');
+    try {
+      requireOrigin(req);
+      phases.enter('input-request-validation');
+      const session = sessionIdSchema.safeParse(req.params.sessionId);
+      const parsed = z
+        .object({
+          conversation_id: z.string().uuid(),
+          parent_message_id: z.string().uuid(),
+          text: z.string().min(1).max(8192),
+          input_context: z.unknown(),
+        })
+        .strict()
+        .safeParse(req.body);
+      if (
+        !session.success ||
+        !parsed.success ||
+        !isVoiceInputContext(parsed.data.input_context, parsed.data.text)
+      )
+        throw new FoundationError('VOICE_INPUT_CONTEXT_INVALID');
+      if (!options.inputRepository) throw new FoundationError('VOICE_INPUT_STORAGE_UNAVAILABLE');
+      phases.enter('input-session-resolution');
+      const principal = await owner(req);
+      const repository = options.inputRepository(req, principal);
+      phases.enter('input-admission-binding');
+      const binding = await options.admissions.get(principal, session.data);
+      phases.enter('input-binding-validation');
+      if (binding.conversationId !== parsed.data.conversation_id)
+        throw new FoundationError('VOICE_CONVERSATION_GROUP_DENIED');
+      const input = parsed.data;
+      const context = input.input_context;
+      // Keep the validated narrowing across the admission callback.
+      if (!isVoiceInputContext(context, input.text))
+        throw new FoundationError('VOICE_INPUT_CONTEXT_INVALID');
+      phases.enter('input-admission-transaction');
+      const saved = await options.admissions.withOpenAdmission(
+        principal,
+        session.data,
+        async (locked, query) => {
+          if (locked.conversationId !== input.conversation_id)
+            throw new FoundationError('VOICE_CONVERSATION_GROUP_DENIED');
+          phases.enter('input-conversation-authorization');
+          await assertConversation(req, principal, locked.conversationId, locked.groupId, query);
+          phases.enter('input-persist');
+          return preserveVoiceInput(repository, {
+            userId: principal.riverUserId,
+            sessionId: session.data,
+            conversationId: binding.conversationId,
+            parentMessageId: input.parent_message_id,
+            text: input.text,
+            context,
+          });
+        },
+      );
+      res.status(201).json(saved);
+    } catch (error) {
+      const failure = phases.failure();
+      sendFailure(res, error, failure.phase, failure.diagnostic);
+    }
+  });
 
   router.post('/admission/:sessionId/events', async (req, res) => {
     const phases = createPhaseTracker('journal-write-origin-validation');

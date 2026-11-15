@@ -73,7 +73,7 @@ function submissionsEnvelope(
 }
 
 describe('LeafCompanyFormClient', () => {
-  test('reads every Group template and only approved submissions, tagging previews', async () => {
+  test('tags previews and keeps smoke-test submissions unverified', async () => {
     const { fetchImpl, calls } = createFetch([
       [
         {
@@ -90,7 +90,7 @@ describe('LeafCompanyFormClient', () => {
           thread_id: 'vendor-thread',
           form_id: 'vendor-form',
           label: 'Vendor Staff Registration Form',
-          submission_count: 1,
+          submission_count: 2,
         },
         {
           group_id: '764',
@@ -137,6 +137,18 @@ describe('LeafCompanyFormClient', () => {
           platform: 'web',
           data: { company_name: 'Example Services' },
         },
+        {
+          group_id: '764',
+          form_group_id: '764',
+          thread_id: 'vendor-thread',
+          form_id: 'vendor-form',
+          submission_id: 'vendor-smoke-test',
+          submitted_at: '2026-10-20T11:00:00Z',
+          status: 'active',
+          source: 'staff-entry',
+          platform: 'smoke-test',
+          data: { company_name: 'Test-only vendor' },
+        },
       ],
     ]);
     const client = new LeafCompanyFormClient(
@@ -147,7 +159,7 @@ describe('LeafCompanyFormClient', () => {
 
     const snapshot = await client.readGroup('764');
 
-    expect(snapshot.sourceCompleteness).toBe('complete');
+    expect(snapshot.sourceCompleteness).toBe('not_established');
     expect(snapshot.forms.map(({ kind }) => kind)).toEqual([
       'business_operating_hours',
       'vendor_registration',
@@ -162,8 +174,13 @@ describe('LeafCompanyFormClient', () => {
     expect(snapshot.submissions.map(({ recordStatus }) => recordStatus)).toEqual([
       'preview',
       'submitted',
+      'unverified',
     ]);
-    expect(snapshot.submissions.map(({ formGroupId }) => formGroupId)).toEqual(['764', '764']);
+    expect(snapshot.submissions.map(({ formGroupId }) => formGroupId)).toEqual([
+      '764',
+      '764',
+      '764',
+    ]);
     expect(JSON.parse(snapshot.submissions[0].dataJson)).toEqual({
       opening: '09:00',
       closing: '18:00',

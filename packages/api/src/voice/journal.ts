@@ -17,6 +17,11 @@ export interface VoiceJournalEvent {
   segment_id?: string;
   duration_ms?: number;
   bytes?: number;
+  /** UTF-8 length only; the source text is not logged. */
+  input_text_bytes?: number;
+  input_context_bytes?: number;
+  input_item_count?: number;
+  input_message_id?: string;
   /** Observed outbound microphone RTP counters, not PCM or Engine receipt. */
   bytes_sent?: number;
   packets_sent?: number;
@@ -43,12 +48,6 @@ export interface VoiceJournalEvent {
   audio_current_time?: number;
   audio_ready_state?: number;
   sample_interval_ms?: number;
-  net_packets_received?: number;
-  net_packets_lost?: number;
-  net_jitter_ms?: number;
-  net_rtt_ms?: number;
-  net_jitter_buffer_delay_ms?: number;
-  net_jitter_buffer_emitted?: number;
   /** Numeric Web Audio analyser level; raw PCM is never journaled. */
   sample_rms?: number;
   sample_peak?: number;
@@ -70,6 +69,10 @@ export const voiceJournalEvent: z.ZodType<VoiceJournalEvent> = z
     segment_id: z.string().min(1).max(128).optional(),
     duration_ms: z.number().finite().nonnegative().optional(),
     bytes: z.number().int().nonnegative().optional(),
+    input_text_bytes: z.number().int().min(0).max(100000).optional(),
+    input_context_bytes: z.number().int().min(0).max(8192).optional(),
+    input_item_count: z.number().int().min(1).max(16).optional(),
+    input_message_id: z.string().uuid().optional(),
     bytes_sent: z.number().int().nonnegative().safe().optional(),
     packets_sent: z.number().int().nonnegative().safe().optional(),
     pending: z.number().int().nonnegative().optional(),
@@ -101,12 +104,6 @@ export const voiceJournalEvent: z.ZodType<VoiceJournalEvent> = z
     audio_current_time: z.number().finite().nonnegative().optional(),
     audio_ready_state: z.number().int().min(0).max(4).optional(),
     sample_interval_ms: z.number().finite().nonnegative().optional(),
-    net_packets_received: z.number().int().nonnegative().safe().optional(),
-    net_packets_lost: z.number().int().safe().optional(),
-    net_jitter_ms: z.number().finite().nonnegative().optional(),
-    net_rtt_ms: z.number().finite().nonnegative().optional(),
-    net_jitter_buffer_delay_ms: z.number().finite().nonnegative().optional(),
-    net_jitter_buffer_emitted: z.number().int().nonnegative().safe().optional(),
     sample_rms: z.number().finite().nonnegative().optional(),
     sample_peak: z.number().finite().nonnegative().optional(),
     input_output_envelope_correlation: z.number().finite().min(-1).max(1).optional(),

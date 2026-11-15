@@ -582,7 +582,7 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
       .set('X-Fixture-Mailbox', mailboxId)
       .send({ operation: 'folders' })
       .expect(403, { code: 'EMAIL_ACCESS_DENIED' });
-    provider.mockResolvedValueOnce({
+    const sourceResponse = {
       message: {
         uid: '42',
         subject: '會議通知',
@@ -599,10 +599,11 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
       attachments: [],
       attachmentsTruncated: false,
       uidValidity: '14',
-    });
+    };
+    provider.mockResolvedValueOnce(sourceResponse).mockResolvedValueOnce(sourceResponse);
     const reference = await request(app)
       .post('/email/source-references')
-      .send({ folder: 'INBOX', uid: '42', uidValidity: '14' })
+      .send({ folder: 'INBOX', uid: '42', uidValidity: '14', mailboxRevision: 1 })
       .expect(200);
     expect(reference.headers['cache-control']).toBe('no-store');
     expect(reference.body).toEqual({
@@ -611,6 +612,10 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
       sourceRevision: expect.stringMatching(/^email-rev:v1:/),
     });
     expect(reference.text).not.toContain('Private test body');
+    await request(app)
+      .post('/email/source-references')
+      .send({ folder: 'INBOX', uid: '42', uidValidity: '14', mailboxRevision: 99 })
+      .expect(409, { code: 'EMAIL_SOURCE_STALE' });
     await request(app)
       .post('/email/source-references')
       .set('X-Fixture-Mailbox', mailboxId)
@@ -625,7 +630,7 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
       .post('/email/read')
       .send({ operation: 'folders' })
       .expect(401, { code: 'EMAIL_SESSION_REQUIRED' });
-    expect(provider).toHaveBeenCalledTimes(2);
+    expect(provider).toHaveBeenCalledTimes(3);
   });
 
   it('discards mail if the owner revokes the mailbox while the provider is reading', async () => {

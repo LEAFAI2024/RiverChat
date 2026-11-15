@@ -17,9 +17,9 @@ const expectation = z.strictObject({
   approvalDigest: hash,
   responseMessageId: id,
   generationCreatedAt: z.number().int().positive().safe(),
-  policyVersion: z.number().int().positive().safe(),
+  policyVersion: z.number().int().positive().safe().nullable(),
   policyGroupId: id,
-  policyDigest: hash,
+  policyDigest: hash.nullable(),
 });
 const receipt = expectation.extend({
   receiptId: id,
@@ -39,9 +39,9 @@ export type PrivateEmailApprovalScope = {
   approvalDigest: string;
   responseMessageId: string;
   generationCreatedAt: number;
-  policyVersion: number;
+  policyVersion: number | null;
   policyGroupId: string;
-  policyDigest: string;
+  policyDigest: string | null;
 };
 export type PrivateEmailStoredApproval = PrivateEmailApprovalScope & {
   receiptId: string;
@@ -62,7 +62,7 @@ type ApprovalStore = {
   finalizeReview: (
     identity: PrivateEmailReviewIdentity,
     input: PrivateEmailStoredApproval,
-    reviewedArgumentsDigest?: string,
+    originalApprovalDigest?: string,
   ) => Promise<void>;
   record: (input: PrivateEmailStoredApproval) => Promise<void>;
   read: (input: PrivateEmailApprovalScope) => Promise<PrivateEmailStoredApproval | null>;
@@ -133,30 +133,19 @@ export function createPrivateEmailApprovalStore(connection: Connection): Approva
         );
       return stored ? reviewSchema.parse(stored) : null;
     },
-    async finalizeReview(identity, input, reviewedArgumentsDigest) {
+    async finalizeReview(identity, input, originalApprovalDigest) {
       const lookup = reviewIdentitySchema.parse(identity);
       const value = receipt.parse(input);
       const plan = await store.readReview(lookup);
-      const sameIdentityScope =
-        plan != null &&
-        plan.tenantId === value.tenantId &&
-        plan.userId === value.userId &&
-        plan.projectId === value.projectId &&
-        plan.conversationId === value.conversationId &&
-        plan.mailboxId === value.mailboxId &&
-        plan.responseMessageId === value.responseMessageId &&
-        plan.generationCreatedAt === value.generationCreatedAt;
-      const exactPreparedScope =
-        plan != null &&
-        JSON.stringify(expectation.strip().parse(plan)) ===
-          JSON.stringify(expectation.strip().parse(value));
-      const editedScope =
-        reviewedArgumentsDigest !== undefined &&
-        hash.safeParse(reviewedArgumentsDigest).success &&
-        plan?.argumentsDigest === reviewedArgumentsDigest &&
-        value.decision === 'approve' &&
-        sameIdentityScope;
-      if (!plan || (!exactPreparedScope && !editedScope))
+      if (
+        !plan ||
+        JSON.stringify(expectation.strip().parse(plan)) !==
+          JSON.stringify(
+            expectation
+              .strip()
+              .parse({ ...value, approvalDigest: originalApprovalDigest ?? value.approvalDigest }),
+          )
+      )
         throw new Error('EMAIL_APPROVAL_REVIEW_CONFLICT');
       collection(value);
       const db = connection.db;

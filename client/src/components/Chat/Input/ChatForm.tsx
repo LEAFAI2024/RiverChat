@@ -74,6 +74,7 @@ import Hints, { composerHintId } from './Composer/Hints';
 import PastedTextDialog from './Files/PastedTextDialog';
 import DuringRunSendButton from './DuringRunSendButton';
 import { useWorkSelection } from '../Selection/context';
+import { BrowserViewerButton } from '../browser/Button';
 import ProjectLandingChip from '../ProjectLandingChip';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useDictation from '~/hooks/Input/useDictation';
@@ -288,13 +289,19 @@ const ChatForm = memo(function ChatForm({
     if (index !== 0 || isNewConversation || typeof BroadcastChannel === 'undefined') return;
     const channel = new BroadcastChannel('leaf-office-selection-v1');
     channel.onmessage = (event: MessageEvent) => {
-      const payload = event.data as
-        | {
-            conversationId?: unknown;
-            fileName?: unknown;
-            context?: unknown;
-          }
-        | null;
+      const payload = event.data as {
+        conversationId?: unknown;
+        fileName?: unknown;
+        context?: unknown;
+      } | null;
+      if (
+        payload?.conversationId === conversationId &&
+        payload.context === '' &&
+        payload.fileName === officeContextRef.current?.fileName
+      ) {
+        officeContextRef.current = null;
+        return;
+      }
       if (
         payload?.conversationId !== conversationId ||
         typeof payload.fileName !== 'string' ||
@@ -873,7 +880,15 @@ const ChatForm = memo(function ChatForm({
    *  queued follow-up about to start), then an ordinary send: the same route
    *  for typed, dictated, and shortcut-bound submissions. */
   const submitComposerText = useCallback(
-    (data: { text: string }): false | void => {
+    (
+      data: { text: string },
+      officeContextOverride?: {
+        conversationId: string;
+        fileName: string;
+        context: string;
+        requestId: string;
+      },
+    ): false | void => {
       if (recoveryPending || filesDraftLease === null) return false;
       const hasSelectedWhatsAppChat = (selectedReferences ?? []).some(
         (reference) => reference.kind === 'whatsapp_chat',
@@ -887,16 +902,15 @@ const ChatForm = memo(function ChatForm({
       }
 
       const submittedUserMessageId =
-        !answerMode.active && !steering.duringRunActive && hasSelectedWhatsAppChat
+        officeContextOverride?.requestId ??
+        (!answerMode.active && !steering.duringRunActive && hasSelectedWhatsAppChat
           ? crypto.randomUUID()
-          : undefined;
-      if (
-        submittedUserMessageId &&
-        !workSelection?.captureSubmittedSelection(submittedUserMessageId)
-      ) {
+          : undefined);
+      const capturesSelection = !officeContextOverride && submittedUserMessageId != null;
+      if (capturesSelection && !workSelection?.captureSubmittedSelection(submittedUserMessageId)) {
         return false;
       }
-      const officeContext = officeContextRef.current;
+      const officeContext = officeContextOverride ?? officeContextRef.current;
       const textWithOfficeContext =
         officeContext?.conversationId === conversationId
           ? `${data.text.trim()}\n\n[File: ${officeContext.fileName}]\n${officeContext.context}`.trim()
@@ -911,7 +925,7 @@ const ChatForm = memo(function ChatForm({
               ...(submittedUserMessageId ? { submittedUserMessageId } : {}),
             });
             if (result === false) {
-              if (submittedUserMessageId) {
+              if (capturesSelection && submittedUserMessageId) {
                 workSelection?.discardSubmittedSelection(submittedUserMessageId);
               }
               return false;
@@ -938,6 +952,97 @@ const ChatForm = memo(function ChatForm({
       conversationId,
     ],
   );
+
+  useEffect(() => {
+    if (index !== 0 || isNewConversation || typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel('leaf-office-assistant-v1');
+    channel.onmessage = (event: MessageEvent) => {
+      const request = event.data as {
+        type?: unknown;
+        requestId?: unknown;
+        conversationId?: unknown;
+        fileName?: unknown;
+        context?: unknown;
+        prompt?: unknown;
+      } | null;
+      if (
+        request?.type !== 'send' ||
+        typeof request.requestId !== 'string' ||
+        request.requestId.length > 128 ||
+        request.conversationId !== conversationId ||
+        typeof request.fileName !== 'string' ||
+        request.fileName.length === 0 ||
+        request.fileName.length > 512 ||
+        typeof request.context !== 'string' ||
+        request.context.length > 12_000 ||
+        typeof request.prompt !== 'string' ||
+        request.prompt.trim().length === 0 ||
+        request.prompt.length > 12_000
+      ) {
+        return;
+      }
+
+      const requestId = request.requestId;
+      const fileName = request.fileName;
+      const context = request.context;
+      const prompt = request.prompt.trim();
+      const respond = (accepted: boolean) =>
+        channel.postMessage({
+          type: 'send-result',
+          requestId,
+          conversationId,
+          accepted,
+        });
+      if (!navigator.locks) {
+        respond(false);
+        return;
+      }
+      void navigator.locks
+        .request(
+          `leaf-office-assistant:${conversationId}:${requestId}`,
+          { mode: 'exclusive', ifAvailable: true },
+          (lock) => {
+            if (!lock) return;
+            const processedKey = `leaf-office-assistant:${conversationId}:${requestId}`;
+            const now = Date.now();
+            try {
+              const processedAt = Number(localStorage.getItem(processedKey));
+              if (Number.isFinite(processedAt) && now - processedAt < 5 * 60_000) {
+                respond(false);
+                return;
+              }
+              localStorage.setItem(processedKey, String(now));
+            } catch {
+              respond(false);
+              return;
+            }
+            const accepted = (() => {
+              if (files.size > 0 || filesLoading) return false;
+              const existingDraft = methods.getValues('text');
+              const submitted =
+                submitComposerText(
+                  { text: prompt },
+                  { conversationId, fileName, context, requestId },
+                ) !== false;
+              if (submitted && existingDraft.trim()) {
+                methods.setValue('text', existingDraft, { shouldDirty: true });
+              }
+              return submitted;
+            })();
+            if (!accepted) {
+              try {
+                localStorage.removeItem(processedKey);
+              } catch {
+                // Keep the failed submission unavailable rather than risk a duplicate.
+              }
+            }
+            respond(accepted);
+          },
+        )
+        .catch(() => respond(false));
+    };
+    return () => channel.close();
+  }, [conversationId, files, filesLoading, index, isNewConversation, methods, submitComposerText]);
 
   return (
     <form
@@ -1138,6 +1243,9 @@ const ChatForm = memo(function ChatForm({
                       />
                       {index === 0 && conversationId != null && (
                         <PendingToolApprovalButton conversationId={conversationId} />
+                      )}
+                      {index === 0 && conversationId != null && (
+                        <BrowserViewerButton conversationId={conversationId} />
                       )}
                     </div>
                   }

@@ -33,13 +33,6 @@ const value = {
   attachments: [],
   attachmentsTruncated: false,
 };
-const batchValue = {
-  message: { uid: '12', subject: 'subject', from: 'sender', date: '2026-01-01' },
-  body: 'body',
-  bodyTruncated: false,
-  bodyUnavailable: false,
-  attachmentsOmitted: true as const,
-};
 
 it('binds every batch result to exactly the requested UID order and excerpt limit', () => {
   const input = {
@@ -49,7 +42,7 @@ it('binds every batch result to exactly the requested UID order and excerpt limi
     bodyMaxBytes: 4,
     uidValidity: '12',
   };
-  const messages = [batchValue, { ...batchValue, message: { ...batchValue.message, uid: '13' } }];
+  const messages = [value, { ...value, message: { ...message, uid: '13' } }];
   const envelope = privateEmailEnvelope(actor, 'mailbox', input, {
     ok: true,
     source,
@@ -81,18 +74,6 @@ it('binds every batch result to exactly the requested UID order and excerpt limi
       },
     ),
   ).toBeNull();
-  expect(
-    privateEmailEnvelope(
-      actor,
-      'mailbox',
-      { ...input, uidValidity: undefined },
-      {
-        ok: true,
-        source,
-        value: { messages, uidValidity: '12' },
-      },
-    ),
-  ).toBeNull();
 });
 
 it('records the exact validated response hash and requested message reference', () => {
@@ -110,24 +91,6 @@ it('records the exact validated response hash and requested message reference', 
   });
 });
 
-it('rejects a single read when the folder epoch differs from the searched epoch', () => {
-  expect(
-    privateEmailEnvelope(
-      actor,
-      'mailbox',
-      { operation: 'read', folder: 'INBOX', uid: '12', uidValidity: '13' },
-      { ok: true, source, value: { ...value, uidValidity: '12' } },
-    ),
-  ).toBeNull();
-  expect(
-    privateEmailEnvelope(
-      actor,
-      'mailbox',
-      { operation: 'read', folder: 'INBOX', uid: '12', uidValidity: '12' },
-      { ok: true, source, value: { ...value, uidValidity: '12' } },
-    )?.source,
-  ).toMatchObject({ uidValidity: '12', messageUid: '12' });
-});
 it('rejects a mismatched message or a foreign owner in the returned provenance', () => {
   expect(
     privateEmailEnvelope(
@@ -166,6 +129,7 @@ it.each([0, 1, 50])('counts exactly the %s validated returned search rows', (cou
         uid: String(index + 1),
       })),
       truncated,
+      uidValidity: '12',
     };
     const result = privateEmailEnvelope(
       actor,
@@ -184,9 +148,9 @@ it.each([0, 1, 50])('counts exactly the %s validated returned search rows', (cou
 
 it('does not use a provider-supplied count or emit a summary for an invalid search payload', () => {
   for (const data of [
-    { messages: [message], truncated: true, returnedCount: 44 },
-    { messages: [message], truncated: 'false' },
-    { messages: [{ ...message, uid: '' }], truncated: false },
+    { messages: [message], truncated: true, uidValidity: '12', returnedCount: 44 },
+    { messages: [message], truncated: 'false', uidValidity: '12' },
+    { messages: [{ ...message, uid: '' }], truncated: false, uidValidity: '12' },
   ]) {
     expect(
       privateEmailEnvelope(

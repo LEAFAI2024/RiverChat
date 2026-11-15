@@ -1,10 +1,10 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { dataService } from 'librechat-data-provider';
 import { Provider, createStore, useAtomValue } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { activeGenerationCreatedAtByConvoId } from '@librechat/chat/react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { dataService, serializeWhatsAppOutboundPresentation } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import {
   isWhatsAppBatch,
@@ -67,12 +67,18 @@ function setup(
     conversationId?: string;
     store?: ReturnType<typeof createStore>;
     autoOpen?: boolean;
+    description?: string;
     additional?: Agents.ToolApprovalInterruptPayload['action_requests'];
   } = {},
 ) {
   const conversationId = options.conversationId ?? 'conversation-1';
   const requests = [
-    { name, tool_call_id: 'call-1', arguments: args },
+    {
+      name,
+      tool_call_id: 'call-1',
+      arguments: args,
+      ...(options.description ? { description: options.description } : {}),
+    },
     ...(options.additional ?? []),
   ];
   const pending: Agents.PendingAction = {
@@ -150,6 +156,31 @@ function setup(
 }
 
 beforeEach(() => mockSubmit.mockClear());
+
+test('shows that unavailable CRS and WhatsApp links require manual review', () => {
+  const description = serializeWhatsAppOutboundPresentation({
+    status: 'awaiting_approval',
+    scoreAvailability: 'unavailable',
+    thresholdAvailability: 'available',
+    linkAvailability: 'unavailable',
+    assessment: { decision: 'unscorable', reasonCode: 'CRS_SCORE_REQUIRED', threshold: 16 },
+  });
+  if (!description) throw new Error('Synthetic CRS review metadata was rejected');
+  setup(original, 'leaf_company_whatsapp_send', ['approve', 'reject', 'edit'], false, {
+    description,
+  });
+
+  expect(screen.getByText('CRS assessment')).toBeVisible();
+  expect(screen.getByText('Score unavailable')).toBeVisible();
+  expect(screen.getByText('Human review threshold: 16')).toBeVisible();
+  expect(
+    screen.getByText('This action could not be reliably scored; it will not send automatically.'),
+  ).toBeVisible();
+  expect(screen.getByText('No authorized WhatsApp conversation link is available.')).toBeVisible();
+  expect(
+    screen.queryByRole('link', { name: 'Open WhatsApp conversation' }),
+  ).not.toBeInTheDocument();
+});
 
 async function reviewPhoto(container: HTMLElement = document.body) {
   fireEvent.click(within(container).getByRole('button', { name: 'View selected photo' }));

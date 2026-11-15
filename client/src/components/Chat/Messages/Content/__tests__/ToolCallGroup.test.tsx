@@ -2153,12 +2153,43 @@ describe('native WhatsApp channel-only presentation', () => {
   });
 
   it('hides completed capability preparation while preserving the WhatsApp receipt', () => {
-    const hub = { part: makePart('hub', '{"ready":true}', 'leaf_capability_hub'), idx: 2 };
+    const hub = { part: makePart('hub', '{\"ready\":true}', 'leaf_capability_hub'), idx: 2 };
     const renderPart = jest.fn(props.renderPart);
     renderGroup({ ...props, parts: [hub, ...channelParts], renderPart });
     expect(screen.queryByText(/leaf_capability_hub|Ran \d+ actions/)).not.toBeInTheDocument();
     expect(screen.getByText('Exact approved wording')).toBeVisible();
     expect(renderPart).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a WhatsApp receipt readable when email lookups appear in the same action group', () => {
+    const parts = [
+      { part: makePart('mail-search', '{"success":true}', 'leaf_private_email_search'), idx: 2 },
+      {
+        part: makePart('mail-read', '{"success":true}', 'leaf_private_email_message_read'),
+        idx: 3,
+      },
+      ...channelParts,
+    ];
+    const renderPart = jest.fn(props.renderPart);
+    renderGroup({ ...props, parts, renderPart });
+    expect(screen.queryByText(/leaf_private_email|Ran \d+ actions/)).not.toBeInTheDocument();
+    expect(screen.getByText('Exact approved wording')).toBeVisible();
+    expect(renderPart).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an incomplete warning when an email lookup in the group fails', () => {
+    const failed = {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        id: 'mail',
+        name: 'leaf_private_email_search',
+        args: '{}',
+        output: '',
+        runStepStatus: 'failed',
+      },
+    } as TMessageContentParts;
+    renderGroup({ ...props, parts: [{ part: failed, idx: 2 }, ...channelParts] });
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_whatsapp_result_incomplete');
   });
 
   it('does not leave generated engineering intent beside a pure WhatsApp group', () => {

@@ -4,6 +4,7 @@ const OFFICE_DOCUMENT_TYPES = {
   docx: 'word',
   xlsx: 'cell',
   pptx: 'slide',
+  pdf: 'pdf',
 } as const;
 
 /** ONLYOFFICE AI Tools plugin, disabled only for RiverChat-created editor sessions. */
@@ -18,6 +19,7 @@ export interface OnlyOfficeEditorSession {
   sourceFilename: string;
   expiresAt: Date;
   mode?: 'view' | 'edit';
+  sourceKind?: 'attachment' | 'filex';
 }
 
 export interface CreateOnlyOfficeEditorConfigInput {
@@ -50,6 +52,7 @@ export interface OnlyOfficeEditorConfig {
     };
     customization: {
       ai: { disabled: true };
+      forcesave?: true;
       compactHeader: true;
       toolbarHideFileName: true;
     };
@@ -106,11 +109,7 @@ export function createOnlyOfficeEditorConfig(
   let browserOrigin: string;
   try {
     const browserUrl = new URL(input.browserRiverChatUrl);
-    if (
-      !['http:', 'https:'].includes(browserUrl.protocol) ||
-      browserUrl.username ||
-      browserUrl.password
-    ) {
+    if (!['http:', 'https:'].includes(browserUrl.protocol) || browserUrl.username || browserUrl.password) {
       throw new Error('invalid');
     }
     browserOrigin = browserUrl.origin;
@@ -118,6 +117,9 @@ export function createOnlyOfficeEditorConfig(
     throw new Error('ONLYOFFICE_BROWSER_URL_INVALID');
   }
   const mode = session.mode ?? 'edit';
+  if (fileType === 'pdf' && mode !== 'view') {
+    throw new Error('ONLYOFFICE_FILE_TYPE_UNSUPPORTED');
+  }
   const unsignedConfig = {
     documentType: OFFICE_DOCUMENT_TYPES[fileType],
     document: {
@@ -152,6 +154,7 @@ export function createOnlyOfficeEditorConfig(
       },
       customization: {
         ai: { disabled: true as const },
+        ...(session.sourceKind === 'filex' && mode === 'edit' ? { forcesave: true as const } : {}),
         compactHeader: true as const,
         toolbarHideFileName: true as const,
       },

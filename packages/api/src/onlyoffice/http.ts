@@ -176,6 +176,7 @@ const OFFICE_MIME_TYPES: Record<string, string> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  pdf: 'application/pdf',
 };
 
 interface ResolvedOnlyOfficeConfig {
@@ -183,13 +184,20 @@ interface ResolvedOnlyOfficeConfig {
   documentServerUrl: string;
   documentServerInternalUrl?: string;
   riverChatUrl: string;
+  browserRiverChatUrl: string;
   maxFileBytes: number;
   sessionTtlSeconds: number;
 }
 
 function readConfig(request: ServerRequest): ResolvedOnlyOfficeConfig | null {
   const config = request.config?.onlyOffice;
-  if (!config?.enabled || !config.documentServerUrl || !config.riverChatUrl) return null;
+  if (
+    !config?.enabled ||
+    !config.documentServerUrl ||
+    !config.riverChatUrl ||
+    !config.browserRiverChatUrl
+  )
+    return null;
   return {
     enabled: true,
     documentServerUrl: config.documentServerUrl,
@@ -197,6 +205,7 @@ function readConfig(request: ServerRequest): ResolvedOnlyOfficeConfig | null {
       ? { documentServerInternalUrl: config.documentServerInternalUrl }
       : {}),
     riverChatUrl: config.riverChatUrl,
+    browserRiverChatUrl: config.browserRiverChatUrl,
     maxFileBytes: config.maxFileBytes ?? 52_428_800,
     sessionTtlSeconds: config.sessionTtlSeconds ?? 900,
   };
@@ -303,6 +312,9 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
       let session: OnlyOfficeSessionRecord;
       if (body.data.sourceKind === 'filex') {
         const filex = body.data;
+        if (/\.pdf$/i.test(filex.path) && filex.mode !== 'view') {
+          return httpError(response, 415, 'ONLYOFFICE_FILE_TYPE_UNSUPPORTED');
+        }
         const filexReference = await options.createFilexSessionReference(request, {
           ...(userScope.tenantId ? { tenantId: userScope.tenantId } : {}),
           projectId: filex.projectId,
@@ -342,7 +354,7 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
           name: req.user?.name ?? req.user?.username ?? userScope.userId,
         },
         riverChatUrl: config.riverChatUrl,
-        browserRiverChatUrl: config.riverChatUrl,
+        browserRiverChatUrl: config.browserRiverChatUrl,
         signingSecret: secret,
       });
       response.status(201).json({
@@ -556,7 +568,12 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         return;
       }
       const body: unknown = await result.json();
-      if (!body || typeof body !== 'object' || (body as { error?: unknown }).error !== 0) {
+      const commandResult = z.object({ error: z.number().int() }).safeParse(body);
+      if (commandResult.success && commandResult.data.error === 4) {
+        httpError(response, 409, 'ONLYOFFICE_FORCE_SAVE_NO_CHANGES');
+        return;
+      }
+      if (!commandResult.success || commandResult.data.error !== 0) {
         httpError(response, 503, 'ONLYOFFICE_FORCE_SAVE_FAILED');
         return;
       }
@@ -691,10 +708,11 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         response.json({ error: 0 });
         return;
       }
+      const receiptId =
+        claims.status === 6 && claims.userdata
+          ? forceSaveReceiptId(claims.userdata, session.documentKey)
+          : createHash('sha256').update(`${claims.status}\n${claims.url}`).digest('hex');
       if (session.state !== 'open') {
-        const receiptId = createHash('sha256')
-          .update(`${claims.status}\n${claims.url}`)
-          .digest('hex');
         if (await options.hasSaveReceipt(sessionScope(session), receiptId)) {
           response.json({ error: 0 });
           return;
@@ -708,10 +726,6 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         httpError(response, 400, 'ONLYOFFICE_CALLBACK_URL_INVALID');
         return;
       }
-      const receiptId =
-        claims.status === 6 && claims.userdata
-          ? forceSaveReceiptId(claims.userdata, session.documentKey)
-          : createHash('sha256').update(`${claims.status}\n${claims.url}`).digest('hex');
       if (await options.hasSaveReceipt(sessionScope(session), receiptId)) {
         response.json({ error: 0 });
         return;
@@ -732,6 +746,8 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         ...sessionScope(session),
         receiptId,
         resultFileId: file.fileId,
+        sha256: createHash('sha256').update(buffer).digest('hex'),
+        bytes: buffer.length,
         complete: claims.status === 2,
       });
       if (!recorded) {

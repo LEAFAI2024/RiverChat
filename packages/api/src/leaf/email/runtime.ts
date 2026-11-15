@@ -3,6 +3,7 @@ import type {
   PrivateEmailConversationCreateResult,
   PrivateMailboxIdentity,
 } from '@librechat/data-schemas';
+import type { PrivateEmailDraftPreview, PrivateEmailSentPreview } from 'librechat-data-provider';
 import type { Request, RequestHandler, Router } from 'express';
 import type {
   PrivateEmailDraftHost,
@@ -11,6 +12,7 @@ import type {
 } from './hostTypes';
 import type { createPrivateEmailReadOnlySession } from './readOnlySession';
 import type { PrivateEmailFirstTurnAdmissionScope } from './admission';
+import type { createManualDraftSendService } from './draftManualSend';
 import type { PrivateEmailAssistantPort } from './assistantTools';
 import type { PrivateEmailDraftAssistantPort } from './draftMcp';
 import type { PrivateEmailSendAssistantPort } from './sendMcp';
@@ -20,19 +22,26 @@ import type { LeafLoginBridge } from '../login/bridge';
 import type { PrivateEmailActor } from './private';
 import {
   createLeafPrivateEmailActorResolver,
+  createLeafPrivateEmailContextResolver,
   createLeafPrivateEmailSessionCheck,
 } from './leafActor';
 import { createPrivateEmailSignInRedeemRouter, createPrivateEmailSignInRouter } from './signinHttp';
 import { createPrivateEmailFirstTurnAdmission, privateEmailAdmissionId } from './admission';
 import { awaitPrivateEmailConversationPersistence } from './persistence';
+import { createPrivateEmailDraftPreviewRouter } from './draftPreview';
+import { createPrivateEmailReviewModeRouter } from './reviewModeHttp';
 import { createPrivateEmailMailboxesRouter } from './mailboxesHttp';
 import { createPrivateEmailDraftRequestPort } from './draftRequest';
 import { createPrivateEmailAttachmentService } from './attachment';
+import { createPrivateDraftReadBridge } from './draftReadBridge';
 import { createPrivateEmailConnectRouter } from './connectHttp';
+import { createManualDraftRouter } from './draftManualHttp';
 import { createPrivateEmailSendBridge } from './sendBridge';
 import { isPrivateEmailInitialAssistant } from './initial';
+import { LeafFeatureError } from '../features/permissions';
 import { createPrivateMailboxConnector } from './connect';
 import { createPrivateDraftBridge } from './draftBridge';
+import { createPrivateEmailChatResolver } from './chat';
 import { FoundationError } from '../foundation/types';
 import { createPrivateEmailReadRouter } from './http';
 import { createPrivateEmailService } from './service';
@@ -62,6 +71,15 @@ type Dependencies = Pick<
       tenantId: string;
       userId: string;
     }) => Promise<PrivateMailboxIdentity[]>;
+    readReviewMode?: (
+      owner: { tenantId: string; userId: string },
+      mailboxId: string,
+    ) => Promise<'risk_policy' | 'manual_review' | null>;
+    writeReviewMode?: (
+      owner: { tenantId: string; userId: string },
+      mailboxId: string,
+      mode: 'risk_policy' | 'manual_review',
+    ) => Promise<boolean>;
     bridge: Pick<LeafLoginBridge, 'context'>;
     protectConversation?: NonNullable<PrivateEmailHostOptions['isOwnerPrivateConversation']>;
     requireAuth: RequestHandler;
@@ -78,7 +96,19 @@ type Dependencies = Pick<
       bridgeKey: Buffer;
       consume: Parameters<typeof createPrivateDraftBridge>[0]['consume'];
     };
+    /** Host must supply an atomic, live-authorized grant consumer. */
+    draftReadBridge?: Parameters<typeof createPrivateDraftReadBridge>[0];
+    draftSource?: Parameters<typeof createPrivateEmailDraftPreviewRouter>[0]['source'];
     draftRequest?: PrivateEmailDraftHost;
+    manualDraftService?: ReturnType<typeof createManualDraftSendService>;
+    manualDraftReceipts?: (
+      scope: { tenantId: string; userId: string; sessionId: string },
+      draft: PrivateEmailDraftPreview,
+    ) => Promise<PrivateEmailSentPreview[]>;
+    withReviewFence?: <T>(
+      owner: { tenantId: string; userId: string },
+      operation: () => Promise<T>,
+    ) => Promise<T>;
     sendBridge?: Omit<Parameters<typeof createPrivateEmailSendBridge>[0], 'maxBodyBytes'>;
     sendRequest?: PrivateEmailSendHost;
     resolveAdmissionScope?: (
@@ -117,6 +147,13 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   signInRouter: Router;
   signInRedeemRouter: Router;
   draftRedeemRouter?: Router;
+  draftReadRedeemRouter?: Router;
+  draftPreviewRouter?: Router;
+  manualDraftRouter?: Router;
+  reviewModeRouter?: Router;
+  createChatResolver: (
+    port: PrivateEmailAssistantPort,
+  ) => ReturnType<typeof createPrivateEmailChatResolver>;
   sendRedeemRouter?: Router;
   createDraftAssistantPort: (
     request: Request,
@@ -157,6 +194,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   >;
 } {
   const resolveActor = createLeafPrivateEmailActorResolver(deps.bridge);
+  const resolveAuthContext = createLeafPrivateEmailContextResolver(deps.bridge);
   const isSessionValid = createLeafPrivateEmailSessionCheck(deps.bridge);
   const listMailboxes: Dependencies['listMailboxes'] = async (owner) => {
     const mailboxes = await deps.listMailboxes(owner);
@@ -293,6 +331,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
     return {
       maxResponseBytes: deps.maxResponseBytes,
       authorizeRead: () => deps.authorizeResponse(request),
+      resolveAuthContext: () => resolveAuthContext(request),
       protectConversation: ensurePrivateConversation,
       canUseContext: canUseOwnerConversation,
       resolveContext: async (projectId, conversationId) => {
@@ -436,7 +475,46 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   };
   return {
     createAssistantPort,
+    createChatResolver: (port) =>
+      createPrivateEmailChatResolver({ key: deps.sourceReferenceKey, port }),
+    ...(deps.readReviewMode &&
+      deps.writeReviewMode && {
+        reviewModeRouter: createPrivateEmailReviewModeRouter({
+          requireAuth: deps.requireAuth,
+          requireCsrf: deps.requireCsrf,
+          authorize: deps.authorizeResponse,
+          resolveActor,
+          read: deps.readReviewMode,
+          write: deps.writeReviewMode,
+        }),
+      }),
     admitFirstTurn,
+    ...(deps.draftReadBridge && {
+      draftReadRedeemRouter: createPrivateDraftReadBridge(deps.draftReadBridge),
+    }),
+    ...(deps.draftSource && {
+      draftPreviewRouter: createPrivateEmailDraftPreviewRouter({
+        requireAuth: deps.requireAuth,
+        requireCsrf: deps.requireCsrf,
+        resolveActor,
+        authorize: deps.authorizeResponse,
+        source: deps.draftSource,
+      }),
+    }),
+    ...(deps.manualDraftService && {
+      manualDraftRouter: createManualDraftRouter({
+        requireAuth: deps.requireAuth,
+        requireCsrf: deps.requireCsrf,
+        resolveScope: async (request) => {
+          await deps.authorizeResponse(request);
+          const actor = await resolveActor(request);
+          if (actor.surface !== 'human') throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
+          return { tenantId: actor.tenantId, userId: actor.userId, sessionId: actor.sessionId };
+        },
+        service: deps.manualDraftService,
+        listReceipts: deps.manualDraftReceipts,
+      }),
+    }),
     createSendAssistantPort: (request, readPort, context) =>
       context ? deps.sendRequest?.(request, readPort, context) : undefined,
     createDraftAssistantPort: (request, readPort) => {

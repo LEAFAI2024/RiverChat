@@ -33,7 +33,6 @@ const content = {
   attachments: [],
 };
 const mime = Buffer.from('From: owner@example.test\r\nTo: to@example.test\r\n\r\nSynthetic body');
-const sent = { folder: 'INBOX.Sent', uid: '64', uidValidity: '991' };
 const json = (value: unknown, status = 200, headers = new Headers()) => {
   const responseHeaders = new Headers({ 'content-type': 'application/json' });
   headers.forEach((value, key) => responseHeaders.set(key, value));
@@ -63,7 +62,7 @@ function fixture(
   const fetch = jest
     .fn<Promise<Response>, [URL, RequestInit]>()
     .mockResolvedValueOnce(options.tokenResponse ?? json({ token: 'abcdefghijklmnop' }))
-    .mockResolvedValueOnce(options.sendResponse ?? json({ accepted: true, sent }));
+    .mockResolvedValueOnce(options.sendResponse ?? json({ accepted: true }));
   const issueGrant = jest.fn<
     Promise<string>,
     [
@@ -87,6 +86,25 @@ function fixture(
 }
 
 describe('Roundcube private email send transport', () => {
+  it.each([
+    [
+      { folder: 'Sent', uid: '42', uidValidity: '12' },
+      { status: 'accepted', sent: { folder: 'Sent', uid: '42', uidValidity: '12' } },
+    ],
+    [{ folder: 'Sent', uid: '42', uidValidity: '0' }, 'accepted'],
+  ])('keeps SMTP acceptance independent of Sent identity: %j', async (sent, expected) => {
+    const f = fixture({ sendResponse: json({ accepted: true, sent }) });
+    await expect(
+      f.transport(
+        f.session,
+        { from: 'owner@example.test', recipients: ['to@example.test'] },
+        mime,
+        f.dispatch,
+      ),
+    ).resolves.toEqual(expected);
+    expect(f.beforeDispatch).toHaveBeenCalledTimes(1);
+    expect(f.fetch).toHaveBeenCalledTimes(2);
+  });
   it('issues a session-bound grant, runs the dispatch gate once, and accepts one send receipt', async () => {
     const f = fixture();
     await expect(
@@ -96,7 +114,7 @@ describe('Roundcube private email send transport', () => {
         mime,
         f.dispatch,
       ),
-    ).resolves.toEqual({ status: 'accepted', sentReference: sent });
+    ).resolves.toBe('accepted');
 
     expect(f.beforeDispatch).toHaveBeenCalledTimes(1);
     expect(f.issueGrant).toHaveBeenCalledWith({
@@ -110,7 +128,10 @@ describe('Roundcube private email send transport', () => {
     if (!sendCall) throw new Error('Expected one Roundcube send request');
     const [url, init] = sendCall;
     expect(url.searchParams.get('_action')).toBe('plugin.riverchat_send');
-    expect(init.headers).toMatchObject({ 'x-riverchat-send-grant': 'g'.repeat(44) });
+    expect(init.headers).toMatchObject({
+      'x-riverchat-send-grant': 'g'.repeat(44),
+      'x-riverchat-sent-receipt': '1',
+    });
     expect(JSON.parse(String(init.body))).toMatchObject({
       mime: mime.toString('base64'),
       operationId: reservation.operationId,
@@ -175,11 +196,7 @@ describe('Roundcube private email send transport', () => {
   });
 
   it('treats missing or malformed SMTP receipts as uncertain and never retries', async () => {
-    for (const sendResponse of [
-      json({ accepted: false }),
-      json({ accepted: true }),
-      json({ accepted: true }, 502),
-    ]) {
+    for (const sendResponse of [json({ accepted: false }), json({ accepted: true }, 502)]) {
       const f = fixture({ sendResponse });
       await expect(
         f.transport(
@@ -214,7 +231,7 @@ describe('Roundcube private email send transport', () => {
     const rotated = new Headers();
     rotated.append('set-cookie', 'roundcube_sess=rotated; Path=/; HttpOnly');
     const identityFailure = fixture({
-      sendResponse: json({ accepted: true, sent }, 200, rotated),
+      sendResponse: json({ accepted: true }, 200, rotated),
       verifyIdentityFailure: true,
     });
     await expect(

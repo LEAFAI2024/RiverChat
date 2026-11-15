@@ -21,6 +21,7 @@ import { useAuthContext } from '~/hooks/AuthContext';
 import { settingsOpenAtom } from './Settings';
 import { openInNewTab } from '~/utils';
 import { useLocalize } from '~/hooks';
+import BuildDate from './BuildDate';
 import store from '~/store';
 
 function HelpSubmenu({
@@ -142,6 +143,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
         <div className="text-text-secondary mr-2 ml-3 py-2 text-sm" role="note">
           {user?.email ?? localize('com_nav_user')}
         </div>
+        <BuildDate value={startupConfig?.buildInfo?.buildDate} />
         <DropdownMenuSeparator />
         <HelpSubmenu
           helpAndFaqURL={startupConfig?.helpAndFaqURL}

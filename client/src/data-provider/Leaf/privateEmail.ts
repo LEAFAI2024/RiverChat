@@ -8,6 +8,8 @@ import {
   leafPrivateEmailStatus,
   leafPrivateEmailSignInTicket,
   request,
+  getPrivateEmailReviewMode,
+  updatePrivateEmailReviewMode,
   MutationKeys,
 } from 'librechat-data-provider';
 import type {
@@ -17,6 +19,7 @@ import type {
   PrivateEmailStatusResponse,
   PrivateEmailSignInTicketRequest,
   PrivateEmailSignInTicketResponse,
+  PrivateEmailReviewMode,
 } from 'librechat-data-provider';
 
 const mailboxListSchema = z
@@ -36,6 +39,24 @@ const mailboxListSchema = z
   .strict();
 
 const statusSchema = z.object({ configured: z.boolean() }).strict();
+
+export function usePrivateEmailReviewMode(userId: string | undefined, mailboxId: string) {
+  const queryClient = useQueryClient();
+  const key = [QueryKeys.leafPrivateEmailReviewMode, userId, mailboxId];
+  const query = useQuery(key, () => getPrivateEmailReviewMode(mailboxId), {
+    enabled: !!userId && !!mailboxId,
+    retry: false,
+    cacheTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const mutation = useMutation({
+    mutationKey: [MutationKeys.leafPrivateEmailReviewMode, userId, mailboxId],
+    mutationFn: (mode: PrivateEmailReviewMode) => updatePrivateEmailReviewMode(mailboxId, mode),
+    onSuccess: () => queryClient.invalidateQueries(key),
+    retry: false,
+  });
+  return { query, mutation };
+}
 
 export function usePrivateEmailMailboxes(userId: string | undefined, enabled = true) {
   const queryClient = useQueryClient();

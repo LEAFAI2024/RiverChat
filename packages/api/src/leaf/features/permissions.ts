@@ -150,11 +150,27 @@ export function createLeafFeatureAuthorizer(
 
 export function leafFeatureAction(method: string, path: string): LeafFeatureAction {
   const route = path.toLowerCase().replace(/\/$/, '');
+  // These entry routes require Email read access; their handlers separately enforce
+  // owner, Project, CSRF and (for send) the one-use human-reviewed grant.
+  if (
+    (method === 'POST' &&
+      [
+        '/email/private/drafts/manual/review',
+        '/email/private/drafts/manual/send',
+        '/email/private/drafts/preview/review',
+      ].includes(route)) ||
+    (method === 'PATCH' && /^\/email\/private\/mailboxes\/[a-f0-9]{24}\/review-mode$/.test(route))
+  )
+    return 'READ';
   if (method === 'GET' || method === 'HEAD') return 'READ';
   if (method === 'PATCH' || method === 'PUT') return 'UPDATE';
   if (method === 'DELETE') return 'DELETE';
   if (method !== 'POST') throw new LeafFeatureError('LEAF_FEATURE_METHOD_DENIED', 403);
-  if (route === '/email/private/source-references' || route === '/email/private/source-detail')
+  if (
+    route === '/email/private/source-references' ||
+    route === '/email/private/source-detail' ||
+    route === '/email/private/drafts/manual/receipts'
+  )
     return 'READ';
   if (/(?:^|\/)(?:read|search|preview|forward-preview)$/.test(route)) return 'READ';
   if (/\/messages\/[^/]+\/media$/.test(route)) return 'READ';

@@ -47,36 +47,6 @@ it('discovers authorized tools without executing them or changing their schemas'
   expect(tools[0]).toBe(work);
 });
 
-it('discovers Email and WhatsApp on the same terms without executing either connector', async () => {
-  const execute = jest.fn();
-  const email = tool(execute, {
-    name: 'leaf_private_email_search',
-    description: 'Search the current user’s private mailbox',
-    schema: z.object({ query: z.string() }),
-  });
-  const whatsapp = tool(execute, {
-    name: 'leaf_company_whatsapp_chats',
-    description: 'Find captured WhatsApp chats',
-    schema: z.object({ query: z.string() }),
-  });
-  const result = discoverLeafTools([email, whatsapp]);
-  const context = contextFor(result);
-  const names = () =>
-    context.getToolsForBinding()?.flatMap((entry) => ('name' in entry ? [entry.name] : []));
-  expect(names()).toEqual(['tool_search']);
-  const [search] = result.tools;
-  expect(
-    JSON.stringify(await search.invoke({ query: 'captured WhatsApp chats', max_results: 1 })),
-  ).toContain(whatsapp.name);
-  expect(
-    JSON.stringify(await search.invoke({ query: 'private mailbox', max_results: 1 })),
-  ).toContain(email.name);
-  context.markToolsAsDiscovered([whatsapp.name]);
-  expect(names()).toContain(whatsapp.name);
-  expect(names()).not.toContain(email.name);
-  expect(execute).not.toHaveBeenCalled();
-});
-
 it('binds the catalog immediately while keeping Work SQL deferred', async () => {
   const describe = jest.fn(async (groupId: string) => describeWorkOrderCapability(groupId, false));
   const query = jest.fn();

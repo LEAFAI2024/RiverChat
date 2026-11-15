@@ -46,6 +46,7 @@ function setup() {
   const read = jest.fn().mockResolvedValue({ ok: true, source, value });
   const service = createPrivateEmailAttachmentService({ key: Buffer.alloc(32, 9), read });
   const guard = {
+    mailboxId: 'mailbox',
     canAttach: jest.fn().mockResolvedValue(true),
     protectConversation: jest.fn().mockResolvedValue(true),
   };

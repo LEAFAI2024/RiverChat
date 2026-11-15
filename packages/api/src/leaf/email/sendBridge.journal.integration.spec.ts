@@ -119,7 +119,7 @@ describe('private email send bridge with durable grant journal', () => {
           expiresAt: new Date(Date.now() + 60_000),
         }),
       ).resolves.toBe(false);
-      await expect(journal.lookup(reservation)).resolves.toEqual({ status: 'pending' });
+      await expect(journal.lookup(reservation)).resolves.toBe('pending');
     });
   });
 });

@@ -2,23 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@librechat/client';
 import { useLocation, useNavigate } from 'react-router-dom';
-import {
-  Constants,
-  EModelEndpoint,
-  resolveModelSpecEndpoint,
-  isPrivateEmailOpenAISelection,
-} from 'librechat-data-provider';
+import { privateEmailSentPreviewSchema } from 'librechat-data-provider';
+import type { PrivateEmailSentPreview } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import {
   usePrivateEmailMailboxes,
   usePrivateEmailSignInTicket,
 } from '~/data-provider/Leaf/privateEmail';
-import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
-import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
-import useNewConvo from '~/hooks/useNewConvo';
 import { getResponseStatus } from '~/utils';
 
 type RoundcubeFrameState =
@@ -33,6 +26,8 @@ function getSignInFailureMessage(code: unknown): TranslationKeys {
     case 'ticket_invalid':
     case 'ticket_redeem_failed':
       return 'com_ui_email_roundcube_ticket_failed';
+    case 'source_unavailable':
+      return 'com_ui_email_preview_failed';
     case 'mailbox_login_failed':
       return 'com_ui_email_roundcube_mailbox_login_failed';
     default:
@@ -82,7 +77,12 @@ function getReturnToChat(state: unknown): string {
   return '/c/new';
 }
 
-function submitRoundcubeTicket(frame: HTMLIFrameElement, roundcubeUrl: URL, ticket: string) {
+function submitRoundcubeTicket(
+  frame: HTMLIFrameElement,
+  roundcubeUrl: URL,
+  ticket: string,
+  source?: PrivateEmailSentPreview,
+) {
   const frameDocument = frame.contentDocument;
   if (frameDocument?.URL !== 'about:blank' || !frameDocument.head || !frameDocument.body) {
     throw new Error('EMAIL_SIGN_IN_FRAME_UNAVAILABLE');
@@ -103,11 +103,21 @@ function submitRoundcubeTicket(frame: HTMLIFrameElement, roundcubeUrl: URL, tick
   form.action = action.href;
   form.target = '_self';
   form.hidden = true;
-  const input = frameDocument.createElement('input');
-  input.type = 'hidden';
-  input.name = 'ticket';
-  input.value = ticket;
-  form.append(input);
+  const fields = source
+    ? {
+        ticket,
+        source_folder: source.folder,
+        source_uid: source.uid,
+        source_validity: source.uidValidity,
+      }
+    : { ticket };
+  for (const [name, value] of Object.entries(fields)) {
+    const input = frameDocument.createElement('input');
+    input.type = 'hidden';
+    input.name = name;
+    input.value = value;
+    form.append(input);
+  }
   frameDocument.body.append(form);
   try {
     form.submit();
@@ -116,7 +126,7 @@ function submitRoundcubeTicket(frame: HTMLIFrameElement, roundcubeUrl: URL, tick
   }
 }
 
-function EmailWorkspaceContent() {
+export default function EmailWorkspace() {
   const location = useLocation();
   const navigate = useNavigate();
   const returnToChat = getReturnToChat(location.state);
@@ -124,12 +134,19 @@ function EmailWorkspaceContent() {
   const { isAuthenticated, user } = useAuthContext();
   const userId = user?.id;
   const startupConfig = useGetStartupConfig();
-  const { newConversation } = useNewConvo();
-  const getConversation = useGetConversation();
   const mailboxes = usePrivateEmailMailboxes(userId, isAuthenticated && user?.provider === 'leaf');
   const signInTicket = usePrivateEmailSignInTicket();
   const signInWithTicket = signInTicket.mutateAsync;
-  const mailbox = mailboxes.data?.mailboxes[0];
+  const sourceRequested = location.state?.roundcubeSource !== undefined;
+  const source = useMemo(
+    () => privateEmailSentPreviewSchema.safeParse(location.state?.roundcubeSource).data,
+    [location.state],
+  );
+  const mailbox = source
+    ? mailboxes.data?.mailboxes.find(
+        (item) => item.id === source.mailboxId && item.revision === source.mailboxRevision,
+      )
+    : mailboxes.data?.mailboxes[0];
   const mailboxId = mailbox?.id;
   const mailboxAddress = mailbox?.emailAddress;
   const roundcubeUrl = useMemo(
@@ -144,7 +161,8 @@ function EmailWorkspaceContent() {
     !mailboxes.isLoading &&
     !mailboxes.isError &&
     !startupConfig.isLoading &&
-    !startupConfig.isError;
+    !startupConfig.isError &&
+    (!sourceRequested || !!source);
   const [roundcubeAttempt, setRoundcubeAttempt] = useState(0);
   const roundcubeFrameKey = JSON.stringify([
     userId,
@@ -153,73 +171,10 @@ function EmailWorkspaceContent() {
     mailbox?.revision,
     roundcubeUrl?.href,
     roundcubeAttempt,
+    source,
   ]);
   const [frameState, setFrameState] = useState<RoundcubeFrameState>({ status: 'loading' });
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [aiEntryError, setAiEntryError] = useState(false);
-
-  const startEmailAI = () => {
-    if (!userId || !isAuthenticated) {
-      setAiEntryError(true);
-      return;
-    }
-    const session = captureLeafSession(userId);
-    if (
-      !isLeafSessionCurrent(session) ||
-      session.accountId !== userId ||
-      !isAuthenticated ||
-      startupConfig.isLoading ||
-      startupConfig.isError ||
-      mailboxes.isLoading ||
-      mailboxes.isError ||
-      !mailbox ||
-      mailboxes.data?.mailboxes.length !== 1
-    ) {
-      setAiEntryError(true);
-      return;
-    }
-    const conversation = getConversation();
-    const modelSpecs = startupConfig.data?.modelSpecs;
-    const configuredSpec = modelSpecs?.list?.length === 1 ? modelSpecs.list[0] : undefined;
-    const configuredSelection = {
-      endpoint: EModelEndpoint.openAI,
-      model: configuredSpec?.preset.model,
-      spec: configuredSpec?.name,
-    };
-    // A direct Email visit has no chat selection yet. Only the server-enforced
-    // single assistant may establish that selection; never borrow a past chat.
-    const current =
-      !conversation?.endpoint &&
-      isPrivateEmailOpenAISelection(user?.provider, modelSpecs, configuredSelection)
-        ? { ...conversation, ...configuredSelection }
-        : conversation;
-    const spec = startupConfig.data?.modelSpecs?.list?.find(
-      (entry) => entry.name === current?.spec,
-    );
-    if (
-      user?.provider !== 'leaf' ||
-      ((resolveModelSpecEndpoint(spec) ?? current?.endpoint) !== EModelEndpoint.agents &&
-        !isPrivateEmailOpenAISelection(user.provider, startupConfig.data?.modelSpecs, current))
-    ) {
-      setAiEntryError(true);
-      return;
-    }
-    setAiEntryError(false);
-    newConversation({
-      privateEmailIntent: session,
-      buildDefault: false,
-      template: {
-        conversationId: String(Constants.NEW_CONVO),
-        endpoint: current?.endpoint,
-        endpointType: current?.endpointType,
-        model: current?.model,
-        agent_id: current?.agent_id,
-        spec: current?.spec,
-        ...(current?.chatProjectId ? { chatProjectId: current.chatProjectId } : {}),
-      },
-    });
-  };
-
   useEffect(() => {
     setFrameState({ status: 'loading' });
     const frame = roundcubeFrame.current;
@@ -292,7 +247,7 @@ function EmailWorkspaceContent() {
       .then(({ ticket }) => {
         if (!active || roundcubeFrame.current !== frame) return;
         signInSubmitted.current = true;
-        submitRoundcubeTicket(frame, roundcubeUrl, ticket);
+        submitRoundcubeTicket(frame, roundcubeUrl, ticket, source);
       })
       .catch(() => {
         if (active) {
@@ -313,6 +268,7 @@ function EmailWorkspaceContent() {
     roundcubeFrameKey,
     userId,
     signInWithTicket,
+    source,
   ]);
 
   const probeRoundcube = () => {
@@ -365,6 +321,12 @@ function EmailWorkspaceContent() {
           {localize('com_ui_retry')}
         </Button>
       </div>
+    );
+  } else if (sourceRequested && (!source || !mailbox)) {
+    content = (
+      <p className="p-4" role="alert">
+        {localize('com_ui_email_preview_failed')}
+      </p>
     );
   } else if (!mailbox) {
     content = (
@@ -455,38 +417,11 @@ function EmailWorkspaceContent() {
         <h1 className="text-text-primary truncate text-lg font-semibold">
           {localize('com_ui_email_title')}
         </h1>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={
-            startupConfig.isLoading ||
-            startupConfig.isError ||
-            mailboxes.isLoading ||
-            mailboxes.isError ||
-            !mailbox ||
-            mailboxes.data?.mailboxes.length !== 1
-          }
-          onClick={() => {
-            startEmailAI();
-          }}
-        >
-          {localize('com_ui_email_ai_chat')}
-        </Button>
       </header>
-      {aiEntryError && (
-        <p role="alert" className="text-text-secondary px-4 py-2 text-sm">
-          {localize('com_ui_email_ai_chat_unavailable')}
-        </p>
-      )}
       {content}
       {settingsOpen && (
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} initialTab="email" />
       )}
     </main>
   );
-}
-
-export default function EmailWorkspace() {
-  return <EmailWorkspaceContent />;
 }

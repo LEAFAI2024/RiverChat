@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 
 interface WorkerResult {
   success: boolean;
@@ -22,6 +22,7 @@ async function executePackagedWorker(workerPath: string): Promise<WorkerResult> 
       sql: 'SELECT count(*) AS total FROM tasks',
       sources: ['tasks'],
       rows: [],
+      sourceCompleteness: 'complete',
       currentUserId: '1',
       assigneeReadAllowed: false,
     },

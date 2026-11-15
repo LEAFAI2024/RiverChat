@@ -75,6 +75,15 @@ export interface WorkSqlRow {
   sourceReadAt: string;
   sourceJson: string;
   assignees?: { assignmentId: number; userId: number; name: string }[] | null;
+  subtasksNormalized?: boolean;
+  subtasks?: {
+    id: number;
+    taskId: number;
+    workOrderId: number | null;
+    groupId: string;
+    status: string | null;
+    sourceJson: string;
+  }[];
 }
 
 /** Service-owned PMS ingestion. No user/session identity is synthesized or persisted here. */
@@ -105,11 +114,26 @@ export class LeafSystemWorkSync {
       entry_date date, source_json text NOT NULL, source_hash text NOT NULL,
       source_read_at timestamptz NOT NULL,
       active boolean NOT NULL DEFAULT true, last_seen_run uuid,
+      subtasks_normalized boolean NOT NULL DEFAULT false,
       PRIMARY KEY (tenant_id,group_id,task_id)
     )`);
     await this.pool.query(`ALTER TABLE leaf_foundation.work_system_tasks
       ADD COLUMN IF NOT EXISTS active boolean NOT NULL DEFAULT true,
-      ADD COLUMN IF NOT EXISTS last_seen_run uuid`);
+      ADD COLUMN IF NOT EXISTS last_seen_run uuid,
+      ADD COLUMN IF NOT EXISTS subtasks_normalized boolean NOT NULL DEFAULT false`);
+    await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.work_system_subtasks (
+      tenant_id text NOT NULL, group_id text NOT NULL, task_id bigint NOT NULL,
+      subtask_id bigint NOT NULL, work_order_id bigint, status text,
+      source_json text NOT NULL, source_hash text NOT NULL,
+      PRIMARY KEY (tenant_id,group_id,subtask_id),
+      FOREIGN KEY (tenant_id,group_id,task_id)
+        REFERENCES leaf_foundation.work_system_tasks(tenant_id,group_id,task_id) ON DELETE CASCADE
+    )`);
+    await this.pool.query(`CREATE INDEX IF NOT EXISTS work_system_subtasks_task_lookup
+      ON leaf_foundation.work_system_subtasks (tenant_id,group_id,task_id,subtask_id)`);
+    await this.pool.query(`CREATE INDEX IF NOT EXISTS work_system_subtasks_order_v2_lookup
+      ON leaf_foundation.work_system_subtasks (tenant_id,group_id,work_order_id,task_id,subtask_id)
+      WHERE work_order_id IS NOT NULL`);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS work_system_tasks_date_lookup
       ON leaf_foundation.work_system_tasks (tenant_id,group_id,entry_date)`);
     await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.work_system_orders (
@@ -268,6 +292,8 @@ export class LeafSystemWorkSync {
                   .object({
                     ai_subtasks_id: z.number().int().positive(),
                     ai_tasks_id: z.number().int().positive(),
+                    id_work_order: z.number().int().nonnegative().safe().nullable().optional(),
+                    status: z.string().nullable().optional(),
                   })
                   .passthrough(),
               )
@@ -293,35 +319,80 @@ export class LeafSystemWorkSync {
               throw new FoundationError('WORK_SOURCE_MISMATCH');
             const payload = JSON.stringify(source.sourcePayload);
             if (!payload) throw new FoundationError('INVALID_WORK_SOURCE');
-            await this.pool.query(
+            await lock.query('BEGIN');
+            try {
+              await lock.query(
               `INSERT INTO leaf_foundation.work_system_tasks
-               (tenant_id,group_id,task_id,name,status,house_id,entry_date,source_json,source_hash,source_read_at,active,last_seen_run)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11)
+               (tenant_id,group_id,task_id,name,status,house_id,entry_date,source_json,source_hash,source_read_at,active,last_seen_run,subtasks_normalized)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true,$11,true)
                ON CONFLICT (tenant_id,group_id,task_id) DO UPDATE SET
                  name=EXCLUDED.name,status=EXCLUDED.status,house_id=EXCLUDED.house_id,
                  entry_date=EXCLUDED.entry_date,source_json=EXCLUDED.source_json,
                  source_hash=EXCLUDED.source_hash,source_read_at=EXCLUDED.source_read_at,
-                 active=true,last_seen_run=EXCLUDED.last_seen_run`,
-              [
-                this.tenantId,
-                groupId,
-                taskId,
-                task.name,
-                task.status,
-                task.id_house ?? null,
-                sourceDate(task.entry_date),
-                payload,
-                digest(payload),
-                source.sourceReadAt,
-                runId,
-              ],
-            );
+                 active=true,last_seen_run=EXCLUDED.last_seen_run,
+                 subtasks_normalized=true`,
+                [
+                  this.tenantId,
+                  groupId,
+                  taskId,
+                  task.name,
+                  task.status,
+                  task.id_house ?? null,
+                  sourceDate(task.entry_date),
+                  payload,
+                  digest(payload),
+                  source.sourceReadAt,
+                  runId,
+                ],
+              );
+              await lock.query(
+                `DELETE FROM leaf_foundation.work_system_subtasks
+                 WHERE tenant_id=$1 AND group_id=$2 AND task_id=$3`,
+                [this.tenantId, groupId, taskId],
+              );
+              const normalizedSubtasks = subtasks.map((subtask) => {
+                const subtaskPayload = JSON.stringify(subtask);
+                if (!subtaskPayload) throw new FoundationError('INVALID_WORK_SOURCE');
+                if (
+                  subtask.id_work_order != null &&
+                  (!Number.isSafeInteger(subtask.id_work_order) || subtask.id_work_order < 0)
+                )
+                  throw new FoundationError('WORK_SOURCE_MISMATCH');
+                if (subtask.status != null && typeof subtask.status !== 'string')
+                  throw new FoundationError('WORK_SOURCE_MISMATCH');
+                return {
+                  ai_subtasks_id: subtask.ai_subtasks_id,
+                  id_work_order:
+                    subtask.id_work_order && subtask.id_work_order > 0
+                      ? subtask.id_work_order
+                      : null,
+                  status: subtask.status ?? null,
+                  source_json: subtaskPayload,
+                  source_hash: digest(subtaskPayload),
+                };
+              });
+              await lock.query(
+                `INSERT INTO leaf_foundation.work_system_subtasks
+                 (tenant_id,group_id,task_id,subtask_id,work_order_id,status,source_json,source_hash)
+                 SELECT $1,$2,$3,child.ai_subtasks_id,child.id_work_order,child.status,
+                   child.source_json,child.source_hash
+                 FROM jsonb_to_recordset($4::jsonb) AS child(
+                   ai_subtasks_id bigint,id_work_order bigint,status text,
+                   source_json text,source_hash text)`,
+                [this.tenantId, groupId, taskId, JSON.stringify(normalizedSubtasks)],
+              );
+              await lock.query('COMMIT');
+            } catch (error) {
+              await lock.query('ROLLBACK');
+              throw error;
+            }
             taskCaptured += 1;
           } catch (error) {
             taskFailed += 1;
             if (error instanceof FoundationError && error.code === 'WORK_SOURCE_MISMATCH')
-              await this.pool.query(
-                `UPDATE leaf_foundation.work_system_tasks SET active=false
+              await lock.query(
+                `UPDATE leaf_foundation.work_system_tasks
+                 SET active=false,subtasks_normalized=false
                  WHERE tenant_id=$1 AND group_id=$2 AND task_id=$3`,
                 [this.tenantId, groupId, taskId],
               );
@@ -631,9 +702,10 @@ export class LeafSystemWorkSync {
         source_hash: string;
         assignees_source_json: string | null;
         assignees_source_hash: string | null;
+        subtasks_normalized: boolean;
       }>(
         `SELECT ${idColumn}::text AS id,entry_date::text AS entry_date,
-           ${titleColumn} AS title,status,source_read_at,source_json,source_hash${!isTask && includeAssignees ? ',assignees_source_json,assignees_source_hash' : ''}
+           ${titleColumn} AS title,status,source_read_at,source_json,source_hash${isTask ? ',subtasks_normalized' : ''}${!isTask && includeAssignees ? ',assignees_source_json,assignees_source_hash' : ''}
          FROM leaf_foundation.${table}
          WHERE tenant_id=$1 AND group_id=$2 AND active=true${exactWorkOrderId === undefined ? '' : ` AND ${idColumn}=$3`}
          ORDER BY ${idColumn} LIMIT 10001`,
@@ -642,6 +714,77 @@ export class LeafSystemWorkSync {
           : [this.tenantId, groupId, exactWorkOrderId],
       );
       if (result.rows.length > 10000) throw new FoundationError('WORK_SQL_SNAPSHOT_TOO_LARGE');
+      const taskIds = isTask ? result.rows.map((row) => Number(row.id)) : [];
+      const subtasksByTask = new Map<number, WorkSqlRow['subtasks']>();
+      if (isTask && taskIds.length > 0) {
+        const normalized = await db.query<{
+          task_id: string;
+          subtask_id: string;
+          work_order_id: string | null;
+          status: string | null;
+          source_json: string;
+          source_hash: string;
+        }>(
+          `SELECT task_id::text AS task_id,subtask_id::text AS subtask_id,
+             work_order_id::text AS work_order_id,status,source_json,source_hash
+           FROM leaf_foundation.work_system_subtasks
+           WHERE tenant_id=$1 AND group_id=$2 AND task_id=ANY($3::bigint[])
+             AND EXISTS (
+               SELECT 1 FROM leaf_foundation.work_system_tasks parent
+               WHERE parent.tenant_id=work_system_subtasks.tenant_id
+                 AND parent.group_id=work_system_subtasks.group_id
+                 AND parent.task_id=work_system_subtasks.task_id
+                 AND parent.active=true AND parent.subtasks_normalized=true
+             )
+           ORDER BY task_id,subtask_id`,
+          [this.tenantId, groupId, taskIds],
+        );
+        for (const child of normalized.rows) {
+          const taskId = Number(child.task_id);
+          const id = Number(child.subtask_id);
+          const workOrderId = child.work_order_id === null ? null : Number(child.work_order_id);
+          if (
+            !Number.isSafeInteger(taskId) ||
+            !Number.isSafeInteger(id) ||
+            (workOrderId !== null && !Number.isSafeInteger(workOrderId)) ||
+            digest(child.source_json) !== child.source_hash
+          )
+            throw new FoundationError('STORED_WORK_PAYLOAD_HASH_MISMATCH');
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(child.source_json);
+          } catch {
+            throw new FoundationError('INVALID_STORED_WORK_PAYLOAD');
+          }
+          const record = z
+            .object({
+              ai_subtasks_id: z.number().int().positive().safe(),
+              ai_tasks_id: z.number().int().positive().safe(),
+            })
+            .passthrough()
+            .safeParse(parsed);
+          if (
+            !record.success ||
+            record.data.ai_subtasks_id !== id ||
+            record.data.ai_tasks_id !== taskId ||
+            (((record.data.id_work_order as number | null | undefined) ?? 0) > 0) !==
+              (workOrderId !== null) ||
+            (workOrderId !== null && record.data.id_work_order !== workOrderId) ||
+            (record.data.status ?? null) !== child.status
+          )
+            throw new FoundationError('STORED_WORK_REFERENCE_IDENTITY_MISMATCH');
+          const items = subtasksByTask.get(taskId) ?? [];
+          items.push({
+            id,
+            taskId,
+            workOrderId,
+            groupId,
+            status: child.status,
+            sourceJson: child.source_json,
+          });
+          subtasksByTask.set(taskId, items);
+        }
+      }
       for (const row of result.rows) {
         bytes += Buffer.byteLength(row.source_json, 'utf8');
         if (bytes > 32 * 1024 * 1024) throw new FoundationError('WORK_SQL_SNAPSHOT_TOO_LARGE');
@@ -670,6 +813,30 @@ export class LeafSystemWorkSync {
           (isTask ? identity.data.ai_tasks_id : identity.data.id_work_order) !== id
         )
           throw new FoundationError('STORED_WORK_REFERENCE_IDENTITY_MISMATCH');
+        const subtasksNormalized = isTask && row.subtasks_normalized === true;
+        const projectedSubtasks = subtasksByTask.get(id) ?? [];
+        if (isTask) {
+          const sourceSubtasks = z
+            .array(z.record(z.string(), z.unknown()))
+            .safeParse(payload.data.ai_subtasks);
+          const projectedById = new Map(
+            projectedSubtasks.map((item) => [item.id, item.sourceJson]),
+          );
+          if (
+            subtasksNormalized &&
+            (!sourceSubtasks.success ||
+            sourceSubtasks.data.length !== projectedSubtasks.length ||
+            new Set(sourceSubtasks.data.map((item) => item.ai_subtasks_id)).size !==
+              sourceSubtasks.data.length ||
+            sourceSubtasks.data.some((item) => {
+              const normalizedJson = projectedById.get(item.ai_subtasks_id as number);
+              if (normalizedJson === undefined) return true;
+              const normalizedItem = JSON.parse(normalizedJson) as Record<string, unknown>;
+              return !isDeepStrictEqual(item, normalizedItem);
+            }))
+          )
+            throw new FoundationError('INVALID_STORED_WORK');
+        }
         let assignees: WorkSqlRow['assignees'] = null;
         if (!isTask && includeAssignees && row.assignees_source_json !== null) {
           bytes += Buffer.byteLength(row.assignees_source_json, 'utf8');
@@ -697,6 +864,7 @@ export class LeafSystemWorkSync {
           sourceReadAt: row.source_read_at.toISOString(),
           sourceJson: row.source_json,
           ...(isTask ? {} : { assignees }),
+          ...(isTask ? { subtasksNormalized, subtasks: projectedSubtasks } : {}),
         });
       }
     }
@@ -867,13 +1035,13 @@ export class LeafSystemWorkSync {
       offset < 0
     )
       throw new FoundationError('INVALID_WORK_SEARCH');
-    const where = `tenant_id=$1 AND group_id=$2 AND active=true AND EXISTS (
-      SELECT 1 FROM jsonb_array_elements((source_json::jsonb)->'ai_subtasks') AS subtask
-      WHERE jsonb_typeof(subtask->'ai_subtasks_id')='number'
-        AND jsonb_typeof(subtask->'ai_tasks_id')='number'
-        AND subtask->>'ai_tasks_id'=task_id::text
-        AND jsonb_typeof(subtask->'id_work_order')='number'
-        AND subtask->>'id_work_order'=$3)`;
+    const where = `tenant_id=$1 AND group_id=$2 AND active=true AND subtasks_normalized=true
+      AND EXISTS (
+        SELECT 1 FROM leaf_foundation.work_system_subtasks subtask
+        WHERE subtask.tenant_id=work_system_tasks.tenant_id
+          AND subtask.group_id=work_system_tasks.group_id
+          AND subtask.task_id=work_system_tasks.task_id
+          AND subtask.work_order_id=$3)`;
     const values = [this.tenantId, groupId, String(workOrderId)];
     const count = await db.query<{ total: string }>(
       `SELECT COUNT(*)::text AS total FROM leaf_foundation.work_system_tasks WHERE ${where}`,
@@ -913,12 +1081,16 @@ export class LeafSystemWorkSync {
       task_captured: number;
       order_captured: number;
       stored_tasks: string;
+      stored_tasks_with_normalized_subtasks: string;
       stored_orders: string;
       stored_orders_with_assignees: string;
     }>(
       `SELECT status,task_total,order_total,task_captured,order_captured,
          (SELECT COUNT(*)::text FROM leaf_foundation.work_system_tasks
           WHERE tenant_id=$1 AND group_id=$2 AND active=true) AS stored_tasks,
+         (SELECT COUNT(*)::text FROM leaf_foundation.work_system_tasks
+          WHERE tenant_id=$1 AND group_id=$2 AND active=true AND subtasks_normalized=true)
+            AS stored_tasks_with_normalized_subtasks,
          (SELECT COUNT(*)::text FROM leaf_foundation.work_system_orders
           WHERE tenant_id=$1 AND group_id=$2 AND active=true) AS stored_orders,
          (SELECT COUNT(*)::text FROM leaf_foundation.work_system_orders
@@ -934,6 +1106,7 @@ export class LeafSystemWorkSync {
       run.task_total === run.task_captured &&
       run.order_total === run.order_captured &&
       run.task_total === Number(run.stored_tasks) &&
+      run.task_total === Number(run.stored_tasks_with_normalized_subtasks) &&
       run.order_total === Number(run.stored_orders) &&
       run.order_total === Number(run.stored_orders_with_assignees)
       ? 'complete'
@@ -978,8 +1151,12 @@ export class LeafSystemWorkSync {
       task_captured: number;
       order_captured: number;
       stored_orders_with_assignees: string;
+      stored_tasks_with_normalized_subtasks: string;
     }>(
       `SELECT status,finished_at,task_total,order_total,task_captured,order_captured,
+         (SELECT COUNT(*)::text FROM leaf_foundation.work_system_tasks
+          WHERE tenant_id=$1 AND group_id=$2 AND active=true AND subtasks_normalized=true)
+            AS stored_tasks_with_normalized_subtasks,
          (SELECT COUNT(*)::text FROM leaf_foundation.work_system_orders
           WHERE tenant_id=$1 AND group_id=$2 AND active=true
             AND assignees_source_json IS NOT NULL AND assignees_source_hash IS NOT NULL)
@@ -1006,6 +1183,7 @@ export class LeafSystemWorkSync {
       run.order_total === workOrders.captured &&
       run.task_captured === tasks.captured &&
       run.order_captured === workOrders.captured &&
+      run.task_total === Number(run.stored_tasks_with_normalized_subtasks) &&
       run.order_total === Number(run.stored_orders_with_assignees);
     return {
       scope: 'authorized_group_system_captures',

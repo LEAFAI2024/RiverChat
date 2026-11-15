@@ -231,6 +231,10 @@ export type MCPRequestHeaderResolver = ((
   /** Stops this connection's retries at observation, before denial admission awaits. */
   onDenied?: (error: unknown) => void,
 ) => Promise<Record<string, string>>) & {
+  /** Explicitly authorize transport teardown for protocols requiring a principal on DELETE. */
+  authorizeDelete?: boolean;
+  /** A one-use transport credential cannot initialize a second MCP session. */
+  claimConnection?: () => void;
   /** Synchronous completion/owner cutoff, checked beside dispatch with no intervening await. */
   assertOpen?: () => void;
   /** Records asynchronous transport denials at the owning request boundary. */
@@ -268,6 +272,8 @@ export interface BasicConnectionOptions {
 /** User context for placeholder resolution in MCP connections (non-OAuth and OAuth alike) */
 export interface UserConnectionContext {
   user?: IUser;
+  /** Run-owned transport identity; permitted only on an ephemeral connection. */
+  resolveRequestHeaders?: MCPRequestHeaderResolver;
   customUserVars?: Record<string, string>;
   requestBody?: RequestBody;
   requestScopedConnections?: RequestScopedMCPConnectionStore;

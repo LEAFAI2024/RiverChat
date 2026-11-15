@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isAxiosError } from 'axios';
 import { QRCodeSVG } from 'qrcode.react';
 import { Button } from '@librechat/client';
 import type { WhatsAppCompanySetupLine } from 'librechat-data-provider';
@@ -8,6 +9,7 @@ import {
   useWhatsAppFeatures,
 } from '~/data-provider/Leaf/whatsappConnection';
 import { useWhatsAppCompanySetup, useWhatsAppSession } from '~/data-provider/Leaf/whatsapp';
+import { useWhatsAppReviewMode } from '~/data-provider/Leaf/whatsappReviewMode';
 import { isWhatsAppSessionInvalid } from '~/components/Leaf/WhatsApp/errors';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
@@ -16,12 +18,15 @@ function CompanyConnection({
   userId,
   account,
   enabled,
+  governed,
 }: {
   userId: string;
   account: WhatsAppCompanySetupLine;
   enabled: boolean;
+  governed: boolean;
 }) {
   const localize = useLocalize();
+  const review = useWhatsAppReviewMode(userId, account.accountId, governed);
   const [qrRequested, setQrRequested] = useState(false);
   const pairingAllowed =
     account.numberType === 'private' || account.policy?.receivingEnabled === true;
@@ -32,8 +37,21 @@ function CompanyConnection({
   const [notice, setNotice] = useState(false);
   const [now, setNow] = useState(Date.now());
   const state = connection.isError ? undefined : connection.data;
+  const resumeNeedsPairing =
+    isAxiosError<{ error_code?: string }>(action.error) &&
+    action.error.response?.data?.error_code === 'WHATSAPP_CONNECTION_AUTH_REQUIRED';
   const expiresAt = state?.qrExpiresAt;
   const stoppedWhileEnabled = state?.phase === 'stopped' && state.desiredRunning;
+  const canManagePrivateReceiving =
+    enabled &&
+    connection.active &&
+    !connection.isLoading &&
+    !connection.isError &&
+    account.numberType === 'private' &&
+    account.identity === 'verified' &&
+    !!state?.lastConnectedAt &&
+    state.phase !== 'pairing' &&
+    state.phase !== 'stopping';
 
   useEffect(() => {
     if (!action.error && !state?.errorCode) return;
@@ -125,6 +143,62 @@ function CompanyConnection({
       {state?.verifiedConnected && (
         <p role="status">{localize('com_ui_whatsapp_connection_connected')}</p>
       )}
+      {account.numberType === 'private' &&
+        state?.lastConnectedAt &&
+        !state.desiredRunning && (
+          <p role="status">{localize('com_ui_whatsapp_connection_stopped')}</p>
+        )}
+      {canManagePrivateReceiving && state && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={action.isLoading}
+          onClick={() => {
+            setQrRequested(false);
+            action.mutate({ kind: state.desiredRunning ? 'stop' : 'resume' });
+          }}
+        >
+          {localize(
+            state.desiredRunning
+              ? 'com_ui_whatsapp_receive_stop'
+              : 'com_ui_whatsapp_receive_start',
+          )}
+        </Button>
+      )}
+      {governed && (
+        <fieldset className="space-y-2" disabled={!review.active || review.mutation.isLoading}>
+          <legend className="font-medium">{localize('com_ui_whatsapp_review_mode_title')}</legend>
+          {review.query.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
+          {(review.query.isError || review.mutation.isError) && (
+            <p role="alert">{localize('com_ui_whatsapp_review_mode_error')}</p>
+          )}
+          {review.active && review.query.data && (
+            <>
+              <label className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name={`review-${account.accountId}`}
+                  checked={review.query.data.mode === 'risk_policy'}
+                  onChange={() => review.mutation.mutate('risk_policy')}
+                />
+                {localize('com_ui_whatsapp_review_mode_risk')}
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name={`review-${account.accountId}`}
+                  checked={review.query.data.mode === 'manual_review'}
+                  onChange={() => review.mutation.mutate('manual_review')}
+                />
+                {localize('com_ui_whatsapp_review_mode_manual')}
+              </label>
+              <p className="text-text-secondary text-sm">
+                {localize('com_ui_whatsapp_review_mode_description')}
+              </p>
+            </>
+          )}
+        </fieldset>
+      )}
       {stoppedWhileEnabled && (
         <p role="status">{localize('com_ui_whatsapp_connection_stopped_retry')}</p>
       )}
@@ -173,7 +247,15 @@ function CompanyConnection({
           </Button>
         </div>
       )}
-      {notice && <p role="alert">{localize('com_ui_whatsapp_error')}</p>}
+      {notice && (
+        <p role="alert">
+          {localize(
+            resumeNeedsPairing
+              ? 'com_ui_whatsapp_connection_auth_required'
+              : 'com_ui_whatsapp_error',
+          )}
+        </p>
+      )}
       {enabled &&
         account.canPair &&
         pairingAllowed &&
@@ -238,6 +320,7 @@ function AccountConnections({ userId }: { userId: string }) {
           userId={userId}
           account={account}
           enabled={features.data?.connections === true}
+          governed={features.data?.aiReplyMode === 'native'}
         />
       ))}
     </section>

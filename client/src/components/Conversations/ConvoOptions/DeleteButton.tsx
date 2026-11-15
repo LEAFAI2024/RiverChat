@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useRef } from 'react';
 import { Trans } from 'react-i18next';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
@@ -14,7 +14,15 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { TMessage } from 'librechat-data-provider';
+import {
+  captureArchiveSession,
+  isArchiveSessionCurrent,
+  leaveRemovedChat,
+  useConversationRouteRevision,
+} from '~/hooks/Conversations/archiveDestination';
+import { captureConversationNavigationEpoch } from '~/hooks/Conversations/useNavigateToConvo';
 import { useDeleteConversationMutation } from '~/data-provider';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { useLocalize, useNewConvo } from '~/hooks';
 import { NotificationSeverity } from '~/common';
 
@@ -53,16 +61,51 @@ export function DeleteConversationDialog({
   const queryClient = useQueryClient();
   const { showToast } = useToastContext();
   const { newConversation } = useNewConvo();
+  const { user } = useAuthContext();
+  const accountRef = useRef(user?.id);
+  accountRef.current = user?.id;
+  const providerRef = useRef(user?.provider);
+  providerRef.current = user?.provider;
   const { conversationId: routeConversationId } = useParams();
   const currentConvoId = currentConversationId ?? routeConversationId;
+  const routeRevision = useConversationRouteRevision(currentConvoId);
+  const currentConvoRef = useRef(currentConvoId);
+  currentConvoRef.current = currentConvoId;
+  const attempts = useRef(
+    new WeakMap<
+      object,
+      {
+        accountId: string | undefined;
+        session: ReturnType<typeof captureArchiveSession>;
+        revision: number;
+        navigationEpoch: number;
+        location: string;
+      }
+    >(),
+  );
 
   const deleteMutation = useDeleteConversationMutation({
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
+      const initial = attempts.current.get(vars);
+      attempts.current.delete(vars);
+      if (
+        !initial ||
+        !initial.accountId ||
+        initial.accountId !== accountRef.current ||
+        !isArchiveSessionCurrent(initial.session)
+      )
+        return;
       setShowDeleteDialog(false);
-      const openConvoId = getCurrentConversationId ? getCurrentConversationId() : currentConvoId;
-      if (openConvoId === conversationId || openConvoId === 'new') {
-        newConversation();
-        navigate('/c/new', { replace: true });
+      const openConvoId = getCurrentConversationId
+        ? getCurrentConversationId()
+        : currentConvoRef.current;
+      if (
+        openConvoId === conversationId &&
+        routeRevision.current.revision === initial.revision &&
+        captureConversationNavigationEpoch() === initial.navigationEpoch &&
+        window.location.href === initial.location
+      ) {
+        leaveRemovedChat(providerRef.current, navigate, newConversation);
       }
       setMenuOpen?.(false);
       retainView();
@@ -86,8 +129,16 @@ export function DeleteConversationDialog({
     const thread_id = messages?.[messages.length - 1]?.thread_id;
     const endpoint = messages?.[messages.length - 1]?.endpoint;
 
-    deleteMutation.mutate({ conversationId, thread_id, endpoint, source: 'button' });
-  }, [conversationId, deleteMutation, queryClient]);
+    const vars = { conversationId, thread_id, endpoint, source: 'button' as const };
+    attempts.current.set(vars, {
+      accountId: user?.id,
+      session: captureArchiveSession(user?.id, user?.provider),
+      revision: routeRevision.current.revision,
+      navigationEpoch: captureConversationNavigationEpoch(),
+      location: window.location.href,
+    });
+    deleteMutation.mutate(vars);
+  }, [conversationId, deleteMutation, queryClient, user?.id, routeRevision]);
 
   return (
     <OGDialogContent

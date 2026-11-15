@@ -4,7 +4,6 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { MemoryCoreCaptureRefs, MemoryCoreMethods, MemoryCoreOwner } from '~/types/memorycore';
 import { createMemoryCoreCaptureModel, createMemoryCoreOwnerModel } from '~/models/memorycore';
 import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
-import { createResourceLockModel } from '~/models/resourceLock';
 import { createSharedLinkModel } from '~/models/sharedLink';
 import { createConversationMethods } from './conversation';
 import { createConversationModel } from '~/models/convo';
@@ -62,7 +61,6 @@ beforeAll(async () => {
   await mongoose.connect(mongo.getUri());
   createConversationModel(mongoose);
   createMessageModel(mongoose);
-  createResourceLockModel(mongoose);
   createSharedLinkModel(mongoose);
   createMemoryCoreOwnerModel(mongoose);
   createMemoryCoreCaptureModel(mongoose);
@@ -276,156 +274,6 @@ it('grants one live claim and rejects wrong/expired lease and duplicate settleme
   expect(await methods.settleMemoryCoreCapture({ ...settlement, leaseToken: 'wrong' })).toBe(false);
   expect(await methods.settleMemoryCoreCapture(settlement)).toBe(true);
   expect(await methods.settleMemoryCoreCapture(settlement)).toBe(false);
-});
-
-it('renews active leases and converts expired sending work to non-retryable unknown', async () => {
-  const generation = await queue();
-  const claim = (await methods.claimMemoryCoreCapture({
-    owner,
-    generation,
-    leaseMs: 60_000,
-    maxAttempts: 3,
-  }))!;
-  const leaseToken = claim.leaseToken!;
-  expect(
-    await methods.renewMemoryCoreCaptureLease({
-      owner,
-      generation,
-      captureId: claim.id,
-      leaseToken: 'wrong-token',
-      leaseMs: 60_000,
-    }),
-  ).toBe(false);
-  expect(
-    await methods.renewMemoryCoreCaptureLease({
-      owner,
-      generation,
-      captureId: claim.id,
-      leaseToken,
-      leaseMs: 60_000,
-    }),
-  ).toBe(true);
-  expect(
-    await methods.markMemoryCoreCaptureSending({
-      owner,
-      generation,
-      captureId: claim.id,
-      leaseToken: 'wrong-token',
-    }),
-  ).toBe(false);
-  expect(
-    await methods.markMemoryCoreCaptureSending({
-      owner,
-      generation,
-      captureId: claim.id,
-      leaseToken,
-    }),
-  ).toBe(true);
-  expect(
-    await methods.claimMemoryCoreCapture({ owner, generation, leaseMs: 60_000, maxAttempts: 3 }),
-  ).toBeNull();
-
-  await mongoose.models.MemoryCoreCapture.updateOne(
-    { _id: claim.id },
-    { $set: { leaseExpiresAt: new Date(0) } },
-  );
-  expect(
-    await methods.claimMemoryCoreCapture({ owner, generation, leaseMs: 60_000, maxAttempts: 3 }),
-  ).toBeNull();
-  const expired = (await methods.listMemoryCoreCaptures({ owner, generation, limit: 5 }))[0];
-  expect(expired).toMatchObject({
-    state: 'unknown',
-    errorCode: 'MEMORY_CAPTURE_OUTCOME_UNKNOWN',
-  });
-  expect(expired.retryAt).toBeUndefined();
-  expect(expired.leaseToken).toBeUndefined();
-});
-
-it('keeps ambiguous external writes out of automatic retries until explicitly reconciled', async () => {
-  const generation = await queue();
-  const claim = (await methods.claimMemoryCoreCapture({
-    owner,
-    generation,
-    leaseMs: 60_000,
-    maxAttempts: 3,
-  }))!;
-  expect(
-    await methods.settleMemoryCoreCapture({
-      owner,
-      generation,
-      captureId: claim.id,
-      leaseToken: claim.leaseToken!,
-      outcome: { state: 'unknown', errorCode: 'MEMORY_CAPTURE_OUTCOME_UNKNOWN' },
-    }),
-  ).toBe(true);
-  expect(
-    await methods.claimMemoryCoreCapture({ owner, generation, leaseMs: 60_000, maxAttempts: 3 }),
-  ).toBeNull();
-  expect(
-    await methods.reconcileMemoryCoreCapture({
-      owner: { ...owner, userId: 'different-owner' },
-      generation,
-      captureId: claim.id,
-      resolution: 'confirmed_not_accepted',
-      reconciliationRef: 'provider-check-123',
-    }),
-  ).toBe(false);
-  expect(
-    await methods.reconcileMemoryCoreCapture({
-      owner,
-      generation,
-      captureId: claim.id,
-      resolution: 'confirmed_not_accepted',
-      reconciliationRef: 'provider-check-123',
-    }),
-  ).toBe(true);
-
-  const requeued = (await methods.claimMemoryCoreCapture({
-    owner,
-    generation,
-    leaseMs: 60_000,
-    maxAttempts: 3,
-  }))!;
-  expect(requeued).toMatchObject({
-    id: claim.id,
-    state: 'claimed',
-    attempts: 1,
-    reconciliationRef: 'provider-check-123',
-  });
-});
-
-it('marks ambiguous writes delivered without resending after provider confirmation', async () => {
-  const generation = await queue();
-  const claim = (await methods.claimMemoryCoreCapture({
-    owner,
-    generation,
-    leaseMs: 60_000,
-    maxAttempts: 3,
-  }))!;
-  await methods.settleMemoryCoreCapture({
-    owner,
-    generation,
-    captureId: claim.id,
-    leaseToken: claim.leaseToken!,
-    outcome: { state: 'unknown', errorCode: 'MEMORY_CAPTURE_OUTCOME_UNKNOWN' },
-  });
-  expect(
-    await methods.reconcileMemoryCoreCapture({
-      owner,
-      generation,
-      captureId: claim.id,
-      resolution: 'confirmed_delivered',
-      reconciliationRef: 'provider-check-456',
-    }),
-  ).toBe(true);
-  expect(
-    await methods.claimMemoryCoreCapture({ owner, generation, leaseMs: 60_000, maxAttempts: 3 }),
-  ).toBeNull();
-  expect((await methods.listMemoryCoreCaptures({ owner, generation, limit: 5 }))[0]).toMatchObject({
-    state: 'delivered',
-    reconciledAt: expect.any(Date),
-    reconciliationRef: 'provider-check-456',
-  });
 });
 
 it('reclaims expired leases with a new token and honors bounded scheduled retries', async () => {

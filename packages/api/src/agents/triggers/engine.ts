@@ -1,10 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { context, ROOT_CONTEXT } from '@opentelemetry/api';
-import {
-  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
-  logger,
-  runAsSystem,
-} from '@librechat/data-schemas';
+import { logger, runAsSystem } from '@librechat/data-schemas';
 import type { AgentTriggerExecutionResult } from './host';
 import { createAgentTriggerBatchEnvelope } from './batch';
 import { AgentTriggerDispatchError } from './dispatch';
@@ -25,7 +21,7 @@ const MAX_FAILURE_CODE_LENGTH = 128;
 const MAX_FAILURE_MESSAGE_LENGTH = 2048;
 
 function startedHandling(
-  delivery: Pick<AgentTriggerDeliveryRecord, 'envelope' | 'requiredWorkerCapability'>,
+  delivery: Pick<AgentTriggerDeliveryRecord, 'envelope'>,
   result: AgentTriggerExecutionResult,
   startedAt: Date,
 ): AgentTriggerDeliveryRecord['handling'] | undefined {
@@ -38,6 +34,7 @@ function startedHandling(
     !('target' in envelope) ||
     envelope.target == null ||
     typeof envelope.target !== 'object' ||
+    !('bindingId' in envelope.target) ||
     result.mode !== 'continue' ||
     result.status === 'settled' ||
     result.streamId == null ||
@@ -45,9 +42,6 @@ function startedHandling(
   ) {
     return undefined;
   }
-  const socialHubContinuation =
-    delivery.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1;
-  if (!('bindingId' in envelope.target) && !socialHubContinuation) return undefined;
   return {
     status: 'started',
     conversationId: result.conversationId,

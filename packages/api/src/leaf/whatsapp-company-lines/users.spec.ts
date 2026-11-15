@@ -1,4 +1,7 @@
-import { createWhatsAppCompanyLineAdminUserResolvers, mapWhatsAppCompanyLineAdminUsers } from './users';
+import {
+  createWhatsAppCompanyLineAdminUserResolvers,
+  mapWhatsAppCompanyLineAdminUsers,
+} from './users';
 
 describe('mapWhatsAppCompanyLineAdminUsers', () => {
   test('returns plain user directory records including the current role', () => {
@@ -21,11 +24,18 @@ describe('mapWhatsAppCompanyLineAdminUsers', () => {
     { users: [{ platformUserId: '', displayName: 'Teow', role: 'USER' }] },
     { users: [{ platformUserId: 'user-1', displayName: ' ', role: 'USER' }] },
     { users: [{ platformUserId: 'user-1', displayName: 'Teow ', role: 'USER' }] },
-    { users: [{ platformUserId: 'user-1', displayName: 'Teow', role: 1 }] },
   ])('rejects invalid directory records: $users', ({ users }) => {
     expect(() => mapWhatsAppCompanyLineAdminUsers(users)).toThrow(
       /Platform user (?:directory record|role record) is invalid/,
     );
+  });
+
+  test('rejects a directory record with a numeric role at runtime', () => {
+    const users = [{ platformUserId: 'user-1', displayName: 'Teow', role: 1 }];
+    expect(() => {
+      // @ts-expect-error Unvalidated directory data can violate the declared role type at runtime.
+      mapWhatsAppCompanyLineAdminUsers(users);
+    }).toThrow('Platform user role record is invalid');
   });
 });
 

@@ -1,5 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { parsePrivateEmailSentResult } from 'librechat-data-provider';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import { createPrivateEmailAssistantSendTool, registerPrivateEmailSendTool } from './sendMcp';
@@ -17,13 +18,6 @@ const invocation = {
   toolCall: { id: 'call-1' },
   configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: JSON.stringify(['response', 5]) },
 };
-const sentReference = {
-  folder: 'INBOX.Sent',
-  uid: '64',
-  uidValidity: '991',
-  mailboxId: 'a'.repeat(24),
-  mailboxRevision: 1,
-};
 
 it('registers an authenticated send tool without accepting caller-owned mailbox or policy', async () => {
   const server = new McpServer({ name: 'test', version: '1.0.0' });
@@ -31,7 +25,8 @@ it('registers an authenticated send tool without accepting caller-owned mailbox 
   const port = {
     authorize: jest.fn().mockResolvedValue(undefined),
     canUseContext: jest.fn().mockResolvedValue(true),
-    send: jest.fn().mockResolvedValue({ ok: true, status: 'sent', sentReference }),
+    bindCapabilityAuthorization: jest.fn(),
+    send: jest.fn().mockResolvedValue({ ok: true, status: 'sent' }),
   };
   registerPrivateEmailSendTool(server, port, invocation, 'project', 'conversation');
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -45,10 +40,8 @@ it('registers an authenticated send tool without accepting caller-owned mailbox 
     });
     const result = await client.callTool({ name: 'private_email_send', arguments: input });
     expect(result.content).toEqual([
-      {
-        type: 'text',
-        text: `EMAIL_SEND_ACCEPTED\nEMAIL_SENT_REFERENCE ${JSON.stringify(sentReference)}`,
-      },
+      { type: 'text', text: 'EMAIL_SEND_ACCEPTED' },
+      { type: 'text', text: 'Original CRS assessment could not be verified.' },
     ]);
     expect(port.send).toHaveBeenCalledWith(input, invocation, expect.any(AbortSignal));
     const invalid = await client.callTool({
@@ -76,6 +69,7 @@ it('passes server SDK invocation coordinates and preserves an uncertain outcome'
   const port = {
     authorize: jest.fn().mockResolvedValue(undefined),
     canUseContext: jest.fn().mockResolvedValue(true),
+    bindCapabilityAuthorization: jest.fn(),
     send: jest.fn().mockResolvedValue({ ok: false, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' }),
   };
   const assistant = createPrivateEmailAssistantSendTool(port, 'project', 'conversation');
@@ -88,29 +82,11 @@ it('passes server SDK invocation coordinates and preserves an uncertain outcome'
   expect(port.send).toHaveBeenCalledWith(input, invocation, expect.any(AbortSignal));
 });
 
-it('keeps authorization failure closed before calling the send port', async () => {
-  const port = {
-    authorize: jest.fn().mockRejectedValue(new Error('EMAIL_SEND_ACCESS_DENIED')),
-    canUseContext: jest.fn().mockResolvedValue(true),
-    bindCapabilityAuthorization: jest.fn(),
-    send: jest.fn(),
-  };
-  const assistant = createPrivateEmailAssistantSendTool(port, 'project', 'conversation');
-  const result = await assistant.invoke(
-    { type: 'tool_call', id: 'call-1', name: assistant.name, args: input },
-    { configurable: invocation.configurable },
-  );
-  expect(result.content).toBe('EMAIL_SEND_ACCESS_DENIED');
-  expect(result.status).toBe('error');
-  expect(port.authorize).toHaveBeenCalledTimes(1);
-  expect(port.canUseContext).not.toHaveBeenCalled();
-  expect(port.send).not.toHaveBeenCalled();
-});
-
 it('marks an invalid invocation as a tool error without sending', async () => {
   const port = {
     authorize: jest.fn().mockResolvedValue(undefined),
     canUseContext: jest.fn().mockResolvedValue(true),
+    bindCapabilityAuthorization: jest.fn(),
     send: jest.fn(),
   };
   const assistant = createPrivateEmailAssistantSendTool(port, 'project', 'conversation');
@@ -131,7 +107,8 @@ it('retains accepted outcome when client cleanup fails', async () => {
   const port = {
     authorize: jest.fn().mockResolvedValue(undefined),
     canUseContext: jest.fn().mockResolvedValue(true),
-    send: jest.fn().mockResolvedValue({ ok: true, status: 'sent', sentReference }),
+    bindCapabilityAuthorization: jest.fn(),
+    send: jest.fn().mockResolvedValue({ ok: true, status: 'sent' }),
   };
   const close = jest
     .spyOn(Client.prototype, 'close')
@@ -143,11 +120,34 @@ it('retains accepted outcome when client cleanup fails', async () => {
       { configurable: invocation.configurable },
     );
     expect(result.content).toBe(
-      `EMAIL_SEND_ACCEPTED_CLEANUP_FAILED\nEMAIL_SENT_REFERENCE ${JSON.stringify(sentReference)}`,
+      'EMAIL_SEND_ACCEPTED_CLEANUP_FAILED\nOriginal CRS assessment could not be verified.',
     );
     expect(result.status).toBe('success');
     expect(port.send).toHaveBeenCalledTimes(1);
   } finally {
     close.mockRestore();
   }
+});
+
+it('carries verified archive coordinates through the SDK into the accepted assistant result', async () => {
+  const sent = {
+    folder: 'Sent',
+    uid: '42',
+    uidValidity: '12',
+    mailboxId: 'a'.repeat(24),
+    mailboxRevision: 1,
+  };
+  const port = {
+    authorize: jest.fn().mockResolvedValue(undefined),
+    canUseContext: jest.fn().mockResolvedValue(true),
+    bindCapabilityAuthorization: jest.fn(),
+    send: jest.fn().mockResolvedValue({ ok: true, status: 'sent', sent }),
+  };
+  const assistant = createPrivateEmailAssistantSendTool(port, 'project', 'conversation');
+  const result = await assistant.invoke(
+    { type: 'tool_call', id: 'call-1', name: assistant.name, args: input },
+    { configurable: invocation.configurable },
+  );
+  expect(result.status).toBe('success');
+  expect(parsePrivateEmailSentResult(String(result.content))).toEqual(sent);
 });

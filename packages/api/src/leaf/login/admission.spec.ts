@@ -58,7 +58,10 @@ function options(flag?: string): LeafRuntimeOptions {
     getNativeUserId: () => 'synthetic-retained-native-user',
     runAsSystem: async <T>(operation: () => Promise<T>) => await operation(),
     tenantStorage: {
-      run: async <T>(_context, operation: () => Promise<T>) => await operation(),
+      run: async <T>(
+        _context: Parameters<LeafRuntimeOptions['tenantStorage']['run']>[0],
+        operation: () => Promise<T>,
+      ) => await operation(),
     },
     findNativeUser: external,
     createNativeUser: external,

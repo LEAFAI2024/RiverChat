@@ -2,8 +2,8 @@ import Ajv from 'ajv';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
-import type { JsonSchemaType } from '@librechat/data-schemas';
 import type { AnySchema } from 'ajv';
+import type { JsonSchemaType } from '@librechat/data-schemas';
 import type {
   LeafFeature,
   LeafFeatureAction,
@@ -53,6 +53,7 @@ const groupId = z
 const argumentsSchema: z.ZodRecord<z.ZodString, z.ZodUnknown> = z.record(z.string(), z.unknown());
 const wikiFormLookupLimit = 500;
 const wikiLibraryArtifactLimit = 100;
+const wikiFormFieldLimit = 100;
 const wikiFormFieldTextLimit = 500;
 const libraryArtifactTool = 'sop_smartio_list_library_artifacts';
 const unavailableWikiTools = new Set([
@@ -208,7 +209,8 @@ function sourceOptionalText(value: unknown): string | undefined {
 
 function sourceFormFields(value: unknown): Array<Record<string, unknown>> | undefined {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value)) throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+  if (!Array.isArray(value) || value.length > wikiFormFieldLimit)
+    throw new FoundationError('WIKI_API_RESPONSE_INVALID');
   return value.map((rawField) => {
     if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField))
       throw new FoundationError('WIKI_API_RESPONSE_INVALID');
@@ -223,17 +225,17 @@ function sourceFormFields(value: unknown): Array<Record<string, unknown>> | unde
     const rawOptions = field.options;
     let options: string[] | undefined;
     if (rawOptions !== undefined) {
-      if (!Array.isArray(rawOptions)) throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+      if (!Array.isArray(rawOptions) || rawOptions.length > wikiFormFieldLimit)
+        throw new FoundationError('WIKI_API_RESPONSE_INVALID');
       options = rawOptions.map((option) => {
-        let value: unknown = option;
-        if (typeof option !== 'string') {
-          value =
-            option && typeof option === 'object' && !Array.isArray(option)
+        const value =
+          typeof option === 'string'
+            ? option
+            : option && typeof option === 'object' && !Array.isArray(option)
               ? ((option as Record<string, unknown>).label ??
                 (option as Record<string, unknown>).name ??
                 (option as Record<string, unknown>).value)
               : undefined;
-        }
         if (typeof value !== 'string' || value.length > wikiFormFieldTextLimit)
           throw new FoundationError('WIKI_API_RESPONSE_INVALID');
         return value;
@@ -398,14 +400,13 @@ export type RemotePort = (name: string, input: RemoteInput) => Promise<unknown>;
 
 export function createLeafRemoteTools(
   invoke: RemotePort,
-  definitions: readonly RemoteDefinition[] = remoteDefinitions,
 ): DynamicStructuredTool<
   z.ZodType<RemoteInput, z.ZodTypeDef, unknown>,
   RemoteInput,
   unknown,
   string
 >[] {
-  return definitions.map(
+  return remoteDefinitions.map(
     (definition) =>
       new DynamicStructuredTool<
         z.ZodType<RemoteInput, z.ZodTypeDef, unknown>,
@@ -506,8 +507,8 @@ function assertWikiFormAccess(
 /** Server-owned endpoints and credentials; no model-controlled destination or retry of writes. */
 export class LeafRemoteClient {
   constructor(
-    private readonly pmsEndpoint: string | undefined,
-    private readonly wikiEndpoint: string | undefined,
+    private readonly pmsEndpoint: string,
+    private readonly wikiEndpoint: string,
     private readonly wikiToken: () => string | undefined,
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly wikiApiToken: () => string | undefined = () => undefined,
@@ -516,7 +517,6 @@ export class LeafRemoteClient {
       [pmsEndpoint, '/pms/mcp/ai-tools'],
       [wikiEndpoint, '/api/ai/sop/mcp'],
     ]) {
-      if (endpoint === undefined) continue;
       const url = new URL(endpoint);
       if (
         url.protocol !== 'https:' ||
@@ -528,12 +528,6 @@ export class LeafRemoteClient {
       )
         throw new FoundationError('INVALID_MCP_ENDPOINT');
     }
-  }
-
-  private endpoint(wiki: boolean): string {
-    const endpoint = wiki ? this.wikiEndpoint : this.pmsEndpoint;
-    if (!endpoint) throw new FoundationError('MCP_ENDPOINT_NOT_CONFIGURED');
-    return endpoint;
   }
 
   private async rpc(
@@ -554,7 +548,7 @@ export class LeafRemoteClient {
     const isMutation = mutations.has(name) || wikiMutationNames.has(name);
     let response: Response;
     try {
-      response = await this.fetchImpl(this.endpoint(wiki), {
+      response = await this.fetchImpl(wiki ? this.wikiEndpoint : this.pmsEndpoint, {
         method: 'POST',
         redirect: 'error',
         signal: AbortSignal.timeout(15000),
@@ -699,7 +693,7 @@ export class LeafRemoteClient {
   private async listWikiLibraryArtifacts(group: string): Promise<unknown> {
     const token = this.wikiApiToken();
     if (!token) throw new FoundationError('WIKI_API_TOKEN_NOT_CONFIGURED');
-    const endpoint = new URL('/api/ai/sop/smart-io/artifacts', this.endpoint(true));
+    const endpoint = new URL('/api/ai/sop/smart-io/artifacts', this.wikiEndpoint);
     endpoint.searchParams.set('group_id', group);
     endpoint.searchParams.set('group_match', 'assigned_or_shared');
     endpoint.searchParams.set('limit', String(wikiLibraryArtifactLimit));
@@ -784,9 +778,7 @@ export class LeafRemoteClient {
         return {
           id,
           name,
-          ...(typeof artifact.description === 'string'
-            ? { description: artifact.description }
-            : {}),
+          ...(typeof artifact.description === 'string' ? { description: artifact.description } : {}),
           ...(typeof artifact.form_type === 'string' ? { formType: artifact.form_type } : {}),
           ...(fields ? { fieldCount: fields.length, fields } : {}),
           ...(sourceTextId(artifact.source_thread_id)
@@ -805,7 +797,6 @@ export class LeafRemoteClient {
   async call(name: string, input: RemoteInput, owner: AuthContext): Promise<unknown> {
     const definition = remoteDefinitions.find((item) => item.name === name);
     if (!definition) throw new FoundationError('MCP_TOOL_NOT_ALLOWED');
-    this.endpoint(definition.wiki);
     rejectAssistantOwnedFields(definition.remote, input?.arguments);
     let parsed: RemoteInput;
     try {
@@ -1206,7 +1197,7 @@ export class LeafRemoteClient {
       }
     }
     if (remote === 'get_work_orders' && args.work_order_id !== undefined) {
-      const reader = new LeafWorkOrderMcpReader(this.endpoint(false), this.fetchImpl);
+      const reader = new LeafWorkOrderMcpReader(this.pmsEndpoint, this.fetchImpl);
       return reader.readExact(owner, group, Number(args.work_order_id));
     }
     if (remote === 'get_vendor_users_by_vendor') {
@@ -1227,7 +1218,7 @@ export class LeafRemoteClient {
         remote,
       )
     ) {
-      const reader = new LeafWorkOrderMcpReader(this.endpoint(false), this.fetchImpl);
+      const reader = new LeafWorkOrderMcpReader(this.pmsEndpoint, this.fetchImpl);
       await reader.readExact(owner, group, Number(args.id_work_order));
       if (remote === 'assign_work_order_assignees') {
         if (

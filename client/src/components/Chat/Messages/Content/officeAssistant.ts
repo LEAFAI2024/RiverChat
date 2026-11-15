@@ -1,0 +1,92 @@
+export type OfficeSelectionTarget =
+  | { kind: 'word' | 'presentation'; selectedText: string; captureRevision: number }
+  | {
+      kind: 'spreadsheet';
+      sheet: string;
+      range: string;
+      cellCount: number;
+      captureRevision: number;
+      value?: string;
+      formula?: string;
+      values?: string[][];
+      formulas?: string[][];
+    };
+
+export interface OfficeApplyCommand {
+  requestId: string;
+  target: OfficeSelectionTarget;
+  text: string;
+  cellValues?: string[][];
+}
+
+export function parseSpreadsheetResponse(
+  target: OfficeSelectionTarget,
+  text: string,
+): string[][] | null {
+  if (target.kind !== 'spreadsheet' || target.cellCount <= 1 || target.cellCount > 25) {
+    return null;
+  }
+  const source = target.values;
+  if (!source || source.length === 0 || source.some((row) => row.length === 0)) return null;
+  const columns = source[0].length;
+  if (
+    source.some((row) => row.length !== columns) ||
+    source.length * columns !== target.cellCount
+  ) {
+    return null;
+  }
+  const rows = text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+  const result = rows.map((row) => row.split('\t'));
+  if (result.length !== source.length || result.some((row) => row.length !== columns)) return null;
+  return result;
+}
+
+function hasSpreadsheetSnapshot(target: Extract<OfficeSelectionTarget, { kind: 'spreadsheet' }>) {
+  if (target.cellCount === 1) {
+    return typeof target.value === 'string' && typeof target.formula === 'string';
+  }
+  return (
+    target.cellCount <= 25 &&
+    target.values !== undefined &&
+    target.formulas !== undefined &&
+    target.values.length > 0 &&
+    target.values.length === target.formulas.length &&
+    target.values.every(
+      (row, index) => row.length > 0 && row.length === target.formulas?.[index]?.length,
+    ) &&
+    target.values.flat().length === target.cellCount
+  );
+}
+
+export function canApplyOfficeResponse(target: OfficeSelectionTarget | null): boolean {
+  if (!target) return false;
+  if (!Number.isSafeInteger(target.captureRevision) || target.captureRevision < 1) return false;
+  if (target.kind === 'spreadsheet') return hasSpreadsheetSnapshot(target);
+  return target.selectedText.length > 0;
+}
+
+export function canApplyOfficeText(target: OfficeSelectionTarget | null, text: string): boolean {
+  if (!canApplyOfficeResponse(target)) return false;
+  if (target?.kind !== 'spreadsheet' || target.cellCount === 1) return true;
+  return parseSpreadsheetResponse(target, text) !== null;
+}
+
+const officeApplyErrorCodes = new Set([
+  'INVALID_TEXT',
+  'SELECTION_CHANGED',
+  'SELECTION_REVISION_CHANGED',
+  'SELECTION_REQUIRED',
+  'HISTORY_CHECKPOINT_FAILED',
+  'EDITOR_WRITE_FAILED',
+  'MISSING_TARGET',
+  'UNSUPPORTED_EDITOR',
+  'UNSUPPORTED_RANGE',
+  'UNSUPPORTED_TARGET',
+]);
+
+/** Only known protocol codes may reach browser diagnostics. */
+export function officeApplyErrorCode(code: unknown): string {
+  return typeof code === 'string' && officeApplyErrorCodes.has(code)
+    ? code
+    : 'UNKNOWN_APPLY_FAILURE';
+}

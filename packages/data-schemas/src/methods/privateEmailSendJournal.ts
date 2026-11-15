@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { privateEmailSentReferenceSchema } from 'librechat-data-provider';
+import type { PrivateEmailSentReference } from 'librechat-data-provider';
 import type { Connection } from 'mongoose';
 import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 
@@ -15,30 +17,21 @@ export type PrivateEmailSendReservation = {
   digest: string;
 };
 
-export type PrivateEmailSendReceipt = { folder: string; uid: string; uidValidity: string };
-
-type LookupResult =
-  | { status: 'absent' }
-  | { status: 'pending' }
-  | { status: 'conflict' }
-  | { status: 'sent_without_receipt' }
-  | { status: 'sent'; receipt: PrivateEmailSendReceipt };
-type ReserveResult =
-  | { status: 'acquired' }
-  | { status: 'pending' }
-  | { status: 'conflict' }
-  | { status: 'sent_without_receipt' }
-  | { status: 'sent'; receipt: PrivateEmailSendReceipt };
-
 type Record = Omit<PrivateEmailSendReservation, 'sessionId'> & {
   _id: string;
   sessionHash: string;
   state: 'reserved' | 'dispatching' | 'sent' | 'released';
-  receipt?: PrivateEmailSendReceipt;
   grant?: PrivateEmailSendGrant;
   grantConsumed?: boolean;
   sealedIntent?: string;
+  sentCopy?: PrivateEmailSentReference;
+  draftKey?: string;
 };
+
+export type PrivateEmailDraftReceiptScope = Pick<
+  PrivateEmailSendReservation,
+  'tenantId' | 'userId' | 'projectId' | 'conversationId' | 'mailboxId' | 'mailboxRevision'
+>;
 
 export type PrivateEmailSendGrant = {
   ticketHash: string;
@@ -57,15 +50,32 @@ export type PrivateEmailSendJournal = {
     reservation: PrivateEmailSendReservation,
     grant: PrivateEmailSendGrant,
   ) => Promise<boolean>;
-  lookup: (reservation: PrivateEmailSendReservation) => Promise<LookupResult>;
-  reserve: (reservation: PrivateEmailSendReservation) => Promise<ReserveResult>;
-  markDispatch: (reservation: PrivateEmailSendReservation, sealedIntent?: string) => Promise<void>;
+  lookup: (
+    reservation: PrivateEmailSendReservation,
+  ) => Promise<'absent' | 'pending' | 'sent' | 'conflict'>;
+  reserve: (
+    reservation: PrivateEmailSendReservation,
+  ) => Promise<'acquired' | 'pending' | 'sent' | 'conflict'>;
+  markDispatch: (
+    reservation: PrivateEmailSendReservation,
+    sealedIntent?: string,
+    draftKey?: string,
+  ) => Promise<void>;
+  listDraftSent?: (
+    scope: PrivateEmailDraftReceiptScope,
+    draftKey: string,
+  ) => Promise<PrivateEmailSentReference[]>;
   /** Null means no intent was persisted; storage failures propagate. */
   readIntent: (reservation: PrivateEmailSendReservation) => Promise<string | null>;
   complete: (
     reservation: PrivateEmailSendReservation,
-    receipt: PrivateEmailSendReceipt,
+    sentCopy?: PrivateEmailSentReference,
   ) => Promise<void>;
+  readSentEvidence: (reservation: PrivateEmailSendReservation) => Promise<{
+    attemptId: string;
+    sealedIntent?: string;
+    sentCopy?: PrivateEmailSentReference;
+  } | null>;
   releaseBeforeDispatch: (reservation: PrivateEmailSendReservation) => Promise<void>;
   cancelBeforeProviderCall: (reservation: PrivateEmailSendReservation) => Promise<void>;
 };
@@ -73,6 +83,7 @@ export type PrivateEmailSendJournal = {
 /** Durable deduplication only; callers must separately enforce current authorization and approval. */
 export function createPrivateEmailSendJournal(connection: Connection): PrivateEmailSendJournal {
   const writeConcern = { w: 'majority' as const };
+  let receiptIndexReady: Promise<string> | undefined;
   function validateGrant(grant: PrivateEmailSendGrant) {
     if (
       [grant.ticketHash, grant.mimeHash, grant.sessionHash, grant.envelopeHash].some(
@@ -82,24 +93,6 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
       !Number.isFinite(grant.expiresAt.getTime())
     )
       throw new Error('EMAIL_SEND_GRANT_INVALID');
-  }
-  function validateReceipt(receipt: PrivateEmailSendReceipt) {
-    if (
-      !receipt ||
-      typeof receipt !== 'object' ||
-      Object.keys(receipt).sort().join(',') !== 'folder,uid,uidValidity' ||
-      typeof receipt.folder !== 'string' ||
-      !receipt.folder ||
-      receipt.folder.length > 1024 ||
-      /\p{Cc}/u.test(receipt.folder) ||
-      typeof receipt.uid !== 'string' ||
-      !/^[1-9][0-9]{0,9}$/.test(receipt.uid) ||
-      Number(receipt.uid) > 0xffffffff ||
-      typeof receipt.uidValidity !== 'string' ||
-      !/^[1-9][0-9]{0,9}$/.test(receipt.uidValidity) ||
-      Number(receipt.uidValidity) > 0xffffffff
-    )
-      throw new Error('EMAIL_SEND_RECEIPT_INVALID');
   }
   function record(reservation: PrivateEmailSendReservation): Record {
     const {
@@ -146,7 +139,7 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
       state: 'reserved',
     };
   }
-  function collection(reservation: PrivateEmailSendReservation) {
+  function collection(reservation: Pick<PrivateEmailSendReservation, 'tenantId' | 'userId'>) {
     const context = tenantStorage.getStore();
     if (
       !reservation.tenantId ||
@@ -158,13 +151,15 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
     if (!connection.db) throw new Error('EMAIL_SEND_JOURNAL_UNAVAILABLE');
     return connection.db.collection<Record>('private_email_send_journal');
   }
-  async function lookup(reservation: PrivateEmailSendReservation): Promise<LookupResult> {
+  async function lookup(
+    reservation: PrivateEmailSendReservation,
+  ): Promise<'absent' | 'pending' | 'sent' | 'conflict'> {
     const entry = record(reservation);
     const prior = await collection(reservation).findOne(
       { _id: entry._id },
       { readPreference: 'primary' },
     );
-    if (!prior) return { status: 'absent' };
+    if (!prior) return 'absent';
     if (
       prior.userId !== entry.userId ||
       prior.sessionHash !== entry.sessionHash ||
@@ -173,14 +168,10 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
       prior.mailboxRevision !== entry.mailboxRevision ||
       prior.digest !== entry.digest
     )
-      return { status: 'conflict' };
-    if (prior.state === 'sent') {
-      if (!prior.receipt) return { status: 'sent_without_receipt' };
-      validateReceipt(prior.receipt);
-      return { status: 'sent', receipt: prior.receipt };
-    }
-    if (prior.state === 'reserved' || prior.state === 'dispatching') return { status: 'pending' };
-    if (prior.state === 'released') return { status: 'absent' };
+      return 'conflict';
+    if (prior.state === 'sent') return 'sent';
+    if (prior.state === 'reserved' || prior.state === 'dispatching') return 'pending';
+    if (prior.state === 'released') return 'absent';
     throw new Error('EMAIL_SEND_JOURNAL_INVARIANT');
   }
   return {
@@ -213,28 +204,24 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
       );
       return result.modifiedCount === 1;
     },
-    async reserve(reservation: PrivateEmailSendReservation): Promise<ReserveResult> {
+    async reserve(
+      reservation: PrivateEmailSendReservation,
+    ): Promise<'acquired' | 'pending' | 'sent' | 'conflict'> {
       const entry = record(reservation);
       const db = collection(reservation);
       try {
         await db.insertOne(entry, { writeConcern });
-        return { status: 'acquired' };
+        return 'acquired';
       } catch (error) {
         if (!(error instanceof Error) || !('code' in error) || error.code !== 11000) throw error;
       }
       const state = await lookup(reservation);
-      if (
-        state.status === 'sent' ||
-        state.status === 'pending' ||
-        state.status === 'conflict' ||
-        state.status === 'sent_without_receipt'
-      )
-        return state;
+      if (state !== 'absent') return state;
       const previous = await db.findOne(
         { _id: entry._id, state: 'released' },
         { readPreference: 'primary' },
       );
-      if (!previous) return { status: 'pending' };
+      if (!previous) return 'pending';
       if (
         previous.userId !== entry.userId ||
         previous.sessionHash !== entry.sessionHash ||
@@ -243,16 +230,16 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
         previous.mailboxRevision !== entry.mailboxRevision ||
         previous.digest !== entry.digest
       )
-        return { status: 'conflict' };
+        return 'conflict';
       const result = await db.updateOne(
         previous,
         {
           $set: { state: 'reserved', attemptId: entry.attemptId },
-          $unset: { grant: '', grantConsumed: '', sealedIntent: '' },
+          $unset: { grant: '', grantConsumed: '', sealedIntent: '', draftKey: '' },
         },
         { writeConcern },
       );
-      return result.modifiedCount === 1 ? { status: 'acquired' } : { status: 'pending' };
+      return result.modifiedCount === 1 ? 'acquired' : 'pending';
     },
     async readIntent(reservation) {
       const entry = record(reservation);
@@ -265,29 +252,91 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
     async markDispatch(
       reservation: PrivateEmailSendReservation,
       sealedIntent?: string,
+      draftKey?: string,
     ): Promise<void> {
       if (sealedIntent !== undefined && (typeof sealedIntent !== 'string' || !sealedIntent))
         throw new Error('EMAIL_SEND_INTENT_INVALID');
+      if (draftKey !== undefined && !/^[a-f0-9]{64}$/.test(draftKey))
+        throw new Error('EMAIL_RECEIPT_KEY_INVALID');
       const entry = record(reservation);
       const result = await collection(reservation).updateOne(
         entry,
-        { $set: { state: 'dispatching', ...(sealedIntent !== undefined && { sealedIntent }) } },
+        {
+          $set: {
+            state: 'dispatching',
+            ...(sealedIntent !== undefined && { sealedIntent }),
+            ...(draftKey !== undefined && { draftKey }),
+          },
+        },
         { writeConcern },
       );
       if (result.modifiedCount !== 1) throw new Error('EMAIL_SEND_JOURNAL_CONFLICT');
     },
-    async complete(
-      reservation: PrivateEmailSendReservation,
-      receipt: PrivateEmailSendReceipt,
-    ): Promise<void> {
-      validateReceipt(receipt);
+    async listDraftSent(scope, draftKey) {
+      if (
+        !scope.tenantId ||
+        !scope.userId ||
+        !scope.conversationId ||
+        !scope.mailboxId ||
+        !Number.isSafeInteger(scope.mailboxRevision) ||
+        scope.mailboxRevision < 1 ||
+        !/^[a-f0-9]{64}$/.test(draftKey)
+      )
+        throw new Error('EMAIL_RECEIPT_SCOPE_INVALID');
+      const db = collection(scope);
+      receiptIndexReady ??= db.createIndex(
+        { tenantId: 1, userId: 1, mailboxId: 1, conversationId: 1, draftKey: 1, state: 1 },
+        { name: 'email_draft_receipts' },
+      );
+      try {
+        await receiptIndexReady;
+      } catch (error) {
+        receiptIndexReady = undefined;
+        throw error;
+      }
+      const rows = await db
+        .find(
+          { ...scope, draftKey, state: 'sent', sentCopy: { $exists: true } },
+          { projection: { sentCopy: 1 }, readPreference: 'primary' },
+        )
+        .sort({ _id: 1 })
+        .limit(100)
+        .toArray();
+      return rows.map((row) => privateEmailSentReferenceSchema.parse(row.sentCopy));
+    },
+    async complete(reservation, sentCopy) {
+      const copy = privateEmailSentReferenceSchema.safeParse(sentCopy);
       const entry = record(reservation);
       const result = await collection(reservation).updateOne(
         { ...entry, state: 'dispatching' },
-        { $set: { state: 'sent', receipt: { ...receipt } } },
+        { $set: { state: 'sent', ...(copy.success ? { sentCopy: copy.data } : {}) } },
         { writeConcern },
       );
       if (result.modifiedCount !== 1) throw new Error('EMAIL_SEND_JOURNAL_CONFLICT');
+    },
+    async readSentEvidence(reservation) {
+      const { _id, userId, sessionHash, projectId, conversationId, mailboxRevision, digest } =
+        record(reservation);
+      const stored = await collection(reservation).findOne(
+        {
+          _id,
+          userId,
+          sessionHash,
+          projectId,
+          conversationId,
+          mailboxRevision,
+          digest,
+          state: 'sent',
+        },
+        { readPreference: 'primary', projection: { attemptId: 1, sealedIntent: 1, sentCopy: 1 } },
+      );
+      if (!stored) return null;
+      const copy = privateEmailSentReferenceSchema.safeParse(stored.sentCopy);
+      return {
+        attemptId: stored.attemptId,
+        ...(typeof stored.sealedIntent === 'string' && { sealedIntent: stored.sealedIntent }),
+        ...(copy.success && { sentCopy: copy.data }),
+      };
     },
     async releaseBeforeDispatch(reservation: PrivateEmailSendReservation): Promise<void> {
       const result = await collection(reservation).updateOne(

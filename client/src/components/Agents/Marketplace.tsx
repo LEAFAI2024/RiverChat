@@ -8,7 +8,9 @@ import { useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
 import MarketplaceAdminSettings from './MarketplaceAdminSettings';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { getDefaultChatDestination } from '~/utils/redirect';
 import { SidePanelGroup } from '~/components/SidePanel';
+import { useAuthContext } from '~/hooks/AuthContext';
 import MineFilterToggle from './MineFilterToggle';
 import CategoryTabs from './CategoryTabs';
 import SearchBar from './SearchBar';
@@ -21,6 +23,7 @@ interface AgentMarketplaceProps {
 const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) => {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const { user } = useAuthContext();
   const { category } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const isSmallScreen = useDrawerViewport();
@@ -113,12 +116,18 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
     permission: Permissions.USE,
   });
   useEffect(() => {
-    if (hasAccessToMarketplace) {
+    if (hasAccessToMarketplace || !user) {
       return;
     }
-    const timeoutId = setTimeout(() => navigate('/c/new'), 1000);
+    const timeoutId = setTimeout(
+      () =>
+        navigate(getDefaultChatDestination(user.provider), {
+          state: user.provider === 'leaf' ? { existingMasterOnly: true } : undefined,
+        }),
+      1000,
+    );
     return () => clearTimeout(timeoutId);
-  }, [hasAccessToMarketplace, navigate]);
+  }, [hasAccessToMarketplace, navigate, user]);
 
   if (!hasAccessToMarketplace) {
     return null;

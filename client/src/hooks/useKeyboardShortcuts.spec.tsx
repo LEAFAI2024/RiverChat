@@ -1,5 +1,5 @@
-import { RecoilRoot, useRecoilValue } from 'recoil';
 import { MemoryRouter, useLocation } from 'react-router-dom';
+import { RecoilRoot, useRecoilValue } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, act, cleanup, renderHook, fireEvent, screen } from '@testing-library/react';
 import type { SettingDefinition, TConversation } from 'librechat-data-provider';
@@ -128,7 +128,7 @@ function renderHarness(
   );
 }
 
-it('does not create a new chat through the shortcut for a LEAF account', () => {
+it('routes the LEAF new-chat shortcut to the existing Master entry', () => {
   mockProvider = 'leaf';
   mockNewConversation.mockClear();
   try {

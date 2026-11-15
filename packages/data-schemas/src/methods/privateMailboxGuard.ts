@@ -9,6 +9,12 @@ import { createMailboxWriteFence } from './mailboxWriteFence';
 import { setMailboxAddressClaimState } from './claimState';
 
 type Methods = ReturnType<typeof createPrivateMailboxMethods>;
+type GuardedMethods = Methods & {
+  withReviewFence: <T>(
+    owner: { tenantId: string; userId: string },
+    operation: () => Promise<T>,
+  ) => Promise<T>;
+};
 
 export class PrivateMailboxAddressError extends Error {
   readonly code = 'PRIVATE_MAILBOX_ADDRESS_CONFLICT';
@@ -22,7 +28,7 @@ export function guardPrivateMailboxWrites(
   methods: Methods,
   claims: MailboxAddressClaimMethods,
   withFence: <T>(tenantId: string, operation: () => Promise<T>) => Promise<T>,
-): Methods {
+): GuardedMethods {
   function checkOwner(owner: { tenantId: string; userId: string }): void {
     const context = tenantStorage.getStore();
     if (
@@ -38,6 +44,14 @@ export function guardPrivateMailboxWrites(
   }
   return {
     ...methods,
+    async withReviewFence(owner, operation) {
+      checkOwner(owner);
+      return withFence(owner.tenantId, operation);
+    },
+    async writeReviewMode(owner, mailboxId, mode) {
+      checkOwner(owner);
+      return withFence(owner.tenantId, () => methods.writeReviewMode(owner, mailboxId, mode));
+    },
     async create(owner, input) {
       checkOwner(owner);
       const emailAddress = canonicalizeMailboxAddress(input.emailAddress);
@@ -121,7 +135,7 @@ export function guardPrivateMailboxWrites(
 export function createGuardedPrivateMailboxMethods(
   mongoose: typeof import('mongoose'),
   verifyCredential: Parameters<typeof createPrivateMailboxMethods>[1],
-): Methods {
+): GuardedMethods {
   return guardPrivateMailboxWrites(
     createPrivateMailboxMethods(mongoose, verifyCredential),
     createMailboxAddressClaimMethods(mongoose),

@@ -27,6 +27,13 @@ it('requires separate server read and write credential bindings', () => {
     }).success,
   ).toBe(false);
 });
+it('rejects an upload credential on an individual read grant', () => {
+  expect(
+    configSchema.shape.filex.safeParse({
+      resources: [{ ...resource, identities: [{ ...identity, readGrant: true }] }],
+    }).success,
+  ).toBe(false);
+});
 it('refuses a write credential shared with another employee read binding', () => {
   expect(
     configSchema.shape.filex.safeParse({

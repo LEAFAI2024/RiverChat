@@ -487,6 +487,44 @@ describe('claim-first writes with real synthetic mailbox repositories', () => {
     expect(await tenantStorage.run(context, () => claimModel.countDocuments({ tenantId }))).toBe(1);
   });
 
+  it('serializes review preference updates with the send authorization fence', async () => {
+    const id = new mongoose.Types.ObjectId().toString();
+    const guarded = createGuardedPrivateMailboxMethods(mongoose, async () => true);
+    await tenantStorage.run(context, async () => {
+      await fenceModel.create({ tenantId, state: 'ready' });
+      await privateMailboxes.create(context, {
+        id,
+        emailAddress: 'owner@example.test',
+        authMode: 'password',
+        sealedCredential: 'v1.bm9uY2U.dGFn.Y2lwaGVydGV4dA',
+      });
+      let release = () => {};
+      let acquired = () => {};
+      const entered = new Promise<void>((resolve) => {
+        acquired = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const inFlight = guarded.withReviewFence(context, async () => {
+        acquired();
+        await gate;
+      });
+      await entered;
+      try {
+        await expect(guarded.writeReviewMode(context, id, 'manual_review')).rejects.toThrow(
+          'MAILBOX_WRITE_FENCE_UNAVAILABLE',
+        );
+        expect(await guarded.readReviewMode(context, id)).toBe('risk_policy');
+      } finally {
+        release();
+        await inFlight;
+      }
+      await expect(guarded.writeReviewMode(context, id, 'manual_review')).resolves.toBe(true);
+      expect(await guarded.readReviewMode(context, id)).toBe('manual_review');
+    });
+  });
+
   it('keeps the newly initialized fence blocked when legacy addresses conflict', async () => {
     await tenantStorage.run(context, async () => {
       await companies.createCompanyMailbox(

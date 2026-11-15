@@ -38,6 +38,7 @@ import { createAssignedCompanyLineSender } from './assignedSend';
 import { createWhatsAppSummaryRouter } from './summaryHttp';
 import { createWhatsAppSendProvider } from './sendProvider';
 import { WhatsAppCompanySummaries } from './companySummary';
+import { createWhatsAppReviewRouter } from './reviewHttp';
 import { createWhatsAppUploadRouter } from './uploadHttp';
 import { createOpenAISummaryModel } from './summaryModel';
 import { createWhatsAppMediaRouter } from './mediaHttp';
@@ -229,7 +230,7 @@ export async function captureWhatsAppRuntimeSource({
             userId: binding.riverUserId,
             accountId: binding.accountId,
           },
-          cutoff ? calls.filter((call) => call.timestamp * 1000 >= cutoff.getTime()) : calls,
+          cutoff === null ? calls : calls.filter((call) => call.timestamp * 1000 >= cutoff),
         );
       },
     });
@@ -942,22 +943,23 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         );
       });
       if (privateLines.length === 0) return companyAccounts;
-      const privateAccountIds = new Set(
+      const privateAccountLabels = new Map(
         await Promise.all(
           privateLines.map(async ({ line }) => {
             const accountId = line.phoneIdentity!.evidence.providerAccountReference;
             const binding = await resolveCompanyOrPersonalBinding(owner, accountId);
             if (!binding.privateLine) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
             await store.ensureAccount(binding, await initialMode(binding));
-            return accountId;
+            return [accountId, binding.label] as const;
           }),
         ),
       );
-      const personalAccounts = (await store.accounts(owner)).flatMap((account) =>
-        account.kind === 'personal' && privateAccountIds.has(account.id)
-          ? [{ ...account, assignedToCurrentUser: true as const }]
-          : [],
-      );
+      const personalAccounts = (await store.accounts(owner)).flatMap((account) => {
+        const label = privateAccountLabels.get(account.id);
+        return account.kind === 'personal' && label !== undefined
+          ? [{ ...account, label, assignedToCurrentUser: true as const }]
+          : [];
+      });
       return [...personalAccounts, ...companyAccounts];
     },
     listProviderAccountReferences: (tenantId: string) =>
@@ -1228,6 +1230,13 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       res.status(status).json({ success: false, error_code: code, write_allowed: false });
     }
   });
+  router.use(
+    createWhatsAppReviewRouter({
+      ...options,
+      resolveBinding,
+      resolveOperation: resolveSendOperation,
+    }),
+  );
   if (connections) {
     if (!uploads) throw new FoundationError('WHATSAPP_UPLOAD_CONFIG_INVALID');
     router.use(

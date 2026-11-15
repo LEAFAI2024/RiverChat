@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import type { ToolApprovalDecisionMap, HookCallback } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { ResolvedToolApprovalHook } from '../agents/hitl/hooks';
+import type { WhatsAppSendAction } from '../leaf/whatsapp/inputs';
+import { privateEmailSendInputSchema } from '../leaf/email/sendInput';
 import { whatsappSendActionSchema } from '../leaf/whatsapp/inputs';
 
 const sendTool = 'leaf_company_whatsapp_send';
@@ -32,7 +34,15 @@ export interface ActionApprovalReceipt extends ActionApprovalScope {
   readonly argumentsDigest: string;
   readonly proposedArgumentsDigest: string;
   readonly decision: 'approve' | 'reject' | 'edit';
-  readonly finalArguments?: Readonly<Record<string, unknown>>;
+  readonly finalArguments?: Readonly<WhatsAppSendAction>;
+  readonly emailOriginalText?: Readonly<{
+    to: string[];
+    cc: string[];
+    bcc: string[];
+    subject: string;
+    text: string;
+  }>;
+  readonly emailEditedArguments?: Readonly<Record<string, unknown>>;
   readonly humanEditedText?: boolean;
   readonly claimReference: string;
   readonly recordedAt: string;
@@ -60,15 +70,11 @@ export interface ActionApprovalCallbacks {
   onDenied?: HookCallback<'PermissionDenied'>;
   /** Optional action-specific choices. Omission preserves the WhatsApp defaults. */
   allowedDecisions?: readonly ('approve' | 'reject' | 'edit')[];
-  /** Validate and freeze edited tool arguments for a non-WhatsApp action. */
-  prepareEditedArguments?: (
-    proposedArguments: unknown,
-    updatedInput: unknown,
-  ) => Readonly<Record<string, unknown>>;
 }
 interface Entry {
   callbacks?: ActionApprovalCallbacks;
   toolCallbacks?: Map<string, ActionApprovalCallbacks>;
+  decisionRecorders?: Map<string, ActionApprovalCallbacks['recordDecision']>;
   generation?: Readonly<ActionApprovalGeneration>;
   receipts?: ReadonlyMap<string, ActionApprovalReceipt>;
   fingerprint?: string;
@@ -78,13 +84,19 @@ interface Entry {
 const entries = new WeakMap<object, Entry>();
 
 /** A verified native resume has no new user-message persistence promise. This is not execution authority. */
-export function hasConsumedActionApproval(response: object, userId: string): boolean {
+export function hasConsumedActionApproval(
+  response: object,
+  userId: string,
+  toolName?: string,
+): boolean {
   const current = entries.get(response);
   return (
     current?.failed !== true &&
     current?.generation?.userId === userId &&
     current.receipts != null &&
-    current.receipts.size > 0
+    current.receipts.size > 0 &&
+    (toolName === undefined ||
+      [...current.receipts.values()].some((receipt) => receipt.toolName === toolName))
   );
 }
 
@@ -92,10 +104,11 @@ export function hasConsumedActionApproval(response: object, userId: string): boo
 export function resolveConsumedActionSourceReceipt(
   response: object,
   userId: string,
+  toolCallId?: string,
 ): ActionApprovalReceipt | undefined {
   resolveActionApprovalGeneration(response, userId);
-  const state = entries.get(response);
-  return state?.receipts?.values().next().value;
+  const receipts = entries.get(response)?.receipts;
+  return toolCallId === undefined ? receipts?.values().next().value : receipts?.get(toolCallId);
 }
 const validId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.trim() === value && !value.includes('\0');
@@ -209,10 +222,7 @@ export function bindActionApprovalToolCallbacks(
     toolNames.some((name) => !validId(name) || whatsappActionToolNames.includes(name)) ||
     !callbacks.allowedDecisions ||
     callbacks.allowedDecisions.length === 0 ||
-    callbacks.allowedDecisions.some(
-      (decision) => !['approve', 'reject', 'edit'].includes(decision),
-    ) ||
-    (callbacks.allowedDecisions.includes('edit') && !callbacks.prepareEditedArguments)
+    callbacks.allowedDecisions.some((decision) => !['approve', 'reject', 'edit'].includes(decision))
   ) {
     current.failed = true;
     throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
@@ -226,6 +236,21 @@ export function bindActionApprovalToolCallbacks(
     }
   }
   for (const name of unique) registered.set(name, callbacks);
+}
+
+/** Resume records a consumed decision before initializing the model and its review hooks. */
+export function bindActionApprovalDecisionRecorder(
+  response: object,
+  toolName: string,
+  recorder: ActionApprovalCallbacks['recordDecision'],
+): void {
+  const state = entry(response);
+  const recorders = (state.decisionRecorders ??= new Map());
+  if (state.failed || recorders.has(toolName)) {
+    state.failed = true;
+    throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+  }
+  recorders.set(toolName, recorder);
 }
 /** Merge at both admission and execution seams; endpoint HITL enablement remains the caller's policy. */
 export function mergeActionApprovalHooks(
@@ -300,6 +325,7 @@ export async function bindConsumedActionApprovals(
   const registeredNames = new Set([
     ...whatsappActionToolNames,
     ...((state.toolCallbacks && [...state.toolCallbacks.keys()]) ?? []),
+    ...(state.decisionRecorders?.keys() ?? []),
     privateEmailSendActionToolName,
   ]);
   const requests = payload.action_requests.filter((request) => registeredNames.has(request.name));
@@ -307,7 +333,11 @@ export async function bindConsumedActionApprovals(
   try {
     if (state.failed || state.binding) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
     state.binding = true;
-    if (requests.some((request) => !state.callbacks && !state.toolCallbacks?.has(request.name)))
+    const recorderFor = (name: string) =>
+      state.decisionRecorders?.get(name) ??
+      state.toolCallbacks?.get(name)?.recordDecision ??
+      (whatsappActionToolNames.includes(name) ? state.callbacks?.recordDecision : undefined);
+    if (requests.some((request) => !recorderFor(request.name)))
       throw new ActionApprovalError('ACTION_APPROVAL_RECORDER_REQUIRED');
     if (
       !input.claimWon ||
@@ -376,38 +406,56 @@ export async function bindConsumedActionApprovals(
         throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
       const proposedArgumentsDigest = digestActionApprovalArguments(request.arguments);
       const hasPhoto = request.name === sendTool && request.arguments.imageFileId !== undefined;
-      let finalArguments: Readonly<Record<string, unknown>> | undefined;
+      let finalArguments: Readonly<WhatsAppSendAction> | undefined;
+      let emailOriginalText: ActionApprovalReceipt['emailOriginalText'];
+      let emailEditedArguments: ActionApprovalReceipt['emailEditedArguments'];
       let humanEditedText: boolean | undefined;
       if (decision.type === 'approve' && hasPhoto)
         throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
-      if (decision.type === 'edit') {
-        if (request.name === sendTool) {
-          const photoReviewed =
-            (decision as typeof decision & { photoReviewed?: unknown }).photoReviewed === true;
-          if (hasPhoto && !photoReviewed) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
-          digestActionApprovalArguments(decision.updatedInput);
-          const parsed = whatsappSendActionSchema.safeParse(decision.updatedInput);
-          if (!parsed.success) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
-          const { text: proposedText, ...proposedScope } = request.arguments;
-          const { text: finalText, ...finalScope } = parsed.data;
-          if (
-            typeof proposedText !== 'string' ||
-            digestActionApprovalArguments(proposedScope) !==
-              digestActionApprovalArguments(finalScope)
-          )
-            throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
-          finalArguments = Object.freeze({ ...finalScope, text: finalText });
-          humanEditedText = finalText !== proposedText;
-        } else {
-          const callbacks = state.toolCallbacks?.get(request.name);
-          if (!callbacks?.prepareEditedArguments)
-            throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
-          finalArguments = callbacks.prepareEditedArguments(
-            request.arguments,
-            decision.updatedInput,
-          );
-          digestActionApprovalArguments(finalArguments);
-        }
+      if (decision.type === 'edit' && request.name === privateEmailSendActionToolName) {
+        const updated = decision.updatedInput;
+        if (!updated || typeof updated !== 'object' || Array.isArray(updated))
+          throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        const proposed = privateEmailSendInputSchema.safeParse(request.arguments);
+        const edited = privateEmailSendInputSchema.safeParse(updated);
+        if (!proposed.success || !edited.success)
+          throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        const { to, cc, bcc, subject, text, ...scope } = edited.data;
+        const {
+          to: originalTo,
+          cc: originalCc,
+          bcc: originalBcc,
+          subject: originalSubject,
+          text: originalText,
+          ...originalScope
+        } = proposed.data;
+        if (digestActionApprovalArguments(scope) !== digestActionApprovalArguments(originalScope))
+          throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+        emailOriginalText = Object.freeze({
+          to: originalTo,
+          cc: originalCc,
+          bcc: originalBcc,
+          subject: originalSubject,
+          text: originalText,
+        });
+        emailEditedArguments = Object.freeze({ ...originalScope, to, cc, bcc, subject, text });
+      } else if (decision.type === 'edit') {
+        if (request.name !== sendTool) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        const photoReviewed =
+          (decision as typeof decision & { photoReviewed?: unknown }).photoReviewed === true;
+        if (hasPhoto && !photoReviewed) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        digestActionApprovalArguments(decision.updatedInput);
+        const parsed = whatsappSendActionSchema.safeParse(decision.updatedInput);
+        if (!parsed.success) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        const { text: proposedText, ...proposedScope } = request.arguments;
+        const { text: finalText, ...finalScope } = parsed.data;
+        if (
+          typeof proposedText !== 'string' ||
+          digestActionApprovalArguments(proposedScope) !== digestActionApprovalArguments(finalScope)
+        )
+          throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+        finalArguments = Object.freeze({ ...finalScope, text: finalText });
+        humanEditedText = finalText !== proposedText;
       }
       receipts.set(
         request.tool_call_id,
@@ -423,11 +471,13 @@ export async function bindConsumedActionApprovals(
           actionId: input.pendingAction.actionId,
           toolCallId: request.tool_call_id,
           toolName: request.name,
-          argumentsDigest: finalArguments
-            ? digestActionApprovalArguments(finalArguments)
-            : proposedArgumentsDigest,
+          argumentsDigest:
+            (finalArguments ?? emailEditedArguments)
+              ? digestActionApprovalArguments(finalArguments ?? emailEditedArguments)
+              : proposedArgumentsDigest,
           proposedArgumentsDigest,
           ...(finalArguments ? { finalArguments } : {}),
+          ...(emailEditedArguments ? { emailEditedArguments, emailOriginalText } : {}),
           ...(humanEditedText !== undefined ? { humanEditedText } : {}),
           decision: decision.type,
           claimReference: input.providerExecutionId,
@@ -442,9 +492,9 @@ export async function bindConsumedActionApprovals(
       return;
     }
     for (const receipt of receipts.values()) {
-      const callbacks = state.toolCallbacks?.get(receipt.toolName) ?? state.callbacks;
-      if (!callbacks) throw new ActionApprovalError('ACTION_APPROVAL_RECORDER_REQUIRED');
-      await callbacks.recordDecision(receipt);
+      const recorder = recorderFor(receipt.toolName);
+      if (!recorder) throw new ActionApprovalError('ACTION_APPROVAL_RECORDER_REQUIRED');
+      await recorder(receipt);
     }
     if (state.failed) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
     state.fingerprint = fingerprint;

@@ -718,7 +718,11 @@ export class WhatsAppStore {
         values,
       );
       const row = result.rows[0];
-      if (!row || row.source_account_ref !== input.storePath || row.label !== input.label) {
+      if (
+        !row ||
+        row.source_account_ref !== input.storePath ||
+        (!input.privateLine && row.label !== input.label)
+      ) {
         throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
       }
     });
@@ -1356,14 +1360,20 @@ export class WhatsAppStore {
     };
   }
 
-  async captureCutoff(owner: WhatsAppOwner, id: string, client: PoolClient): Promise<Date | null> {
-    const result = await client.query<{ capture_not_before: Date | null }>(
-      `SELECT capture_not_before FROM leaf_whatsapp.accounts
+  async captureCutoff(owner: WhatsAppOwner, id: string, client: PoolClient): Promise<number | null> {
+    const result = await client.query<{ cutoff_ms: string | null }>(
+      `SELECT ceil(extract(epoch FROM capture_not_before)*1000)::text AS cutoff_ms
+       FROM leaf_whatsapp.accounts
        WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 FOR UPDATE`,
       scopeValues(owner, id),
     );
-    if (!result.rows[0]) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
-    return result.rows[0].capture_not_before;
+    const row = result.rows[0];
+    if (!row) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    if (row.cutoff_ms === null) return null;
+    const cutoff = Number(row.cutoff_ms);
+    if (!Number.isSafeInteger(cutoff) || cutoff <= 0)
+      throw new FoundationError('WHATSAPP_INVALID_SOURCE_BATCH');
+    return cutoff;
   }
 
   async capture(
@@ -1378,11 +1388,12 @@ export class WhatsAppStore {
     await this.transaction(async (client) => {
       if (authorize) await authorize(client);
       const cutoff = await this.captureCutoff(owner, id, client);
-      const messages = cutoff
-        ? source.messages
-            .filter((message) => Date.parse(message.timestamp) >= cutoff.getTime())
-            .map(({ replyText: _replyText, ...message }) => message)
-        : source.messages;
+      const messages =
+        cutoff === null
+          ? source.messages
+          : source.messages
+              .filter((message) => Date.parse(message.timestamp) >= cutoff)
+              .map(({ replyText: _replyText, ...message }) => message);
       await client.query(
         `INSERT INTO leaf_whatsapp.messages AS stored
         (tenant_id,river_user_id,account_id,chat_id,message_id,removed)

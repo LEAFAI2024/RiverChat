@@ -309,7 +309,7 @@ it('previews only a signed version of a search result as text, then returns to t
     expect(post).toHaveBeenNthCalledWith(
       3,
       expect.stringMatching(/\/source-references$/),
-      JSON.stringify({ folder: 'INBOX', uid: '42', uidValidity: '7' }),
+      JSON.stringify({ folder: 'INBOX', uid: '42', uidValidity: '7', mailboxRevision: 1 }),
       expect.objectContaining({
         headers: expect.objectContaining({ 'X-Leaf-Private-Mailbox-Id': mailboxId }),
       }),

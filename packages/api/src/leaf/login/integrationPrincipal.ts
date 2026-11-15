@@ -4,33 +4,35 @@ import type { LeafLoginBridge } from './bridge';
 import { FoundationError } from '../foundation/types';
 import { getLeafRequestSessionId } from './session';
 
-/** Verified business identity; this context must never replace native owner/storage scope. */
+export type LeafRequestPrincipal = {
+  _id?: { toString(): string };
+  provider?: string;
+  tenantId?: string;
+  idOnTheSource?: string;
+};
+
+/** Resolves business identity from the authenticated native user and the live LEAF session.
+ * The bridge constrains the session to its configured business tenant. The returned
+ * context is for service authorization and must never become a native data scope. */
 export function createVerifiedLeafIntegrationContextResolver(
   bridge: Pick<LeafLoginBridge, 'context'>,
-): (request: Request) => Promise<AuthContext> {
+) {
   const validId = (value: unknown): value is string =>
     typeof value === 'string' && value.length > 0 && value.trim() === value;
   const readPrincipal = (request: Request) => {
-    const user = request.user as
-      | {
-          _id?: { toString(): string };
-          provider?: string;
-          tenantId?: string;
-          idOnTheSource?: string;
-        }
-      | undefined;
-    const userId = user?._id?.toString();
+    const user: LeafRequestPrincipal | undefined = request.user;
+    const id = user?._id?.toString();
     if (
-      !validId(userId) ||
+      !validId(id) ||
       user?.provider !== 'leaf' ||
       (user.tenantId !== undefined && !validId(user.tenantId)) ||
       !validId(user.idOnTheSource)
     ) {
       throw new FoundationError('SESSION_INVALID');
     }
-    return { userId, tenantId: user.tenantId, leafUserId: user.idOnTheSource };
+    return { userId: id, tenantId: user.tenantId, leafUserId: user.idOnTheSource };
   };
-  return async (request: Request) => {
+  return async (request: Request): Promise<AuthContext> => {
     const principal = readPrincipal(request);
     const sessionId = getLeafRequestSessionId(request);
     if (!sessionId || !/^[a-f0-9]{64}$/.test(sessionId))

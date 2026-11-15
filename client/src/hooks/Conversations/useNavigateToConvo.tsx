@@ -75,6 +75,7 @@ const currentRoute = () => window.location.pathname + window.location.search;
  * to the row that was clicked and blind to the click that superseded it.
  */
 let navigationGeneration = 0;
+export const captureConversationNavigationEpoch = () => navigationGeneration;
 
 /**
  * Records that the user has asked for a different conversation, so a first
@@ -211,6 +212,7 @@ const useNavigateToConvo = (index = 0) => {
     generation: number,
     selection: symbol,
     attempt: number,
+    replace?: boolean,
   ) => {
     const conversationId = conversation.conversationId;
     if (!conversationId) {
@@ -255,20 +257,21 @@ const useNavigateToConvo = (index = 0) => {
       return;
     }
     applyConversation(record);
-    navigate(`/c/${conversationId}`);
+    navigate(`/c/${conversationId}`, { replace });
   };
 
   const navigateToConvo = (
     conversation?: TConversation | null,
     options?: {
       currentConvoId?: string;
+      replace?: boolean;
     },
   ) => {
     if (!conversation) {
       logger.warn('conversation', 'Conversation not provided to `navigateToConvo`');
       return;
     }
-    const { currentConvoId } = options || {};
+    const { currentConvoId, replace } = options || {};
     logger.log('conversation', 'Navigating to conversation', conversation);
     hasSetConversation.current = true;
     /** Claim this click's place in the order before any await, so a request
@@ -340,7 +343,7 @@ const useNavigateToConvo = (index = 0) => {
       ]);
       queryClient.invalidateQueries([QueryKeys.conversation, convo.conversationId]);
       if (!cachedConvo) {
-        void navigateWithRecord(convo, generation, selection, attempt);
+        void navigateWithRecord(convo, generation, selection, attempt, replace);
         return;
       }
       /** Route and conversation state change together, in the click's own
@@ -351,12 +354,12 @@ const useNavigateToConvo = (index = 0) => {
        * write this navigation makes — what the user sees now is what a send
        * will carry until they change it themselves. */
       applyConversation({ ...cachedConvo, ...convo });
-      navigate(`/c/${convo.conversationId}`);
+      navigate(`/c/${convo.conversationId}`, { replace });
       refreshConversationRecord(convo.conversationId);
     } else {
       setConversation(convo);
       requestChatFocus();
-      navigate(`/c/${convo.conversationId ?? Constants.NEW_CONVO}`);
+      navigate(`/c/${convo.conversationId ?? Constants.NEW_CONVO}`, { replace });
     }
   };
 

@@ -10,6 +10,7 @@ import {
   resolveActionApprovalGeneration,
   resolveActionApprovalForReview,
   bindActionApprovalToolCallbacks,
+  bindActionApprovalDecisionRecorder,
   privateEmailSendActionToolName,
 } from './approval';
 
@@ -91,6 +92,57 @@ test('requires a consumed durable exact claim and records its actual timestamp, 
   await bindConsumedActionApprovals(response, input(), async () => claim());
   expect(recordDecision).toHaveBeenCalledTimes(1);
 });
+test('keeps Email and WhatsApp approvals separate within one batch', async () => {
+  const { response, recordDecision: recordWhatsApp } = setup();
+  const recordEmail = jest.fn(async () => undefined);
+  bindActionApprovalDecisionRecorder(response, privateEmailSendActionToolName, recordEmail);
+  const batch = input();
+  const emailArgs = { to: ['synthetic@example.test'], subject: 'Synthetic', text: 'Hello' };
+  if (batch.pendingAction.payload.type !== 'tool_approval') {
+    throw new Error('Expected a tool approval batch');
+  }
+  batch.pendingAction.payload.action_requests.push({
+    tool_call_id: 'email-call',
+    name: privateEmailSendActionToolName,
+    arguments: emailArgs,
+  });
+  batch.pendingAction.payload.review_configs.push({
+    tool_call_id: 'email-call',
+    action_name: privateEmailSendActionToolName,
+    allowed_decisions: ['approve', 'reject'],
+  });
+  const decisions = { ...batch.decisions, 'email-call': { type: 'approve' as const } };
+  await bindConsumedActionApprovals(response, { ...batch, decisions }, async () => claim());
+
+  expect(recordWhatsApp).toHaveBeenCalledTimes(1);
+  expect(recordEmail).toHaveBeenCalledTimes(1);
+  expect(lookup(response)).toMatchObject({ toolName, toolCallId: 'call-1' });
+  expect(
+    resolveActionApproval(response, {
+      ...scope,
+      toolName: privateEmailSendActionToolName,
+      toolCallId: 'email-call',
+      arguments: emailArgs,
+    }),
+  ).toMatchObject({ toolName: privateEmailSendActionToolName, toolCallId: 'email-call' });
+  expect(() =>
+    resolveActionApproval(response, {
+      ...scope,
+      toolName: privateEmailSendActionToolName,
+      toolCallId: 'call-1',
+      arguments: emailArgs,
+    }),
+  ).toThrow('ACTION_APPROVAL_CONFLICT');
+  expect(() =>
+    resolveActionApproval(response, {
+      ...scope,
+      toolName,
+      toolCallId: 'missing',
+      arguments: args,
+    }),
+  ).toThrow('ACTION_APPROVAL_REQUIRED');
+});
+
 test('no response-local JSON, policy flag, or another response grants authority', () => {
   expect(() => lookup({ locals: { approved: true }, body: { approved: true } })).toThrow(
     'ACTION_APPROVAL_REQUIRED',
@@ -727,12 +779,32 @@ test('native Email approval routes its exact receipt to the Email recorder witho
 });
 
 test('Email resume approval fails closed when its request-bound durable recorder is missing', async () => {
+  const { response, recordDecision: recordWhatsApp } = setup();
   const emailRequest = input();
   if (emailRequest.pendingAction.payload?.type !== 'tool_approval')
     throw new Error('SYNTHETIC_PAYLOAD_INVALID');
   emailRequest.pendingAction.payload.action_requests[0].name = privateEmailSendActionToolName;
   emailRequest.pendingAction.payload.review_configs[0].action_name = privateEmailSendActionToolName;
   await expect(
-    bindConsumedActionApprovals({}, emailRequest, async () => claim()),
+    bindConsumedActionApprovals(response, emailRequest, async () => claim()),
   ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_RECORDER_REQUIRED' });
+  expect(recordWhatsApp).not.toHaveBeenCalled();
+});
+
+test('Email resume can persist its decision before the model installs review hooks', async () => {
+  const { response, recordDecision: recordWhatsApp } = setup();
+  const recordEmail = jest.fn(async () => undefined);
+  bindActionApprovalDecisionRecorder(response, privateEmailSendActionToolName, recordEmail);
+  const emailRequest = input();
+  if (emailRequest.pendingAction.payload.type !== 'tool_approval')
+    throw new Error('SYNTHETIC_PAYLOAD_INVALID');
+  emailRequest.pendingAction.payload.action_requests[0].name = privateEmailSendActionToolName;
+  emailRequest.pendingAction.payload.review_configs[0].action_name = privateEmailSendActionToolName;
+
+  await bindConsumedActionApprovals(response, emailRequest, async () => claim());
+
+  expect(recordEmail).toHaveBeenCalledWith(
+    expect.objectContaining({ toolName: privateEmailSendActionToolName, decision: 'approve' }),
+  );
+  expect(recordWhatsApp).not.toHaveBeenCalled();
 });

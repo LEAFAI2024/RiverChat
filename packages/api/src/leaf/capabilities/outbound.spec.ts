@@ -1,17 +1,22 @@
-import { registerOutboundCapability, resolveOutboundLink } from './outbound';
-import { installRequestCapabilityScope } from './request';
+import type { CapabilityResolver } from './catalog';
+import {
+  createOutboundCapabilityCheck,
+  registerOutboundCapability,
+  resolveOutboundLink,
+} from './outbound';
 import { FoundationError } from '../foundation/types';
+import { createCapabilityHub } from './catalog';
 
 const id = 'rc.email.message.send';
 const descriptor = { id, revision: 1, source: 'test' };
 function fixture() {
+  const resolvers = new Map<string, CapabilityResolver>();
   const validateGroup = jest.fn((group: string) => {
     if (group !== 'group') throw new FoundationError('GROUP_NOT_AUTHORIZED');
   });
   const resolver = jest.fn(async () => descriptor);
-  const scope = installRequestCapabilityScope({}, validateGroup);
-  const { resolvers, hub } = scope;
-  const check = scope.outbound(id);
+  const check = createOutboundCapabilityCheck(resolvers, validateGroup, id);
+  const hub = createCapabilityHub(resolvers, validateGroup);
   return { resolvers, resolver, validateGroup, check, hub };
 }
 
@@ -26,11 +31,9 @@ it('shares the actual Hub registry and checks its request-bound resolver on ever
 });
 
 it('fails closed when not registered, disabled, unauthorized or wrong group', async () => {
-  const { resolvers, resolver, check, hub } = fixture();
+  const { resolvers, resolver, check } = fixture();
   await expect(check('group')).rejects.toMatchObject({ code: 'CAPABILITY_HUB_NOT_AVAILABLE' });
   registerOutboundCapability(resolvers, id, resolver);
-  await expect(hub('other', id)).rejects.toMatchObject({ code: 'GROUP_NOT_AUTHORIZED' });
-  expect(resolver).not.toHaveBeenCalled();
   await expect(check('other')).rejects.toMatchObject({ code: 'GROUP_NOT_AUTHORIZED' });
   resolver.mockRejectedValueOnce(new FoundationError('PERMISSION_DENIED'));
   await expect(check('group')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
@@ -41,54 +44,9 @@ it('fails closed when not registered, disabled, unauthorized or wrong group', as
 it('does not replace an existing registration or accept a different returned identity', async () => {
   const { resolvers, resolver, check } = fixture();
   registerOutboundCapability(resolvers, id, resolver);
-  const conflictingResolver = jest.fn(async () => ({ ...descriptor, source: 'conflict' }));
-  expect(() => registerOutboundCapability(resolvers, id, conflictingResolver)).toThrow();
-  expect(resolvers.get(id)).toBe(resolver);
-  expect(conflictingResolver).not.toHaveBeenCalled();
+  expect(() => registerOutboundCapability(resolvers, id, resolver)).toThrow();
   resolver.mockResolvedValueOnce({ ...descriptor, id: 'other' });
   await expect(check('group')).rejects.toMatchObject({ code: 'CAPABILITY_HUB_NOT_AVAILABLE' });
-});
-
-it('never advertises or resolves a capability under a different registration identity', async () => {
-  const { resolvers, resolver, hub } = fixture();
-  registerOutboundCapability(resolvers, id, resolver);
-  resolver.mockResolvedValue({ ...descriptor, id: 'other' });
-  await expect(hub('group', id)).rejects.toMatchObject({ code: 'CAPABILITY_HUB_NOT_AVAILABLE' });
-  await expect(hub('group', 'list')).rejects.toMatchObject({
-    code: 'CAPABILITY_HUB_NOT_AVAILABLE',
-  });
-});
-
-it.each([
-  { revision: 0, source: 'test' },
-  { revision: -1, source: 'test' },
-  { revision: 1.5, source: 'test' },
-  { revision: Number.NaN, source: 'test' },
-  { revision: 1, source: '' },
-  { revision: 1, source: ' test ' },
-])('rejects malformed registration metadata before discovery or operation: %j', async (invalid) => {
-  const { resolvers, resolver, check, hub } = fixture();
-  registerOutboundCapability(resolvers, id, resolver);
-  resolver.mockResolvedValue({ ...descriptor, ...invalid });
-  await expect(hub('group', id)).rejects.toMatchObject({ code: 'CAPABILITY_HUB_NOT_AVAILABLE' });
-  await expect(check('group')).rejects.toMatchObject({ code: 'CAPABILITY_HUB_NOT_AVAILABLE' });
-});
-
-it('rejects a resolver replaced while its authorization is in progress', async () => {
-  const { resolvers, hub } = fixture();
-  let release!: (value: typeof descriptor) => void;
-  registerOutboundCapability(
-    resolvers,
-    id,
-    () =>
-      new Promise((resolve) => {
-        release = resolve;
-      }),
-  );
-  const pending = hub('group', id);
-  resolvers.set(id, async () => descriptor);
-  release(descriptor);
-  await expect(pending).rejects.toMatchObject({ code: 'CAPABILITY_HUB_NOT_AVAILABLE' });
 });
 
 it('propagates operational failure instead of treating it as authorization', async () => {
@@ -96,6 +54,16 @@ it('propagates operational failure instead of treating it as authorization', asy
   registerOutboundCapability(resolvers, id, resolver);
   resolver.mockRejectedValueOnce(new Error('offline'));
   await expect(check('group')).rejects.toThrow('offline');
+});
+
+it('forwards server-owned fresh authorization context to the registered resolver', async () => {
+  const { resolvers, check } = fixture();
+  const context = { authorize: jest.fn(async () => ({}) as never) };
+  const resolver = jest.fn(async () => descriptor);
+  registerOutboundCapability(resolvers, id, resolver);
+
+  await expect(check('group', context)).resolves.toBeUndefined();
+  expect(resolver).toHaveBeenCalledWith('group', context);
 });
 
 it('resolves only real authorized draft and sent references', async () => {

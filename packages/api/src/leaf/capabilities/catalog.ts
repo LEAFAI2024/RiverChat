@@ -5,15 +5,15 @@ export const workOrderQueryCapabilityId = 'rc.work.work-order.query';
 export const reportGenerationCapabilityId = 'rc.work.report.generate';
 export const whatsappMessageSendCapabilityId = 'rc.whatsapp.message.send';
 
+export interface CapabilityResolutionContext {
+  /** Server-owned fresh authorization for the channel's dispatch boundary. */
+  authorize?: () => Promise<AuthContext>;
+}
+
 export interface CapabilityDescriptor {
   id: string;
   revision: number;
   source: string;
-}
-
-export interface CapabilityResolutionContext {
-  /** The host supplies fresh authorization at the channel dispatch boundary. */
-  authorize?: () => Promise<AuthContext>;
 }
 
 export type CapabilityResolver = (
@@ -27,8 +27,8 @@ export type LeafCapabilityHubPort = (
   CapabilityDescriptor | { capabilities: Pick<CapabilityDescriptor, 'id' | 'revision'>[] }
 >;
 
-/** Resolve the registered capability; callers must authorize again at dispatch. */
-export async function resolveRegisteredCapability(
+/** Resolve against the live request-owned registry; the resolver performs its own authorization. */
+export function resolveRegisteredCapability(
   resolvers: ReadonlyMap<string, CapabilityResolver>,
   groupId: string,
   capabilityId: string,
@@ -36,19 +36,7 @@ export async function resolveRegisteredCapability(
 ): Promise<CapabilityDescriptor> {
   const resolve = resolvers.get(capabilityId);
   if (!resolve) throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
-  const descriptor = await resolve(groupId, context);
-  if (
-    !descriptor ||
-    descriptor.id !== capabilityId ||
-    !Number.isSafeInteger(descriptor.revision) ||
-    descriptor.revision < 1 ||
-    typeof descriptor.source !== 'string' ||
-    !descriptor.source.trim() ||
-    descriptor.source !== descriptor.source.trim() ||
-    resolvers.get(capabilityId) !== resolve
-  )
-    throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
-  return descriptor;
+  return resolve(groupId, context);
 }
 
 export function createCapabilityHub(
@@ -56,24 +44,23 @@ export function createCapabilityHub(
   validateGroup: (groupId: string) => void,
 ): LeafCapabilityHubPort {
   return async (groupId, capabilityId = workOrderQueryCapabilityId) => {
-    validateGroup(groupId);
     if (capabilityId === 'list') {
+      validateGroup(groupId);
       const capabilities: Pick<CapabilityDescriptor, 'id' | 'revision'>[] = [];
       // Scope creation acquires the same per-user lock for these checks.
-      for (const registeredId of resolvers.keys()) {
+      for (const resolve of resolvers.values()) {
         try {
-          const { id, revision } = await resolveRegisteredCapability(
-            resolvers,
-            groupId,
-            registeredId,
-          );
+          const { id, revision } = await resolve(groupId);
           capabilities.push({ id, revision });
         } catch (error) {
           if (
             error instanceof FoundationError &&
             (error.code === 'PERMISSION_DENIED' ||
               error.code === 'LEAF_FEATURE_DENIED' ||
-              error.code === 'WORK_SYSTEM_STORE_UNAVAILABLE')
+              error.code === 'WORK_SYSTEM_STORE_UNAVAILABLE' ||
+              error.code === 'WHATSAPP_ACTION_FORBIDDEN' ||
+              error.code === 'WHATSAPP_ACTION_CONFIGURATION_REQUIRED' ||
+              error.code === 'WHATSAPP_COMPANY_LINES_DISABLED')
           ) {
             continue;
           }

@@ -1,4 +1,4 @@
-import { useId, useContext, useEffect, useMemo } from 'react';
+import { useId, useContext, useEffect, useMemo, useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { Button, TextareaAutosize } from '@librechat/client';
 import {
@@ -18,14 +18,17 @@ import {
   useComposerPresentsApproval,
   whatsappReviewActionFamily,
 } from '~/components/Chat/approval/state';
+import { emailSurfaceKey, isPrivateEmailSendTool } from '~/components/Chat/approval/email';
 import {
   whatsappDraft,
   validWhatsAppDraftText,
   whatsappSurfaceKey,
 } from '~/components/Chat/approval/whatsapp';
+import { WhatsAppDraftSnapshot } from '~/components/Chat/approval/Draft';
 import { useInteractionNavigation } from '~/components/InteractionHost';
 import { boundApprovalLabel } from '~/components/Chat/approval/preview';
 import { useApprovalContext, useResumeSubmit } from './ApprovalContext';
+import EmailReviewButton from '~/components/Chat/approval/EmailReviewButton';
 import WhatsAppMark from '~/components/Chat/approval/Mark';
 import { ChatContext } from '~/Providers/ChatContext';
 import { useLocalize } from '~/hooks';
@@ -101,10 +104,12 @@ export default function ToolApproval({
 }) {
   const localize = useLocalize();
   const isWhatsApp = toolName === 'leaf_company_whatsapp_send';
+  const isEmail = isPrivateEmailSendTool(toolName);
   const draft = useMemo(() => whatsappDraft(toolName, args), [toolName, args]);
   const invalidJsonId = useId();
   const allowAlwaysHintId = useId();
   const { actionId, allowed_decisions: allowedDecisions, description } = approval;
+  const [snapshotOpen, setSnapshotOpen] = useState(false);
   const rememberScope = approval.remember_scope;
   const rememberUnavailable = approval.remember_unavailable;
   const unavailableLabels: Record<NonNullable<typeof rememberUnavailable>, TranslationKeys> = {
@@ -182,7 +187,7 @@ export default function ToolApproval({
    *  resolution (e.g. invalid edit JSON) clears it so submit stays disabled. */
   useEffect(() => {
     // WhatsApp's thread is a callout, never a second decision form.
-    if (isWhatsApp && surface === 'thread') return;
+    if ((isWhatsApp || isEmail) && surface === 'thread') return;
     if (locked) {
       return;
     }
@@ -257,6 +262,7 @@ export default function ToolApproval({
     active,
     draft,
     isWhatsApp,
+    isEmail,
     allowAlways,
     editText,
     responseText,
@@ -294,22 +300,45 @@ export default function ToolApproval({
     return localize('com_ui_submit');
   }, [status, count, localize]);
 
-  if (status === 'submitted') {
+  if (status === 'submitted' && !isWhatsApp) {
     return null;
   }
 
   if (isWhatsApp && surface === 'thread') {
-    const current =
-      pendingAction?.actionId === actionId &&
-      pendingAction.payload.type === 'tool_approval' &&
-      isActionCurrent(actionId);
+    const current = pendingAction?.actionId === actionId && pendingAction.payload.type === 'tool_approval' && isActionCurrent(actionId) && !locked;
     return (
       <div className="my-2 flex flex-wrap items-center gap-2 text-sm" data-testid="tool-approval">
         <WhatsAppMark />
         <span className="text-text-primary">{localize('com_ui_whatsapp_draft_ready')}</span>
-        <Button
-          variant="hyperlink"
-          size="bare"
+        <Button variant="hyperlink" size="bare" disabled={!current && draft == null} onClick={() => {
+          if (current && pendingAction?.payload.type === 'tool_approval') {
+            setOpenedWhatsAppAction(actionId); setPanelOpen(true);
+            navigate(whatsappSurfaceKey(actionId, pendingAction.payload.action_requests));
+          } else if (draft != null) setSnapshotOpen(true);
+        }}>{localize('com_ui_whatsapp_view_draft')}</Button>
+        {snapshotOpen && !current && <WhatsAppDraftSnapshot actionId={actionId} toolCallId={toolCallId} args={args} description={description} onClose={() => setSnapshotOpen(false)} />}
+      </div>
+    );
+  }
+
+  if (isEmail && surface === 'thread') {
+    const current =
+      pendingAction?.actionId === actionId &&
+      pendingAction.payload.type === 'tool_approval' &&
+      pendingAction.payload.action_requests.some(
+        (request) => request.tool_call_id === toolCallId && request.name === toolName,
+      ) &&
+      isActionCurrent(actionId);
+    return (
+      <div
+        className="border-border-light bg-surface-secondary my-2 flex flex-wrap items-center gap-3 rounded-lg border p-4 text-sm"
+        data-testid="tool-approval"
+      >
+        <span className="text-text-primary font-medium">
+          {localize('com_ui_email_draft_ready')}
+        </span>
+        <EmailReviewButton
+          label={localize('com_ui_email_view_draft')}
           disabled={!current || locked}
           onClick={() => {
             if (
@@ -319,15 +348,12 @@ export default function ToolApproval({
               pendingAction.payload.type !== 'tool_approval'
             )
               return;
-            setOpenedWhatsAppAction(actionId);
             setPanelOpen(true);
-            navigate(whatsappSurfaceKey(actionId, pendingAction.payload.action_requests));
+            navigate(emailSurfaceKey(actionId, pendingAction.payload.action_requests));
           }}
-        >
-          {localize('com_ui_whatsapp_view_draft')}
-        </Button>
-        <span className="text-text-primary">
-          {localize(current ? 'com_ui_whatsapp_approval_needed' : 'com_ui_approval_unavailable')}
+        />
+        <span className="text-text-secondary">
+          {localize(current ? 'com_ui_email_awaiting_approval' : 'com_ui_email_review_unavailable')}
         </span>
       </div>
     );

@@ -105,7 +105,22 @@ function PersonalCalendar({ userId }: { userId?: string }) {
       },
     },
   );
-  const busy = save.isLoading || remove.isLoading;
+  const moveEvent = useMutation(
+    ({ event, input }: { event: CalendarEventRecord; input: CalendarInput }) =>
+      dataService.updateCalendarEvent(event.id, event.revision, input),
+    {
+      onSuccess: async () => {
+        await client.invalidateQueries([QueryKeys.calendar, userId]);
+      },
+      onError: async (error) => {
+        await client.invalidateQueries([QueryKeys.calendar, userId]);
+        if (getResponseStatus(error) === 409) {
+          setState((value) => ({ ...value, conflict: true }));
+        }
+      },
+    },
+  );
+  const busy = save.isLoading || remove.isLoading || moveEvent.isLoading;
   const initialEvent = state.editing ?? state.pending;
   const viewLabels = {
     day: 'com_ui_calendar_day',
@@ -138,14 +153,48 @@ function PersonalCalendar({ userId }: { userId?: string }) {
   }));
 
   return (
-    <main className="bg-surface-primary text-text-primary flex h-full min-h-0 flex-col overflow-y-auto p-4 sm:p-6">
-      <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+    <main className="bg-surface-primary text-text-primary flex h-full min-h-0 flex-col overflow-y-auto p-3 sm:p-4">
+      <header className="mb-2 flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
           <OpenSidebar className="md:hidden" testId="calendar-open-sidebar-button" />
-          <h1 className="text-2xl font-semibold">{localize('com_ui_calendar_title')}</h1>
+          <h1 className="text-lg font-semibold">{localize('com_ui_calendar_title')}</h1>
+          <span className="sr-only">{localize('com_ui_calendar_personal_scope')}</span>
         </div>
+        <nav
+          aria-label={localize('com_ui_calendar_navigation')}
+          className="flex flex-wrap items-center gap-1"
+        >
+          <Button size="sm" variant="outline" onClick={() => move(-1)}>
+            {localize('com_ui_calendar_previous')}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setState((value) => ({ ...value, date: new Date() }))}
+          >
+            {localize('com_ui_calendar_today')}
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => move(1)}>
+            {localize('com_ui_calendar_next')}
+          </Button>
+          <span className="px-2 font-medium">
+            {new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(state.date)}
+          </span>
+          {(['day', 'week', 'month'] as const).map((view) => (
+            <Button
+              key={view}
+              size="sm"
+              variant="outline"
+              aria-pressed={state.view === view}
+              onClick={() => setState((value) => ({ ...value, view }))}
+            >
+              {localize(viewLabels[view])}
+            </Button>
+          ))}
+        </nav>
         {canCreate && (
           <Button
+            size="sm"
             disabled={busy}
             onClick={() => {
               save.reset();
@@ -172,39 +221,6 @@ function PersonalCalendar({ userId }: { userId?: string }) {
           </Button>
         )}
       </header>
-      <p className="text-text-secondary mb-3 text-sm">
-        {localize('com_ui_calendar_personal_scope')}
-      </p>
-      <nav
-        aria-label={localize('com_ui_calendar_navigation')}
-        className="mb-4 flex flex-wrap items-center gap-2"
-      >
-        <Button variant="outline" onClick={() => move(-1)}>
-          {localize('com_ui_calendar_previous')}
-        </Button>
-        <Button
-          variant="outline"
-          onClick={() => setState((value) => ({ ...value, date: new Date() }))}
-        >
-          {localize('com_ui_calendar_today')}
-        </Button>
-        <Button variant="outline" onClick={() => move(1)}>
-          {localize('com_ui_calendar_next')}
-        </Button>
-        <span className="px-2 font-medium">
-          {new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(state.date)}
-        </span>
-        {(['day', 'week', 'month'] as const).map((view) => (
-          <Button
-            key={view}
-            variant="outline"
-            aria-pressed={state.view === view}
-            onClick={() => setState((value) => ({ ...value, view }))}
-          >
-            {localize(viewLabels[view])}
-          </Button>
-        ))}
-      </nav>
       {query.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
       {query.isError && (
         <Alert variant="error">
@@ -215,198 +231,257 @@ function PersonalCalendar({ userId }: { userId?: string }) {
         </Alert>
       )}
       {state.conflict && <Alert variant="warning">{localize('com_ui_calendar_conflict')}</Alert>}
-      {query.isSuccess && <CalendarView events={events} date={state.date} view={state.view} />}
-      {query.hasNextPage && (
-        <Button
-          variant="outline"
-          disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}
-        >
-          {localize('com_ui_calendar_more')}
-        </Button>
-      )}
-      {query.isSuccess && events.length === 0 && (
-        <p className="text-text-secondary mt-3">{localize('com_ui_calendar_empty')}</p>
-      )}
-      {query.isSuccess && (canUpdate || canDelete) && records.length > 0 && (
-        <section className="mt-6 space-y-2">
-          <h2 className="font-semibold">{localize('com_ui_calendar_events')}</h2>
-          {records.map((event) => (
-            <div
-              key={event.id}
-              className="border-border-light flex flex-wrap items-center justify-between gap-2 border-b py-2"
-            >
-              <span>
-                {event.title} ·{' '}
-                {new Intl.DateTimeFormat(undefined, {
-                  dateStyle: 'medium',
-                  timeStyle: 'short',
-                }).format(new Date(event.start))}
-              </span>
-              <div className="flex gap-2">
-                {canUpdate && !event.allDay && (
-                  <Button
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => {
-                      save.reset();
-                      setState((value) => ({
-                        ...value,
-                        open: true,
-                        editing: event,
-                        invalid: false,
-                      }));
-                    }}
-                  >
-                    {localize('com_ui_calendar_edit')}
-                  </Button>
-                )}
-                {canDelete && state.deletingId !== event.id && (
-                  <Button
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => {
-                      remove.reset();
-                      setState((value) => ({ ...value, deletingId: event.id }));
-                    }}
-                  >
-                    {localize('com_ui_calendar_delete')}
-                  </Button>
-                )}
-                {canDelete && state.deletingId === event.id && (
-                  <>
-                    <Button variant="outline" disabled={busy} onClick={() => remove.mutate(event)}>
-                      {localize('com_ui_calendar_confirm_delete')}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => setState((value) => ({ ...value, deletingId: undefined }))}
-                    >
-                      {localize('com_ui_calendar_cancel')}
-                    </Button>
-                  </>
-                )}
-              </div>
-            </div>
-          ))}
-        </section>
-      )}
-      {state.open && (
-        <form
-          key={state.editing?.id ?? state.requestId ?? 'new'}
-          className="border-border-light mt-4 space-y-3 rounded-lg border p-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const form = new FormData(event.currentTarget);
-            const title = String(form.get('title') ?? '').trim();
-            const startText = String(form.get('start') ?? '');
-            const endText = String(form.get('end') ?? '');
-            const sameStart = state.editing && startText === localDateTime(state.editing.start);
-            const sameEnd = state.editing && endText === localDateTime(state.editing.end);
-            const start = new Date(sameStart ? state.editing!.start : startText);
-            const end = new Date(sameEnd ? state.editing!.end : endText);
-            if (
-              !title ||
-              !Number.isFinite(start.getTime()) ||
-              !Number.isFinite(end.getTime()) ||
-              start >= end
-            ) {
-              setState((value) => ({ ...value, invalid: true }));
-              return;
-            }
-            setState((value) => ({ ...value, invalid: false }));
-            const input = {
-              title,
-              start: sameStart ? state.editing!.start : start.toISOString(),
-              end: sameEnd ? state.editing!.end : end.toISOString(),
-              timezone:
-                sameStart && sameEnd
-                  ? state.editing!.timezone
-                  : Intl.DateTimeFormat().resolvedOptions().timeZone,
-              allDay: state.editing?.allDay ?? false,
-            };
-            if (!state.editing && !sessionStorage.getItem(pendingKey)) {
-              sessionStorage.setItem(
-                pendingKey,
-                JSON.stringify({ requestId: state.requestId, input }),
-              );
-              setState((value) => ({ ...value, pending: input }));
-            }
-            save.mutate(input);
-          }}
-        >
-          <h2 className="font-semibold">
-            {localize(state.editing ? 'com_ui_calendar_edit' : 'com_ui_calendar_add')}
-          </h2>
-          <Label htmlFor="calendar-title">{localize('com_ui_calendar_event_title')}</Label>
-          <Input
-            id="calendar-title"
-            name="title"
-            required
-            maxLength={256}
-            defaultValue={state.editing?.title ?? state.pending?.title ?? ''}
-          />
-          <Label htmlFor="calendar-start">{localize('com_ui_calendar_start')}</Label>
-          <Input
-            id="calendar-start"
-            name="start"
-            type="datetime-local"
-            required
-            defaultValue={initialEvent ? localDateTime(initialEvent.start) : ''}
-          />
-          <Label htmlFor="calendar-end">{localize('com_ui_calendar_end')}</Label>
-          <Input
-            id="calendar-end"
-            name="end"
-            type="datetime-local"
-            required
-            defaultValue={initialEvent ? localDateTime(initialEvent.end) : ''}
-          />
-          {state.invalid && <Alert variant="error">{localize('com_ui_calendar_invalid')}</Alert>}
-          {state.createConflict && (
-            <Alert variant="warning">{localize('com_ui_calendar_create_conflict')}</Alert>
-          )}
-          {!state.editing && state.pending && save.isError && (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={() => {
-                sessionStorage.removeItem(pendingKey);
-                save.reset();
-                setState((value) => ({
-                  ...value,
-                  pending: undefined,
-                  requestId: crypto.randomUUID(),
-                  createConflict: false,
-                }));
-              }}
-            >
-              {localize('com_ui_calendar_start_different')}
-            </Button>
-          )}
-          {(save.isError || remove.isError) && (
-            <Alert variant="error">{localize('com_ui_calendar_save_failed')}</Alert>
-          )}
-          <div className="flex gap-2">
-            <Button type="submit" disabled={busy}>
-              {localize('com_ui_calendar_save')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={() => setState((value) => ({ ...value, open: false, editing: undefined }))}
-            >
-              {localize('com_ui_calendar_cancel')}
-            </Button>
-          </div>
-        </form>
-      )}
-      {remove.isError && !state.open && (
+      {moveEvent.isError && (
         <Alert variant="error">{localize('com_ui_calendar_save_failed')}</Alert>
       )}
+      <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
+        <div className="min-h-[20rem] min-w-0 flex-1">
+          {query.isSuccess && (
+            <CalendarView
+              events={events}
+              date={state.date}
+              view={state.view}
+              onDateChange={(date) => setState((value) => ({ ...value, date }))}
+              readOnly={!canUpdate || busy}
+              onMoveEvent={(id, change) => {
+                const event = records.find((record) => record.id === String(id));
+                if (!event || !canUpdate || busy) return;
+                const start = change.start ?? new Date(event.start);
+                const end = change.end ?? new Date(event.end);
+                if (
+                  !(start instanceof Date) ||
+                  !(end instanceof Date) ||
+                  !Number.isFinite(start.getTime()) ||
+                  !Number.isFinite(end.getTime()) ||
+                  start >= end
+                )
+                  return;
+                moveEvent.reset();
+                moveEvent.mutate({
+                  event,
+                  input: {
+                    title: event.title,
+                    start: start.toISOString(),
+                    end: end.toISOString(),
+                    timezone: event.timezone,
+                    allDay: change.allDay ?? event.allDay,
+                  },
+                });
+              }}
+              onSelectEvent={(id) => {
+                const event = records.find((record) => record.id === String(id));
+                if (!event || !canUpdate || event.allDay || busy) return;
+                save.reset();
+                setState((value) => ({ ...value, open: true, editing: event, invalid: false }));
+              }}
+            />
+          )}
+        </div>
+        <aside
+          className="min-h-0 overflow-y-auto lg:w-80 lg:shrink-0"
+          aria-label={localize('com_ui_calendar_events')}
+        >
+          {query.hasNextPage && (
+            <Button
+              variant="outline"
+              disabled={query.isFetchingNextPage}
+              onClick={() => void query.fetchNextPage()}
+            >
+              {localize('com_ui_calendar_more')}
+            </Button>
+          )}
+          {query.isSuccess && events.length === 0 && (
+            <p className="text-text-secondary mt-3">{localize('com_ui_calendar_empty')}</p>
+          )}
+          {!state.open && query.isSuccess && (canUpdate || canDelete) && records.length > 0 && (
+            <section className="space-y-2">
+              <h2 className="font-semibold">{localize('com_ui_calendar_events')}</h2>
+              {records.map((event) => (
+                <div
+                  key={event.id}
+                  className="border-border-light flex flex-wrap items-center justify-between gap-2 border-b py-2"
+                >
+                  <span>
+                    {event.title} ·{' '}
+                    {new Intl.DateTimeFormat(undefined, {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    }).format(new Date(event.start))}
+                  </span>
+                  <div className="flex gap-2">
+                    {canUpdate && !event.allDay && (
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => {
+                          save.reset();
+                          setState((value) => ({
+                            ...value,
+                            open: true,
+                            editing: event,
+                            invalid: false,
+                          }));
+                        }}
+                      >
+                        {localize('com_ui_calendar_edit')}
+                      </Button>
+                    )}
+                    {canDelete && state.deletingId !== event.id && (
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => {
+                          remove.reset();
+                          setState((value) => ({ ...value, deletingId: event.id }));
+                        }}
+                      >
+                        {localize('com_ui_calendar_delete')}
+                      </Button>
+                    )}
+                    {canDelete && state.deletingId === event.id && (
+                      <>
+                        <Button
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => remove.mutate(event)}
+                        >
+                          {localize('com_ui_calendar_confirm_delete')}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => setState((value) => ({ ...value, deletingId: undefined }))}
+                        >
+                          {localize('com_ui_calendar_cancel')}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </section>
+          )}
+          {state.open && (
+            <form
+              key={state.editing?.id ?? state.requestId ?? 'new'}
+              className="border-border-light mt-4 space-y-3 rounded-lg border p-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const form = new FormData(event.currentTarget);
+                const title = String(form.get('title') ?? '').trim();
+                const startText = String(form.get('start') ?? '');
+                const endText = String(form.get('end') ?? '');
+                const sameStart = state.editing && startText === localDateTime(state.editing.start);
+                const sameEnd = state.editing && endText === localDateTime(state.editing.end);
+                const start = new Date(sameStart ? state.editing!.start : startText);
+                const end = new Date(sameEnd ? state.editing!.end : endText);
+                if (
+                  !title ||
+                  !Number.isFinite(start.getTime()) ||
+                  !Number.isFinite(end.getTime()) ||
+                  start >= end
+                ) {
+                  setState((value) => ({ ...value, invalid: true }));
+                  return;
+                }
+                setState((value) => ({ ...value, invalid: false }));
+                const input = {
+                  title,
+                  start: sameStart ? state.editing!.start : start.toISOString(),
+                  end: sameEnd ? state.editing!.end : end.toISOString(),
+                  timezone:
+                    sameStart && sameEnd
+                      ? state.editing!.timezone
+                      : Intl.DateTimeFormat().resolvedOptions().timeZone,
+                  allDay: state.editing?.allDay ?? false,
+                };
+                if (!state.editing && !sessionStorage.getItem(pendingKey)) {
+                  sessionStorage.setItem(
+                    pendingKey,
+                    JSON.stringify({ requestId: state.requestId, input }),
+                  );
+                  setState((value) => ({ ...value, pending: input }));
+                }
+                save.mutate(input);
+              }}
+            >
+              <h2 className="font-semibold">
+                {localize(state.editing ? 'com_ui_calendar_edit' : 'com_ui_calendar_add')}
+              </h2>
+              <Label htmlFor="calendar-title">{localize('com_ui_calendar_event_title')}</Label>
+              <Input
+                id="calendar-title"
+                name="title"
+                required
+                maxLength={256}
+                defaultValue={state.editing?.title ?? state.pending?.title ?? ''}
+              />
+              <Label htmlFor="calendar-start">{localize('com_ui_calendar_start')}</Label>
+              <Input
+                id="calendar-start"
+                name="start"
+                type="datetime-local"
+                required
+                defaultValue={initialEvent ? localDateTime(initialEvent.start) : ''}
+              />
+              <Label htmlFor="calendar-end">{localize('com_ui_calendar_end')}</Label>
+              <Input
+                id="calendar-end"
+                name="end"
+                type="datetime-local"
+                required
+                defaultValue={initialEvent ? localDateTime(initialEvent.end) : ''}
+              />
+              {state.invalid && (
+                <Alert variant="error">{localize('com_ui_calendar_invalid')}</Alert>
+              )}
+              {state.createConflict && (
+                <Alert variant="warning">{localize('com_ui_calendar_create_conflict')}</Alert>
+              )}
+              {!state.editing && state.pending && save.isError && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    sessionStorage.removeItem(pendingKey);
+                    save.reset();
+                    setState((value) => ({
+                      ...value,
+                      pending: undefined,
+                      requestId: crypto.randomUUID(),
+                      createConflict: false,
+                    }));
+                  }}
+                >
+                  {localize('com_ui_calendar_start_different')}
+                </Button>
+              )}
+              {(save.isError || remove.isError) && (
+                <Alert variant="error">{localize('com_ui_calendar_save_failed')}</Alert>
+              )}
+              <div className="flex gap-2">
+                <Button type="submit" disabled={busy}>
+                  {localize('com_ui_calendar_save')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    setState((value) => ({ ...value, open: false, editing: undefined }))
+                  }
+                >
+                  {localize('com_ui_calendar_cancel')}
+                </Button>
+              </div>
+            </form>
+          )}
+          {remove.isError && !state.open && (
+            <Alert variant="error">{localize('com_ui_calendar_save_failed')}</Alert>
+          )}
+        </aside>
+      </div>
     </main>
   );
 }

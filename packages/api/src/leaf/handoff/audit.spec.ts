@@ -1,4 +1,4 @@
-import type { AuditLogMethods } from '@librechat/data-schemas';
+import type { HandoffAuditStore } from './audit';
 import {
   createAdministrativeHandoffListAudit,
   createAdministrativeHandoffReadAudit,
@@ -16,8 +16,8 @@ const event = {
 
 function fixture() {
   const recordAuditEntry = jest.fn<
-    ReturnType<AuditLogMethods['recordAuditEntry']>,
-    Parameters<AuditLogMethods['recordAuditEntry']>
+    ReturnType<HandoffAuditStore['recordAuditEntry']>,
+    Parameters<HandoffAuditStore['recordAuditEntry']>
   >();
   const audit = createAdministrativeHandoffReadAudit({ recordAuditEntry });
   return { audit, recordAuditEntry };
@@ -30,7 +30,7 @@ it('writes a tenant-scoped audit event before acknowledging a privileged read', 
     category: 'handoff',
     outcome: 'success',
     tenantId: event.tenantId,
-    actor: { type: 'user', id: event.actorUserId },
+    actor: { type: 'user', id: event.actorUserId, name: event.actorUserId },
     target: { type: 'work_handoff', id: event.handoffId },
     metadata: {
       groupId: event.groupId,
@@ -39,7 +39,7 @@ it('writes a tenant-scoped audit event before acknowledging a privileged read', 
       recipientUserId: event.recipientUserId,
     },
     createdAt: new Date(),
-  } as Awaited<ReturnType<AuditLogMethods['recordAuditEntry']>>);
+  } as Awaited<ReturnType<HandoffAuditStore['recordAuditEntry']>>);
 
   await expect(audit(event)).resolves.toBeUndefined();
   expect(recordAuditEntry).toHaveBeenCalledWith(
@@ -62,8 +62,8 @@ it('writes a tenant-scoped audit event before acknowledging a privileged read', 
 
 it('durably audits even an empty administrative collection page without storing a body', async () => {
   const recordAuditEntry = jest.fn<
-    ReturnType<AuditLogMethods['recordAuditEntry']>,
-    Parameters<AuditLogMethods['recordAuditEntry']>
+    ReturnType<HandoffAuditStore['recordAuditEntry']>,
+    Parameters<HandoffAuditStore['recordAuditEntry']>
   >();
   const audit = createAdministrativeHandoffListAudit({ recordAuditEntry });
   const listEvent = {
@@ -77,11 +77,11 @@ it('durably audits even an empty administrative collection page without storing 
     category: 'handoff',
     outcome: 'success',
     tenantId: event.tenantId,
-    actor: { type: 'user', id: event.actorUserId },
+    actor: { type: 'user', id: event.actorUserId, name: event.actorUserId },
     target: { type: 'work_handoff', name: 'collection' },
     metadata: { resultCount: 0, handoffIds: '' },
     createdAt: new Date(),
-  } as Awaited<ReturnType<AuditLogMethods['recordAuditEntry']>>);
+  } as Awaited<ReturnType<HandoffAuditStore['recordAuditEntry']>>);
   await expect(audit(listEvent)).resolves.toBeUndefined();
   expect(recordAuditEntry).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -102,8 +102,8 @@ it('durably audits even an empty administrative collection page without storing 
 
 it('records the bounded returned handoff IDs for a privileged discovery page', async () => {
   const recordAuditEntry = jest.fn<
-    ReturnType<AuditLogMethods['recordAuditEntry']>,
-    Parameters<AuditLogMethods['recordAuditEntry']>
+    ReturnType<HandoffAuditStore['recordAuditEntry']>,
+    Parameters<HandoffAuditStore['recordAuditEntry']>
   >();
   const audit = createAdministrativeHandoffListAudit({ recordAuditEntry });
   const listEvent = {
@@ -118,11 +118,11 @@ it('records the bounded returned handoff IDs for a privileged discovery page', a
     category: 'handoff',
     outcome: 'success',
     tenantId: event.tenantId,
-    actor: { type: 'user', id: event.actorUserId },
+    actor: { type: 'user', id: event.actorUserId, name: event.actorUserId },
     target: { type: 'work_handoff', name: 'collection' },
     metadata: { groupId: event.groupId, resultCount: 1, handoffIds: event.handoffId },
     createdAt: new Date(),
-  } as Awaited<ReturnType<AuditLogMethods['recordAuditEntry']>>);
+  } as Awaited<ReturnType<HandoffAuditStore['recordAuditEntry']>>);
   await expect(audit(listEvent)).resolves.toBeUndefined();
   expect(recordAuditEntry).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -145,7 +145,7 @@ it('rejects missing, failed, or mismatched audit writes without exposing raw wri
     category: 'handoff',
     outcome: 'success',
     tenantId: 'team-two',
-    actor: { type: 'user', id: event.actorUserId },
+    actor: { type: 'user', id: event.actorUserId, name: event.actorUserId },
     target: { type: 'work_handoff', id: event.handoffId },
     metadata: {
       groupId: event.groupId,
@@ -154,7 +154,7 @@ it('rejects missing, failed, or mismatched audit writes without exposing raw wri
       recipientUserId: event.recipientUserId,
     },
     createdAt: new Date(),
-  } as Awaited<ReturnType<AuditLogMethods['recordAuditEntry']>>);
+  } as Awaited<ReturnType<HandoffAuditStore['recordAuditEntry']>>);
   await expect(audit(event)).rejects.toThrow('WORK_HANDOFF_AUDIT_UNAVAILABLE');
   expect(recordAuditEntry).toHaveBeenCalledTimes(4);
 });
@@ -181,7 +181,7 @@ it.each([
 });
 
 it.each([
-  { actor: { type: 'system', id: event.actorUserId } },
+  { actor: { type: 'system', id: event.actorUserId, name: event.actorUserId } },
   { target: { type: 'other', id: event.handoffId } },
   { outcome: 'denied' },
 ])('rejects a persisted row with wrong identity or outcome: %j', async (mismatch) => {
@@ -191,7 +191,7 @@ it.each([
     category: 'handoff',
     outcome: 'success',
     tenantId: event.tenantId,
-    actor: { type: 'user', id: event.actorUserId },
+    actor: { type: 'user', id: event.actorUserId, name: event.actorUserId },
     target: { type: 'work_handoff', id: event.handoffId },
     metadata: {
       groupId: event.groupId,
@@ -201,6 +201,6 @@ it.each([
     },
     createdAt: new Date(),
     ...mismatch,
-  } as Awaited<ReturnType<AuditLogMethods['recordAuditEntry']>>);
+  } as Awaited<ReturnType<HandoffAuditStore['recordAuditEntry']>>);
   await expect(audit(event)).rejects.toThrow('WORK_HANDOFF_AUDIT_UNAVAILABLE');
 });

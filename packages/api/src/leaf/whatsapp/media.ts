@@ -284,7 +284,11 @@ function mediaSourceKey(binding: WhatsAppBinding, keys: MediaKey[]): MediaKey {
 }
 
 /** local_path is the v0.20.0 MarkMediaDownloaded column; no guessed aliases. */
-export function readWhatsAppMediaRow(binding: WhatsAppBinding, key: MediaKey): MediaRow {
+export function readWhatsAppMediaRow(
+  binding: WhatsAppBinding,
+  key: MediaKey,
+  cutoffSecond: number | null = null,
+): MediaRow {
   const path = canonicalWhatsAppSource(binding);
   let database: DatabaseSync;
   try {
@@ -313,20 +317,28 @@ export function readWhatsAppMediaRow(binding: WhatsAppBinding, key: MediaKey): M
         'local_path',
         'file_sha256',
         'file_length',
+        ...(cutoffSecond === null ? [] : ['ts']),
       ].every((name) => columns.has(name)) ||
       !['chat_jid', 'msg_id'].every((name) => purges.has(name))
     )
       throw new FoundationError('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED');
     const retained = columns.has('payload_purged_at') ? 'AND m.payload_purged_at IS NULL' : '';
+    const timeEvidence = cutoffSecond === null ? '' : ',m.ts';
     const rows = database
       .prepare(
-        `SELECT m.media_type,m.mime_type,m.filename,m.local_path,m.file_sha256,m.file_length FROM messages m
+        `SELECT m.media_type,m.mime_type,m.filename,m.local_path,m.file_sha256,m.file_length${timeEvidence}
+         FROM messages m
          WHERE m.chat_jid=? AND m.msg_id=? AND m.deleted_at IS NULL ${retained}
            AND NOT EXISTS (SELECT 1 FROM message_payload_purges p
              WHERE p.chat_jid=m.chat_jid AND p.msg_id=m.msg_id)`,
       )
       .all(key.chatId, key.messageId);
     if (rows.length !== 1) throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+    if (cutoffSecond !== null) {
+      const timestamp = rows[0].ts;
+      if (typeof timestamp !== 'number' || !Number.isSafeInteger(timestamp) || timestamp < cutoffSecond)
+        throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+    }
     const parsed = sourceRow.safeParse(rows[0]);
     if (!parsed.success) throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
     whatsappMediaMime(parsed.data.mime_type, parsed.data.filename);
@@ -693,8 +705,12 @@ export class WhatsAppMedia {
       canonical_source_ref: string | null;
       message_captured: boolean;
       message_removed: boolean | null;
+      cutoff_second: string | null;
+      message_after_cutoff: boolean | null;
     }>(
       `SELECT a.source_account_ref,a.canonical_source_ref,
+         ceil(extract(epoch FROM a.capture_not_before))::text AS cutoff_second,
+         m.source_timestamp >= a.capture_not_before AS message_after_cutoff,
          m.message_id IS NOT NULL AS message_captured,m.removed AS message_removed
        FROM leaf_whatsapp.accounts a
        LEFT JOIN leaf_whatsapp.messages m
@@ -708,24 +724,32 @@ export class WhatsAppMedia {
       captured.rows.length !== 1 ||
       account?.source_account_ref !== binding.storePath ||
       account?.canonical_source_ref !== canonicalWhatsAppSource(binding) ||
-      (account?.message_captured === true && account.message_removed !== false)
+      (account?.message_captured === true &&
+        (account.message_removed !== false ||
+          (account.cutoff_second !== null && account.message_after_cutoff !== true)))
     )
+      throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+    const cutoffSecond = account.cutoff_second === null ? null : Number(account.cutoff_second);
+    if (cutoffSecond !== null && (!Number.isSafeInteger(cutoffSecond) || cutoffSecond <= 0))
       throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
     const keys = mediaSourceKeys(binding, key);
     if (keys.length > 1) {
-      const alias = await client.query<{ removed: boolean }>(
-        `SELECT removed FROM leaf_whatsapp.messages
-         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND chat_id=$4 AND message_id=$5`,
+      const alias = await client.query<{ removed: boolean; after_cutoff: boolean | null }>(
+        `SELECT m.removed,m.source_timestamp >= a.capture_not_before AS after_cutoff
+         FROM leaf_whatsapp.messages m JOIN leaf_whatsapp.accounts a
+         USING (tenant_id,river_user_id,account_id)
+         WHERE m.tenant_id=$1 AND m.river_user_id=$2 AND m.account_id=$3
+           AND m.chat_id=$4 AND m.message_id=$5`,
         [binding.tenantId, binding.riverUserId, binding.accountId, keys[1].chatId, key.messageId],
       );
-      if (alias.rows.some((item) => item.removed))
+      if (alias.rows.some((item) => item.removed || (cutoffSecond !== null && item.after_cutoff !== true)))
         throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
     }
     const sourceKey = mediaSourceKey(binding, keys);
     if (!allowAlias && sourceKey.chatId !== key.chatId)
       throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
     return {
-      ...readWhatsAppMediaRow(binding, sourceKey),
+      ...readWhatsAppMediaRow(binding, sourceKey, cutoffSecond),
       sourceKey,
       sourceAliases: JSON.stringify(keys.map((item) => item.chatId)),
     };

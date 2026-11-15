@@ -1,28 +1,202 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Pencil } from 'lucide-react';
 import { Button } from '@librechat/client';
+import { ContentTypes } from 'librechat-data-provider';
 import { useSearchParams, Navigate } from 'react-router-dom';
+import type { TMessage } from 'librechat-data-provider';
+import type {
+  OfficeApplyCommand,
+  OfficeSelectionTarget,
+} from '~/components/Chat/Messages/Content/officeAssistant';
+import type { OfficeChatRequest } from '~/hooks/Chat/OfficeChatHost';
+import {
+  captureLeafSession,
+  getLeafSessionState,
+  isLeafSessionCurrent,
+  subscribeLeafSession,
+} from '~/data-provider/Leaf/session';
+import OfficeAssistantPanel from '~/components/Chat/Messages/Content/OfficeAssistantPanel';
 import OnlyOfficeEditor from '~/components/Chat/Messages/Content/OnlyOfficeEditor';
 import { AuthPending, useAuthContext } from '~/hooks/AuthContext';
+import { OfficeChatHost } from '~/hooks/Chat/OfficeChatHost';
+import { useOfficeMaster } from './useOfficeMaster';
 import { useLocalize } from '~/hooks';
+
+function officeReplyText(response: TMessage): string | null {
+  const parts = (response.content ?? []).flatMap((part) => {
+    if (part.type !== ContentTypes.TEXT) return [];
+    if (typeof part.text === 'string') return [part.text];
+    return typeof part.text?.value === 'string' ? [part.text.value] : [];
+  });
+  if (parts.length > 0) return parts.join('');
+  return typeof response.text === 'string' && response.text.length > 0 ? response.text : null;
+}
 
 export default function OnlyOfficeWorkspace() {
   const [params] = useSearchParams();
   const localize = useLocalize();
   const { isAuthenticated, user } = useAuthContext();
   const [mode, setMode] = useState<'view' | 'edit'>('view');
+  const [recoveryState, setRecoveryState] = useState<{
+    identity: string;
+    available: boolean;
+    error?: boolean;
+  } | null>(null);
+  const [officeContextState, setOfficeContextState] = useState<{
+    identity: string;
+    value: string;
+  } | null>(null);
+  const [officeTargetState, setOfficeTargetState] = useState<{
+    identity: string;
+    value: OfficeSelectionTarget | null;
+  } | null>(null);
+  const [saveRegistration, setSaveRegistration] = useState<{
+    identity: string;
+    handler: () => Promise<{ path: string; acknowledge: () => Promise<void> } | void>;
+  } | null>(null);
+  const [applyRegistration, setApplyRegistration] = useState<{
+    identity: string;
+    handler: (command: OfficeApplyCommand) => Promise<boolean>;
+  } | null>(null);
   const fileId = params.get('fileId') ?? '';
   const conversationId = params.get('conversationId') ?? '';
+  const projectId = params.get('projectId') ?? '';
+  const filexPath = params.get('path') ?? '';
+  const resourceId = params.get('resourceId') ?? '';
   const fileName = params.get('fileName') ?? '';
+  const isFilex = params.get('sourceKind') === 'filex';
+  const isLeaf = user?.provider === 'leaf';
+  const userId = user?.id ?? '';
+  const sessionKey = useSyncExternalStore(
+    subscribeLeafSession,
+    () =>
+      isLeaf ? `${getLeafSessionState()}:${captureLeafSession(userId).generation}` : 'external',
+    () => 'external',
+  );
+  const sessionGeneration = captureLeafSession(userId).generation;
+  const chatKey = JSON.stringify([
+    user?.id ?? '',
+    isFilex,
+    projectId,
+    resourceId,
+    filexPath,
+    fileId,
+    conversationId,
+    sessionKey,
+  ]);
+  const sourceKey = JSON.stringify([chatKey, mode]);
+  const chatLifetime = useRef({ key: chatKey, generation: 0 });
+  if (chatLifetime.current.key !== chatKey) {
+    chatLifetime.current = { key: chatKey, generation: chatLifetime.current.generation + 1 };
+  }
+  const chatGeneration = chatLifetime.current.generation;
+  const chatIdentity = JSON.stringify([chatKey, chatGeneration]);
+  const chatIsCurrent = useCallback(
+    () =>
+      chatLifetime.current.generation === chatGeneration &&
+      (!isLeaf || isLeafSessionCurrent({ accountId: userId, generation: sessionGeneration })),
+    [chatGeneration, isLeaf, userId, sessionGeneration],
+  );
+  const sourceLifetime = useRef({ key: sourceKey, generation: 0 });
+  if (sourceLifetime.current.key !== sourceKey) {
+    sourceLifetime.current = { key: sourceKey, generation: sourceLifetime.current.generation + 1 };
+  }
+  const generation = sourceLifetime.current.generation;
+  const sourceIdentity = JSON.stringify([sourceKey, generation]);
+  const sourceIsCurrent = useCallback(
+    () =>
+      sourceLifetime.current.generation === generation &&
+      (!isLeaf || isLeafSessionCurrent({ accountId: userId, generation: sessionGeneration })),
+    [generation, isLeaf, userId, sessionGeneration],
+  );
+  const handleOfficeContextChange = useCallback(
+    (value: string) =>
+      setOfficeContextState((current) =>
+        sourceIsCurrent() ? { identity: sourceIdentity, value } : current,
+      ),
+    [sourceIdentity, sourceIsCurrent],
+  );
+  const handleRecoveryReady = useCallback(
+    (available: boolean) => {
+      setRecoveryState((current) =>
+        sourceIsCurrent() ? { identity: sourceIdentity, available } : current,
+      );
+    },
+    [sourceIdentity, sourceIsCurrent],
+  );
+  const recoveryAvailable = recoveryState?.identity === sourceIdentity && recoveryState.available;
+  const recoveryError = recoveryState?.identity === sourceIdentity && Boolean(recoveryState.error);
+  const handleRecoveryError = useCallback(() => {
+    setRecoveryState((current) =>
+      sourceIsCurrent() ? { identity: sourceIdentity, available: false, error: true } : current,
+    );
+  }, [sourceIdentity, sourceIsCurrent]);
+  const handleOfficeTargetChange = useCallback(
+    (value: OfficeSelectionTarget | null) =>
+      setOfficeTargetState((current) =>
+        sourceIsCurrent() ? { identity: sourceIdentity, value } : current,
+      ),
+    [sourceIdentity, sourceIsCurrent],
+  );
+  const handleApplyHandlerReady = useCallback(
+    (handler: ((command: OfficeApplyCommand) => Promise<boolean>) | null) => {
+      setApplyRegistration((current) => {
+        if (!sourceIsCurrent()) return current;
+        if (handler) return { identity: sourceIdentity, handler };
+        return current?.identity === sourceIdentity ? null : current;
+      });
+    },
+    [sourceIdentity, sourceIsCurrent],
+  );
+  const officeContext =
+    officeContextState?.identity === sourceIdentity ? officeContextState.value : '';
+  const officeTarget =
+    officeTargetState?.identity === sourceIdentity ? officeTargetState.value : null;
+  const applyHandler =
+    applyRegistration?.identity === sourceIdentity ? applyRegistration.handler : null;
+  const handleSaveHandlerReady = useCallback(
+    (
+      handler: (() => Promise<{ path: string; acknowledge: () => Promise<void> } | void>) | null,
+    ) => {
+      setSaveRegistration((current) => {
+        if (!sourceIsCurrent()) return current;
+        if (handler) return { identity: sourceIdentity, handler };
+        return current?.identity === sourceIdentity ? null : current;
+      });
+    },
+    [sourceIdentity, sourceIsCurrent],
+  );
+  const saveHandler =
+    saveRegistration?.identity === sourceIdentity ? saveRegistration.handler : null;
+  const hostEventRef = useRef<((event: Record<string, unknown>) => void) | null>(null);
+  const handleHostEventReady = useCallback(
+    (handler: ((event: Record<string, unknown>) => void) | null) => {
+      hostEventRef.current = handler;
+    },
+    [],
+  );
+  const masterConversationId = useOfficeMaster(
+    projectId,
+    user?.id ?? '',
+    isFilex && isAuthenticated,
+  );
+  const assistantConversationId = isFilex ? (masterConversationId ?? '') : conversationId;
   const validRequest = useMemo(
     () =>
-      fileId.length > 0 &&
-      fileId.length <= 256 &&
-      conversationId.length > 0 &&
-      conversationId.length <= 256 &&
       fileName.length > 0 &&
-      fileName.length <= 255,
-    [conversationId, fileId, fileName],
+      fileName.length <= 255 &&
+      (isFilex
+        ? /^[1-9]\d{0,15}$/.test(projectId) &&
+          filexPath.length > 0 &&
+          filexPath.length <= 2048 &&
+          resourceId.length > 0 &&
+          resourceId.length <= 256 &&
+          (!conversationId || conversationId.length <= 256)
+        : fileId.length > 0 &&
+          fileId.length <= 256 &&
+          conversationId.length > 0 &&
+          conversationId.length <= 256),
+    [conversationId, fileId, fileName, filexPath, isFilex, projectId, resourceId],
   );
 
   if (!isAuthenticated) {
@@ -37,10 +211,12 @@ export default function OnlyOfficeWorkspace() {
       <header className="border-border-light flex h-12 shrink-0 items-center justify-between border-b px-4">
         <span className="text-text-primary text-sm font-semibold tracking-widest">LEAF</span>
         <div className="flex shrink-0 items-center gap-2">
-          {mode === 'view' && (
+          {mode === 'view' && !(isFilex && /\.pdf$/i.test(filexPath)) && (
             <Button
               type="button"
-              onClick={() => setMode('edit')}
+              onClick={() => {
+                setMode('edit');
+              }}
               aria-label={localize('com_ui_onlyoffice_edit')}
             >
               <Pencil className="mr-2 size-4" aria-hidden="true" />
@@ -49,14 +225,118 @@ export default function OnlyOfficeWorkspace() {
           )}
         </div>
       </header>
-      <section className="flex min-h-0 flex-1" aria-label={localize('com_ui_onlyoffice_workspace')}>
+      <section
+        className="relative flex min-h-0 flex-1"
+        aria-label={localize('com_ui_onlyoffice_workspace')}
+      >
         <OnlyOfficeEditor
-          key={`${fileId}:${mode}`}
-          fileId={fileId}
-          conversationId={conversationId}
+          key={sourceIdentity}
+          requestInput={
+            isFilex
+              ? {
+                  sourceKind: 'filex',
+                  projectId,
+                  path: filexPath,
+                  resourceId,
+                  mode,
+                }
+              : { sourceKind: 'attachment', fileId, conversationId, mode }
+          }
+          conversationId={isFilex ? `filex-${projectId}` : conversationId}
           fileName={fileName}
           mode={mode}
+          onOfficeContextChange={handleOfficeContextChange}
+          onOfficeTargetChange={handleOfficeTargetChange}
+          onApplyHandlerReady={handleApplyHandlerReady}
+          onSaveHandlerReady={handleSaveHandlerReady}
+          onRecoveryReady={handleRecoveryReady}
+          onRecoveryError={handleRecoveryError}
         />
+        {isFilex && assistantConversationId ? (
+          <OfficeChatHost
+            key={`${chatIdentity}:${assistantConversationId}`}
+            accountId={userId}
+            groupId={projectId}
+            conversationId={assistantConversationId}
+            isCurrent={chatIsCurrent}
+            onAccepted={(requestId) =>
+              hostEventRef.current?.({
+                type: 'send-result',
+                conversationId: assistantConversationId,
+                requestId,
+                accepted: true,
+              })
+            }
+            onFailure={(requestId) => {
+              hostEventRef.current?.({
+                type: 'send-result',
+                conversationId: assistantConversationId,
+                requestId,
+                accepted: false,
+              });
+              hostEventRef.current?.({
+                type: 'assistant-failure',
+                conversationId: assistantConversationId,
+                requestId,
+              });
+            }}
+            onReply={(requestId: string, response: TMessage) => {
+              const text = officeReplyText(response);
+              if (text === null) {
+                hostEventRef.current?.({
+                  type: 'assistant-failure',
+                  conversationId: assistantConversationId,
+                  requestId,
+                });
+                return;
+              }
+              hostEventRef.current?.({
+                type: 'assistant-reply',
+                conversationId: assistantConversationId,
+                messageId: response.messageId,
+                parentMessageId: requestId,
+                text,
+              });
+            }}
+          >
+            {(view) => (
+              <OfficeAssistantPanel
+                key={`${chatIdentity}:${assistantConversationId}`}
+                conversationId={assistantConversationId}
+                fileName={fileName}
+                context={officeContext}
+                connected={view.status === 'ready'}
+                target={officeTarget}
+                applyReady={Boolean(applyHandler)}
+                onApply={async (command) => (applyHandler ? applyHandler(command) : false)}
+                onSave={saveHandler}
+                recoveryAvailable={recoveryAvailable}
+                recoveryError={recoveryError}
+                editorIdentity={sourceIdentity}
+                submitOffice={(request: OfficeChatRequest) => view.submit(request)}
+                recoverOffice={view.recover}
+                onHostEventReady={handleHostEventReady}
+              />
+            )}
+          </OfficeChatHost>
+        ) : (
+          <OfficeAssistantPanel
+            key={`${chatIdentity}:${assistantConversationId}`}
+            conversationId={assistantConversationId}
+            fileName={fileName}
+            context={officeContext}
+            connected={
+              !isFilex && Boolean(assistantConversationId && assistantConversationId !== 'new')
+            }
+            target={officeTarget}
+            applyReady={Boolean(applyHandler)}
+            onApply={async (command) => (applyHandler ? applyHandler(command) : false)}
+            onSave={saveHandler}
+            recoveryAvailable={recoveryAvailable}
+            recoveryError={recoveryError}
+            editorIdentity={sourceIdentity}
+          />
+        )}
       </section>
     </main>
   );

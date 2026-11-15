@@ -41,7 +41,6 @@ function setup() {
   });
   const deps: FilexDependencies = {
     getConfig: jest.fn().mockResolvedValue(config),
-    withTenantContext: jest.fn(),
     resolvePrincipal: jest.fn().mockResolvedValue({ tenantId: 'tenant', riverUserId: 'employee' }),
     getSecret: jest.fn().mockReturnValue('server-only-credential'),
     getRoleByName: jest.fn().mockResolvedValue({

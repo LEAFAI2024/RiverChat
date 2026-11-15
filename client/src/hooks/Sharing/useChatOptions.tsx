@@ -14,12 +14,20 @@ import {
   usePinConversationMutation,
   useDuplicateConversationMutation,
 } from '~/data-provider';
+import {
+  leaveArchivedChat,
+  captureArchiveSession,
+  isArchiveSessionCurrent,
+  useConversationRouteRevision,
+} from '~/hooks/Conversations/archiveDestination';
 import { findConvoInAllQueries, isTemporaryConversation, hasRealTitle } from '~/utils';
 import DeleteButton from '~/components/Conversations/ConvoOptions/DeleteButton';
 import { useLocalize, useNavigateToConvo, useNewConvo } from '~/hooks';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import useProjectMenuItem from '~/hooks/Chat/useProjectMenuItem';
 import { useChatContext, useLiveAnnouncer } from '~/Providers';
+import { captureConversationNavigationEpoch } from '~/hooks/Conversations/useNavigateToConvo';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { NotificationSeverity } from '~/common';
 import useExportShare from './useExportShare';
 import Rename from '~/components/Chat/Rename';
@@ -57,6 +65,11 @@ export default function useChatOptions({
   readOnly?: boolean;
 }): UseChatOptionsResult {
   const localize = useLocalize();
+  const { user } = useAuthContext();
+  const providerRef = useRef(user?.provider);
+  providerRef.current = user?.provider;
+  const accountRef = useRef(user?.id);
+  accountRef.current = user?.id;
   const navigate = useNavigate();
   const { showToast } = useToastContext();
   const { announcePolite } = useLiveAnnouncer();
@@ -66,6 +79,7 @@ export default function useChatOptions({
   const { config } = useChatSettings();
   const { data: activeJobs } = useActiveJobs();
   const { conversationId: routeConversationId } = useParams();
+  const routeRevision = useConversationRouteRevision(routeConversationId);
   /** A request outlives the click: the route that matters is the one open when it resolves. */
   const openConvoIdRef = useRef(routeConversationId);
   openConvoIdRef.current = routeConversationId;
@@ -178,10 +192,17 @@ export default function useChatOptions({
   });
 
   const toggleArchive = () => {
+    const accountId = user?.id;
+    const session = captureArchiveSession(user?.id, user?.provider);
+    const navigationEpoch = captureConversationNavigationEpoch();
+    const location = window.location.href;
+    const revision = routeRevision.current.revision;
     archiveMutation.mutate(
       { conversationId, isArchived: !isArchived },
       {
         onSuccess: () => {
+          if (!accountId || accountRef.current !== accountId || !isArchiveSessionCurrent(session))
+            return;
           mirrorToOpenChat({ isArchived: !isArchived });
           announcePolite({
             message: localize(isArchived ? 'com_ui_convo_unarchived' : 'com_ui_convo_archived'),
@@ -190,9 +211,14 @@ export default function useChatOptions({
           /** An archived chat leaves the list, so the open one is replaced; a restored one stays.
            *  Another chat opened since the click is left alone. */
           const openConvoId = openConvoIdRef.current;
-          if (!isArchived && (openConvoId === conversationId || openConvoId === 'new')) {
-            newConversation();
-            navigate('/c/new', { replace: true });
+          if (
+            !isArchived &&
+            openConvoId === conversationId &&
+            routeRevision.current.revision === revision &&
+            captureConversationNavigationEpoch() === navigationEpoch &&
+            window.location.href === location
+          ) {
+            leaveArchivedChat(providerRef.current, navigate, newConversation);
           }
         },
         onError: () => showError(isArchived ? 'com_ui_unarchive_error' : 'com_ui_archive_error'),
@@ -235,7 +261,7 @@ export default function useChatOptions({
     {
       label: localize(isArchived ? 'com_ui_unarchive' : 'com_ui_archive'),
       onClick: toggleArchive,
-      show: canOrganize,
+      show: canOrganize && current?.leafFixedAssistant !== true,
       icon: isArchived ? (
         <ArchiveRestore className={iconClass} aria-hidden="true" />
       ) : (
@@ -245,6 +271,7 @@ export default function useChatOptions({
     {
       label: localize('com_ui_delete'),
       onClick: () => setShowDelete(true),
+      show: current?.leafFixedAssistant !== true,
       icon: <Trash className={iconClass} aria-hidden="true" />,
       ariaHasPopup: 'dialog',
       ariaControls: 'delete-conversation-dialog',

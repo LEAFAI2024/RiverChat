@@ -22,6 +22,7 @@ type Dependencies = {
 const receipt = z.strictObject({
   uid: z.number().int().min(1).max(0xffffffff),
   uidValidity: z.number().int().min(1).max(0xffffffff),
+  folder: z.string().min(1).max(1024).optional(),
 });
 const reservationSchema = z.object({
   operationId: z.string().uuid(),
@@ -139,6 +140,7 @@ export function createRoundcubeDraftTransport(deps: Dependencies) {
         'content-type': 'application/json',
         'x-roundcube-request': token.data.token,
         'x-riverchat-draft-grant': grant,
+        'x-riverchat-draft-receipt': 'folder-v1',
         cookie,
       },
       body: JSON.stringify({
@@ -170,7 +172,7 @@ export function createRoundcubeDraftTransport(deps: Dependencies) {
       throw new Error('EMAIL_DRAFT_OUTCOME_UNCERTAIN');
     }
     const setCookies = cookies(response);
-    const body = await readBoundedUtf8(response, 512, 'EMAIL_DRAFT_OUTCOME_UNCERTAIN');
+    const body = await readBoundedUtf8(response, 8192, 'EMAIL_DRAFT_OUTCOME_UNCERTAIN');
     const parsed = receipt.safeParse(JSON.parse(body));
     if (!parsed.success) throw new Error('EMAIL_DRAFT_OUTCOME_UNCERTAIN');
     return { value: parsed.data, setCookies };

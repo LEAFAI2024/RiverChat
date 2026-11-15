@@ -19,6 +19,7 @@ const privateMailboxSchema: Schema<IPrivateMailboxDocument> = new Schema<IPrivat
     signInTicketExpiresAt: { type: Date, select: false },
     active: { type: Boolean, required: true },
     revision: { type: Number, required: true, min: 1 },
+    aiReviewMode: { type: String, enum: ['risk_policy', 'manual_review'] },
   },
   { timestamps: true, minimize: false },
 );

@@ -3,6 +3,10 @@ import { readTwoFactorSetupToken } from 'librechat-data-provider';
 export const REDIRECT_PARAM = 'redirect_to';
 export const SESSION_KEY = 'post_login_redirect_to';
 
+export function getDefaultChatDestination(provider?: string): string {
+  return provider === 'leaf' ? '/assistant' : '/c/new';
+}
+
 /** Matches `/login` as a full path segment, with optional basename prefix (e.g. `/librechat/login/2fa`) */
 const LOGIN_PATH_RE = /(?:^|\/)login(?:\/|$)/;
 
