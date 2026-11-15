@@ -184,12 +184,8 @@ export const router = createBrowserRouter(
                   element: <Workspace />,
                 },
                 {
-                  path: 'c/new',
-                  element: <MasterNewChatRoute />,
-                },
-                {
                   path: 'c/:conversationId',
-                  element: <ChatRoute />,
+                  element: <MasterNewChatRoute />,
                 },
                 {
                   path: 'email',

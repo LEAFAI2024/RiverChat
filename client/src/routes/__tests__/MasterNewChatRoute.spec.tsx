@@ -1,4 +1,4 @@
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import MasterNewChatRoute from '../MasterNewChatRoute';
@@ -22,12 +22,14 @@ jest.mock('@librechat/client', () => ({
 jest.mock('../ChatRoute', () => ({
   __esModule: true,
   default: () => {
-    const { useLocation } = jest.requireActual('react-router-dom');
+    const { useLocation, useParams } = jest.requireActual('react-router-dom');
     const location = useLocation();
+    const { conversationId } = useParams();
     return (
       <div
         data-testid="chat-route"
         data-path={location.pathname}
+        data-conversation-id={conversationId}
         data-search={location.search}
         data-hash={location.hash}
       />
@@ -38,7 +40,9 @@ jest.mock('../ChatRoute', () => ({
 function renderRoute(entry: string) {
   return render(
     <MemoryRouter initialEntries={[entry]}>
-      <MasterNewChatRoute />
+      <Routes>
+        <Route path="/c/:conversationId" element={<MasterNewChatRoute />} />
+      </Routes>
     </MemoryRouter>,
   );
 }
@@ -54,6 +58,7 @@ it('routes ordinary Leaf new chats to Master and preserves context parameters an
 
   const chatRoute = screen.getByTestId('chat-route');
   expect(chatRoute).toHaveAttribute('data-path', '/c/new');
+  expect(chatRoute).toHaveAttribute('data-conversation-id', 'new');
   expect(chatRoute).toHaveAttribute('data-hash', '#anchor');
   const params = new URLSearchParams(chatRoute.getAttribute('data-search') ?? '');
   expect(params.get('endpoint')).toBe('agents');
@@ -71,8 +76,18 @@ it('keeps an explicitly selected marketplace agent', () => {
   renderRoute(`/c/new${search}#marketplace`);
 
   const chatRoute = screen.getByTestId('chat-route');
+  expect(chatRoute).toHaveAttribute('data-conversation-id', 'new');
   expect(chatRoute).toHaveAttribute('data-search', search);
   expect(chatRoute).toHaveAttribute('data-hash', '#marketplace');
+});
+
+it('preserves existing conversation route parameters without redirecting', () => {
+  const search = '?endpoint=agents&agent_id=staff-agent';
+  renderRoute(`/c/conversation-123${search}`);
+
+  const chatRoute = screen.getByTestId('chat-route');
+  expect(chatRoute).toHaveAttribute('data-conversation-id', 'conversation-123');
+  expect(chatRoute).toHaveAttribute('data-search', search);
 });
 
 it('leaves non-Leaf new-chat behavior unchanged', () => {

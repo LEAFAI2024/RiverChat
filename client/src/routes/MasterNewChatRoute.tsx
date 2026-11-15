@@ -1,6 +1,6 @@
 import { Button } from '@librechat/client';
-import { EModelEndpoint } from 'librechat-data-provider';
-import { Navigate, useLocation } from 'react-router-dom';
+import { Constants, EModelEndpoint } from 'librechat-data-provider';
+import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { useLocalize } from '~/hooks';
 import ChatRoute from './ChatRoute';
@@ -10,9 +10,11 @@ const preservedParams = ['prompt', 'q', 'submit', 'projectId'] as const;
 export default function MasterNewChatRoute() {
   const lifecycle = useOptionalLeafLifecycle();
   const location = useLocation();
+  const { conversationId = '' } = useParams();
   const localize = useLocalize();
   const params = new URLSearchParams(location.search);
 
+  if (conversationId !== Constants.NEW_CONVO) return <ChatRoute />;
   if (params.get('endpoint') === EModelEndpoint.agents && params.get('agent_id')?.trim()) {
     return <ChatRoute />;
   }
