@@ -21,7 +21,7 @@ jest.mock('@librechat/client', () => ({
 }));
 jest.mock('../ChatRoute', () => ({
   __esModule: true,
-  default: () => {
+  default: ({ defaultAgentId }: { defaultAgentId?: string }) => {
     const { useLocation, useParams } = jest.requireActual('react-router-dom');
     const location = useLocation();
     const { conversationId } = useParams();
@@ -30,6 +30,7 @@ jest.mock('../ChatRoute', () => ({
         data-testid="chat-route"
         data-path={location.pathname}
         data-conversation-id={conversationId}
+        data-default-agent-id={defaultAgentId}
         data-search={location.search}
         data-hash={location.hash}
       />
@@ -53,13 +54,28 @@ beforeEach(() => {
   mockRefetch.mockReset();
 });
 
-it('routes ordinary Leaf new chats to Master and preserves context parameters and hash', () => {
-  renderRoute('/c/new?endpoint=chatgpt&model=gpt-test&prompt=hello+world&q=one&q=two&submit=true&projectId=p1#anchor');
+it('passes the configured Master directly when the new-chat URL has no selection', () => {
+  renderRoute('/c/new?prompt=hello+world&q=one&q=two&submit=true&projectId=p1#anchor');
 
   const chatRoute = screen.getByTestId('chat-route');
   expect(chatRoute).toHaveAttribute('data-path', '/c/new');
   expect(chatRoute).toHaveAttribute('data-conversation-id', 'new');
+  expect(chatRoute).toHaveAttribute('data-default-agent-id', 'master-agent');
   expect(chatRoute).toHaveAttribute('data-hash', '#anchor');
+  expect(chatRoute).toHaveAttribute(
+    'data-search',
+    '?prompt=hello+world&q=one&q=two&submit=true&projectId=p1',
+  );
+});
+
+it('normalizes an old provider selection to Master and preserves URL context', () => {
+  renderRoute(
+    '/c/new?endpoint=chatgpt&model=gpt-test&prompt=hello+world&q=one&q=two&submit=true&projectId=p1#anchor',
+  );
+
+  const chatRoute = screen.getByTestId('chat-route');
+  expect(chatRoute).not.toHaveAttribute('data-default-agent-id');
+  expect(chatRoute).toHaveAttribute('data-search');
   const params = new URLSearchParams(chatRoute.getAttribute('data-search') ?? '');
   expect(params.get('endpoint')).toBe('agents');
   expect(params.get('agent_id')).toBe('master-agent');
@@ -68,6 +84,7 @@ it('routes ordinary Leaf new chats to Master and preserves context parameters an
   expect(params.get('submit')).toBe('true');
   expect(params.get('projectId')).toBe('p1');
   expect(params.has('model')).toBe(false);
+  expect(chatRoute).toHaveAttribute('data-hash', '#anchor');
 });
 
 it('keeps an explicitly selected marketplace agent', () => {
@@ -77,6 +94,7 @@ it('keeps an explicitly selected marketplace agent', () => {
 
   const chatRoute = screen.getByTestId('chat-route');
   expect(chatRoute).toHaveAttribute('data-conversation-id', 'new');
+  expect(chatRoute).not.toHaveAttribute('data-default-agent-id');
   expect(chatRoute).toHaveAttribute('data-search', search);
   expect(chatRoute).toHaveAttribute('data-hash', '#marketplace');
 });

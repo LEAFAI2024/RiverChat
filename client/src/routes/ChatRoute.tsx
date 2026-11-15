@@ -56,7 +56,7 @@ import store from '~/store';
 const isValidChatProjectId = (projectId: string | null): projectId is string =>
   projectId != null && /^[a-f\d]{24}$/i.test(projectId);
 
-export default function ChatRoute() {
+export default function ChatRoute({ defaultAgentId }: { defaultAgentId?: string } = {}) {
   const dataRouter = useContext(UNSAFE_DataRouterContext)?.router;
   const location = useLocation();
   const routeIsCurrent = !dataRouter || dataRouter.state.location.pathname === location.pathname;
@@ -255,11 +255,22 @@ export default function ChatRoute() {
     }
 
     const queryParams: Record<string, string> = {};
+    const masterAgentId = isNewConvo ? defaultAgentId?.trim() : undefined;
     searchParams.forEach((value, key) => {
-      if (key !== 'prompt' && key !== 'q' && key !== 'submit' && key !== 'projectId') {
+      if (
+        !masterAgentId &&
+        key !== 'prompt' &&
+        key !== 'q' &&
+        key !== 'submit' &&
+        key !== 'projectId'
+      ) {
         queryParams[key] = value;
       }
     });
+    if (masterAgentId) {
+      queryParams.endpoint = EModelEndpoint.agents;
+      queryParams.agent_id = masterAgentId;
+    }
     const querySettings = processValidSettings(queryParams);
 
     const notFoundConvo =
@@ -411,6 +422,7 @@ export default function ChatRoute() {
     conversation?.chatProjectId,
     conversation?.conversationId,
     conversationId,
+    defaultAgentId,
   ]);
 
   const conversationFailed = initialConvoQuery.isError && !isNotFoundError(initialConvoQuery.error);

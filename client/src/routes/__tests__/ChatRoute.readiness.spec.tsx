@@ -197,9 +197,10 @@ jest.mock('~/utils', () => ({
   beginMessagesReplyFetch: jest.requireActual('~/utils/convos').beginMessagesReplyFetch,
   completeMessagesReplyFetch: jest.requireActual('~/utils/convos').completeMessagesReplyFetch,
   findConvoInAllQueries: jest.requireActual('~/utils/convos').findConvoInAllQueries,
+  mergeQuerySettingsWithSpec: jest.requireActual('~/utils/endpoints').mergeQuerySettingsWithSpec,
   defaultSpecAwaitsAgents: () => mockAwaitAgents,
   hasModelSelection: () => false,
-  processValidSettings: () => ({}),
+  processValidSettings: jest.requireActual('~/utils/createChatSearchParams').processValidSettings,
   getDefaultModelSpec: () => undefined,
   isNotFoundError: () => false,
   isTemporaryConversation: () => false,
@@ -271,6 +272,7 @@ function setup(
   selectable = false,
   messages?: TMessage[],
   dataRouter = true,
+  defaultAgentId?: string,
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -290,7 +292,10 @@ function setup(
           <SetConvoProvider>
             {selectable && <SelectionControls />}
             <Routes>
-              <Route path="/c/:conversationId" element={<ChatRoute />} />
+              <Route
+                path="/c/:conversationId"
+                element={<ChatRoute defaultAgentId={defaultAgentId} />}
+              />
               <Route path="/tasks" element={<div data-testid="tasks" />} />
             </Routes>
           </SetConvoProvider>
@@ -311,7 +316,10 @@ function setup(
               <SetConvoProvider>
                 {selectable && <SelectionControls />}
                 <Routes>
-                  <Route path="/c/:conversationId" element={<ChatRoute />} />
+                  <Route
+                    path="/c/:conversationId"
+                    element={<ChatRoute defaultAgentId={defaultAgentId} />}
+                  />
                   <Route path="/tasks" element={<div data-testid="tasks" />} />
                 </Routes>
               </SetConvoProvider>
@@ -542,6 +550,30 @@ describe('ChatRoute required-read readiness', () => {
       }
     },
   );
+  test('initializes an ordinary new chat with the configured Master agent', async () => {
+    const { client, view } = setup(
+      undefined,
+      '/c/new',
+      false,
+      undefined,
+      true,
+      'master-agent',
+    );
+    try {
+      await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
+      expect(mockNewConversation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          preset: expect.objectContaining({
+            endpoint: EModelEndpoint.agents,
+            agent_id: 'master-agent',
+          }),
+        }),
+      );
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
   test('acquires exact-route messages before roles/models settle without a second read when ChatView mounts', async () => {
     let completeRole!: (value: TRole) => void;
     let completeModels!: (value: TModelsConfig) => void;

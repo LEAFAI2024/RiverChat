@@ -6,6 +6,7 @@ import { useLocalize } from '~/hooks';
 import ChatRoute from './ChatRoute';
 
 const preservedParams = ['prompt', 'q', 'submit', 'projectId'] as const;
+const preservedParamSet = new Set<string>(preservedParams);
 
 export default function MasterNewChatRoute() {
   const lifecycle = useOptionalLeafLifecycle();
@@ -34,6 +35,9 @@ export default function MasterNewChatRoute() {
       </div>
     );
   }
+
+  const hasExistingSelection = Array.from(params.keys()).some((key) => !preservedParamSet.has(key));
+  if (!hasExistingSelection) return <ChatRoute defaultAgentId={masterAgentId} />;
 
   const masterParams = new URLSearchParams();
   for (const key of preservedParams) {
