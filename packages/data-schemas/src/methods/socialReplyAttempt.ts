@@ -205,6 +205,41 @@ export function createSocialReplyAttemptMethods(
         throw new Error('SOCIAL_REPLY_PARENT_UNAVAILABLE');
       return current.receiveParentMessageId;
     },
+    /** Release a pinned parent when no continuation was dispatched because the chat was busy. */
+    async clearReceiveParent(
+      raw: SocialReplyKey & { messageId: string; parentMessageId: string },
+    ): Promise<boolean> {
+      const input = z
+        .object({
+          tenantId: id,
+          ownerUserId: id,
+          deliveryId: id,
+          messageId: id,
+          parentMessageId: id,
+        })
+        .strict()
+        .parse(raw);
+      const key = keySchema.parse({
+        tenantId: input.tenantId,
+        ownerUserId: input.ownerUserId,
+        deliveryId: input.deliveryId,
+      });
+      await check(key);
+      const result = await model()
+        .updateOne(
+          {
+            ...key,
+            state: 'accepted',
+            messageId: input.messageId,
+            route: { $exists: true },
+            receiveParentMessageId: input.parentMessageId,
+          },
+          { $unset: { receiveParentMessageId: 1 } },
+          { writeConcern: { w: 'majority', j: true } },
+        )
+        .exec();
+      return result.modifiedCount === 1;
+    },
     async get(raw: SocialReplyKey): Promise<SocialReplyAttempt | null> {
       const key = keySchema.parse(raw);
       await check(key);

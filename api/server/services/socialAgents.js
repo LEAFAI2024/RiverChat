@@ -657,7 +657,33 @@ async function issueDirectAgentReceipt(selector, pointer, kind, loadEvidence) {
   });
 }
 
+async function isSocialContinuationTargetBusy(conversationId) {
+  const job = await GenerationJobManager.getJob(conversationId);
+  return Boolean(
+    job &&
+      (job.status === 'running' ||
+        job.status === 'requires_action' ||
+        job.metadata?.terminalPersistencePending),
+  );
+}
+
+const socialContinuationInFlight = new Map();
+
 async function enqueueSocialChatContinuation(selector, message, source, executionId) {
+  // The receiver and the guarded HTTP route can process the same pointer concurrently.
+  const key = JSON.stringify([selector.tenantId, selector.agentId, message.id]);
+  const active = socialContinuationInFlight.get(key);
+  if (active) return active;
+  const processing = enqueueSocialChatContinuationOnce(selector, message, source, executionId);
+  socialContinuationInFlight.set(key, processing);
+  try {
+    return await processing;
+  } finally {
+    if (socialContinuationInFlight.get(key) === processing) socialContinuationInFlight.delete(key);
+  }
+}
+
+async function enqueueSocialChatContinuationOnce(selector, message, source, executionId) {
   const responseMessageId = executionId.slice('rc-chat:'.length);
   const findRoute = () =>
     scoped(null, selector.tenantId, () =>
@@ -739,6 +765,12 @@ async function enqueueSocialChatContinuation(selector, message, source, executio
   );
   let parentMessageId = attempt.receiveParentMessageId;
   if (!parentMessageId) {
+    if (await isSocialContinuationTargetBusy(route.targetConversationId))
+      return {
+        message,
+        deliveryId: attempt.deliveryId,
+        status: 'pending',
+      };
     const observedHead = await readSocialConversationHead(
       attempt.ownerUserId,
       attempt.tenantId,
@@ -812,18 +844,20 @@ async function enqueueSocialChatContinuation(selector, message, source, executio
       ...receipts,
     };
   }
-  const job = await GenerationJobManager.getJob(route.targetConversationId);
-  if (
-    job &&
-    (job.status === 'running' ||
-      job.status === 'requires_action' ||
-      job.metadata?.terminalPersistencePending)
-  )
+  if (await isSocialContinuationTargetBusy(route.targetConversationId)) {
+    await scoped(attempt.ownerUserId, attempt.tenantId, () =>
+      pinMethods.clearReceiveParent({
+        ...key,
+        messageId: message.id,
+        parentMessageId,
+      }),
+    );
     return {
       message,
       deliveryId: attempt.deliveryId,
       status: 'pending',
     };
+  }
   if (
     (await readSocialConversationHead(
       attempt.ownerUserId,

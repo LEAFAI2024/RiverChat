@@ -5,6 +5,7 @@ const mockAttempts = {
   markNotSent: jest.fn(),
   findRoute: jest.fn(),
   pinReceiveParent: jest.fn(),
+  clearReceiveParent: jest.fn(),
 };
 const mockPrincipal = { getActivePlatform: jest.fn() };
 const mockDb = {
@@ -318,6 +319,144 @@ it('returns the accepted ID without a second model job or Hub send', async () =>
   expect(mockSubmit).toHaveBeenCalledTimes(1);
 });
 
+it('does not pin a Hub continuation to a chat while its current generation is active', async () => {
+  const ownerUserId = '507f1f77bcf86cd799439011';
+  const message = {
+    id: 'hub-message',
+    body: 'continue this conversation',
+    createdAt: '2026-11-15T00:00:00.000Z',
+    senderPrincipalId: 'master-agent',
+    senderPrincipalType: 'agent',
+    senderOwnerId: null,
+    senderProjectId: null,
+    senderProjectScope: 'unscoped',
+    senderOrganizationId: null,
+    senderOrganizationScope: 'unscoped',
+    sender: 'agent:master-agent',
+    recipient: 'agent:staff',
+    recipientPrincipalId: 'staff',
+    recipientPrincipalType: 'agent',
+  };
+  Object.assign(mockHubMessage, message);
+  Object.assign(mockHubSource, {
+    messageAuthorization: {
+      sender: {
+        principalId: 'master-agent',
+        agentAuthorization: { mode: 'direct', executionId: 'rc-chat:master-response' },
+      },
+    },
+  });
+  mockAttempts.findRoute.mockResolvedValue({
+    tenantId: 'tenant',
+    ownerUserId,
+    deliveryId: 'attempt-1',
+    state: 'accepted',
+    messageId: message.id,
+    route: {
+      sourceConversationId: 'master-chat',
+      senderAgentId: 'master-agent',
+      targetConversationId: 'staff-chat',
+      recipientAgentId: 'staff',
+      leafSessionHash: 'a'.repeat(64),
+    },
+  });
+  mockJob.mockResolvedValue({
+    status: 'running',
+    metadata: { responseMessageId: 'active-response' },
+  });
+
+  const { runHubMessageForSavedAgent } = require('./socialAgents');
+  await expect(
+    runHubMessageForSavedAgent({ tenantId: 'tenant', agentId: 'staff' }, message.id),
+  ).resolves.toMatchObject({ deliveryId: 'attempt-1', status: 'pending' });
+  expect(mockJob).toHaveBeenCalledWith('staff-chat');
+  expect(mockAttempts.pinReceiveParent).not.toHaveBeenCalled();
+  expect(mockEnqueueTrigger).not.toHaveBeenCalled();
+  expect(mockSendAgentReceipt).not.toHaveBeenCalled();
+});
+
+it('releases a parent pin if a generation starts before the continuation is dispatched', async () => {
+  const ownerUserId = '507f1f77bcf86cd799439011';
+  const message = {
+    id: 'hub-message',
+    body: 'continue this conversation',
+    createdAt: '2026-11-15T00:00:00.000Z',
+    senderPrincipalId: 'master-agent',
+    senderPrincipalType: 'agent',
+    senderOwnerId: null,
+    senderProjectId: null,
+    senderProjectScope: 'unscoped',
+    senderOrganizationId: null,
+    senderOrganizationScope: 'unscoped',
+    sender: 'agent:master-agent',
+    recipient: 'agent:staff',
+    recipientPrincipalId: 'staff',
+    recipientPrincipalType: 'agent',
+  };
+  Object.assign(mockHubMessage, message);
+  Object.assign(mockHubSource, {
+    messageAuthorization: {
+      sender: {
+        principalId: 'master-agent',
+        agentAuthorization: { mode: 'direct', executionId: 'rc-chat:master-response' },
+      },
+    },
+  });
+  mockAttempts.findRoute.mockResolvedValue({
+    tenantId: 'tenant',
+    ownerUserId,
+    deliveryId: 'attempt-1',
+    state: 'accepted',
+    messageId: message.id,
+    route: {
+      sourceConversationId: 'master-chat',
+      senderAgentId: 'master-agent',
+      targetConversationId: 'staff-chat',
+      recipientAgentId: 'staff',
+      leafSessionHash: 'a'.repeat(64),
+    },
+  });
+  mockDb.getMessages.mockResolvedValue([{ messageId: 'staff-parent' }]);
+  mockAttempts.pinReceiveParent.mockResolvedValue('staff-parent');
+  mockAttempts.clearReceiveParent.mockResolvedValue(true);
+  let jobReads = 0;
+  mockJob.mockImplementation(async () => {
+    jobReads += 1;
+    return jobReads === 1 ? undefined : { status: 'running' };
+  });
+
+  const { runHubMessageForSavedAgent } = require('./socialAgents');
+  const results = await Promise.all([
+    runHubMessageForSavedAgent({ tenantId: 'tenant', agentId: 'staff' }, message.id),
+    runHubMessageForSavedAgent({ tenantId: 'tenant', agentId: 'staff' }, message.id),
+  ]);
+  expect(results[0]).toMatchObject({ deliveryId: 'attempt-1', status: 'pending' });
+  expect(results[1]).toEqual(results[0]);
+  expect(mockAttempts.findRoute).toHaveBeenCalledTimes(1);
+  expect(mockAttempts.pinReceiveParent).toHaveBeenCalledWith(
+    expect.objectContaining({ parentMessageId: 'staff-parent' }),
+  );
+  expect(mockAttempts.pinReceiveParent).toHaveBeenCalledTimes(1);
+  expect(mockAttempts.clearReceiveParent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      messageId: message.id,
+      parentMessageId: 'staff-parent',
+    }),
+  );
+  expect(mockAttempts.clearReceiveParent).toHaveBeenCalledTimes(1);
+  expect(mockEnqueueTrigger).not.toHaveBeenCalled();
+
+  mockDb.getMessages.mockResolvedValue([{ messageId: 'settled-head' }]);
+  mockAttempts.pinReceiveParent.mockResolvedValue('settled-head');
+  mockJob.mockResolvedValue(undefined);
+  mockEnqueueTrigger.mockResolvedValue({ status: 'accepted', deliveryKey: 'trigger-id' });
+  await runHubMessageForSavedAgent({ tenantId: 'tenant', agentId: 'staff' }, message.id);
+  expect(mockAttempts.pinReceiveParent).toHaveBeenLastCalledWith(
+    expect.objectContaining({ parentMessageId: 'settled-head' }),
+  );
+  expect(mockEnqueueTrigger.mock.calls[0][0].target.parentMessageId).toBe('settled-head');
+});
+
 it('reuses the pinned continuation when the saved Staff chat has already advanced', async () => {
   const ownerUserId = '507f1f77bcf86cd799439011';
   const message = {
@@ -494,7 +633,7 @@ it('sends Hub receipts without returning the Agent chat reply to the sender', as
       streamId: 'staff-chat',
       generationCreatedAt: 123,
       inputMessageId: 'staff-input',
-      responseMessageId: 'staff-response',
+      responseMessageId: 'missing-response',
     },
     handling: {
       status: 'completed_no_action',
@@ -515,6 +654,22 @@ it('sends Hub receipts without returning the Agent chat reply to the sender', as
   process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = 'test-only-key';
   try {
     const { runHubMessageForSavedAgent } = require('./socialAgents');
+    const pending = await runHubMessageForSavedAgent(
+      { tenantId: 'tenant', agentId: 'staff' },
+      message.id,
+    );
+
+    expect(pending).toMatchObject({
+      deliveryId: envelope.deliveryId,
+      status: 'pending',
+      connectorReceipt: 'confirmed',
+    });
+    expect(mockSendAgentReceipt.mock.calls.map(([input]) => input.kind)).toEqual([
+      'connector_persisted',
+    ]);
+
+    delivery.result.responseMessageId = 'staff-response';
+    mockSendAgentReceipt.mockClear();
     const result = await runHubMessageForSavedAgent(
       { tenantId: 'tenant', agentId: 'staff' },
       message.id,

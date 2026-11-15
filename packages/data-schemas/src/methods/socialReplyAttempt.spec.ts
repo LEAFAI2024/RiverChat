@@ -107,6 +107,20 @@ it('reopens only a delivery proved not sent, and keeps sending or accepted deliv
     ]);
     expect(pinned[0]).toBe(pinned[1]);
     expect(['parent-a', 'parent-b']).toContain(pinned[0]);
+    expect(
+      await run(() => methods.clearReceiveParent({ ...pin, parentMessageId: pinned[0] })),
+    ).toBe(true);
+    expect(
+      await run(() =>
+        methods.get({ tenantId: 'tenant', ownerUserId: 'owner', deliveryId: 'routed' }),
+      ),
+    ).not.toHaveProperty('receiveParentMessageId');
+    expect(
+      await run(() => methods.clearReceiveParent({ ...pin, parentMessageId: 'stale-parent' })),
+    ).toBe(false);
+    expect(await run(() => methods.pinReceiveParent({ ...pin, parentMessageId: 'parent-c' }))).toBe(
+      'parent-c',
+    );
     await expect(
       run(() =>
         methods.pinReceiveParent({ ...pin, messageId: 'wrong', parentMessageId: 'parent' }),
@@ -153,6 +167,9 @@ it('reopens only a delivery proved not sent, and keeps sending or accepted deliv
     await expect(run(() => denied.begin({ ...key, deliveryId: 'denied' }))).rejects.toThrow(
       'SOCIAL_REPLY_FORBIDDEN',
     );
+    await expect(
+      run(() => denied.clearReceiveParent({ ...pin, parentMessageId: 'parent-c' })),
+    ).rejects.toThrow('SOCIAL_REPLY_FORBIDDEN');
     await db.models.SocialReplyAttempt.collection.insertOne({
       ...key,
       deliveryId: 'corrupt',
