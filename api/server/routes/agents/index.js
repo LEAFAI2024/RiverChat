@@ -24,7 +24,6 @@ const {
   saveAbortedUserMessage,
   isAgentTriggerRequest,
   getSocialAgentTriggerId,
-  getSocialContinuationClaim,
   exemptAgentTriggerFromIpLimiter,
   captureScheduleFireContext,
   exemptFromUserLimiter: exemptScheduleFromUserLimiter,
@@ -33,6 +32,7 @@ const {
   generationRetryProbeLimiter,
   generationRetryLimiter,
   startSseKeepalive,
+  createBrowserViewerHandler,
 } = require('@librechat/api');
 const { createSseStreamTelemetry } = require('@librechat/api/telemetry');
 const { logger } = require('@librechat/data-schemas');
@@ -163,16 +163,9 @@ router.use(rejectDisabledLeafGeneration);
 // Capture the short-lived trigger identity immediately after authentication. Downstream
 // middleware reads this stable decision instead of re-verifying an expired token.
 router.use((req, res, next) => {
-  const socialContinuationClaim = getSocialContinuationClaim(req);
-  const socialAgentId = socialContinuationClaim?.agentId ?? getSocialAgentTriggerId(req);
-  if (
-    (socialAgentId && socialAgentId !== req.body?.agent_id) ||
-    (socialContinuationClaim && socialContinuationClaim.userId !== req.user?.id)
-  ) {
+  const socialAgentId = getSocialAgentTriggerId(req);
+  if (socialAgentId && socialAgentId !== req.body?.agent_id) {
     return res.status(403).json({ code: 'SOCIAL_AGENT_UNAVAILABLE', write_allowed: false });
-  }
-  if (socialContinuationClaim) {
-    req._socialContinuationClaim = Object.freeze({ ...socialContinuationClaim });
   }
   req._isAgentTrigger = socialAgentId != null || isAgentTriggerRequest(req);
   req._isSocialAgentTrigger = socialAgentId != null;
@@ -194,6 +187,11 @@ router.use(
 );
 router.use(checkBan);
 router.use(uaParser);
+const browserViewerHandler = createBrowserViewerHandler({
+  getJob: (streamId) => GenerationJobManager.getJob(streamId),
+});
+router.get('/chat/browser-viewer', chatConfigMiddleware, browserViewerHandler);
+router.post('/chat/browser-viewer', chatConfigMiddleware, browserViewerHandler);
 
 /**
  * Stream endpoints - mounted before chatRouter to bypass rate limiters

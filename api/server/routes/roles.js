@@ -1,4 +1,5 @@
 const express = require('express');
+const { readFailureTrace } = require('./readFailureTrace');
 const { logger, SystemCapabilities } = require('@librechat/data-schemas');
 const {
   SystemRoles,
@@ -20,6 +21,7 @@ const { requireJwtAuth } = require('~/server/middleware');
 const { readRoleForRequest } = require('~/server/services/leaf');
 
 const router = express.Router();
+router.use(readFailureTrace('/api/roles/:roleName', logger, (req) => req.method === 'GET' && /^\/[^/]+\/?$/.test(req.path)));
 router.use(requireJwtAuth);
 const manageRoles = requireCapability(SystemCapabilities.MANAGE_ROLES);
 

@@ -26,8 +26,7 @@ const {
   appendResolvedAskUserQuestion,
   attachAskUserQuestionAnswers,
   findAskUserQuestionContentIndex,
-  computeAgentRequestFingerprint,
-  computeLegacyAgentRequestFingerprint,
+  computeCompatibleResumeFingerprints,
   captureAgentCheckpointGeneration,
   deleteAgentCheckpoint,
   buildAbortedResponseMetadata,
@@ -1004,11 +1003,11 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   // change won't), and recomputed from the resume body's graph-determining fields.
   const pinnedFingerprint = pendingAction.requestFingerprint;
   const pinnedFingerprintV2 = pendingAction.requestFingerprintV2;
-  const legacyFingerprint = computeLegacyAgentRequestFingerprint(req.body ?? {});
-  const currentFingerprint = computeAgentRequestFingerprint(req.body ?? {});
+  const { legacy: legacyFingerprints, current: currentFingerprints } =
+    computeCompatibleResumeFingerprints(req.body ?? {}, pendingAction.resumeContext);
   if (
-    (pinnedFingerprint && pinnedFingerprint !== legacyFingerprint) ||
-    (pinnedFingerprintV2 && pinnedFingerprintV2 !== currentFingerprint)
+    (pinnedFingerprint && !legacyFingerprints.includes(pinnedFingerprint)) ||
+    (pinnedFingerprintV2 && !currentFingerprints.includes(pinnedFingerprintV2))
   ) {
     return sendGenerationJson(
       res,
@@ -1998,6 +1997,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         jobCreatedAt: job.createdAt,
         checkpointNamespace,
         foregroundRunId: mcpRequestBody.messageId,
+        capabilityHubTrustedRunId: job.metadata?.capabilityHubRunId,
+        capabilityHubJobOwned: true,
         requestBody: mcpRequestBody,
         toolTimingReplayEvents: resumeState?.replayEvents,
         // This turn's generation was already counted when it first ran; resuming

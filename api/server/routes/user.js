@@ -1,4 +1,6 @@
 const express = require('express');
+const { logger } = require('@librechat/data-schemas');
+const { readFailureTrace } = require('./readFailureTrace');
 const { createUserPreferencesHandler } = require('@librechat/api');
 const {
   updateUserPluginsController,
@@ -33,7 +35,7 @@ const updateUserPreferences = createUserPreferencesHandler({
 });
 
 router.use('/settings', settings);
-router.get('/', requireJwtAuth, getUserController);
+router.get('/', readFailureTrace('/api/user', logger), requireJwtAuth, getUserController);
 router.patch('/preferences', requireJwtAuth, configMiddleware, updateUserPreferences);
 router.get('/terms', requireJwtAuth, getTermsStatusController);
 router.post('/terms/accept', requireJwtAuth, acceptTermsController);

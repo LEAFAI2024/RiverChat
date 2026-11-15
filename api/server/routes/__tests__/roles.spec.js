@@ -254,3 +254,23 @@ describe('PUT /api/roles/:roleName/prompts', () => {
     expect(mockUpdateRoleByName).not.toHaveBeenCalled();
   });
 });
+
+
+describe('role read correlation', () => {
+  it('provides a request ID for a failed role read without exposing the role name', async () => {
+    const res = await request(createApp({ id: 'u1', role: 'MISSING' })).get('/api/roles/MISSING');
+    expect(res.status).toBe(404);
+    expect(res.headers['x-request-id']).toMatch(/^[a-f0-9-]{36}$/);
+    expect(res.headers['x-request-id']).not.toContain('MISSING');
+  });
+  it('provides distinct request IDs on successful role reads', async () => {
+    mockGetRoleByName.mockResolvedValue(userRole);
+    const app = createApp({ id: 'u1', role: SystemRoles.USER });
+    const first = await request(app).get(`/api/roles/${SystemRoles.USER}`);
+    const second = await request(app).get(`/api/roles/${SystemRoles.USER}`);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(first.headers['x-request-id']).toMatch(/^[a-f0-9-]{36}$/);
+    expect(first.headers['x-request-id']).not.toEqual(second.headers['x-request-id']);
+  });
+});

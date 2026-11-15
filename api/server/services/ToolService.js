@@ -77,6 +77,10 @@ const {
   splitAssistantMCPToolResult,
   appendAssistantMCPAppArtifact,
   resolveMCPClientCapabilityProfile,
+  getOrCreateCapabilityHubMCPRuntime,
+  withCapabilityHubBrowserCatalog,
+  addCapabilityHubBrowserTools,
+  excludeHubBrowserServers,
 } = require('@librechat/api');
 const {
   Time,
@@ -848,7 +852,20 @@ async function loadToolDefinitionsWrapper({
   signal,
   upstreamTokenProvider: suppliedUpstreamTokenProvider,
   upstreamTokenProviderResolver,
+  capabilityHubRunId,
+  capabilityHubJobOwned,
+  capabilityHubSource,
 }) {
+  const configuredToolNames = agent.tools;
+  agent = {
+    ...agent,
+    tools: addCapabilityHubBrowserTools({
+      tools: agent.tools,
+      runId: capabilityHubRunId,
+      tenantId: req?.user?.tenantId ?? getTenantId(),
+      listServers: res?.locals?.capabilityHubBrowserServerList,
+    }),
+  };
   if (!agent.tools || agent.tools.length === 0) {
     return { toolDefinitions: [] };
   }
@@ -861,6 +878,20 @@ async function loadToolDefinitionsWrapper({
   }
 
   const appConfig = req.config;
+  const capabilityHubRuntime = getOrCreateCapabilityHubMCPRuntime({
+    locals: res?.locals,
+    response: res,
+    jobOwned: capabilityHubJobOwned,
+    requestId: capabilityHubRunId,
+    tenantId: req?.user?.tenantId ?? getTenantId(),
+    actorId: req?.user?.id,
+    actorKind: 'user',
+    runId: capabilityHubRunId,
+    source: capabilityHubSource,
+    signal,
+    agentId: agent?.id,
+    onCleanupError: (code) => logger.error(`[MCP Capability Hub] Run cleanup failed: ${code}`),
+  });
   const mcpApps = resolveMCPAppsPolicy(
     appConfig?.mcpSettings?.apps,
     undefined,
@@ -873,7 +904,7 @@ async function loadToolDefinitionsWrapper({
   );
   const capabilityProfile = resolveMCPClientCapabilityProfile(mcpApps);
   const runtimeRequestBody = requestBody ?? req.body;
-  const hasExpectedMCPTools = agent.tools.some(isExpectedMCPTool);
+  const hasExpectedMCPTools = configuredToolNames?.some(isExpectedMCPTool) === true;
   const enabledCapabilities = await resolveAgentCapabilities(req, appConfig, agent.id);
 
   const checkCapability = (capability) => enabledCapabilities.has(capability);
@@ -1169,138 +1200,174 @@ async function loadToolDefinitionsWrapper({
    *  spellings itself (direct identity first, alias fallback), so this
    *  closure must look up EXACTLY the name it is given. */
   const approvalMetadata = createMCPToolApprovalMetadata();
-  const getOrFetchMCPServerTools = async (userId, serverName) => {
-    const addPendingOAuthServer = async () => {
-      const pendingOAuthStart = await getReplayablePendingMCPOAuthStart({
+  const getOrFetchMCPServerTools = withCapabilityHubBrowserCatalog({
+    runtime: capabilityHubRuntime,
+    resolveManifest: res?.locals?.capabilityHubBrowserManifestResolver,
+    tenantId: req?.user?.tenantId ?? getTenantId(),
+    getServerConfig: (userId, serverName) =>
+      getMCPServersRegistry().getServerConfig(serverName, userId, configServers),
+    resolveAllowlists: (userId) =>
+      getMCPServersRegistry().resolveAllowlists({ userId, role: req.user?.role }),
+    capture: (serverName, config) =>
+      approvalMetadata.capture({
+        serverName,
+        config,
+        user: req.user,
+        body: runtimeRequestBody,
+        customUserVars: userMCPAuthMap?.[`${Constants.mcp_prefix}${serverName}`],
+      }),
+    remember: rememberMCPAvailableTools,
+    fallback: async (userId, serverName) => {
+      const addPendingOAuthServer = async () => {
+        const pendingOAuthStart = await getReplayablePendingMCPOAuthStart({
+          flowManager,
+          userId,
+          serverName,
+        });
+        if (!pendingOAuthStart) {
+          return false;
+        }
+
+        pendingOAuthServers.add(serverName);
+        pendingOAuthStarts.set(serverName, pendingOAuthStart);
+        return true;
+      };
+
+      let serverConfig;
+      try {
+        serverConfig = await getMCPServersRegistry().getServerConfig(
+          serverName,
+          userId,
+          configServers,
+        );
+      } catch {
+        logger.warn(
+          '[Tool Definitions] MCP registry unavailable; skipping tool exposure for one server',
+        );
+        return null;
+      }
+
+      if (!serverConfig) {
+        logger.warn(
+          '[Tool Definitions] Skipping one MCP server because its configuration is unavailable',
+        );
+        return null;
+      }
+
+      const customUserVars = userMCPAuthMap?.[`${Constants.mcp_prefix}${serverName}`];
+      approvalMetadata.capture({
+        serverName,
+        config: serverConfig,
+        user: req.user,
+        body: runtimeRequestBody,
+        customUserVars,
+      });
+      const missingUserVars = getMissingCustomUserVars(serverConfig, customUserVars);
+      if (missingUserVars.length > 0) {
+        logger.warn('[Tool Definitions] Skipping one MCP server with missing user configuration', {
+          missingVariableCount: missingUserVars.length,
+        });
+        return null;
+      }
+
+      if (mcpAvailableTools[serverName]) {
+        return mcpAvailableTools[serverName];
+      }
+
+      const cached = await getMCPServerTools(userId, serverName, serverConfig, capabilityProfile);
+      if (cached) {
+        rememberMCPAvailableTools(serverName, cached);
+        await addPendingOAuthServer();
+        return cached;
+      }
+
+      if (await addPendingOAuthServer()) {
+        return null;
+      }
+
+      const oauthStart = async (authURL, options) => {
+        pendingOAuthServers.add(serverName);
+        if (typeof authURL === 'string' && authURL.length > 0) {
+          pendingOAuthStarts.set(serverName, { authURL, options });
+        }
+      };
+
+      const result = await reinitMCPServer({
+        signal,
+        user: req.user,
+        streamId,
+        jobCreatedAt,
+        oauthStart,
         flowManager,
-        userId,
         serverName,
-      });
-      if (!pendingOAuthStart) {
-        return false;
-      }
-
-      pendingOAuthServers.add(serverName);
-      pendingOAuthStarts.set(serverName, pendingOAuthStart);
-      return true;
-    };
-
-    let serverConfig;
-    try {
-      serverConfig = await getMCPServersRegistry().getServerConfig(
-        serverName,
-        userId,
         configServers,
-      );
-    } catch {
-      logger.warn(
-        '[Tool Definitions] MCP registry unavailable; skipping tool exposure for one server',
-      );
-      return null;
-    }
-
-    if (!serverConfig) {
-      logger.warn(
-        '[Tool Definitions] Skipping one MCP server because its configuration is unavailable',
-      );
-      return null;
-    }
-
-    const customUserVars = userMCPAuthMap?.[`${Constants.mcp_prefix}${serverName}`];
-    approvalMetadata.capture({
-      serverName,
-      config: serverConfig,
-      user: req.user,
-      body: runtimeRequestBody,
-      customUserVars,
-    });
-    const missingUserVars = getMissingCustomUserVars(serverConfig, customUserVars);
-    if (missingUserVars.length > 0) {
-      logger.warn('[Tool Definitions] Skipping one MCP server with missing user configuration', {
-        missingVariableCount: missingUserVars.length,
+        userMCPAuthMap,
+        requestBody: runtimeRequestBody,
+        requestScopedConnections,
+        upstreamTokenProvider,
+        upstreamTokenProviderResolver,
+        oboIdentityContext,
+        recoveryPolicy: appConfig?.mcpSettings?.catalogRecovery,
+        mcpApps,
       });
-      return null;
-    }
 
-    if (mcpAvailableTools[serverName]) {
-      return mcpAvailableTools[serverName];
-    }
+      rememberMCPAvailableTools(serverName, result?.availableTools);
+      return result?.availableTools || null;
+    },
+  });
 
-    const cached = await getMCPServerTools(userId, serverName, serverConfig, capabilityProfile);
-    if (cached) {
-      rememberMCPAvailableTools(serverName, cached);
-      await addPendingOAuthServer();
-      return cached;
-    }
-
-    if (await addPendingOAuthServer()) {
-      return null;
-    }
-
-    const oauthStart = async (authURL, options) => {
-      pendingOAuthServers.add(serverName);
-      if (typeof authURL === 'string' && authURL.length > 0) {
-        pendingOAuthStarts.set(serverName, { authURL, options });
+  const refreshMCPServerTools = withCapabilityHubBrowserCatalog({
+    runtime: capabilityHubRuntime,
+    resolveManifest: res?.locals?.capabilityHubBrowserManifestResolver,
+    tenantId: req?.user?.tenantId ?? getTenantId(),
+    getServerConfig: (userId, serverName) =>
+      getMCPServersRegistry().getServerConfig(serverName, userId, configServers),
+    resolveAllowlists: (userId) =>
+      getMCPServersRegistry().resolveAllowlists({ userId, role: req.user?.role }),
+    capture: (serverName, config) =>
+      approvalMetadata.capture({
+        serverName,
+        config,
+        user: req.user,
+        body: runtimeRequestBody,
+        customUserVars: userMCPAuthMap?.[`${Constants.mcp_prefix}${serverName}`],
+      }),
+    remember: rememberMCPAvailableTools,
+    fallback: async (_userId, serverName) => {
+      if (pendingOAuthServers.has(serverName)) {
+        return null;
       }
-    };
 
-    const result = await reinitMCPServer({
-      signal,
-      user: req.user,
-      streamId,
-      jobCreatedAt,
-      oauthStart,
-      flowManager,
-      serverName,
-      configServers,
-      userMCPAuthMap,
-      requestBody: runtimeRequestBody,
-      requestScopedConnections,
-      upstreamTokenProvider,
-      upstreamTokenProviderResolver,
-      oboIdentityContext,
-      recoveryPolicy: appConfig?.mcpSettings?.catalogRecovery,
-      mcpApps,
-    });
+      const oauthStart = async (authURL, options) => {
+        pendingOAuthServers.add(serverName);
+        if (typeof authURL === 'string' && authURL.length > 0) {
+          pendingOAuthStarts.set(serverName, { authURL, options });
+        }
+      };
+      const result = await reinitMCPServer({
+        signal,
+        user: req.user,
+        streamId,
+        jobCreatedAt,
+        forceNew: true,
+        oauthStart,
+        flowManager,
+        serverName,
+        configServers,
+        userMCPAuthMap,
+        requestBody: runtimeRequestBody,
+        requestScopedConnections,
+        upstreamTokenProvider,
+        upstreamTokenProviderResolver,
+        oboIdentityContext,
+        recoveryPolicy: appConfig?.mcpSettings?.catalogRecovery,
+        mcpApps,
+      });
 
-    rememberMCPAvailableTools(serverName, result?.availableTools);
-    return result?.availableTools || null;
-  };
-
-  const refreshMCPServerTools = async (_userId, serverName) => {
-    if (pendingOAuthServers.has(serverName)) {
-      return null;
-    }
-
-    const oauthStart = async (authURL, options) => {
-      pendingOAuthServers.add(serverName);
-      if (typeof authURL === 'string' && authURL.length > 0) {
-        pendingOAuthStarts.set(serverName, { authURL, options });
-      }
-    };
-    const result = await reinitMCPServer({
-      signal,
-      user: req.user,
-      streamId,
-      jobCreatedAt,
-      forceNew: true,
-      oauthStart,
-      flowManager,
-      serverName,
-      configServers,
-      userMCPAuthMap,
-      requestBody: runtimeRequestBody,
-      requestScopedConnections,
-      upstreamTokenProvider,
-      upstreamTokenProviderResolver,
-      oboIdentityContext,
-      recoveryPolicy: appConfig?.mcpSettings?.catalogRecovery,
-      mcpApps,
-    });
-
-    rememberMCPAvailableTools(serverName, result?.availableTools);
-    return result?.availableTools || null;
-  };
+      rememberMCPAvailableTools(serverName, result?.availableTools);
+      return result?.availableTools || null;
+    },
+  });
 
   const getActionToolDefinitions = async (agentId, actionToolNames) => {
     if (agentId !== agent.id || preparedActionSnapshot == null) {
@@ -1404,7 +1471,11 @@ async function loadToolDefinitionsWrapper({
 
   /** OAuth discovery must not reconnect (or prompt for) a server whose
    *  definitions the collision filter deliberately rejected. */
-  for (const serverName of getMCPServerNamesFromTools(defsFilteredTools, mcpServerNames)) {
+  for (const serverName of excludeHubBrowserServers({
+    serverNames: getMCPServerNamesFromTools(defsFilteredTools, mcpServerNames),
+    tenantId: req?.user?.tenantId ?? getTenantId(),
+    resolveManifest: res?.locals?.capabilityHubBrowserManifestResolver,
+  })) {
     if (pendingOAuthServers.has(serverName)) {
       continue;
     }
@@ -1680,6 +1751,9 @@ async function loadAgentTools({
   accessibleMcpServerNames,
   upstreamTokenProvider,
   upstreamTokenProviderResolver,
+  capabilityHubRunId,
+  capabilityHubJobOwned,
+  capabilityHubSource,
 }) {
   if (definitionsOnly) {
     try {
@@ -1698,6 +1772,9 @@ async function loadAgentTools({
         signal,
         upstreamTokenProvider,
         upstreamTokenProviderResolver,
+        capabilityHubRunId,
+        capabilityHubJobOwned,
+        capabilityHubSource,
       });
     } catch (error) {
       if (
@@ -1710,6 +1787,16 @@ async function loadAgentTools({
       throw createExpectedMCPToolsUnavailableError(agent.name, error);
     }
   }
+
+  agent = {
+    ...agent,
+    tools: addCapabilityHubBrowserTools({
+      tools: agent.tools,
+      runId: capabilityHubRunId,
+      tenantId: req?.user?.tenantId ?? getTenantId(),
+      listServers: res?.locals?.capabilityHubBrowserServerList,
+    }),
+  };
 
   if (!agent.tools || agent.tools.length === 0) {
     return { toolDefinitions: [] };
@@ -1864,6 +1951,20 @@ async function loadAgentTools({
       uploadImageBuffer,
       returnMetadata: true,
       mcpPermissionContext,
+      capabilityHubRuntime: getOrCreateCapabilityHubMCPRuntime({
+        locals: res?.locals,
+        response: res,
+        jobOwned: capabilityHubJobOwned,
+        requestId: capabilityHubRunId,
+        tenantId: req?.user?.tenantId ?? getTenantId(),
+        actorId: req?.user?.id,
+        actorKind: 'user',
+        runId: capabilityHubRunId,
+        source: capabilityHubSource,
+        signal,
+        agentId: agent?.id,
+        onCleanupError: (code) => logger.error(`[MCP Capability Hub] Run cleanup failed: ${code}`),
+      }),
       requestScopedConnections: getMCPRequestContext(req, res),
       upstreamTokenProvider,
       upstreamTokenProviderResolver,
@@ -2171,8 +2272,25 @@ async function loadToolsForExecution({
   accessibleMcpServerNames,
   runFileCodeExecutionContext,
   executionContext,
+  capabilityHubRunId,
+  capabilityHubJobOwned,
+  capabilityHubSource,
 }) {
   const appConfig = req.config;
+  const capabilityHubRuntime = getOrCreateCapabilityHubMCPRuntime({
+    locals: res?.locals,
+    response: res,
+    jobOwned: capabilityHubJobOwned,
+    requestId: capabilityHubRunId,
+    tenantId: req?.user?.tenantId ?? getTenantId(),
+    actorId: req?.user?.id,
+    actorKind: 'user',
+    runId: capabilityHubRunId,
+    source: capabilityHubSource,
+    signal,
+    agentId: agent?.id,
+    onCleanupError: (code) => logger.error(`[MCP Capability Hub] Run cleanup failed: ${code}`),
+  });
   const allLoadedTools = [];
   allLoadedTools.push(...resolveLeafExecutionTools(res, req.user?.provider, agent?.id, toolNames));
   allLoadedTools.push(...resolveTencentMemoryTools(res, agent?.id, toolNames, executionContext));
@@ -2507,6 +2625,7 @@ async function loadToolsForExecution({
         accessibleMcpServerNames,
         toolRegistry,
         requestScopedConnections: mcpRequestScopedConnections,
+        capabilityHubRuntime,
         upstreamTokenProvider,
         upstreamTokenProviderResolver,
         [Tools.web_search]: webSearchCallbacks,

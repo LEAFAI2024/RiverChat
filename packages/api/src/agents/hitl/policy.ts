@@ -333,6 +333,27 @@ export interface AgentRequestFingerprintFields {
   codeWorkspaces?: unknown;
 }
 
+/** Server-resolved routing identity for a paused agent run. */
+export interface ResumeAgentIdentity {
+  agent_id?: string | null;
+  endpoint?: string | null;
+}
+
+/** Apply the identity resolved by the server when pinning or fingerprinting a run. */
+export function withResolvedResumeIdentity(
+  fields: Record<string, unknown> | undefined | null,
+  identity?: ResumeAgentIdentity,
+): Record<string, unknown> {
+  const resolved = { ...fields };
+  if (typeof identity?.agent_id === 'string') {
+    resolved.agent_id = identity.agent_id;
+  }
+  if (typeof identity?.endpoint === 'string') {
+    resolved.endpoint = identity.endpoint;
+  }
+  return resolved;
+}
+
 /** Stable, order-independent serialization of the ephemeral capability config. */
 function normalizeEphemeralAgent(ephemeral: Record<string, unknown> | null | undefined): unknown {
   if (ephemeral == null || typeof ephemeral !== 'object') {
@@ -655,15 +676,14 @@ export function captureResumeModelParameters(
 export function pickResumeContext(
   body: Record<string, unknown> | undefined | null,
   reasoningOverrideBase?: ResumeContext['reasoningOverrideBase'] | null,
+  resolvedIdentity?: ResumeAgentIdentity,
 ): ResumeContext {
   const ctx: ResumeContext =
     reasoningOverrideBase != null ? { reasoningOverrideBase: { ...reasoningOverrideBase } } : {};
-  if (body == null) {
-    return ctx;
-  }
+  const resolvedFields = withResolvedResumeIdentity(body, resolvedIdentity);
   for (const key of RESUME_CONTEXT_KEYS) {
-    if (body[key] !== undefined) {
-      ctx[key] = body[key];
+    if (resolvedFields[key] !== undefined) {
+      ctx[key] = resolvedFields[key];
     }
   }
   return ctx;
@@ -706,8 +726,28 @@ export function applyResumeRequest(
     resumeReplayed?: boolean;
   },
   ctx: ResumeContext | undefined | null,
+  resolvedIdentity?: ResumeAgentIdentity,
 ): void {
-  applyResumeContext(req.body, ctx);
+  if (ctx != null) {
+    const replayContext = { ...ctx };
+    if (typeof resolvedIdentity?.agent_id === 'string') {
+      replayContext.agent_id = resolvedIdentity.agent_id;
+    }
+    if (typeof resolvedIdentity?.endpoint === 'string') {
+      replayContext.endpoint = resolvedIdentity.endpoint;
+    }
+    applyResumeContext(req.body, replayContext);
+  } else if (req.body != null) {
+    // Older pending actions may not have a replay context. Restore only missing
+    // routing fields from the server-owned job metadata; supplied mismatches still
+    // reach the controller's strict identity checks and are rejected.
+    if (req.body.agent_id === undefined && typeof resolvedIdentity?.agent_id === 'string') {
+      req.body.agent_id = resolvedIdentity.agent_id;
+    }
+    if (req.body.endpoint === undefined && typeof resolvedIdentity?.endpoint === 'string') {
+      req.body.endpoint = resolvedIdentity.endpoint;
+    }
+  }
   if (ctx != null) {
     /* Marks the request as carrying trusted server state rather than fresh
      * client input: a replayed `reasoningOverride` that no longer validates
@@ -719,6 +759,44 @@ export function applyResumeRequest(
     req.reasoningOverrideBase = { ...ctx.reasoningOverrideBase };
   }
   applyResumeModelParameters(req.body, ctx?.model_parameters);
+}
+
+/**
+ * Compute current and rolling-deploy fingerprints for a resume request. If a persisted
+ * context predates server-resolved identity capture, allow the old digest that captured
+ * its client-provided identity (or omitted it); the resume controller independently
+ * enforces the canonical agent ID and endpoint from server-owned job metadata.
+ */
+export function computeCompatibleResumeFingerprints(
+  fields: AgentRequestFingerprintFields,
+  resumeContext: ResumeContext | undefined | null,
+): { legacy: string[]; current: string[] } {
+  const legacy = [computeLegacyAgentRequestFingerprint(fields)];
+  const current = [computeAgentRequestFingerprint(fields)];
+  if (resumeContext == null) {
+    return { legacy, current };
+  }
+
+  let variants: AgentRequestFingerprintFields[] = [fields];
+  for (const key of ['agent_id', 'endpoint'] as const) {
+    const contextValue = resumeContext[key];
+    const nextVariants: AgentRequestFingerprintFields[] = [];
+    for (const variant of variants) {
+      if (contextValue === undefined && variant[key] !== undefined) {
+        const withoutIdentity = { ...variant };
+        delete withoutIdentity[key];
+        nextVariants.push(withoutIdentity);
+      } else if (contextValue !== undefined && variant[key] !== contextValue) {
+        nextVariants.push({ ...variant, [key]: contextValue });
+      }
+    }
+    variants = [...variants, ...nextVariants];
+  }
+  for (const variant of variants.slice(1)) {
+    legacy.push(computeLegacyAgentRequestFingerprint(variant));
+    current.push(computeAgentRequestFingerprint(variant));
+  }
+  return { legacy: [...new Set(legacy)], current: [...new Set(current)] };
 }
 
 /** Request-envelope fields that resolved provider params must never replace. */

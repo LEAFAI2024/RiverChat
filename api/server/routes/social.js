@@ -14,7 +14,6 @@ const {
   createSocialRoomsListHandler,
   createSocialSessionHandler,
   createSocialTenantContextGuard,
-  createSocialMasterRecipientsHandler,
   getLeafRequestSessionId,
 } = require('@librechat/api');
 const {
@@ -22,7 +21,6 @@ const {
   checkBan,
   requireSameOrigin,
   canAccessAgentResource,
-  configMiddleware,
 } = require('~/server/middleware');
 const db = require('~/models');
 
@@ -35,7 +33,6 @@ const checkAgentUse = generateCheckAccess({
   getRoleByName: db.getRoleByName,
 });
 const agentRouter = express.Router();
-const masterRouter = express.Router();
 agentRouter.use(
   createSocialHubRouter({
     db,
@@ -97,63 +94,6 @@ const getOpenIMConfig = () => {
   return { apiUrl, apiAddr, wsAddr, adminUserId, secret, timeoutMs };
 };
 const logError = (message) => logger.error(message);
-masterRouter.get(
-  '/master/:conversationId/recipients',
-  requireJwtAuth,
-  checkBan,
-  requireSocialTenantContext,
-  checkAgentUse,
-  configMiddleware,
-  createSocialMasterRecipientsHandler({
-    capture: (req, res, id) =>
-      leaf
-        ? leaf.captureConversation(req, res, id, false, 2)
-        : Promise.reject(new Error('LEAF_UNAVAILABLE')),
-    list: (req, res) => leaf.listSocialMasterTargets(req, res),
-    userId: getUserId,
-    tenantId: () => getConfiguredSocialTenantId(process.env),
-    getConversation: (userId, id) => db.getConvo(userId, id),
-    reportFailure: () => logger.error('[Social] SOCIAL_MASTER_RECIPIENTS_FAILED'),
-  }),
-);
-masterRouter.post(
-  '/master/:conversationId/send/:recipientAgentId',
-  requireJwtAuth,
-  checkBan,
-  requireSocialTenantContext,
-  requireSameOrigin,
-  checkAgentUse,
-  configMiddleware,
-  canAccessAgentResource({
-    requiredPermission: PermissionBits.VIEW,
-    resourceIdParam: 'recipientAgentId',
-  }),
-  async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    if (
-      !leaf ||
-      !req.body ||
-      Object.keys(req.body).join(',') !== 'responseMessageId' ||
-      typeof req.body.responseMessageId !== 'string'
-    )
-      return res.status(400).json({ error: 'SOCIAL_MASTER_INVALID' });
-    try {
-      if (!(await leaf.captureConversation(req, res, req.params.conversationId, false, 2))) return;
-      const result = await socialAgents.sendMasterConversation({
-        tenantId: getConfiguredSocialTenantId(process.env),
-        userId: getUserId(req.user),
-        conversationId: req.params.conversationId,
-        responseMessageId: req.body.responseMessageId,
-        recipientAgentId: req.params.recipientAgentId,
-        resolveBinding: () => leaf.resolveSocialMasterTarget(req, res, req.params.recipientAgentId),
-      });
-      return res.status(result.status === 'accepted' ? 200 : 202).json(result);
-    } catch {
-      logger.error('[Social] SOCIAL_MASTER_SEND_FAILED');
-      return res.status(503).json({ error: 'SOCIAL_MASTER_SEND_UNAVAILABLE' });
-    }
-  },
-);
 agentRouter.post(
   '/agents/:agentId/openim-session',
   requireJwtAuth,
@@ -335,7 +275,6 @@ agentRouter.post(
     }
   },
 );
-router.use(masterRouter);
 if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
   router.use(agentRouter);
 }

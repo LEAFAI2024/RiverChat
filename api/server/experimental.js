@@ -34,6 +34,7 @@ const {
   performStartupChecks,
   handleJsonParseError,
   excludeRumBodyParser,
+  excludeDraftReadBodyParser,
   initializeFileStorage,
   loadToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
@@ -665,7 +666,7 @@ if (cluster.isMaster) {
     /** Middleware */
     app.use(requestContextMiddleware);
     app.use(noIndex);
-    app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
+    app.use(excludeRumBodyParser(excludeDraftReadBodyParser(express.json({ limit: '3mb' }))));
     app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));
 
     app.use(handleJsonParseError);

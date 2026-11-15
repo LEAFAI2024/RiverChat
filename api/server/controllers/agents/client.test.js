@@ -352,34 +352,6 @@ jest.mock('@librechat/api', () => ({
 
 describe('AgentClient - event actor history adapter', () => {
   const fingerprint = { algorithm: 'sha256', version: 1, digest: 'context' };
-  it('snapshots stable instructions while retaining the current turn time for the graph', () => {
-    const { setTurnTime, turnTimeContext } = jest.requireActual('@librechat/api');
-    const makeClient = (instant) => {
-      const agent = {
-        id: 'agent-time',
-        additional_instructions: 'Stable guidance',
-        model_parameters: { model: 'synthetic-model' },
-      };
-      agent.additional_instructions = setTurnTime(agent, turnTimeContext(instant, 'UTC'));
-      return new AgentClient({
-        req: {
-          _isAgentTrigger: true,
-          _agentEventBindingParentConversationId: 'parent',
-          user: { id: 'user-time' },
-          body: {},
-          config: {},
-        },
-        res: {},
-        agent,
-        endpoint: EModelEndpoint.agents,
-      });
-    };
-    const first = makeClient(1_000);
-    const next = makeClient(2_000);
-    expect(first.eventActorAgentContextSources[0].additional_instructions).toBe('Stable guidance');
-    expect(next.eventActorAgentContextSources[0].additional_instructions).toBe('Stable guidance');
-    expect(next.options.agent.additional_instructions).toContain('1970-01-01T00:00:02.000Z');
-  });
   const compactionSemanticIndex = {
     version: 1,
     providedEntryCount: 1,

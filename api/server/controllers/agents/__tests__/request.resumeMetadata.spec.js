@@ -251,13 +251,11 @@ const mockCleanupMCPRequestContextForReq = jest.fn(async (req) => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
-  ...jest.requireActual('@librechat/data-schemas'),
   logger: mockLogger,
+  createChatExpirationDate: jest.requireActual('@librechat/data-schemas').createChatExpirationDate,
 }));
 
 jest.mock('@librechat/api', () => ({
-  allowLeafGeneration: jest.fn(() => true),
-  resolveNativeRequestTenantId: jest.fn(() => undefined),
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
@@ -6716,6 +6714,7 @@ describe('ResumableAgentController resume metadata', () => {
         jest.fn(async (_req, options) => {
           titleSignal = options?.signal;
         });
+
       const client = {
         options: {},
         savedMessageIds: new Set(),
@@ -6730,14 +6729,11 @@ describe('ResumableAgentController resume metadata', () => {
             text: 'First message',
           };
           options.onStart(userMessage, 'response-msg');
-          const response = {
+          return {
             messageId: 'response-msg',
-            parentMessageId: userMessage.messageId,
+            parentMessageId: 'user-msg',
             conversationId: options.conversationId,
             content: responseContent,
-          };
-          return {
-            ...response,
             databasePromise: Promise.resolve(
               databaseResult ?? {
                 conversation: { conversationId: options.conversationId, title: null },
@@ -6769,10 +6765,7 @@ describe('ResumableAgentController resume metadata', () => {
       await nextTick();
       await nextTick();
 
-      return {
-        addTitle,
-        getTitleSignal: () => titleSignal,
-      };
+      return { addTitle, getTitleSignal: () => titleSignal };
     };
 
     it('skips deferred title generation when an empty preempt boundary truncates the first turn', async () => {

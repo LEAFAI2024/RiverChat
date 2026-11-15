@@ -54,7 +54,10 @@ const restoreResumeContext = async (req, res, next) => {
     const streamId = req.body?.conversationId;
     if (streamId) {
       const job = await GenerationJobManager.getJob(streamId);
-      applyResumeRequest(req, job?.metadata?.pendingAction?.resumeContext);
+      applyResumeRequest(req, job?.metadata?.pendingAction?.resumeContext, {
+        agent_id: job?.metadata?.agent_id,
+        endpoint: job?.metadata?.endpoint,
+      });
     }
   } catch (err) {
     logger.warn('[agents/chat] Failed to restore resume context', getSafeErrorMetadata(err));

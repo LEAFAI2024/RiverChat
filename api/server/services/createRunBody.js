@@ -1,4 +1,3 @@
-const { legacyAssistantInstructions } = require('@librechat/api');
 const LOCAL_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
 const ZONED_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -68,8 +67,7 @@ function getTimeStr(clientTimestamp) {
  * @param {string} [options.promptPrefix] - The prompt prefix to include.
  * @param {string} [options.instructions] - The instructions to include.
  * @param {Object} [options.endpointOption={}] - The endpoint options.
- * @param {number} [options.turnStartedAt] - Server-captured turn start in milliseconds.
- * @param {string} [options.timezone] - User's IANA timezone, when available.
+ * @param {string} [options.clientTimestamp] - Client timestamp in ISO format.
  *
  * @returns {Object} - The constructed body object for the run request.
  */
@@ -79,20 +77,28 @@ const createRunBody = ({
   promptPrefix,
   instructions,
   endpointOption = {},
-  turnStartedAt,
-  timezone,
+  clientTimestamp,
 }) => {
   const body = {
     assistant_id,
     model,
   };
 
-  const systemInstructions = legacyAssistantInstructions({
-    turnStartedAt,
-    timezone,
-    promptPrefix,
-    artifactsPrompt: endpointOption.artifactsPrompt,
-  });
+  let systemInstructions = '';
+
+  if (endpointOption.assistant?.append_current_datetime) {
+    const dateStr = getDateStr(clientTimestamp);
+    const timeStr = getTimeStr(clientTimestamp);
+    systemInstructions = `Current date and time: ${dateStr} ${timeStr}\n`;
+  }
+
+  if (promptPrefix) {
+    systemInstructions += promptPrefix;
+  }
+
+  if (typeof endpointOption?.artifactsPrompt === 'string' && endpointOption.artifactsPrompt) {
+    systemInstructions += `\n${endpointOption.artifactsPrompt}`;
+  }
 
   if (systemInstructions.trim()) {
     body.additional_instructions = systemInstructions.trim();

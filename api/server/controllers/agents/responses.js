@@ -174,7 +174,7 @@ function handleExecutionError({ error, res, appConfig }) {
  * @param {boolean} [runtime.definitionsOnly=true] - When true, returns only serializable
  *   tool definitions without creating full tool instances (for event-driven mode)
  */
-function createToolLoader({ req, res, signal, definitionsOnly = true }) {
+function createToolLoader({ req, res, signal, definitionsOnly = true, capabilityHubRunId }) {
   return async function loadTools({
     tools,
     model,
@@ -201,6 +201,8 @@ function createToolLoader({ req, res, signal, definitionsOnly = true }) {
         agentResourceType: ResourceType.REMOTE_AGENT,
         definitionsOnly,
         accessibleMcpServerNames,
+        capabilityHubRunId,
+        capabilityHubSource: 'chat',
         streamId: null,
       });
     } catch (error) {
@@ -779,7 +781,12 @@ const executeResponse = async (envelope, { req, res }) => {
       const allowedProviders = new Set(agentsEConfig?.allowedProviders);
 
       // Create tool loader
-      const loadTools = createToolLoader({ req, res, signal: execution.signal });
+      const loadTools = createToolLoader({
+        req,
+        res,
+        signal: execution.signal,
+        capabilityHubRunId: responseId,
+      });
       const skillDbMethods = getSkillDbMethods();
 
       // Initialize the agent first to check for disableStreaming
@@ -1258,6 +1265,7 @@ const executeResponse = async (envelope, { req, res }) => {
         const toolExecuteOptions = {
           runSignal: execution.signal,
           foregroundRunId: responseId,
+          capabilityHubTrustedRunId: responseId,
           ordinaryToolCancellation: ordinaryToolCancellationEnabled,
           backgroundCompletionResultMaxChars,
           provisionFiles: createProvisionFilesCallback({
@@ -1293,6 +1301,8 @@ const executeResponse = async (envelope, { req, res }) => {
               tool_resources: ctx.tool_resources,
               actionsEnabled: ctx.actionsEnabled,
               accessibleMcpServerNames: ctx.accessibleMcpServerNames,
+              capabilityHubRunId: responseId,
+              capabilityHubSource: 'chat',
             });
             return enrichLoadedToolsWithAgentContext({
               result,
@@ -1501,6 +1511,7 @@ const executeResponse = async (envelope, { req, res }) => {
         const toolExecuteOptions = {
           runSignal: execution.signal,
           foregroundRunId: responseId,
+          capabilityHubTrustedRunId: responseId,
           ordinaryToolCancellation: ordinaryToolCancellationEnabled,
           backgroundCompletionResultMaxChars,
           provisionFiles: createProvisionFilesCallback({
@@ -1536,6 +1547,8 @@ const executeResponse = async (envelope, { req, res }) => {
               tool_resources: ctx.tool_resources,
               actionsEnabled: ctx.actionsEnabled,
               accessibleMcpServerNames: ctx.accessibleMcpServerNames,
+              capabilityHubRunId: responseId,
+              capabilityHubSource: 'chat',
             });
             return enrichLoadedToolsWithAgentContext({
               result,

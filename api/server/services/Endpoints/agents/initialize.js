@@ -152,6 +152,8 @@ function createToolLoader(
   jobCreatedAt,
   upstreamTokenProvider,
   upstreamTokenProviderResolver,
+  capabilityHubRunId,
+  capabilityHubJobOwned,
 ) {
   /**
    * @param {object} params
@@ -197,6 +199,9 @@ function createToolLoader(
         accessibleMcpServerNames,
         upstreamTokenProvider,
         upstreamTokenProviderResolver,
+        capabilityHubRunId,
+        capabilityHubJobOwned,
+        capabilityHubSource: 'chat',
       });
     } catch (error) {
       if (isFatalAgentInitializationError(error, { signal }) || isContentFilterError(error)) {
@@ -233,6 +238,8 @@ const initializeClientWithProvider = async ({
   jobCreatedAt,
   checkpointNamespace,
   foregroundRunId,
+  capabilityHubTrustedRunId,
+  capabilityHubJobOwned,
   requestBody,
   toolTimingReplayEvents,
   upstreamTokenProvider,
@@ -591,6 +598,9 @@ const initializeClientWithProvider = async ({
         tool_resources: ctx.tool_resources,
         actionsEnabled: ctx.actionsEnabled,
         accessibleMcpServerNames: ctx.accessibleMcpServerNames,
+        capabilityHubRunId: capabilityHubTrustedRunId,
+        capabilityHubJobOwned,
+        capabilityHubSource: 'chat',
         jobCreatedAt,
       });
 
@@ -773,6 +783,8 @@ const initializeClientWithProvider = async ({
     jobCreatedAt,
     upstreamTokenProvider,
     upstreamTokenProviderResolver,
+    capabilityHubTrustedRunId,
+    capabilityHubJobOwned,
   );
   /** @type {Array<MongoFile>} */
   const requestFiles = req.body.files ?? [];
@@ -1486,6 +1498,8 @@ const initializeClientWithProvider = async ({
               jobCreatedAt,
               upstreamTokenProvider,
               upstreamTokenProviderResolver,
+              capabilityHubTrustedRunId,
+              capabilityHubJobOwned,
             ),
             requestFiles,
             authorizedRunFiles: getAuthorizedRunFileSnapshot({
@@ -2154,6 +2168,7 @@ const initializeClientWithProvider = async ({
       ? resolveLeafSpecialEndpoint(
           res.locals.leafSpecialAgentId,
           primaryConfig.id,
+          primaryConfig.endpoint,
           endpointOption.endpoint,
         )
       : resolveLeafMasterEndpoint({
@@ -2161,6 +2176,13 @@ const initializeClientWithProvider = async ({
           configuredAgentId: res.locals?.leafMasterAgentId,
           agentId: primaryConfig.id,
           modelEndpoint: endpointOption.endpoint,
+          enforcedPresetAgentId:
+            appConfig?.modelSpecs?.enforce === true &&
+            appConfig.modelSpecs.list?.length === 1 &&
+            selectedModelSpec?.preset?.endpoint === EModelEndpoint.agents
+              ? selectedModelSpec.preset.agent_id
+              : undefined,
+          initializedModelEndpoint: primaryConfig.endpoint,
           defaultEndpoint: isEphemeralAgentId(primaryConfig.id)
             ? primaryConfig.endpoint
             : EModelEndpoint.agents,

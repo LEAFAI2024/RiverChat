@@ -17,7 +17,10 @@ const { getRoleByName, getAgentWithVersionCount } = db;
 
 const resolveEnforcedAgentId = (req, endpoint) => {
   const modelSpecs = req.config?.modelSpecs;
-  const spec = req.body?.spec;
+  const spec =
+    req.user?.provider === 'leaf' && modelSpecs?.list?.length === 1
+      ? modelSpecs.list[0].name
+      : req.body?.spec;
   if (!modelSpecs?.enforce || typeof spec !== 'string') {
     return undefined;
   }

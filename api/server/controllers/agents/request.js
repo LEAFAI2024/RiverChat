@@ -73,7 +73,6 @@ const {
   resolveDisconnectSnapshotMode,
   markAbortedCompactionContent,
   captureCompletedTencentTurn,
-  getAdmittedSocialContinuationProof,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
@@ -980,13 +979,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     req._agentEventBindingParentConversationId != null &&
     typeof boundEventBindingId === 'string' &&
     boundEventBindingId.length > 0;
-  const socialHubContinuationProof = getAdmittedSocialContinuationProof(req);
   const isTriggerContinuation =
     req._isAgentTrigger === true &&
     !isNewConvo &&
-    (parentMessageId !== Constants.NO_PARENT ||
-      isBoundEventContinuation ||
-      socialHubContinuationProof != null);
+    (parentMessageId !== Constants.NO_PARENT || isBoundEventContinuation);
   const queuedTurnAdmissionSource = isTriggerContinuation
     ? req.body?.agentContinuationAdmission
     : undefined;
@@ -1866,10 +1862,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         // Persist the originating agent so a HITL resume can refuse to rebuild this
         // paused run on a different agent (see resume.js).
         agent_id: endpointOption.agent_id ?? req.body?.agent_id,
-        ...(socialHubContinuationProof != null && {
-          socialHubContinuation: true,
-          agentEventDeliveryKey: socialHubContinuationProof.deliveryKey,
-        }),
         // Persist temporary-chat state so a HITL resume keeps the resumed response
         // non-persisted instead of trusting the resume request to re-send the flag.
         ...resolveResumableRetention(req, createChatExpirationDate),
@@ -2040,16 +2032,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       sendGenerationJson(
         res,
         200,
-        {
-          streamId,
-          conversationId,
-          generationCreatedAt: jobCreatedAt,
-          status: 'started',
-          ...(socialHubContinuationProof != null && {
-            inputMessageId: preallocatedUserMessageId,
-            responseMessageId: preallocatedResponseMessageId,
-          }),
-        },
+        { streamId, conversationId, generationCreatedAt: jobCreatedAt, status: 'started' },
         generationProtocolVersion,
       );
     };
@@ -2191,6 +2174,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       jobCreatedAt,
       checkpointNamespace: job.metadata?.checkpointNamespace,
       foregroundRunId: mcpRequestBody.messageId,
+      capabilityHubTrustedRunId: job.metadata?.capabilityHubRunId,
+      capabilityHubJobOwned: true,
       requestBody: mcpRequestBody,
     });
     startupTelemetry?.mark('client_initialized');

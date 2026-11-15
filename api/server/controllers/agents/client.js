@@ -52,6 +52,7 @@ const {
   getRunDiscoveredTools,
   captureResumeModelParameters,
   pickResumeContext,
+  withResolvedResumeIdentity,
   getApprovalTtlMs,
   getAgentCheckpointer,
   hasDurableAgentInterruptCheckpoint,
@@ -193,7 +194,6 @@ const {
   getDynamicToolContexts,
   getSafeErrorMetadata,
   createInitializedAgentContextFingerprint,
-  fingerprintAdditionalInstructions,
   createSkillContentDigest,
   normalizeAgentEventActorDiscoveredTools,
   createCompactionSemanticIndexProjection,
@@ -721,7 +721,7 @@ class AgentClient extends BaseClient {
         provider: agent.provider,
         model: agent.model ?? agent.model_parameters?.model,
         instructions: agent.instructions,
-        additional_instructions: fingerprintAdditionalInstructions(agent),
+        additional_instructions: agent.additional_instructions,
         model_parameters: JSON.parse(JSON.stringify(agent.model_parameters ?? {})),
         toolDefinitions: JSON.parse(JSON.stringify(agent.toolDefinitions ?? [])),
         toolRegistryDefinitions: JSON.parse(
@@ -4408,9 +4408,18 @@ class AgentClient extends BaseClient {
     // the resolved llmConfig fills gaps and is sanitized — it carries provider secrets
     // (apiKey, credentials) and gateway config — resume re-resolves those server-side.
     // (Saved agents source params from the DB record, so this is belt-and-suspenders.)
+    const resumeIdentity = {
+      endpoint: this.options.endpoint,
+      agent_id: this.options.agent?.id,
+    };
+    const resumeFingerprintFields = withResolvedResumeIdentity(
+      this.options.req?.body,
+      resumeIdentity,
+    );
     const resumeContext = pickResumeContext(
       this.options.req?.body,
       this.options.req?.reasoningOverrideBase,
+      resumeIdentity,
     );
     const resumeModelParameters = captureResumeModelParameters(
       this.options.req?.body,
@@ -4496,8 +4505,8 @@ class AgentClient extends BaseClient {
         // Keep the legacy digest in its established field so an old replica can
         // resume pauses written during a rolling deploy; current replicas also
         // enforce the stricter code-environment-aware digest below.
-        requestFingerprint: computeLegacyAgentRequestFingerprint(this.options.req?.body ?? {}),
-        requestFingerprintV2: computeAgentRequestFingerprint(this.options.req?.body ?? {}),
+        requestFingerprint: computeLegacyAgentRequestFingerprint(resumeFingerprintFields),
+        requestFingerprintV2: computeAgentRequestFingerprint(resumeFingerprintFields),
         // Persist those same fields verbatim so the resume route can REPLAY them — a
         // reload/cross-replica resume can't reconstruct the ephemeral config client-side,
         // so the server restores it and rebuilds the same graph (and the fingerprint matches).

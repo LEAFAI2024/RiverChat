@@ -28,6 +28,7 @@ const {
   performStartupChecks,
   handleJsonParseError,
   excludeRumBodyParser,
+  excludeDraftReadBodyParser,
   GenerationJobManager,
   QUERY_DEVTOOLS_HEADER,
   createStreamServices,
@@ -50,6 +51,8 @@ const {
   createDeploymentThemeShell,
   preAuthTenantMiddleware,
   requestContextMiddleware,
+  capabilityHubMCPCompositionMiddleware,
+  createCapabilityHubLocalBootstrap,
   registerShutdownTask,
   getRemainingShutdownMs,
   registerBackgroundTaskShutdown,
@@ -96,6 +99,7 @@ const { startNotebookDailyLogScheduler } = require('./services/notebookDaily');
 const { checkMigrations } = require('./services/start/migration');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const initializeMCPs = require('./services/initializeMCPs');
+const { getMCPServersRegistry } = require('~/config');
 const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/subagentThreadStore');
 const configureSocialLogins = require('./socialLogins');
 const createSpaFallback = require('./utils/fallback');
@@ -254,6 +258,11 @@ const startServer = async () => {
     logger.error('[sweepOrphanedPreviews] Background sweep failed:', err);
   });
   const appConfig = await getAppConfig({ baseOnly: true });
+  const capabilityHubLocal = createCapabilityHubLocalBootstrap({
+    app,
+    appConfig,
+    mode: process.env.NODE_ENV,
+  });
   await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
   registerBackgroundTaskShutdown({
     interruptGraceMs: appConfig?.endpoints?.agents?.backgroundTasks?.shutdownInterruptGraceMs,
@@ -375,7 +384,7 @@ const startServer = async () => {
   app.use('/api/agents/chat', agentStartupIngressMiddleware);
   app.use(metricsMiddleware);
   app.use(noIndex);
-  app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
+  app.use(excludeRumBodyParser(excludeDraftReadBodyParser(express.json({ limit: '3mb' }))));
   app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));
   app.use(handleJsonParseError);
 
@@ -403,6 +412,21 @@ const startServer = async () => {
   }
 
   app.get('/index.html', sendIndexHtml);
+  // The ONLYOFFICE plugin is nested inside the configured document server iframe.
+  // Keep the exception limited to plugin assets; all other routes retain global headers.
+  app.use('/assets/onlyoffice/riverchat', (req, res, next) => {
+    const office = appConfig?.onlyOffice;
+    if (!office?.enabled || !office.browserRiverChatUrl || !office.documentServerUrl) {
+      return next();
+    }
+    const allowedOrigins = [office.browserRiverChatUrl, office.documentServerUrl].map(
+      (value) => new URL(value).origin,
+    );
+    res.removeHeader('X-Frame-Options');
+    res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.set('Content-Security-Policy', `frame-ancestors 'self' ${allowedOrigins.join(' ')}`);
+    return next();
+  });
   app.use(staticCache(appConfig.paths.dist));
   app.use(staticCache(appConfig.paths.fonts));
   app.use(staticCache(appConfig.paths.assets));
@@ -432,6 +456,7 @@ const startServer = async () => {
 
   /* Per-request capability cache — must be registered before any route that calls hasCapability */
   app.use(capabilityContextMiddleware);
+  app.use(capabilityHubMCPCompositionMiddleware);
 
   /* Pre-auth tenant context for unauthenticated routes that need tenant scoping.
    * The reverse proxy / auth gateway sets `X-Tenant-Id` header for multi-tenant deployments. */
@@ -555,6 +580,9 @@ const startServer = async () => {
     try {
       await runAsSystem(async () => {
         await initializeMCPs();
+        await capabilityHubLocal.initialize((serverName) =>
+          getMCPServersRegistry().getServerConfig(serverName),
+        );
         await initializeOAuthReconnectManager();
       });
       await checkMigrations();

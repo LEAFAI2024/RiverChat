@@ -10,7 +10,6 @@ const {
   contentFilterBlockResponse,
   getReasoningCapabilities,
   applyRequestReasoningOverride,
-  captureServerTurnStart,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const {
@@ -189,8 +188,7 @@ async function buildEndpointOption(req, res, next) {
     parsedBody = resolveModelSpecPromptPrefixVariables(
       parsedBody,
       req.user,
-      captureServerTurnStart(req),
-      req.body.timezone,
+      req.body.clientTimestamp,
     );
     const finding = inspectResolvedCurrentUser(req, promptPrefixTemplate);
     if (finding != null) {

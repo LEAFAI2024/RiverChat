@@ -1,13 +1,23 @@
 import type { Agent } from 'librechat-data-provider';
 
+/** Use the initialized provider; the selected `agents` endpoint is only its UI wrapper. */
 export function resolveLeafSpecialEndpoint(
   agentId: string,
   resolvedId: string,
-  endpoint?: string,
+  resolvedEndpoint?: string,
+  selectedEndpoint?: string,
 ): string {
-  if (!agentId || agentId !== resolvedId || !endpoint || endpoint === 'agents')
+  if (
+    !agentId ||
+    agentId !== resolvedId ||
+    !resolvedEndpoint ||
+    resolvedEndpoint === 'agents' ||
+    (selectedEndpoint != null &&
+      selectedEndpoint !== 'agents' &&
+      selectedEndpoint !== resolvedEndpoint)
+  )
     throw new Error('SPECIAL_AGENT_MODEL_ENDPOINT_INVALID');
-  return endpoint;
+  return resolvedEndpoint;
 }
 
 /** Resolve only a server-bound specialist and retain the platform's model and tools. */

@@ -52,13 +52,18 @@ const {
   MCPAuthenticationRejectedError,
   ScheduledMCPBearerError,
   prepareMCPAuthorizationMutation,
+  resolveCapabilityHubMCPTool,
+  isCapabilityHubMCPToolOperation,
+  callCapabilityHubMCPTool,
+  createCapabilityHubBrowserDispatch,
+  createBrowserSchedulerProvider,
+  reconnectUnlessHubBrowser,
   resolveMCPClientCapabilityProfile,
   getMCPConnectionPoolKey,
   getMCPUserConnectionPoolKey,
   bindScheduledMCPInvocation,
   ScheduledMCPPolicyError,
-  CODEX_MCP_SERVER_NAME,
-  canUseCodexMCPServer,
+  CapabilityHubError,
 } = require('@librechat/api');
 const {
   Time,
@@ -120,22 +125,11 @@ async function userCanUseMCPServers(user, req) {
   }
 }
 
-async function userCanInvokeCodexMCP(user, req) {
-  return canUseCodexMCPServer({
-    user,
-    hasGlobalMCPUse: (caller) => userCanUseMCPServers(caller, req),
-    resolveServerConfig: ({ serverName, userId, role }) =>
-      getMCPServersRegistry().getUserAccessibleDBServerConfig(serverName, userId, role),
-  });
-}
-
 function createMCPPermissionContext(req) {
   return {
     canUseServers: (user = req?.user) => userCanUseMCPServers(user, req),
-    canUseCodexServer: (user = req?.user) => userCanInvokeCodexMCP(user, req),
   };
 }
-
 function evictStale(map, ttl) {
   if (map.size <= MAX_CACHE_SIZE) {
     return;
@@ -914,6 +908,7 @@ async function createMCPTools({
   upstreamTokenProviderResolver,
   oboIdentityContext,
   mcpApps,
+  capabilityHubRuntime,
   streamId = null,
   jobCreatedAt,
 }) {
@@ -945,24 +940,30 @@ async function createMCPTools({
     }
   }
 
-  const result = await reconnectServer({
-    res,
-    user,
-    index,
-    signal,
+  const result = await reconnectUnlessHubBrowser({
+    resolveManifest: res?.locals?.capabilityHubBrowserManifestResolver,
+    tenantId: user?.tenantId ?? getTenantId(),
     serverName,
-    serverConfig,
-    configServers,
-    userMCPAuthMap,
-    requestBody,
-    requestScopedConnections,
-    upstreamTokenProvider,
-    upstreamTokenProviderResolver,
-    oboIdentityContext,
-    streamId,
-    jobCreatedAt,
-    recoveryPolicy,
-    mcpApps,
+    reconnect: () =>
+      reconnectServer({
+        res,
+        user,
+        index,
+        signal,
+        serverName,
+        serverConfig,
+        configServers,
+        userMCPAuthMap,
+        requestBody,
+        requestScopedConnections,
+        upstreamTokenProvider,
+        upstreamTokenProviderResolver,
+        oboIdentityContext,
+        streamId,
+        jobCreatedAt,
+        recoveryPolicy,
+        mcpApps,
+      }),
   });
   if (result === null) {
     logger.debug('[MCP] Reconnect throttled; skipping tool creation');
@@ -1003,6 +1004,7 @@ async function createMCPTools({
       oboIdentityContext,
       mcpApps,
       config: serverConfig,
+      capabilityHubRuntime,
     });
     if (toolInstance) {
       serverTools.push(toolInstance);
@@ -1057,6 +1059,7 @@ async function createMCPTool({
   upstreamTokenProviderResolver,
   oboIdentityContext,
   mcpApps,
+  capabilityHubRuntime,
   serverName: resolvedServerName,
   onAvailableTools,
   streamId = null,
@@ -1178,24 +1181,30 @@ async function createMCPTool({
     }
 
     logger.warn('[MCP] Requested tool not found in available tools; reinitializing server');
-    const result = await reconnectServer({
-      res,
-      user,
-      index,
-      signal,
+    const result = await reconnectUnlessHubBrowser({
+      resolveManifest: res?.locals?.capabilityHubBrowserManifestResolver,
+      tenantId: user?.tenantId ?? getTenantId(),
       serverName,
-      serverConfig,
-      configServers,
-      userMCPAuthMap,
-      requestBody,
-      requestScopedConnections,
-      upstreamTokenProvider,
-      upstreamTokenProviderResolver,
-      oboIdentityContext,
-      streamId,
-      jobCreatedAt,
-      ...(recoveryPolicy && { recoveryPolicy }),
-      mcpApps,
+      reconnect: () =>
+        reconnectServer({
+          res,
+          user,
+          index,
+          signal,
+          serverName,
+          serverConfig,
+          configServers,
+          userMCPAuthMap,
+          requestBody,
+          requestScopedConnections,
+          upstreamTokenProvider,
+          upstreamTokenProviderResolver,
+          oboIdentityContext,
+          streamId,
+          jobCreatedAt,
+          ...(recoveryPolicy && { recoveryPolicy }),
+          mcpApps,
+        }),
     });
     if (result?.availableTools) {
       onAvailableTools?.(result.availableTools);
@@ -1213,6 +1222,29 @@ async function createMCPTool({
       `[MCP][${serverName}][${toolName}] Tool definition not found, returning unavailable stub.`,
     );
     return createUnavailableToolStub(toolName, serverName);
+  }
+
+  const serverToolName =
+    toolEntry.serverToolName ?? (matchedToolKey === strippedToolKey ? strippedToolName : toolName);
+  let capabilityHubBinding;
+  let capabilityHubBindings = [];
+  if (isCapabilityHubMCPToolOperation(serverToolName)) {
+    const capabilityTool = await resolveCapabilityHubMCPTool({
+      runtime: capabilityHubRuntime,
+      serverName,
+      serverConfig,
+      operation: serverToolName,
+      parameters: toolEntry.function?.parameters,
+    });
+    if (!capabilityTool) {
+      return undefined;
+    }
+    capabilityHubBinding = capabilityTool.binding;
+    capabilityHubBindings = capabilityTool.bindings;
+    toolEntry = {
+      ...toolEntry,
+      function: { ...toolEntry.function, parameters: capabilityTool.parameters },
+    };
   }
 
   return createToolInstance({
@@ -1235,9 +1267,7 @@ async function createMCPTool({
      *  still comes from the MATCHED entry — its recorded raw name, or the
      *  matched key's own tool half when the entry was never stripped. */
     toolName,
-    serverToolName:
-      toolEntry.serverToolName ??
-      (matchedToolKey === strippedToolKey ? strippedToolName : toolName),
+    serverToolName,
     currentToolName: matchedToolKey === strippedToolKey ? strippedToolName : undefined,
     serverName,
     serverConfig,
@@ -1250,6 +1280,9 @@ async function createMCPTool({
     streamId,
     jobCreatedAt,
     recoveryPolicy,
+    capabilityHubRuntime,
+    capabilityHubBinding,
+    capabilityHubBindings,
   });
 }
 
@@ -1276,6 +1309,9 @@ function createToolInstance({
   streamId = null,
   jobCreatedAt,
   recoveryPolicy,
+  capabilityHubRuntime,
+  capabilityHubBinding,
+  capabilityHubBindings,
 }) {
   /** @type {LCTool} */
   const { description, parameters } = toolDefinition;
@@ -1307,7 +1343,6 @@ function createToolInstance({
     const permissionUser = effectiveUser;
     /** @type {string | undefined} */
     let userId;
-
     try {
       userId = resolveToolCallUserId({
         effectiveUser,
@@ -1316,14 +1351,9 @@ function createToolInstance({
         serverConfig: capturedServerConfig,
       });
       const provider = (config?.metadata?.provider || capturedProvider)?.toLowerCase();
-      const canUseMCP =
-        serverName === CODEX_MCP_SERVER_NAME
-          ? mcpPermissionContext?.canUseCodexServer
-            ? await mcpPermissionContext.canUseCodexServer(permissionUser)
-            : await userCanInvokeCodexMCP(permissionUser)
-          : mcpPermissionContext
-            ? await mcpPermissionContext.canUseServers(permissionUser)
-            : await userCanUseMCPServers(permissionUser);
+      const canUseMCP = mcpPermissionContext
+        ? await mcpPermissionContext.canUseServers(permissionUser)
+        : await userCanUseMCPServers(permissionUser);
       if (!canUseMCP) {
         throw createMCPPermissionDeniedError(
           scheduledBearerInvocation,
@@ -1372,51 +1402,112 @@ function createToolInstance({
        * is required for OBO since the grant sends the access token to the IdP
        * as the jwt-bearer assertion.
        */
-      const result = await mcpManager.callTool({
-        scheduledBearerInvocation,
-        scheduledMCPInvocation,
-        serverName,
-        serverConfig: capturedServerConfig,
-        /** The upstream server never sees stripped names — a key that dropped
-         *  a redundant server-name prefix calls the ORIGINAL tool. */
-        toolName: serverToolName,
-        provider,
-        toolArguments,
-        options: {
-          signal: derivedSignal,
-        },
-        user: effectiveUser,
-        requestBody: config?.configurable?.requestBody ?? capturedRequestBody,
-        requestScopedConnections:
-          config?.configurable?.requestScopedConnections ?? capturedRequestScopedConnections,
-        customUserVars,
-        flowManager,
-        tokenMethods: {
-          findToken,
-          createToken,
-          updateToken,
-          deleteTokens,
-        },
-        onOAuthCredentialsChanging: (scope) =>
-          prepareMCPAuthorizationMutation(scope, {
-            invalidateRecoveryGeneration: invalidateCachedTools,
-            persistPublicationRetry: persistMCPAuthorizationFenceRetry,
-            clearPublicationRetry: clearMCPAuthorizationFenceRetry,
-            clearLocalRecovery: (userId, changedServerName) =>
-              mcpManager.clearCatalogRecoveryState?.(userId, changedServerName),
-            retryDelaysMs: recoveryPolicy?.authorizationFenceRetryMs,
-            attemptTimeoutMs: recoveryPolicy?.authorizationFenceTimeoutMs,
-          }),
-        oauthStart,
-        oauthEnd,
-        graphTokenResolver: getGraphApiToken,
-        oboTokenResolver: exchangeOboToken,
-        oboTrustChecker: createOboTrustChecker(),
-        upstreamTokenProvider: capturedUpstreamTokenProvider,
-        upstreamTokenProviderResolver: capturedUpstreamTokenProviderResolver,
-        oboIdentityContext: capturedOboIdentityContext,
-        mcpApps: capturedMCPApps,
-      });
+      const callMCPTool = ({
+        callToolName,
+        callArguments,
+        callSignal,
+        capabilityGrant,
+        browserTransport,
+      }) =>
+        mcpManager.callTool({
+          scheduledBearerInvocation,
+          scheduledMCPInvocation,
+          serverName,
+          serverConfig: capturedServerConfig,
+          toolName: callToolName,
+          provider,
+          toolArguments: callArguments,
+          options: { signal: callSignal },
+          ...(capabilityGrant != null && { capabilityGrant }),
+          ...(browserTransport && { browserTransport }),
+          user: effectiveUser,
+          requestBody: config?.configurable?.requestBody ?? capturedRequestBody,
+          requestScopedConnections:
+            config?.configurable?.requestScopedConnections ?? capturedRequestScopedConnections,
+          customUserVars,
+          flowManager,
+          tokenMethods: {
+            findToken,
+            createToken,
+            updateToken,
+            deleteTokens,
+          },
+          onOAuthCredentialsChanging: (scope) =>
+            prepareMCPAuthorizationMutation(scope, {
+              invalidateRecoveryGeneration: invalidateCachedTools,
+              persistPublicationRetry: persistMCPAuthorizationFenceRetry,
+              clearPublicationRetry: clearMCPAuthorizationFenceRetry,
+              clearLocalRecovery: (userId, changedServerName) =>
+                mcpManager.clearCatalogRecoveryState?.(userId, changedServerName),
+              retryDelaysMs: recoveryPolicy?.authorizationFenceRetryMs,
+              attemptTimeoutMs: recoveryPolicy?.authorizationFenceTimeoutMs,
+            }),
+          oauthStart,
+          oauthEnd,
+          graphTokenResolver: getGraphApiToken,
+          oboTokenResolver: exchangeOboToken,
+          oboTrustChecker: createOboTrustChecker(),
+          upstreamTokenProvider: capturedUpstreamTokenProvider,
+          upstreamTokenProviderResolver: capturedUpstreamTokenProviderResolver,
+          oboIdentityContext: capturedOboIdentityContext,
+          mcpApps: capturedMCPApps,
+        });
+
+      const result = capabilityHubBinding
+        ? await callCapabilityHubMCPTool({
+            runtime: capabilityHubRuntime,
+            serverName,
+            serverConfig: capturedServerConfig,
+            operation: serverToolName,
+            arguments: toolArguments,
+            runId: capabilityHubRuntime.runId,
+            signal: derivedSignal,
+            binding: capabilityHubBinding,
+            bindings: capabilityHubBindings,
+            dispatch: createCapabilityHubBrowserDispatch({
+              runtime: capabilityHubRuntime,
+              serverName,
+              serverConfig: capturedServerConfig,
+              binding: capabilityHubBinding,
+              runId: capabilityHubRuntime.runId,
+              getScheduler: createBrowserSchedulerProvider({
+                runtime: capabilityHubRuntime,
+                manager: mcpManager,
+                serverName,
+                serverConfig: capturedServerConfig,
+                binding: capabilityHubBinding,
+                user: effectiveUser,
+                mcpApps: capturedMCPApps,
+                options: res?.locals?.capabilityHubBrowserSchedulerOptions,
+                streamId,
+                jobCreatedAt,
+                cleanupSignal: res?.locals?.capabilityHubCleanupSignalFactory,
+                failJob: (id, epoch) =>
+                  GenerationJobManager.completeJob(id, 'BROWSER_TRANSPORT_FAILED', epoch),
+                reportFailure: () =>
+                  logger.error('[MCP Capability Hub] Browser job termination failed'),
+              }),
+              dispatch: ({
+                operation,
+                arguments: callArguments,
+                signal,
+                capabilityGrant,
+                browserTransport,
+              }) =>
+                callMCPTool({
+                  callToolName: operation,
+                  callArguments,
+                  callSignal: signal,
+                  capabilityGrant,
+                  browserTransport,
+                }),
+            }),
+          })
+        : await callMCPTool({
+            callToolName: serverToolName,
+            callArguments: toolArguments,
+            callSignal: derivedSignal,
+          });
       return result;
     } catch (error) {
       /** A user Stop aborts every in-flight call at once, and that rejection is
@@ -1459,6 +1550,7 @@ function createToolInstance({
 
       /** Carries the actionable re-auth message; the substring heuristic below would misreport it as an OAuth configuration problem */
       if (
+        error instanceof CapabilityHubError ||
         error instanceof ScheduledMCPBearerError ||
         error instanceof ScheduledMCPPolicyError ||
         error instanceof OpenIDReauthRequiredError ||
@@ -1537,9 +1629,9 @@ function createToolInstance({
   toolInstance.mcpRequiresEphemeralConnection = capturedServerConfig
     ? requiresEphemeralUserConnection(capturedServerConfig)
     : true;
-  // On Google/Vertex, propagate the union-flattened schema so definitions extracted
-  // from this instance don't reach the Gemini converter with unsupported unions.
-  toolInstance.mcpJsonSchema = isGoogle ? schema : parameters;
+  // Keep constrained Browser schemas intact; Google/Vertex also need the
+  // union-flattened schema to avoid unsupported unions in provider conversion.
+  toolInstance.mcpJsonSchema = capabilityHubBinding || isGoogle ? schema : parameters;
   return toolInstance;
 }
 

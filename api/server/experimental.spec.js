@@ -357,7 +357,7 @@ describe('Experimental server configuration', () => {
   it('leaves RUM request bodies unread for the authenticated proxy route', () => {
     expect(source).toContain('excludeRumBodyParser,');
     expect(source).toMatch(
-      /app\.use\(excludeRumBodyParser\(express\.json\(\{ limit: '3mb' \}\)\)\);/,
+      /app\.use\(excludeRumBodyParser\(excludeDraftReadBodyParser\(express\.json\(\{ limit: '3mb' \}\)\)\)\);/,
     );
     expect(source).toContain(
       "app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));",

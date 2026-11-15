@@ -8,6 +8,7 @@ const {
   createWorkspaceMethods,
   createPrivateEmailSendJournal,
   createPrivateDraftJournal,
+  createPrivateDraftReadGrantStore,
   createPrivateEmailApprovalStore,
   createPrivateDraftFileLookup,
 } = require('@librechat/data-schemas');
@@ -20,11 +21,14 @@ const {
   GenerationJobManager,
   resolveNativeRequestTenantId,
   createWorkspaceSessionResolver,
-  createSocialSessionResolver,
   createLeafFeatureAuthorizer,
   createNativeInstructionImageOpener,
   createPrivateEmailHostOptions,
   createPrivateEmailOwnerRunner,
+  createVoiceInputRepository,
+  resolveStrictAppConfig,
+  createManualDraftAgentResolver,
+  getAppConfigOptionsFromUser,
 } = require('@librechat/api');
 const {
   CacheKeys,
@@ -41,8 +45,13 @@ const {
   getFiles,
   getConvo,
   saveConvo,
+  getMessages,
+  saveVoiceInputMessage,
+  getPrivateMessageTexts,
   deleteConvos,
   getAgent,
+  getUserKey,
+  getUserKeyValues,
   getRoleByName,
   findRolesByNames,
   listVerifiedLeafTenantUsers,
@@ -74,7 +83,6 @@ const { getAppConfig } = require('~/server/services/Config');
 const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
 const { loginController } = require('~/server/controllers/auth/LoginController');
 const getLogStores = require('~/cache/getLogStores');
-const socialRuntime = require('~/server/services/socialRuntime');
 const middleware = require('~/server/middleware');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 
@@ -95,26 +103,8 @@ const privateEmail = createPrivateEmailHostOptions({
     logger.error('[leaf-email] private mailbox connection failed', { stage, code }),
 });
 
-const leafRuntime = createLeafRuntime({
+module.exports = createLeafRuntime({
   getNativeTenantId: resolveNativeRequestTenantId,
-  resolveSocialSession: (req, bridge) =>
-    createSocialSessionResolver({
-      load: (userId, key) => socialRuntime.loadSocialSessionProof(userId, key),
-      tenantId: () => process.env.LEAF_TENANT_ID,
-      resolveSession: (userId, hash) => bridge.resolveSessionReference(userId, hash),
-      authorize: ({ userId, tenantId, conversationId, agentId, sessionHash, route }) => {
-        if (!route.route) return Promise.resolve(false);
-        return socialRuntime.authorizeSocialContinuation({
-          tenantId,
-          ownerUserId: userId,
-          sourceConversationId: route.route.sourceConversationId,
-          targetConversationId: conversationId,
-          senderAgentId: route.route.senderAgentId,
-          recipientAgentId: agentId,
-          sessionHash,
-        });
-      },
-    })(req),
   resolveWorkspaceSession: createWorkspaceSessionResolver({
     store: createWorkspaceMethods(mongoose),
     getConversation: getConvo,
@@ -154,12 +144,27 @@ const leafRuntime = createLeafRuntime({
     fetch,
     journal: createPrivateEmailSendJournal(mongoose.connection),
     drafts: createPrivateDraftJournal(mongoose.connection),
+    draftReadGrants: createPrivateDraftReadGrantStore(mongoose.connection),
     approvals: createPrivateEmailApprovalStore(mongoose.connection),
     policies: createActionGovernanceMethods(mongoose),
     generation: GenerationJobManager,
     sources: createOwnedNativeUserInstructionMethods(mongoose),
     fileLookup: createPrivateDraftFileLookup(mongoose.model('File')),
     loadConfig: getAppConfig,
+    manualRisk: {
+      resolveAuthorizedAgent: createManualDraftAgentResolver({
+        getConversation: getConvo,
+        getAgent: (id) => getAgent({ id }),
+        getConfiguredAgent: (_id) => getAgent({ _id }),
+        canUseAgent: (req, agentId) =>
+          createAgentAccessCheck(req, (name) => module.exports.readRoleForRequest(req, name))({
+            agentId,
+            endpoint: 'agents',
+          }),
+      }),
+      db: { getUserKey, getUserKeyValues },
+      loadConfig: (user) => getAppConfig(getAppConfigOptionsFromUser(user)),
+    },
     runAsOwner: (owner, operation) =>
       tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, operation),
   },
@@ -206,6 +211,19 @@ const leafRuntime = createLeafRuntime({
   isLeafUser: (req) => req.user?.provider === 'leaf',
   getOwnedConversation: async (userId, conversationId) =>
     (await getConvo(userId, conversationId)) !== null,
+  voiceInputRepository: (request, principal) =>
+    createVoiceInputRepository(
+      {
+        getMessages,
+        getPrivateMessageTexts,
+        saveVoiceInputMessage,
+        getConvo,
+        saveConvo,
+        getConfig: () => resolveStrictAppConfig(getAppConfig, request.user),
+        getKey: () => process.env.CREDS_KEY ?? '',
+      },
+      principal,
+    ),
   saveSpecialConversation: (req, conversation) =>
     saveConvo(
       { userId: req.user.id, isTemporary: false, interfaceConfig: req.config?.interfaceConfig },
@@ -280,9 +298,3 @@ const leafRuntime = createLeafRuntime({
     else logger.error(message);
   },
 });
-
-socialRuntime.registerLeafSocialAuthority({
-  authorizeSocialReceive: leafRuntime.authorizeSocialReceive,
-});
-
-module.exports = leafRuntime;

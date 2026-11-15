@@ -10,7 +10,7 @@ const {
 const { createHash } = require('crypto');
 const path = require('path');
 const { configSchema } = require('librechat-data-provider');
-const { tenantStorage, logger } = require('@librechat/data-schemas');
+const { logger } = require('@librechat/data-schemas');
 const db = require('~/models');
 const { requireJwtAuth } = require('~/server/middleware');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -19,7 +19,6 @@ const { getAppConfig } = require('~/server/services/Config');
 const leaf = require('~/server/services/leaf');
 
 const filexDependencies = {
-  withTenantContext: (tenantId, next) => tenantStorage.run({ tenantId }, next),
   getConfig: async () =>
     configSchema.shape.filex.parse((await getAppConfig({ baseOnly: true })).config?.filex),
   getSecret: (name) => process.env[name],
@@ -111,6 +110,7 @@ module.exports = createOnlyOfficeRouter({
   getSession: db.getOnlyOfficeSessionById,
   getScopedSession: db.getScopedOnlyOfficeSession,
   hasSaveReceipt: db.hasOnlyOfficeSaveReceipt,
+  getSaveReceipt: db.getOnlyOfficeSaveReceipt,
   recordSaveReceipt: db.recordOnlyOfficeSaveReceipt,
   beginFilexSaveOperation: db.beginOnlyOfficeFilexSaveOperation,
   getPendingFilexSaveOperation: db.getPendingOnlyOfficeFilexSaveOperation,
