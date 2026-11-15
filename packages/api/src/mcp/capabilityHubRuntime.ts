@@ -21,9 +21,13 @@ import {
   createCapabilitySourceIdentity,
   resolveCapabilityAuthorizationRequest,
 } from './capabilityHub';
+import {
+  hasBrowserViewerRuntime,
+  registerBrowserViewerRuntime,
+  resolveBrowserViewerRuntime,
+} from './viewerRegistry';
 import { isCapabilityHubJobSealed, registerCapabilityHubJobCleanup } from './lifecycle';
 import { createMCPRequestContext, quiesceMCPRequestContext } from './request';
-import { registerBrowserViewerRuntime } from './viewerRegistry';
 import { hasRuntimeContextPlaceholders } from './utils';
 import { awaitOboOperation } from './oauth/obo';
 
@@ -348,13 +352,31 @@ export function getOrCreateCapabilityHubMCPRuntime(input: {
   onCleanupError?: (code: CapabilityErrorCode) => void;
 }): CapabilityHubMCPRuntime | undefined {
   const locals = input.locals;
+  if (
+    input.jobOwned === true &&
+    (!input.signal || input.signal.aborted || isCapabilityHubJobSealed(input.signal))
+  ) {
+    return undefined;
+  }
+  if (input.jobOwned && input.signal && input.runId && input.tenantId && input.actorId) {
+    const existing = resolveBrowserViewerRuntime({
+      runId: input.runId,
+      signal: input.signal,
+      tenantId: input.tenantId,
+      actorId: input.actorId,
+    });
+    if (existing instanceof CapabilityHubMCPRuntime) {
+      return existing;
+    }
+    if (hasBrowserViewerRuntime(input.runId)) {
+      return undefined;
+    }
+  }
   const port = locals?.capabilityHubPort;
   const resolveSourceRevision = locals?.capabilityHubSourceRevisionResolver;
   const createCleanupSignal = locals?.capabilityHubCleanupSignalFactory;
   if (
     !locals ||
-    (input.jobOwned === true &&
-      (!input.signal || input.signal.aborted || isCapabilityHubJobSealed(input.signal))) ||
     !port ||
     typeof resolveSourceRevision !== 'function' ||
     typeof createCleanupSignal !== 'function' ||
@@ -429,7 +451,7 @@ export function getOrCreateCapabilityHubMCPRuntime(input: {
   };
   if (input.jobOwned && input.signal) {
     unregister = registerCapabilityHubJobCleanup(input.signal, finish);
-    if (!finishing) unregisterViewer = registerBrowserViewerRuntime(runtime);
+    if (!finishing) unregisterViewer = registerBrowserViewerRuntime(runtime, input.signal);
   } else {
     const onAbort = () =>
       void finish(input.signal?.reason?.name === 'TimeoutError' ? 'timed_out' : 'cancelled').catch(

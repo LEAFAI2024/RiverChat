@@ -826,6 +826,8 @@ const isBuiltInTool = (toolName) =>
  * @param {string} [params.agentResourceType] - Permission resource type for the authorized agent route
  * @param {string|null} [params.streamId] - Stream ID for resumable mode
  * @param {number} [params.jobCreatedAt] - The generation epoch that owns emitted tool events
+ * @param {string} [params.capabilityHubRunId] - Stable identity of the owning generation job
+ * @param {AbortSignal} [params.capabilityHubJobSignal] - Generation-owned lifecycle signal
  * @param {AbortSignal} [params.signal] - Effective run cancellation signal
  * @param {import('@librechat/api').UpstreamTokenProvider} [params.upstreamTokenProvider]
  * @param {import('@librechat/api').UpstreamTokenProviderResolver} [params.upstreamTokenProviderResolver]
@@ -2275,19 +2277,21 @@ async function loadToolsForExecution({
   capabilityHubRunId,
   capabilityHubJobOwned,
   capabilityHubSource,
+  capabilityHubJobSignal,
 }) {
   const appConfig = req.config;
   const capabilityHubRuntime = getOrCreateCapabilityHubMCPRuntime({
     locals: res?.locals,
     response: res,
-    jobOwned: capabilityHubJobOwned,
-    requestId: capabilityHubRunId,
+    jobOwned: Boolean(capabilityHubJobSignal && capabilityHubRunId),
+    requestId: req?.requestId ?? req?.id,
     tenantId: req?.user?.tenantId ?? getTenantId(),
     actorId: req?.user?.id,
     actorKind: 'user',
     runId: capabilityHubRunId,
     source: capabilityHubSource,
-    signal,
+    signal: capabilityHubJobSignal ?? signal,
+    conversationId: req?.resolvedConversation?._id?.toString?.() ?? req?.body?.conversationId,
     agentId: agent?.id,
     onCleanupError: (code) => logger.error(`[MCP Capability Hub] Run cleanup failed: ${code}`),
   });

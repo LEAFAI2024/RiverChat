@@ -2174,7 +2174,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       jobCreatedAt,
       checkpointNamespace: job.metadata?.checkpointNamespace,
       foregroundRunId: mcpRequestBody.messageId,
-      capabilityHubTrustedRunId: job.metadata?.capabilityHubRunId,
+      capabilityHubRunId: job.metadata?.capabilityHubRunId,
       capabilityHubJobOwned: true,
       requestBody: mcpRequestBody,
     });

@@ -1997,7 +1997,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         jobCreatedAt: job.createdAt,
         checkpointNamespace,
         foregroundRunId: mcpRequestBody.messageId,
-        capabilityHubTrustedRunId: job.metadata?.capabilityHubRunId,
+        capabilityHubRunId: job.metadata?.capabilityHubRunId,
         capabilityHubJobOwned: true,
         requestBody: mcpRequestBody,
         toolTimingReplayEvents: resumeState?.replayEvents,

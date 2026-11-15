@@ -222,6 +222,7 @@ function createToolLoader(
  * @param {number} [params.jobCreatedAt]
  * @param {string} [params.checkpointNamespace] Immutable saver-level generation scope
  * @param {string} [params.foregroundRunId] Canonical response identity for foreground execution
+ * @param {string} [params.capabilityHubRunId] Stable identity of the owning generation job
  * @param {import('@librechat/api').MCPRuntimeRequestBody} [params.requestBody]
  * @param {import('@librechat/api').UpstreamTokenProvider} [params.upstreamTokenProvider]
  * @param {import('@librechat/api').UpstreamTokenProviderResolver} [params.upstreamTokenProviderResolver]
@@ -238,7 +239,7 @@ const initializeClientWithProvider = async ({
   jobCreatedAt,
   checkpointNamespace,
   foregroundRunId,
-  capabilityHubTrustedRunId,
+  capabilityHubRunId,
   capabilityHubJobOwned,
   requestBody,
   toolTimingReplayEvents,
@@ -576,6 +577,7 @@ const initializeClientWithProvider = async ({
         req,
         res,
         signal: runSignal ?? signal,
+        capabilityHubJobSignal: signal,
         streamId,
         conversationId,
         requestBody: runtimeRequestBody,
@@ -598,9 +600,9 @@ const initializeClientWithProvider = async ({
         tool_resources: ctx.tool_resources,
         actionsEnabled: ctx.actionsEnabled,
         accessibleMcpServerNames: ctx.accessibleMcpServerNames,
-        capabilityHubRunId: capabilityHubTrustedRunId,
+        capabilityHubRunId: capabilityHubRunId ?? executionContext?.rootRunId,
         capabilityHubJobOwned,
-        capabilityHubSource: 'chat',
+        capabilityHubSource: foregroundRunId || !executionContext ? 'chat' : 'delegated',
         jobCreatedAt,
       });
 
@@ -783,7 +785,7 @@ const initializeClientWithProvider = async ({
     jobCreatedAt,
     upstreamTokenProvider,
     upstreamTokenProviderResolver,
-    capabilityHubTrustedRunId,
+    capabilityHubRunId,
     capabilityHubJobOwned,
   );
   /** @type {Array<MongoFile>} */
@@ -1498,7 +1500,7 @@ const initializeClientWithProvider = async ({
               jobCreatedAt,
               upstreamTokenProvider,
               upstreamTokenProviderResolver,
-              capabilityHubTrustedRunId,
+              capabilityHubRunId,
               capabilityHubJobOwned,
             ),
             requestFiles,

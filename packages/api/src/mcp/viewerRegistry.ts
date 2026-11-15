@@ -24,22 +24,56 @@ export interface BrowserViewerRuntime {
   ): Promise<void>;
 }
 
-const runs = new Map<string, Set<BrowserViewerRuntime>>();
+type RegisteredRuntime = {
+  runtime: BrowserViewerRuntime;
+  signal: AbortSignal;
+};
+
+const runs = new Map<string, Set<RegisteredRuntime>>();
 
 /** Register only a server-created job runtime; terminal cleanup removes it. */
-export function registerBrowserViewerRuntime(runtime: BrowserViewerRuntime): () => void {
+export function registerBrowserViewerRuntime(
+  runtime: BrowserViewerRuntime,
+  signal: AbortSignal,
+): () => void {
   const runId = runtime.runId;
   let entries = runs.get(runId);
   if (!entries) {
     entries = new Set();
     runs.set(runId, entries);
   }
-  entries.add(runtime);
+  const registration = { runtime, signal };
+  entries.add(registration);
   const registered = entries;
   return () => {
-    registered.delete(runtime);
+    registered.delete(registration);
     if (registered.size === 0 && runs.get(runId) === registered) runs.delete(runId);
   };
+}
+
+/** Reuse a paused generation's runtime only when its exact job owner still matches. */
+export function resolveBrowserViewerRuntime(input: {
+  runId: string;
+  signal: AbortSignal;
+  tenantId: string;
+  actorId: string;
+}): BrowserViewerRuntime | undefined {
+  const entries = [...(runs.get(input.runId) ?? [])].filter(({ runtime, signal }) => {
+    const scope = runtime.browserRunScope;
+    return (
+      signal === input.signal &&
+      !signal.aborted &&
+      scope.runId === input.runId &&
+      scope.tenantId === input.tenantId &&
+      scope.actor.kind === 'user' &&
+      scope.actor.id === input.actorId
+    );
+  });
+  return entries.length === 1 ? entries[0].runtime : undefined;
+}
+
+export function hasBrowserViewerRuntime(runId: string): boolean {
+  return (runs.get(runId)?.size ?? 0) > 0;
 }
 
 /** Resolve only from the authenticated owner and exact active generation epoch. */
@@ -63,9 +97,14 @@ export function resolveBrowserViewerSession(input: {
     !capabilityHubRunId
   )
     return undefined;
-  const candidates = [...(runs.get(capabilityHubRunId) ?? [])].flatMap((runtime) => {
+  const candidates = [...(runs.get(capabilityHubRunId) ?? [])].flatMap(({ runtime, signal }) => {
     const scope = runtime.browserRunScope;
-    if (scope.tenantId !== tenantId || scope.actor.kind !== 'user' || scope.actor.id !== userId)
+    if (
+      signal !== job.abortController.signal ||
+      scope.tenantId !== tenantId ||
+      scope.actor.kind !== 'user' ||
+      scope.actor.id !== userId
+    )
       return [];
     const session = runtime.getActiveViewerSession();
     return session ? [{ runtime, ...session }] : [];
