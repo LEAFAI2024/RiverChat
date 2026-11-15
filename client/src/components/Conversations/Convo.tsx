@@ -416,7 +416,12 @@ function Conversation({
               and menu. The ring is 2.125rem around the 1.25rem icon: offset by half the
               difference. Both are rem so the ring follows the icon box at any UI scale. */}
           <span className="relative flex size-5 shrink-0 items-center justify-center">
-            <ConversationEndpointIcon conversation={conversation} size={20} context="menu-item" />
+            <span
+              data-testid="convo-running-avatar"
+              className={isGenerating ? 'convo-running-avatar' : undefined}
+            >
+              <ConversationEndpointIcon conversation={conversation} size={20} context="menu-item" />
+            </span>
             {isGenerating && (
               <Spinner
                 size={34}

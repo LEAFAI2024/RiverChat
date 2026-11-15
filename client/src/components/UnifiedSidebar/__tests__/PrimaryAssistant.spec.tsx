@@ -82,6 +82,7 @@ function renderAssistant(
   ref?: React.Ref<{ open: () => void }>,
   masterId?: string,
   path = '/',
+  masterAgentId?: string,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -102,6 +103,7 @@ function renderAssistant(
                   mood={mood}
                   compact={compact}
                   masterId={masterId}
+                  masterAgentId={masterAgentId}
                 />
               }
             />
@@ -114,6 +116,7 @@ function renderAssistant(
                   mood={mood}
                   compact={compact}
                   masterId={masterId}
+                  masterAgentId={masterAgentId}
                 />
               }
             />
@@ -220,6 +223,15 @@ describe('PrimaryAssistant', () => {
 
     fireEvent.click(link);
     expect(mockHandleNewChatClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the saved Marketplace appearance for the fixed Master entry', async () => {
+    jest.spyOn(dataService, 'getAgentAppearance').mockResolvedValue({ master_agent: 'angry' });
+    renderAssistant(jest.fn(), undefined, false, undefined, undefined, '/', 'master_agent');
+
+    const entry = screen.getByRole('link', { name: 'com_ui_leaf_assistant' });
+    await waitFor(() => expect(entry.querySelector('svg')).toHaveAttribute('data-mood', 'angry'));
+    expect(dataService.getAgentAppearance).toHaveBeenCalled();
   });
 
   it('preserves the caller new-chat behavior through regular chat', () => {
