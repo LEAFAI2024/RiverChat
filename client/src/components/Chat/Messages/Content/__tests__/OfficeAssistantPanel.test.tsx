@@ -789,13 +789,16 @@ it('sends the current document context to the matching RiverChat conversation an
     name: 'com_ui_onlyoffice_assistant_minimize',
   });
   expect(assistantButton.closest('.fixed')).toHaveClass('fixed', 'inset-0', 'z-[60]', 'md:static');
-  expect(screen.getAllByText('com_ui_onlyoffice_assistant_target_selection')).toHaveLength(2);
+  expect(screen.getAllByText('com_ui_onlyoffice_assistant_target_selection')).toHaveLength(1);
+  expect(screen.getAllByTestId('office-message-target')).toHaveLength(1);
   fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
     target: { value: 'Summarize this range' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_submit' }));
-  expect(screen.getAllByTestId('office-message-target')).toHaveLength(2);
+  const renderedTargets = screen.getAllByTestId('office-message-target');
+  expect(renderedTargets).toHaveLength(2);
   expect(screen.getAllByText('com_ui_onlyoffice_assistant_target_selection')).toHaveLength(2);
+  expect(renderedTargets[1]).toHaveTextContent('com_ui_onlyoffice_assistant_target_selection');
   view.rerender(
     <OfficeAssistantPanel
       conversationId="conversation-1"
@@ -808,7 +811,10 @@ it('sends the current document context to the matching RiverChat conversation an
       onSave={onSave}
     />,
   );
+  const rerenderedTargets = screen.getAllByTestId('office-message-target');
+  expect(rerenderedTargets).toHaveLength(2);
   expect(screen.getAllByText('com_ui_onlyoffice_assistant_target_selection')).toHaveLength(2);
+  expect(rerenderedTargets[0]).toHaveTextContent('com_ui_onlyoffice_assistant_target_selection');
 
   const channel = MockBroadcastChannel.instances[0];
   expect(channel.name).toBe('leaf-office-assistant-v1');
@@ -1077,7 +1083,7 @@ it('shows the frozen spreadsheet worksheet and range beside the sent prompt', ()
   );
 
   openAssistantPanel();
-  expect(screen.getAllByText('Forecast!C3:D4')).toHaveLength(2);
+  expect(screen.getAllByText('Forecast!C3:D4')).toHaveLength(1);
   fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
     target: { value: 'Update these values' },
   });
