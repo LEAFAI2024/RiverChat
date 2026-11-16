@@ -17,6 +17,7 @@ const mockDb = {
 };
 const mockJob = jest.fn();
 const mockSubmit = jest.fn();
+const mockSendEvidence = { value: null };
 const mockGetTriggerDelivery = jest.fn();
 const mockEnqueueTrigger = jest.fn();
 const mockWaitForGenerationSettled = jest.fn();
@@ -53,6 +54,7 @@ jest.mock('@librechat/api', () => ({
   createAgentTriggerEnvelope: jest.requireActual(
     '../../../packages/api/src/agents/triggers/envelope',
   ).createAgentTriggerEnvelope,
+  withSocialSendStage: (_stage, fn) => fn(),
   getAgentTriggerIdempotencyKey: jest.requireActual(
     '../../../packages/api/src/agents/triggers/envelope',
   ).getAgentTriggerIdempotencyKey,
@@ -94,8 +96,8 @@ jest.mock('@librechat/api', () => ({
   createHubDirectAgentSender:
     ({ loadAuthorizedEvidence }) =>
     async (request) => {
-      if (!(await loadAuthorizedEvidence('riverchat-social-api', request)))
-        throw new Error('DENIED');
+      mockSendEvidence.value = await loadAuthorizedEvidence('riverchat-social-api', request);
+      if (!mockSendEvidence.value) throw new Error('DENIED');
       return mockSubmit(request);
     },
 }));
@@ -179,6 +181,7 @@ beforeEach(() => {
   mockEnqueueTrigger.mockReset();
   mockWaitForGenerationSettled.mockReset().mockResolvedValue(true);
   mockSendAgentReceipt.mockReset().mockResolvedValue(undefined);
+  mockSendEvidence.value = null;
   mockReceiptError.value = null;
 });
 
@@ -234,6 +237,71 @@ it('waits for the queued Agent run before reading its saved model result', async
   finishGeneration(true);
   await expect(pendingResult).resolves.toBe(result);
   expect(triggerService.getSocialModelResult).toHaveBeenCalledWith(identity);
+});
+
+it('forwards only the completed sender Agent output with its persisted execution evidence', async () => {
+  const ownerUserId = '507f1f77bcf86cd799439011';
+  const requestId = '8c3f2e19-4d4a-4f0d-a3b7-f85956b80588';
+  const result = {
+    status: 'complete',
+    text: 'Message prepared by Agent A',
+    responseMessageId: 'persisted-response-id',
+    conversationId: 'sender-conversation',
+  };
+  mockDb.getAgent.mockImplementation(async ({ id }) => ({
+    _id: id,
+    id,
+    author: ownerUserId,
+    tenantId: 'tenant',
+  }));
+  mockEnqueueTrigger.mockResolvedValue({ status: 'accepted', deliveryKey: 'delivery-key' });
+  mockGetTriggerDelivery.mockResolvedValue({
+    status: 'succeeded',
+    result: {
+      mode: 'fire',
+      status: 'started',
+      conversationId: result.conversationId,
+      streamId: 'sender-stream',
+      generationCreatedAt: 123,
+    },
+  });
+  const triggerService = require('~/server/services/Agents/triggers');
+  triggerService.getSocialModelResult.mockResolvedValue(result);
+
+  const { sendHubMessageFromSavedAgent } = require('./socialAgents');
+  const sent = await sendHubMessageFromSavedAgent({
+    tenantId: 'tenant',
+    senderAgentId: 'agent-a',
+    recipientAgentId: 'agent-b',
+    requestId,
+    requestedAt: Date.now(),
+    text: 'POC request text',
+  });
+
+  expect(sent).toMatchObject({ status: 'accepted', messageId: 'hub' });
+  expect(mockEnqueueTrigger).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input:
+        'Return the message below as plain text, exactly as written. Do not use tools or add commentary.\n\nPOC request text',
+      target: { agentId: 'agent-a' },
+    }),
+    expect.objectContaining({ requiredWorkerCapability: 'social_agent_hub_v1' }),
+  );
+  expect(mockWaitForGenerationSettled).toHaveBeenCalledWith(
+    expect.anything(),
+    'sender-conversation',
+    expect.objectContaining({ generationCreatedAt: 123 }),
+  );
+  expect(mockSubmit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      body: 'Message prepared by Agent A',
+      recipient: expect.objectContaining({ principalId: 'agent-b' }),
+    }),
+  );
+  expect(mockSendEvidence.value).toMatchObject({
+    principalId: 'agent-a',
+    executionId: 'persisted-response-id',
+  });
 });
 
 it('returns unknown when the queued Agent run never starts before timeout', async () => {

@@ -712,7 +712,7 @@ async function sendHubMessageFromSavedAgent(input) {
       source: { id: sourceId, type: 'messenger_hub' },
     },
     target: { agentId: input.senderAgentId },
-    input: `Send this message to Agent ${input.recipientAgentId}:\n\n${input.text.trim()}`,
+    input: `Return the message below as plain text, exactly as written. Do not use tools or add commentary.\n\n${input.text.trim()}`,
   });
   const queued = await withSocialSendStage('enqueue', () =>
     enqueueAgentTrigger(envelope, {
