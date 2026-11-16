@@ -72,9 +72,23 @@ it.each(['tongue', 'toothy'] as const)('renders the monochrome %s expression', (
   expect(container.querySelector('rect')).toHaveAttribute('fill', 'var(--brand-leaf)');
 });
 
+it('draws the tongue without a line across its base', () => {
+  const { container } = render(<AssistantFaceIcon mood="tongue" />);
+  const tongue = container.querySelector('[data-face-expression] path:last-child');
+
+  expect(tongue).toHaveAttribute('fill', 'none');
+  expect(tongue).toHaveAttribute('stroke', 'var(--assistant-face-ink)');
+  expect(tongue).toHaveAttribute('stroke-linecap', 'round');
+});
+
 it('renders sunglasses as black-and-white face accessory artwork', () => {
   const { container } = render(<AssistantFaceIcon accessory="sunglasses" />);
   const shades = container.querySelector('[data-face-accessory="sunglasses"]');
+  const faceMask = shades?.firstElementChild;
+
   expect(shades).toHaveAttribute('stroke', 'var(--assistant-face-ink)');
+  expect(faceMask).toHaveAttribute('d', 'M13 16h22v10H13Z');
+  expect(faceMask).toHaveAttribute('fill', 'var(--assistant-face-fill)');
+  expect(faceMask).toHaveAttribute('stroke', 'none');
   expect(shades?.querySelector('path[fill="var(--assistant-face-ink)"]')).toBeTruthy();
 });

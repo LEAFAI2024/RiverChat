@@ -184,11 +184,11 @@ function AssistantFaceExpression({ mood }: { mood: AssistantFaceMood }) {
             strokeLinejoin="round"
           />
           <path
-            d="M23 33c0 3.1 1.4 4.8 3.4 4.8s3.3-1.8 3.3-4.8"
-            fill="var(--assistant-face-fill)"
+            d="M23 33c0 3.4 1.2 5.2 3.3 5.2s3.4-1.8 3.4-5.2"
+            fill="none"
             stroke="var(--assistant-face-ink)"
-            strokeWidth="1.8"
-            strokeLinejoin="round"
+            strokeWidth="1.6"
+            strokeLinecap="round"
           />
         </>
       );
@@ -335,14 +335,15 @@ export default function AssistantFaceIcon({
         )}
         {accessory === 'sunglasses' && (
           <g data-face-accessory="sunglasses" stroke="var(--assistant-face-ink)" strokeWidth="1.1">
+            <path d="M13 16h22v10H13Z" fill="var(--assistant-face-fill)" stroke="none" />
             <path
-              d="M13.5 18.5h2l.7 5.2c.2 1.4 1.2 2.3 2.5 2.3h.2c1.3 0 2.3-.9 2.5-2.3l.5-3.4h4.2l.5 3.4c.2 1.4 1.2 2.3 2.5 2.3h.2c1.3 0 2.3-.9 2.5-2.3l.7-5.2h2"
+              d="M12.5 18h3l.4 5.2c.1 1.5 1.1 2.5 2.6 2.5h.2c1.5 0 2.5-1 2.6-2.5l.3-4.2h4.8l.3 4.2c.1 1.5 1.1 2.5 2.6 2.5h.2c1.5 0 2.5-1 2.6-2.5l.4-5.2h3"
               fill="none"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
             <path
-              d="M15.5 19h6.8l-.6 4.4c-.1.9-.7 1.5-1.7 1.5s-1.6-.6-1.7-1.5Zm10.2 0h6.8l-.7 4.4c-.1.9-.7 1.5-1.7 1.5s-1.6-.6-1.7-1.5Z"
+              d="M15.8 18h6.1l-.5 5.1c-.1 1.1-.8 1.7-1.8 1.7s-1.7-.6-1.8-1.7Zm10.3 0h6.1l-.5 5.1c-.1 1.1-.8 1.7-1.8 1.7s-1.7-.6-1.8-1.7Z"
               fill="var(--assistant-face-ink)"
             />
           </g>
