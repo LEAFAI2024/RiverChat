@@ -1,4 +1,4 @@
-import { memo, useCallback, Suspense } from 'react';
+import { Fragment, memo, useCallback, Suspense } from 'react';
 import { SquarePen } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { Skeleton, Sidebar, Button, TooltipAnchor } from '@librechat/client';
@@ -130,7 +130,7 @@ const NavIconButton = memo(function NavIconButton({
           aria-pressed={isActive}
           disabled={link.disabled}
           data-testid={`nav-panel-${link.id}`}
-          className="h-9 w-9 rounded-lg"
+          className="h-9 w-9"
           onClick={handleClick}
         >
           <link.icon className="h-5 w-5" aria-hidden="true" />
@@ -139,6 +139,21 @@ const NavIconButton = memo(function NavIconButton({
     />
   );
 });
+
+function getNavGroup(id: string | undefined): 'communication' | 'work' | 'browser' {
+  if (id === 'browser-viewer') {
+    return 'browser';
+  }
+  if (
+    id === 'conversations' ||
+    id === 'leaf-email' ||
+    id === 'leaf-whatsapp' ||
+    id === 'leaf-contacts'
+  ) {
+    return 'communication';
+  }
+  return 'work';
+}
 
 function ExpandedPanel({
   links,
@@ -188,7 +203,7 @@ function ExpandedPanel({
             className="h-9 w-9"
             onClick={toggleClick}
           >
-            <Sidebar aria-hidden="true" className="text-text-primary h-5 w-5" />
+            <Sidebar aria-hidden="true" className="h-5 w-5" />
           </Button>
         }
       />
@@ -197,22 +212,34 @@ function ExpandedPanel({
       )}
       <div className="border-border-inset mx-2 border-b" />
       <div className="flex flex-col gap-1 overflow-y-auto">
-        {links.map((link) => (
-          <NavIconButton
-            key={link.id}
-            link={link}
-            isActive={routeActiveId ? link.id === routeActiveId : link.id === effectiveActive}
-            expanded={expanded ?? true}
-            setActive={setActive}
-            onExpand={onExpand}
-            onCollapse={onCollapse}
-            onNavigate={onNavigate}
-            onChatReturn={onChatReturn}
-            onLeaveInsights={
-              routeActiveId || link.id === 'conversations' ? onLeaveInsights : undefined
-            }
-          />
-        ))}
+        {links.map((link, index) => {
+          const group = getNavGroup(link.id);
+          const previousGroup = index > 0 ? getNavGroup(links[index - 1]?.id) : group;
+          return (
+            <Fragment key={link.id}>
+              {index > 0 && group !== previousGroup && (
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  className="border-border-inset mx-2 my-1 border-b"
+                />
+              )}
+              <NavIconButton
+                link={link}
+                isActive={routeActiveId ? link.id === routeActiveId : link.id === effectiveActive}
+                expanded={expanded ?? true}
+                setActive={setActive}
+                onExpand={onExpand}
+                onCollapse={onCollapse}
+                onNavigate={onNavigate}
+                onChatReturn={onChatReturn}
+                onLeaveInsights={
+                  routeActiveId || link.id === 'conversations' ? onLeaveInsights : undefined
+                }
+              />
+            </Fragment>
+          );
+        })}
       </div>
 
       <div className="mt-auto">

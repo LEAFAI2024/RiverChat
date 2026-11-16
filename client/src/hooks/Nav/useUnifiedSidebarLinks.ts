@@ -146,26 +146,25 @@ export default function useUnifiedSidebarLinks() {
       Component: ConversationsSection,
     };
 
+    const browserLink: NavLink | undefined = browserViewerConfig.data?.viewerUrl
+      ? {
+          title: 'com_ui_browser_viewer_title',
+          label: '',
+          icon: Globe,
+          id: 'browser-viewer',
+          onClick: () => {
+            const match = location.pathname.match(/^\/c\/([^/]+)/);
+            if (match?.[1]) {
+              setBrowserViewerConversation(decodeURIComponent(match[1]));
+              return;
+            }
+            setBrowserViewerConversation('new');
+            navigate('/c/new');
+          },
+        }
+      : undefined;
+
     const featureLinks: NavLink[] = [
-      ...(browserViewerConfig.data?.viewerUrl
-        ? [
-            {
-              title: 'com_ui_browser_viewer_title',
-              label: '',
-              icon: Globe,
-              id: 'browser-viewer',
-              onClick: () => {
-                const match = location.pathname.match(/^\/c\/([^/]+)/);
-                if (match?.[1]) {
-                  setBrowserViewerConversation(decodeURIComponent(match[1]));
-                  return;
-                }
-                setBrowserViewerConversation('new');
-                navigate('/c/new');
-              },
-            } satisfies NavLink,
-          ]
-        : []),
       ...((hasEmailAccess && canReadEmail) || emailPreviewEnabled
         ? [
             {
@@ -177,6 +176,30 @@ export default function useUnifiedSidebarLinks() {
             } satisfies NavLink,
           ]
         : []),
+      ...(isLeafNativeUser && hasWhatsAppAccess
+        ? [
+            {
+              title: 'com_ui_whatsapp_title',
+              label: '',
+              icon: MessageCircle,
+              id: 'leaf-whatsapp',
+              onClick: () => navigate('/whatsapp'),
+            } satisfies NavLink,
+          ]
+        : []),
+      ...(isLeafNativeUser && hasContactsAccess
+        ? [
+            {
+              title: 'com_ui_contacts_title',
+              label: '',
+              icon: ContactRound,
+              id: 'leaf-contacts',
+              onClick: () => {
+                if (routeActiveId !== 'leaf-contacts') navigate('/contacts');
+              },
+            } satisfies NavLink,
+          ]
+        : []),
       ...(hasFilexAccess && canReadFilex
         ? [
             {
@@ -185,28 +208,6 @@ export default function useUnifiedSidebarLinks() {
               icon: Files,
               id: 'filex-files',
               onClick: () => navigate('/files'),
-            } satisfies NavLink,
-          ]
-        : []),
-      ...(hasCalendarAccess
-        ? [
-            {
-              title: 'com_ui_calendar_title',
-              label: '',
-              icon: CalendarDays,
-              id: 'leaf-calendar',
-              onClick: () => navigate('/calendar'),
-            } satisfies NavLink,
-          ]
-        : []),
-      ...(!hasCalendarAccess && hasNextcloudCalendarAccess && canReadNextcloudCalendar
-        ? [
-            {
-              title: 'com_ui_nextcloud_calendar',
-              label: '',
-              icon: CalendarDays,
-              id: 'nextcloud-calendar',
-              onClick: () => navigate('/nextcloud/calendar'),
             } satisfies NavLink,
           ]
         : []),
@@ -247,6 +248,28 @@ export default function useUnifiedSidebarLinks() {
             } satisfies NavLink,
           ]
         : []),
+      ...(hasCalendarAccess
+        ? [
+            {
+              title: 'com_ui_calendar_title',
+              label: '',
+              icon: CalendarDays,
+              id: 'leaf-calendar',
+              onClick: () => navigate('/calendar'),
+            } satisfies NavLink,
+          ]
+        : []),
+      ...(!hasCalendarAccess && hasNextcloudCalendarAccess && canReadNextcloudCalendar
+        ? [
+            {
+              title: 'com_ui_nextcloud_calendar',
+              label: '',
+              icon: CalendarDays,
+              id: 'nextcloud-calendar',
+              onClick: () => navigate('/nextcloud/calendar'),
+            } satisfies NavLink,
+          ]
+        : []),
       ...(hasNotebookAccess
         ? [
             {
@@ -258,32 +281,9 @@ export default function useUnifiedSidebarLinks() {
             } satisfies NavLink,
           ]
         : []),
-      ...(isLeafNativeUser && hasWhatsAppAccess
-        ? [
-            {
-              title: 'com_ui_whatsapp_title',
-              label: '',
-              icon: MessageCircle,
-              id: 'leaf-whatsapp',
-              onClick: () => navigate('/whatsapp'),
-            } satisfies NavLink,
-          ]
-        : []),
-      ...(isLeafNativeUser && hasContactsAccess
-        ? [
-            {
-              title: 'com_ui_contacts_title',
-              label: '',
-              icon: ContactRound,
-              id: 'leaf-contacts',
-              onClick: () => {
-                if (routeActiveId !== 'leaf-contacts') navigate('/contacts');
-              },
-            } satisfies NavLink,
-          ]
-        : []),
     ];
-    const baseLinks = [conversationLink, ...featureLinks, ...visibleSideNavLinks];
+    const browserLinks = browserLink ? [browserLink] : [];
+    const baseLinks = [conversationLink, ...featureLinks, ...visibleSideNavLinks, ...browserLinks];
 
     if (
       !insightsFeatureEnabled ||
@@ -306,7 +306,7 @@ export default function useUnifiedSidebarLinks() {
     };
     const nextLinks = [...visibleSideNavLinks, insightsLink];
 
-    return [conversationLink, ...featureLinks, ...nextLinks];
+    return [conversationLink, ...featureLinks, ...nextLinks, ...browserLinks];
   }, [
     hasTasksAccess,
     hasWorkOrdersAccess,

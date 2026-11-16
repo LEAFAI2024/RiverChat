@@ -26,15 +26,11 @@ jest.mock('librechat-data-provider', () => ({
   getEndpointField: () => undefined,
   SystemRoles: { ADMIN: 'ADMIN' },
 }));
-jest.mock(
-  '~/data-provider',
-  () => ({
-    useGetEndpointsQuery: () => ({ data: {} }),
-    useGetStartupConfig: () => ({ data: mockStartupConfig }),
-    useInsightsAccessQuery: () => ({ data: undefined }),
-  }),
-  { virtual: true },
-);
+jest.mock('~/data-provider', () => ({
+  useGetEndpointsQuery: () => ({ data: {} }),
+  useGetStartupConfig: () => ({ data: mockStartupConfig }),
+  useInsightsAccessQuery: () => ({ data: undefined }),
+}));
 jest.mock('~/components/UnifiedSidebar/ConversationsSection', () => ({
   __esModule: true,
   default: () => null,
@@ -154,6 +150,35 @@ it('shows email and file links from their separate role access', () => {
   expect(result.current.map(({ id }) => id)).not.toContain('leaf-email');
   expect(result.current.map(({ id }) => id)).toContain('filex-files');
   expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-files');
+});
+
+it('orders communication, work, and Browser links in their sidebar groups', async () => {
+  jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
+    viewerUrl: 'http://127.0.0.1:8325/viewer',
+  });
+  const auth = authFor('MANAGER');
+  auth.roles.MANAGER.permissions[PermissionTypes.LEAF_EMAIL] = { USE: true, READ: true };
+  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_FILES] = { USE: true, READ: true };
+  auth.roles.MANAGER.permissions[PermissionTypes.LEAF_CALENDAR] = { USE: true, READ: true };
+  mockAuthContext.mockReturnValue(auth);
+
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  await waitFor(() => expect(result.current.at(-1)?.id).toBe('browser-viewer'));
+
+  expect(result.current.map(({ id }) => id)).toEqual([
+    'conversations',
+    'leaf-email',
+    'leaf-whatsapp',
+    'leaf-contacts',
+    'filex-files',
+    'leaf-tasks',
+    'leaf-work-orders',
+    'leaf-todos',
+    'leaf-calendar',
+    'leaf-notebook',
+    'prompts',
+    'browser-viewer',
+  ]);
 });
 
 it('opens Browser beside the current River Chat without navigating away', async () => {
@@ -277,15 +302,15 @@ describe('useUnifiedSidebarLinks LEAF Tasks entry', () => {
 
     expect(result.current.map(({ id }) => id)).toEqual([
       'conversations',
+      'leaf-whatsapp',
+      'leaf-contacts',
       'leaf-tasks',
       'leaf-work-orders',
       'leaf-todos',
       'leaf-notebook',
-      'leaf-whatsapp',
-      'leaf-contacts',
       'prompts',
     ]);
-    const tasksLink = result.current[1];
+    const tasksLink = result.current[3];
     expect(tasksLink.title).toBe('com_ui_leaf_tasks_title');
     tasksLink.onClick?.();
     expect(mockNavigate).toHaveBeenCalledWith('/tasks');
@@ -297,12 +322,12 @@ describe('useUnifiedSidebarLinks LEAF Tasks entry', () => {
     expect(
       result.current.filter(({ id }) => id.startsWith('leaf-')).map(({ title }) => title),
     ).toEqual([
+      'com_ui_whatsapp_title',
+      'com_ui_contacts_title',
       'com_ui_leaf_tasks_title',
       'com_ui_wo_title',
       'com_ui_todo_title',
       'com_ui_notebook_title',
-      'com_ui_whatsapp_title',
-      'com_ui_contacts_title',
     ]);
   });
 

@@ -241,6 +241,39 @@ describe('ExpandedPanel', () => {
   });
 
   describe('desktop navigation', () => {
+    it('separates communication, work, and Browser navigation groups', () => {
+      const links: NavLink[] = [
+        ...[
+          'conversations',
+          'leaf-email',
+          'leaf-whatsapp',
+          'leaf-contacts',
+          'filex-files',
+          'leaf-tasks',
+          'leaf-work-orders',
+          'leaf-todos',
+          'leaf-calendar',
+          'leaf-notebook',
+          'prompts',
+          'browser-viewer',
+        ].map((id) => ({
+          title: 'com_ui_chat_history',
+          icon: MessagesSquare,
+          id,
+        })),
+      ];
+      const { container } = renderPanel({ links });
+
+      const separators = container.querySelectorAll('[role="separator"]');
+      expect(separators).toHaveLength(2);
+      expect(screen.getByTestId('nav-panel-filex-files').previousElementSibling).toBe(
+        separators[0],
+      );
+      expect(screen.getByTestId('nav-panel-browser-viewer').previousElementSibling).toBe(
+        separators[1],
+      );
+    });
+
     it('keeps direct navigation on the Email route without a destination dropdown', () => {
       const openEmail = jest.fn();
       const { onExpand } = renderPanel({
