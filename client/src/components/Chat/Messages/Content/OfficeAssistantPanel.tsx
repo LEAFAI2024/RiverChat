@@ -52,6 +52,7 @@ function getSaveActionKey(saveStatus: OfficeMessage['saveStatus']) {
 interface OfficeAssistantPanelProps {
   conversationId: string;
   fileName: string;
+  agentAvatarUrl?: string | null;
   context: string;
   connected: boolean;
   target: OfficeSelectionTarget | null;
@@ -74,6 +75,7 @@ interface OfficeAssistantPanelProps {
 export default function OfficeAssistantPanel({
   conversationId,
   fileName,
+  agentAvatarUrl,
   context,
   connected,
   target,
@@ -587,16 +589,6 @@ export default function OfficeAssistantPanel({
             {localize('com_ui_onlyoffice_assistant_no_chat')}
           </p>
         )}
-        {messages.length === 0 && (
-          <div className="text-text-secondary space-y-1 text-sm">
-            <p>
-              {context
-                ? localize('com_ui_onlyoffice_assistant_context_ready')
-                : localize('com_ui_onlyoffice_assistant_context_waiting')}
-            </p>
-            {context && target && <div role="status">{renderTarget(target)}</div>}
-          </div>
-        )}
         {messages.map((message) => (
           <div
             key={message.id}
@@ -830,7 +822,11 @@ export default function OfficeAssistantPanel({
         aria-label={localize('com_ui_onlyoffice_assistant_title')}
         onClick={() => setIsOpen(true)}
       >
-        <MessageCircle className="size-5" aria-hidden="true" />
+        {agentAvatarUrl ? (
+          <img src={agentAvatarUrl} alt="" className="size-7 rounded-full object-cover" />
+        ) : (
+          <MessageCircle className="size-5" aria-hidden="true" />
+        )}
       </Button>
     </div>
   );

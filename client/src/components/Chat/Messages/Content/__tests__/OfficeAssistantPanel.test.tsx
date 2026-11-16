@@ -110,6 +110,50 @@ it('opens by default, ignores pointer exit, and keeps the same conversation when
   );
 });
 
+it('shows the selected target once and uses the bound agent avatar with a generic fallback', () => {
+  const target: OfficeSelectionTarget = {
+    kind: 'word',
+    selectedText: 'Selected paragraph',
+    captureRevision: 1,
+  };
+  const selectedPanel = render(
+    <OfficeAssistantPanel
+      conversationId="conversation-avatar-selected"
+      fileName="report.docx"
+      agentAvatarUrl="/images/staff-agent.png"
+      context="Selected paragraph"
+      connected
+      target={target}
+      applyReady={false}
+      onApply={jest.fn()}
+    />,
+  );
+  expect(screen.getAllByTestId('office-message-target')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_minimize' }));
+  expect(
+    screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }).querySelector('img'),
+  ).toHaveAttribute('src', '/images/staff-agent.png');
+  selectedPanel.unmount();
+
+  render(
+    <OfficeAssistantPanel
+      conversationId="conversation-avatar-fallback"
+      fileName="report.docx"
+      context=""
+      connected
+      target={null}
+      applyReady={false}
+      onApply={jest.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_minimize' }));
+  expect(
+    screen
+      .getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' })
+      .querySelector('svg.lucide-message-circle'),
+  ).toBeInTheDocument();
+});
+
 it('restores the bubble open after the Office panel is unmounted and mounted again', () => {
   const panel = render(
     <OfficeAssistantPanel

@@ -18,7 +18,7 @@ import {
 import OfficeAssistantPanel from '~/components/Chat/Messages/Content/OfficeAssistantPanel';
 import OnlyOfficeEditor from '~/components/Chat/Messages/Content/OnlyOfficeEditor';
 import { AuthPending, useAuthContext } from '~/hooks/AuthContext';
-import { AgentsMapContext } from '~/Providers/AgentsMapContext';
+import { AgentsMapContext, useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { OfficeChatHost } from '~/hooks/Chat/OfficeChatHost';
 import { useGetEndpointsQuery } from '~/data-provider';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
@@ -214,6 +214,10 @@ function OnlyOfficeWorkspaceContent() {
     [],
   );
   const staffBinding = useOfficeStaff(projectId, user?.id ?? '', isFilex && isAuthenticated);
+  const agentsMap = useAgentsMapContext();
+  const agentAvatarUrl = staffBinding
+    ? (agentsMap?.[staffBinding.agentId]?.avatar?.filepath ?? null)
+    : null;
   const assistantConversationId = isFilex ? (staffBinding?.conversationId ?? '') : conversationId;
   const persistSavedDocument = useCallback(
     async (messageId: string, savedPath: string) => {
@@ -275,8 +279,8 @@ function OnlyOfficeWorkspaceContent() {
         : localize('com_ui_onlyoffice_saved_document_modified_unavailable');
       const safeFileName = fileName.replace(/[\r\n]/g, ' ').replace(/[\\[\]()]/g, '\\$&');
       const card = [
-        `📄 **${localize('com_ui_onlyoffice_saved_document_card_title')}**`,
-        `[${safeFileName}](${previewUrl.toString()})`,
+        `📄 [${safeFileName}](${previewUrl.toString()})`,
+        `**${localize('com_ui_onlyoffice_saved_document_card_title')}**`,
         `- ${localize('com_ui_onlyoffice_saved_document_type')}: ${extension || localize('com_ui_onlyoffice_saved_document_file')}`,
         `- ${localize('com_ui_onlyoffice_saved_document_modified')}: ${modifiedAt}`,
         `- ${localize('com_ui_onlyoffice_saved_document_location')}: ${markdownCodeSpan(savedPath)}`,
@@ -426,6 +430,7 @@ function OnlyOfficeWorkspaceContent() {
                 key={`${chatIdentity}:${assistantConversationId}`}
                 conversationId={assistantConversationId}
                 fileName={fileName}
+                agentAvatarUrl={agentAvatarUrl}
                 context={officeContext}
                 connected={view.status === 'ready'}
                 target={officeTarget}
@@ -447,6 +452,7 @@ function OnlyOfficeWorkspaceContent() {
             key={`${chatIdentity}:${assistantConversationId}`}
             conversationId={assistantConversationId}
             fileName={fileName}
+            agentAvatarUrl={agentAvatarUrl}
             context={officeContext}
             connected={
               !isFilex && Boolean(assistantConversationId && assistantConversationId !== 'new')

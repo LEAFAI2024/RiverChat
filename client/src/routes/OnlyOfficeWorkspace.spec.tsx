@@ -133,7 +133,9 @@ it('resolves the Staff Agent after its catalog loads in the standalone Office pr
 
   expect(mockUseGetEndpointsQuery).toHaveBeenCalledWith({ enabled: true });
   expect(resolve).not.toHaveBeenCalled();
-  mockAgentsMap = { staff: { id: 'staff', name: 'Staff Agent' } };
+  mockAgentsMap = {
+    staff: { id: 'staff', name: 'Staff Agent', avatar: { filepath: '/images/staff-agent.png' } },
+  };
   rerender(route());
 
   await waitFor(() =>
@@ -146,6 +148,7 @@ it('resolves the Staff Agent after its catalog loads in the standalone Office pr
     expect(mockHostProps).toMatchObject({ agentId: 'staff', conversationId: 'staff-room' }),
   );
   expect(mockPanelProps?.connected).toBe(true);
+  expect(mockPanelProps?.agentAvatarUrl).toBe('/images/staff-agent.png');
 });
 
 it('does not resolve a Staff conversation for an unauthenticated Office preview', () => {
@@ -338,11 +341,14 @@ it('persists a linked AI-edited FileX document card in the assistant reply', asy
       conversationId: 'staff-764',
       messageId: 'assistant-1',
       index: 0,
-      text: expect.stringContaining('📄 **com_ui_onlyoffice_saved_document_card_title**'),
+      text: expect.stringContaining('📄 [Edited '),
     }),
   );
   const savedText = updateMessageContent.mock.calls[0][0].text;
   expect(savedText).toContain('[Edited ` report \\[x\\].xlsx](');
+  expect(savedText.indexOf('📄 [Edited ')).toBeLessThan(
+    savedText.indexOf('**com_ui_onlyoffice_saved_document_card_title**'),
+  );
   expect(savedText).toContain('projectId=764');
   expect(savedText).toContain('path=Documents%2FEdited+%60+report+%5Bx%5D.xlsx');
   expect(savedText).toContain('- com_ui_onlyoffice_saved_document_type: XLSX');
