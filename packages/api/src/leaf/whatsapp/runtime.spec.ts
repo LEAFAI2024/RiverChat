@@ -251,7 +251,22 @@ describe('company account assignment visibility', () => {
       .mockResolvedValue([
         { lineId: assignedLineId, numberType: 'private', holderUserId: riverUserId },
       ]);
-    jest.spyOn(WhatsAppEnrollmentStore.prototype, 'byAccount').mockResolvedValue(null);
+    jest.spyOn(WhatsAppEnrollmentStore.prototype, 'byAccount').mockResolvedValue({
+      tenantId,
+      lineId: assignedLineId,
+      generation: 1,
+      accountId: assignedAccountId,
+      expectedPhoneNumber: '+12025550121',
+      enrolledByUserId: riverUserId,
+      auditId: randomUUID(),
+      lifecycle: 'active',
+    });
+    const connectionAccess = jest
+      .spyOn(WhatsAppRegistryStore.prototype, 'getConnectionAccess')
+      .mockResolvedValue({
+        numberType: 'private',
+        holderUserId: riverUserId,
+      });
     jest.spyOn(WhatsAppStore.prototype, 'ensureAccount').mockResolvedValue(undefined);
     jest.spyOn(WhatsAppStore.prototype, 'accounts').mockResolvedValue([
       {
@@ -268,7 +283,11 @@ describe('company account assignment visibility', () => {
         },
       },
     ]);
+    const messages = jest
+      .spyOn(WhatsAppStore.prototype, 'messages')
+      .mockResolvedValue({ items: [{ id: 'synthetic-message' }], nextCursor: null } as never);
     const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
+    jest.spyOn(pool, 'connect').mockResolvedValue({ release: jest.fn() } as never);
     const runtime = createWhatsAppRuntime({
       pool,
       env: { LEAF_WHATSAPP_BINDINGS: JSON.stringify([binding]) },
@@ -289,11 +308,41 @@ describe('company account assignment visibility', () => {
           assignedToCurrentUser: true,
         }),
       ]);
+      const chatId = '12025550123@s.whatsapp.net';
+      await expect(
+        runtime.readPrivateAssistantMessages(
+          { tenantId, riverUserId },
+          assignedAccountId,
+          chatId,
+          {},
+        ),
+      ).resolves.toMatchObject({ accountId: assignedAccountId, chatId });
+      expect(messages).toHaveBeenCalledWith(
+        { tenantId, riverUserId },
+        assignedAccountId,
+        chatId,
+        undefined,
+        {},
+        expect.objectContaining({ privateLine: true }),
+      );
       access.mockResolvedValue([
         { lineId: assignedLineId, numberType: 'private', holderUserId: randomUUID() },
       ]);
+      connectionAccess.mockResolvedValue({
+        numberType: 'private',
+        holderUserId: randomUUID(),
+      });
       const unassignedResult = await request(app).get('/accounts').expect(200);
       expect(unassignedResult.body.accounts).toEqual([]);
+      await expect(
+        runtime.readPrivateAssistantMessages(
+          { tenantId, riverUserId },
+          assignedAccountId,
+          chatId,
+          {},
+        ),
+      ).rejects.toMatchObject({ code: 'WHATSAPP_ACCOUNT_NOT_FOUND' });
+      expect(messages).toHaveBeenCalledTimes(1);
     } finally {
       await pool.end();
     }

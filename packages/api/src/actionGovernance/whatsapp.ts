@@ -1,5 +1,5 @@
-import { WhatsAppActionOutbox, readWhatsAppReviewMode } from '@librechat/data-schemas';
 import { actionGovernanceConfigSchema } from 'librechat-data-provider';
+import { WhatsAppActionOutbox, readWhatsAppReviewMode } from '@librechat/data-schemas';
 import type { WhatsAppActionOutboxPool } from '@librechat/data-schemas';
 import type { ActionGovernanceConfig } from 'librechat-data-provider';
 import type { WhatsAppActionRun, WhatsAppActionGenerationPort } from './generation';
@@ -106,6 +106,8 @@ export function createWhatsAppActionGovernance(options: {
     lockReviewMode: (client, scope) => readWhatsAppReviewMode(client, scope, true),
     // V1.0 explicitly leaves some rating definitions incomplete. No invented runtime grades.
     score: options.dependencies.assessWhatsAppAction ?? (async () => undefined),
+    reportReviewDiagnostic: (reason) =>
+      options.reportFailure(`WHATSAPP_ACTION_REVIEW_CHANGED_${reason.toUpperCase()}`),
     now: () => new Date().toISOString(),
   });
   const delivery = new ActionDelivery({

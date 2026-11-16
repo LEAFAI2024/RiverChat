@@ -1,10 +1,10 @@
 import { actionLogItemSchema, actionPolicySchema } from 'librechat-data-provider';
-import type { ActionGovernanceMethods, ActionLogItem, ActionPolicy } from 'librechat-data-provider';
 import type {
   WhatsAppActionOutbox,
   WhatsAppReviewMode,
   WhatsAppReviewScope,
 } from '@librechat/data-schemas';
+import type { ActionGovernanceMethods, ActionLogItem, ActionPolicy } from 'librechat-data-provider';
 import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
 import type { OutboundMessageAssessment } from './messageRisk';
@@ -23,6 +23,14 @@ export type WhatsAppMessageAssessor = (
   input: Readonly<Record<string, unknown>>,
   signal?: AbortSignal,
 ) => Promise<OutboundMessageAssessment | undefined>;
+export type WhatsAppReviewChangeReason =
+  | 'review_mode_fenced'
+  | 'prepared_plan_changed'
+  | 'approval_arguments_changed'
+  | 'approval_photo_changed'
+  | 'durable_plan_arguments_changed'
+  | 'completed_retry_changed'
+  | 'reprepared_action_changed';
 export interface WhatsAppPreparedAction {
   actionId: string;
   source: ActionInstructionSource;
@@ -52,6 +60,8 @@ export interface WhatsAppExecutionDependencies {
     client: Parameters<WhatsAppSendAudit['onFence']>[0],
     scope: WhatsAppReviewScope,
   ) => Promise<WhatsAppReviewMode>;
+  /** Emits a content-free reason code for review consistency failures. */
+  reportReviewDiagnostic?: (reason: WhatsAppReviewChangeReason) => void;
   now: () => string;
 }
 
@@ -83,6 +93,15 @@ function sameEvent(left: ActionLogItem, right: ActionLogItem): boolean {
 /** Durable action orchestration. Authorization, source proof and provider dispatch stay caller-owned. */
 export class WhatsAppActionExecution {
   constructor(private readonly dependencies: WhatsAppExecutionDependencies) {}
+
+  reviewChanged(reason: WhatsAppReviewChangeReason): FoundationError {
+    try {
+      this.dependencies.reportReviewDiagnostic?.(reason);
+    } catch {
+      // Diagnostics must not weaken the review guard or change its result.
+    }
+    return new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+  }
 
   /** Rechecks only the saved Project policy revision; approval resume never calls the scorer. */
   async assertCurrentPolicy(plan: WhatsAppPreparedAction): Promise<void> {
@@ -185,7 +204,7 @@ export class WhatsAppActionExecution {
             userId: plan.source.userId,
             accountId,
           });
-          if (mode === 'manual_review') throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+          if (mode === 'manual_review') throw this.reviewChanged('review_mode_fenced');
         }
         await enqueue(
           client,
@@ -345,7 +364,7 @@ export class WhatsAppActionExecution {
     if (existing && !sameEvent(existing, event)) {
       const prior = await this.loadDurablePlan(identity);
       await this.recordTerminal(prior, 'blocked', 'WHATSAPP_ACTION_REVIEW_CHANGED', undefined);
-      throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+      throw this.reviewChanged('prepared_plan_changed');
     }
     await this.dependencies.outbox.enqueueEvents({
       ...scope(source),
@@ -380,9 +399,9 @@ export class WhatsAppActionExecution {
     );
     const finalInput = receipt.finalArguments ?? plan.input;
     if (digestActionApprovalArguments(finalInput) !== receipt.argumentsDigest)
-      throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+      throw this.reviewChanged('approval_arguments_changed');
     if (finalInput.imageFileId !== plan.input.imageFileId)
-      throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+      throw this.reviewChanged('approval_photo_changed');
     return { ...plan, input: finalInput, approval: receipt };
   }
 
@@ -423,7 +442,7 @@ export class WhatsAppActionExecution {
       throw new FoundationError('WHATSAPP_ACTION_PLAN_INVALID');
     }
     if (argumentsDigest && digestActionApprovalArguments(input) !== argumentsDigest)
-      throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+      throw this.reviewChanged('durable_plan_arguments_changed');
     if (!event.executionEvidence) throw new FoundationError('WHATSAPP_ACTION_PLAN_INVALID');
     const metadata = readActionPlanMetadata(event.executionEvidence);
     if (!metadata.ok) throw new FoundationError(metadata.error.code);

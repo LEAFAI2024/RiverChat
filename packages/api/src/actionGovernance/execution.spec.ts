@@ -68,7 +68,8 @@ function setup() {
     policies: { getActionPoliciesForScopes: jest.fn(async () => [policy]) },
     score: jest.fn(async () => undefined),
     reviewMode: async () => 'risk_policy',
-    lockReviewMode: async () => 'risk_policy',
+    lockReviewMode: jest.fn(async () => 'risk_policy' as 'risk_policy' | 'manual_review'),
+    reportReviewDiagnostic: jest.fn(),
     now: () => '2026-10-25T00:01:00.000Z',
   };
   return { dependencies, execution: new WhatsAppActionExecution(dependencies), events, policy };
@@ -122,12 +123,30 @@ it('retains original source, exact review input and saved policy without inventi
   expect((await execution.prepare(identity, source, input)).event).toEqual(plan.event);
 });
 it('blocks a changed policy from reusing the same reviewed tool call', async () => {
-  const { execution, policy } = setup();
+  const { execution, policy, dependencies } = setup();
   await execution.prepare(identity, source, input);
   policy.version = 2;
   await expect(execution.prepare(identity, source, input)).rejects.toMatchObject({
     code: 'WHATSAPP_ACTION_REVIEW_CHANGED',
   });
+  expect(dependencies.reportReviewDiagnostic).toHaveBeenCalledWith('prepared_plan_changed');
+});
+
+it('keeps the manual review dispatch fence and records a content-free diagnostic reason', async () => {
+  const { execution, dependencies } = setup();
+  jest.mocked(dependencies.lockReviewMode).mockResolvedValue('manual_review');
+  const plan = await execution.prepare(identity, source, input);
+  const audit = execution.sendAudit(plan, 'not_required');
+  const client = {} as import('pg').PoolClient;
+
+  await expect(
+    audit.onFence(client, {
+      clientRequestId: 'synthetic-request',
+      chatId: 'synthetic-chat',
+      startedAt: '2026-10-25T00:02:00.000Z',
+    }),
+  ).rejects.toMatchObject({ code: 'WHATSAPP_ACTION_REVIEW_CHANGED' });
+  expect(dependencies.reportReviewDiagnostic).toHaveBeenCalledWith('review_mode_fenced');
 });
 it('persists and restores exact server photo evidence with the action plan', async () => {
   const { execution } = setup();

@@ -1463,6 +1463,65 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         ),
       };
     },
+    async readPrivateAssistantAccounts(owner: WhatsAppOwner) {
+      const registrations = await companyLineStore.listAssignedRegistrationLines(
+        owner.tenantId,
+        owner.riverUserId,
+      );
+      const access = await companyRegistryStore.listConnectionAccess(
+        owner.tenantId,
+        registrations.map(({ line }) => line.lineId),
+      );
+      const privateLineIds = new Set(
+        access
+          .filter(
+            (line) => line.numberType === 'private' && line.holderUserId === owner.riverUserId,
+          )
+          .map((line) => line.lineId),
+      );
+      return registrations.flatMap(({ line, displayName }) =>
+        privateLineIds.has(line.lineId) && line.lifecycle === 'active' && line.phoneIdentity
+          ? [
+              {
+                id: line.phoneIdentity.evidence.providerAccountReference,
+                label: displayName ?? line.phoneIdentity.e164PhoneNumber,
+                kind: 'private' as const,
+              },
+            ]
+          : [],
+      );
+    },
+    async readPrivateAssistantChats(
+      owner: WhatsAppOwner,
+      accountId: string,
+      search?: string,
+      cursor?: string,
+    ) {
+      if (!(await isPrivateAccount(owner, accountId))) return null;
+      const binding = await resolveBinding(owner, accountId);
+      if (!binding.privateLine) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      return {
+        accountId,
+        page: await store.chats(owner, accountId, cursor, search, 'all', 'newest', binding),
+      };
+    },
+    async readPrivateAssistantMessages(
+      owner: WhatsAppOwner,
+      accountId: string,
+      chatId: string | undefined,
+      query: { search?: string; after?: string; before?: string },
+      cursor?: string,
+    ) {
+      if (!(await isPrivateAccount(owner, accountId))) return null;
+      const binding = await resolveBinding(owner, accountId);
+      if (!binding.privateLine) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      if (!chatId) throw new FoundationError('WHATSAPP_READ_INPUT_INVALID');
+      return {
+        accountId,
+        chatId,
+        page: await store.messages(owner, accountId, chatId, cursor, query, binding),
+      };
+    },
     async listProviderAccounts(tenantId: string) {
       if (!connections) throw new FoundationError('WHATSAPP_CONNECTIONS_DISABLED');
       return connections.listProviderAccounts(tenantId);

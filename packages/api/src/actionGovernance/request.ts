@@ -11,11 +11,11 @@ import type {
   WhatsAppActionPort,
 } from '../leaf/whatsapp/action-tools';
 import type { WhatsAppPreparedAction, WhatsAppExecutionIdentity } from './execution';
-import type { WhatsAppMessageAssessor } from './execution';
 import type { CapabilityResolutionContext } from '../leaf/capabilities/catalog';
 import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
 import type { AuthContext } from '../leaf/foundation/types';
+import type { WhatsAppMessageAssessor } from './execution';
 import type { ActionInstructionSource } from './events';
 import {
   bindActionApprovalCallbacks,
@@ -273,7 +273,7 @@ export function bindWhatsAppActionRequest(
         digestActionApprovalArguments(plan.source) !== digestActionApprovalArguments(source) ||
         digestActionApprovalArguments(plannedInput) !== digestActionApprovalArguments(currentInput)
       )
-        throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+        throw execution.reviewChanged('completed_retry_changed');
       if (
         (currentInput.imageFileId !== undefined) !== (plan.photoEvidence !== undefined) ||
         (plan.photoEvidence && plan.photoEvidence.fileId !== currentInput.imageFileId)
@@ -461,7 +461,7 @@ export function bindWhatsAppActionRequest(
       }
       const current = await prepare(operation, input, invocation);
       if (current.actionId !== plan.actionId || current.policyVersion !== plan.policyVersion)
-        throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+        throw execution.reviewChanged('reprepared_action_changed');
       if (operation === 'send' && !current.approval && !completedSends.has(plan.actionId))
         await execution.assertCurrentPolicy(current);
     };

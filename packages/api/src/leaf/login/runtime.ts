@@ -2418,7 +2418,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           return bridge.context(options.getNativeUserId(req), sessionId, client);
         };
         const actionLineReadPort: WhatsAppCompanyLineReadPort = async (operation, input) => {
-          if (operation === 'messages') return companyLineReadPort(operation, input);
           const owner = await authorize(operation, input.groupId);
           if (operation === 'accounts') {
             const [personal, company] = await Promise.all([
@@ -2428,12 +2427,21 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             return [...personal, ...company];
           }
           if (!input.accountId) throw new FoundationError('WHATSAPP_INVALID_ACCOUNT_ID');
-          const personal = await whatsapp.readPrivateAssistantChats(
-            owner,
-            input.accountId,
-            input.search,
-            input.cursor,
-          );
+          const personal =
+            operation === 'messages'
+              ? await whatsapp.readPrivateAssistantMessages(
+                  owner,
+                  input.accountId,
+                  input.chatId,
+                  { search: input.search, after: input.after, before: input.before },
+                  input.cursor,
+                )
+              : await whatsapp.readPrivateAssistantChats(
+                  owner,
+                  input.accountId,
+                  input.search,
+                  input.cursor,
+                );
           return personal ?? companyLineReadPort(operation, input);
         };
         const whatsappCapabilityResolver: CapabilityResolver = async (groupId, context) => {
