@@ -293,6 +293,77 @@ describe('buildEndpointOption - defaultParamsEndpoint parsing', () => {
     expect(req.body.endpointOption.chatProjectId).toBe('project-1');
   });
 
+  it('uses the sole enforced Agent model spec for a verified internal Agent trigger', async () => {
+    mockGetEndpointsConfig.mockResolvedValue({});
+
+    const req = createReq(
+      {
+        endpoint: EModelEndpoint.agents,
+        agent_id: 'agent-1',
+      },
+      {
+        modelSpecs: {
+          enforce: true,
+          list: [
+            {
+              name: 'approved-agent',
+              preset: {
+                endpoint: EModelEndpoint.agents,
+                agent_id: 'agent-1',
+              },
+            },
+          ],
+        },
+      },
+    );
+    req.baseUrl = '/api/agents/chat';
+    req._isAgentTrigger = true;
+    const res = createRes();
+    const next = jest.fn();
+    const { handleError } = require('@librechat/api');
+
+    await buildEndpointOption(req, res, next);
+
+    expect(handleError).not.toHaveBeenCalledWith(res, { text: 'No model spec selected' });
+    expect(req.body.endpointOption.spec).toBe('approved-agent');
+    expect(req.body.endpointOption.agent_id).toBe('agent-1');
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps model spec selection required for ordinary Agent chat requests', async () => {
+    mockGetEndpointsConfig.mockResolvedValue({});
+
+    const req = createReq(
+      {
+        endpoint: EModelEndpoint.agents,
+        agent_id: 'agent-1',
+      },
+      {
+        modelSpecs: {
+          enforce: true,
+          list: [
+            {
+              name: 'approved-agent',
+              preset: {
+                endpoint: EModelEndpoint.agents,
+                agent_id: 'agent-1',
+              },
+            },
+          ],
+        },
+      },
+    );
+    req.baseUrl = '/api/agents/chat';
+    const res = createRes();
+    const next = jest.fn();
+    const { handleError } = require('@librechat/api');
+
+    await buildEndpointOption(req, res, next);
+
+    expect(handleError).toHaveBeenCalledWith(res, { text: 'No model spec selected' });
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('should rebuild enforced custom specs from the backend preset when compact parsing drops raw fields', async () => {
     mockGetEndpointsConfig.mockResolvedValue({});
 

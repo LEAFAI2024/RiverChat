@@ -112,7 +112,11 @@ async function buildEndpointOption(req, res, next) {
     const spec =
       req.user?.provider === 'leaf' && list.length === 1
         ? list[0].name
-        : (parsedBody.spec ?? (typeof rawSpec === 'string' ? rawSpec : undefined));
+        : (parsedBody.spec ??
+          (typeof rawSpec === 'string' ? rawSpec : undefined) ??
+          (req._isAgentTrigger === true && isAgentsEndpoint(endpoint) && list.length === 1
+            ? list[0].name
+            : undefined));
     const rawChatProjectId = req.body.chatProjectId;
     const parsedBodyForModelSpec =
       parsedBody.chatProjectId === undefined &&
