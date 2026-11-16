@@ -6,11 +6,13 @@ import {
   WhatsAppCompanyPolicyError,
   WhatsAppRegistryError,
   WhatsAppNumberNameError,
+  ProjectServicesError,
 } from '@librechat/data-schemas';
 import type {
   WhatsAppCompanyPolicyStore,
   WhatsAppAccessStore,
   WhatsAppRegistryStore,
+  ProjectServicesStore,
   WhatsAppLineEnrollment,
   WhatsAppTenantPlatformIdentity,
 } from '@librechat/data-schemas';
@@ -50,7 +52,8 @@ export type WhatsAppCompanyLineAdminMutationAction =
   | 'line.display_name.rename'
   | 'number.type'
   | 'company.number_link'
-  | 'project.company_link';
+  | 'project.company_link'
+  | 'project.filex_service';
 
 export interface WhatsAppCompanyLineAdminAuditIntent extends CompanyLineAuditInput {
   readonly action: WhatsAppCompanyLineAdminMutationAction;
@@ -123,6 +126,7 @@ export interface WhatsAppCompanyLineAdminOptions {
     | 'setProjectCompany'
     | 'assignNumberToUser'
   >;
+  readonly projectServices: Pick<ProjectServicesStore, 'listFilexSettings' | 'setFilexEnabled'>;
   readonly accessStore: Pick<WhatsAppAccessStore, 'listProjectLines' | 'configure'>;
   readonly listEnrollments: (tenantId: string) => Promise<readonly WhatsAppLineEnrollment[]>;
   readonly enrollLine: (input: {
@@ -395,6 +399,21 @@ function sendFailure(response: Response, error: unknown): void {
     });
     return;
   }
+  if (error instanceof ProjectServicesError) {
+    let status = 503;
+    if (error.code === 'PROJECT_SERVICE_PROJECT_NOT_FOUND') status = 404;
+    else if (
+      error.code === 'PROJECT_SERVICE_IDENTIFIER_INVALID' ||
+      error.code === 'PROJECT_SERVICE_SETTING_INVALID'
+    )
+      status = 400;
+    response.status(status).json({
+      success: false,
+      error_code: error.code,
+      write_allowed: false,
+    });
+    return;
+  }
   response.status(503).json({
     success: false,
     error_code: 'WHATSAPP_COMPANY_LINE_ADMIN_UNAVAILABLE',
@@ -422,6 +441,18 @@ function parseCompanyId(value: unknown): string {
   const parsed = uuidSchema.safeParse(value);
   if (!parsed.success) throw requestInvalid();
   return parsed.data;
+}
+
+function parseProjectId(value: unknown): string {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > 256 ||
+    value.trim() !== value ||
+    value.includes('\0')
+  )
+    throw requestInvalid();
+  return value;
 }
 
 function auditIntent(
@@ -603,10 +634,42 @@ export function createWhatsAppCompanyLineAdminRouter(
   router.get('/projects', async (request, response) => {
     await execute(request, response, 'read', async (context) => {
       parseEmptyQuery(request.query);
+      const [projects, settings] = await Promise.all([
+        options.registryStore.listProjects(context.tenantId),
+        options.projectServices.listFilexSettings(context.tenantId),
+      ]);
+      const enabledByProject = new Map(
+        settings.map((setting) => [setting.groupId, setting.enabled]),
+      );
       response.json({
-        projects: await options.registryStore.listProjects(context.tenantId),
+        projects: projects.map((project) => ({
+          ...project,
+          filexEnabled: enabledByProject.get(project.groupId) === true,
+        })),
         sourceCoverage: 'verified_user_membership_observations',
       });
+    });
+  });
+
+  router.put('/projects/:groupId/filex', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      const groupId = parseProjectId(request.params.groupId);
+      const input = parseBody(z.object({ enabled: z.boolean() }).strict(), request.body);
+      await options.recordMutationIntent(
+        auditIntent(
+          context,
+          'project.filex_service',
+          groupId,
+          systemAuditNote('project.filex_service'),
+        ),
+      );
+      const setting = await options.projectServices.setFilexEnabled({
+        tenantId: context.tenantId,
+        groupId,
+        enabled: input.enabled,
+        actorUserId: context.actorUserId,
+      });
+      response.json({ setting });
     });
   });
 

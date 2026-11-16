@@ -1,12 +1,16 @@
 import { memo, useMemo, useEffect, useRef, useState } from 'react';
-import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useForm } from 'react-hook-form';
 import { useParams } from 'react-router-dom';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { useQuery } from '@tanstack/react-query';
 import { Button, Spinner } from '@librechat/client';
-import { useIsSubmitting, submissionByIndex } from '@librechat/chat/react';
 import { Constants, buildTree, dataService } from 'librechat-data-provider';
+import {
+  activeGenerationCreatedAtByConvoId,
+  useIsSubmitting,
+  submissionByIndex,
+} from '@librechat/chat/react';
 import type { TChatProject, TMessage } from 'librechat-data-provider';
 import type { QueryObserverResult } from '@tanstack/react-query';
 import type { WhatsAppChatReference, WorkReference } from './Selection/work';
@@ -37,25 +41,27 @@ import { QueuedTurnPortalProvider } from './Steering/QueuedTurnPortal';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
 import ConversationStarters from './Input/ConversationStarters';
+import { browserViewerConversationAtom } from './browser/state';
 import { InteractionHost } from '~/components/InteractionHost';
 import { pendingApprovalActionFamily } from './approval/state';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { composerLiftFamily } from './Input/Composer/state';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { BrowserViewerPanel } from './browser/Panel';
 import { useLatestMessage } from '~/hooks/Messages';
 import { AskAnswerHostProvider } from './ask/state';
 import MessagesView from './Messages/MessagesView';
 import MobileAssistant from './Assistant/Mobile';
 import { GroupSwitch } from '~/components/Leaf';
 import ReplySheet from './Selection/ReplySheet';
+import { cn, getAllContentText } from '~/utils';
 import Presentation from './Presentation';
 import ChatForm from './Input/ChatForm';
 import { TraceSurface } from './Trace';
 import Lia from '~/components/Lia';
 import Landing from './Landing';
 import Header from './Header';
-import { cn, getAllContentText } from '~/utils';
 import store from '~/store';
 
 function LoadingSpinner() {
@@ -137,6 +143,11 @@ function ChatView({
     { enabled: !!lifecycle && !!masterScope && !!user, staleTime: 30000, retry: false },
   );
   const assistantName = useAtomValue(assistantNameAtom);
+  const openBrowserConversation = useAtomValue(browserViewerConversationAtom);
+  const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
+  const browserViewerOpen =
+    index === 0 && openBrowserConversation === (conversationId ?? Constants.NEW_CONVO);
+  const browserCreatedAt = useAtomValue(activeGenerationCreatedAtByConvoId(conversationId ?? ''));
   useEffect(() => setIsComposerFocused(false), [conversationId]);
   const localize = useLocalize();
   const rootSubmission = useAtomValue(submissionByIndex(index));
@@ -365,6 +376,7 @@ function ChatView({
                                 }
                                 className={cn(
                                   'flex min-h-0 min-w-0 flex-1 flex-col',
+                                  browserViewerOpen && 'lg:flex-[0_0_54%]',
                                   isLandingPage && 'relative',
                                   isLandingPage
                                     ? /* The gutter is reserved once per state, wherever the
@@ -439,6 +451,13 @@ function ChatView({
                                 />
                                 {fullFooter && <Footer />}
                               </div>
+                              {browserViewerOpen && (
+                                <BrowserViewerPanel
+                                  conversationId={conversationId ?? Constants.NEW_CONVO}
+                                  createdAt={browserCreatedAt ?? null}
+                                  onClose={() => setBrowserViewerConversation(null)}
+                                />
+                              )}
                             </div>
                           </div>
                         </TraceSurface>

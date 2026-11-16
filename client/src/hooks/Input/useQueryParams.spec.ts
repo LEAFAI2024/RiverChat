@@ -413,6 +413,15 @@ describe('useQueryParams', () => {
     );
   });
 
+  it('keeps an explicit Agent selection after consuming the URL settings', () => {
+    const hook = mountQuery({ endpoint: EModelEndpoint.agents, agent_id: 'agent_test' });
+
+    expect(hook.mockSetSearchParams).toHaveBeenCalledTimes(1);
+    const [params, options] = hook.mockSetSearchParams.mock.calls[0];
+    expect(params.toString()).toBe('endpoint=agents&agent_id=agent_test');
+    expect(options).toEqual({ replace: true });
+  });
+
   it('matches nullable spec settings after the endpoint schema removes them', () => {
     const preset = { endpoint: EModelEndpoint.openAI, model: 'gpt-4o', temperature: null };
     const hook = mountQuery(

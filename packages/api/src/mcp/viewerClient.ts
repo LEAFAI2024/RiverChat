@@ -4,6 +4,7 @@ import { createSSRFSafeAgents } from '~/auth/agent';
 import { isMCPDomainAllowed } from '~/auth/domain';
 
 type Session = { runtime: BrowserViewerRuntime; sourceRef: string; sessionId: string };
+type ViewerAccessMode = 'read_only' | 'interactive';
 
 /** Browser endpoints are derived exclusively from the active server-registered MCP source. */
 export function createBrowserViewerClient(options: {
@@ -64,6 +65,7 @@ export function createBrowserViewerClient(options: {
     },
     async redeemTicket(session: Session, ticket: string, signal: AbortSignal) {
       const data = await post(session, '/v1/viewer/tickets/redeem', { ticket }, signal);
+      const accessMode = data?.access_mode;
       if (
         typeof data?.viewer_token !== 'string' ||
         typeof data.session_id !== 'string' ||
@@ -71,10 +73,15 @@ export function createBrowserViewerClient(options: {
       ) {
         throw new Error('BROWSER_VIEWER_UNAVAILABLE');
       }
+      let validatedAccessMode: ViewerAccessMode;
+      if (accessMode === 'read_only') validatedAccessMode = 'read_only';
+      else if (accessMode === 'interactive') validatedAccessMode = 'interactive';
+      else throw new Error('BROWSER_VIEWER_UNAVAILABLE');
       return {
         viewerToken: data.viewer_token,
         sessionId: data.session_id,
         expiresAt: data.expires_at,
+        accessMode: validatedAccessMode,
       };
     },
   };

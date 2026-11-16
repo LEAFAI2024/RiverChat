@@ -10,6 +10,7 @@ const {
   GenerationJobManager,
   getSafeErrorMetadata,
   createHubAgentChatSendPort,
+  resolveHubAgentSenderId,
   getConfiguredSocialTenantId,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
@@ -111,21 +112,27 @@ router.use(guardSubagentThreadTurn);
 router.use(buildEndpointOption);
 if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
   router.use((req, res, next) => {
+    const senderAgentId = resolveHubAgentSenderId({
+      provider: req.user?.provider,
+      isMasterConversation: res.locals?.leafMasterConversation === true,
+      masterAgentId: res.locals?.leafMasterAgentId,
+      specialAgentId: res.locals?.leafSpecialAgentId,
+      endpointAgentId: req.body?.endpointOption?.agent_id,
+    });
     if (
       req._isSocialAgentTrigger !== true &&
-      typeof req.body?.agent_id === 'string' &&
+      typeof senderAgentId === 'string' &&
       typeof req.body?.messageId === 'string' &&
       req.body.messageId.trim() !== ''
     ) {
       const tenantId = getConfiguredSocialTenantId(process.env);
       res.locals.leafMessengerHubSendPort = createHubAgentChatSendPort({
         tenantId,
-        userTenantId: req.user?.tenantId,
-        senderAgentId: req.body.agent_id,
+        senderAgentId,
         turnId: req.body.messageId,
         isSocialAgentTrigger: req._isSocialAgentTrigger === true,
-        findAgentsByName: (name) =>
-          getAgents({ author: req.user.id, name, tenantId }, { id: 1, name: 1, tenantId: 1 }),
+        findAgentsById: (id) => getAgents({ id, tenantId }, { id: 1, name: 1, tenantId: 1 }),
+        findAgentsByName: (name) => getAgents({ name, tenantId }, { id: 1, name: 1, tenantId: 1 }),
         authorizeAgentResource: (agentId, permission) =>
           authorizeAgentResource(
             req,
@@ -134,6 +141,7 @@ if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
           ),
         send: (input) => socialAgents.sendHubMessageFromSavedAgent(input),
       });
+      res.locals.leafMessengerHubSendAgentId = senderAgentId;
     }
     next();
   });

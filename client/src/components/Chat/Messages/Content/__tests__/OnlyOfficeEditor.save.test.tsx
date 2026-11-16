@@ -1,6 +1,6 @@
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render as baseRender, screen, waitFor } from '@testing-library/react';
+import { act, render as baseRender, screen, waitFor } from '@testing-library/react';
 import {
   acknowledgeOnlyOfficeFilexSave,
   OnlyOfficeForceSaveNoChangesError,
@@ -18,6 +18,7 @@ const render = (ui: React.ReactElement) =>
 const mockSaveAsync = jest.fn();
 const mockSaveFilex = jest.fn();
 const mockGetPending = jest.fn();
+let mockFilexSaveControl: { save: () => void; isSaving: boolean } | null = null;
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   getPendingOnlyOfficeFilexSave: (...args: unknown[]) => mockGetPending(...args),
@@ -60,6 +61,7 @@ const requestInput = {
 };
 
 beforeEach(() => {
+  mockFilexSaveControl = null;
   mockSessionCurrent = true;
   mockSaveAsync.mockReset();
   mockSaveFilex.mockReset();
@@ -67,6 +69,11 @@ beforeEach(() => {
   mockGetPending.mockResolvedValue(null);
   window.DocsAPI = {
     DocEditor: class {
+      constructor(_id: string, config: Record<string, unknown>) {
+        const events = config.events as { onDocumentReady: () => void };
+        events.onDocumentReady();
+      }
+
       destroyEditor() {}
     },
   };
@@ -86,6 +93,7 @@ it('checks an unconfirmed FileX write again and resumes only its stored operatio
       conversationId="filex-764"
       fileName="report.xlsx"
       mode="edit"
+      onFilexSaveControlReady={(control) => (mockFilexSaveControl = control)}
       onSaveHandlerReady={onSaveHandlerReady}
     />,
   );
@@ -121,10 +129,11 @@ it('saves the first edit through the confirmed FileX operation', async () => {
       conversationId="filex-764"
       fileName="report.xlsx"
       mode="edit"
+      onFilexSaveControlReady={(control) => (mockFilexSaveControl = control)}
     />,
   );
-  const button = await screen.findByRole('button', { name: 'com_ui_onlyoffice_save_to_filex' });
-  fireEvent.click(button);
+  await waitFor(() => expect(mockFilexSaveControl).not.toBeNull());
+  act(() => mockFilexSaveControl?.save());
   await waitFor(() =>
     expect(acknowledgeOnlyOfficeFilexSave).toHaveBeenCalledWith(
       'session-1',
@@ -148,6 +157,7 @@ it('stores the exact force-save receipt in the source FileX folder', async () =>
       conversationId="filex-764"
       fileName="report.xlsx"
       mode="edit"
+      onFilexSaveControlReady={(control) => (mockFilexSaveControl = control)}
       onSaveHandlerReady={onSaveHandlerReady}
     />,
   );
@@ -305,9 +315,11 @@ it('shows no-change feedback and never uploads without a new force-save receipt'
       conversationId="filex-764"
       fileName="report.xlsx"
       mode="edit"
+      onFilexSaveControlReady={(control) => (mockFilexSaveControl = control)}
     />,
   );
-  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_onlyoffice_save_to_filex' }));
+  await waitFor(() => expect(mockFilexSaveControl).not.toBeNull());
+  act(() => mockFilexSaveControl?.save());
   expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_onlyoffice_save_no_changes');
   expect(mockSaveFilex).not.toHaveBeenCalled();
 });

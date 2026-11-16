@@ -1,4 +1,8 @@
 jest.mock('../ResetApprovals', () => () => null);
+jest.mock('../Appearance', () => ({
+  __esModule: true,
+  default: () => <div data-testid="agent-avatar" />,
+}));
 jest.mock('~/data-provider/Leaf/useSpecialAgent', () => ({
   __esModule: true,
   default: () => async () => false,
@@ -61,6 +65,8 @@ jest.mock('~/hooks', () => ({
     categories: [{ value: 'general', label: 'com_agents_category_general' }],
   }),
 }));
+
+jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: 'user-1' } }) }));
 
 jest.mock('~/utils', () => ({
   cn: (...classes: Array<string | false | null | undefined>) => classes.filter(Boolean).join(' '),
@@ -398,9 +404,7 @@ describe('AgentDetailContent', () => {
     await user.click(screen.getByRole('button', { name: 'Copy link' }));
 
     await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(
-        `${window.location.origin}/app/c/new?endpoint=agents&agent_id=agent+%2F+one`,
-      );
+      expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/app/assistant`);
     });
     expect(await screen.findByRole('button', { name: 'Link copied' })).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Link copied');

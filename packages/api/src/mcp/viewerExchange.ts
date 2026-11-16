@@ -8,6 +8,7 @@ type Job = Pick<
 >;
 type Session = NonNullable<ReturnType<typeof resolveBrowserViewerSession>>;
 type Outcome = 'success' | 'failure' | 'cancelled';
+type ViewerAccessMode = 'read_only' | 'interactive';
 
 export class BrowserViewerExchangeError extends Error {
   constructor(
@@ -37,7 +38,12 @@ export function createBrowserViewerExchange<TAudit>(dependencies: {
     session: Session,
     ticket: string,
     signal: AbortSignal,
-  ) => Promise<{ viewerToken: string; sessionId: string; expiresAt: string }>;
+  ) => Promise<{
+    viewerToken: string;
+    sessionId: string;
+    expiresAt: string;
+    accessMode: ViewerAccessMode;
+  }>;
   recordOutcome: (audit: TAudit, outcome: Outcome, signal: AbortSignal) => Promise<void>;
   cleanupSignal: () => AbortSignal;
 }) {
@@ -46,7 +52,12 @@ export function createBrowserViewerExchange<TAudit>(dependencies: {
     expectedCreatedAt: number;
     user: { id?: string; tenantId?: string };
     signal: AbortSignal;
-  }): Promise<{ viewerToken: string; sessionId: string; expiresAt: string }> => {
+  }): Promise<{
+    viewerToken: string;
+    sessionId: string;
+    expiresAt: string;
+    accessMode: ViewerAccessMode;
+  }> => {
     let authorized: { grant?: string; audit: TAudit } | undefined;
     let audited = false;
     let original: Session | undefined;
@@ -95,6 +106,7 @@ export function createBrowserViewerExchange<TAudit>(dependencies: {
       if (
         !viewer.viewerToken?.trim() ||
         viewer.sessionId !== original.sessionId ||
+        (viewer.accessMode !== 'read_only' && viewer.accessMode !== 'interactive') ||
         !Number.isFinite(Date.parse(viewer.expiresAt)) ||
         Date.parse(viewer.expiresAt) <= Date.now() ||
         Date.parse(viewer.expiresAt) > Date.now() + 15 * 60_000
@@ -105,6 +117,7 @@ export function createBrowserViewerExchange<TAudit>(dependencies: {
         viewerToken: viewer.viewerToken,
         sessionId: viewer.sessionId,
         expiresAt: viewer.expiresAt,
+        accessMode: viewer.accessMode,
       };
     } catch (error) {
       if (authorized && !audited) {

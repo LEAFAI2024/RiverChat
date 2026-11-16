@@ -18,8 +18,11 @@ import {
 import OfficeAssistantPanel from '~/components/Chat/Messages/Content/OfficeAssistantPanel';
 import OnlyOfficeEditor from '~/components/Chat/Messages/Content/OnlyOfficeEditor';
 import { AuthPending, useAuthContext } from '~/hooks/AuthContext';
+import { AgentsMapContext } from '~/Providers/AgentsMapContext';
 import { OfficeChatHost } from '~/hooks/Chat/OfficeChatHost';
-import { useOfficeMaster } from './useOfficeMaster';
+import { useGetEndpointsQuery } from '~/data-provider';
+import useAgentsMap from '~/hooks/Agents/useAgentsMap';
+import { useOfficeStaff } from './useOfficeStaff';
 import { useLocalize } from '~/hooks';
 
 function officeReplyText(response: TMessage): string | null {
@@ -33,6 +36,18 @@ function officeReplyText(response: TMessage): string | null {
 }
 
 export default function OnlyOfficeWorkspace() {
+  const { isAuthenticated, user } = useAuthContext();
+  useGetEndpointsQuery({ enabled: isAuthenticated && user?.provider === 'leaf' });
+  const agentsMap = useAgentsMap({ isAuthenticated });
+
+  return (
+    <AgentsMapContext.Provider value={agentsMap}>
+      <OnlyOfficeWorkspaceContent />
+    </AgentsMapContext.Provider>
+  );
+}
+
+function OnlyOfficeWorkspaceContent() {
   const [params] = useSearchParams();
   const localize = useLocalize();
   const { isAuthenticated, user } = useAuthContext();
@@ -53,6 +68,10 @@ export default function OnlyOfficeWorkspace() {
   const [saveRegistration, setSaveRegistration] = useState<{
     identity: string;
     handler: () => Promise<{ path: string; acknowledge: () => Promise<void> } | void>;
+  } | null>(null);
+  const [filexSaveRegistration, setFilexSaveRegistration] = useState<{
+    identity: string;
+    control: { save: () => void; isSaving: boolean };
   } | null>(null);
   const [applyRegistration, setApplyRegistration] = useState<{
     identity: string;
@@ -168,6 +187,18 @@ export default function OnlyOfficeWorkspace() {
   );
   const saveHandler =
     saveRegistration?.identity === sourceIdentity ? saveRegistration.handler : null;
+  const handleFilexSaveControlReady = useCallback(
+    (control: { save: () => void; isSaving: boolean } | null) => {
+      setFilexSaveRegistration((current) => {
+        if (!sourceIsCurrent()) return current;
+        if (control) return { identity: sourceIdentity, control };
+        return current?.identity === sourceIdentity ? null : current;
+      });
+    },
+    [sourceIdentity, sourceIsCurrent],
+  );
+  const filexSaveControl =
+    filexSaveRegistration?.identity === sourceIdentity ? filexSaveRegistration.control : null;
   const hostEventRef = useRef<((event: Record<string, unknown>) => void) | null>(null);
   const handleHostEventReady = useCallback(
     (handler: ((event: Record<string, unknown>) => void) | null) => {
@@ -175,12 +206,8 @@ export default function OnlyOfficeWorkspace() {
     },
     [],
   );
-  const masterConversationId = useOfficeMaster(
-    projectId,
-    user?.id ?? '',
-    isFilex && isAuthenticated,
-  );
-  const assistantConversationId = isFilex ? (masterConversationId ?? '') : conversationId;
+  const staffBinding = useOfficeStaff(projectId, user?.id ?? '', isFilex && isAuthenticated);
+  const assistantConversationId = isFilex ? (staffBinding?.conversationId ?? '') : conversationId;
   const validRequest = useMemo(
     () =>
       fileName.length > 0 &&
@@ -223,6 +250,17 @@ export default function OnlyOfficeWorkspace() {
               {localize('com_ui_onlyoffice_edit')}
             </Button>
           )}
+          {mode === 'edit' && isFilex && filexSaveControl && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={filexSaveControl.isSaving}
+              onClick={filexSaveControl.save}
+            >
+              {localize('com_ui_onlyoffice_save_to_filex')}
+            </Button>
+          )}
         </div>
       </header>
       <section
@@ -249,6 +287,7 @@ export default function OnlyOfficeWorkspace() {
           onOfficeTargetChange={handleOfficeTargetChange}
           onApplyHandlerReady={handleApplyHandlerReady}
           onSaveHandlerReady={handleSaveHandlerReady}
+          onFilexSaveControlReady={handleFilexSaveControlReady}
           onRecoveryReady={handleRecoveryReady}
           onRecoveryError={handleRecoveryError}
         />
@@ -257,6 +296,7 @@ export default function OnlyOfficeWorkspace() {
             key={`${chatIdentity}:${assistantConversationId}`}
             accountId={userId}
             groupId={projectId}
+            agentId={staffBinding?.agentId ?? ''}
             conversationId={assistantConversationId}
             isCurrent={chatIsCurrent}
             onAccepted={(requestId) =>

@@ -114,8 +114,12 @@ export const getBrowserViewerConfig = (signal?: AbortSignal) =>
 export const exchangeBrowserViewer = (
   input: { streamId: string; expectedCreatedAt: number },
   signal?: AbortSignal,
-): Promise<{ viewerToken: string; sessionId: string; expiresAt: string }> =>
-  request.post(endpoints.browserViewer(), input, { signal });
+): Promise<{
+  viewerToken: string;
+  sessionId: string;
+  expiresAt: string;
+  accessMode: 'read_only' | 'interactive';
+}> => request.post(endpoints.browserViewer(), input, { signal });
 import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
 import * as qt from './types/queuedTurns';

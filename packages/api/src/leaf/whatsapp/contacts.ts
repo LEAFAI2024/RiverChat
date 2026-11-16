@@ -300,7 +300,9 @@ export function readWhatsAppContactsSource(
         `SELECT c.jid,c.phone,c.updated_at,${projection.names},${projection.aliasTimestamp},
         CASE WHEN instr(c.phone,char(0))>0 THEN 1 ELSE 0 END AS invalid_phone_text
       FROM contacts c ${projection.join}
-      WHERE (c.jid LIKE '%@s.whatsapp.net' OR c.jid LIKE '%@lid')
+      WHERE (c.jid LIKE '%@s.whatsapp.net' OR (c.jid LIKE '%@lid'
+        AND length(substr(c.jid,1,length(c.jid)-4))>0
+        AND substr(c.jid,1,length(c.jid)-4) NOT GLOB '*[^0-9]*'))
         AND (? IS NULL OR c.jid COLLATE BINARY > ?)
         AND (? = '' OR ${searchable.map((field) => `contact_name_matches(${field})`).join(' OR ')}
           OR (c.jid LIKE '%@s.whatsapp.net' AND (contact_matches(c.jid)

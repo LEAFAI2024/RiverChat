@@ -14,7 +14,11 @@ export { createDirectAgentReceiveAuthority } from './social/directAgentReceiveAu
 export { createDirectAgentReceiptAuthority } from './social/directAgentReceiptAuthority';
 export { createHubDirectAgentMessageFetcher } from './social/hubDirectAgentMessage';
 export { createHubDirectAgentSender } from './social/hubDirectAgentSend';
-export { createHubAgentChatSendPort, createHubAgentSendTool } from './social/hubAgentSendTool';
+export {
+  createHubAgentChatSendPort,
+  createHubAgentSendTool,
+  resolveHubAgentSenderId,
+} from './social/hubAgentSendTool';
 export type {
   HubAgentSendInput,
   HubAgentSendPort,

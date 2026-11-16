@@ -236,6 +236,129 @@ function createPlugin(
 }
 
 describe('ONLYOFFICE editor plugin document context', () => {
+  it('attaches the cell values and formulas for a 70-cell selection', async () => {
+    const values = Array.from({ length: 35 }, (_, row) => [
+      `Item ${row + 1}`,
+      `Description ${row + 1}`,
+    ]);
+    const instance = createPlugin('', undefined, {
+      address: '$B$9:$C$43',
+      values,
+      formulas: values.map(() => ['', '']),
+    });
+
+    await instance.capture();
+
+    const selection = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    );
+    expect(selection?.selection).toMatchObject({
+      range: '$B$9:$C$43',
+      cellCount: 70,
+      captureRevision: expect.any(Number),
+      values,
+    });
+    expect(selection?.context).toContain('Item 1');
+    expect(selection?.context).toContain('Description 35');
+
+    const updatedValues = values.map((row, index) => [
+      `Revised ${index + 1}`,
+      `Updated description ${index + 1}`,
+    ]);
+    const response = updatedValues.map((row) => row.join('\t')).join('\n');
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'apply-70-cells',
+      target: selection?.selection,
+      text: response,
+      cellValues: updatedValues,
+    });
+    expect(result).toMatchObject({ accepted: true, code: 'APPLIED' });
+    expect(instance.range.SetValue).toHaveBeenCalledWith(updatedValues);
+  });
+
+  it('keeps full spreadsheet cell text in the captured context', async () => {
+    const instance = createPlugin('', undefined, {
+      address: '$A$1',
+      values: [['x'.repeat(141)]],
+      formulas: [['']],
+    });
+
+    await instance.capture();
+
+    const selection = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    );
+    expect(selection?.selection).toMatchObject({ contextComplete: true });
+    expect(selection?.selection).toMatchObject({ values: [['x'.repeat(141)]] });
+    expect(selection?.context).toContain('x'.repeat(141));
+  });
+
+  it('captures and applies selected spreadsheet ranges up to 1,000 cells', async () => {
+    const values = Array.from({ length: 100 }, (_, row) =>
+      Array.from({ length: 10 }, (_, column) => `R${row + 1}C${column + 1}`),
+    );
+    const instance = createPlugin('', undefined, {
+      address: '$A$1:$J$100',
+      values,
+      formulas: values.map((row) => row.map(() => '')),
+    });
+
+    await instance.capture();
+
+    const selection = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    );
+    expect(selection?.selection).toMatchObject({ cellCount: 1000, values });
+    expect(selection?.context).toContain('R100C10');
+
+    const updatedValues = values.map((row) => row.map((cell) => `Edited ${cell}`));
+    const result = await instance.apply({
+      type: 'apply',
+      requestId: 'apply-1000-cells',
+      target: selection?.selection,
+      text: updatedValues.map((row) => row.join('\t')).join('\n'),
+      cellValues: updatedValues,
+    });
+
+    expect(result).toMatchObject({ accepted: true, code: 'APPLIED' });
+    expect(instance.range.SetValue).toHaveBeenCalledWith(updatedValues);
+  });
+
+  it('attaches only the range address when a spreadsheet selection exceeds 1,000 cells', async () => {
+    const values = Array.from({ length: 101 }, () => Array.from({ length: 10 }, () => 'value'));
+    const instance = createPlugin('', undefined, {
+      address: '$A$1:$J$101',
+      values,
+      formulas: values.map((row) => row.map(() => '')),
+    });
+
+    await instance.capture();
+
+    const selection = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    );
+    expect(selection?.selection).toMatchObject({ cellCount: 1010, contextComplete: false });
+    expect(selection?.context).toContain('1,000-cell content limit');
+  });
+
+  it('does not attach a partial snapshot when selected content exceeds 100,000 characters', async () => {
+    const instance = createPlugin('', undefined, {
+      address: '$A$1',
+      values: [['x'.repeat(100_001)]],
+      formulas: [['']],
+    });
+
+    await instance.capture();
+
+    const selection = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    );
+    expect(selection?.selection).toMatchObject({ contextComplete: false });
+    expect(selection?.selection).not.toHaveProperty('value');
+    expect(selection?.context).toContain('100,000-character context limit');
+  });
+
   it('waits for the selection read before dispatching an overlapping apply command', async () => {
     const instance = createPlugin('', undefined, {
       address: '$A$1:$B$2',

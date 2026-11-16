@@ -2576,8 +2576,11 @@ export async function initializeAgent(
     const messengerHubSendPort = res.locals?.leafMessengerHubSendPort as
       | HubAgentSendPort
       | undefined;
+    const messengerHubSendAgentId = res.locals?.leafMessengerHubSendAgentId;
     if (
       typeof messengerHubSendPort === 'function' &&
+      req?.user?.provider === 'leaf' &&
+      messengerHubSendAgentId === agent.id &&
       typeof agent.id === 'string' &&
       agent.id.trim() !== '' &&
       (req as Request & { _isSocialAgentTrigger?: boolean })._isSocialAgentTrigger !== true
@@ -2585,7 +2588,7 @@ export async function initializeAgent(
       workTools.push(createHubAgentSendTool(agent.id, messengerHubSendPort));
       appendAdditionalInstructions(
         agent,
-        'When the user asks you to send a message to another saved Agent, use leaf_messenger_hub_send. Use the exact saved Agent name supplied by the user as recipientAgentName, or an exact ID if provided. Do not look for Agent recipients in employee/group contacts. Report only the status returned by the tool; Hub acceptance is not a recipient reply.',
+        'For internal communication with another RiverChat Agent, identify the intended saved Agent from the instruction and use leaf_messenger_hub_send; never route Agent-to-Agent communication through WhatsApp, email, or a human-contact tool. If asked to contact multiple Agents, send one Hub message to each. If the requested Agent cannot be uniquely identified, ask the user rather than guessing or changing channels. Report only the send status returned by Messenger Hub; acceptance is not proof of receipt or task completion.',
       );
     }
     if (typeof res.locals.leafCapabilityHubPort === 'function') {

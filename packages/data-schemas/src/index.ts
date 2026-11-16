@@ -431,3 +431,10 @@ export { runUserRoleMergeCli } from './migrations/userRoleCli';
 export { createUserRoleMergeRuntimeOperator } from './migrations/userRole';
 
 export { applyTenantIsolation } from './models/plugins/tenantIsolation';
+
+export { ProjectServicesStore, ProjectServicesError } from './methods/projectServices';
+export type {
+  ProjectFilexSetting,
+  ProjectServiceClient,
+  ProjectServicePool,
+} from './methods/projectServices';

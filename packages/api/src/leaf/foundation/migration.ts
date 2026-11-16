@@ -49,6 +49,14 @@ CREATE TABLE IF NOT EXISTS leaf_foundation.projects (
   last_observed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (tenant_id, group_id)
 );
+CREATE TABLE IF NOT EXISTS leaf_foundation.project_services (
+  tenant_id text NOT NULL, group_id text NOT NULL, service_key text NOT NULL,
+  enabled boolean NOT NULL, updated_by_user_id text,
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (tenant_id, group_id, service_key)
+);
+ALTER TABLE leaf_foundation.project_services
+  ALTER COLUMN updated_by_user_id DROP NOT NULL;
 CREATE TABLE IF NOT EXISTS leaf_foundation.snapshots (
   tenant_id text NOT NULL, river_user_id text NOT NULL, group_id text NOT NULL,
   payload jsonb, payload_hash text, version text, captured_at timestamptz,
@@ -98,4 +106,6 @@ BEGIN
     INSERT INTO leaf_foundation.migrations (version) VALUES (6) ON CONFLICT DO NOTHING;
   END IF;
 END $$;
+INSERT INTO leaf_foundation.migrations (version) VALUES (7) ON CONFLICT DO NOTHING;
+INSERT INTO leaf_foundation.migrations (version) VALUES (8) ON CONFLICT DO NOTHING;
 `;

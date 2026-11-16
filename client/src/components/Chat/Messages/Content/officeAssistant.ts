@@ -6,6 +6,7 @@ export type OfficeSelectionTarget =
       range: string;
       cellCount: number;
       captureRevision: number;
+      contextComplete?: boolean;
       value?: string;
       formula?: string;
       values?: string[][];
@@ -19,11 +20,34 @@ export interface OfficeApplyCommand {
   cellValues?: string[][];
 }
 
+export const MAX_OFFICE_CONTEXT_CHARS = 100_000;
+export const MAX_OFFICE_APPLY_CHARS = 100_000;
+const MAX_SPREADSHEET_CELLS = 1000;
+
+export function buildOfficeRequestPrompt(
+  prompt: string,
+  target: OfficeSelectionTarget | null,
+): string {
+  if (target?.kind !== 'spreadsheet' || target.cellCount <= 1 || !target.values?.length) {
+    return prompt;
+  }
+  const columns = target.values[0]?.length ?? 0;
+  if (columns === 0) return prompt;
+  return [
+    prompt,
+    `For the selected spreadsheet range ${target.sheet}!${target.range} (${target.values.length} rows by ${columns} columns), return only the complete edited range as plain tab-separated text. Return exactly ${target.values.length} lines with ${columns} tab-separated fields on every line. Do not add numbering, Markdown, code fences, headings, or explanations. Preserve cells that should not change, and represent empty cells as empty tab-separated fields.`,
+  ].join('\n\n');
+}
+
 export function parseSpreadsheetResponse(
   target: OfficeSelectionTarget,
   text: string,
 ): string[][] | null {
-  if (target.kind !== 'spreadsheet' || target.cellCount <= 1 || target.cellCount > 25) {
+  if (
+    target.kind !== 'spreadsheet' ||
+    target.cellCount <= 1 ||
+    target.cellCount > MAX_SPREADSHEET_CELLS
+  ) {
     return null;
   }
   const source = target.values;
@@ -42,11 +66,12 @@ export function parseSpreadsheetResponse(
 }
 
 function hasSpreadsheetSnapshot(target: Extract<OfficeSelectionTarget, { kind: 'spreadsheet' }>) {
+  if (target.contextComplete === false) return false;
   if (target.cellCount === 1) {
     return typeof target.value === 'string' && typeof target.formula === 'string';
   }
   return (
-    target.cellCount <= 25 &&
+    target.cellCount <= MAX_SPREADSHEET_CELLS &&
     target.values !== undefined &&
     target.formulas !== undefined &&
     target.values.length > 0 &&

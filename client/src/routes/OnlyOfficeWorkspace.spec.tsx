@@ -1,20 +1,25 @@
 import React from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { dataService } from 'librechat-data-provider';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import OnlyOfficeWorkspace from './OnlyOfficeWorkspace';
-import { useOfficeMaster } from './useOfficeMaster';
+import { useOfficeStaff } from './useOfficeStaff';
 
 let mockEditorProps: Record<string, unknown> | undefined;
 let mockPanelProps: Record<string, unknown> | undefined;
 let mockHostProps: Record<string, unknown> | undefined;
+const mockFilexSave = jest.fn();
 let mockLeaf = false;
+let mockIsAuthenticated = true;
+let mockAgentsMap: Record<string, { id: string; name: string }> | undefined;
 let mockSessionGeneration = 0;
 const mockSessionListeners = new Set<() => void>();
+const mockUseGetEndpointsQuery = jest.fn();
 
 jest.mock('~/hooks/AuthContext', () => ({
   AuthPending: () => <div data-testid="auth-pending" />,
   useAuthContext: () => ({
-    isAuthenticated: true,
+    isAuthenticated: mockIsAuthenticated,
     user: { id: 'user-1', provider: mockLeaf ? 'leaf' : 'local' },
   }),
 }));
@@ -29,7 +34,14 @@ jest.mock('~/data-provider/Leaf/session', () => ({
   },
 }));
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
-jest.mock('./useOfficeMaster', () => ({ useOfficeMaster: jest.fn(() => null) }));
+jest.mock('~/data-provider', () => ({
+  useGetEndpointsQuery: (...args: unknown[]) => mockUseGetEndpointsQuery(...args),
+}));
+jest.mock('~/hooks/Agents/useAgentsMap', () => ({
+  __esModule: true,
+  default: () => mockAgentsMap,
+}));
+jest.mock('./useOfficeStaff', () => ({ useOfficeStaff: jest.fn(() => null) }));
 jest.mock('~/hooks/Chat/OfficeChatHost', () => ({
   OfficeChatHost: (props: {
     children: (view: {
@@ -58,10 +70,107 @@ jest.mock('~/components/Chat/Messages/Content/OfficeAssistantPanel', () => ({
 }));
 
 beforeEach(() => {
+  mockEditorProps = undefined;
+  mockPanelProps = undefined;
+  mockHostProps = undefined;
+  mockFilexSave.mockReset();
   mockLeaf = false;
+  mockIsAuthenticated = true;
+  mockAgentsMap = undefined;
   mockSessionGeneration = 0;
   mockSessionListeners.clear();
-  jest.mocked(useOfficeMaster).mockReturnValue(null);
+  mockUseGetEndpointsQuery.mockReset().mockReturnValue({ data: undefined });
+  jest.mocked(useOfficeStaff).mockReturnValue(null);
+});
+
+it('places Save copy to FileX beside the LEAF header and invokes the editor save action', () => {
+  mockLeaf = true;
+  render(
+    <MemoryRouter
+      initialEntries={[
+        '/office-preview?sourceKind=filex&projectId=764&path=report.xlsx&resourceId=r1&fileName=report.xlsx',
+      ]}
+    >
+      <Routes>
+        <Route path="/office-preview" element={<OnlyOfficeWorkspace />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_edit' }));
+  const registerSaveControl = mockEditorProps?.onFilexSaveControlReady as (
+    control: { save: () => void; isSaving: boolean } | null,
+  ) => void;
+  act(() => registerSaveControl({ save: mockFilexSave, isSaving: false }));
+
+  const saveButton = screen.getByRole('button', { name: 'com_ui_onlyoffice_save_to_filex' });
+  expect(saveButton.closest('header')).toBeInTheDocument();
+  fireEvent.click(saveButton);
+  expect(mockFilexSave).toHaveBeenCalledTimes(1);
+});
+
+it('resolves the Staff Agent after its catalog loads in the standalone Office preview route', async () => {
+  mockLeaf = true;
+  const actualUseOfficeStaff =
+    jest.requireActual<typeof import('./useOfficeStaff')>('./useOfficeStaff').useOfficeStaff;
+  jest.mocked(useOfficeStaff).mockImplementation((...args) => actualUseOfficeStaff(...args));
+  const resolve = jest
+    .spyOn(dataService, 'resolveLeafSpecialConversation')
+    .mockResolvedValue({ conversationId: 'staff-room' });
+
+  const route = () => (
+    <MemoryRouter
+      initialEntries={[
+        '/office-preview?sourceKind=filex&projectId=764&path=report.xlsx&resourceId=r1&fileName=report.xlsx',
+      ]}
+    >
+      <Routes>
+        <Route path="/office-preview" element={<OnlyOfficeWorkspace />} />
+      </Routes>
+    </MemoryRouter>
+  );
+  const { rerender } = render(route());
+
+  expect(mockUseGetEndpointsQuery).toHaveBeenCalledWith({ enabled: true });
+  expect(resolve).not.toHaveBeenCalled();
+  mockAgentsMap = { staff: { id: 'staff', name: 'Staff Agent' } };
+  rerender(route());
+
+  await waitFor(() =>
+    expect(resolve).toHaveBeenCalledWith({
+      agentId: 'staff',
+      room: { type: 'single', groupIds: ['764'] },
+    }),
+  );
+  await waitFor(() =>
+    expect(mockHostProps).toMatchObject({ agentId: 'staff', conversationId: 'staff-room' }),
+  );
+  expect(mockPanelProps?.connected).toBe(true);
+});
+
+it('does not resolve a Staff conversation for an unauthenticated Office preview', () => {
+  mockLeaf = true;
+  mockIsAuthenticated = false;
+  mockAgentsMap = { staff: { id: 'staff', name: 'Staff Agent' } };
+  const actualUseOfficeStaff =
+    jest.requireActual<typeof import('./useOfficeStaff')>('./useOfficeStaff').useOfficeStaff;
+  jest.mocked(useOfficeStaff).mockImplementation((...args) => actualUseOfficeStaff(...args));
+  const resolve = jest.spyOn(dataService, 'resolveLeafSpecialConversation');
+
+  render(
+    <MemoryRouter
+      initialEntries={[
+        '/office-preview?sourceKind=filex&projectId=764&path=report.xlsx&resourceId=r1&fileName=report.xlsx',
+      ]}
+    >
+      <Routes>
+        <Route path="/office-preview" element={<OnlyOfficeWorkspace />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  expect(mockUseGetEndpointsQuery).toHaveBeenCalledWith({ enabled: false });
+  expect(resolve).not.toHaveBeenCalled();
 });
 
 it('rejects an old callback after the same LEAF user starts a new session', () => {
@@ -141,8 +250,11 @@ it('keeps the existing save handler for a chat attachment', () => {
   expect(mockPanelProps?.onSave).toBe(save);
 });
 
-it('binds a FileX assistant to the source Group Master, not a supplied conversation', () => {
-  jest.mocked(useOfficeMaster).mockReturnValue('master-764');
+it('binds a FileX assistant to the source Group Staff Agent, not a supplied conversation', () => {
+  jest.mocked(useOfficeStaff).mockReturnValue({
+    agentId: 'staff-agent-1',
+    conversationId: 'staff-764',
+  });
   render(
     <MemoryRouter
       initialEntries={[
@@ -155,15 +267,19 @@ it('binds a FileX assistant to the source Group Master, not a supplied conversat
     </MemoryRouter>,
   );
 
-  expect(useOfficeMaster).toHaveBeenCalledWith('764', 'user-1', true);
-  expect(mockPanelProps?.conversationId).toBe('master-764');
+  expect(useOfficeStaff).toHaveBeenCalledWith('764', 'user-1', true);
+  expect(mockPanelProps?.conversationId).toBe('staff-764');
+  expect(mockHostProps?.agentId).toBe('staff-agent-1');
   expect(mockPanelProps?.connected).toBe(true);
   expect(mockEditorProps?.conversationId).toBe('filex-764');
   expect(mockEditorProps?.requestInput).not.toHaveProperty('conversationId');
 });
 
 it('forwards text-only content parts from the verified assistant reply', () => {
-  jest.mocked(useOfficeMaster).mockReturnValue('master-764');
+  jest.mocked(useOfficeStaff).mockReturnValue({
+    agentId: 'staff-agent-1',
+    conversationId: 'staff-764',
+  });
   render(
     <MemoryRouter
       initialEntries={[
@@ -183,7 +299,7 @@ it('forwards text-only content parts from the verified assistant reply', () => {
   expect(handler).toHaveBeenCalledWith(
     expect.objectContaining({
       type: 'send-result',
-      conversationId: 'master-764',
+      conversationId: 'staff-764',
       requestId: 'request-1',
       accepted: true,
     }),
@@ -208,7 +324,10 @@ it('forwards text-only content parts from the verified assistant reply', () => {
 });
 
 it('keeps the chat scope alive while entering edit mode but changes editor identity', () => {
-  jest.mocked(useOfficeMaster).mockReturnValue('master-764');
+  jest.mocked(useOfficeStaff).mockReturnValue({
+    agentId: 'staff-agent-1',
+    conversationId: 'staff-764',
+  });
   render(
     <MemoryRouter
       initialEntries={[

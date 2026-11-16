@@ -1387,13 +1387,8 @@ export class WhatsAppStore {
     const source = validateWhatsAppSourceBatch(batch);
     await this.transaction(async (client) => {
       if (authorize) await authorize(client);
-      const cutoff = await this.captureCutoff(owner, id, client);
-      const messages =
-        cutoff === null
-          ? source.messages
-          : source.messages
-              .filter((message) => Date.parse(message.timestamp) >= cutoff)
-              .map(({ replyText: _replyText, ...message }) => message);
+      // Keep historical message capture complete; account ownership still scopes every write.
+      await this.captureCutoff(owner, id, client);
       await client.query(
         `INSERT INTO leaf_whatsapp.messages AS stored
         (tenant_id,river_user_id,account_id,chat_id,message_id,removed)
@@ -1422,7 +1417,7 @@ export class WhatsAppStore {
         (tenant_id,river_user_id,account_id,chat_id)
         SELECT DISTINCT $1,$2,$3,m->>'chatId' FROM jsonb_array_elements($4::jsonb) m
         ON CONFLICT (tenant_id,river_user_id,account_id,chat_id) DO NOTHING`,
-        [...values, JSON.stringify(messages)],
+        [...values, JSON.stringify(source.messages)],
       );
       await client.query(
         `INSERT INTO leaf_whatsapp.messages AS stored
@@ -1434,7 +1429,7 @@ export class WhatsAppStore {
         WHERE stored.tenant_id=$1 AND stored.river_user_id=$2 AND stored.account_id=$3 AND NOT stored.removed
           AND (stored.source_timestamp IS DISTINCT FROM EXCLUDED.source_timestamp
             OR stored.payload IS DISTINCT FROM EXCLUDED.payload)`,
-        [...values, JSON.stringify(messages)],
+        [...values, JSON.stringify(source.messages)],
       );
       await client.query(
         `UPDATE leaf_whatsapp.accounts SET source_cursor=GREATEST(source_cursor,$4)

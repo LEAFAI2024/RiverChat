@@ -45,3 +45,36 @@ it.each(['playful', 'sad', 'focused', 'sleepy'] as const)(
     strokes.forEach((stroke) => expect(stroke).toHaveAttribute('fill', 'none'));
   },
 );
+
+it('keeps the face white and its expression black in every theme', () => {
+  const { container } = render(<AssistantFaceIcon mood="happy" />);
+  const head = container.querySelector('[data-face-head] > path');
+  const eyes = container.querySelector('[data-face-happy-eyes] path');
+  const mouth = container.querySelector('[data-face-expression] > path');
+
+  expect(head).toHaveAttribute('fill', 'var(--assistant-face-fill)');
+  expect(head).toHaveAttribute('stroke', 'var(--assistant-face-ink)');
+  expect(eyes).toHaveAttribute('stroke', 'var(--assistant-face-ink)');
+  expect(mouth).toHaveAttribute('fill', 'var(--assistant-face-fill)');
+  expect(mouth).toHaveAttribute('stroke', 'var(--assistant-face-ink)');
+});
+
+it.each(['tongue', 'toothy'] as const)('renders the monochrome %s expression', (mood) => {
+  const { container } = render(<AssistantFaceIcon mood={mood} />);
+  expect(container.querySelector('svg')).toHaveAttribute('data-mood', mood);
+  const paths = container.querySelectorAll('[data-face-expression] path');
+  expect(paths.length).toBeGreaterThan(0);
+  paths.forEach((path) => {
+    expect(path).not.toHaveClass('stroke-text-primary');
+    expect(path).not.toHaveClass('fill-text-primary');
+    expect(path).not.toHaveClass('fill-surface-primary');
+  });
+  expect(container.querySelector('rect')).toHaveAttribute('fill', 'var(--brand-leaf)');
+});
+
+it('renders sunglasses as black-and-white face accessory artwork', () => {
+  const { container } = render(<AssistantFaceIcon accessory="sunglasses" />);
+  const shades = container.querySelector('[data-face-accessory="sunglasses"]');
+  expect(shades).toHaveAttribute('stroke', 'var(--assistant-face-ink)');
+  expect(shades?.querySelector('path[fill="var(--assistant-face-ink)"]')).toBeTruthy();
+});

@@ -8,6 +8,7 @@ import type {
   AssistantFaceMood,
 } from '~/components/UnifiedSidebar/AssistantFaceIcon';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
+import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { renderAgentAvatar } from '~/utils/agents';
 import { useLocalize } from '~/hooks';
@@ -22,9 +23,12 @@ const options = [
   'sad',
   'sleepy',
   'crying',
+  'tongue',
+  'toothy',
   'bow',
   'flower',
   'glasses',
+  'sunglasses',
   'cigarette',
   'hardhat',
   'headphones',
@@ -32,7 +36,29 @@ const options = [
   'earring',
 ] as const;
 type Appearance = (typeof options)[number];
-const moods: readonly string[] = options.slice(1, 9);
+const moods: readonly AssistantFaceMood[] = [
+  'neutral',
+  'happy',
+  'playful',
+  'focused',
+  'angry',
+  'sad',
+  'sleepy',
+  'crying',
+  'tongue',
+  'toothy',
+];
+const accessories: readonly AssistantFaceAccessory[] = [
+  'bow',
+  'flower',
+  'glasses',
+  'sunglasses',
+  'cigarette',
+  'hardhat',
+  'headphones',
+  'hat',
+  'earring',
+];
 const defaults: Record<string, Appearance> = {
   'LEAF Assistant': 'neutral',
   'Staff Agent': 'happy',
@@ -40,14 +66,15 @@ const defaults: Record<string, Appearance> = {
 };
 
 function Face({ appearance, className }: { appearance: Appearance; className: string }) {
-  return (
-    <AssistantFaceIcon
-      animated
-      mood={(moods.includes(appearance) ? appearance : 'happy') as AssistantFaceMood}
-      accessory={(moods.includes(appearance) ? 'none' : appearance) as AssistantFaceAccessory}
-      className={className}
-    />
-  );
+  const mood: AssistantFaceMood = moods.includes(appearance as AssistantFaceMood)
+    ? (appearance as AssistantFaceMood)
+    : 'happy';
+  const accessory: AssistantFaceAccessory = accessories.includes(
+    appearance as AssistantFaceAccessory,
+  )
+    ? (appearance as AssistantFaceAccessory)
+    : 'none';
+  return <AssistantFaceIcon animated mood={mood} accessory={accessory} className={className} />;
 }
 
 export default function AgentAppearance({
@@ -62,6 +89,11 @@ export default function AgentAppearance({
   const { user } = useAuthContext();
   const localize = useLocalize();
   const queryClient = useQueryClient();
+  const leafLifecycle = useOptionalLeafLifecycle();
+  const appearanceId =
+    agent.name === 'LEAF Assistant'
+      ? (leafLifecycle?.context.data?.masterAgentId ?? agent.id)
+      : agent.id;
   const [open, setOpen] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const key = [QueryKeys.agentAppearance, user?.id];
@@ -70,7 +102,7 @@ export default function AgentAppearance({
     retry: false,
   });
   const mutation = useMutation(
-    (appearance: Appearance) => dataService.setAgentAppearance(agent.id, appearance),
+    (appearance: Appearance) => dataService.setAgentAppearance(appearanceId, appearance),
     {
       onMutate: async () => {
         await queryClient.cancelQueries(key);
@@ -79,13 +111,13 @@ export default function AgentAppearance({
         await queryClient.cancelQueries(key);
         queryClient.setQueryData<Record<string, string>>(key, (old) => ({
           ...old,
-          [agent.id]: result.appearance,
+          [appearanceId]: result.appearance,
         }));
         setOpen(false);
       },
     },
   );
-  const saved = query.data?.[agent.id];
+  const saved = query.data?.[appearanceId] ?? query.data?.[agent.id];
   const reset = useMutation(dataService.clearAgentAppearance, {
     onMutate: async () => {
       await queryClient.cancelQueries(key);

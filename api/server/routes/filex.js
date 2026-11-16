@@ -18,6 +18,8 @@ const dependencies = {
     configSchema.shape.filex.parse((await getAppConfig({ baseOnly: true })).config?.filex),
   getSecret: (name) => process.env[name],
   getRoleByName: leaf.readRoleForRequest,
+  authorizeFilexRole: leaf.authorizeFilexRole,
+  isFilexProjectEnabled: leaf.isFilexProjectEnabled,
   isProjectMember: leaf.isFilexProjectMember,
   logError: (message, metadata) => logger.error(message, metadata),
   getOnlyOfficeFilexSaveOperation: db.getOnlyOfficeFilexSaveOperation,

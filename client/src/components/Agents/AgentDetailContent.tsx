@@ -110,7 +110,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
     [agent.id],
   );
   const { resetNewConversation } = useMarketplaceHost();
-  const chatHref = useHref({ pathname: '/c/new', search: `?${chatSearch}` });
+  const masterHref = useHref({ pathname: '/assistant' });
 
   const handleStartChat = async (prompt?: string) => {
     try {
@@ -133,7 +133,10 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
     navigate({ pathname: '/c/new', search: `?${params.toString()}` });
   };
 
-  const shareUrl = useMemo(() => new URL(chatHref, window.location.origin).toString(), [chatHref]);
+  const shareUrl = useMemo(
+    () => new URL(masterHref, window.location.origin).toString(),
+    [masterHref],
+  );
 
   /* The dialog keeps its own layout: only the surface and the identity fields
      travel, and they animate position (not scale) so the dialog's typography is

@@ -34,6 +34,11 @@ function staticCache(staticPath, options = {}) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       return;
     }
+    const normalizedFilePath = filePath?.replace(/\\/g, '/');
+    if (normalizedFilePath?.includes('/onlyoffice/riverchat/')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      return;
+    }
     if (filePath && filePath.includes('/dist/images/')) {
       return;
     }

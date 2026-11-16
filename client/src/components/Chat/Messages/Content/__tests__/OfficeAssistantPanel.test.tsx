@@ -41,6 +41,103 @@ afterEach(() => {
   delete (window as Window & { BroadcastChannel?: typeof BroadcastChannel }).BroadcastChannel;
 });
 
+function openAssistantPanel() {
+  const button = screen.queryByRole('button', { name: 'com_ui_onlyoffice_assistant_title' });
+  if (button) fireEvent.click(button);
+}
+
+it('opens by default, ignores pointer exit, and keeps the same conversation when minimized', () => {
+  const receive: { current: ((event: Record<string, unknown>) => void) | null } = { current: null };
+  render(
+    <OfficeAssistantPanel
+      conversationId="conversation-1"
+      fileName="budget.xlsx"
+      context="Sheet: Forecast; Range: C3:D4"
+      connected
+      target={null}
+      applyReady={false}
+      onApply={jest.fn()}
+      submitOffice={jest.fn().mockReturnValue(true)}
+      onHostEventReady={(handler) => {
+        receive.current = handler;
+      }}
+    />,
+  );
+
+  expect(screen.getByRole('region', { name: 'com_ui_onlyoffice_assistant_title' })).toBeVisible();
+  fireEvent.mouseLeave(screen.getByRole('region', { name: 'com_ui_onlyoffice_assistant_title' }));
+  fireEvent.blur(window);
+  fireEvent.mouseLeave(document);
+  expect(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' })).toBeVisible();
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
+    target: { value: 'Summarize this range' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_submit' }));
+  act(() => {
+    receive.current?.({
+      type: 'send-result',
+      conversationId: 'conversation-1',
+      requestId: 'request-1',
+      accepted: true,
+    });
+    receive.current?.({
+      type: 'assistant-reply',
+      conversationId: 'conversation-1',
+      messageId: 'reply-1',
+      parentMessageId: 'request-1',
+      text: 'The selected range has four cells.',
+    });
+  });
+  expect(screen.getByText('The selected range has four cells.')).toBeVisible();
+  fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
+    target: { value: 'Use the same sheet' },
+  });
+
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_minimize' }));
+  expect(screen.queryByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' })).toBeNull();
+  expect(screen.queryByText('The selected range has four cells.')).toBeNull();
+
+  openAssistantPanel();
+  expect(screen.getByText('The selected range has four cells.')).toBeVisible();
+  expect(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' })).toHaveValue(
+    'Use the same sheet',
+  );
+});
+
+it('restores the bubble open after the Office panel is unmounted and mounted again', () => {
+  const panel = render(
+    <OfficeAssistantPanel
+      conversationId="conversation-restored"
+      fileName="report.xlsx"
+      context=""
+      connected
+      target={null}
+      applyReady={false}
+      onApply={jest.fn()}
+      submitOffice={jest.fn().mockReturnValue(true)}
+    />,
+  );
+  expect(screen.getByRole('region', { name: 'com_ui_onlyoffice_assistant_title' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_minimize' }));
+  openAssistantPanel();
+  panel.unmount();
+
+  render(
+    <OfficeAssistantPanel
+      conversationId="conversation-restored"
+      fileName="report.xlsx"
+      context=""
+      connected
+      target={null}
+      applyReady={false}
+      onApply={jest.fn()}
+      submitOffice={jest.fn().mockReturnValue(true)}
+    />,
+  );
+  expect(screen.getByRole('region', { name: 'com_ui_onlyoffice_assistant_title' })).toBeVisible();
+});
+
 it('sends directly through the isolated host and renders its verified reply', () => {
   const receive: { current: ((event: Record<string, unknown>) => void) | null } = { current: null };
   const submit = jest.fn().mockReturnValue(true);
@@ -60,7 +157,7 @@ it('sends directly through the isolated host and renders its verified reply', ()
       onHostEventReady={register}
     />,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }));
+  openAssistantPanel();
   fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
     target: { value: 'Summarize selection' },
   });
@@ -87,6 +184,110 @@ it('sends directly through the isolated host and renders its verified reply', ()
   expect(screen.getByText('Verified result')).toBeInTheDocument();
 });
 
+it('includes exact TSV dimensions in a multi-cell spreadsheet request', () => {
+  const submit = jest.fn().mockReturnValue(true);
+  const target: OfficeSelectionTarget = {
+    kind: 'spreadsheet',
+    sheet: 'Checklist',
+    range: 'B9:C10',
+    cellCount: 4,
+    captureRevision: 1,
+    values: [
+      ['1', 'First item'],
+      ['2', 'Second item'],
+    ],
+    formulas: [
+      ['', ''],
+      ['', ''],
+    ],
+  };
+  render(
+    <OfficeAssistantPanel
+      conversationId="master-764"
+      fileName="report.xlsx"
+      context="Selected range values"
+      connected
+      target={target}
+      applyReady
+      onApply={jest.fn()}
+      submitOffice={submit}
+    />,
+  );
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
+    target: { value: 'Make the wording friendlier.' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_submit' }));
+
+  expect(submit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      prompt: expect.stringContaining(
+        'Checklist!B9:C10 (2 rows by 2 columns), return only the complete edited range as plain tab-separated text. Return exactly 2 lines with 2 tab-separated fields on every line.',
+      ),
+    }),
+  );
+});
+
+it('keeps Apply disabled and explains when a spreadsheet reply is not a TSV range', () => {
+  const receive: { current: ((event: Record<string, unknown>) => void) | null } = {
+    current: null,
+  };
+  const target: OfficeSelectionTarget = {
+    kind: 'spreadsheet',
+    sheet: 'Checklist',
+    range: 'B9:C10',
+    cellCount: 4,
+    captureRevision: 1,
+    values: [
+      ['1', 'First item'],
+      ['2', 'Second item'],
+    ],
+    formulas: [
+      ['', ''],
+      ['', ''],
+    ],
+  };
+  render(
+    <OfficeAssistantPanel
+      conversationId="master-764"
+      fileName="report.xlsx"
+      context="Selected range values"
+      connected
+      target={target}
+      applyReady
+      onApply={jest.fn()}
+      submitOffice={jest.fn().mockReturnValue(true)}
+      onHostEventReady={(handler) => {
+        receive.current = handler;
+      }}
+    />,
+  );
+  fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
+    target: { value: 'Make the wording friendlier.' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_submit' }));
+  act(() => {
+    receive.current?.({
+      type: 'send-result',
+      conversationId: 'master-764',
+      requestId: 'request-1',
+      accepted: true,
+    });
+    receive.current?.({
+      type: 'assistant-reply',
+      conversationId: 'master-764',
+      messageId: 'reply-1',
+      parentMessageId: 'request-1',
+      text: '1. A friendlier first item.\n2. A friendlier second item.',
+    });
+  });
+
+  expect(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_apply' })).toBeDisabled();
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'com_ui_onlyoffice_assistant_spreadsheet_format',
+  );
+});
+
 it('shows a recovered save and acknowledges it only when the user selects Done', async () => {
   const acknowledge = jest.fn().mockResolvedValue(undefined);
   const onSave = jest.fn().mockResolvedValue({ path: 'Documents/report.xlsx', acknowledge });
@@ -103,13 +304,33 @@ it('shows a recovered save and acknowledges it only when the user selects Done',
       recoveryAvailable
     />,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }));
+  openAssistantPanel();
   expect(screen.getByText('com_ui_onlyoffice_assistant_recover_save')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_continue' }));
   expect(await screen.findByText(/Documents\/report.xlsx/)).toBeInTheDocument();
   expect(acknowledge).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_done' }));
   await waitFor(() => expect(acknowledge).toHaveBeenCalledTimes(1));
+});
+
+it('keeps the prompt editable while the RiverChat connection is unavailable', () => {
+  render(
+    <OfficeAssistantPanel
+      conversationId="conversation-offline"
+      fileName="report.xlsx"
+      context=""
+      connected={false}
+      target={null}
+      applyReady={false}
+      onApply={jest.fn()}
+      submitOffice={jest.fn().mockReturnValue(false)}
+    />,
+  );
+
+  const input = screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' });
+  fireEvent.change(input, { target: { value: 'Please revise the selected cells' } });
+  expect(input).toHaveValue('Please revise the selected cells');
+  expect(screen.getByRole('button', { name: 'com_ui_submit' })).toBeDisabled();
 });
 
 it('requires a new Continue after an earlier copy is recovered', async () => {
@@ -130,7 +351,7 @@ it('requires a new Continue after an earlier copy is recovered', async () => {
       recoveryAvailable
     />,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }));
+  openAssistantPanel();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_continue' }));
   expect(await screen.findByText('com_ui_onlyoffice_recovered_copy')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_done' }));
@@ -162,7 +383,7 @@ it('shows the verified reply even if it arrives after the waiting notice', () =>
         }}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }));
+    openAssistantPanel();
     fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
       target: { value: 'Explain' },
     });
@@ -219,7 +440,7 @@ it('accepts a server confirmation that arrives after the send timeout', () => {
         }}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }));
+    openAssistantPanel();
     fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
       target: { value: 'Explain' },
     });
@@ -268,7 +489,7 @@ it('checks the exact timed-out request without sending a duplicate', async () =>
         recoverOffice={recoverOffice}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }));
+    openAssistantPanel();
     fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
       target: { value: 'Explain' },
     });
@@ -312,7 +533,7 @@ it('keeps the conversation while invalidating a selection from the previous edit
     onHostEventReady: register,
   };
   const view = render(<OfficeAssistantPanel {...props} editorIdentity="view" />);
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }));
+  openAssistantPanel();
   fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
     target: { value: 'Rewrite' },
   });
@@ -359,7 +580,7 @@ it('keeps the saved path visible and offers retry when acknowledgement fails', a
       recoveryAvailable
     />,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }));
+  openAssistantPanel();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_continue' }));
   fireEvent.click(await screen.findByRole('button', { name: 'com_ui_done' }));
   fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
@@ -392,10 +613,9 @@ it('sends the current document context to the matching RiverChat conversation an
   );
 
   const assistantButton = screen.getByRole('button', {
-    name: 'com_ui_onlyoffice_assistant_title',
+    name: 'com_ui_onlyoffice_assistant_minimize',
   });
   expect(assistantButton.closest('.fixed')).toHaveClass('right-5', 'bottom-5', 'z-50');
-  fireEvent.click(assistantButton);
   expect(screen.getByText('com_ui_onlyoffice_assistant_target_selection')).toBeInTheDocument();
   fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
     target: { value: 'Summarize this range' },
@@ -539,7 +759,7 @@ it('lets the user check an unconfirmed save in the same panel', async () => {
       onSave={onSave}
     />,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }));
+  openAssistantPanel();
   fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
     target: { value: 'Rewrite' },
   });
@@ -627,6 +847,23 @@ it('allows writes only to a captured selection with a supported spreadsheet resp
   expect(canApplyOfficeText(range, '10\t20\n30\t40\n\n')).toBe(false);
   expect(canApplyOfficeText(range, '10\t20\n30')).toBe(false);
   expect(canApplyOfficeText(range, '10\t20\t30\t40')).toBe(false);
+  const largeRange: OfficeSelectionTarget = {
+    kind: 'spreadsheet',
+    sheet: 'Checklist',
+    range: '$B$9:$C$43',
+    cellCount: 70,
+    captureRevision: 2,
+    values: Array.from({ length: 35 }, (_, index) => [String(index), `Item ${index}`]),
+    formulas: Array.from({ length: 35 }, () => ['', '']),
+  };
+  const largeRangeResponse = Array.from(
+    { length: 35 },
+    (_, index) => `${index + 1}\tUpdated item ${index + 1}`,
+  ).join('\n');
+  expect(canApplyOfficeResponse(largeRange)).toBe(true);
+  expect(canApplyOfficeText(largeRange, largeRangeResponse)).toBe(true);
+  expect(parseSpreadsheetResponse(largeRange, largeRangeResponse)).toHaveLength(35);
+  expect(canApplyOfficeResponse({ ...largeRange, contextComplete: false })).toBe(false);
   expect(
     canApplyOfficeResponse({
       kind: 'spreadsheet',
@@ -667,7 +904,7 @@ it('shows the frozen spreadsheet worksheet and range beside the sent prompt', ()
     />,
   );
 
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }));
+  openAssistantPanel();
   expect(screen.getByText('Forecast!C3:D4')).toBeInTheDocument();
   fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
     target: { value: 'Update these values' },

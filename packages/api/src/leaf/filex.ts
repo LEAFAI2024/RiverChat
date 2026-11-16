@@ -15,6 +15,18 @@ type FilexConfig = z.infer<typeof configSchema.shape.filex>;
 export interface FilexDependencies {
   resolvePrincipal: (req: FilexActorRequest) => Promise<{ tenantId: string; riverUserId: string }>;
   getConfig: () => Promise<FilexConfig>;
+  /** Reads the authenticated actor's FileX role grant in the trusted tenant. */
+  authorizeFilexRole: (
+    req: FilexActorRequest,
+    tenantId: string,
+    riverUserId: string,
+  ) => Promise<boolean>;
+  /** Returns true only when this project's FileX service is enabled. */
+  isFilexProjectEnabled: (
+    tenantId: string,
+    groupId: string,
+    configured: boolean,
+  ) => Promise<boolean>;
   getSecret: (name: string) => string | undefined;
   getRoleByName: (
     req: FilexActorRequest,
@@ -131,6 +143,20 @@ export class FilexAccessError extends Error {
   }
 }
 
+export function canOpenOnlyOfficeFilex(input: {
+  isProjectMember: boolean;
+  isProjectEnabled: boolean;
+  hasRole: boolean;
+  hasReadGrant: boolean;
+  mode: 'view' | 'edit';
+}): boolean {
+  return (
+    input.isProjectMember &&
+    input.isProjectEnabled &&
+    (input.hasRole || (input.mode === 'view' && input.hasReadGrant))
+  );
+}
+
 export interface FilexSession {
   resource: FilexConfig['resources'][number];
   config: FilexConfig;
@@ -187,15 +213,20 @@ export async function authorizeFilexProject(
 ): Promise<AuthorizedFilexProject> {
   const { tenantId, riverUserId } = await deps.resolvePrincipal(req);
   const config = await deps.getConfig();
+  const configured = config.resources.some(
+    (entry) => entry.tenantId === tenantId && entry.groupId === groupId,
+  );
+  if (!(await deps.isFilexProjectEnabled(tenantId, groupId, configured)))
+    throw new FilexAccessError('FILEX_PROJECT_SERVICE_DISABLED', 403);
   const resource = findFilexResource(config, tenantId, groupId, riverUserId);
   const binding = resource?.identities.find((identity) => identity.riverUserId === riverUserId);
-  if (!binding?.readGrant || purpose !== 'read') {
-    const roleName = req.user?.role;
-    const role = roleName ? await deps.getRoleByName(req, roleName) : null;
-    const permission = role?.permissions?.[PermissionTypes.NEXTCLOUD_FILES];
-    if (permission?.[Permissions.USE] !== true || permission[Permissions.READ] !== true)
-      throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
-  }
+  // Legacy per-user read grants remain a read-only exception. They never override the
+  // project switch or the live membership check below, and they do not authorize uploads.
+  if (
+    !(purpose === 'read' && binding?.readGrant) &&
+    !(await deps.authorizeFilexRole(req, tenantId, riverUserId))
+  )
+    throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
   if (!(await deps.isProjectMember(req, tenantId, groupId, riverUserId)))
     throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
   if (

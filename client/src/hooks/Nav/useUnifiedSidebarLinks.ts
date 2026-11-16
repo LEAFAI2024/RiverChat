@@ -1,6 +1,9 @@
 import { useMemo } from 'react';
+import { useSetAtom } from 'jotai';
 import { useRecoilValue } from 'recoil';
+import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useUserKeyQuery } from 'librechat-data-provider/react-query';
 import {
   getConfigDefaults,
@@ -17,6 +20,7 @@ import {
   ClipboardList,
   ContactRound,
   Files,
+  Globe,
   ListTodo,
   Mail,
   MessageCircle,
@@ -26,6 +30,7 @@ import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
+import { browserViewerConversationAtom } from '~/components/Chat/browser/state';
 import { getActiveRouteLinkId } from '~/components/UnifiedSidebar/route';
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
@@ -39,6 +44,12 @@ const hiddenSidebarIds = new Set(['skills', 'memories', 'bookmarks', 'mcp-builde
 export default function useUnifiedSidebarLinks() {
   const navigate = useNavigate();
   const location = useLocation();
+  const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
+  const browserViewerConfig = useQuery({
+    queryKey: [QueryKeys.browserViewer],
+    queryFn: ({ signal }) => dataService.getBrowserViewerConfig(signal),
+    retry: false,
+  });
   const { isAuthenticated, user } = useAuthContext();
   const hasTasksAccess = useFeatureAccess(PermissionTypes.LEAF_TASKS, true);
   const hasWorkOrdersAccess = useFeatureAccess(PermissionTypes.LEAF_WORK_ORDERS, true);
@@ -136,6 +147,25 @@ export default function useUnifiedSidebarLinks() {
     };
 
     const featureLinks: NavLink[] = [
+      ...(browserViewerConfig.data?.viewerUrl
+        ? [
+            {
+              title: 'com_ui_browser_viewer_title',
+              label: '',
+              icon: Globe,
+              id: 'browser-viewer',
+              onClick: () => {
+                const match = location.pathname.match(/^\/c\/([^/]+)/);
+                if (match?.[1]) {
+                  setBrowserViewerConversation(decodeURIComponent(match[1]));
+                  return;
+                }
+                setBrowserViewerConversation('new');
+                navigate('/c/new');
+              },
+            } satisfies NavLink,
+          ]
+        : []),
       ...((hasEmailAccess && canReadEmail) || emailPreviewEnabled
         ? [
             {
@@ -287,6 +317,10 @@ export default function useUnifiedSidebarLinks() {
     hasCalendarAccess,
     hasEmailAccess,
     emailPreviewEnabled,
+    browserViewerConfig.data?.viewerUrl,
+    location.pathname,
+    navigate,
+    setBrowserViewerConversation,
     hasFilexAccess,
     canReadEmail,
     canReadFilex,
@@ -298,7 +332,6 @@ export default function useUnifiedSidebarLinks() {
     isInsightsAccessLoading,
     isInsightsRoute,
     routeActiveId,
-    navigate,
     sideNavLinks,
     user?.provider,
   ]);

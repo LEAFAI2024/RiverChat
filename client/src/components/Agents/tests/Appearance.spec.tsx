@@ -25,8 +25,14 @@ jest.mock('~/components/UnifiedSidebar/AssistantFaceIcon', () => ({
     </span>
   ),
 }));
+jest.mock('~/data-provider/Leaf/provider', () => ({
+  useOptionalLeafLifecycle: () =>
+    mockMasterAgentId ? { context: { data: { masterAgentId: mockMasterAgentId } } } : null,
+}));
 
 const agent = { id: 'agent_1', name: 'Staff Agent' } as Agent;
+const leafAssistant = { id: 'marketplace_leaf', name: 'LEAF Assistant' } as Agent;
+let mockMasterAgentId: string | null = null;
 const get = dataService.getAgentAppearance as jest.Mock;
 const save = dataService.setAgentAppearance as jest.Mock;
 const clear = dataService.clearAgentAppearance as jest.Mock;
@@ -39,6 +45,7 @@ const renderAvatar = () => {
   );
 };
 beforeEach(() => {
+  mockMasterAgentId = null;
   get.mockReset();
   save.mockReset();
   clear.mockReset();
@@ -71,6 +78,50 @@ test('saves a selected appearance for the agent and shows it after loading again
   get.mockResolvedValue({ agent_1: 'glasses' });
   renderAvatar();
   await waitFor(() => expect(screen.getByTestId('face')).toHaveTextContent('happy/glasses'));
+});
+
+it.each([
+  ['sunglasses', 'happy/sunglasses'],
+  ['tongue', 'tongue/none'],
+  ['toothy', 'toothy/none'],
+] as const)('lets the user select and save the %s avatar', async (appearance, face) => {
+  get.mockResolvedValue({});
+  save.mockResolvedValue({ appearance });
+  const user = userEvent.setup();
+  renderAvatar();
+  await user.click(screen.getByRole('button', { name: 'com_ui_agent_appearance_choose' }));
+  const choice = await screen.findByRole('button', {
+    name: `com_ui_agent_appearance_${appearance}`,
+  });
+  await user.click(choice);
+  await waitFor(() => expect(save).toHaveBeenCalledWith('agent_1', appearance));
+  await waitFor(() => expect(screen.getByTestId('face')).toHaveTextContent(face));
+});
+
+test('uses the configured Master ID for the LEAF Assistant Marketplace avatar', async () => {
+  mockMasterAgentId = 'configured_master';
+  get.mockResolvedValue({ marketplace_leaf: 'happy', configured_master: 'angry' });
+  save.mockResolvedValue({ appearance: 'focused' });
+  const user = userEvent.setup();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  render(
+    <QueryClientProvider client={client}>
+      <AgentAppearance agent={leafAssistant} editable />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(screen.getByTestId('face')).toHaveTextContent('angry/none'));
+  await user.click(screen.getByRole('button', { name: 'com_ui_agent_appearance_choose' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_agent_appearance_focused' }));
+
+  await waitFor(() => expect(save).toHaveBeenCalledWith('configured_master', 'focused'));
+  await waitFor(() =>
+    expect(client.getQueryData(['agentAppearance', 'user-1'])).toEqual({
+      marketplace_leaf: 'happy',
+      configured_master: 'focused',
+    }),
+  );
+  await waitFor(() => expect(screen.getByTestId('face')).toHaveTextContent('focused/none'));
 });
 
 test('a failed save stays open and reports an error', async () => {

@@ -1,11 +1,7 @@
-import {
-  createSocialGroupScopeResolver,
-  createSocialSourceConversationCheck,
-} from '../social/scope';
 import { Pool } from 'pg';
 import { Router } from 'express';
-import { createHash, randomUUID } from 'node:crypto';
 import { toJsonSchema } from '@librechat/agents';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   Permissions,
   PermissionTypes,
@@ -19,6 +15,7 @@ import {
   WhatsAppAccessStore,
   WhatsAppCompanyPolicyStore,
   WhatsAppRegistryStore,
+  ProjectServicesStore,
   LeafProjectDirectoryStore,
   LeafWorkCategoryCatalogStore,
   bindLeafGroupIds,
@@ -53,6 +50,7 @@ import type { FilexDependencies, FilexActorRequest } from '../filex';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
 import type { VoiceConversationIdentity } from '../../voice/http';
+import type { CapabilityResolver } from '../capabilities/catalog';
 import type { CommunityToolPort } from '../work/community-tools';
 import type { LeafWorkAssistantSummary } from '../work/service';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
@@ -74,12 +72,13 @@ import {
   authorizeLeafRemoteTool,
   createLeafRequestAuth,
 } from '../features/permissions';
-import type { CapabilityResolver } from '../capabilities/catalog';
 import {
-  reportGenerationCapabilityId,
-  workOrderQueryCapabilityId,
-  whatsappMessageSendCapabilityId,
-} from '../capabilities/catalog';
+  createLeafNativeSessionIssuer,
+  createSystemScopedNativeUserLookup,
+  bindOnlyOfficeFilexRequestSession,
+  getLeafRequestSessionId,
+  prepareLeafRequestSession,
+} from './session';
 import {
   createPrivateEmailAiProjectCheck,
   createPrivateEmailConversationGroupCheck,
@@ -90,17 +89,15 @@ import {
   persistLegacyWhatsAppMigrationLedgerSnapshot,
 } from '../whatsapp-company-lines/migration-store';
 import {
-  createLeafNativeSessionIssuer,
-  createSystemScopedNativeUserLookup,
-  bindOnlyOfficeFilexRequestSession,
-  getLeafRequestSessionId,
-  prepareLeafRequestSession,
-} from './session';
-import {
   createLeafReportGenerationTool,
   isLeafReportGenerationConfigured,
   isLeafReportSourceApiConfigured,
 } from '../mcp/report-generation';
+import {
+  reportGenerationCapabilityId,
+  workOrderQueryCapabilityId,
+  whatsappMessageSendCapabilityId,
+} from '../capabilities/catalog';
 import {
   createRcConversationVerifier,
   isRcNativeStorageOwner,
@@ -130,6 +127,10 @@ import {
   companyDataQueryCapabilityId,
   createCompanyDataCapabilityResolver,
 } from '../company-data/capability';
+import {
+  createSocialGroupScopeResolver,
+  createSocialSourceConversationCheck,
+} from '../social/scope';
 import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
@@ -199,6 +200,7 @@ import { executeAuthorizedWorkSql } from '../work/sql';
 import { createRcRuntimeRouter } from '../rc/runtime';
 import { createActiveRcResolver } from '../rc/active';
 import { createVoiceRouter } from '../../voice/http';
+import { canOpenOnlyOfficeFilex } from '../filex';
 import { LeafWorkService } from '../work/service';
 import { LeafWorkClient } from '../work/client';
 import { allowLeafGeneration } from './guards';
@@ -222,6 +224,7 @@ type WhatsAppCompanyLineAdminRuntimeOptions = Omit<
   | 'enrollLine'
   | 'recordMutationIntent'
   | 'registryStore'
+  | 'projectServices'
   | 'listProviderAccounts'
   | 'persistMigrationSnapshot'
   | 'listMigrationLedger'
@@ -402,10 +405,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     projectId: string,
   ) => Promise<Array<{ userId: string; name: string; email: string }>>;
   resolveFilexPrincipal: (req: Request) => Promise<AuthContext>;
+  authorizeFilexRole: (req: Request, tenantId: string, riverUserId: string) => Promise<boolean>;
+  isFilexProjectEnabled: (
+    tenantId: string,
+    groupId: string,
+    configured?: boolean,
+  ) => Promise<boolean>;
   createOnlyOfficeFilexSessionReference: (
     req: Request,
     projectId: string,
     riverUserId: string,
+    mode: 'view' | 'edit',
   ) => Promise<{ sessionHash: string; filexTenantId: string }>;
   authorizeOnlyOfficeFilexRead: (
     req: Request,
@@ -415,6 +425,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       projectId: string;
       sessionHash: string;
       filexTenantId: string;
+      mode: 'view' | 'edit';
     },
   ) => Promise<void>;
   isFilexProjectMember: (
@@ -471,9 +482,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       interfaceConfig: NonNullable<AppConfig['interfaceConfig']>;
       ownsClaim: (scope: PrivateEmailFirstTurnAdmissionScope) => Promise<boolean>;
     },
-  ) => Promise<
-    Awaited<ReturnType<ReturnType<typeof createLeafPrivateEmailRuntime>['admitFirstTurn']>> | null
-  >;
+  ) => Promise<Awaited<
+    ReturnType<ReturnType<typeof createLeafPrivateEmailRuntime>['admitFirstTurn']>
+  > | null>;
 } {
   if (options.env.LEAF_LOGIN_ENABLED !== 'true') {
     return {
@@ -508,6 +519,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       resolveFilexPrincipal: async () => {
         throw new FoundationError('SESSION_INVALID');
       },
+      authorizeFilexRole: async () => false,
+      isFilexProjectEnabled: async () => false,
       isFilexProjectMember: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
       },
@@ -602,6 +615,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     idleTimeoutMillis: 30000,
   });
   const nextcloudProjectDirectory = new LeafProjectDirectoryStore(pool);
+  const projectServices = new ProjectServicesStore(pool);
   const workCategoryCatalog = new LeafWorkCategoryCatalog(
     new LeafWorkCategoryCatalogStore(pool),
     tenantId,
@@ -809,15 +823,116 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       projectId,
     );
   }
+  async function configuredFilexGroupIds(scopeTenantId: string): Promise<string[]> {
+    if (!options.getFilexRuntimeConfig) return [];
+    const filex = configSchema.shape.filex.parse(
+      (await options.getFilexRuntimeConfig()).config?.filex,
+    );
+    return [
+      ...new Set(
+        filex.resources
+          .filter((resource) => resource.tenantId === scopeTenantId)
+          .map((resource) => resource.groupId),
+      ),
+    ];
+  }
+  async function initializeConfiguredFilexSettings(scopeTenantId: string): Promise<void> {
+    await ready;
+    const trustedTenantId = required('LEAF_TENANT_ID');
+    if (scopeTenantId !== trustedTenantId) throw new FoundationError('SESSION_INVALID');
+    await projectServices.initializeFilexSettings(
+      trustedTenantId,
+      await configuredFilexGroupIds(trustedTenantId),
+    );
+  }
+  async function isFilexProjectEnabled(
+    scopeTenantId: string,
+    groupId: string,
+    configured?: boolean,
+  ): Promise<boolean> {
+    await ready;
+    const trustedTenantId = required('LEAF_TENANT_ID');
+    if (scopeTenantId !== trustedTenantId) throw new FoundationError('SESSION_INVALID');
+    let configuredGroupIds: string[];
+    if (configured === undefined) {
+      configuredGroupIds = await configuredFilexGroupIds(trustedTenantId);
+    } else {
+      configuredGroupIds = configured ? [groupId] : [];
+    }
+    if (configuredGroupIds.length > 0) {
+      await projectServices.initializeFilexSettings(trustedTenantId, configuredGroupIds);
+    }
+    return projectServices.isFilexEnabled(trustedTenantId, groupId);
+  }
+  async function hasFilexRoleAccess(
+    scopeTenantId: string,
+    userId: string,
+    roleName: string | undefined,
+  ): Promise<boolean> {
+    if (!roleName || !options.findRolesByNames) return false;
+    const roles = await options.tenantStorage.run({ tenantId: scopeTenantId, userId }, async () =>
+      options.findRolesByNames?.([roleName], 'permissions'),
+    );
+    if (roles?.length !== 1) return false;
+    const permissions = leafFeaturePermissionsSchema.safeParse(
+      roles[0].permissions?.[PermissionTypes.NEXTCLOUD_FILES],
+    );
+    return permissions.success && permissions.data.USE && permissions.data.READ;
+  }
+  async function authorizeFilexRole(
+    req: Request,
+    scopeTenantId: string,
+    userId: string,
+  ): Promise<boolean> {
+    await ready;
+    const trustedTenantId = required('LEAF_TENANT_ID');
+    if (scopeTenantId !== trustedTenantId) return false;
+    return hasFilexRoleAccess(trustedTenantId, userId, (req as ServerRequest).user?.role);
+  }
+  async function hasFilexReadGrant(
+    scopeTenantId: string,
+    groupId: string,
+    riverUserId: string,
+  ): Promise<boolean> {
+    if (!options.getFilexRuntimeConfig) return false;
+    const filex = configSchema.shape.filex.parse(
+      (await options.getFilexRuntimeConfig()).config?.filex,
+    );
+    return filex.resources.some(
+      (resource) =>
+        resource.tenantId === scopeTenantId &&
+        resource.groupId === groupId &&
+        resource.identities.some(
+          (identity) => identity.riverUserId === riverUserId && identity.readGrant === true,
+        ),
+    );
+  }
   async function createOnlyOfficeFilexSessionReference(
     req: Request,
     projectId: string,
     riverUserId: string,
+    mode: 'view' | 'edit',
   ): Promise<{ sessionHash: string; filexTenantId: string }> {
     const context = await resolveIntegrationContext(req);
     if (
       context.riverUserId !== riverUserId ||
-      !(await isFilexProjectMember(req, context.tenantId, projectId, riverUserId))
+      !(await isFilexProjectMember(req, context.tenantId, projectId, riverUserId)) ||
+      !(await isFilexProjectEnabled(context.tenantId, projectId))
+    ) {
+      throw new FoundationError('FILEX_ACCESS_DENIED');
+    }
+    const [hasRole, hasReadGrant] = await Promise.all([
+      hasFilexRoleAccess(context.tenantId, context.riverUserId, (req as ServerRequest).user?.role),
+      hasFilexReadGrant(context.tenantId, projectId, context.riverUserId),
+    ]);
+    if (
+      !canOpenOnlyOfficeFilex({
+        isProjectMember: true,
+        isProjectEnabled: true,
+        hasRole,
+        hasReadGrant,
+        mode,
+      })
     ) {
       throw new FoundationError('FILEX_ACCESS_DENIED');
     }
@@ -836,6 +951,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       projectId: string;
       sessionHash: string;
       filexTenantId: string;
+      mode: 'view' | 'edit';
     },
   ): Promise<void> {
     await ready;
@@ -876,6 +992,23 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       scope.projectId,
     );
     if (!hasGroupAccess) throw new FoundationError('FILEX_ACCESS_DENIED');
+    if (!(await isFilexProjectEnabled(context.tenantId, scope.projectId)))
+      throw new FoundationError('FILEX_ACCESS_DENIED');
+    const [hasRole, hasReadGrant] = await Promise.all([
+      hasFilexRoleAccess(context.tenantId, context.riverUserId, native.role),
+      hasFilexReadGrant(context.tenantId, scope.projectId, context.riverUserId),
+    ]);
+    if (
+      !canOpenOnlyOfficeFilex({
+        isProjectMember: true,
+        isProjectEnabled: true,
+        hasRole,
+        hasReadGrant,
+        mode: scope.mode,
+      })
+    ) {
+      throw new FoundationError('FILEX_ACCESS_DENIED');
+    }
     const requestUserId = (req.user as { id?: unknown } | undefined)?.id;
     if (requestUserId !== undefined && requestUserId !== scope.userId) {
       throw new FoundationError('FILEX_ACCESS_DENIED');
@@ -1154,6 +1287,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         if (workIdPush) await workIdPush.bootstrap();
         await companyForms.bootstrap();
         if (companyLineAdminEnabled) await bootstrapWhatsAppCompanyLineSchema(pool);
+        // Migrate existing FileX resource bindings before the runtime reports ready.
+        // initializeFilexSettings is idempotent and preserves any administrator choice.
+        await projectServices.initializeFilexSettings(
+          tenantId,
+          await configuredFilexGroupIds(tenantId),
+        );
       });
       initializationState = 'ready';
     } catch (error) {
@@ -1287,6 +1426,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       store: companyLineStore,
       policyStore: new WhatsAppCompanyPolicyStore(pool),
       registryStore: new WhatsAppRegistryStore(pool),
+      projectServices: {
+        listFilexSettings: async (scopeTenantId) => {
+          await initializeConfiguredFilexSettings(scopeTenantId);
+          return projectServices.listFilexSettings(scopeTenantId);
+        },
+        setFilexEnabled: (input) => projectServices.setFilexEnabled(input),
+      },
       accessStore: new WhatsAppAccessStore(pool),
       listEnrollments: (tenantId) => whatsapp.listEnrollments(tenantId),
       enrollLine: (input) => whatsapp.enrollCompanyLine(input),
@@ -2146,6 +2292,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
               getSecret: (name) => options.env[name],
               resolvePrincipal: resolveIntegrationContext,
               getRoleByName: readRoleForRequest,
+              authorizeFilexRole,
+              isFilexProjectEnabled,
               isProjectMember: isFilexProjectMember,
               logError: () => options.reportFailure('FILEX_UNAVAILABLE'),
             },
@@ -2381,8 +2529,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           },
           authorize,
           assertCapability: assertWhatsAppCapability,
-          resolveOutboundLink:
-            createAuthorizedWhatsAppConversationLinkResolver(actionLineReadPort),
+          resolveOutboundLink: createAuthorizedWhatsAppConversationLinkResolver(actionLineReadPort),
           reportOutboundDiagnostic: (code) => options.reportFailure(code),
           read: actionLineReadPort,
           send: async (input, clientRequestId, audit, assertReady, photo, photoReplayEvidence) => {
@@ -2908,6 +3055,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       return nextcloudProjectDirectory.listMembers(trustedTenantId, projectId);
     },
     resolveFilexPrincipal: resolveIntegrationContext,
+    authorizeFilexRole,
+    isFilexProjectEnabled,
     createOnlyOfficeFilexSessionReference,
     authorizeOnlyOfficeFilexRead,
     isFilexProjectMember,

@@ -1,6 +1,7 @@
 import { NotebookPen } from 'lucide-react';
-import { renderHook as renderTestHook } from '@testing-library/react';
-import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
+import { cleanup, renderHook as renderTestHook, waitFor } from '@testing-library/react';
 import type { NavLink } from '~/common';
 import useUnifiedSidebarLinks from '../useUnifiedSidebarLinks';
 import { AuthContext } from '~/hooks/AuthContext';
@@ -25,11 +26,15 @@ jest.mock('librechat-data-provider', () => ({
   getEndpointField: () => undefined,
   SystemRoles: { ADMIN: 'ADMIN' },
 }));
-jest.mock('~/data-provider', () => ({
-  useGetEndpointsQuery: () => ({ data: {} }),
-  useGetStartupConfig: () => ({ data: mockStartupConfig }),
-  useInsightsAccessQuery: () => ({ data: undefined }),
-}));
+jest.mock(
+  '~/data-provider',
+  () => ({
+    useGetEndpointsQuery: () => ({ data: {} }),
+    useGetStartupConfig: () => ({ data: mockStartupConfig }),
+    useInsightsAccessQuery: () => ({ data: undefined }),
+  }),
+  { virtual: true },
+);
 jest.mock('~/components/UnifiedSidebar/ConversationsSection', () => ({
   __esModule: true,
   default: () => null,
@@ -57,9 +62,12 @@ const existingLink: NavLink = {
 };
 
 function renderHook(callback: () => NavLink[]) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderTestHook(callback, {
     wrapper: ({ children }) => (
-      <AuthContext.Provider value={mockAuthContext()}>{children}</AuthContext.Provider>
+      <QueryClientProvider client={queryClient}>
+        <AuthContext.Provider value={mockAuthContext()}>{children}</AuthContext.Provider>
+      </QueryClientProvider>
     ),
   });
 }
@@ -86,11 +94,17 @@ function authFor(
 }
 
 beforeEach(() => {
+  jest.spyOn(dataService, 'getBrowserViewerConfig').mockRejectedValue(new Error('disabled'));
   mockNavigate.mockReset();
   mockPathname = '/c/new';
   mockAuthContext.mockReturnValue(authFor('USER'));
   mockUseSideNavLinks.mockReturnValue([existingLink]);
   mockStartupConfig = { interface: {} };
+});
+
+afterEach(() => {
+  cleanup();
+  jest.restoreAllMocks();
 });
 
 it.each(['ADMIN', 'USER'])('hides the four management entries from the %s sidebar', (role) => {
@@ -140,6 +154,32 @@ it('shows email and file links from their separate role access', () => {
   expect(result.current.map(({ id }) => id)).not.toContain('leaf-email');
   expect(result.current.map(({ id }) => id)).toContain('filex-files');
   expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-files');
+});
+
+it('opens Browser beside the current River Chat without navigating away', async () => {
+  jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
+    viewerUrl: 'http://127.0.0.1:8325/viewer',
+  });
+  mockPathname = '/c/conversation-1';
+
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  await waitFor(() => expect(result.current.some(({ id }) => id === 'browser-viewer')).toBe(true));
+  result.current.find(({ id }) => id === 'browser-viewer')?.onClick?.();
+
+  expect(mockNavigate).not.toHaveBeenCalled();
+});
+
+it('opens a River Chat before showing Browser when clicked outside chat', async () => {
+  jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
+    viewerUrl: 'http://127.0.0.1:8325/viewer',
+  });
+  mockPathname = '/email';
+
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  await waitFor(() => expect(result.current.some(({ id }) => id === 'browser-viewer')).toBe(true));
+  result.current.find(({ id }) => id === 'browser-viewer')?.onClick?.();
+
+  expect(mockNavigate).toHaveBeenCalledWith('/c/new');
 });
 
 it('uses the new calendar entry when the role has calendar access', () => {

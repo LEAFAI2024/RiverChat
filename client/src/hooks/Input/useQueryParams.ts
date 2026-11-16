@@ -132,10 +132,20 @@ export default function useQueryParams({
 
   const getPreservedSearchParams = useCallback(() => {
     const preservedParams = new URLSearchParams();
-    const projectId = routeRef.current.projectId;
+    const currentRoute = routeRef.current;
+    const projectId = currentRoute.projectId;
     if (projectId) {
       preservedParams.set(PROJECT_ID_SEARCH_PARAM, projectId);
     }
+
+    const currentParams = new URLSearchParams(currentRoute.search);
+    const endpoint = currentParams.get('endpoint');
+    const agentId = currentParams.get('agent_id');
+    if (endpoint === EModelEndpoint.agents && agentId?.trim()) {
+      preservedParams.set('endpoint', endpoint);
+      preservedParams.set('agent_id', agentId);
+    }
+
     return preservedParams;
   }, []);
 

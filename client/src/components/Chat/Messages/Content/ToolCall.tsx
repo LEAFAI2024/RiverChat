@@ -1,5 +1,7 @@
 import React, { useMemo, useState, useEffect, useContext, useCallback } from 'react';
+import { useSetAtom } from 'jotai';
 import { Button } from '@librechat/client';
+import { useParams } from 'react-router-dom';
 import {
   Constants,
   dataService,
@@ -16,6 +18,7 @@ import {
 } from './disclosure';
 import { useLocalize, useProgress, useExpandCollapse, useLazyCollapseBody } from '~/hooks';
 import { ToolIcon, getToolIconType, isError, hasRenderableOutput } from './ToolOutput';
+import { browserViewerConversationAtom } from '~/components/Chat/browser/state';
 import { cn, getToolDisplayLabel, logger, openInNewTab } from '~/utils';
 import { isToolCallPreparing, useToolPreparation } from './preparation';
 import NotebookSavedLink from '~/components/Leaf/NotebookSavedLink';
@@ -72,6 +75,8 @@ export default function ToolCall({
   toolExecutionDurationMs?: PartMetadata['toolExecutionDurationMs'];
 }) {
   const localize = useLocalize();
+  const { conversationId } = useParams();
+  const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
   const [oauthError, setOAuthError] = useState<string | null>(null);
   const [oauthBinding, setOAuthBinding] = useState<'pending' | 'bound' | 'failed'>('pending');
 
@@ -226,6 +231,17 @@ export default function ToolCall({
     isSubmitting,
     hasError,
   });
+  useEffect(() => {
+    if (
+      isMCPToolCall &&
+      function_name === 'browser_open' &&
+      phase === 'completed' &&
+      !hasError &&
+      conversationId
+    ) {
+      setBrowserViewerConversation(conversationId);
+    }
+  }, [conversationId, function_name, hasError, isMCPToolCall, phase, setBrowserViewerConversation]);
   const showOAuth = Boolean(auth) && phase === 'running';
 
   const [expandedInfo, setShowInfo] = useToolExpansion(

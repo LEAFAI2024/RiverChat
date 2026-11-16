@@ -1477,6 +1477,12 @@ html {
 /* Auto-height reveals over a grid (rows 0fr to 1fr) share the resize tween with
  * `Collapse`, `McpOAuthDialog`, `MCPToolItem` and `McpSection`; pair with
  * `motion-reduce:transition-none`. */
+/* Fixed monochrome mascot artwork; keep its face legible across UI themes. */
+@utility assistant-face-icon {
+  --assistant-face-ink: #171717;
+  --assistant-face-fill: #fff;
+}
+
 @utility convo-running-avatar {
   display: inline-flex;
   transform-origin: center;

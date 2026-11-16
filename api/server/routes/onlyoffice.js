@@ -24,6 +24,8 @@ const filexDependencies = {
   getSecret: (name) => process.env[name],
   resolvePrincipal: leaf.resolveFilexPrincipal,
   getRoleByName: (request, name) => leaf.readRoleForRequest(request, name),
+  authorizeFilexRole: leaf.authorizeFilexRole,
+  isFilexProjectEnabled: leaf.isFilexProjectEnabled,
   isProjectMember: leaf.isFilexProjectMember,
   logError: (message, metadata) => logger.error(message, metadata),
 };
@@ -104,7 +106,7 @@ module.exports = createOnlyOfficeRouter({
     });
   },
   createFilexSessionReference: (request, input) =>
-    leaf.createOnlyOfficeFilexSessionReference(request, input.projectId, input.userId),
+    leaf.createOnlyOfficeFilexSessionReference(request, input.projectId, input.userId, input.mode),
   authorizeFilexRead: (request, scope) => leaf.authorizeOnlyOfficeFilexRead(request, scope),
   getActiveSession: db.getActiveOnlyOfficeSessionById,
   getSession: db.getOnlyOfficeSessionById,

@@ -7,8 +7,7 @@ const directlyAvailableEmailTools = new Set([
   'leaf_private_email_draft',
   'leaf_private_email_send',
 ]);
-
-/** Keep the catalog available and defer LEAF execution tools without changing their callbacks. */
+/** Keep the catalog available; defer request-bound Agent messaging with other LEAF tools. */
 export function discoverLeafTools(
   tools: GenericTool[],
   existingRegistry?: LCToolRegistry,

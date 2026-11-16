@@ -69,7 +69,7 @@ export interface OnlyOfficeHttpOptions {
   ) => Promise<OnlyOfficeSessionRecord>;
   createFilexSessionReference: (
     request: Request,
-    input: { tenantId?: string; projectId: string; userId: string },
+    input: { tenantId?: string; projectId: string; userId: string; mode: 'view' | 'edit' },
   ) => Promise<{ sessionHash: string; filexTenantId: string }>;
   authorizeFilexRead: (
     request: Request,
@@ -79,6 +79,7 @@ export interface OnlyOfficeHttpOptions {
       projectId: string;
       sessionHash: string;
       filexTenantId: string;
+      mode: 'view' | 'edit';
     },
   ) => Promise<void>;
   getActiveSession: (
@@ -319,6 +320,7 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
           ...(userScope.tenantId ? { tenantId: userScope.tenantId } : {}),
           projectId: filex.projectId,
           userId: userScope.userId,
+          mode: filex.mode,
         });
         session = await options.createFilexSession(request, {
           projectId: filex.projectId,
@@ -632,6 +634,7 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
           projectId: session.filexProjectId,
           sessionHash: session.leafSessionHash,
           filexTenantId: session.filexTenantId,
+          mode: session.mode ?? 'view',
         });
       }
       buffer = await options.readSource(request, session);

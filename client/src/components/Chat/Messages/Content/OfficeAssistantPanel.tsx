@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '@librechat/client';
-import { MessageCircle, Send, X } from 'lucide-react';
+import { ChevronDown, MessageCircle, Send } from 'lucide-react';
 import { OnlyOfficeForceSaveNoChangesError } from 'librechat-data-provider';
 import type { OfficeApplyCommand, OfficeSelectionTarget } from './officeAssistant';
 import type { OfficeChatRequest } from '~/hooks/Chat/OfficeChatHost';
 import {
+  buildOfficeRequestPrompt,
   canApplyOfficeResponse,
   canApplyOfficeText,
   parseSpreadsheetResponse,
 } from './officeAssistant';
 import { OfficeFilexSaveUnconfirmedError } from './officeFilexSave';
+import { MAX_OFFICE_CONTEXT_CHARS } from './officeAssistant';
 import { useLocalize } from '~/hooks';
 
 type OfficeMessage = {
@@ -27,6 +29,8 @@ type OfficeMessage = {
   acknowledgeFailed?: boolean;
 };
 
+const officeAssistantPanelOpen = new Map<string, boolean>();
+
 function getRequestStatusKey(status: 'send-error' | 'send-timeout' | 'reply-timeout') {
   switch (status) {
     case 'send-error':
@@ -36,6 +40,12 @@ function getRequestStatusKey(status: 'send-error' | 'send-timeout' | 'reply-time
     case 'reply-timeout':
       return 'com_ui_onlyoffice_assistant_reply_timeout';
   }
+}
+
+function getSaveActionKey(saveStatus: OfficeMessage['saveStatus']) {
+  if (saveStatus === 'saving') return 'com_ui_onlyoffice_assistant_saving';
+  if (saveStatus === 'unconfirmed') return 'com_ui_onlyoffice_assistant_check_status';
+  return 'com_ui_onlyoffice_assistant_continue';
 }
 
 interface OfficeAssistantPanelProps {
@@ -76,7 +86,20 @@ export default function OfficeAssistantPanel({
   editorIdentity,
 }: OfficeAssistantPanelProps) {
   const localize = useLocalize();
-  const [isOpen, setIsOpen] = useState(false);
+  const panelStateKey = editorIdentity ?? `${conversationId}:${fileName}`;
+  const [isOpen, setOpenState] = useState(
+    () => officeAssistantPanelOpen.get(panelStateKey) ?? true,
+  );
+  const setIsOpen = useCallback(
+    (open: boolean) => {
+      officeAssistantPanelOpen.set(panelStateKey, open);
+      setOpenState(open);
+    },
+    [panelStateKey],
+  );
+  useEffect(() => {
+    setOpenState(officeAssistantPanelOpen.get(panelStateKey) ?? true);
+  }, [panelStateKey]);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<OfficeMessage[]>([]);
   const [status, setStatus] = useState<
@@ -241,8 +264,8 @@ export default function OfficeAssistantPanel({
       requestId,
       conversationId,
       fileName,
-      context: context.slice(0, 12_000),
-      prompt,
+      context: context.slice(0, MAX_OFFICE_CONTEXT_CHARS),
+      prompt: buildOfficeRequestPrompt(prompt, target),
     };
     if (submitOfficeRef.current) {
       if (!submitOfficeRef.current(request)) {
@@ -448,6 +471,12 @@ export default function OfficeAssistantPanel({
             <span className="text-text-primary font-medium">
               {selection.sheet}!{selection.range}
             </span>
+            {selection.contextComplete === false && (
+              <span role="alert">
+                {' '}
+                {localize('com_ui_onlyoffice_assistant_context_incomplete')}
+              </span>
+            )}
           </>
         ) : (
           localize(textLabel)
@@ -476,10 +505,10 @@ export default function OfficeAssistantPanel({
               type="button"
               size="icon"
               variant="ghost"
-              aria-label={localize('com_ui_close')}
+              aria-label={localize('com_ui_onlyoffice_assistant_minimize')}
               onClick={() => setIsOpen(false)}
             >
-              <X className="size-4" aria-hidden="true" />
+              <ChevronDown className="size-4" aria-hidden="true" />
             </Button>
           </header>
           <div className="flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite">
@@ -526,13 +555,7 @@ export default function OfficeAssistantPanel({
                               disabled={!onSave || message.saveStatus === 'saving'}
                               onClick={() => void saveResponse(message.id)}
                             >
-                              {localize(
-                                message.saveStatus === 'saving'
-                                  ? 'com_ui_onlyoffice_assistant_saving'
-                                  : message.saveStatus === 'unconfirmed'
-                                    ? 'com_ui_onlyoffice_assistant_check_status'
-                                    : 'com_ui_onlyoffice_assistant_continue',
-                              )}
+                              {localize(getSaveActionKey(message.saveStatus))}
                             </Button>
                           )}
                           {(message.saveStatus === 'saved' ||
@@ -677,7 +700,6 @@ export default function OfficeAssistantPanel({
               placeholder={localize('com_ui_onlyoffice_assistant_placeholder')}
               value={draft}
               maxLength={12_000}
-              disabled={!connected}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.shiftKey) {
@@ -704,17 +726,19 @@ export default function OfficeAssistantPanel({
           </form>
         </section>
       )}
-      <div className="focus-within:ring-text-primary overflow-hidden rounded-full shadow-lg focus-within:ring-2">
-        <Button
-          type="button"
-          size="icon"
-          aria-expanded={isOpen}
-          aria-label={localize('com_ui_onlyoffice_assistant_title')}
-          onClick={() => setIsOpen((open) => !open)}
-        >
-          <MessageCircle className="size-5" aria-hidden="true" />
-        </Button>
-      </div>
+      {!isOpen && (
+        <div className="focus-within:ring-text-primary overflow-hidden rounded-full shadow-lg focus-within:ring-2">
+          <Button
+            type="button"
+            size="icon"
+            aria-expanded={isOpen}
+            aria-label={localize('com_ui_onlyoffice_assistant_title')}
+            onClick={() => setIsOpen(true)}
+          >
+            <MessageCircle className="size-5" aria-hidden="true" />
+          </Button>
+        </div>
+      )}
     </div>,
     document.body,
   );

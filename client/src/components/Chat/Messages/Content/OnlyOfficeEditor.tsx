@@ -18,6 +18,7 @@ import {
 } from '~/data-provider';
 import { OfficeFilexSaveUnconfirmedError, saveOfficeResultToFilex } from './officeFilexSave';
 import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
+import { MAX_OFFICE_APPLY_CHARS, MAX_OFFICE_CONTEXT_CHARS } from './officeAssistant';
 import { officeApplyErrorCode } from './officeAssistant';
 import { useAuthContext, useLocalize } from '~/hooks';
 
@@ -45,6 +46,7 @@ interface OnlyOfficeEditorProps {
   onSaveHandlerReady?: (
     handler: (() => Promise<{ path: string; acknowledge: () => Promise<void> } | void>) | null,
   ) => void;
+  onFilexSaveControlReady?: (control: { save: () => void; isSaving: boolean } | null) => void;
   onRecoveryReady?: (available: boolean) => void;
   onRecoveryError?: () => void;
   onApplyHandlerReady?: (
@@ -118,6 +120,9 @@ function parseOfficeTarget(
       range: selection.range,
       cellCount: selection.cellCount as number,
       captureRevision: selection.captureRevision as number,
+      ...(typeof selection.contextComplete === 'boolean'
+        ? { contextComplete: selection.contextComplete }
+        : {}),
       ...(typeof selection.value === 'string' ? { value: selection.value } : {}),
       ...(typeof selection.formula === 'string' ? { formula: selection.formula } : {}),
       ...(Array.isArray(selection.values) &&
@@ -158,6 +163,7 @@ export default function OnlyOfficeEditor({
   onOfficeContextChange,
   onOfficeTargetChange,
   onSaveHandlerReady,
+  onFilexSaveControlReady,
   onRecoveryReady,
   onRecoveryError,
   onApplyHandlerReady,
@@ -177,6 +183,8 @@ export default function OnlyOfficeEditor({
   const dirtyReceipt = useRef<string | undefined>();
   const latestReceipt = useRef<string | undefined>();
   const [pendingSave, setPendingSave] = useState(false);
+  const [saveHandlerReady, setSaveHandlerReady] = useState(false);
+  const [editorReady, setEditorReady] = useState(false);
   const [editorLoadFailed, setEditorLoadFailed] = useState(false);
   const createSession = useCreateOnlyOfficeSession();
   const saveSession = useSaveOnlyOfficeSession();
@@ -259,11 +267,13 @@ export default function OnlyOfficeEditor({
       }
     };
     saveHandlerRef.current = saveHandler;
+    setSaveHandlerReady(true);
     onSaveHandlerReady?.(saveHandler);
     return () => {
       active = false;
       pending?.abort();
       if (saveHandlerRef.current === saveHandler) saveHandlerRef.current = null;
+      setSaveHandlerReady(false);
       onSaveHandlerReady?.(null);
     };
   }, [
@@ -355,7 +365,7 @@ export default function OnlyOfficeEditor({
               if (
                 command.requestId.length > 128 ||
                 command.text.length === 0 ||
-                command.text.length > 12_000
+                command.text.length > MAX_OFFICE_APPLY_CHARS
               ) {
                 resolve(false);
                 return;
@@ -383,7 +393,7 @@ export default function OnlyOfficeEditor({
         !['word', 'spreadsheet', 'presentation'].includes(String(data.kind)) ||
         typeof context !== 'string' ||
         context.length === 0 ||
-        context.length > 12_000 ||
+        context.length > MAX_OFFICE_CONTEXT_CHARS ||
         !selection ||
         !Number.isSafeInteger(selection.captureRevision) ||
         (selection.captureRevision as number) < 1 ||
@@ -444,6 +454,7 @@ export default function OnlyOfficeEditor({
     let cancelled = false;
     const response = createSession.data;
     if (!response || !mountRef.current) return;
+    setEditorReady(false);
     setEditorLoadFailed(false);
     void loadDocsApi(response.documentServerUrl)
       .then(() => {
@@ -451,6 +462,15 @@ export default function OnlyOfficeEditor({
         editorRef.current = new window.DocsAPI.DocEditor(mountRef.current.id, {
           ...response.editorConfig,
           events: {
+            onDocumentReady: () => {
+              if (!cancelled) setEditorReady(true);
+            },
+            onError: () => {
+              if (!cancelled) {
+                setEditorReady(false);
+                setEditorLoadFailed(true);
+              }
+            },
             onDocumentStateChange: (event: { data?: boolean }) => {
               if (event.data === true) {
                 dirtyReceipt.current = latestReceipt.current;
@@ -461,7 +481,10 @@ export default function OnlyOfficeEditor({
         });
       })
       .catch(() => {
-        if (!cancelled) setEditorLoadFailed(true);
+        if (!cancelled) {
+          setEditorReady(false);
+          setEditorLoadFailed(true);
+        }
       });
     return () => {
       cancelled = true;
@@ -495,10 +518,41 @@ export default function OnlyOfficeEditor({
       return result;
     },
   });
+  const { isLoading: isSavingToFilex, mutate: saveToFilexMutate } = saveToFilex;
+
+  useEffect(() => {
+    if (
+      requestInput.sourceKind !== 'filex' ||
+      mode !== 'edit' ||
+      !createSession.data ||
+      !editorReady ||
+      editorLoadFailed ||
+      !saveHandlerReady ||
+      !saveHandlerRef.current
+    ) {
+      onFilexSaveControlReady?.(null);
+      return;
+    }
+
+    const control = { save: () => saveToFilexMutate(), isSaving: isSavingToFilex };
+    onFilexSaveControlReady?.(control);
+    return () => onFilexSaveControlReady?.(null);
+  }, [
+    createSession.data,
+    editorLoadFailed,
+    editorReady,
+    mode,
+    onFilexSaveControlReady,
+    requestInput.sourceKind,
+    saveHandlerReady,
+    isSavingToFilex,
+    saveToFilexMutate,
+  ]);
 
   const retry = useCallback(() => {
     editorRef.current?.destroyEditor?.();
     editorRef.current = null;
+    setEditorReady(false);
     setEditorLoadFailed(false);
     sessionStartedRef.current = true;
     createSession.reset();
@@ -531,9 +585,10 @@ export default function OnlyOfficeEditor({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center justify-end gap-2 px-2 py-1">
-        {mode === 'edit' && (
-          <>
+      {mode === 'edit' &&
+        ((requestInput.sourceKind === 'filex' && (saveToFilex.isSuccess || saveToFilex.isError)) ||
+          (session.data?.resultFileId && !pendingSave)) && (
+          <div className="flex shrink-0 items-center justify-end gap-2 px-2 py-1">
             {requestInput.sourceKind === 'filex' && (
               <>
                 {saveToFilex.isSuccess && (
@@ -554,15 +609,6 @@ export default function OnlyOfficeEditor({
                         )}
                   </span>
                 )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={saveToFilex.isLoading}
-                  onClick={() => saveToFilex.mutate()}
-                >
-                  {localize('com_ui_onlyoffice_save_to_filex')}
-                </Button>
               </>
             )}
             {session.data?.resultFileId && !pendingSave && (
@@ -571,9 +617,8 @@ export default function OnlyOfficeEditor({
                 {localize('com_ui_onlyoffice_download_copy')}
               </Button>
             )}
-          </>
+          </div>
         )}
-      </div>
       <div>
         {editorLoadFailed && (
           <div className="flex items-center gap-3" role="alert">
