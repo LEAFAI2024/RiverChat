@@ -18,6 +18,8 @@ const {
   createDirectAgentReceiptIssuer,
   sendAgentReceipt,
   createAgentTriggerEnvelope,
+  GenerationJobManager,
+  waitForGenerationSettled,
   getHubOidcKey,
   createHubOpenIMUserProvisionClient,
   createHubOpenIMUserSessionClient,
@@ -31,6 +33,7 @@ const {
 
 const configuredTenantId = process.env.SOCIAL_TENANT_ID || process.env.LEAF_TENANT_ID;
 const hubTimeoutMs = Number(process.env.OPENIM_REQUEST_TIMEOUT_MS ?? '10000');
+const socialModelResultWaitMs = 30 * 60 * 1000;
 // This user ID is only private AgentTrigger execution/idempotency context. The
 // Hub and OpenIM principals and signed claims remain ownerless saved Agent IDs.
 const replyAttempts = createSocialReplyAttemptMethods(mongoose, async () => true);
@@ -726,7 +729,9 @@ async function sendHubMessageFromSavedAgent(input) {
     messageId: input.requestId,
     agentId: input.senderAgentId,
   };
-  const result = await withSocialSendStage('model', () => getSocialModelResult(identity));
+  const result = await withSocialSendStage('model', () =>
+    waitForSocialModelResult(identity, queued.deliveryKey),
+  );
   if (result.status !== 'complete') return { status: result.status, deliveryId };
 
   const outbound = {
@@ -830,6 +835,45 @@ async function sendHubMessageFromSavedAgent(input) {
   return { status: 'accepted', deliveryId, messageId: sent.messageId };
 }
 
+async function waitForSocialModelResult(
+  identity,
+  deliveryKey,
+  maxWaitMs = socialModelResultWaitMs,
+) {
+  if (!Number.isSafeInteger(maxWaitMs) || maxWaitMs < 0) return { status: 'unknown' };
+  const deadline = Date.now() + maxWaitMs;
+  while (true) {
+    const delivery = await getAgentTriggerDelivery(deliveryKey);
+    if (!delivery || delivery.status === 'dead' || delivery.status === 'capability_dead') {
+      return { status: 'unknown' };
+    }
+
+    const started = delivery.result;
+    if (
+      started?.mode === 'fire' &&
+      started.status === 'started' &&
+      typeof started.conversationId === 'string' &&
+      started.conversationId &&
+      Number.isSafeInteger(started.generationCreatedAt) &&
+      started.generationCreatedAt >= 0
+    ) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) return { status: 'unknown' };
+      await waitForGenerationSettled(GenerationJobManager, started.conversationId, {
+        generationCreatedAt: started.generationCreatedAt,
+        recheckMs: 1000,
+        maxWaitMs: remainingMs,
+      });
+      return getSocialModelResult(identity);
+    }
+
+    if (delivery.status === 'succeeded') return getSocialModelResult(identity);
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return { status: 'unknown' };
+    await new Promise((resolve) => setTimeout(resolve, Math.min(250, remainingMs)));
+  }
+}
+
 module.exports = {
   provisionPlatformSocialAgent,
   authorizeDirectAgentCapability,
@@ -839,4 +883,5 @@ module.exports = {
   fetchHubMessageForSavedAgent,
   runHubMessageForSavedAgent,
   sendHubMessageFromSavedAgent,
+  waitForSocialModelResult,
 };

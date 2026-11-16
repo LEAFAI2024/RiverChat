@@ -19,6 +19,7 @@ const mockJob = jest.fn();
 const mockSubmit = jest.fn();
 const mockGetTriggerDelivery = jest.fn();
 const mockEnqueueTrigger = jest.fn();
+const mockWaitForGenerationSettled = jest.fn();
 const mockAuthorizeSocialContinuation = jest.fn(async () => true);
 const mockSendAgentReceipt = jest.fn();
 const mockReceiptError = { value: null };
@@ -68,6 +69,7 @@ jest.mock('@librechat/api', () => ({
       return mockHubMessage;
     },
   GenerationJobManager: { getJob: (...args) => mockJob(...args) },
+  waitForGenerationSettled: (...args) => mockWaitForGenerationSettled(...args),
   createDirectAgentCapabilityAuthority: () => async () => ({ decision: 'allow' }),
   createDirectAgentReceiveAuthority: () => jest.fn(),
   createDirectAgentReceiptAuthority: () => jest.fn(),
@@ -175,8 +177,97 @@ beforeEach(() => {
   mockSubmit.mockResolvedValue({ status: 'accepted', messageId: 'hub' });
   mockGetTriggerDelivery.mockReset();
   mockEnqueueTrigger.mockReset();
+  mockWaitForGenerationSettled.mockReset().mockResolvedValue(true);
   mockSendAgentReceipt.mockReset().mockResolvedValue(undefined);
   mockReceiptError.value = null;
+});
+
+it('waits for the queued Agent run before reading its saved model result', async () => {
+  const identity = {
+    tenantId: 'tenant',
+    userId: 'user',
+    deliveryKey: 'delivery-key',
+    deliveryId: 'delivery-id',
+    sourceId: 'source-id',
+    messageId: 'message-id',
+    agentId: 'agent-a',
+  };
+  const result = {
+    status: 'complete',
+    text: 'Message prepared by Agent A',
+    responseMessageId: 'response-id',
+    conversationId: 'conversation-id',
+  };
+  mockGetTriggerDelivery.mockResolvedValue({
+    status: 'succeeded',
+    result: {
+      mode: 'fire',
+      status: 'started',
+      conversationId: 'conversation-id',
+      generationCreatedAt: 123,
+    },
+  });
+  const triggerService = require('~/server/services/Agents/triggers');
+  triggerService.getSocialModelResult.mockResolvedValue(result);
+  let finishGeneration;
+  mockWaitForGenerationSettled.mockReturnValue(
+    new Promise((resolve) => {
+      finishGeneration = resolve;
+    }),
+  );
+
+  const { waitForSocialModelResult } = require('./socialAgents');
+  const pendingResult = waitForSocialModelResult(identity, 'delivery-key', 10_000);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(mockWaitForGenerationSettled).toHaveBeenCalledWith(
+    expect.anything(),
+    'conversation-id',
+    expect.objectContaining({
+      generationCreatedAt: 123,
+      recheckMs: 1000,
+      maxWaitMs: expect.any(Number),
+    }),
+  );
+  expect(triggerService.getSocialModelResult).not.toHaveBeenCalled();
+  finishGeneration(true);
+  await expect(pendingResult).resolves.toBe(result);
+  expect(triggerService.getSocialModelResult).toHaveBeenCalledWith(identity);
+});
+
+it('returns unknown when the queued Agent run never starts before timeout', async () => {
+  const identity = { tenantId: 'tenant', userId: 'user' };
+  mockGetTriggerDelivery.mockResolvedValue({ status: 'pending' });
+  const triggerService = require('~/server/services/Agents/triggers');
+  const { waitForSocialModelResult } = require('./socialAgents');
+
+  await expect(waitForSocialModelResult(identity, 'delivery-key', 0)).resolves.toEqual({
+    status: 'unknown',
+  });
+  expect(triggerService.getSocialModelResult).not.toHaveBeenCalled();
+  expect(mockWaitForGenerationSettled).not.toHaveBeenCalled();
+});
+
+it('keeps an unfinished result unconfirmed when generation settlement times out', async () => {
+  const identity = { tenantId: 'tenant', userId: 'user' };
+  const pending = { status: 'pending' };
+  mockGetTriggerDelivery.mockResolvedValue({
+    status: 'succeeded',
+    result: {
+      mode: 'fire',
+      status: 'started',
+      conversationId: 'conversation-id',
+      generationCreatedAt: 123,
+    },
+  });
+  mockWaitForGenerationSettled.mockResolvedValue(false);
+  const triggerService = require('~/server/services/Agents/triggers');
+  triggerService.getSocialModelResult.mockResolvedValue(pending);
+  const { waitForSocialModelResult } = require('./socialAgents');
+
+  await expect(waitForSocialModelResult(identity, 'delivery-key', 10_000)).resolves.toBe(pending);
+  expect(triggerService.getSocialModelResult).toHaveBeenCalledWith(identity);
 });
 
 it('synthetic direct fire triggers the saved Agent and records internal ACK without messaging A', async () => {
