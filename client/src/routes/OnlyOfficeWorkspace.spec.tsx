@@ -275,6 +275,86 @@ it('binds a FileX assistant to the source Group Staff Agent, not a supplied conv
   expect(mockEditorProps?.requestInput).not.toHaveProperty('conversationId');
 });
 
+it('persists a linked AI-edited FileX document card in the assistant reply', async () => {
+  mockLeaf = true;
+  jest.mocked(useOfficeStaff).mockReturnValue({
+    agentId: 'staff-agent-1',
+    conversationId: 'staff-764',
+  });
+  const getMessages = jest.spyOn(dataService, 'getMessagesByConvoId').mockResolvedValue([
+    {
+      messageId: 'user-1',
+      isCreatedByUser: true,
+      content: [{ type: 'text', text: 'Please revise this.\n\n[File: report.xlsx]' }],
+    },
+    {
+      messageId: 'assistant-1',
+      parentMessageId: 'user-1',
+      isCreatedByUser: false,
+      content: [{ type: 'text', text: 'Here is the revised document.' }],
+    },
+  ] as never);
+  const updateMessageContent = jest
+    .spyOn(dataService, 'updateMessageContent')
+    .mockResolvedValue(undefined);
+  const listFilexFiles = jest.spyOn(dataService, 'listFilexFiles').mockResolvedValue({
+    resource: { id: 'r1', projectId: '764', displayName: 'Documents' },
+    path: 'Documents',
+    entries: [
+      {
+        name: 'Edited ` report [x].xlsx',
+        path: 'Documents/Edited ` report [x].xlsx',
+        directory: false,
+        modified: '2026-11-16T15:00:00.000Z',
+        size: 256,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        unsupported: false,
+      },
+    ],
+  });
+  render(
+    <MemoryRouter
+      initialEntries={[
+        '/office-preview?sourceKind=filex&projectId=764&path=Documents%2Freport.xlsx&resourceId=r1&fileName=report.xlsx',
+      ]}
+    >
+      <Routes>
+        <Route path="/office-preview" element={<OnlyOfficeWorkspace />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  await act(async () => {
+    await (mockPanelProps?.onDocumentSaved as (messageId: string, path: string) => Promise<void>)(
+      'filex-recovery',
+      'Documents/Edited ` report [x].xlsx',
+    );
+  });
+
+  expect(getMessages).toHaveBeenCalledWith('staff-764');
+  expect(listFilexFiles).toHaveBeenCalledWith('764', 'Documents');
+  expect(updateMessageContent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      conversationId: 'staff-764',
+      messageId: 'assistant-1',
+      index: 0,
+      text: expect.stringContaining('📄 **com_ui_onlyoffice_saved_document_card_title**'),
+    }),
+  );
+  const savedText = updateMessageContent.mock.calls[0][0].text;
+  expect(savedText).toContain('[Edited ` report \\[x\\].xlsx](');
+  expect(savedText).toContain('projectId=764');
+  expect(savedText).toContain('path=Documents%2FEdited+%60+report+%5Bx%5D.xlsx');
+  expect(savedText).toContain('- com_ui_onlyoffice_saved_document_type: XLSX');
+  expect(savedText).toContain('- com_ui_onlyoffice_saved_document_modified: 2026');
+  expect(savedText).toContain(
+    '- com_ui_onlyoffice_saved_document_location: ``Documents/Edited ` report [x].xlsx``',
+  );
+  getMessages.mockRestore();
+  updateMessageContent.mockRestore();
+  listFilexFiles.mockRestore();
+});
+
 it('forwards text-only content parts from the verified assistant reply', () => {
   jest.mocked(useOfficeStaff).mockReturnValue({
     agentId: 'staff-agent-1',

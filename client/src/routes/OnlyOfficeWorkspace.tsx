@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Pencil } from 'lucide-react';
 import { Button } from '@librechat/client';
-import { ContentTypes } from 'librechat-data-provider';
 import { useSearchParams, Navigate } from 'react-router-dom';
+import { ContentTypes, dataService } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type {
   OfficeApplyCommand,
@@ -33,6 +33,13 @@ function officeReplyText(response: TMessage): string | null {
   });
   if (parts.length > 0) return parts.join('');
   return typeof response.text === 'string' && response.text.length > 0 ? response.text : null;
+}
+
+function markdownCodeSpan(value: string): string {
+  let fence = '`';
+  while (value.includes(fence)) fence += '`';
+  const content = value.startsWith('`') || value.endsWith('`') ? ` ${value} ` : value;
+  return `${fence}${content}${fence}`;
 }
 
 export default function OnlyOfficeWorkspace() {
@@ -208,6 +215,81 @@ function OnlyOfficeWorkspaceContent() {
   );
   const staffBinding = useOfficeStaff(projectId, user?.id ?? '', isFilex && isAuthenticated);
   const assistantConversationId = isFilex ? (staffBinding?.conversationId ?? '') : conversationId;
+  const persistSavedDocument = useCallback(
+    async (messageId: string, savedPath: string) => {
+      if (!isFilex || !assistantConversationId || !chatIsCurrent()) return;
+      const fileName = savedPath.split('/').pop() ?? savedPath;
+      const baseHref = document.querySelector('base')?.getAttribute('href') || '/';
+      const previewUrl = new URL('office-preview', new URL(baseHref, window.location.origin));
+      previewUrl.searchParams.set('sourceKind', 'filex');
+      previewUrl.searchParams.set('projectId', projectId);
+      previewUrl.searchParams.set('path', savedPath);
+      previewUrl.searchParams.set('resourceId', resourceId);
+      previewUrl.searchParams.set('fileName', fileName);
+
+      const messages = await dataService.getMessagesByConvoId(assistantConversationId);
+      if (!chatIsCurrent()) return;
+      let targetMessageId = messageId;
+      if (messageId === 'filex-recovery') {
+        const sourceMarker = `[File: ${params.get('fileName') ?? ''}]`;
+        const sourceMessageIds = new Set(
+          messages
+            .filter(
+              (item) =>
+                item.isCreatedByUser === true &&
+                item.messageId &&
+                officeReplyText(item)?.includes(sourceMarker),
+            )
+            .map((item) => item.messageId),
+        );
+        const sourceReplies = messages.filter(
+          (item) =>
+            item.isCreatedByUser === false &&
+            typeof item.parentMessageId === 'string' &&
+            sourceMessageIds.has(item.parentMessageId),
+        );
+        const sourceReply = sourceReplies[sourceReplies.length - 1];
+        if (!sourceReply?.messageId) throw new Error('ONLYOFFICE_SAVED_DOCUMENT_MESSAGE_NOT_FOUND');
+        targetMessageId = sourceReply.messageId;
+      }
+      const message = messages.find((item) => item.messageId === targetMessageId);
+      const textIndex =
+        message?.content?.findIndex((part) => part?.type === ContentTypes.TEXT) ?? -1;
+      const textPart = textIndex >= 0 ? message?.content?.[textIndex] : undefined;
+      if (!message || textPart?.type !== ContentTypes.TEXT) {
+        throw new Error('ONLYOFFICE_SAVED_DOCUMENT_MESSAGE_NOT_FOUND');
+      }
+      const originalText =
+        typeof textPart.text === 'string' ? textPart.text : (textPart.text?.value ?? '');
+      if (originalText.includes(previewUrl.toString())) return;
+
+      const parentPath = savedPath.includes('/')
+        ? savedPath.slice(0, savedPath.lastIndexOf('/'))
+        : '';
+      const directory = await dataService.listFilexFiles(projectId, parentPath);
+      if (!chatIsCurrent()) return;
+      const savedEntry = directory.entries.find((entry) => entry.path === savedPath);
+      const extension = fileName.includes('.') ? fileName.split('.').pop()?.toUpperCase() : '';
+      const modifiedAt = savedEntry?.modified
+        ? new Date(savedEntry.modified).toLocaleString()
+        : localize('com_ui_onlyoffice_saved_document_modified_unavailable');
+      const safeFileName = fileName.replace(/[\r\n]/g, ' ').replace(/[\\[\]()]/g, '\\$&');
+      const card = [
+        `📄 **${localize('com_ui_onlyoffice_saved_document_card_title')}**`,
+        `[${safeFileName}](${previewUrl.toString()})`,
+        `- ${localize('com_ui_onlyoffice_saved_document_type')}: ${extension || localize('com_ui_onlyoffice_saved_document_file')}`,
+        `- ${localize('com_ui_onlyoffice_saved_document_modified')}: ${modifiedAt}`,
+        `- ${localize('com_ui_onlyoffice_saved_document_location')}: ${markdownCodeSpan(savedPath)}`,
+      ].join('\n');
+      await dataService.updateMessageContent({
+        conversationId: assistantConversationId,
+        messageId: targetMessageId,
+        index: textIndex,
+        text: `${originalText.trimEnd()}\n\n${card}`,
+      });
+    },
+    [assistantConversationId, chatIsCurrent, isFilex, localize, params, projectId, resourceId],
+  );
   const validRequest = useMemo(
     () =>
       fileName.length > 0 &&
@@ -350,6 +432,7 @@ function OnlyOfficeWorkspaceContent() {
                 applyReady={Boolean(applyHandler)}
                 onApply={async (command) => (applyHandler ? applyHandler(command) : false)}
                 onSave={saveHandler}
+                onDocumentSaved={persistSavedDocument}
                 recoveryAvailable={recoveryAvailable}
                 recoveryError={recoveryError}
                 editorIdentity={sourceIdentity}
@@ -372,6 +455,7 @@ function OnlyOfficeWorkspaceContent() {
             applyReady={Boolean(applyHandler)}
             onApply={async (command) => (applyHandler ? applyHandler(command) : false)}
             onSave={saveHandler}
+            onDocumentSaved={persistSavedDocument}
             recoveryAvailable={recoveryAvailable}
             recoveryError={recoveryError}
             editorIdentity={sourceIdentity}

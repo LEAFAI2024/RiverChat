@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Button } from '@librechat/client';
-import { ChevronDown, MessageCircle, Send } from 'lucide-react';
 import { OnlyOfficeForceSaveNoChangesError } from 'librechat-data-provider';
+import { ChevronDown, ChevronLeft, MessageCircle, Send } from 'lucide-react';
 import type { OfficeApplyCommand, OfficeSelectionTarget } from './officeAssistant';
 import type { OfficeChatRequest } from '~/hooks/Chat/OfficeChatHost';
 import {
@@ -21,8 +20,10 @@ type OfficeMessage = {
   text: string;
   parentRequestId?: string;
   applyTarget?: OfficeSelectionTarget | null;
+  applyContext?: string;
   applyStatus?: 'applying' | 'applied' | 'failed';
   saveStatus?: 'saving' | 'saved' | 'recovered' | 'failed' | 'unconfirmed' | 'no-changes';
+  documentLinkFailed?: boolean;
   savedPath?: string;
   acknowledge?: () => Promise<void>;
   acknowledging?: boolean;
@@ -63,6 +64,7 @@ interface OfficeAssistantPanelProps {
     | null;
   submitOffice?: (request: OfficeChatRequest) => boolean;
   onHostEventReady?: (handler: ((payload: Record<string, unknown>) => void) | null) => void;
+  onDocumentSaved?: (messageId: string, path: string) => Promise<void>;
   recoverOffice?: (requestId: string) => Promise<'pending' | 'recovered' | 'missing' | 'error'>;
   recoveryAvailable?: boolean;
   recoveryError?: boolean;
@@ -80,6 +82,7 @@ export default function OfficeAssistantPanel({
   onSave,
   submitOffice,
   onHostEventReady,
+  onDocumentSaved,
   recoverOffice,
   recoveryAvailable,
   recoveryError,
@@ -111,18 +114,22 @@ export default function OfficeAssistantPanel({
   const channelRef = useRef<BroadcastChannel | null>(null);
   const saveInFlightRef = useRef(false);
   const acknowledgeInFlightRef = useRef(false);
-  const pendingRef = useRef<{ requestId: string; timer: number } | null>(null);
+  const pendingRef = useRef<{ requestId: string; timer: number; clearDraft: boolean } | null>(null);
   const expectedReplyParentRef = useRef<string | null>(null);
   const replyTimerRef = useRef<number | null>(null);
-  const requestTargetsRef = useRef(new Map<string, OfficeSelectionTarget | null>());
+  const requestSnapshotsRef = useRef(
+    new Map<string, { target: OfficeSelectionTarget | null; context: string }>(),
+  );
   const submitOfficeRef = useRef(submitOffice);
   submitOfficeRef.current = submitOffice;
   const usesHost = Boolean(submitOffice);
 
   useEffect(() => {
-    requestTargetsRef.current.clear();
+    requestSnapshotsRef.current.clear();
     setMessages((current) =>
-      current.map((message) => (message.applyTarget ? { ...message, applyTarget: null } : message)),
+      current.map((message) =>
+        message.applyTarget ? { ...message, applyTarget: null, applyContext: undefined } : message,
+      ),
     );
   }, [editorIdentity]);
 
@@ -159,7 +166,7 @@ export default function OfficeAssistantPanel({
         setRecoveryStatus('idle');
         if (payload.accepted === true) {
           expectedReplyParentRef.current = pending.requestId;
-          setDraft('');
+          if (pending.clearDraft) setDraft('');
           replyTimerRef.current = window.setTimeout(() => {
             replyTimerRef.current = null;
             setStatus('reply-timeout');
@@ -191,9 +198,9 @@ export default function OfficeAssistantPanel({
         if (replyTimerRef.current !== null) window.clearTimeout(replyTimerRef.current);
         replyTimerRef.current = null;
         expectedReplyParentRef.current = null;
-        const applyTarget =
-          requestTargetsRef.current.get(payload.parentMessageId as string) ?? null;
-        requestTargetsRef.current.delete(payload.parentMessageId as string);
+        const requestSnapshot =
+          requestSnapshotsRef.current.get(payload.parentMessageId as string) ?? null;
+        requestSnapshotsRef.current.delete(payload.parentMessageId as string);
         setMessages((current) => {
           const next = current.filter((message) => message.id !== payload.messageId);
           return [
@@ -203,7 +210,8 @@ export default function OfficeAssistantPanel({
               role: 'assistant' as const,
               text: payload.text as string,
               parentRequestId: payload.parentMessageId as string,
-              applyTarget,
+              applyTarget: requestSnapshot?.target ?? null,
+              applyContext: requestSnapshot?.context,
             },
           ].slice(-12);
         });
@@ -230,66 +238,93 @@ export default function OfficeAssistantPanel({
     };
   }, [conversationId, onHostEventReady, usesHost]);
 
-  const send = useCallback(() => {
-    const prompt = draft.trim();
-    const channel = channelRef.current;
-    if (
-      !connected ||
-      !prompt ||
-      (!channel && !submitOfficeRef.current) ||
-      pendingRef.current !== null ||
-      expectedReplyParentRef.current !== null ||
-      status === 'sending' ||
-      status === 'waiting'
-    )
-      return;
-    if (replyTimerRef.current !== null) window.clearTimeout(replyTimerRef.current);
-    replyTimerRef.current = null;
-    expectedReplyParentRef.current = null;
-    const requestId = crypto.randomUUID();
-    setStatus('sending');
-    const timer = window.setTimeout(() => {
-      if (pendingRef.current?.requestId !== requestId) return;
-      setStatus('send-timeout');
-    }, 8000);
-    pendingRef.current = { requestId, timer };
-    requestTargetsRef.current.set(requestId, target ? { ...target } : null);
-    while (requestTargetsRef.current.size > 12) {
-      const oldest = requestTargetsRef.current.keys().next().value;
-      if (typeof oldest !== 'string') break;
-      requestTargetsRef.current.delete(oldest);
-    }
-    const request = {
-      type: 'send',
-      requestId,
-      conversationId,
-      fileName,
-      context: context.slice(0, MAX_OFFICE_CONTEXT_CHARS),
-      prompt: buildOfficeRequestPrompt(prompt, target),
-    };
-    if (submitOfficeRef.current) {
-      if (!submitOfficeRef.current(request)) {
-        window.clearTimeout(timer);
-        pendingRef.current = null;
-        requestTargetsRef.current.delete(requestId);
-        setStatus('send-error');
+  const send = useCallback(
+    (retry?: { prompt: string; target: OfficeSelectionTarget | null; context: string }) => {
+      const prompt = retry?.prompt.trim() ?? draft.trim();
+      const requestTarget = retry ? retry.target : target;
+      const requestContext = (retry?.context ?? context).slice(0, MAX_OFFICE_CONTEXT_CHARS);
+      const channel = channelRef.current;
+      if (
+        !connected ||
+        !prompt ||
+        (!channel && !submitOfficeRef.current) ||
+        pendingRef.current !== null ||
+        expectedReplyParentRef.current !== null ||
+        status === 'sending' ||
+        status === 'waiting'
+      )
         return;
+      if (replyTimerRef.current !== null) window.clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+      expectedReplyParentRef.current = null;
+      const requestId = crypto.randomUUID();
+      setStatus('sending');
+      const timer = window.setTimeout(() => {
+        if (pendingRef.current?.requestId !== requestId) return;
+        setStatus('send-timeout');
+      }, 8000);
+      pendingRef.current = { requestId, timer, clearDraft: !retry };
+      requestSnapshotsRef.current.set(requestId, {
+        target: requestTarget ? { ...requestTarget } : null,
+        context: requestContext,
+      });
+      while (requestSnapshotsRef.current.size > 12) {
+        const oldest = requestSnapshotsRef.current.keys().next().value;
+        if (typeof oldest !== 'string') break;
+        requestSnapshotsRef.current.delete(oldest);
       }
-    } else {
-      channel?.postMessage(request);
-    }
-    setMessages((current) =>
-      [
-        ...current,
-        {
-          id: requestId,
-          role: 'user' as const,
-          text: prompt,
-          applyTarget: target ? { ...target } : null,
-        },
-      ].slice(-12),
-    );
-  }, [connected, context, conversationId, draft, fileName, status, target]);
+      const request = {
+        type: 'send',
+        requestId,
+        conversationId,
+        fileName,
+        context: requestContext,
+        prompt: buildOfficeRequestPrompt(prompt, requestTarget),
+      };
+      if (submitOfficeRef.current) {
+        if (!submitOfficeRef.current(request)) {
+          window.clearTimeout(timer);
+          pendingRef.current = null;
+          requestSnapshotsRef.current.delete(requestId);
+          setStatus('send-error');
+          return;
+        }
+      } else {
+        channel?.postMessage(request);
+      }
+      setMessages((current) =>
+        [
+          ...current,
+          {
+            id: requestId,
+            role: 'user' as const,
+            text: prompt,
+            applyTarget: requestTarget ? { ...requestTarget } : null,
+            applyContext: requestContext,
+          },
+        ].slice(-12),
+      );
+    },
+    [connected, context, conversationId, draft, fileName, status, target],
+  );
+
+  const requestSpreadsheetTsv = useCallback(
+    (message: OfficeMessage) => {
+      const messageTarget = message.applyTarget;
+      if (
+        messageTarget?.kind !== 'spreadsheet' ||
+        !messageTarget.values?.length ||
+        !canApplyOfficeResponse(messageTarget)
+      )
+        return;
+      send({
+        prompt: localize('com_ui_onlyoffice_assistant_request_tsv'),
+        target: messageTarget,
+        context: message.applyContext ?? '',
+      });
+    },
+    [localize, send],
+  );
 
   const checkRequestStatus = useCallback(async () => {
     if (!recoverOffice || recoveryStatus === 'pending' || status === 'checking') return;
@@ -396,6 +431,17 @@ export default function OfficeAssistantPanel({
               : item,
           ),
         );
+        if (savedPath && onDocumentSaved) {
+          try {
+            await onDocumentSaved(messageId, savedPath);
+          } catch {
+            setMessages((current) =>
+              current.map((item) =>
+                item.id === messageId ? { ...item, documentLinkFailed: true } : item,
+              ),
+            );
+          }
+        }
       } catch (error) {
         const unconfirmed =
           error instanceof Error && error.message === 'ONLYOFFICE_FILEX_SAVE_UNCONFIRMED';
@@ -419,7 +465,28 @@ export default function OfficeAssistantPanel({
         saveInFlightRef.current = false;
       }
     },
-    [onSave],
+    [onDocumentSaved, onSave],
+  );
+
+  const retryDocumentLink = useCallback(
+    async (message: OfficeMessage) => {
+      if (!onDocumentSaved || !message.savedPath) return;
+      setMessages((current) =>
+        current.map((item) =>
+          item.id === message.id ? { ...item, documentLinkFailed: false } : item,
+        ),
+      );
+      try {
+        await onDocumentSaved(message.id, message.savedPath);
+      } catch {
+        setMessages((current) =>
+          current.map((item) =>
+            item.id === message.id ? { ...item, documentLinkFailed: true } : item,
+          ),
+        );
+      }
+    },
+    [onDocumentSaved],
   );
 
   const acknowledgeSave = useCallback(async (message: OfficeMessage) => {
@@ -485,261 +552,286 @@ export default function OfficeAssistantPanel({
     );
   };
 
-  if (typeof document === 'undefined') return null;
-
-  return createPortal(
-    <div className="fixed right-5 bottom-5 z-50 flex flex-col items-end gap-3">
-      {isOpen && (
-        <section
-          aria-label={localize('com_ui_onlyoffice_assistant_title')}
-          className="bg-surface-primary border-border-medium flex h-[min(32rem,70vh)] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border shadow-xl"
+  return isOpen ? (
+    <section
+      aria-label={localize('com_ui_onlyoffice_assistant_title')}
+      className="bg-surface-primary border-border-light fixed inset-0 z-[60] flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden border-0 shadow-xl md:static md:z-auto md:h-full md:w-[min(32vw,30rem)] md:max-w-[42vw] md:min-w-[18rem] md:shrink-0 md:border-l md:shadow-none"
+    >
+      <header className="border-border-light flex shrink-0 items-center justify-between border-b px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-text-primary truncate text-sm font-semibold">
+            {localize('com_ui_onlyoffice_assistant_title')}
+          </h2>
+          <p className="text-text-secondary truncate text-xs">{fileName}</p>
+          {target && <div className="truncate">{renderTarget(target)}</div>}
+        </div>
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          aria-label={localize('com_ui_onlyoffice_assistant_minimize')}
+          className="ml-2 h-10 w-auto shrink-0 md:h-9 md:w-9"
+          onClick={() => setIsOpen(false)}
         >
-          <header className="border-border-light flex shrink-0 items-center justify-between border-b px-4 py-3">
-            <div className="min-w-0">
-              <h2 className="text-text-primary truncate text-sm font-semibold">
-                {localize('com_ui_onlyoffice_assistant_title')}
-              </h2>
-              <p className="text-text-secondary truncate text-xs">{fileName}</p>
-            </div>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label={localize('com_ui_onlyoffice_assistant_minimize')}
-              onClick={() => setIsOpen(false)}
-            >
-              <ChevronDown className="size-4" aria-hidden="true" />
-            </Button>
-          </header>
-          <div className="flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite">
-            {recoveryError && (
-              <p role="alert">{localize('com_ui_onlyoffice_assistant_save_failed')}</p>
-            )}
-            {!connected && (
-              <p className="text-text-secondary text-sm" role="status">
-                {localize('com_ui_onlyoffice_assistant_no_chat')}
-              </p>
-            )}
-            {messages.length === 0 && (
-              <div className="text-text-secondary space-y-1 text-sm">
-                <p>
-                  {context
-                    ? localize('com_ui_onlyoffice_assistant_context_ready')
-                    : localize('com_ui_onlyoffice_assistant_context_waiting')}
-                </p>
-                {context && target && <div role="status">{renderTarget(target)}</div>}
-              </div>
-            )}
-            {messages.map((message) => (
-              <div
-                key={message.id}
-                className={
-                  message.role === 'user'
-                    ? 'bg-surface-secondary ml-5 rounded-lg px-3 py-2 text-sm'
-                    : 'text-text-primary mr-3 text-sm break-words whitespace-pre-wrap'
-                }
-              >
-                {message.text}
-                {message.role === 'user' && renderTarget(message.applyTarget ?? null)}
-                {message.role === 'assistant' &&
-                  ((applyReady && canApplyOfficeResponse(message.applyTarget ?? null)) ||
-                    message.id === 'filex-recovery') && (
-                    <div className="mt-2 flex gap-2">
-                      {message.applyStatus === 'applied' ? (
-                        <div className="flex flex-col gap-1">
-                          {message.saveStatus !== 'saved' && message.saveStatus !== 'recovered' && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={!onSave || message.saveStatus === 'saving'}
-                              onClick={() => void saveResponse(message.id)}
-                            >
-                              {localize(getSaveActionKey(message.saveStatus))}
-                            </Button>
-                          )}
-                          {(message.saveStatus === 'saved' ||
-                            message.saveStatus === 'recovered') && (
-                            <div>
-                              <span role="status">
-                                {localize(
-                                  message.saveStatus === 'recovered'
-                                    ? 'com_ui_onlyoffice_recovered_copy'
-                                    : 'com_ui_onlyoffice_assistant_saved',
-                                )}
-                                {message.savedPath && <span> {message.savedPath}</span>}
-                              </span>
-                              {message.acknowledge && (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={message.acknowledging}
-                                  onClick={() => void acknowledgeSave(message)}
-                                >
-                                  {localize(
-                                    message.acknowledgeFailed ? 'com_ui_retry' : 'com_ui_done',
-                                  )}
-                                </Button>
-                              )}
-                              {message.acknowledgeFailed && (
-                                <span role="alert">
-                                  {localize('com_ui_onlyoffice_assistant_save_failed')}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                          {message.saveStatus === 'unconfirmed' && (
-                            <span role="alert">
-                              {localize('com_ui_onlyoffice_assistant_save_unconfirmed')}
-                              {message.savedPath && <span> {message.savedPath}</span>}
-                            </span>
-                          )}
-                          {message.saveStatus === 'no-changes' && (
-                            <span role="alert">
-                              {localize('com_ui_onlyoffice_save_no_changes')}
-                            </span>
-                          )}
-                          {message.saveStatus === 'failed' && (
-                            <span role="alert">
-                              {localize('com_ui_onlyoffice_assistant_save_failed')}
-                            </span>
-                          )}
-                        </div>
-                      ) : (
+          <ChevronLeft className="size-4 md:hidden" aria-hidden="true" />
+          <span className="mr-2 text-sm md:sr-only md:mr-0">
+            {localize('com_ui_onlyoffice_assistant_back_to_document')}
+          </span>
+          <ChevronDown className="hidden size-4 md:block" aria-hidden="true" />
+        </Button>
+      </header>
+      <div className="flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite">
+        {recoveryError && <p role="alert">{localize('com_ui_onlyoffice_assistant_save_failed')}</p>}
+        {!connected && (
+          <p className="text-text-secondary text-sm" role="status">
+            {localize('com_ui_onlyoffice_assistant_no_chat')}
+          </p>
+        )}
+        {messages.length === 0 && (
+          <div className="text-text-secondary space-y-1 text-sm">
+            <p>
+              {context
+                ? localize('com_ui_onlyoffice_assistant_context_ready')
+                : localize('com_ui_onlyoffice_assistant_context_waiting')}
+            </p>
+            {context && target && <div role="status">{renderTarget(target)}</div>}
+          </div>
+        )}
+        {messages.map((message) => (
+          <div
+            key={message.id}
+            className={
+              message.role === 'user'
+                ? 'bg-surface-secondary ml-5 rounded-lg px-3 py-2 text-sm'
+                : 'text-text-primary mr-3 text-sm break-words whitespace-pre-wrap'
+            }
+          >
+            {message.text}
+            {message.role === 'user' && renderTarget(message.applyTarget ?? null)}
+            {message.role === 'assistant' &&
+              ((applyReady && canApplyOfficeResponse(message.applyTarget ?? null)) ||
+                message.id === 'filex-recovery') && (
+                <div className="mt-2 flex gap-2">
+                  {message.applyStatus === 'applied' ? (
+                    <div className="flex flex-col gap-1">
+                      {message.saveStatus !== 'saved' && message.saveStatus !== 'recovered' && (
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
-                          disabled={
-                            message.applyStatus === 'applying' ||
-                            !canApplyOfficeText(message.applyTarget ?? null, message.text)
-                          }
-                          onClick={() => void applyResponse(message)}
+                          disabled={!onSave || message.saveStatus === 'saving'}
+                          onClick={() => void saveResponse(message.id)}
                         >
-                          {localize(
-                            message.applyStatus === 'applying'
-                              ? 'com_ui_onlyoffice_assistant_applying'
-                              : 'com_ui_onlyoffice_assistant_apply',
-                          )}
+                          {localize(getSaveActionKey(message.saveStatus))}
                         </Button>
                       )}
-                      {message.applyStatus === 'failed' && (
-                        <span className="text-text-secondary self-center text-xs" role="alert">
-                          {localize('com_ui_onlyoffice_assistant_apply_failed')}
+                      {(message.saveStatus === 'saved' || message.saveStatus === 'recovered') && (
+                        <div>
+                          <span role="status">
+                            {localize(
+                              message.saveStatus === 'recovered'
+                                ? 'com_ui_onlyoffice_recovered_copy'
+                                : 'com_ui_onlyoffice_assistant_saved',
+                            )}
+                            {message.savedPath && <span> {message.savedPath}</span>}
+                          </span>
+                          {message.acknowledge && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={message.acknowledging}
+                              onClick={() => void acknowledgeSave(message)}
+                            >
+                              {localize(message.acknowledgeFailed ? 'com_ui_retry' : 'com_ui_done')}
+                            </Button>
+                          )}
+                          {message.acknowledgeFailed && (
+                            <span role="alert">
+                              {localize('com_ui_onlyoffice_assistant_save_failed')}
+                            </span>
+                          )}
+                          {message.documentLinkFailed && (
+                            <div className="flex items-center gap-2">
+                              <span role="alert">
+                                {localize('com_ui_onlyoffice_saved_link_unavailable')}
+                              </span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => void retryDocumentLink(message)}
+                              >
+                                {localize('com_ui_retry')}
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {message.saveStatus === 'unconfirmed' && (
+                        <span role="alert">
+                          {localize('com_ui_onlyoffice_assistant_save_unconfirmed')}
+                          {message.savedPath && <span> {message.savedPath}</span>}
                         </span>
                       )}
-                      {message.applyTarget?.kind === 'spreadsheet' &&
-                        message.applyTarget.cellCount > 1 &&
-                        !canApplyOfficeText(message.applyTarget, message.text) && (
-                          <span className="text-text-secondary self-center text-xs" role="status">
-                            {localize('com_ui_onlyoffice_assistant_spreadsheet_format')}
-                          </span>
-                        )}
+                      {message.saveStatus === 'no-changes' && (
+                        <span role="alert">{localize('com_ui_onlyoffice_save_no_changes')}</span>
+                      )}
+                      {message.saveStatus === 'failed' && (
+                        <span role="alert">
+                          {localize('com_ui_onlyoffice_assistant_save_failed')}
+                        </span>
+                      )}
                     </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        message.applyStatus === 'applying' ||
+                        !canApplyOfficeText(message.applyTarget ?? null, message.text)
+                      }
+                      onClick={() => void applyResponse(message)}
+                    >
+                      {localize(
+                        message.applyStatus === 'applying'
+                          ? 'com_ui_onlyoffice_assistant_applying'
+                          : 'com_ui_onlyoffice_assistant_apply',
+                      )}
+                    </Button>
                   )}
-              </div>
-            ))}
-          </div>
-          {(status === 'send-error' || status === 'send-timeout' || status === 'reply-timeout') && (
-            <p className="text-text-secondary px-3 pb-2 text-xs" role="alert">
-              {localize(getRequestStatusKey(status))}
-            </p>
-          )}
-          {recoveryStatus === 'pending' && (
-            <p className="text-text-secondary px-3 pb-2 text-xs" role="status">
-              {localize('com_ui_onlyoffice_assistant_recovery_pending')}
-            </p>
-          )}
-          {(recoveryStatus === 'missing' || recoveryStatus === 'error') && (
-            <p className="text-text-secondary px-3 pb-2 text-xs" role="alert">
-              {localize(
-                recoveryStatus === 'missing'
-                  ? 'com_ui_onlyoffice_assistant_recovery_missing'
-                  : 'com_ui_onlyoffice_assistant_recovery_failed',
+                  {message.applyStatus === 'failed' && (
+                    <span className="text-text-secondary self-center text-xs" role="alert">
+                      {localize('com_ui_onlyoffice_assistant_apply_failed')}
+                    </span>
+                  )}
+                  {message.applyTarget?.kind === 'spreadsheet' &&
+                    message.applyTarget.cellCount > 1 &&
+                    !canApplyOfficeText(message.applyTarget, message.text) && (
+                      <>
+                        <span className="text-text-secondary self-center text-xs" role="status">
+                          {localize('com_ui_onlyoffice_assistant_spreadsheet_format')}
+                        </span>
+                        {Boolean(message.applyTarget.values?.length) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              !connected ||
+                              pendingRef.current !== null ||
+                              expectedReplyParentRef.current !== null ||
+                              status === 'sending' ||
+                              status === 'waiting'
+                            }
+                            onClick={() => requestSpreadsheetTsv(message)}
+                          >
+                            {localize('com_ui_onlyoffice_assistant_request_tsv')}
+                          </Button>
+                        )}
+                      </>
+                    )}
+                </div>
               )}
-            </p>
+          </div>
+        ))}
+      </div>
+      {(status === 'send-error' || status === 'send-timeout' || status === 'reply-timeout') && (
+        <p className="text-text-secondary px-3 pb-2 text-xs" role="alert">
+          {localize(getRequestStatusKey(status))}
+        </p>
+      )}
+      {recoveryStatus === 'pending' && (
+        <p className="text-text-secondary px-3 pb-2 text-xs" role="status">
+          {localize('com_ui_onlyoffice_assistant_recovery_pending')}
+        </p>
+      )}
+      {(recoveryStatus === 'missing' || recoveryStatus === 'error') && (
+        <p className="text-text-secondary px-3 pb-2 text-xs" role="alert">
+          {localize(
+            recoveryStatus === 'missing'
+              ? 'com_ui_onlyoffice_assistant_recovery_missing'
+              : 'com_ui_onlyoffice_assistant_recovery_failed',
           )}
-          {(status === 'send-timeout' || status === 'reply-timeout' || status === 'checking') &&
-            recoverOffice && (
-              <div className="px-3 pb-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={status === 'checking'}
-                  onClick={() => void checkRequestStatus()}
-                >
-                  {localize(
-                    status === 'checking'
-                      ? 'com_ui_onlyoffice_assistant_checking_status'
-                      : 'com_ui_onlyoffice_assistant_check_status',
-                  )}
-                </Button>
-              </div>
-            )}
-          {(status === 'sending' || status === 'waiting' || status === 'checking') && (
-            <p className="text-text-secondary px-3 pb-2 text-xs" role="status">
+        </p>
+      )}
+      {(status === 'send-timeout' || status === 'reply-timeout' || status === 'checking') &&
+        recoverOffice && (
+          <div className="px-3 pb-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={status === 'checking'}
+              onClick={() => void checkRequestStatus()}
+            >
               {localize(
                 status === 'checking'
                   ? 'com_ui_onlyoffice_assistant_checking_status'
-                  : 'com_ui_onlyoffice_assistant_waiting',
+                  : 'com_ui_onlyoffice_assistant_check_status',
               )}
-            </p>
+            </Button>
+          </div>
+        )}
+      {(status === 'sending' || status === 'waiting' || status === 'checking') && (
+        <p className="text-text-secondary px-3 pb-2 text-xs" role="status">
+          {localize(
+            status === 'checking'
+              ? 'com_ui_onlyoffice_assistant_checking_status'
+              : 'com_ui_onlyoffice_assistant_waiting',
           )}
-          <form
-            className="border-border-light flex shrink-0 items-end gap-2 border-t p-3"
-            onSubmit={(event) => {
+        </p>
+      )}
+      <form
+        className="border-border-light flex shrink-0 items-end gap-2 border-t p-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          send();
+        }}
+      >
+        <textarea
+          className="bg-surface-secondary text-text-primary min-h-16 min-w-0 flex-1 resize-y rounded-lg p-2 text-sm"
+          aria-label={localize('com_ui_onlyoffice_assistant_input')}
+          placeholder={localize('com_ui_onlyoffice_assistant_placeholder')}
+          value={draft}
+          maxLength={12_000}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault();
               send();
-            }}
-          >
-            <textarea
-              className="bg-surface-secondary text-text-primary min-h-16 min-w-0 flex-1 resize-y rounded-lg p-2 text-sm"
-              aria-label={localize('com_ui_onlyoffice_assistant_input')}
-              placeholder={localize('com_ui_onlyoffice_assistant_placeholder')}
-              value={draft}
-              maxLength={12_000}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  send();
-                }
-              }}
-            />
-            <Button
-              type="submit"
-              size="icon"
-              aria-label={localize('com_ui_submit')}
-              disabled={
-                !connected ||
-                !draft.trim() ||
-                pendingRef.current !== null ||
-                expectedReplyParentRef.current !== null ||
-                status === 'sending' ||
-                status === 'waiting'
-              }
-            >
-              <Send className="size-4" aria-hidden="true" />
-            </Button>
-          </form>
-        </section>
-      )}
-      {!isOpen && (
-        <div className="focus-within:ring-text-primary overflow-hidden rounded-full shadow-lg focus-within:ring-2">
-          <Button
-            type="button"
-            size="icon"
-            aria-expanded={isOpen}
-            aria-label={localize('com_ui_onlyoffice_assistant_title')}
-            onClick={() => setIsOpen(true)}
-          >
-            <MessageCircle className="size-5" aria-hidden="true" />
-          </Button>
-        </div>
-      )}
-    </div>,
-    document.body,
+            }
+          }}
+        />
+        <Button
+          type="submit"
+          size="icon"
+          aria-label={localize('com_ui_submit')}
+          disabled={
+            !connected ||
+            !draft.trim() ||
+            pendingRef.current !== null ||
+            expectedReplyParentRef.current !== null ||
+            status === 'sending' ||
+            status === 'waiting'
+          }
+        >
+          <Send className="size-4" aria-hidden="true" />
+        </Button>
+      </form>
+    </section>
+  ) : (
+    <div className="focus-within:ring-text-primary md:border-border-light md:bg-surface-primary fixed right-4 bottom-4 z-50 overflow-hidden rounded-full shadow-lg focus-within:ring-2 md:static md:z-auto md:flex md:h-full md:w-12 md:shrink-0 md:justify-center md:rounded-none md:border-l md:pt-3 md:shadow-none">
+      <Button
+        type="button"
+        size="icon"
+        aria-expanded={isOpen}
+        aria-label={localize('com_ui_onlyoffice_assistant_title')}
+        onClick={() => setIsOpen(true)}
+      >
+        <MessageCircle className="size-5" aria-hidden="true" />
+      </Button>
+    </div>
   );
 }
