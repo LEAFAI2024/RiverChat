@@ -346,7 +346,8 @@ it('persists a linked AI-edited FileX document card in the assistant reply', asy
   expect(savedText).toContain('projectId=764');
   expect(savedText).toContain('path=Documents%2FEdited+%60+report+%5Bx%5D.xlsx');
   expect(savedText).toContain('- com_ui_onlyoffice_saved_document_type: XLSX');
-  expect(savedText).toContain('- com_ui_onlyoffice_saved_document_modified: 2026');
+  const expectedModifiedAt = new Date('2026-11-16T15:00:00.000Z').toLocaleString();
+  expect(savedText).toContain(`- com_ui_onlyoffice_saved_document_modified: ${expectedModifiedAt}`);
   expect(savedText).toContain(
     '- com_ui_onlyoffice_saved_document_location: ``Documents/Edited ` report [x].xlsx``',
   );
