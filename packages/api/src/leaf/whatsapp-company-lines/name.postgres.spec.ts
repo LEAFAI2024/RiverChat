@@ -7,6 +7,7 @@ import {
   WhatsAppAccessStore,
   WhatsAppCompanyPolicyStore,
 } from '@librechat/data-schemas';
+import type { WhatsAppCompanyLineAdminOptions } from './admin';
 import { bootstrapWhatsAppCompanyLineSchema, COMPANY_LINE_SCHEMA_BOOTSTRAP } from './postgres';
 import { createWhatsAppCompanyLineAdminRouter } from './admin';
 import { WhatsAppCompanyLineStore } from './store';
@@ -110,10 +111,15 @@ integration(
       };
       const api = express();
       api.use(express.json());
+      const projectServices: WhatsAppCompanyLineAdminOptions['projectServices'] = {
+        listFilexSettings: unexpected,
+        setFilexEnabled: unexpected,
+      };
       api.use(
         '/admin/whatsapp-company-lines',
         createWhatsAppCompanyLineAdminRouter({
           store: lines,
+          projectServices,
           registryStore: store,
           policyStore: new WhatsAppCompanyPolicyStore(pool),
           accessStore: new WhatsAppAccessStore(pool),

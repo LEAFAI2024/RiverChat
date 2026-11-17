@@ -217,8 +217,23 @@ function setup() {
     auditId: randomUUID(),
     lifecycle: 'pending_verification',
   }));
+  const projectServices: WhatsAppCompanyLineAdminOptions['projectServices'] = {
+    listFilexSettings: jest.fn(async () => []),
+    setFilexEnabled: async (input: {
+      tenantId: string;
+      groupId: string;
+      enabled: boolean;
+      actorUserId: string;
+    }) => ({
+      groupId: input.groupId,
+      enabled: input.enabled,
+      updatedByUserId: input.actorUserId,
+      updatedAt: occurredAt,
+    }),
+  };
   const options: WhatsAppCompanyLineAdminOptions = {
     store,
+    projectServices,
     policyStore: { get: getPolicy, set: setPolicy },
     registryStore,
     accessStore,
