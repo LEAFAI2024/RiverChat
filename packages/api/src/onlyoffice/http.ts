@@ -259,6 +259,21 @@ function httpError(res: Parameters<RequestHandler>[1], status: number, errorCode
 export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnType<typeof Router> {
   const router = Router();
 
+  async function authorizeFilexSession(request: Request, session: OnlyOfficeSessionRecord) {
+    if (session.sourceKind !== 'filex') return;
+    if (!session.filexTenantId || !session.filexProjectId || !session.leafSessionHash) {
+      throw new Error('FILEX_ACCESS_DENIED');
+    }
+    await options.authorizeFilexRead(request, {
+      userId: session.userId,
+      ...(session.tenantId ? { tenantId: session.tenantId } : {}),
+      projectId: session.filexProjectId,
+      sessionHash: session.leafSessionHash,
+      filexTenantId: session.filexTenantId,
+      mode: session.mode ?? 'view',
+    });
+  }
+
   router.get(
     '/files/:sourceFileId/edited-copies',
     options.requireAuth,
@@ -624,19 +639,7 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
     }
     let buffer: Buffer;
     try {
-      if (session.sourceKind === 'filex') {
-        if (!session.filexTenantId || !session.filexProjectId || !session.leafSessionHash) {
-          throw new Error('FILEX_ACCESS_DENIED');
-        }
-        await options.authorizeFilexRead(request, {
-          userId: session.userId,
-          ...(session.tenantId ? { tenantId: session.tenantId } : {}),
-          projectId: session.filexProjectId,
-          sessionHash: session.leafSessionHash,
-          filexTenantId: session.filexTenantId,
-          mode: session.mode ?? 'view',
-        });
-      }
+      await authorizeFilexSession(request, session);
       buffer = await options.readSource(request, session);
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
@@ -734,6 +737,7 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         return;
       }
 
+      await authorizeFilexSession(request, session);
       const buffer = await options.fetchEditedFile(
         claims.url,
         config.maxFileBytes,
@@ -758,7 +762,14 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         return;
       }
       response.json({ error: 0 });
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        ['FILEX_ACCESS_DENIED', 'SESSION_INVALID'].includes(error.message)
+      ) {
+        httpError(response, 403, 'ONLYOFFICE_SOURCE_ACCESS_DENIED');
+        return;
+      }
       httpError(response, 503, 'ONLYOFFICE_CALLBACK_FAILED');
     }
   });
