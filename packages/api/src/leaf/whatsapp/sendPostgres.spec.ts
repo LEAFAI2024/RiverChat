@@ -755,6 +755,7 @@ integration('manual-send durable fencing in real isolated PostgreSQL', () => {
       account,
       expect.objectContaining({ chatId: newRecipient }),
       expect.any(Function),
+      undefined,
     );
   });
   test('registers a human-reviewed reply for a new number without a captured chat', async () => {
