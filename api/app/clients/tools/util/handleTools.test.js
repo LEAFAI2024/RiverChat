@@ -117,6 +117,10 @@ describe('Tool Handlers', () => {
     mongoServer = await MongoMemoryServer.create();
     const mongoUri = mongoServer.getUri();
     await mongoose.connect(mongoUri);
+    const models = require('~/models');
+    models.initializeUserRoleDirectory(async () => ({ config: {} }));
+    await models.initializeRoles();
+    await models.seedDefaultRoles();
 
     const userAuthValues = {};
     mockPluginService.getUserPluginAuthValue.mockImplementation((userId, authField) => {
