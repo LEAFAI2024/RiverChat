@@ -187,11 +187,20 @@ export async function readSocialModelResult(
         parts.push(part.text.value);
       else return { status: 'unknown' };
     }
+    if (parts.length === 0) return { status: 'unknown' };
     text = parts.join(' ');
+    if (
+      !text.trim() &&
+      message.content.some(
+        (part) => part && typeof part === 'object' && 'type' in part && part.type !== 'text',
+      )
+    )
+      return { status: 'unknown' };
   }
   if (typeof text !== 'string') return { status: 'unknown' };
   const visibleText = text.replace(/:::thinking[\s\S]*?:::/g, '').trim();
-  if (!visibleText || visibleText.includes(':::thinking')) return { status: 'unknown' };
+  if ((!visibleText && text.trim().length > 0) || visibleText.includes(':::thinking'))
+    return { status: 'unknown' };
   return {
     status: 'complete',
     text: visibleText,

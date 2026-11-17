@@ -3,6 +3,7 @@ import type { AgentReceiptCapability } from './agentReceiptAuthorization';
 import { createDirectAgentReceiptAuthority } from './directAgentReceiptAuthority';
 import { getAgentTriggerFireIdempotencyKey } from '../agents/triggers/fireKey';
 import { createAgentTriggerEnvelope } from '../agents/triggers/envelope';
+import { readSocialModelResult } from '../agents/triggers/socialResult';
 
 const deliveryId = `hub_${createHash('sha256')
   .update(JSON.stringify(['tenant-1', 'agent-b', 'hub-message-1']))
@@ -199,6 +200,59 @@ it('requires a persisted terminal model result when a fire delivery has no handl
   expect(getModelResult).toHaveBeenCalledWith(
     expect.objectContaining({ messageId: capability.messageId, agentId: 'agent-b', deliveryKey }),
   );
+});
+
+it('authorizes a completed one-way message with an explicitly empty assistant result', async () => {
+  const getModelResult = jest.fn((identity) =>
+    readSocialModelResult(
+      {
+        readAdmission: async () => ({
+          conversationId: 'staff-chat',
+          streamId: 'staff-stream',
+          generationCreatedAt: 123,
+        }),
+        readGeneration: async () => ({
+          userId: 'user-1',
+          tenantId: 'tenant-1',
+          agentId: 'agent-b',
+          conversationId: 'staff-chat',
+          createdAt: 123,
+          completedAt: 456,
+          status: 'complete',
+          responseMessageId: 'answer',
+        }),
+        authorizeGenerationTenant: async (_identity, tenantId) => tenantId === 'tenant-1',
+        readMessage: async () => ({
+          user: 'user-1',
+          conversationId: 'staff-chat',
+          messageId: 'answer',
+          isCreatedByUser: false,
+          text: '',
+          content: [{ type: 'text', text: '' }],
+        }),
+      },
+      identity,
+    ),
+  );
+  const { authority } = createAuthority({
+    getModelResult,
+    getDelivery: jest.fn(async (key) => ({
+      deliveryKey: key,
+      status: 'succeeded',
+      attempts: 1,
+      envelope,
+      result: {
+        mode: 'fire',
+        status: 'started',
+        conversationId: 'staff-chat',
+        streamId: 'staff-stream',
+        generationCreatedAt: 123,
+      },
+    })),
+  });
+  await expect(authority(capability)).resolves.toMatchObject({
+    acceptedFire: { outcome: 'applied', settledAt: 456 },
+  });
 });
 
 it('fails closed when Hub has not persisted the connector receipt', async () => {

@@ -84,11 +84,15 @@ it.each([
   { isCreatedByUser: true },
   { error: true },
   { unfinished: true },
-  { text: '' },
 ])('does not return an invalid message', async (change) => {
   const d = deps();
   d.readMessage.mockResolvedValue({ ...message, ...change });
   expect(await readSocialModelResult(d, identity)).toEqual({ status: 'unknown' });
+});
+it('accepts a successfully persisted empty response for a one-way message', async () => {
+  const d = deps();
+  d.readMessage.mockResolvedValue({ ...message, text: '', content: [{ type: 'text', text: '' }] });
+  expect(await readSocialModelResult(d, identity)).toMatchObject({ status: 'complete', text: '' });
 });
 it('does not manufacture a result when admission or generation is missing', async () => {
   const d = deps();
@@ -122,6 +126,18 @@ it('does not treat reasoning-only content as a response', async () => {
   d.readMessage.mockResolvedValue({
     ...message,
     content: [{ type: 'think', text: 'private reasoning' }],
+  });
+  expect(await readSocialModelResult(d, identity)).toEqual({ status: 'unknown' });
+});
+it('does not treat reasoning and an empty text block as an empty completed reply', async () => {
+  const d = deps();
+  d.readMessage.mockResolvedValue({
+    ...message,
+    text: '',
+    content: [
+      { type: 'think', text: 'private reasoning' },
+      { type: 'text', text: '' },
+    ],
   });
   expect(await readSocialModelResult(d, identity)).toEqual({ status: 'unknown' });
 });
