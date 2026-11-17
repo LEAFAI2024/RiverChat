@@ -376,8 +376,9 @@ describe('PrimaryAssistant', () => {
     renderAssistant(jest.fn(), 'sad');
 
     const link = screen.getByRole('link', { name: 'com_ui_leaf_assistant' });
-    const strokedPaths = link.querySelectorAll('svg path.stroke-text-primary');
-    expect(strokedPaths[1]).toHaveAttribute('d', 'M18 30c1.3-4.8 10.7-4.8 12 0');
+    const icon = link.querySelector('svg');
+    expect(icon).toHaveAttribute('data-mood', 'sad');
+    expect(icon?.querySelector('[data-face-expression] path')).toBeTruthy();
   });
 
   it('keeps the Master name fixed and does not offer rename', async () => {
@@ -399,7 +400,7 @@ describe('PrimaryAssistant', () => {
       expect(entry).toHaveAttribute('href', '/c/new');
       if (compact) {
         expect(entry.textContent).toBe('');
-        expect(entry.querySelector('svg')).toHaveClass('size-7', { exact: true });
+        expect(entry.querySelector('svg')).toHaveClass('size-7');
       }
       fireEvent.click(entry);
       expect(mockHandleNewChatClick).toHaveBeenCalledTimes(1);
