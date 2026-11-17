@@ -1,4 +1,16 @@
-# RiverChat text bridge 0.1.9
+# RiverChat text bridge 0.1.10
+
+Optional `turn.request.input_context` preserves separate native LiveKit user items:
+`{source: 'livekit-chat-context-v1', selected_item_id, items: [{item_id, text}], revision_of_request_id?}`.
+The selected item must be last and its text must match outer `text` exactly.
+Accept 1–16 unique ASCII item IDs (letters, digits, underscore, hyphen; at most
+128 characters each) and at most 8192 UTF-8 text bytes in total. Unknown fields,
+duplicate sources, mismatched selection and invalid revision UUIDs are rejected.
+The consumer verifies known accepted revisions and persists the entire source
+chain before starting a generation; the adapter never joins source texts.
+Deploy this package with the matching RiverChat input persistence consumer and
+Engine source-context producer. This contract does not prevent an earlier
+generation or tool call that was already dispatched.
 
 Sender rejection retains UNAUTHORIZED_VOICE_SENDER when stopping the reader
 raises AbortError. The reader failure is retained as the cause. Authorization,

@@ -1,7 +1,7 @@
 {
   "name": "LEAF Assistant",
   "guid": "asc.{E71C9500-3E85-4A99-8E2B-9D6F47A2B0D4}",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "baseUrl": "",
   "minVersion": "8.3.0",
   "variations": [
@@ -9,8 +9,8 @@
       "description": "Attach the active document selection to its RiverChat conversation.",
       "EditorsSupport": ["word", "cell", "slide"],
       "isDisplayedInViewer": false,
-      "type": "panelRight",
-      "url": "index.html"
+      "type": "system",
+      "url": "index.html?v=1.0.1"
     }
   ]
 }

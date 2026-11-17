@@ -1479,8 +1479,8 @@ html {
  * `motion-reduce:transition-none`. */
 /* Fixed monochrome mascot artwork; keep its face legible across UI themes. */
 @utility assistant-face-icon {
-  --assistant-face-ink: #171717;
-  --assistant-face-fill: #fff;
+  --assistant-face-ink: rgb(var(--gray-850));
+  --assistant-face-fill: rgb(var(--white));
 }
 
 @utility convo-running-avatar {

@@ -1,6 +1,11 @@
 /** Text only: the caller owns the Room, microphone and audio playback. */
 import type { Room, TextStreamReader } from 'livekit-client';
 
+import { isVoiceInputContext } from './input.js';
+import type { VoiceInputContext } from './input.js';
+export { isVoiceInputContext } from './input.js';
+export type { VoiceInputContext } from './input.js';
+
 export type TurnRequest = {
   contract_version: '1';
   type: 'turn.request';
@@ -8,6 +13,7 @@ export type TurnRequest = {
   request_id: string;
   platform_context_ref: string;
   text: string;
+  input_context?: VoiceInputContext;
 };
 export class VoiceTurnError extends Error {
   readonly scope = 'turn';
@@ -65,7 +71,7 @@ export class VoiceTextBridge {
     finish: () => void;
   };
 
-  getAgentIdentity() {
+  getAgentIdentity(): string | undefined {
     return this.ready && !this.disposed ? this.agentIdentity : undefined;
   }
 
@@ -90,7 +96,7 @@ export class VoiceTextBridge {
     });
   }
 
-  private async stopAfterFailure(error: unknown) {
+  private async stopAfterFailure(error: unknown): Promise<void> {
     const failure = error instanceof Error ? error : new Error('VOICE_TRANSPORT_FAILED');
     try {
       await this.dispose();
@@ -103,7 +109,7 @@ export class VoiceTextBridge {
     this.hooks.onError(failure);
   }
 
-  private async receive(reader: TextStreamReader, sender: string) {
+  private async receive(reader: TextStreamReader, sender: string): Promise<void> {
     const controller = new AbortController();
     if (this.disposed || this.reads.size >= 8) {
       await reader.readAll({ signal: AbortSignal.abort() });
@@ -148,7 +154,9 @@ export class VoiceTextBridge {
         if (
           event.platform_context_ref !== this.contextRef ||
           typeof event.text !== 'string' ||
-          !event.text.trim()
+          !event.text.trim() ||
+          (event.input_context !== undefined &&
+            !isVoiceInputContext(event.input_context, event.text))
         )
           throw new Error('INVALID_VOICE_TURN');
         if (this.records.has(id)) return;
@@ -219,7 +227,7 @@ export class VoiceTextBridge {
     }
   }
 
-  private async send(type: string, id: string, fields: { [key: string]: unknown }) {
+  private async send(type: string, id: string, fields: { [key: string]: unknown }): Promise<void> {
     // The existing Engine ACK is the only remote consumption feedback. One event
     // at a time; a missing ACK fails the session instead of holding the send slot.
     while (this.sending) await this.sending.done;
@@ -273,7 +281,7 @@ export class VoiceTextBridge {
     }
   }
 
-  async accept(id: string, generationRef: string) {
+  async accept(id: string, generationRef: string): Promise<void> {
     const turn = this.turns.get(id);
     if (
       !turn ||
@@ -290,7 +298,7 @@ export class VoiceTextBridge {
       throw new VoiceTurnError('VOICE_TURN_CANCELLED', id, generationRef);
   }
 
-  async delta(id: string, text: string) {
+  async delta(id: string, text: string): Promise<void> {
     const turn = this.turns.get(id);
     if (!turn?.generationRef || turn.busy || !text || bytes(text) > 1024)
       throw new Error('INVALID_ANSWER_DELTA');
@@ -315,7 +323,7 @@ export class VoiceTextBridge {
     type: string,
     state: NonNullable<Record['terminal']>,
     fields: { [key: string]: unknown },
-  ) {
+  ): Promise<void> {
     const record = this.records.get(id)!;
     record.terminal = state;
     record.errorCode = typeof fields.error_code === 'string' ? fields.error_code : undefined;
@@ -325,13 +333,13 @@ export class VoiceTextBridge {
     await this.send(type, id, fields);
   }
 
-  async reject(id: string, errorCode: string) {
+  async reject(id: string, errorCode: string): Promise<void> {
     const turn = this.turns.get(id);
     if (!turn || turn.generationRef || !errorCode) throw new Error('INVALID_TURN_REJECTION');
     await this.terminal(id, turn, 'turn.rejected', 'rejected', { error_code: errorCode });
   }
 
-  async complete(id: string) {
+  async complete(id: string): Promise<void> {
     const turn = this.turns.get(id);
     if (!turn?.generationRef || turn.busy || turn.nextSeq === 1)
       throw new Error('INCOMPLETE_ANSWER');
@@ -341,7 +349,7 @@ export class VoiceTextBridge {
     });
   }
 
-  async fail(id: string, errorCode: string) {
+  async fail(id: string, errorCode: string): Promise<void> {
     const turn = this.turns.get(id);
     if (!turn?.generationRef || turn.busy || !errorCode) throw new Error('INVALID_ANSWER_FAILURE');
     await this.terminal(id, turn, 'answer.failed', 'failed', {
@@ -350,7 +358,7 @@ export class VoiceTextBridge {
     });
   }
 
-  async dispose() {
+  async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
     this.ready = false;

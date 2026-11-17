@@ -1,0 +1,121 @@
+[
+  {
+    "path": "client/index.html",
+    "sha256": "5cc7297117b267eaccd58b8c8d27b88252df37105767a13518c2fea26537cc0b",
+    "bytes": 17897,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/index.html"
+  },
+  {
+    "path": "client/package.json",
+    "sha256": "22c0f3f3fc9ab60825ef2142ccef504a41da80b65e2a95c250e8d8031b65b8c3",
+    "bytes": 6591,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/package.json"
+  },
+  {
+    "path": "client/vite.config.ts",
+    "sha256": "e591f4ecd7f70176ba011917326abc9cdc220bfdd93ecbba9fef2985cb59a88b",
+    "bytes": 22602,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/vite.config.ts"
+  },
+  {
+    "path": "package-lock.json",
+    "sha256": "47b5fb4375b9150101f16a13a457de80cf7fc0f1d6aded73c658ec0cb50384c7",
+    "bytes": 1680264,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/package-lock.json"
+  },
+  {
+    "path": "client/public/assets/onlyoffice/riverchat/config.json",
+    "sha256": "6493d45ed335fcf7b106145b106258ecbcaabb2c858e4cc61b7a5e9fe1b858de",
+    "bytes": 439,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/public/assets/onlyoffice/riverchat/config.json"
+  },
+  {
+    "path": "client/public/assets/onlyoffice/riverchat/index.html",
+    "sha256": "4859f705b4c46ceaa507ad3c97b25d241806e88b4c5a8c082ab5e88372b9e570",
+    "bytes": 1105,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/public/assets/onlyoffice/riverchat/index.html"
+  },
+  {
+    "path": "client/public/assets/onlyoffice/riverchat/plugin.js",
+    "sha256": "cfef3956ca3d0886f0373b69e963ea5d7c0b51f5cbb1e0ac89f9598d1cb573f0",
+    "bytes": 22869,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/public/assets/onlyoffice/riverchat/plugin.js"
+  },
+  {
+    "path": "client/public/assets/leaf-app-icon-16.png",
+    "sha256": "8438a3777c6c4331722411c2c20bfd2462b883161d8192cb9bdd91528536f48e",
+    "bytes": 733,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/public/assets/leaf-app-icon-16.png"
+  },
+  {
+    "path": "client/public/assets/leaf-app-icon-32.png",
+    "sha256": "10387538f2298c7cc3570217a94b67b55d33997982f571cec088863ddd7b2854",
+    "bytes": 1600,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/public/assets/leaf-app-icon-32.png"
+  },
+  {
+    "path": "client/public/assets/leaf-app-icon-180.png",
+    "sha256": "88d8d732bd245aa8d932df5d339f17983ac97fb078aed6b969a90c924bb7c234",
+    "bytes": 19239,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/public/assets/leaf-app-icon-180.png"
+  },
+  {
+    "path": "client/public/assets/leaf-app-icon-192.png",
+    "sha256": "788afb60cbfd5869bfb382a8246896833eba07af27391c67980af8ab3c686cf1",
+    "bytes": 21061,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/public/assets/leaf-app-icon-192.png"
+  },
+  {
+    "path": "client/public/assets/leaf-app-icon-512.png",
+    "sha256": "0f114cc14e112201950d4b418e42a89f8f1f8cc9bcaea277fa25ecaa3bd99e8c",
+    "bytes": 112290,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/public/assets/leaf-app-icon-512.png"
+  },
+  {
+    "path": "client/public/assets/leaf-app-icon-maskable-512.png",
+    "sha256": "ccbf425e13f7ab564235cfc7f13e6d7654d74472372454c515d7925527c43461",
+    "bytes": 85074,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/client/public/assets/leaf-app-icon-maskable-512.png"
+  },
+  {
+    "path": "vendor/voice/leaf-voice-text-bridge-0.1.10.tgz",
+    "sha256": "9d00f73506540f3de87135d8d6186e45324c8f292923668b96c8e826ffe7335d",
+    "bytes": 6080,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/vendor/voice/leaf-voice-text-bridge-0.1.10.tgz"
+  },
+  {
+    "path": "vendor/voice/text-bridge/README.md",
+    "sha256": "b1609118501ed7b0217c210d366e488b27c239a6c36a4525c846018798f31fc2",
+    "bytes": 2600,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/vendor/voice/text-bridge/README.md"
+  },
+  {
+    "path": "vendor/voice/text-bridge/leaf-voice.ts",
+    "sha256": "2feb6ab56dac5dafadad27bbc248cd5a24d1cf83dfc3ca4b07eaf04f998f783b",
+    "bytes": 14737,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/vendor/voice/text-bridge/leaf-voice.ts"
+  },
+  {
+    "path": "vendor/voice/text-bridge/package.json",
+    "sha256": "7d11f41fe53eec004136a752ad19fb0491e0a861ffe197c854362951b7dd37ba",
+    "bytes": 422,
+    "source_image": "riverchat-bb2:g-a601-client-preflight-20261117",
+    "source_path": "/app/vendor/voice/text-bridge/package.json"
+  }
+]

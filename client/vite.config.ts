@@ -112,6 +112,7 @@ export default defineConfig(({ command }) => ({
           /** `manifest.webmanifest` is not listed: vite-plugin-pwa always appends it as an
            * additional manifest entry, so globbing it too duplicates the precache entry. */
           'assets/maskable-icon.png',
+          'assets/leaf-app-icon-*.png',
         ],
         globIgnores: [
           'images/**/*',
@@ -165,27 +166,32 @@ export default defineConfig(({ command }) => ({
         theme_color: '#009688',
         icons: [
           {
-            src: 'assets/favicon-32x32.png',
+            src: 'assets/leaf-app-icon-32.png',
             sizes: '32x32',
             type: 'image/png',
           },
           {
-            src: 'assets/favicon-16x16.png',
+            src: 'assets/leaf-app-icon-16.png',
             sizes: '16x16',
             type: 'image/png',
           },
           {
-            src: 'assets/apple-touch-icon-180x180.png',
+            src: 'assets/leaf-app-icon-180.png',
             sizes: '180x180',
             type: 'image/png',
           },
           {
-            src: 'assets/icon-192x192.png',
+            src: 'assets/leaf-app-icon-192.png',
             sizes: '192x192',
             type: 'image/png',
           },
           {
-            src: 'assets/maskable-icon.png',
+            src: 'assets/leaf-app-icon-512.png',
+            sizes: '512x512',
+            type: 'image/png',
+          },
+          {
+            src: 'assets/leaf-app-icon-maskable-512.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'maskable',
@@ -457,6 +463,8 @@ export default defineConfig(({ command }) => ({
     chunkSizeWarningLimit: 1500,
   },
   resolve: {
+    // Calendar and FileX can resolve from linked dependency directories.
+    dedupe: ['react', 'react-dom'],
     alias: [
       // Both development and production consume the same request/auth owner.
       // Subpath hooks must share source data-service/request, not the stale dist owner.
