@@ -1276,6 +1276,8 @@ if (useMessageUserLimiter) {
   );
 }
 
+// Bind saved LEAF conversation context before chat, endpoint, and resume handlers run.
+chatRouter.post(['/', '/:endpoint'], ...leafGuards, chat);
 chatRouter.use('/', chat);
 router.use('/chat', chatRouter);
 

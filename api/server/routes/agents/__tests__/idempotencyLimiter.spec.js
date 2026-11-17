@@ -8,6 +8,7 @@ const mockRetryLimiter = jest.fn((_req, _res, next) => next());
 const mockRetryProbeLimiter = jest.fn((_req, _res, next) => next());
 const mockExemptAgentTrigger = jest.fn(() => false);
 const mockExemptSchedule = jest.fn(() => false);
+const mockLeafExistingConversation = jest.fn((_req, _res, next) => next());
 const mockIngress = jest.fn((req, _res, next) => {
   if (req.config?.filters?.messages?.pii?.action === 'redact') {
     req.body.text = '[EMAIL_1]';
@@ -33,6 +34,8 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   isEnabled: jest.fn(() => true),
+  rejectDisabledLeafGeneration: (_req, _res, next) => next(),
+  getSocialAgentTriggerId: jest.fn(() => undefined),
   detectGenerationRetry: async (req, _res, next) => {
     req._isConfirmedGenerationRetry = await mockHasGenerationClaim(
       req.user?.id,
@@ -45,6 +48,7 @@ jest.mock('@librechat/api', () => ({
   generationRetryLimiter: (...args) => mockRetryLimiter(...args),
   isAgentTriggerRequest: jest.fn(() => false),
   captureScheduleFireContext: jest.fn(),
+  createBrowserViewerHandler: jest.fn(() => (_req, res) => res.sendStatus(204)),
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
   exemptFromUserLimiter: (...args) => mockExemptSchedule(...args),
   createMessageFilterPii: jest.fn(() => (_req, _res, next) => next()),
@@ -75,7 +79,15 @@ jest.mock('~/server/middleware', () => ({
 
 jest.mock('~/server/routes/agents/chat', () => {
   const router = require('express').Router();
-  router.post('/', (_req, res) => res.status(201).json({ admitted: true }));
+  const respond = (_req, res) =>
+    res.status(201).json({
+      admitted: true,
+      isMasterConversation: res.locals.leafMasterConversation === true,
+      masterAgentId: res.locals.leafMasterAgentId,
+    });
+  router.post('/', respond);
+  router.post('/resume', respond);
+  router.post('/:endpoint', respond);
   return router;
 });
 jest.mock('~/server/routes/agents/v1', () => ({
@@ -104,8 +116,19 @@ jest.mock('~/server/controllers/agents/queuedTurns', () => ({
 }));
 jest.mock('~/models', () => ({}));
 jest.mock('~/server/services/Schedules', () => ({}));
+jest.mock('~/server/services/leaf', () => ({
+  existingConversation: (...args) => mockLeafExistingConversation(...args),
+}));
+
+const previousLeafLoginEnabled = process.env.LEAF_LOGIN_ENABLED;
+process.env.LEAF_LOGIN_ENABLED = 'true';
 
 const agentsRouter = require('../index');
+if (previousLeafLoginEnabled === undefined) {
+  delete process.env.LEAF_LOGIN_ENABLED;
+} else {
+  process.env.LEAF_LOGIN_ENABLED = previousLeafLoginEnabled;
+}
 const app = express();
 app.use(express.json());
 app.use('/agents', agentsRouter);
@@ -116,6 +139,60 @@ describe('Agent Management route precedence', () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ surface: 'management' });
+  });
+});
+
+describe('LEAF Master binding on Agent chat', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockLeafExistingConversation.mockReset();
+    mockLeafExistingConversation.mockImplementation((_req, _res, next) => next());
+  });
+
+  it('runs the existing-conversation guard before the chat handler', async () => {
+    mockIpLimiter.mockImplementationOnce((_req, _res, next) => next());
+    mockIpLimiter.mockImplementationOnce((_req, _res, next) => next());
+    mockIpLimiter.mockImplementationOnce((_req, _res, next) => next());
+    mockUserLimiter.mockImplementationOnce((_req, _res, next) => next());
+    mockUserLimiter.mockImplementationOnce((_req, _res, next) => next());
+    mockUserLimiter.mockImplementationOnce((_req, _res, next) => next());
+    mockLeafExistingConversation.mockImplementation((_req, res, next) => {
+      res.locals.leafMasterConversation = true;
+      res.locals.leafMasterAgentId = 'saved-master-agent';
+      next();
+    });
+
+    const responses = await Promise.all([
+      request(app).post('/agents/chat').send({ conversationId: 'master-conversation' }),
+      request(app).post('/agents/chat/agents').send({ conversationId: 'master-conversation' }),
+      request(app).post('/agents/chat/resume').send({ conversationId: 'master-conversation' }),
+    ]);
+
+    for (const response of responses) {
+      expect(response.status).toBe(201);
+      expect(response.body).toEqual({
+        admitted: true,
+        isMasterConversation: true,
+        masterAgentId: 'saved-master-agent',
+      });
+    }
+    expect(mockLeafExistingConversation).toHaveBeenCalledTimes(3);
+    expect(mockLeafExistingConversation.mock.calls.map(([req]) => req.body.conversationId)).toEqual(
+      ['master-conversation', 'master-conversation', 'master-conversation'],
+    );
+  });
+
+  it('does not invent Master identity when the guard leaves the request unbound', async () => {
+    mockIpLimiter.mockImplementationOnce((_req, _res, next) => next());
+    mockUserLimiter.mockImplementationOnce((_req, _res, next) => next());
+
+    const response = await request(app)
+      .post('/agents/chat/agents')
+      .send({ conversationId: 'ordinary-conversation' });
+
+    expect(response.status).toBe(201);
+    expect(response.body).toEqual({ admitted: true, isMasterConversation: false });
+    expect(mockLeafExistingConversation).toHaveBeenCalledTimes(1);
   });
 });
 
