@@ -91,7 +91,13 @@ export function canApplyOfficeResponse(target: OfficeSelectionTarget | null): bo
 }
 
 export function canApplyOfficeText(target: OfficeSelectionTarget | null, text: string): boolean {
-  if (!canApplyOfficeResponse(target)) return false;
+  if (
+    !canApplyOfficeResponse(target) ||
+    text.length === 0 ||
+    text.length > MAX_OFFICE_APPLY_CHARS
+  ) {
+    return false;
+  }
   if (target?.kind !== 'spreadsheet' || target.cellCount === 1) return true;
   return parseSpreadsheetResponse(target, text) !== null;
 }

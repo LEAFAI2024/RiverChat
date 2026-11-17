@@ -106,6 +106,9 @@ it('loads the authorized fixed conversation before submitting and rejects a seco
     }),
     expect.anything(),
   );
+  const submittedText = mockAsk.mock.calls[0][0].text as string;
+  expect(submittedText).toContain('📄 [report.docx](http://localhost:3080/)');
+  expect(submittedText).toContain('[File: report.docx]');
 });
 
 it('recovers a completed response from the saved conversation after a missed stream event', async () => {

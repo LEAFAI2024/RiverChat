@@ -15,6 +15,7 @@ function createPlugin(
   historyCheckpointCreated: boolean | undefined = true,
   editorType?: 'word' | 'slide',
   pasteFailure = false,
+  captureAfterInit = true,
 ) {
   const messages: Array<Record<string, unknown>> = [];
   const commandResults: unknown[] = [];
@@ -131,6 +132,7 @@ function createPlugin(
       postMessage: () => undefined,
       start: () => undefined,
     };
+
     port2: {
       onmessage: ((event: MessageEvent) => void) | null;
       postMessage: (data: unknown) => void;
@@ -140,6 +142,7 @@ function createPlugin(
       postMessage: () => undefined,
       start: () => undefined,
     };
+
     constructor() {
       this.port1.postMessage = (data) => this.port2.onmessage?.({ data } as MessageEvent);
       this.port2.postMessage = (data) => this.port1.onmessage?.({ data } as MessageEvent);
@@ -185,6 +188,7 @@ function createPlugin(
   const init = plugin.init;
   if (typeof init !== 'function') throw new Error('ONLYOFFICE plugin init was not loaded');
   init();
+  if (!spreadsheet && captureAfterInit) selectionChanged?.();
 
   return {
     messages,
@@ -236,6 +240,29 @@ function createPlugin(
 }
 
 describe('ONLYOFFICE editor plugin document context', () => {
+  it('waits for a Word target change before capturing the editor selection', async () => {
+    const instance = createPlugin(
+      'Selected paragraph',
+      undefined,
+      undefined,
+      undefined,
+      true,
+      'word',
+      false,
+      false,
+    );
+
+    expect(
+      instance.messages.some((message) => message.type === 'LEAF_OFFICE_SELECTION_INVALIDATED'),
+    ).toBe(false);
+
+    instance.moveSelection();
+    await instance.capture();
+
+    const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
+    expect(selection?.selection).toMatchObject({ selectedText: 'Selected paragraph' });
+  });
+
   it('attaches the cell values and formulas for a 70-cell selection', async () => {
     const values = Array.from({ length: 35 }, (_, row) => [
       `Item ${row + 1}`,
@@ -249,9 +276,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
 
     await instance.capture();
 
-    const selection = instance.messages.find(
-      (message) => message.type === 'LEAF_OFFICE_SELECTION',
-    );
+    const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
     expect(selection?.selection).toMatchObject({
       range: '$B$9:$C$43',
       cellCount: 70,
@@ -286,9 +311,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
 
     await instance.capture();
 
-    const selection = instance.messages.find(
-      (message) => message.type === 'LEAF_OFFICE_SELECTION',
-    );
+    const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
     expect(selection?.selection).toMatchObject({ contextComplete: true });
     expect(selection?.selection).toMatchObject({ values: [['x'.repeat(141)]] });
     expect(selection?.context).toContain('x'.repeat(141));
@@ -306,9 +329,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
 
     await instance.capture();
 
-    const selection = instance.messages.find(
-      (message) => message.type === 'LEAF_OFFICE_SELECTION',
-    );
+    const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
     expect(selection?.selection).toMatchObject({ cellCount: 1000, values });
     expect(selection?.context).toContain('R100C10');
 
@@ -335,9 +356,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
 
     await instance.capture();
 
-    const selection = instance.messages.find(
-      (message) => message.type === 'LEAF_OFFICE_SELECTION',
-    );
+    const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
     expect(selection?.selection).toMatchObject({ cellCount: 1010, contextComplete: false });
     expect(selection?.context).toContain('1,000-cell content limit');
   });
@@ -351,9 +370,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
 
     await instance.capture();
 
-    const selection = instance.messages.find(
-      (message) => message.type === 'LEAF_OFFICE_SELECTION',
-    );
+    const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
     expect(selection?.selection).toMatchObject({ contextComplete: false });
     expect(selection?.selection).not.toHaveProperty('value');
     expect(selection?.context).toContain('100,000-character context limit');

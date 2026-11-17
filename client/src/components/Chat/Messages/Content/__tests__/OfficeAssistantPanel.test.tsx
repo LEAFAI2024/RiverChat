@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { TMessage } from 'librechat-data-provider';
 import {
   canApplyOfficeResponse,
   canApplyOfficeText,
@@ -981,6 +982,13 @@ it('allows writes only to a captured selection with a supported spreadsheet resp
   expect(canApplyOfficeResponse({ kind: 'word', selectedText: '', captureRevision: 1 })).toBe(
     false,
   );
+  const wordTarget: OfficeSelectionTarget = {
+    kind: 'word',
+    selectedText: 'Selected text',
+    captureRevision: 1,
+  };
+  expect(canApplyOfficeText(wordTarget, 'x'.repeat(100_000))).toBe(true);
+  expect(canApplyOfficeText(wordTarget, 'x'.repeat(100_001))).toBe(false);
   expect(
     canApplyOfficeResponse({ kind: 'presentation', selectedText: 'Selected', captureRevision: 1 }),
   ).toBe(true);
@@ -1090,4 +1098,37 @@ it('shows the frozen spreadsheet worksheet and range beside the sent prompt', ()
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_submit' }));
 
   expect(screen.getAllByText('Forecast!C3:D4')).toHaveLength(2);
+});
+
+it('restores Office chat history with a link to the original document', () => {
+  const documentUrl = `${window.location.origin}/office-preview?path=Checklist.xlsx`;
+  const historyMessages = [
+    {
+      messageId: 'office-request-1',
+      isCreatedByUser: true,
+      text: `Revise this checklist.\n\n[File: Checklist.xlsx]\n\n📄 [Checklist.xlsx](${documentUrl})`,
+    } as TMessage,
+    {
+      messageId: 'office-reply-1',
+      parentMessageId: 'office-request-1',
+      isCreatedByUser: false,
+      text: 'Here is the revised checklist.',
+    } as TMessage,
+  ];
+  render(
+    <OfficeAssistantPanel
+      conversationId="conversation-restored"
+      fileName="Checklist.xlsx"
+      historyMessages={historyMessages}
+      context=""
+      connected
+      target={null}
+      applyReady={false}
+      onApply={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText(/Revise this checklist\./)).toBeInTheDocument();
+  expect(screen.getByText('Here is the revised checklist.')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Checklist.xlsx/ })).toHaveAttribute('href', documentUrl);
 });

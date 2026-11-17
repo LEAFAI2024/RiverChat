@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
-import { OnlyOfficeForceSaveNoChangesError } from 'librechat-data-provider';
 import { ChevronDown, ChevronLeft, MessageCircle, Send } from 'lucide-react';
+import { Constants, OnlyOfficeForceSaveNoChangesError } from 'librechat-data-provider';
+import type { TMessage } from 'librechat-data-provider';
 import type { OfficeApplyCommand, OfficeSelectionTarget } from './officeAssistant';
 import type { OfficeChatRequest } from '~/hooks/Chat/OfficeChatHost';
 import {
@@ -24,10 +25,18 @@ type OfficeMessage = {
   applyStatus?: 'applying' | 'applied' | 'failed';
   saveStatus?: 'saving' | 'saved' | 'recovered' | 'failed' | 'unconfirmed' | 'no-changes';
   documentLinkFailed?: boolean;
+  documentName?: string;
+  documentUrl?: string;
   savedPath?: string;
   acknowledge?: () => Promise<void>;
   acknowledging?: boolean;
   acknowledgeFailed?: boolean;
+};
+
+type SavedOfficeRequest = {
+  id: string;
+  requestIds: Set<string>;
+  message: OfficeMessage;
 };
 
 const officeAssistantPanelOpen = new Map<string, boolean>();
@@ -52,6 +61,7 @@ function getSaveActionKey(saveStatus: OfficeMessage['saveStatus']) {
 interface OfficeAssistantPanelProps {
   conversationId: string;
   fileName: string;
+  historyMessages?: TMessage[];
   agentAvatarUrl?: string | null;
   context: string;
   connected: boolean;
@@ -75,6 +85,7 @@ interface OfficeAssistantPanelProps {
 export default function OfficeAssistantPanel({
   conversationId,
   fileName,
+  historyMessages = [],
   agentAvatarUrl,
   context,
   connected,
@@ -107,6 +118,63 @@ export default function OfficeAssistantPanel({
   }, [panelStateKey]);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<OfficeMessage[]>([]);
+  const visibleMessages = useMemo<OfficeMessage[]>(() => {
+    const localIds = new Set(messages.map((message) => message.id));
+    const localIdsInclude = (messageId: string) =>
+      localIds.has(messageId) ||
+      [...localIds].some((localId) =>
+        messageId.startsWith(`${localId}${Constants.COMMON_DIVIDER}`),
+      );
+    const savedRequests: SavedOfficeRequest[] = historyMessages.flatMap((message) => {
+      if (message.isCreatedByUser !== true || !message.messageId || !message.text) return [];
+      const linkMatch = message.text.match(/📄 \[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/);
+      if (!linkMatch || !message.text.includes('[File:')) return [];
+      let documentUrl: string;
+      try {
+        const parsedUrl = new URL(linkMatch[2], window.location.href);
+        if (parsedUrl.origin !== window.location.origin) return [];
+        documentUrl = parsedUrl.toString();
+      } catch {
+        return [];
+      }
+      const fileMarker = message.text.indexOf('\n\n[File:');
+      const prompt = (fileMarker < 0 ? message.text : message.text.slice(0, fileMarker)).trim();
+      const requestId = message.messageId.split(Constants.COMMON_DIVIDER)[0];
+      return [
+        {
+          id: message.messageId,
+          requestIds: new Set([message.messageId, requestId]),
+          message: {
+            id: message.messageId,
+            role: 'user',
+            text: prompt,
+            documentName: linkMatch[1],
+            documentUrl,
+          },
+        },
+      ];
+    });
+    const officeRequestIds = new Set(savedRequests.flatMap((request) => [...request.requestIds]));
+    const savedMessages: OfficeMessage[] = [];
+    for (const message of historyMessages) {
+      if (!message.messageId || localIdsInclude(message.messageId)) continue;
+      if (message.isCreatedByUser === true) {
+        const request = savedRequests.find((item) => item.id === message.messageId);
+        if (request) savedMessages.push(request.message);
+        continue;
+      }
+      if (
+        message.isCreatedByUser !== false ||
+        !message.parentMessageId ||
+        !officeRequestIds.has(message.parentMessageId) ||
+        !message.text
+      ) {
+        continue;
+      }
+      savedMessages.push({ id: message.messageId, role: 'assistant', text: message.text });
+    }
+    return [...savedMessages, ...messages].slice(-12);
+  }, [historyMessages, messages]);
   const [status, setStatus] = useState<
     'idle' | 'sending' | 'waiting' | 'checking' | 'send-error' | 'send-timeout' | 'reply-timeout'
   >('idle');
@@ -301,6 +369,8 @@ export default function OfficeAssistantPanel({
             id: requestId,
             role: 'user' as const,
             text: prompt,
+            documentName: fileName,
+            documentUrl: window.location.href,
             applyTarget: requestTarget ? { ...requestTarget } : null,
             applyContext: requestContext,
           },
@@ -369,7 +439,13 @@ export default function OfficeAssistantPanel({
 
   const applyResponse = useCallback(
     async (message: OfficeMessage) => {
-      if (!message.applyTarget || !canApplyOfficeResponse(message.applyTarget)) return;
+      if (
+        !message.applyTarget ||
+        !canApplyOfficeResponse(message.applyTarget) ||
+        !canApplyOfficeText(message.applyTarget, message.text)
+      ) {
+        return;
+      }
       const cellValues = parseSpreadsheetResponse(message.applyTarget, message.text);
       if (
         message.applyTarget.kind === 'spreadsheet' &&
@@ -527,7 +603,7 @@ export default function OfficeAssistantPanel({
   }, []);
 
   const renderTarget = (selection: OfficeSelectionTarget | null) => {
-    if (!selection) return null;
+    if (!selection || (selection.kind !== 'spreadsheet' && !selection.selectedText)) return null;
     const textLabel =
       selection.kind !== 'spreadsheet' && selection.selectedText
         ? 'com_ui_onlyoffice_assistant_target_selection'
@@ -589,7 +665,7 @@ export default function OfficeAssistantPanel({
             {localize('com_ui_onlyoffice_assistant_no_chat')}
           </p>
         )}
-        {messages.map((message) => (
+        {visibleMessages.map((message) => (
           <div
             key={message.id}
             className={
@@ -599,6 +675,17 @@ export default function OfficeAssistantPanel({
             }
           >
             {message.text}
+            {message.role === 'user' && message.documentUrl && message.documentName && (
+              <a
+                className="text-text-primary mt-2 flex items-center gap-2 underline"
+                href={message.documentUrl}
+                rel="noreferrer"
+                target="_blank"
+              >
+                <span aria-hidden="true">📄</span>
+                <span>{message.documentName}</span>
+              </a>
+            )}
             {message.role === 'user' && renderTarget(message.applyTarget ?? null)}
             {message.role === 'assistant' &&
               ((applyReady && canApplyOfficeResponse(message.applyTarget ?? null)) ||

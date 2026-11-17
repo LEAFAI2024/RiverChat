@@ -604,8 +604,8 @@
   window.Asc.plugin.init = function () {
     options = getOptions();
     connectBridge();
-    scheduleCapture();
     if (window.Asc.plugin.info.editorType === 'cell') {
+      scheduleCapture();
       selectionTimer = setInterval(checkSpreadsheetSelection, 750);
       window.Asc.plugin.attachEditorEvent('onExternalMouseUp', scheduleCapture);
       window.Asc.plugin.attachEditorEvent('onChangeCurrentSheet', scheduleCapture);

@@ -16,9 +16,9 @@ import {
   subscribeLeafSession,
 } from '~/data-provider/Leaf/session';
 import OfficeAssistantPanel from '~/components/Chat/Messages/Content/OfficeAssistantPanel';
+import { AgentsMapContext, useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import OnlyOfficeEditor from '~/components/Chat/Messages/Content/OnlyOfficeEditor';
 import { AuthPending, useAuthContext } from '~/hooks/AuthContext';
-import { AgentsMapContext, useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { OfficeChatHost } from '~/hooks/Chat/OfficeChatHost';
 import { useGetEndpointsQuery } from '~/data-provider';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
@@ -430,6 +430,7 @@ function OnlyOfficeWorkspaceContent() {
                 key={`${chatIdentity}:${assistantConversationId}`}
                 conversationId={assistantConversationId}
                 fileName={fileName}
+                historyMessages={view.messages}
                 agentAvatarUrl={agentAvatarUrl}
                 context={officeContext}
                 connected={view.status === 'ready'}
