@@ -51,8 +51,8 @@ jest.mock('react-router-dom', () => ({
     new URLSearchParams(mockConversationId ? `conversationId=${mockConversationId}` : ''),
   ],
 }));
-// This published UI boundary is exercised in Chrome; these tests cover the host's
-// credential lifetime, optional-endpoint configuration and SDK-owned error states.
+// FileManager is intentionally mocked: this suite covers host configuration and
+// credential/error handling, not FileX's native toolbar, picker, or upload behavior.
 jest.mock('@brftech/filex-react', () => {
   const React = jest.requireActual<typeof import('react')>('react');
   type MockNativeConfig = { permissions?: string[]; endpoint?: string };
@@ -62,7 +62,6 @@ jest.mock('@brftech/filex-react', () => {
       { onError?: () => void; onFileOpened?: (event: CustomEvent) => void }
     >(({ onError, onFileOpened }, forwardedRef) => {
       const [config, setConfig] = React.useState<MockNativeConfig>();
-      const [pickedFile, setPickedFile] = React.useState('');
       const elementRef = React.useRef<HTMLDivElement>(null);
       React.useImperativeHandle(forwardedRef, () => {
         const element = elementRef.current as
@@ -76,55 +75,26 @@ jest.mock('@brftech/filex-react', () => {
         });
         return element;
       }, [config]);
-      return React.createElement(
-        'div',
-        {
-          ref: elementRef,
-          onClick: (event: React.MouseEvent<HTMLDivElement>) => {
-            if (event.target !== event.currentTarget) return;
-            if (mockNativeDownloadUrl) {
-              globalThis.open(mockNativeDownloadUrl, '_blank');
-              return;
-            }
-            onError?.();
-          },
-          onDoubleClick: () =>
-            onFileOpened?.(
-              new CustomEvent('file-opened', {
-                detail: mockWrappedEvent
-                  ? [{ path: mockOpenedPath, basename: mockOpenedName }]
-                  : { path: mockOpenedPath, basename: mockOpenedName },
-              }),
-            ),
-          'data-testid': 'native-filex',
+      return React.createElement('div', {
+        ref: elementRef,
+        onClick: (event: React.MouseEvent<HTMLDivElement>) => {
+          if (event.target !== event.currentTarget) return;
+          if (mockNativeDownloadUrl) {
+            globalThis.open(mockNativeDownloadUrl, '_blank');
+            return;
+          }
+          onError?.();
         },
-        React.createElement(
-          'div',
-          { className: 'fe-toolbar__primary' },
-          config?.permissions?.includes('files.create') &&
-            React.createElement(
-              React.Fragment,
-              null,
-              React.createElement(
-                'button',
-                {
-                  type: 'button',
-                  'aria-label': 'filex-native-upload',
-                  onClick: () => elementRef.current?.querySelector('input')?.click(),
-                },
-                'Upload',
-              ),
-              React.createElement('input', {
-                type: 'file',
-                hidden: true,
-                'aria-label': 'filex-native-picker',
-                onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
-                  setPickedFile(event.currentTarget.files?.[0]?.name ?? ''),
-              }),
-            ),
-        ),
-        pickedFile && React.createElement('p', { role: 'status' }, pickedFile),
-      );
+        onDoubleClick: () =>
+          onFileOpened?.(
+            new CustomEvent('file-opened', {
+              detail: mockWrappedEvent
+                ? [{ path: mockOpenedPath, basename: mockOpenedName }]
+                : { path: mockOpenedPath, basename: mockOpenedName },
+            }),
+          ),
+        'data-testid': 'native-filex',
+      });
     }),
   };
 });
@@ -360,7 +330,7 @@ it.each([
   },
 );
 
-it('keeps the FileX native file picker and omits the host upload UI', async () => {
+it('passes FileX create permission without fabricating an upload control in the host test', async () => {
   jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
     status: 'ready',
     resourceId: 'company:1',
@@ -375,17 +345,8 @@ it('keeps the FileX native file picker and omits the host upload UI', async () =
     showInfoPanel: false,
     sideNav: false,
   });
-  expect(await screen.findByRole('button', { name: 'filex-native-upload' })).toBeInTheDocument();
-  expect(screen.getAllByRole('button', { name: /upload/i })).toHaveLength(1);
-  expect(screen.queryByRole('button', { name: 'com_ui_filex_upload' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /upload/i })).not.toBeInTheDocument();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  const picker = screen.getByLabelText('filex-native-picker') as HTMLInputElement;
-  const pickerClick = jest.spyOn(picker, 'click');
-  fireEvent.click(screen.getByRole('button', { name: 'filex-native-upload' }));
-  expect(pickerClick).toHaveBeenCalledTimes(1);
-  const file = new File(['native selection'], 'native.txt', { type: 'text/plain' });
-  fireEvent.change(picker, { target: { files: [file] } });
-  expect(await screen.findByText('native.txt')).toBeInTheDocument();
 });
 
 it('does not delay the native file view while the separate upload permission check is pending', async () => {
@@ -399,7 +360,6 @@ it('does not delay the native file view while the separate upload permission che
     );
   mount();
   await screen.findByTestId('native-filex');
-  expect(screen.queryByRole('button', { name: 'filex-native-upload' })).not.toBeInTheDocument();
   expect(configuration().permissions).toEqual(['files.download']);
 });
 
@@ -410,7 +370,7 @@ it('shows a separate upload failure while preserving the readable file view', as
   mount();
   await screen.findByText('com_ui_filex_upload_unavailable');
   expect(screen.getByTestId('native-filex')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'filex-native-upload' })).not.toBeInTheDocument();
+  expect(configuration().permissions).toEqual(['files.download']);
 });
 
 it('retries a transient FileX session failure once before showing the file view', async () => {
@@ -449,7 +409,7 @@ it('revokes native write permissions after session revalidation fails', async ()
   const getSession = jest.mocked(dataService.getFilexNativeSession);
   const { client } = mount();
   await screen.findByTestId('native-filex');
-  await screen.findByRole('button', { name: 'filex-native-upload' });
+  await waitFor(() => expect(configuration().permissions).toContain('files.create'));
   const unavailable = Object.assign(new Error('temporarily unavailable'), {
     isAxiosError: true,
     response: { status: 503 },
@@ -458,10 +418,8 @@ it('revokes native write permissions after session revalidation fails', async ()
   await revalidateSession(client);
   expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_filex_unavailable');
   expect(configuration().permissions).toEqual(['files.download']);
-  expect(screen.queryByRole('button', { name: 'filex-native-upload' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-  expect(await screen.findByRole('button', { name: 'filex-native-upload' })).toBeInTheDocument();
-  expect(configuration().permissions).toContain('files.create');
+  await waitFor(() => expect(configuration().permissions).toContain('files.create'));
 });
 
 it.each([401, 403])('hides cached files after session revalidation returns %s', async (status) => {
