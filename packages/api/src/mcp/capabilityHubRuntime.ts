@@ -18,6 +18,7 @@ import {
   CapabilityHubError,
   assertCapabilityBindingSource,
   authorizeCapabilityInvocation,
+  browserViewerTicketCapability,
   createCapabilitySourceIdentity,
   resolveCapabilityAuthorizationRequest,
 } from './capabilityHub';
@@ -264,6 +265,7 @@ export function createCapabilityHubMCPComposition(input: {
 }): CapabilityHubMCPComposition {
   if (
     !input.port ||
+    typeof input.port.beginRun !== 'function' ||
     typeof input.port.listAvailable !== 'function' ||
     typeof input.port.issueBrowserTransport !== 'function' ||
     typeof input.port.issueBrowserViewerTicketGrant !== 'function' ||
@@ -304,6 +306,7 @@ export function capabilityHubMCPCompositionMiddleware(
     const resolved = composition as CapabilityHubMCPComposition;
     if (
       typeof resolved.port?.listAvailable === 'function' &&
+      typeof resolved.port.beginRun === 'function' &&
       typeof resolved.port.issueBrowserTransport === 'function' &&
       typeof resolved.port.issueBrowserViewerTicketGrant === 'function' &&
       typeof resolved.port.authorize === 'function' &&
@@ -380,7 +383,10 @@ export function getOrCreateCapabilityHubMCPRuntime(input: {
     !port ||
     typeof resolveSourceRevision !== 'function' ||
     typeof createCleanupSignal !== 'function' ||
-    (input.source !== 'chat' && input.source !== 'delegated' && input.source !== 'scheduled') ||
+    (input.source !== 'chat' &&
+      input.source !== 'delegated' &&
+      input.source !== 'scheduled' &&
+      input.source !== 'browser_ui') ||
     typeof input.requestId !== 'string' ||
     !input.requestId.trim() ||
     typeof input.tenantId !== 'string' ||
@@ -573,7 +579,12 @@ export class CapabilityHubMCPRuntime {
   private readonly authorizedCalls = new Set<string>();
   private readonly viewerAudits = new Map<
     string,
-    { context: CapabilityExecutionContext; sourceRef: string; authorizationId?: string }
+    {
+      context: CapabilityExecutionContext;
+      sourceRef: string;
+      capabilityId: string;
+      authorizationId?: string;
+    }
   >();
 
   private readonly pendingTerminalWork = new Set<Promise<void>>();
@@ -865,6 +876,7 @@ export class CapabilityHubMCPRuntime {
     actionKind,
     resourceRef,
     sessionId,
+    signal,
   }: {
     serverName: string;
     config: ParsedServerConfig;
@@ -874,7 +886,13 @@ export class CapabilityHubMCPRuntime {
     actionKind?: string;
     resourceRef?: string;
     sessionId?: string;
+    /** The current chat turn may stop a call without ending the Browser-owned run. */
+    signal?: AbortSignal;
   }): Promise<CapabilityHubMCPAuthorization> {
+    const callControl = signal
+      ? { signal, ...(this.control.deadlineAt != null && { deadlineAt: this.control.deadlineAt }) }
+      : this.control;
+    callControl.signal.throwIfAborted();
     let sourceIdentity: CapabilitySourceIdentity;
     let request: CapabilityAuthorizationRequest;
     try {
@@ -913,14 +931,17 @@ export class CapabilityHubMCPRuntime {
     } catch (error) {
       const safeCode =
         error instanceof CapabilityHubError ? error.code : 'CAPABILITY_AUTHORITY_UNAVAILABLE';
-      await this.recordOutcome({
-        sourceRef: binding.sourceRef,
-        capabilityId: binding.id,
-        action: operation,
-        decision: 'deny',
-        outcome: 'failure',
-        safeCode,
-      });
+      await this.recordOutcome(
+        {
+          sourceRef: binding.sourceRef,
+          capabilityId: binding.id,
+          action: operation,
+          decision: 'deny',
+          outcome: 'failure',
+          safeCode,
+        },
+        callControl,
+      );
       throw error;
     }
     let decision: Awaited<ReturnType<typeof authorizeCapabilityInvocation>>;
@@ -931,20 +952,23 @@ export class CapabilityHubMCPRuntime {
         binding,
         currentSourceIdentity: sourceIdentity,
         request,
-        control: this.control,
+        control: callControl,
         requiresGrant: true,
       });
     } catch (error) {
       const safeCode =
         error instanceof CapabilityHubError ? error.code : 'CAPABILITY_AUTHORITY_UNAVAILABLE';
-      await this.recordOutcome({
-        sourceRef: request.sourceRef,
-        capabilityId: request.capabilityId,
-        action: request.action,
-        decision: 'deny',
-        outcome: 'failure',
-        safeCode,
-      });
+      await this.recordOutcome(
+        {
+          sourceRef: request.sourceRef,
+          capabilityId: request.capabilityId,
+          action: request.action,
+          decision: 'deny',
+          outcome: 'failure',
+          safeCode,
+        },
+        callControl,
+      );
       throw error;
     }
     this.authorizedCalls.add(binding.sourceRef);
@@ -1043,6 +1067,7 @@ export class CapabilityHubMCPRuntime {
       throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
     }
     const context = { ...this.context, requestId };
+    const capabilityId = browserViewerTicketCapability(context.source);
     const decision = await this.trackTerminalWork(
       this.port.issueBrowserViewerTicketGrant(
         context,
@@ -1059,7 +1084,7 @@ export class CapabilityHubMCPRuntime {
         context,
         {
           sourceRef: session.sourceRef,
-          capabilityId: 'rc.browser.viewer.ticket.issue',
+          capabilityId,
           action: 'issue',
           decision: 'deny',
           outcome: 'failure',
@@ -1072,6 +1097,7 @@ export class CapabilityHubMCPRuntime {
     this.viewerAudits.set(requestId, {
       context,
       sourceRef: session.sourceRef,
+      capabilityId,
       authorizationId: decision.authorizationId,
     });
     return { grant: decision.grant, audit: requestId };
@@ -1090,7 +1116,7 @@ export class CapabilityHubMCPRuntime {
       {
         sourceRef: entry.sourceRef,
         ...(entry.authorizationId != null && { authorizationId: entry.authorizationId }),
-        capabilityId: 'rc.browser.viewer.ticket.issue',
+        capabilityId: entry.capabilityId,
         action: 'issue',
         decision: 'allow',
         outcome,
@@ -1286,9 +1312,16 @@ export class CapabilityHubMCPRuntime {
         ended = await awaitOboOperation(
           this.trackTerminalWork(
             this.port.endRun(
-              this.context,
+              {
+                ...this.context,
+                ...(this.context.source === 'browser_ui' && { deadlineAt: undefined }),
+              },
               { reason, sourceRef, ...(sessionId != null && { sessionId }) },
-              { signal: cleanupSignal, deadlineAt: this.control.deadlineAt },
+              {
+                signal: cleanupSignal,
+                ...(this.context.source !== 'browser_ui' &&
+                  this.control.deadlineAt != null && { deadlineAt: this.control.deadlineAt }),
+              },
             ),
           ),
           cleanupSignal,
@@ -1412,10 +1445,7 @@ export class CapabilityHubMCPRuntime {
     try {
       await awaitOboOperation(
         this.trackTerminalWork(
-          this.recordOutcome(outcome, {
-            signal,
-            deadlineAt: this.control.deadlineAt,
-          }),
+          this.port.recordOutcome({ ...this.context, deadlineAt: undefined }, outcome, { signal }),
         ),
         signal,
       );
@@ -1470,7 +1500,10 @@ export function createCapabilityHubMCPRuntime(
     !input.actorId?.trim() ||
     !input.runId?.trim() ||
     (input.actorKind !== 'user' && input.actorKind !== 'service') ||
-    (input.source !== 'chat' && input.source !== 'delegated' && input.source !== 'scheduled')
+    (input.source !== 'chat' &&
+      input.source !== 'delegated' &&
+      input.source !== 'scheduled' &&
+      input.source !== 'browser_ui')
   ) {
     throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
   }

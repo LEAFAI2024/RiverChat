@@ -125,6 +125,12 @@ interface ChatFormProps {
   centerFormOnLanding: boolean;
   /** Reports actual composer focus to the mobile floating assistant. */
   onComposerFocusChange?: (focused: boolean) => void;
+  /** Lets the Browser side panel send a turn through the ordinary chat path. */
+  onBrowserMessageSenderChange?: (
+    sender: ((text: string, browserRunId?: string) => boolean) | null,
+  ) => void;
+  /** Associates chat replies with the Browser run while its workspace is open. */
+  browserRunId?: string;
   /** Owned by ChatView: whether a footer bar renders under this band. It is an
    *  absolutely positioned bar in a zero-height wrapper, so the clearance here
    *  is the only thing keeping it off the composer. True on the welcome screen,
@@ -174,6 +180,8 @@ const ChatForm = memo(function ChatForm({
   footerBelow,
   centerFormOnLanding,
   onComposerFocusChange,
+  onBrowserMessageSenderChange,
+  browserRunId,
   files,
   setFiles,
   conversation,
@@ -881,7 +889,7 @@ const ChatForm = memo(function ChatForm({
    *  for typed, dictated, and shortcut-bound submissions. */
   const submitComposerText = useCallback(
     (
-      data: { text: string },
+      data: { text: string; browserRunId?: string },
       officeContextOverride?: {
         conversationId: string;
         fileName: string;
@@ -934,7 +942,11 @@ const ChatForm = memo(function ChatForm({
           },
           reset: () => methods.reset(),
         },
-        { ...data, text: withSelectedReferences(textWithOfficeContext, selectedReferences ?? []) },
+        {
+          ...data,
+          browserRunId: data.browserRunId ?? browserRunId,
+          text: withSelectedReferences(textWithOfficeContext, selectedReferences ?? []),
+        },
       );
     },
     [
@@ -950,8 +962,26 @@ const ChatForm = memo(function ChatForm({
       recoveryPending,
       filesDraftLease,
       conversationId,
+      browserRunId,
     ],
   );
+
+  const sendBrowserMessage = useCallback(
+    (text: string, browserRunId?: string) => {
+      const existingDraft = methods.getValues('text');
+      const accepted = submitComposerText({ text, browserRunId }) !== false;
+      if (accepted && existingDraft.trim()) {
+        methods.setValue('text', existingDraft, { shouldDirty: true });
+      }
+      return accepted;
+    },
+    [methods, submitComposerText],
+  );
+
+  useEffect(() => {
+    onBrowserMessageSenderChange?.(sendBrowserMessage);
+    return () => onBrowserMessageSenderChange?.(null);
+  }, [onBrowserMessageSenderChange, sendBrowserMessage]);
 
   useEffect(() => {
     if (index !== 0 || isNewConversation || typeof BroadcastChannel === 'undefined') return;
@@ -1422,6 +1452,8 @@ function ChatFormWrapper({
   footerBelow,
   centerFormOnLanding,
   onComposerFocusChange,
+  onBrowserMessageSenderChange,
+  browserRunId,
 }: {
   index?: number;
   placeholder?: string;
@@ -1434,6 +1466,10 @@ function ChatFormWrapper({
   footerBelow: boolean;
   centerFormOnLanding: boolean;
   onComposerFocusChange?: (focused: boolean) => void;
+  onBrowserMessageSenderChange?: (
+    sender: ((text: string, browserRunId?: string) => boolean) | null,
+  ) => void;
+  browserRunId?: string;
 }) {
   const {
     files,
@@ -1518,6 +1554,8 @@ function ChatFormWrapper({
         footerBelow={footerBelow}
         centerFormOnLanding={centerFormOnLanding}
         onComposerFocusChange={onComposerFocusChange}
+        onBrowserMessageSenderChange={onBrowserMessageSenderChange}
+        browserRunId={browserRunId}
         files={files}
         setFiles={setFiles}
         conversation={stableConversation}

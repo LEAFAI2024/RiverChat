@@ -31,7 +31,7 @@ export type CapabilityExecutionContext = {
   actor: { kind: 'user' | 'service'; id: string };
   runId: string;
   conversationId?: string;
-  source: 'chat' | 'delegated' | 'scheduled';
+  source: 'chat' | 'delegated' | 'scheduled' | 'browser_ui';
   agent?: { id: string; revision?: string };
   skill?: { id: string; revision?: string };
   communityId?: string;
@@ -44,6 +44,25 @@ export type CapabilityExecutionControl = {
   signal: AbortSignal;
   deadlineAt?: string;
 };
+
+export type CapabilityHubBrowserRunBeginRequest = Omit<
+  CapabilityExecutionContext,
+  'runId' | 'source'
+>;
+
+export type CapabilityHubBrowserRunDecision =
+  | {
+      decision: 'allow';
+      runId: string;
+      source: 'browser_ui';
+      leaseExpiresAt: string;
+      policyRevision: string;
+    }
+  | {
+      decision: 'deny';
+      code: CapabilityErrorCode;
+      policyRevision?: string;
+    };
 
 /** Runtime identity needed to bind a Hub source alias to one effective MCP source. */
 export type CapabilitySourceIdentity = {
@@ -123,13 +142,20 @@ export type CapabilityHubBrowserViewerTicketRequest = {
   sessionId: string;
 };
 
+export const BROWSER_VIEWER_TICKET_CAPABILITY = 'rc.browser.viewer.ticket.issue';
+export const BROWSER_VIEWER_INTERACTIVE_TICKET_CAPABILITY =
+  'rc.browser.viewer.interactive.ticket.issue';
+
+export function browserViewerTicketCapability(
+  source: CapabilityExecutionContext['source'],
+): typeof BROWSER_VIEWER_TICKET_CAPABILITY | typeof BROWSER_VIEWER_INTERACTIVE_TICKET_CAPABILITY {
+  return source === 'browser_ui'
+    ? BROWSER_VIEWER_INTERACTIVE_TICKET_CAPABILITY
+    : BROWSER_VIEWER_TICKET_CAPABILITY;
+}
+
 export type CapabilityRunEndReason =
-  | 'completed'
-  | 'cancelled'
-  | 'failed'
-  | 'timed_out'
-  | 'revoked'
-  | 'lease_expired';
+  'completed' | 'cancelled' | 'failed' | 'timed_out' | 'revoked' | 'lease_expired';
 
 export type CapabilityCleanupEvidence = {
   verified: boolean;
@@ -157,6 +183,10 @@ export type CapabilityOutcome = {
 };
 
 export interface CapabilityHubPort {
+  beginRun(
+    request: CapabilityHubBrowserRunBeginRequest,
+    control: CapabilityExecutionControl,
+  ): Promise<CapabilityHubBrowserRunDecision>;
   listAvailable(
     context: CapabilityExecutionContext,
     control: CapabilityExecutionControl,

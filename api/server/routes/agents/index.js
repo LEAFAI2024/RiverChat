@@ -33,6 +33,8 @@ const {
   generationRetryLimiter,
   startSseKeepalive,
   createBrowserViewerHandler,
+  createBrowserUiViewerHandler,
+  createBrowserUiRunHandler,
 } = require('@librechat/api');
 const { createSseStreamTelemetry } = require('@librechat/api/telemetry');
 const { logger } = require('@librechat/data-schemas');
@@ -62,6 +64,7 @@ const {
 } = require('~/server/controllers/agents/protocol');
 const {
   getFiles,
+  getRoleByName,
   getMessages,
   saveMessage,
   saveConvo,
@@ -189,9 +192,17 @@ router.use(checkBan);
 router.use(uaParser);
 const browserViewerHandler = createBrowserViewerHandler({
   getJob: (streamId) => GenerationJobManager.getJob(streamId),
+  getRoleByName,
 });
+const browserUiViewerHandler = createBrowserUiViewerHandler({ getRoleByName });
+const browserUiRunHandler = createBrowserUiRunHandler({ getRoleByName });
 router.get('/chat/browser-viewer', chatConfigMiddleware, browserViewerHandler);
-router.post('/chat/browser-viewer', chatConfigMiddleware, browserViewerHandler);
+router.post('/chat/browser-viewer', chatConfigMiddleware, (req, res, next) => {
+  if (req.body?.browserRunId) return browserUiViewerHandler(req, res, next);
+  return browserViewerHandler(req, res, next);
+});
+router.post('/chat/browser/run', chatConfigMiddleware, browserUiRunHandler);
+router.delete('/chat/browser/run/:runId', chatConfigMiddleware, browserUiRunHandler);
 
 /**
  * Stream endpoints - mounted before chatRouter to bypass rate limiters

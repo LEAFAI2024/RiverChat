@@ -537,6 +537,8 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
 
 export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
 export const browserViewer = () => `${BASE_URL}/api/agents/chat/browser-viewer`;
+export const browserRun = (runId?: string) =>
+  `${BASE_URL}/api/agents/chat/browser/run${runId ? `/${encodeURIComponent(runId)}` : ''}`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
 export const agentQueuedTurns = (protocolVersion?: 2) =>

@@ -72,6 +72,29 @@ export function resolveBrowserViewerRuntime(input: {
   return entries.length === 1 ? entries[0].runtime : undefined;
 }
 
+/** Resolve a Browser UI-owned run independently of a GenerationJob lifecycle. */
+export function resolveBrowserUiViewerSession(input: {
+  runId: string;
+  user: ViewerUser;
+}): { runtime: BrowserViewerRuntime; sourceRef: string; sessionId: string } | undefined {
+  if (!input.user.id || !input.user.tenantId) return undefined;
+  const candidates = [...(runs.get(input.runId) ?? [])].flatMap(({ runtime, signal }) => {
+    const scope = runtime.browserRunScope;
+    if (
+      signal.aborted ||
+      scope.runId !== input.runId ||
+      scope.tenantId !== input.user.tenantId ||
+      scope.actor.kind !== 'user' ||
+      scope.actor.id !== input.user.id
+    ) {
+      return [];
+    }
+    const session = runtime.getActiveViewerSession();
+    return session ? [{ runtime, ...session }] : [];
+  });
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
 export function hasBrowserViewerRuntime(runId: string): boolean {
   return (runs.get(runId)?.size ?? 0) > 0;
 }

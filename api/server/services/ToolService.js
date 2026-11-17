@@ -81,6 +81,7 @@ const {
   withCapabilityHubBrowserCatalog,
   addCapabilityHubBrowserTools,
   excludeHubBrowserServers,
+  resolveBrowserUiRun,
 } = require('@librechat/api');
 const {
   Time,
@@ -810,8 +811,8 @@ const createExpectedMCPToolsUnavailableError = (agentName, cause) => {
 const isBuiltInTool = (toolName) =>
   Boolean(
     manifestToolMap[toolName] ||
-      toolkits.some((t) => t.pluginKey === toolName) ||
-      nativeTools.has(toolName),
+    toolkits.some((t) => t.pluginKey === toolName) ||
+    nativeTools.has(toolName),
   );
 
 /**
@@ -2275,26 +2276,32 @@ async function loadToolsForExecution({
   runFileCodeExecutionContext,
   executionContext,
   capabilityHubRunId,
-  capabilityHubJobOwned,
   capabilityHubSource,
   capabilityHubJobSignal,
 }) {
   const appConfig = req.config;
-  const capabilityHubRuntime = getOrCreateCapabilityHubMCPRuntime({
-    locals: res?.locals,
-    response: res,
-    jobOwned: Boolean(capabilityHubJobSignal && capabilityHubRunId),
-    requestId: req?.requestId ?? req?.id,
-    tenantId: req?.user?.tenantId ?? getTenantId(),
-    actorId: req?.user?.id,
-    actorKind: 'user',
-    runId: capabilityHubRunId,
-    source: capabilityHubSource,
-    signal: capabilityHubJobSignal ?? signal,
-    conversationId: req?.resolvedConversation?._id?.toString?.() ?? req?.body?.conversationId,
-    agentId: agent?.id,
-    onCleanupError: (code) => logger.error(`[MCP Capability Hub] Run cleanup failed: ${code}`),
-  });
+  const browserUiRunId = (requestBody ?? req?.body)?.browserRunId;
+  const capabilityHubRuntime = browserUiRunId
+    ? resolveBrowserUiRun({
+        runId: browserUiRunId,
+        tenantId: req?.user?.tenantId ?? getTenantId(),
+        actorId: req?.user?.id,
+      })
+    : getOrCreateCapabilityHubMCPRuntime({
+        locals: res?.locals,
+        response: res,
+        jobOwned: Boolean(capabilityHubJobSignal && capabilityHubRunId),
+        requestId: req?.requestId ?? req?.id,
+        tenantId: req?.user?.tenantId ?? getTenantId(),
+        actorId: req?.user?.id,
+        actorKind: 'user',
+        runId: capabilityHubRunId,
+        source: capabilityHubSource,
+        signal: capabilityHubJobSignal ?? signal,
+        conversationId: req?.resolvedConversation?._id?.toString?.() ?? req?.body?.conversationId,
+        agentId: agent?.id,
+        onCleanupError: (code) => logger.error(`[MCP Capability Hub] Run cleanup failed: ${code}`),
+      });
   const allLoadedTools = [];
   allLoadedTools.push(...resolveLeafExecutionTools(res, req.user?.provider, agent?.id, toolNames));
   allLoadedTools.push(...resolveTencentMemoryTools(res, agent?.id, toolNames, executionContext));

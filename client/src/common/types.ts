@@ -322,6 +322,7 @@ export type TOptions = {
   overrideRecoverySteerId?: string;
   /** Exact terminal generation observed before an automatic queued start. */
   overrideExpectedPredecessorCreatedAt?: number;
+  browserRunId?: string;
   /** Client-only exact queue position restored if admission is rejected. */
   overrideQueuedMessageOrigin?: unknown;
 };

@@ -112,7 +112,7 @@ import * as endpoints from './api-endpoints';
 export const getBrowserViewerConfig = (signal?: AbortSignal) =>
   request.get<{ viewerUrl: string }>(endpoints.browserViewer(), { signal });
 export const exchangeBrowserViewer = (
-  input: { streamId: string; expectedCreatedAt: number },
+  input: { browserRunId: string } | { streamId: string; expectedCreatedAt: number },
   signal?: AbortSignal,
 ): Promise<{
   viewerToken: string;
@@ -120,6 +120,12 @@ export const exchangeBrowserViewer = (
   expiresAt: string;
   accessMode: 'read_only' | 'interactive';
 }> => request.post(endpoints.browserViewer(), input, { signal });
+export const beginBrowserRun = (
+  input: { conversationId?: string },
+  signal?: AbortSignal,
+): Promise<{ runId: string; leaseExpiresAt: string; policyRevision: string }> =>
+  request.post(endpoints.browserRun(), input, { signal });
+export const closeBrowserRun = (runId: string) => request.delete(endpoints.browserRun(runId));
 import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
 import * as qt from './types/queuedTurns';

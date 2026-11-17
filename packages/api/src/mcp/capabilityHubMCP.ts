@@ -247,8 +247,7 @@ export function createCapabilityHubBrowserDispatch(input: {
   ) => Promise<unknown>;
 }): CapabilityHubMCPDispatch {
   let browserTransport:
-    | Awaited<ReturnType<CapabilityHubMCPRuntime['getBrowserConnection']>>
-    | undefined;
+    Awaited<ReturnType<CapabilityHubMCPRuntime['getBrowserConnection']>> | undefined;
   return async (request) => {
     const scheduler = input.getScheduler ? await input.getScheduler() : input.scheduler;
     if (scheduler) {
@@ -343,6 +342,7 @@ export async function callCapabilityHubMCPTool(input: {
       ...(input.runId != null && { runId: input.runId }),
       ...(typeof actionKind === 'string' && { actionKind }),
       ...(typeof sessionId === 'string' && { sessionId }),
+      ...(input.signal != null && { signal: input.signal }),
     });
   } catch (error) {
     if (isOpen) {

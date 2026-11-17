@@ -85,6 +85,8 @@ export enum PermissionTypes {
    * Type for Scheduled Chats Permissions
    */
   SCHEDULES = 'SCHEDULES',
+  /** Permission to use the in-chat Browser panel. */
+  BROWSER = 'BROWSER',
 }
 
 /**
@@ -123,6 +125,7 @@ export const PERMISSION_TYPE_INTERFACE_FIELDS: Record<PermissionTypes, string> =
   [PermissionTypes.SKILLS]: 'skills',
   [PermissionTypes.SHARED_LINKS]: 'sharedLinks',
   [PermissionTypes.SCHEDULES]: 'schedules',
+  [PermissionTypes.BROWSER]: 'browser',
 };
 
 /** Set of interface config field names that correspond to role permissions. */
@@ -299,6 +302,11 @@ export const sharedLinksPermissionsSchema = z.object({
 });
 export type TSharedLinksPermissions = z.infer<typeof sharedLinksPermissionsSchema>;
 
+export const browserPermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(true),
+});
+export type TBrowserPermissions = z.infer<typeof browserPermissionsSchema>;
+
 // Define a single permissions schema that holds all permission types.
 export const leafFeaturePermissionTypes = [
   PermissionTypes.LEAF_TASKS,
@@ -353,4 +361,5 @@ export const permissionsSchema = z.object({
   [PermissionTypes.SKILLS]: skillPermissionsSchema,
   [PermissionTypes.SHARED_LINKS]: sharedLinksPermissionsSchema,
   [PermissionTypes.SCHEDULES]: schedulesPermissionsSchema,
+  [PermissionTypes.BROWSER]: browserPermissionsSchema,
 });

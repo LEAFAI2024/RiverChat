@@ -17,9 +17,12 @@ import type {
 } from './capabilityHub';
 import type { ParsedServerConfig } from '~/mcp/types';
 import {
+  BROWSER_VIEWER_INTERACTIVE_TICKET_CAPABILITY,
+  BROWSER_VIEWER_TICKET_CAPABILITY,
   CAPABILITY_ERROR_CODES,
   CapabilityHubError,
   assertCapabilityBindingSource,
+  browserViewerTicketCapability,
 } from './capabilityHub';
 
 export const CAPABILITY_HUB_LOCAL_TEST_ISSUER = 'urn:riverchat:capability-hub:local-test';
@@ -27,7 +30,7 @@ export const CAPABILITY_HUB_LOCAL_POC_ISSUER = 'urn:riverchat:capability-hub:loc
 export const CAPABILITY_HUB_BROWSER_AUDIENCE = 'riverchat-browser-session-mcp';
 export const CAPABILITY_HUB_BROWSER_VIEWER_AUDIENCE = 'riverchat-browser-viewer';
 export const CAPABILITY_HUB_BROWSER_VIEWER_TOKEN_USE = 'browser_viewer_ticket';
-export const CAPABILITY_HUB_BROWSER_VIEWER_TICKET_CAPABILITY_ID = 'rc.browser.viewer.ticket.issue';
+export { BROWSER_VIEWER_TICKET_CAPABILITY as CAPABILITY_HUB_BROWSER_VIEWER_TICKET_CAPABILITY_ID };
 export const CAPABILITY_HUB_BROWSER_TRANSPORT_AUDIENCE = 'riverchat-browser-session-mcp-transport';
 export const CAPABILITY_HUB_BROWSER_TRANSPORT_TOKEN_USE = 'browser_mcp_transport';
 export const CAPABILITY_HUB_JWKS_PATH = '/.well-known/capability-hub/jwks.json';
@@ -36,6 +39,7 @@ export const CAPABILITY_HUB_LOCAL_POC_POLICY_REVISION = 'capability-hub-local-po
 const CAPABILITY_HUB_SOURCE_REF_PATTERN = /^rcs_[a-f0-9]{32}$/;
 const CAPABILITY_GRANT_LIFETIME_SECONDS = 60;
 const CAPABILITY_HUB_BROWSER_TRANSPORT_LIFETIME_SECONDS = 300;
+const CAPABILITY_HUB_LOCAL_BROWSER_RUN_LEASE_SECONDS = 60 * 60;
 const BROWSER_OPEN_OPERATION = 'browser_open';
 const BROWSER_CLOSE_OPERATION = 'browser_close';
 const BROWSER_CLOSE_CAPABILITY_ID = 'rc.browser.session.close';
@@ -89,6 +93,7 @@ type StoredSourceRegistration = CapabilityHubLocalSourceRegistration & {
 type BrowserRunSource = {
   registration: StoredSourceRegistration;
   actor: CapabilityExecutionContext['actor'];
+  source: CapabilityExecutionContext['source'];
   runId: string;
   openAuthorized: boolean;
   openOutcome?: 'success' | 'failure' | 'cancelled';
@@ -146,12 +151,24 @@ const BROWSER_CAPABILITY_DEFINITIONS: ReadonlyArray<
     },
   },
   {
-    id: CAPABILITY_HUB_BROWSER_VIEWER_TICKET_CAPABILITY_ID,
+    id: BROWSER_VIEWER_TICKET_CAPABILITY,
     operation: 'browser_viewer_ticket',
-    actionMap: { issue: CAPABILITY_HUB_BROWSER_VIEWER_TICKET_CAPABILITY_ID },
+    actionMap: { issue: BROWSER_VIEWER_TICKET_CAPABILITY },
+  },
+  {
+    id: BROWSER_VIEWER_INTERACTIVE_TICKET_CAPABILITY,
+    operation: 'browser_viewer_ticket',
+    actionMap: { issue: BROWSER_VIEWER_INTERACTIVE_TICKET_CAPABILITY },
   },
   { id: 'rc.browser.session.close', operation: 'browser_close' },
 ];
+
+function isViewerTicketCapability(capabilityId: string): boolean {
+  return (
+    capabilityId === BROWSER_VIEWER_TICKET_CAPABILITY ||
+    capabilityId === BROWSER_VIEWER_INTERACTIVE_TICKET_CAPABILITY
+  );
+}
 
 /**
  * Builds the approved v1 Browser bindings around an operator-verified source identity.
@@ -288,7 +305,7 @@ function validateContext(
     !context.actor.id.trim() ||
     typeof context.runId !== 'string' ||
     !context.runId.trim() ||
-    !['chat', 'delegated', 'scheduled'].includes(context.source)
+    !['chat', 'delegated', 'scheduled', 'browser_ui'].includes(context.source)
   ) {
     throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
   }
@@ -556,7 +573,7 @@ function createEphemeralSigner(issuer: string): {
     signGrant(context, request, policyRevision, now) {
       const issuedAt = Math.floor(now / 1000);
       if (
-        request.capabilityId === CAPABILITY_HUB_BROWSER_VIEWER_TICKET_CAPABILITY_ID &&
+        isViewerTicketCapability(request.capabilityId) &&
         request.action === 'issue'
       ) {
         return sign({
@@ -677,6 +694,10 @@ function createCapabilityHubProvider(
   const sources = new Map<string, StoredSourceRegistration>();
   const browserRuns = new Map<string, BrowserRunSource>();
   const endedBrowserRuns = new Set<string>();
+  const browserRunLeases = new Map<
+    string,
+    { scope: string; runId: string; leaseExpiresAt: string }
+  >();
   const pendingAuthorizations = new Map<string, PendingAuthorization[]>();
   const outcomes: CapabilityHubLocalOutcomeRecord[] = [];
 
@@ -733,6 +754,105 @@ function createCapabilityHubProvider(
   };
 
   const port: CapabilityHubPort = {
+    async beginRun(request, control) {
+      if (control.signal.aborted) control.signal.throwIfAborted();
+      const scope = JSON.stringify([
+        request?.tenantId,
+        request?.actor?.kind,
+        request?.actor?.id,
+        request?.conversationId,
+        request?.agent,
+        request?.skill,
+        request?.communityId,
+        request?.groupId,
+        request?.projectId,
+        request?.deadlineAt,
+      ]);
+      if (
+        !request ||
+        typeof request.requestId !== 'string' ||
+        !request.requestId.trim() ||
+        typeof request.tenantId !== 'string' ||
+        !request.tenantId.trim() ||
+        request.actor?.kind !== 'user' ||
+        typeof request.actor.id !== 'string' ||
+        !request.actor.id.trim()
+      ) {
+        return { decision: 'deny', code: 'CAPABILITY_CONTEXT_REQUIRED' };
+      }
+      const key = JSON.stringify([
+        request.tenantId,
+        request.actor.kind,
+        request.actor.id,
+        request.requestId,
+      ]);
+      const existing = browserRunLeases.get(key);
+      if (existing) {
+        if (existing.scope !== scope || Date.parse(existing.leaseExpiresAt) <= now()) {
+          return {
+            decision: 'deny',
+            code: 'CAPABILITY_RUN_REVOKED',
+            policyRevision: authority.policyRevision,
+          };
+        }
+        return {
+          decision: 'allow',
+          runId: existing.runId,
+          source: 'browser_ui',
+          leaseExpiresAt: existing.leaseExpiresAt,
+          policyRevision: authority.policyRevision,
+        };
+      }
+      const hasBrowserSource = [...sources.values()].some(
+        (source) =>
+          source.tenantId === request.tenantId &&
+          source.enabled &&
+          source.bindings.some(
+            (binding) => binding.sourceKind === 'mcp' && isBrowserBinding(binding),
+          ),
+      );
+      if (!hasBrowserSource) {
+        return {
+          decision: 'deny',
+          code: 'CAPABILITY_NOT_REGISTERED',
+          policyRevision: authority.policyRevision,
+        };
+      }
+      const deadline =
+        request.deadlineAt == null ? Number.POSITIVE_INFINITY : Date.parse(request.deadlineAt);
+      if (!Number.isFinite(deadline) && deadline !== Number.POSITIVE_INFINITY) {
+        return {
+          decision: 'deny',
+          code: 'CAPABILITY_CONTEXT_REQUIRED',
+          policyRevision: authority.policyRevision,
+        };
+      }
+      const currentTime = now();
+      const expiresAt = Math.min(
+        currentTime + CAPABILITY_HUB_LOCAL_BROWSER_RUN_LEASE_SECONDS * 1000,
+        deadline,
+      );
+      if (expiresAt <= currentTime) {
+        return {
+          decision: 'deny',
+          code: 'CAPABILITY_RUN_REVOKED',
+          policyRevision: authority.policyRevision,
+        };
+      }
+      const lease = {
+        scope,
+        runId: randomUUID(),
+        leaseExpiresAt: new Date(expiresAt).toISOString(),
+      };
+      browserRunLeases.set(key, lease);
+      return {
+        decision: 'allow',
+        runId: lease.runId,
+        source: 'browser_ui',
+        leaseExpiresAt: lease.leaseExpiresAt,
+        policyRevision: authority.policyRevision,
+      };
+    },
     async listAvailable(context, control) {
       validateContext(context, control, now);
       return {
@@ -742,7 +862,7 @@ function createCapabilityHubProvider(
           .flatMap((source) =>
             source.bindings
               .filter(
-                (binding) => binding.id !== CAPABILITY_HUB_BROWSER_VIEWER_TICKET_CAPABILITY_ID,
+                (binding) => !isViewerTicketCapability(binding.id),
               )
               .map(cloneBinding),
           ),
@@ -858,7 +978,7 @@ function createCapabilityHubProvider(
         {
           sourceRef: request.sourceRef,
           sourceRevision: request.sourceRevision,
-          capabilityId: CAPABILITY_HUB_BROWSER_VIEWER_TICKET_CAPABILITY_ID,
+          capabilityId: browserViewerTicketCapability(context.source),
           capabilityRevision: '1',
           action: 'issue',
           runId: context.runId,
@@ -913,6 +1033,18 @@ function createCapabilityHubProvider(
         const browser = isBrowserBinding(binding);
         const stateKey = runSourceKey(context, registration.sourceRef);
         let runState = browserRuns.get(stateKey);
+        if (
+          request.capabilityId === BROWSER_VIEWER_INTERACTIVE_TICKET_CAPABILITY &&
+          (context.source !== 'browser_ui' ||
+            context.actor.kind !== 'user' ||
+            runState?.source !== 'browser_ui')
+        ) {
+          return {
+            decision: 'deny',
+            code: 'CAPABILITY_DENIED',
+            policyRevision: authority.policyRevision,
+          };
+        }
         const grant = browser
           ? signer.signGrant(context, request, authority.policyRevision, now())
           : undefined;
@@ -951,6 +1083,7 @@ function createCapabilityHubProvider(
             runState = {
               registration: cloneRegistration(registration),
               actor: { ...context.actor },
+              source: context.source,
               runId: context.runId,
               openAuthorized: true,
               ended: false,

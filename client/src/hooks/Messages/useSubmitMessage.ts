@@ -33,6 +33,7 @@ export default function useSubmitMessage() {
       overrideExpectedPredecessorCreatedAt?: number;
       overrideQueuedMessageOrigin?: unknown;
       submittedUserMessageId?: string;
+      browserRunId?: string;
     }) => {
       if (!data) {
         return console.warn('No data provided to submitMessage');
@@ -83,6 +84,7 @@ export default function useSubmitMessage() {
           overrideRecoverySteerId: data.overrideRecoverySteerId,
           overrideExpectedPredecessorCreatedAt: data.overrideExpectedPredecessorCreatedAt,
           overrideQueuedMessageOrigin: data.overrideQueuedMessageOrigin,
+          browserRunId: data.browserRunId,
         },
       );
       if (submitted === false) {

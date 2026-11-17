@@ -21,6 +21,8 @@ export type RequestBody = {
   messageId?: string;
   fileTokenLimit?: number;
   conversationId?: string;
+  /** Untrusted selector for an authenticated, server-owned Browser UI run. */
+  browserRunId?: string;
   parentMessageId?: string;
   endpoint?: string;
   endpointType?: string;

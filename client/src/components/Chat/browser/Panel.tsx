@@ -12,12 +12,21 @@ type ViewerAccess = {
   accessMode: 'read_only' | 'interactive';
 };
 type PanelStatus = 'idle' | 'loading' | 'connecting' | 'connected' | 'error';
+type ControlStatus = 'waiting' | 'assistant' | 'working' | 'needs_user' | 'human' | 'requesting';
 const statusCopyKeys: Record<PanelStatus, TranslationKeys> = {
   idle: 'com_ui_browser_viewer_idle',
   loading: 'com_ui_browser_viewer_loading',
   connecting: 'com_ui_browser_viewer_connecting',
   connected: 'com_ui_browser_viewer_connected',
   error: 'com_ui_browser_viewer_error',
+};
+const controlCopyKeys: Record<ControlStatus, TranslationKeys> = {
+  waiting: 'com_ui_browser_viewer_control_waiting',
+  assistant: 'com_ui_browser_viewer_control_assistant',
+  working: 'com_ui_browser_viewer_control_working',
+  needs_user: 'com_ui_browser_viewer_control_needs_user',
+  human: 'com_ui_browser_viewer_control_human',
+  requesting: 'com_ui_browser_viewer_control_requesting',
 };
 
 function isViewerAccess(value: ViewerAccess): boolean {
@@ -34,18 +43,32 @@ function isViewerAccess(value: ViewerAccess): boolean {
 
 export function BrowserViewerPanel({
   conversationId,
+  browserRunId,
   createdAt,
   onClose,
+  onStartBrowser,
+  onReplyToAssistant,
 }: {
   conversationId: string;
+  browserRunId?: string;
   createdAt: number | null;
   onClose: () => void;
+  onStartBrowser: (url: string) => boolean | Promise<boolean>;
+  onReplyToAssistant: (message: string) => boolean;
 }) {
   const localize = useLocalize();
   const frame = useRef<HTMLIFrameElement>(null);
   const [status, setStatus] = useState<PanelStatus>('loading');
+  const [controlStatus, setControlStatus] = useState<ControlStatus>('waiting');
+  const lastConfirmedControlStatus = useRef<Exclude<ControlStatus, 'requesting'>>('waiting');
+  const [needsUserMessage, setNeedsUserMessage] = useState('');
+  const [url, setUrl] = useState('');
+  const [reply, setReply] = useState('');
+  const [formError, setFormError] = useState('');
   const [retry, setRetry] = useState(0);
   const access = useRef<ViewerAccess>();
+  const connectViewer = useRef<() => void>(() => undefined);
+  const controlTimeout = useRef<number>();
   const config = useQuery({
     queryKey: [QueryKeys.browserViewer],
     queryFn: ({ signal }) => dataService.getBrowserViewerConfig(signal),
@@ -53,9 +76,19 @@ export function BrowserViewerPanel({
   });
   const exchange = useMutation({
     mutationKey: [MutationKeys.browserViewer],
-    mutationFn: ({ signal, epoch }: { signal: AbortSignal; epoch: number }) =>
+    mutationFn: ({
+      signal,
+      runId,
+      createdAt,
+    }: {
+      signal: AbortSignal;
+      runId?: string;
+      createdAt: number | null;
+    }) =>
       dataService.exchangeBrowserViewer(
-        { streamId: conversationId, expectedCreatedAt: epoch },
+        runId
+          ? { browserRunId: runId, conversationId }
+          : { streamId: conversationId, expectedCreatedAt: createdAt! },
         signal,
       ),
   });
@@ -86,16 +119,18 @@ export function BrowserViewerPanel({
 
   useEffect(() => {
     access.current = undefined;
+    setControlStatus('waiting');
+    lastConfirmedControlStatus.current = 'waiting';
     if (config.isLoading) {
       setStatus('loading');
       return;
     }
-    if (!viewer) {
-      setStatus('error');
+    if (createdAt == null && !browserRunId) {
+      setStatus('idle');
       return;
     }
-    if (createdAt == null) {
-      setStatus('idle');
+    if (!viewer) {
+      setStatus('error');
       return;
     }
     const controller = new AbortController();
@@ -109,31 +144,36 @@ export function BrowserViewerPanel({
       controller.abort();
       setStatus('error');
     };
+    const connect = () => {
+      if (finished) return;
+      if (access.current) {
+        frame.current?.contentWindow?.postMessage(
+          { type: 'leaf-browser-viewer:connect', ...access.current },
+          viewer.origin,
+        );
+        return;
+      }
+      if (exchanging) return;
+      exchanging = true;
+      setStatus('connecting');
+      void exchangeRef
+        .current({ signal: controller.signal, runId: browserRunId, createdAt })
+        .then((value) => {
+          if (finished || controller.signal.aborted || !isViewerAccess(value)) return fail();
+          access.current = value;
+          frame.current?.contentWindow?.postMessage(
+            { type: 'leaf-browser-viewer:connect', ...value },
+            viewer.origin,
+          );
+        })
+        .catch(fail);
+    };
+    connectViewer.current = connect;
     const timeout = window.setTimeout(fail, 30_000);
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== viewer.origin || event.source !== frame.current?.contentWindow) return;
       if (event.data?.type === 'leaf-browser-viewer:ready') {
-        if (access.current) {
-          frame.current?.contentWindow?.postMessage(
-            { type: 'leaf-browser-viewer:connect', ...access.current },
-            viewer.origin,
-          );
-          return;
-        }
-        if (exchanging) return;
-        exchanging = true;
-        setStatus('connecting');
-        void exchangeRef
-          .current({ signal: controller.signal, epoch: createdAt })
-          .then((value) => {
-            if (finished || controller.signal.aborted || !isViewerAccess(value)) return fail();
-            access.current = value;
-            frame.current?.contentWindow?.postMessage(
-              { type: 'leaf-browser-viewer:connect', ...value },
-              viewer.origin,
-            );
-          })
-          .catch(fail);
+        connect();
       } else if (
         event.data?.type === 'leaf-browser-viewer:connected' &&
         access.current &&
@@ -141,8 +181,54 @@ export function BrowserViewerPanel({
       ) {
         finished = true;
         window.clearTimeout(timeout);
-        window.removeEventListener('message', onMessage);
         setStatus('connected');
+      } else if (
+        event.data?.type === 'leaf-browser-viewer:status' &&
+        access.current &&
+        event.data.sessionId === access.current.sessionId &&
+        ['assistant', 'working', 'waiting', 'needs_user', 'human'].includes(event.data.status)
+      ) {
+        window.clearTimeout(controlTimeout.current);
+        const nextStatus = event.data.status as Exclude<ControlStatus, 'requesting'>;
+        lastConfirmedControlStatus.current = nextStatus;
+        setControlStatus(nextStatus);
+        setNeedsUserMessage(
+          nextStatus === 'needs_user' &&
+            typeof event.data.message === 'string' &&
+            event.data.message.length <= 500
+            ? event.data.message
+            : '',
+        );
+      } else if (
+        event.data?.type === 'leaf-browser-viewer:control-result' &&
+        access.current &&
+        event.data.sessionId === access.current.sessionId &&
+        (event.data.action === 'takeover' || event.data.action === 'return-control')
+      ) {
+        window.clearTimeout(controlTimeout.current);
+        if (event.data.action === 'takeover') {
+          if (event.data.ok) {
+            lastConfirmedControlStatus.current = 'human';
+            setControlStatus('human');
+          } else {
+            const nextStatus =
+              event.data.errorCode === 'CONTROL_STATUS_UNAVAILABLE'
+                ? 'waiting'
+                : lastConfirmedControlStatus.current;
+            lastConfirmedControlStatus.current = nextStatus;
+            setControlStatus(nextStatus);
+          }
+        } else if (event.data.ok) {
+          lastConfirmedControlStatus.current = 'assistant';
+          setControlStatus('assistant');
+        } else {
+          const nextStatus =
+            event.data.errorCode === 'CONTROL_STATUS_UNAVAILABLE'
+              ? 'waiting'
+              : lastConfirmedControlStatus.current;
+          lastConfirmedControlStatus.current = nextStatus;
+          setControlStatus(nextStatus);
+        }
       }
     };
 
@@ -151,11 +237,65 @@ export function BrowserViewerPanel({
       finished = true;
       controller.abort();
       window.clearTimeout(timeout);
+      window.clearTimeout(controlTimeout.current);
       window.removeEventListener('message', onMessage);
+      connectViewer.current = () => undefined;
     };
-  }, [config.isLoading, conversationId, createdAt, retry, viewer]);
+  }, [config.isLoading, browserRunId, conversationId, createdAt, retry, viewer]);
 
   const statusCopy = localize(statusCopyKeys[status]);
+  const controlCopy = localize(controlCopyKeys[controlStatus]);
+
+  const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setFormError('');
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(url.trim());
+    } catch {
+      setFormError(localize('com_ui_browser_viewer_invalid_url'));
+      return;
+    }
+    if (
+      !['http:', 'https:'].includes(parsedUrl.protocol) ||
+      parsedUrl.username ||
+      parsedUrl.password
+    ) {
+      setFormError(localize('com_ui_browser_viewer_invalid_url'));
+      return;
+    }
+    if (!(await onStartBrowser(parsedUrl.href))) {
+      setFormError(localize('com_ui_browser_viewer_send_error'));
+      return;
+    }
+    setStatus('loading');
+  };
+
+  const handleReply = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const message = reply.trim();
+    if (!message) return;
+    setFormError('');
+    if (!onReplyToAssistant(message)) {
+      setFormError(localize('com_ui_browser_viewer_send_error'));
+      return;
+    }
+    setReply('');
+  };
+
+  const requestControl = () => {
+    if (!viewer || !access.current || status !== 'connected') return;
+    const action = controlStatus === 'human' ? 'return-control' : 'takeover';
+    setControlStatus('requesting');
+    frame.current?.contentWindow?.postMessage(
+      { type: `leaf-browser-viewer:${action}`, sessionId: access.current.sessionId },
+      viewer.origin,
+    );
+    controlTimeout.current = window.setTimeout(() => {
+      lastConfirmedControlStatus.current = 'waiting';
+      setControlStatus('waiting');
+    }, 15_000);
+  };
 
   return (
     <section
@@ -177,7 +317,7 @@ export function BrowserViewerPanel({
         </Button>
       </header>
       <div className="relative min-h-0 min-w-0 flex-1 bg-black">
-        {viewer && createdAt != null && (
+        {viewer && (browserRunId != null || createdAt != null) && (
           <iframe
             key={`${viewer.href}:${retry}`}
             ref={frame}
@@ -186,6 +326,10 @@ export function BrowserViewerPanel({
             className="h-full w-full border-0"
             allow="clipboard-read; clipboard-write"
             data-testid="browser-viewer-frame"
+            onLoad={() => {
+              // A frame load can precede the Viewer `ready` message; start the exchange either way.
+              connectViewer.current();
+            }}
           />
         )}
         {status !== 'connected' && (
@@ -193,7 +337,41 @@ export function BrowserViewerPanel({
             className="bg-surface-primary/95 text-text-secondary absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm"
             role={status === 'error' ? 'alert' : 'status'}
           >
-            <p>{statusCopy}</p>
+            {status === 'idle' ? (
+              <div className="border-border-light bg-surface-primary text-text-primary w-full max-w-xl rounded-xl border p-6 text-left shadow-sm">
+                <h3 className="text-lg font-semibold">
+                  {localize('com_ui_browser_viewer_start_title')}
+                </h3>
+                <p className="text-text-secondary mt-2">
+                  {localize('com_ui_browser_viewer_start_description')}
+                </p>
+                <form className="mt-5 flex flex-col gap-3 sm:flex-row" onSubmit={handleStart}>
+                  <label className="sr-only" htmlFor="browser-viewer-start-url">
+                    {localize('com_ui_browser_viewer_url_label')}
+                  </label>
+                  <input
+                    id="browser-viewer-start-url"
+                    type="url"
+                    required
+                    value={url}
+                    onChange={(event) => setUrl(event.target.value)}
+                    placeholder={localize('com_ui_browser_viewer_url_placeholder')}
+                    className="border-border-medium bg-surface-primary text-text-primary focus:border-border-heavy focus:ring-ring-primary min-h-11 min-w-0 flex-1 rounded-md border px-3 py-2 focus:ring-1"
+                    data-testid="browser-viewer-start-url"
+                  />
+                  <Button type="submit" variant="outline" size="sm">
+                    {localize('com_ui_browser_viewer_start')}
+                  </Button>
+                </form>
+                {formError && (
+                  <p className="text-status-error mt-3 text-sm" role="alert">
+                    {formError}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p>{statusCopy}</p>
+            )}
             {status === 'error' && (
               <Button
                 variant="outline"
@@ -209,6 +387,61 @@ export function BrowserViewerPanel({
           </div>
         )}
       </div>
+      <footer className="border-border-light bg-surface-primary flex shrink-0 flex-col gap-3 border-t px-5 py-3">
+        <div className="flex justify-end">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={status !== 'connected' || controlStatus === 'requesting'}
+            onClick={requestControl}
+            data-testid="browser-takeover-button"
+          >
+            {localize(
+              controlStatus === 'human'
+                ? 'com_ui_browser_viewer_return_control'
+                : 'com_ui_browser_viewer_takeover',
+            )}
+          </Button>
+        </div>
+        <p
+          className="text-text-secondary min-w-0 text-sm"
+          role="status"
+          data-testid="browser-control-status"
+        >
+          {controlCopy}
+        </p>
+        {controlStatus === 'needs_user' && (
+          <div className="flex flex-col gap-2">
+            {needsUserMessage && (
+              <p className="text-text-primary text-sm" data-testid="browser-viewer-user-question">
+                {needsUserMessage}
+              </p>
+            )}
+            <form className="flex flex-col gap-2 sm:flex-row" onSubmit={handleReply}>
+              <label className="sr-only" htmlFor="browser-viewer-user-reply">
+                {localize('com_ui_browser_viewer_reply_label')}
+              </label>
+              <input
+                id="browser-viewer-user-reply"
+                type="text"
+                value={reply}
+                onChange={(event) => setReply(event.target.value)}
+                placeholder={localize('com_ui_browser_viewer_reply_placeholder')}
+                className="border-border-medium bg-surface-primary text-text-primary focus:border-border-heavy focus:ring-ring-primary min-h-10 min-w-0 flex-1 rounded-md border px-3 py-2 focus:ring-1"
+                data-testid="browser-viewer-user-reply"
+              />
+              <Button type="submit" variant="outline" size="sm" disabled={!reply.trim()}>
+                {localize('com_ui_browser_viewer_reply_send')}
+              </Button>
+            </form>
+          </div>
+        )}
+        {formError && controlStatus === 'needs_user' && (
+          <p className="text-status-error text-sm" role="alert">
+            {formError}
+          </p>
+        )}
+      </footer>
     </section>
   );
 }

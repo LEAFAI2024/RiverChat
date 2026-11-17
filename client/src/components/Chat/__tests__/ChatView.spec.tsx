@@ -1,8 +1,10 @@
 import React from 'react';
 import '@testing-library/jest-dom';
 import { dataService } from 'librechat-data-provider';
+import { Provider as JotaiProvider, createStore, useSetAtom } from 'jotai';
 import type { TMessage } from 'librechat-data-provider';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { browserViewerStateAtom, browserWorkspaceOpenAtom } from '../browser/state';
 import { fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
 import { useResumeOnLoad } from '~/hooks';
 import ChatView from '../ChatView';
@@ -95,6 +97,31 @@ jest.mock('../Input/ChatForm', () => ({
     );
   },
 }));
+jest.mock('../browser/Panel', () => ({
+  BrowserViewerPanel: ({
+    conversationId,
+    browserRunId,
+    onStartBrowser,
+    onClose,
+  }: {
+    conversationId: string;
+    browserRunId?: string;
+    onStartBrowser: (url: string) => boolean | Promise<boolean>;
+    onClose: () => void;
+  }) => (
+    <div
+      data-testid="browser-panel"
+      data-conversation-id={conversationId}
+      data-browser-run-id={browserRunId}
+    >
+      <button
+        data-testid="start-browser"
+        onClick={() => void onStartBrowser('https://example.com')}
+      />
+      <button data-testid="close-browser" onClick={onClose} />
+    </div>
+  ),
+}));
 jest.mock('~/components/Leaf', () => ({
   GroupSwitch: ({ headerAction }: { headerAction?: React.ReactNode }) => (
     <header>{headerAction}</header>
@@ -120,6 +147,111 @@ const emptyMessagesQuery = { data: undefined, isLoading: false, isFetching: fals
 const ChatViewHarness = (props: Partial<React.ComponentProps<typeof ChatView>>) => (
   <ChatView messagesQuery={emptyMessagesQuery} {...props} />
 );
+
+function SeedBrowserViewer({
+  conversationId,
+  browserRunId,
+}: {
+  conversationId: string;
+  browserRunId?: string;
+}) {
+  const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
+  React.useEffect(
+    () => setBrowserViewerState({ conversationId, browserRunId }),
+    [conversationId, browserRunId, setBrowserViewerState],
+  );
+  return null;
+}
+
+describe('ChatView Browser panel workspace', () => {
+  beforeEach(() => {
+    mockParams.mockReturnValue({ conversationId: 'new' });
+    mockConversation.mockReturnValue(null);
+  });
+
+  test('keeps the Browser panel open when its first message creates a conversation', async () => {
+    const view = render(
+      <>
+        <SeedBrowserViewer conversationId="new" browserRunId="run-1" />
+        <ChatViewHarness />
+      </>,
+    );
+    expect(await screen.findByTestId('browser-panel')).toHaveAttribute(
+      'data-conversation-id',
+      'new',
+    );
+
+    mockParams.mockReturnValue({ conversationId: 'created-conversation' });
+    mockConversation.mockReturnValue({
+      conversationId: 'created-conversation',
+      title: 'Browser task',
+    });
+    view.rerender(
+      <>
+        <SeedBrowserViewer conversationId="new" />
+        <ChatViewHarness messagesQuery={{ data: [], isLoading: false, isFetching: false }} />
+      </>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('browser-panel')).toHaveAttribute(
+        'data-conversation-id',
+        'created-conversation',
+      ),
+    );
+    expect(screen.getByTestId('browser-panel')).toHaveAttribute('data-browser-run-id', 'run-1');
+  });
+
+  test('keeps the panel visible with an error when the initial chat send is rejected', async () => {
+    const beginBrowserRun = jest.spyOn(dataService, 'beginBrowserRun').mockResolvedValue({
+      runId: 'run-1',
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      policyRevision: 'policy-1',
+    });
+    const closeBrowserRun = jest.spyOn(dataService, 'closeBrowserRun').mockResolvedValue(undefined);
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new' });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('start-browser'));
+
+    await waitFor(() => expect(closeBrowserRun).toHaveBeenCalledWith('run-1'));
+    expect(screen.getByTestId('browser-panel')).toBeInTheDocument();
+    expect(store.get(browserViewerStateAtom)).toEqual({ conversationId: 'new', hidden: false });
+    beginBrowserRun.mockRestore();
+    closeBrowserRun.mockRestore();
+  });
+
+  test('closing Browser hides the panel and keeps its session without changing the route', async () => {
+    mockUser = { id: 'owner-A' };
+    window.history.pushState({}, '', '/c/new');
+    const store = createStore();
+    store.set(browserViewerStateAtom, {
+      conversationId: 'new',
+      browserRunId: 'run-1',
+    });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+    await screen.findByTestId('browser-panel');
+
+    fireEvent.click(screen.getByTestId('close-browser'));
+
+    await waitFor(() => expect(store.get(browserViewerStateAtom)).toEqual({
+      conversationId: 'new', browserRunId: 'run-1', hidden: true,
+    }));
+    expect(store.get(browserWorkspaceOpenAtom)).toBe(false);
+    expect(window.location.pathname).toBe('/c/new');
+  });
+});
 
 describe('ChatView page heading', () => {
   beforeEach(() => {

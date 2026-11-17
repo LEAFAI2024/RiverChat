@@ -1,0 +1,167 @@
+import type { ParsedServerConfig } from '~/mcp/types';
+import type { CapabilityExecutionContext } from './capabilityHub';
+import {
+  createCapabilityHubBrowserBindings,
+  createCapabilityHubLocalTestProvider,
+  createCapabilityHubSourceRef,
+} from './capabilityHubLocalProvider';
+import {
+  BROWSER_VIEWER_INTERACTIVE_TICKET_CAPABILITY,
+  BROWSER_VIEWER_TICKET_CAPABILITY,
+  createCapabilitySourceIdentity,
+} from './capabilityHub';
+
+describe('Capability Hub Browser UI runs', () => {
+  const createProvider = (now: () => number) => {
+    const provider = createCapabilityHubLocalTestProvider(
+      { enabled: true, maxOutcomeRecords: 20, runtimeMode: 'test' },
+      { now },
+    );
+    const config: ParsedServerConfig = {
+      type: 'streamable-http',
+      url: 'https://browser.example.test/mcp',
+      source: 'yaml',
+    };
+    const { sourceRevision: _sourceRevision, ...sourceIdentity } = createCapabilitySourceIdentity({
+      serverName: 'browser',
+      config,
+      sourceRevision: 'browser-source-v1',
+    });
+    const sourceRef = createCapabilityHubSourceRef();
+    provider.registerSource({
+      tenantId: 'tenant-1',
+      sourceRef,
+      sourceRevision: 'browser-source-v1',
+      sourceIdentity,
+      enabled: true,
+      bindings: createCapabilityHubBrowserBindings({
+        sourceRef,
+        sourceRevision: 'browser-source-v1',
+        sourceIdentity,
+      }),
+    });
+    return { provider, sourceRef, sourceRevision: 'browser-source-v1' };
+  };
+
+  it('reuses the Hub run for an idempotent begin request in the same owner scope', async () => {
+    const { provider } = createProvider(() => 1_700_000_000_000);
+    const request = {
+      requestId: 'request-1',
+      tenantId: 'tenant-1',
+      actor: { kind: 'user' as const, id: 'user-1' },
+      conversationId: 'conversation-1',
+    };
+    const control = { signal: new AbortController().signal };
+
+    const first = await provider.port.beginRun(request, control);
+    const retry = await provider.port.beginRun(request, control);
+
+    expect(first).toMatchObject({ decision: 'allow', source: 'browser_ui' });
+    expect(retry).toEqual(first);
+  });
+
+  it('denies reuse after the Hub lease expires', async () => {
+    let currentTime = 1_700_000_000_000;
+    const { provider } = createProvider(() => currentTime);
+    const request = {
+      requestId: 'request-2',
+      tenantId: 'tenant-1',
+      actor: { kind: 'user' as const, id: 'user-1' },
+    };
+    const control = { signal: new AbortController().signal };
+
+    const first = await provider.port.beginRun(request, control);
+    currentTime += 60 * 60 * 1000;
+    const retry = await provider.port.beginRun(request, control);
+
+    expect(first.decision).toBe('allow');
+    expect(retry).toMatchObject({ decision: 'deny', code: 'CAPABILITY_RUN_REVOKED' });
+  });
+
+  it.each(['browser_ui', 'chat'] as const)(
+    'issues the correct server-only Viewer grant for %s and records its audit',
+    async (source) => {
+      const { provider, sourceRef, sourceRevision } = createProvider(() => 1_700_000_000_000);
+      const control = { signal: new AbortController().signal };
+      const context: CapabilityExecutionContext = {
+        requestId: 'open',
+        tenantId: 'tenant-1',
+        actor: { kind: 'user', id: 'user-1' },
+        runId: 'chat-run',
+        source,
+      };
+      if (source === 'browser_ui') {
+        const run = await provider.port.beginRun(context, control);
+        if (run.decision !== 'allow') throw Error('Expected a Browser UI lease');
+        context.runId = run.runId;
+      }
+      const sourceBinding = { sourceRef, sourceRevision, runId: context.runId };
+      const open = await provider.port.authorize(
+        context,
+        {
+          ...sourceBinding,
+          capabilityId: 'rc.browser.session.open',
+          capabilityRevision: '1',
+          action: 'open',
+        },
+        control,
+      );
+      if (open.decision !== 'allow') throw Error('Expected an open grant');
+      await provider.port.recordOutcome(
+        context,
+        {
+          sourceRef,
+          authorizationId: open.authorizationId,
+          capabilityId: 'rc.browser.session.open',
+          action: 'open',
+          decision: 'allow',
+          outcome: 'success',
+        },
+        control,
+      );
+      const viewerContext = { ...context, requestId: 'viewer' };
+      const sessionId = 'b4f8d179-8ed2-4b14-9af9-dc5dd3cff321';
+      const ticket = await provider.port.issueBrowserViewerTicketGrant(
+        viewerContext,
+        { sourceRef, sourceRevision, sessionId },
+        control,
+      );
+      if (ticket.decision !== 'allow' || !ticket.grant) throw Error('Expected a Viewer grant');
+      const capabilityId =
+        source === 'browser_ui'
+          ? BROWSER_VIEWER_INTERACTIVE_TICKET_CAPABILITY
+          : BROWSER_VIEWER_TICKET_CAPABILITY;
+      const claims = JSON.parse(Buffer.from(ticket.grant.split('.')[1], 'base64url').toString());
+      expect(claims).toMatchObject({
+        aud: 'riverchat-browser-viewer',
+        capability_id: capabilityId,
+        scope: capabilityId,
+        run_id: context.runId,
+        session_id: sessionId,
+      });
+      await provider.port.recordOutcome(
+        viewerContext,
+        {
+          sourceRef,
+          authorizationId: ticket.authorizationId,
+          capabilityId,
+          action: 'issue',
+          decision: 'allow',
+          outcome: 'success',
+        },
+        control,
+      );
+      const { capabilities } = await provider.port.listAvailable(context, control);
+      expect(capabilities.map(({ id }) => id)).not.toContain(capabilityId);
+      if (source === 'chat') {
+        await expect(
+          provider.port.issueBrowserViewerTicketGrant(
+            { ...viewerContext, source: 'browser_ui' },
+            { sourceRef, sourceRevision, sessionId },
+            control,
+          ),
+        ).resolves.toMatchObject({ decision: 'deny', code: 'CAPABILITY_DENIED' });
+      }
+    },
+  );
+});

@@ -603,6 +603,7 @@ const initializeClientWithProvider = async ({
         capabilityHubRunId: capabilityHubRunId ?? executionContext?.rootRunId,
         capabilityHubJobOwned,
         capabilityHubSource: foregroundRunId || !executionContext ? 'chat' : 'delegated',
+        browserRunId: runtimeRequestBody?.browserRunId,
         jobCreatedAt,
       });
 

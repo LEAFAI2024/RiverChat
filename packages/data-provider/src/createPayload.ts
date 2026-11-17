@@ -31,6 +31,7 @@ export default function createPayload(submission: t.TSubmission) {
     clientRequestId,
     recoverySteerId,
     expectedPredecessorCreatedAt,
+    browserRunId,
   } = submission;
   const { conversationId } = s.tConvoUpdateSchema.parse(conversation);
   const { endpoint: _e, endpointType } = endpointOption as {
@@ -70,6 +71,7 @@ export default function createPayload(submission: t.TSubmission) {
     clientRequestId,
     recoverySteerId,
     expectedPredecessorCreatedAt,
+    browserRunId,
   };
 
   delete payload.privateEmailIntent;

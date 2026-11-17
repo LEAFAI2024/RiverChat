@@ -174,6 +174,9 @@ const rolePermissionsSchema = new Schema(
       [Permissions.USE]: { type: Boolean },
       [Permissions.CREATE]: { type: Boolean },
     },
+    [PermissionTypes.BROWSER]: {
+      [Permissions.USE]: { type: Boolean },
+    },
   },
   { _id: false },
 );

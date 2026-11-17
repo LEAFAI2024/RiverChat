@@ -213,8 +213,7 @@ export async function updateInterfacePermissions({
 
     const existingRole = await getRoleByName(roleName);
     const existingPermissions = existingRole?.permissions as
-      | Partial<Record<PermissionTypes, Record<string, boolean | undefined>>>
-      | undefined;
+      Partial<Record<PermissionTypes, Record<string, boolean | undefined>>> | undefined;
     const permissionsToUpdate: Partial<
       Record<PermissionTypes, Record<string, boolean | undefined>>
     > = {};
@@ -254,9 +253,7 @@ export async function updateInterfacePermissions({
 
     // Helper to extract value from boolean or object config
     type PermissionConfig =
-      | boolean
-      | { use?: boolean; create?: boolean; share?: boolean; public?: boolean }
-      | undefined;
+      boolean | { use?: boolean; create?: boolean; share?: boolean; public?: boolean } | undefined;
     const getConfigUse = (config: PermissionConfig) =>
       typeof config === 'boolean' ? config : config?.use;
     const getConfigCreate = (config: PermissionConfig) =>
@@ -648,6 +645,9 @@ export async function updateInterfacePermissions({
               ),
             }
           : {}),
+      },
+      [PermissionTypes.BROWSER]: {
+        [Permissions.USE]: true,
       },
     };
 

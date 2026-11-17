@@ -89,6 +89,9 @@ export interface IRole extends Document {
       [Permissions.USE]?: boolean;
       [Permissions.CREATE]?: boolean;
     };
+    [PermissionTypes.BROWSER]?: {
+      [Permissions.USE]?: boolean;
+    };
   };
   tenantId?: string;
 }

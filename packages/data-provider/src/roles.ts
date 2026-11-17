@@ -19,6 +19,7 @@ import {
   remoteAgentsPermissionsSchema,
   temporaryChatPermissionsSchema,
   fileCitationsPermissionsSchema,
+  browserPermissionsSchema,
 } from './permissions';
 
 /**
@@ -121,6 +122,9 @@ const defaultRolesSchema = z.object({
       [PermissionTypes.SCHEDULES]: schedulesPermissionsSchema.extend({
         [Permissions.USE]: z.boolean().default(true),
         [Permissions.CREATE]: z.boolean().default(true),
+      }),
+      [PermissionTypes.BROWSER]: browserPermissionsSchema.extend({
+        [Permissions.USE]: z.boolean().default(true),
       }),
     }),
   }),
@@ -287,6 +291,9 @@ export const roleDefaults = defaultRolesSchema.parse({
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
       },
+      [PermissionTypes.BROWSER]: {
+        [Permissions.USE]: true,
+      },
     },
   },
   [SystemRoles.USER]: {
@@ -402,6 +409,9 @@ export const roleDefaults = defaultRolesSchema.parse({
       [PermissionTypes.SCHEDULES]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+      },
+      [PermissionTypes.BROWSER]: {
+        [Permissions.USE]: true,
       },
     },
   },

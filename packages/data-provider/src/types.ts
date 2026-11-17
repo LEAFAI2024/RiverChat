@@ -190,6 +190,8 @@ export type TPayload = Partial<TMessage> &
      * server may create only if this observed predecessor is still current or
      * the conversation is still idle after its cleanup. */
     expectedPredecessorCreatedAt?: number;
+    /** Server-issued Browser UI run selector; never grants authority by itself. */
+    browserRunId?: string;
   };
 
 export type TEditedContent =
@@ -261,6 +263,8 @@ export type TSubmission = {
   codeWorkspaces?: CodeWorkspaceSelection[];
   /** Stable per-submission idempotency key (uuid) forwarded to the server to dedup retried start-generation requests. */
   clientRequestId?: string;
+  /** Server-issued Browser UI run selector, bound to the authenticated owner server-side. */
+  browserRunId?: string;
   /** Client-only carry-through for a receipt-bound queued recovery. */
   recoverySteerId?: string;
   expectedPredecessorCreatedAt?: number;
@@ -733,8 +737,7 @@ export type TConfig = {
 };
 
 export type TEndpointsConfig =
-  | Record<EModelEndpoint | string, TConfig | null | undefined>
-  | undefined;
+  Record<EModelEndpoint | string, TConfig | null | undefined> | undefined;
 
 export type TModelsConfig = Record<string, string[]>;
 
@@ -878,13 +881,7 @@ export type TVerify2FATempResponse = {
  * hands them straight to `@simplewebauthn/browser`, which validates the shape.
  */
 export type TPasskeyTransport =
-  | 'ble'
-  | 'cable'
-  | 'hybrid'
-  | 'internal'
-  | 'nfc'
-  | 'smart-card'
-  | 'usb';
+  'ble' | 'cable' | 'hybrid' | 'internal' | 'nfc' | 'smart-card' | 'usb';
 
 export type TPasskeyCredentialDescriptor = {
   id: string;
@@ -1365,8 +1362,7 @@ export type TLangfuseConnectionTestErrorCode =
   | 'unexpected_response';
 
 export type TLangfuseConnectionTestResponse =
-  | { success: true }
-  | { success: false; errorCode: TLangfuseConnectionTestErrorCode };
+  { success: true } | { success: false; errorCode: TLangfuseConnectionTestErrorCode };
 
 export type TLangfuseSessionLinkResponse = {
   url: string | null;

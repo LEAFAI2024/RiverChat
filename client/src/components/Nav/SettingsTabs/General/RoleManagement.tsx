@@ -363,7 +363,7 @@ export default function RoleManagement() {
                               const currentValue =
                                 permissionDraft[type]?.[bit] ??
                                 role.permissions?.[type]?.[bit] ??
-                                false;
+                                (type === PermissionTypes.BROWSER && bit === Permissions.USE);
                               const typeLabel = permissionTypeLabel(type, localize);
                               const bitLabel = permissionBitLabel(bit, localize);
                               const label = localize('com_ui_role_permission_toggle', {

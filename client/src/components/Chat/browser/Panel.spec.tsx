@@ -1,6 +1,6 @@
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BrowserViewerPanel } from './Panel';
 
 jest.mock('~/hooks', () => ({
@@ -9,7 +9,12 @@ jest.mock('~/hooks', () => ({
 
 const viewerUrl = 'http://127.0.0.1:8325/viewer';
 
-function renderPanel(createdAt: number | null) {
+function renderPanel(
+  createdAt: number | null,
+  onStartBrowser = jest.fn(() => true),
+  onReplyToAssistant = jest.fn(() => true),
+  browserRunId?: string,
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -17,8 +22,11 @@ function renderPanel(createdAt: number | null) {
     <QueryClientProvider client={queryClient}>
       <BrowserViewerPanel
         conversationId="conversation-1"
+        browserRunId={browserRunId}
         createdAt={createdAt}
         onClose={jest.fn()}
+        onStartBrowser={onStartBrowser}
+        onReplyToAssistant={onReplyToAssistant}
       />
     </QueryClientProvider>,
   );
@@ -44,13 +52,60 @@ describe('BrowserViewerPanel', () => {
     renderPanel(null);
 
     expect(await screen.findByTestId('browser-viewer-panel')).toBeInTheDocument();
-    expect(await screen.findByText('com_ui_browser_viewer_idle')).toBeInTheDocument();
+    expect(await screen.findByText('com_ui_browser_viewer_start_title')).toBeInTheDocument();
+    expect(screen.getByTestId('browser-viewer-start-url')).toBeInTheDocument();
     expect(screen.queryByTestId('browser-viewer-frame')).not.toBeInTheDocument();
+  });
+
+  it('keeps the reply field hidden until the Viewer reports a session-bound question', async () => {
+    renderPanel(null, undefined, undefined, 'browser-run-1');
+
+    expect(await screen.findByTestId('browser-control-status')).toHaveTextContent(
+      'com_ui_browser_viewer_control_waiting',
+    );
+    expect(screen.queryByTestId('browser-viewer-user-reply')).not.toBeInTheDocument();
+  });
+
+  it('starts a Browser task from the side panel through its supplied chat callback', async () => {
+    const onStartBrowser = jest.fn(() => true);
+    renderPanel(null, onStartBrowser);
+
+    fireEvent.change(await screen.findByTestId('browser-viewer-start-url'), {
+      target: { value: 'https://example.com/path' },
+    });
+    fireEvent.submit(screen.getByTestId('browser-viewer-start-url').closest('form')!);
+
+    expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/path');
+  });
+
+  it('keeps the panel open and shows an error when starting the Browser task fails', async () => {
+    const onStartBrowser = jest.fn(() => false);
+    renderPanel(null, onStartBrowser);
+
+    const input = await screen.findByTestId('browser-viewer-start-url');
+    fireEvent.change(input, { target: { value: 'https://example.com' } });
+    fireEvent.submit(input.closest('form')!);
+
+    expect(await screen.findByTestId('browser-viewer-panel')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_browser_viewer_send_error');
+  });
+
+  it('rejects browser URLs that contain credentials', async () => {
+    const onStartBrowser = jest.fn(() => true);
+    renderPanel(null, onStartBrowser);
+
+    const input = await screen.findByTestId('browser-viewer-start-url');
+    fireEvent.change(input, { target: { value: 'https://user:pass@example.com' } });
+    fireEvent.submit(input.closest('form')!);
+
+    expect(onStartBrowser).not.toHaveBeenCalled();
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_browser_viewer_invalid_url');
   });
 
   it('embeds the configured Viewer in the chat panel instead of opening a browser tab', async () => {
     const open = jest.spyOn(window, 'open');
-    renderPanel(1_800_000_000_000);
+    const onReplyToAssistant = jest.fn(() => true);
+    renderPanel(1_800_000_000_000, undefined, onReplyToAssistant, 'browser-run-1');
 
     const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
     const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
@@ -67,7 +122,12 @@ describe('BrowserViewerPanel', () => {
         }),
       );
     });
-    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(dataService.exchangeBrowserViewer).toHaveBeenCalledWith(
+        { browserRunId: 'browser-run-1', conversationId: 'conversation-1' },
+        expect.any(AbortSignal),
+      ),
+    );
     await waitFor(() =>
       expect(postMessage).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'leaf-browser-viewer:connect' }),
@@ -86,7 +146,100 @@ describe('BrowserViewerPanel', () => {
         }),
       );
     });
-    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.queryByText('com_ui_browser_viewer_connecting')).not.toBeInTheDocument(),
+    );
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:status',
+            status: 'needs_user',
+            message: 'What is your delivery address?',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          },
+        }),
+      );
+    });
+    expect(screen.getByTestId('browser-control-status')).toHaveTextContent(
+      'com_ui_browser_viewer_control_needs_user',
+    );
+    expect(screen.getByTestId('browser-viewer-user-question')).toHaveTextContent(
+      'What is your delivery address?',
+    );
+    expect(screen.getByTestId('browser-viewer-user-reply')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('browser-viewer-user-reply'), {
+      target: { value: '10 Main Street' },
+    });
+    fireEvent.submit(screen.getByTestId('browser-viewer-user-reply').closest('form')!);
+    expect(onReplyToAssistant).toHaveBeenCalledWith('10 Main Street');
+
+    act(() => {
+      screen.getByTestId('browser-takeover-button').click();
+    });
+    await waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith(
+        { type: 'leaf-browser-viewer:takeover', sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75' },
+        new URL(viewerUrl).origin,
+      ),
+    );
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:control-result',
+            action: 'takeover',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+            ok: true,
+          },
+        }),
+      );
+    });
+    expect(
+      await screen.findByRole('button', { name: 'com_ui_browser_viewer_return_control' }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('browser-control-status')).toHaveTextContent(
+      'com_ui_browser_viewer_control_human',
+    );
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:control-result',
+            action: 'return-control',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+            ok: false,
+          },
+        }),
+      );
+    });
+    expect(screen.getByTestId('browser-control-status')).toHaveTextContent(
+      'com_ui_browser_viewer_control_human',
+    );
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:control-result',
+            action: 'return-control',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+            ok: false,
+            errorCode: 'CONTROL_STATUS_UNAVAILABLE',
+          },
+        }),
+      );
+    });
+    expect(screen.getByTestId('browser-control-status')).toHaveTextContent(
+      'com_ui_browser_viewer_control_waiting',
+    );
   });
 
   it('does not exchange Viewer access for a message from the wrong origin or frame', async () => {
@@ -112,5 +265,36 @@ describe('BrowserViewerPanel', () => {
 
     expect(dataService.exchangeBrowserViewer).not.toHaveBeenCalled();
     expect(screen.getByTestId('browser-viewer-frame')).toBeInTheDocument();
+  });
+
+  it('starts the Viewer grant exchange when its ready message was missed', async () => {
+    renderPanel(1_800_000_000_000);
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
+
+    fireEvent.load(frame);
+
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'leaf-browser-viewer:connect' }),
+        new URL(viewerUrl).origin,
+      ),
+    );
+  });
+
+  it('keeps the existing GenerationJob Viewer path for Browser tool calls from ordinary chat', async () => {
+    const createdAt = 1_800_000_000_000;
+    renderPanel(createdAt, undefined, undefined, undefined);
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+
+    fireEvent.load(frame);
+
+    await waitFor(() =>
+      expect(dataService.exchangeBrowserViewer).toHaveBeenCalledWith(
+        { streamId: 'conversation-1', expectedCreatedAt: createdAt },
+        expect.any(AbortSignal),
+      ),
+    );
   });
 });

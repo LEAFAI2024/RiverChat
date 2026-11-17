@@ -1,4 +1,4 @@
-import { memo, useMemo, useEffect, useRef, useState } from 'react';
+import { memo, useMemo, useEffect, useRef, useState, useCallback } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useForm } from 'react-hook-form';
 import { useParams } from 'react-router-dom';
@@ -40,7 +40,7 @@ import { QueuedTurnPortalProvider } from './Steering/QueuedTurnPortal';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
 import ConversationStarters from './Input/ConversationStarters';
-import { browserViewerConversationAtom } from './browser/state';
+import { browserViewerConversationAtom, browserViewerStateAtom, browserWorkspaceOpenAtom } from './browser/state';
 import { InteractionHost } from '~/components/InteractionHost';
 import { pendingApprovalActionFamily } from './approval/state';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
@@ -142,9 +142,77 @@ function ChatView({
     { enabled: !!lifecycle && !!masterScope && !!user, staleTime: 30000, retry: false },
   );
   const openBrowserConversation = useAtomValue(browserViewerConversationAtom);
+  const browserViewerState = useAtomValue(browserViewerStateAtom);
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
+  const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
+  const setBrowserWorkspaceOpen = useSetAtom(browserWorkspaceOpenAtom);
+  const closeBrowserViewer = useCallback(() => {
+    setBrowserViewerConversation(null);
+    setBrowserWorkspaceOpen(false);
+  }, [setBrowserViewerConversation, setBrowserWorkspaceOpen]);
+  const browserMessageSender = useRef<((text: string, browserRunId?: string) => boolean) | null>(
+    null,
+  );
+  const registerBrowserMessageSender = useCallback(
+    (sender: ((text: string, browserRunId?: string) => boolean) | null) => {
+      browserMessageSender.current = sender;
+    },
+    [],
+  );
+  const sendBrowserMessage = useCallback(
+    (text: string, browserRunId?: string) =>
+      browserMessageSender.current?.(text, browserRunId) ?? false,
+    [],
+  );
+  const startBrowser = useCallback(
+    async (url: string) => {
+      const activeConversation = conversationId ?? Constants.NEW_CONVO;
+      let runId: string;
+      try {
+        const run = await dataService.beginBrowserRun({
+          ...(activeConversation !== Constants.NEW_CONVO && { conversationId: activeConversation }),
+        });
+        runId = run.runId;
+      } catch {
+        return false;
+      }
+      setBrowserViewerState({ conversationId: activeConversation, browserRunId: runId, hidden: false });
+      const accepted = sendBrowserMessage(
+        `Open ${url} with the Browser tool. Keep this task active in this chat, and ask me here if you need more information or need me to take an action.`,
+        runId,
+      );
+      if (!accepted) {
+        void dataService.closeBrowserRun(runId).catch(() => undefined);
+        setBrowserViewerState({ conversationId: activeConversation, hidden: false });
+      }
+      return accepted;
+    },
+    [conversationId, sendBrowserMessage, setBrowserViewerState],
+  );
   const browserViewerOpen =
     index === 0 && openBrowserConversation === (conversationId ?? Constants.NEW_CONVO);
+  useEffect(() => {
+    if (
+      index !== 0 ||
+      openBrowserConversation !== Constants.NEW_CONVO ||
+      !conversationId ||
+      conversationId === Constants.NEW_CONVO
+    ) {
+      return;
+    }
+    setBrowserViewerState({
+      conversationId,
+      browserRunId: browserViewerState?.browserRunId,
+      hidden: browserViewerState?.hidden,
+    });
+  }, [
+    browserViewerState?.browserRunId,
+    browserViewerState?.hidden,
+    conversationId,
+    index,
+    openBrowserConversation,
+    setBrowserViewerState,
+  ]);
   const browserCreatedAt = useAtomValue(activeGenerationCreatedAtByConvoId(conversationId ?? ''));
   useEffect(() => setIsComposerFocused(false), [conversationId]);
   const localize = useLocalize();
@@ -435,6 +503,12 @@ function ChatView({
                                       footerBelow={footerBelow}
                                       centerFormOnLanding={centerFormOnLanding}
                                       onComposerFocusChange={setIsComposerFocused}
+                                      onBrowserMessageSenderChange={registerBrowserMessageSender}
+                                      browserRunId={
+                                        browserViewerState?.conversationId === (conversationId ?? Constants.NEW_CONVO)
+                                          ? browserViewerState.browserRunId
+                                          : undefined
+                                      }
                                     />
                                   )}
                                   {/* The generic disclaimer and the policy links are the
@@ -453,7 +527,12 @@ function ChatView({
                                 <BrowserViewerPanel
                                   conversationId={conversationId ?? Constants.NEW_CONVO}
                                   createdAt={browserCreatedAt ?? null}
-                                  onClose={() => setBrowserViewerConversation(null)}
+                                  onClose={closeBrowserViewer}
+                                  onStartBrowser={startBrowser}
+                                  browserRunId={browserViewerState?.browserRunId}
+                                  onReplyToAssistant={(text) =>
+                                    sendBrowserMessage(text, browserViewerState?.browserRunId)
+                                  }
                                 />
                               )}
                             </div>

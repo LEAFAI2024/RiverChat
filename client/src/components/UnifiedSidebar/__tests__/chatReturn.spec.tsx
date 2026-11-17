@@ -42,6 +42,7 @@ jest.mock('~/data-provider/Leaf/hooks', () => ({
 jest.mock('~/hooks/Conversations/useNavigateToConvo', () => ({
   __esModule: true,
   default: () => ({ navigateToConvo: jest.fn() }),
+  supersedeNavigation: jest.fn(),
 }));
 jest.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({}) }));
 jest.mock('librechat-data-provider', () => ({

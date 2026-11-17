@@ -505,6 +505,7 @@ export function buildTurn({
     clientRequestId,
     recoverySteerId: overrideRecoverySteerId,
     expectedPredecessorCreatedAt: overrideExpectedPredecessorCreatedAt,
+    browserRunId: options.browserRunId,
     queuedMessageOrigin: overrideQueuedMessageOrigin,
   };
 
