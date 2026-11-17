@@ -18,6 +18,7 @@ function createPlugin(
   captureAfterInit = true,
 ) {
   const messages: Array<Record<string, unknown>> = [];
+  let currentSelection = selection;
   const commandResults: unknown[] = [];
   let holdCallbacks = false;
   const heldCallbacks: Array<() => void> = [];
@@ -65,7 +66,7 @@ function createPlugin(
       if (method === 'GetSelectedText' && readSelection) {
         readSelection(callback);
       } else {
-        callback(method === 'GetSelectedText' ? selection : (fileHtml ?? ''));
+        callback(method === 'GetSelectedText' ? currentSelection : (fileHtml ?? ''));
       }
     },
     callCommand(
@@ -197,6 +198,9 @@ function createPlugin(
     moveSelection() {
       selectionChanged?.();
     },
+    setSelectedText(value: string) {
+      currentSelection = value;
+    },
     fireEditorEvent(event: string) {
       const callback = editorEvents.get(event);
       if (!callback) throw new Error(`Editor event not registered: ${event}`);
@@ -261,6 +265,33 @@ describe('ONLYOFFICE editor plugin document context', () => {
 
     const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
     expect(selection?.selection).toMatchObject({ selectedText: 'Selected paragraph' });
+  });
+
+  it('recaptures the final Word selection when the user releases the mouse', async () => {
+    const instance = createPlugin('LEAF Sma', undefined, undefined, undefined, true, 'word');
+    const finalSelection =
+      'LEAF Smart Community is an AI-driven Property Management and Visitor Management platform designed to support digital transformation.';
+
+    await instance.capture();
+    const initialSelection = instance.messages.find(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    );
+    expect(initialSelection?.selection).toMatchObject({ selectedText: 'LEAF Sma' });
+
+    instance.setSelectedText('LEAF Smart Community');
+    instance.moveSelection();
+    await instance.capture();
+
+    instance.setSelectedText(finalSelection);
+    instance.fireEditorEvent('onExternalMouseUp');
+    await instance.capture();
+
+    const selections = instance.messages.filter(
+      (message) => message.type === 'LEAF_OFFICE_SELECTION',
+    );
+    const selection = selections[selections.length - 1];
+    expect(selection?.selection).toMatchObject({ selectedText: finalSelection });
+    expect(selection?.context).toContain(finalSelection);
   });
 
   it('attaches the cell values and formulas for a 70-cell selection', async () => {
