@@ -95,11 +95,13 @@ export default function ToolCallInfo({
   output,
   toolName,
   nativeTool = false,
+  toolCallId,
 }: {
   input: string;
   output?: string | null;
   toolName?: string;
   nativeTool?: boolean;
+  toolCallId?: string;
 }) {
   const localize = useLocalize();
   const [showParams, setShowParams] = useState(false);
@@ -108,7 +110,7 @@ export default function ToolCallInfo({
   const hasParams = useMemo(() => hasToolParams(input), [input]);
 
   if (nativeTool && toolName === 'leaf_company_whatsapp_send') {
-    return <WhatsAppReceipt output={output} args={input} />;
+    return <WhatsAppReceipt output={output} args={input} toolCallId={toolCallId} />;
   }
   if (
     nativeTool &&

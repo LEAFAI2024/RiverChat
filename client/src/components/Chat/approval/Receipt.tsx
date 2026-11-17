@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import { Button } from '@librechat/client';
-import { parseWhatsAppOutboundResult } from 'librechat-data-provider';
+import {
+  parseWhatsAppOutboundResult,
+  serializeWhatsAppOutboundPresentation,
+} from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { formatDisplayDateTime } from '~/utils/date';
@@ -57,7 +60,7 @@ export default function WhatsAppReceipt({
   const canShowDraft =
     !readOnly &&
     result?.status === 'sent' &&
-    result.approvalStatus === 'approved' &&
+    (result.approvalStatus === 'approved' || result.approvalStatus === 'not_required') &&
     (result.contentOrigin === 'ai_draft' || editedDraft) &&
     typeof result.actionId === 'string' &&
     typeof toolCallId === 'string' &&
@@ -118,6 +121,7 @@ export default function WhatsAppReceipt({
           toolCallId={toolCallId as string}
           args={args}
           text={finalText as string}
+          description={serializeWhatsAppOutboundPresentation(outbound)}
           onClose={() => setSnapshotOpen(false)}
         />
       )}

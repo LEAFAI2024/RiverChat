@@ -10,6 +10,10 @@ const safeCode = z
 const assessmentSchema = z.strictObject({
   decision: z.enum(['auto_execute', 'requires_approval', 'blocked', 'unscorable']),
   reasonCode: safeCode,
+  scopeTypes: z
+    .array(z.enum(['group', 'role', 'project']))
+    .max(3)
+    .optional(),
   score: z.number().int().nonnegative().safe().optional(),
   threshold: z.number().int().nonnegative().safe().optional(),
 });
@@ -88,11 +92,15 @@ export async function presentOutboundResult<Context>(input: {
       | 'OUTBOUND_FAILURE_CODE_INVALID',
   ) => void;
 }): Promise<OutboundPresentation> {
+  const scopeTypes = input.assessment
+    ? [...new Set(input.assessment.policyVersions.map(({ scopeType }) => scopeType))]
+    : [];
   const parsedAssessment =
     input.assessment &&
     assessmentSchema.safeParse({
       decision: input.assessment.decision,
       reasonCode: input.assessment.reasonCode,
+      ...(scopeTypes.length > 0 ? { scopeTypes } : {}),
       ...(input.assessment.score === undefined ? {} : { score: input.assessment.score }),
       ...(input.assessment.threshold === undefined
         ? {}

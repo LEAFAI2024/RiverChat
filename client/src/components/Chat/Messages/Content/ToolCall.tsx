@@ -501,6 +501,7 @@ export default function ToolCall({
                 output={output}
                 toolName={function_name}
                 nativeTool={!isMCPToolCall && !isActionCall}
+                toolCallId={toolCallId}
               />
             </div>
           )}

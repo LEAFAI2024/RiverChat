@@ -6,7 +6,7 @@ const assessment: CrsAssessment = {
   reasonCode: 'CRS_MANDATORY_APPROVAL',
   score: 7,
   threshold: 7,
-  policyVersions: [],
+  policyVersions: [{ scopeType: 'project', scopeId: 'project-internal-id', version: 1 }],
 };
 const setup = () => ({
   context: 'owner',
@@ -36,6 +36,7 @@ it('presents real server assessment and authorized draft reference', async () =>
     assessment: {
       decision: 'requires_approval',
       reasonCode: 'CRS_MANDATORY_APPROVAL',
+      scopeTypes: ['project'],
       score: 7,
       threshold: 7,
     },

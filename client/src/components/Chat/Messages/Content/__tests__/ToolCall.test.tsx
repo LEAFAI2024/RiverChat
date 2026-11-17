@@ -567,7 +567,7 @@ describe('ToolCall', () => {
     });
 
     it('should pass input and output props to ToolCallInfo', () => {
-      renderWithRecoil(<ToolCall {...mockProps} />);
+      renderWithRecoil(<ToolCall {...mockProps} toolCallId="call-42" />);
       fireEvent.click(screen.getByTestId('progress-text'));
 
       const toolCallInfo = screen.getByTestId('tool-call-info');
@@ -575,6 +575,7 @@ describe('ToolCall', () => {
 
       expect(props.input).toBe('{"test": "input"}');
       expect(props.output).toBe('Test output');
+      expect(props.toolCallId).toBe('call-42');
     });
   });
 

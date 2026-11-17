@@ -91,13 +91,10 @@ test('shows the real CRS decision and does not invent a WhatsApp conversation li
     />,
   );
 
-  expect(screen.getByText('CRS assessment')).toBeVisible();
-  expect(screen.getByText('Score: 6')).toBeVisible();
-  expect(screen.getByText('Human review threshold: 10')).toBeVisible();
+  expect(screen.getByText('CRS · Scope unavailable · 6 / 10 · Auto')).toBeVisible();
   expect(
-    screen.getByText('Automatic sending is allowed by the saved Project policy.'),
-  ).toBeVisible();
-  expect(screen.getByText('No authorized WhatsApp conversation link is available.')).toBeVisible();
+    screen.queryByText('No authorized WhatsApp conversation link is available.'),
+  ).not.toBeInTheDocument();
   expect(
     screen.queryByRole('link', { name: 'Open WhatsApp conversation' }),
   ).not.toBeInTheDocument();
@@ -134,9 +131,10 @@ test.each(['sent', 'uncertain'] as const)(
 
     const conversation = screen.getByRole('link', { name: 'Open WhatsApp conversation' });
     expect(conversation).toHaveAttribute('href', chatPath);
-    expect(screen.getByText('Score: 18')).toBeVisible();
-    expect(screen.getByText('Human review threshold: 16')).toBeVisible();
-    expect(screen.getByText('The score exceeds the saved review threshold.')).toBeVisible();
+    expect(screen.getByText('CRS · Scope unavailable · 18 / 16 · Review')).toBeVisible();
+    expect(
+      screen.queryByText('The score exceeds the saved review threshold.'),
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Open WhatsApp message' })).not.toBeInTheDocument();
   },
 );
@@ -284,6 +282,7 @@ test('sent WhatsApp history opens the exact approved draft with concise CRS stat
               assessment: {
                 decision: 'auto_execute',
                 reasonCode: 'CRS_BELOW_THRESHOLD',
+                scopeTypes: ['project'],
                 score: 1,
                 threshold: 16,
               },
@@ -299,15 +298,56 @@ test('sent WhatsApp history opens the exact approved draft with concise CRS stat
     'href',
     '/c/account-1/chat-1',
   );
-  expect(screen.getByText('CRS assessment')).toBeVisible();
-  expect(screen.getByText('Score: 1')).toBeVisible();
-  expect(screen.getByText('Human review threshold: 16')).toBeVisible();
+  expect(screen.getByText('CRS · Project · 1 / 16 · Auto')).toBeVisible();
 
   fireEvent.click(screen.getByRole('button', { name: 'View WhatsApp draft' }));
   const panel = screen.getByRole('dialog', { name: 'WhatsApp draft' });
   expect(panel).toBeVisible();
   expect(panel).toHaveTextContent('Exact edited final wording');
   expect(panel).not.toHaveTextContent('Draft');
+});
+
+test('sent WhatsApp history opens the exact automatically sent draft', () => {
+  mockUseActualTranslations = true;
+  render(
+    <MemoryRouter>
+      <InteractionHost>
+        <WhatsAppReceipt
+          toolCallId="call-auto"
+          args={{ accountId: 'account-1', chatId: '60123456789@s.whatsapp.net', text: 'Draft' }}
+          output={JSON.stringify({
+            status: 'sent',
+            approvalStatus: 'not_required',
+            contentOrigin: 'ai_draft',
+            actionId: 'action-auto',
+            accountId: 'account-1',
+            chatId: '60123456789@s.whatsapp.net',
+            finalText: 'Draft',
+            outbound: {
+              status: 'sent',
+              scoreAvailability: 'available',
+              thresholdAvailability: 'available',
+              linkAvailability: 'unavailable',
+              assessment: {
+                decision: 'auto_execute',
+                reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED',
+                scopeTypes: ['project'],
+                score: 5,
+                threshold: 16,
+              },
+            },
+          })}
+        />
+      </InteractionHost>
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'View WhatsApp draft' }));
+  const panel = screen.getByRole('dialog', { name: 'WhatsApp draft' });
+  expect(panel).toBeVisible();
+  expect(panel).toHaveTextContent('Draft');
+  expect(panel).toHaveTextContent('CRS · Project · 5 / 16 · Auto');
+  expect(screen.queryByText('You approved this message.')).not.toBeInTheDocument();
 });
 
 test('does not offer a sent draft when the original call identity differs', () => {

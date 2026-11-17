@@ -4,6 +4,7 @@ import { Button, Checkbox, Textarea } from '@librechat/client';
 import { dataService, DynamicQueryKeys } from 'librechat-data-provider';
 import { parseWhatsAppOutboundPresentation } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import {
   whatsappDraft,
   whatsappRecipient,

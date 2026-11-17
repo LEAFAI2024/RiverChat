@@ -7,28 +7,16 @@ const decisionKeys: Record<
   NonNullable<WhatsAppOutboundPresentation['assessment']>['decision'],
   TranslationKeys
 > = {
-  auto_execute: 'com_ui_whatsapp_crs_decision_auto',
-  requires_approval: 'com_ui_whatsapp_crs_decision_review',
-  blocked: 'com_ui_whatsapp_crs_decision_blocked',
-  unscorable: 'com_ui_whatsapp_crs_decision_unscorable',
+  auto_execute: 'com_ui_whatsapp_crs_decision_auto_short',
+  requires_approval: 'com_ui_whatsapp_crs_decision_review_short',
+  blocked: 'com_ui_whatsapp_crs_decision_blocked_short',
+  unscorable: 'com_ui_whatsapp_crs_decision_unscorable_short',
 };
 
-const reasonKeys: Record<string, TranslationKeys> = {
-  CRS_POLICY_REQUIRED: 'com_ui_whatsapp_crs_reason_policy',
-  CRS_POLICY_LOOKUP_FAILED: 'com_ui_whatsapp_crs_reason_policy_unavailable',
-  CRS_POLICY_INVALID: 'com_ui_whatsapp_crs_reason_policy_unavailable',
-  CRS_SCORE_REQUIRED: 'com_ui_whatsapp_crs_reason_score',
-  CRS_SCORE_UNAVAILABLE: 'com_ui_whatsapp_crs_reason_score',
-  CRS_SCORE_INVALID: 'com_ui_whatsapp_crs_reason_score',
-  CRS_FACTORS_INVALID: 'com_ui_whatsapp_crs_reason_score',
-  CRS_SCORE_OVERFLOW: 'com_ui_whatsapp_crs_reason_score',
-  CRS_SCOPE_INVALID: 'com_ui_whatsapp_crs_reason_policy',
-  CRS_MANDATORY_APPROVAL: 'com_ui_whatsapp_crs_reason_approval',
-  CRS_FINANCIAL_APPROVAL_REQUIRED: 'com_ui_whatsapp_crs_reason_financial',
-  CRS_SCORE_ABOVE_THRESHOLD: 'com_ui_whatsapp_crs_reason_threshold',
-  CRS_USER_REVIEW_SELECTED: 'com_ui_whatsapp_crs_reason_user_review',
-  CRS_AUTOMATION_DISABLED: 'com_ui_whatsapp_crs_reason_disabled',
-  CRS_AUTO_EXECUTION_ALLOWED: 'com_ui_whatsapp_crs_reason_allowed',
+const scopeKeys: Record<'group' | 'role' | 'project', TranslationKeys> = {
+  group: 'com_ui_whatsapp_crs_scope_group',
+  role: 'com_ui_whatsapp_crs_scope_role',
+  project: 'com_ui_whatsapp_crs_scope_project',
 };
 
 export default function WhatsAppCrsStatus({
@@ -38,51 +26,49 @@ export default function WhatsAppCrsStatus({
 }) {
   const localize = useLocalize();
   const assessment = presentation.assessment;
-  const reasonKey = assessment
-    ? (reasonKeys[assessment.reasonCode] ?? 'com_ui_whatsapp_crs_reason_other')
-    : 'com_ui_whatsapp_crs_reason_other';
-  const actualLink =
-    presentation.status === 'awaiting_approval'
-      ? presentation.draftLink
-      : presentation.status === 'sent'
-        ? presentation.sentLink
-        : presentation.status === 'uncertain'
-          ? presentation.uncertainLink
-          : undefined;
-  const linkLabel = 'com_ui_whatsapp_crs_open_conversation';
+  const scopeTypes = [...new Set(assessment?.scopeTypes ?? [])];
+  const scope =
+    scopeTypes.length > 0
+      ? scopeTypes.map((scopeType) => localize(scopeKeys[scopeType])).join(' / ')
+      : localize('com_ui_whatsapp_crs_scope_unavailable');
+  const score =
+    presentation.scoreAvailability === 'available' && typeof assessment?.score === 'number'
+      ? String(assessment.score)
+      : localize('com_ui_whatsapp_crs_score_unavailable_short');
+  const threshold =
+    presentation.thresholdAvailability === 'available' && typeof assessment?.threshold === 'number'
+      ? String(assessment.threshold)
+      : localize('com_ui_whatsapp_crs_threshold_unavailable_short');
+  const decision = localize(
+    assessment
+      ? decisionKeys[assessment.decision]
+      : 'com_ui_whatsapp_crs_decision_unscorable_short',
+  );
+  let actualLink: string | undefined;
+  switch (presentation.status) {
+    case 'awaiting_approval':
+      actualLink = presentation.draftLink;
+      break;
+    case 'sent':
+      actualLink = presentation.sentLink;
+      break;
+    case 'uncertain':
+      actualLink = presentation.uncertainLink;
+      break;
+  }
 
   return (
-    <div className="text-text-secondary space-y-1 text-xs" role="status">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="text-text-primary font-medium">
-          {localize('com_ui_whatsapp_crs_title')}
-        </span>
-        <span>
-          {presentation.scoreAvailability === 'available' && typeof assessment?.score === 'number'
-            ? localize('com_ui_whatsapp_crs_score', { score: assessment.score })
-            : localize('com_ui_whatsapp_crs_score_unavailable')}
-        </span>
-        <span>
-          {presentation.thresholdAvailability === 'available' &&
-          typeof assessment?.threshold === 'number'
-            ? localize('com_ui_whatsapp_crs_threshold', { threshold: assessment.threshold })
-            : localize('com_ui_whatsapp_crs_threshold_unavailable')}
-        </span>
-      </div>
-      <p>
-        {localize(
-          assessment
-            ? decisionKeys[assessment.decision]
-            : 'com_ui_whatsapp_crs_decision_unscorable',
-        )}
-      </p>
-      <p>{localize(reasonKey)}</p>
-      {actualLink ? (
+    <div
+      className="text-text-secondary flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+      role="status"
+    >
+      <span className="text-text-primary font-medium">
+        {localize('com_ui_whatsapp_crs_summary', { scope, score, threshold, decision })}
+      </span>
+      {actualLink && (
         <Link className="text-text-primary underline" to={actualLink}>
-          {localize(linkLabel)}
+          {localize('com_ui_whatsapp_crs_open_conversation')}
         </Link>
-      ) : (
-        <p className="text-text-secondary">{localize('com_ui_whatsapp_crs_link_unavailable')}</p>
       )}
     </div>
   );

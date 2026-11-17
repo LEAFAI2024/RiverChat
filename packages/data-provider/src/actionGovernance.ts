@@ -235,6 +235,7 @@ const outboundAssessmentSchema = z
       .min(1)
       .max(128)
       .regex(/^[A-Z][A-Z0-9_]*$/),
+    scopeTypes: z.array(actionPolicyScopeTypeSchema).max(3).optional(),
     score: z.number().int().nonnegative().safe().optional(),
     threshold: z.number().int().nonnegative().safe().optional(),
   })
