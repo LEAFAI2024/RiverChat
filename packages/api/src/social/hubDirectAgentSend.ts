@@ -6,8 +6,9 @@ import { getHubOidcKey } from './oidc';
 
 type Fetch = (url: URL, init: RequestInit) => Promise<Response>;
 
-/** Sends one message as a live ownerless Agent execution. The host must resolve the run ID
- * from a persisted, successful model result and recheck current sender/recipient authority. */
+/** Sends one message as a live ownerless Agent execution. The host must bind the Hub execution ID
+ * to a server-validated Master tool-call invocation and recheck current sender/recipient authority.
+ * The ID identifies this send action; it does not prove a persisted model run completed. */
 export function createHubDirectAgentSender(input: {
   baseUrl: string;
   tenantId: string;
