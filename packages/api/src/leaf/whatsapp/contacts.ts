@@ -284,6 +284,7 @@ export function readWhatsAppContactsSource(
     database.function('contact_name_matches', { deterministic: true }, (value) =>
       typeof value === 'string' &&
       !technicalName.test(value.trim()) &&
+      value.trim().length > 0 &&
       value.toLowerCase().includes(needle)
         ? 1
         : 0,
@@ -293,8 +294,18 @@ export function readWhatsAppContactsSource(
         ? 1
         : 0,
     );
+    database.function('contact_jid_phone_matches', { deterministic: true }, (value) => {
+      const match = typeof value === 'string' ? /^(\d+)@s\.whatsapp\.net$/.exec(value) : null;
+      return digits.length > 0 && match?.[1].includes(digits) ? 1 : 0;
+    });
     const searchable = [...namePriority.filter((key) => key !== 'alias').map((key) => `c.${key}`)];
     if (projection.join) searchable.push('a.alias');
+    database.function('contact_has_human_name', { deterministic: true }, (value) =>
+      typeof value === 'string' && value.trim().length > 0 && !technicalName.test(value.trim())
+        ? 1
+        : 0,
+    );
+    const hasHumanName = searchable.map((field) => `contact_has_human_name(${field})`).join(' OR ');
     const rows = database
       .prepare(
         `SELECT c.jid,c.phone,c.updated_at,${projection.names},${projection.aliasTimestamp},
@@ -303,10 +314,12 @@ export function readWhatsAppContactsSource(
       WHERE (c.jid LIKE '%@s.whatsapp.net' OR (c.jid LIKE '%@lid'
         AND length(substr(c.jid,1,length(c.jid)-4))>0
         AND substr(c.jid,1,length(c.jid)-4) NOT GLOB '*[^0-9]*'))
+        AND (${hasHumanName} OR c.jid LIKE '%@s.whatsapp.net')
         AND (? IS NULL OR c.jid COLLATE BINARY > ?)
         AND (? = '' OR ${searchable.map((field) => `contact_name_matches(${field})`).join(' OR ')}
           OR (c.jid LIKE '%@s.whatsapp.net' AND (contact_matches(c.jid)
-            OR contact_matches(c.phone) OR contact_phone_matches(c.phone)))
+            OR contact_matches(c.phone) OR contact_phone_matches(c.phone)
+            OR contact_jid_phone_matches(c.jid)))
           OR (c.jid LIKE '%@lid' AND lower(c.jid)=lower(?)))
       ORDER BY c.jid COLLATE BINARY LIMIT 101`,
       )

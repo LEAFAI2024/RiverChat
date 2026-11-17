@@ -2,11 +2,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import { apiBaseUrl, request } from 'librechat-data-provider';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import type {
   WhatsAppContact,
   WhatsAppContactsPage,
 } from '../../../../packages/data-provider/src/contacts';
-import type { QueryClient } from '@tanstack/react-query';
 import { isLeafSessionCurrent, subscribeLeafSession } from './session';
 import { useWhatsAppSession } from './whatsapp';
 
@@ -72,6 +72,13 @@ export function contactHumanName(
     }
   }
   return {};
+}
+
+/** The phone-number JID is the source evidence when WhatsApp has no saved phone field. */
+export function contactPhoneLabel(contact: WhatsAppContact): string | undefined {
+  if (contact.phone) return contact.phone;
+  const match = /^(\d+)@s\.whatsapp\.net$/.exec(contact.id);
+  return match ? `+${match[1]}` : undefined;
 }
 
 export function validateContactsPage(

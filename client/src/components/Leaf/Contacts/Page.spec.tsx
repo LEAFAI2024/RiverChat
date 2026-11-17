@@ -450,42 +450,30 @@ test.each([
     displayName: undefined,
     nameSource: undefined,
   },
-  {
-    ...contact,
-    id: '1098765432@lid',
-    names: { full_name: '1098765432@lid' },
-    displayName: undefined,
-    nameSource: undefined,
-    phone: undefined,
+])(
+  'phone-addressed contacts use their source number instead of a missing-name label %#',
+  async (value) => {
+    serve({ ...page, items: [value] });
+    mount();
+    const list = await screen.findByRole('list');
+    const expected = value.phone ?? `+${value.id.split('@')[0]}`;
+    const row = await within(list).findByRole('button', {
+      name: new RegExp(expected.replace('+', '\\+')),
+    });
+    expect(row).not.toHaveTextContent(value.id);
+    fireEvent.click(row);
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(expected);
+    expect(
+      within(screen.getByRole('region', { name: expected })).getAllByText(expected),
+    ).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Open WhatsApp' }));
+    expect(
+      new URL(screen.getByTestId('location').textContent!, 'https://local.test').searchParams.get(
+        'chatId',
+      ),
+    ).toBe(value.id);
   },
-  {
-    ...contact,
-    id: '1098765432@lid',
-    names: {},
-    displayName: undefined,
-    nameSource: undefined,
-    phone: undefined,
-  },
-])('telephone-only and nameless LID rows never use technical JID as the name %#', async (value) => {
-  serve({ ...page, items: [value] });
-  mount();
-  const list = await screen.findByRole('list');
-  const expected = value.phone ?? 'Name not available';
-  const row = await within(list).findByRole('button', {
-    name: new RegExp(expected.replace('+', '\\+')),
-  });
-  expect(row).not.toHaveTextContent(value.id);
-  fireEvent.click(row);
-  expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(expected);
-  if (value.phone === undefined)
-    expect(screen.getByText('Phone number not available')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Open WhatsApp' }));
-  expect(
-    new URL(screen.getByTestId('location').textContent!, 'https://local.test').searchParams.get(
-      'chatId',
-    ),
-  ).toBe(value.id);
-});
+);
 
 test('JID-valued raw alias remains as provenance and the next actual human name identifies the contact', async () => {
   serve({

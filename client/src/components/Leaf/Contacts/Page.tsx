@@ -17,6 +17,7 @@ import type { ReactNode } from 'react';
 import type { WhatsAppContact } from '../../../../../packages/data-provider/src/contacts';
 import {
   contactHumanName,
+  contactPhoneLabel,
   useWhatsAppContacts,
   whatsappContactPath,
 } from '~/data-provider/Leaf/contacts';
@@ -76,7 +77,7 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
   const selected = items?.find((contact) => contact.id === selectedId);
   const title = (contact: WhatsAppContact) =>
     contactHumanName(contact).displayName ??
-    contact.phone ??
+    contactPhoneLabel(contact) ??
     localize('com_ui_contacts_name_unavailable');
   const searching =
     contacts.isSearchPending ||
@@ -156,9 +157,9 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
                   <UserRound aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
                   <span className="min-w-0 flex-1">
                     <span className="block break-words">{title(contact)}</span>
-                    {contact.displayName && contact.phone && (
+                    {contact.displayName && contactPhoneLabel(contact) && (
                       <span className="text-text-secondary block text-xs font-normal break-words">
-                        {contact.phone}
+                        {contactPhoneLabel(contact)}
                       </span>
                     )}
                     <span className="text-text-secondary block text-xs font-normal">

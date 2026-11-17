@@ -5,8 +5,8 @@ import type {
   ContactNameSource,
   WhatsAppContact,
 } from '../../../../../packages/data-provider/src/contacts';
+import { contactHumanName, contactPhoneLabel } from '~/data-provider/Leaf/contacts';
 import { useContactReferences } from '~/data-provider/Leaf/contactReferences';
-import { contactHumanName } from '~/data-provider/Leaf/contacts';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -48,7 +48,7 @@ export default function Detail({
         id="contacts-detail-title"
         ref={heading}
         tabIndex={-1}
-        className="break-words text-xl font-semibold"
+        className="text-xl font-semibold break-words"
       >
         {title}
       </h2>
@@ -56,14 +56,14 @@ export default function Detail({
         <MessageCircle aria-hidden="true" className="size-4" />
         {localize('com_ui_contacts_open_whatsapp')}
       </Button>
-      <dl className="space-y-4 break-words text-sm">
+      <dl className="space-y-4 text-sm break-words">
         <div>
           <dt className="text-text-secondary">{localize('com_ui_contacts_source')}</dt>
           <dd>{localize('com_ui_contacts_source_whatsapp')}</dd>
         </div>
         <div>
           <dt className="text-text-secondary">{localize('com_ui_contacts_phone')}</dt>
-          <dd>{contact.phone ?? localize('com_ui_contacts_phone_unavailable')}</dd>
+          <dd>{contactPhoneLabel(contact) ?? localize('com_ui_contacts_phone_unavailable')}</dd>
         </div>
         <div>
           <dt className="text-text-secondary">{localize('com_ui_contacts_updated')}</dt>
@@ -134,7 +134,7 @@ export default function Detail({
                 <summary className="text-text-secondary cursor-pointer">
                   {localize('com_ui_contacts_recorded_source_reference')}
                 </summary>
-                <dl className="text-text-secondary space-y-2 break-all pt-2 text-xs">
+                <dl className="text-text-secondary space-y-2 pt-2 text-xs break-all">
                   <div>
                     <dt>{localize('com_ui_contacts_interactions_message_id')}</dt>
                     <dd>{item.messageId}</dd>
@@ -169,7 +169,7 @@ export default function Detail({
         <summary className="text-text-secondary cursor-pointer font-semibold">
           {localize('com_ui_contacts_source_details')}
         </summary>
-        <dl className="space-y-3 break-words text-sm">
+        <dl className="space-y-3 text-sm break-words">
           <div>
             <dt className="text-text-secondary">{localize('com_ui_contacts_identifier')}</dt>
             <dd className="break-all">{contact.id}</dd>
@@ -190,7 +190,7 @@ export default function Detail({
             {localize('com_ui_contacts_name_unavailable')}
           </p>
         ) : (
-          <dl className="space-y-3 break-words text-sm">
+          <dl className="space-y-3 text-sm break-words">
             {(Object.keys(nameLabels) as ContactNameSource[]).map((source) => {
               const value = contact.names[source];
               if (value === undefined) return null;
