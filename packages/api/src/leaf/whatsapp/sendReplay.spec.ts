@@ -148,6 +148,8 @@ test('does not mark a lost database commit acknowledgement as safe to retry', as
   const query = jest.fn(async (sql: string) => {
     if (sql === 'COMMIT') throw new Error('commit acknowledgement lost');
     if (sql.includes('SELECT * FROM leaf_whatsapp.manual_sends')) return { rows: [], rowCount: 0 };
+    if (sql.includes('SELECT source_account_ref FROM leaf_whatsapp.accounts'))
+      return { rows: [{ source_account_ref: binding.storePath }], rowCount: 1 };
     if (sql.includes('SELECT c.chat_id FROM leaf_whatsapp.chats'))
       return { rows: [{ chat_id: chatId }], rowCount: 1 };
     if (sql.includes('INSERT INTO leaf_whatsapp.manual_sends'))
