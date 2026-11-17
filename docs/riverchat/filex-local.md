@@ -22,6 +22,25 @@ different endpoint, resolve the allocation and update both configurations togeth
 Verify the existing state and content mounts with E. Preserve the existing FileX
 secret, tenant records, user IDs, roles, ACLs and storage configuration.
 
+Read-only inspection on 2026-11-18 confirmed the API still has dynamic `.2` and FileX
+has fixed `.3`. FileX is running with local authentication. Its image command is
+`serve`, restart policy `no`, and port 5212 is published only to
+`127.0.0.1:33120`. It has no Compose configuration-file label. Recover its complete
+launch definition before recreating it; an API override cannot configure this
+standalone container.
+
+| Existing source | Container destination |
+| --- | --- |
+| `D:\LIN_RD\LEAF\LibreChat\data\filex\state` | `/data` |
+| `D:\LIN_RD\LEAF\LibreChat\data\filex\company-files` | `/srv/company-files` |
+| `D:\LIN_RD\LEAF\LibreChat\data\filex\legacy-poc-files` | `/srv/files` |
+
+All three are writable bind mounts. Hillcrest storage 4 is enabled, writable and
+RBAC-enabled; its stored local path is `/srv/company-files/764`. Its tenant has
+realm `leaf-group-764`, no own host, and enabled sign-in. No auth instance is registered.
+These observations support the configuration proposal; final peer reservation and
+authentication activation remain outstanding.
+
 ## RiverChat application configuration
 
 Replace the candidate's entire `filex` section with the following single resource.
@@ -98,6 +117,36 @@ email, assigned root and content type. Browser Authorization, cookies, identity 
 roles headers are not forwarded. The header proxy must receive no roles/group claim,
 so FileX retains its existing account role and group ACL decisions. No account receives
 a special upload credential.
+
+## Role and membership changes
+
+The approved integration synchronizes **basic login eligibility**. It does not
+synchronize RiverChat roles into FileX document ACLs.
+
+| Change | RiverChat behavior | FileX state |
+| --- | --- | --- |
+| User gains eligible role, project membership and enabled service | Successful Leaf login starts identity recognition/provisioning; opening FileX rechecks admission | Existing user is reused by verified email, or a new ordinary user is created in the designated realm |
+| Role loses USE/READ | Subsequent proxy authorization rejects access | Existing role, groups and folder grants remain |
+| Project membership is revoked | Current Leaf group access is checked by the proxy and rejects the next request | Existing FileX account and ACL rows remain |
+| Project FileX service is disabled | Proxy admission rejects access | Stored documents and ACL rows remain |
+| FileX destination ACL changes | FileX decides the next folder query/write | FileX remains the source of document permissions |
+
+The identity synchronizer calls `/api/auth/me`; it has no FileX ACL mutation call.
+The access wrapper rechecks admission before returning results and before upstream
+mutating requests. Role authorization reads the role's permissions, while the native
+request user supplies its role name. Role reassignment must invalidate the native
+auth-user cache through the owning role/user mutation path; verify this with the
+real account in acceptance. The isolated membership test injects the admission result
+and cannot establish the live Leaf or native auth-cache update behavior.
+
+A newly created identity has its FileX starting role and existing tenant policy.
+It receives no explicit folder grant from RiverChat. JIT creation alone does not
+prove that the identity can read or upload a document.
+
+If the intended contract later includes copying or revoking FileX ACLs, it requires
+a separately defined ownership rule and implementation covering grants, revoke,
+failed synchronization and retry. This candidate implements the approved basic-login
+contract. Direct FileX sessions also require their own admission policy as described below.
 
 Retaining `local` supports the existing administration login. Existing direct FileX
 password sessions have their own admission path. RiverChat revocation immediately
