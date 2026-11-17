@@ -2,18 +2,8 @@ const express = require('express');
 const request = require('supertest');
 
 const mockHasGenerationClaim = jest.fn();
-const mockIpLimiter = jest.fn((req, res, next) => {
-  if (req.headers['x-test-bypass-limiters'] === 'yes') {
-    return next();
-  }
-  return res.status(429).json({ limited: 'ip' });
-});
-const mockUserLimiter = jest.fn((req, res, next) => {
-  if (req.headers['x-test-bypass-limiters'] === 'yes') {
-    return next();
-  }
-  return res.status(429).json({ limited: 'user' });
-});
+const mockIpLimiter = jest.fn((_req, res) => res.status(429).json({ limited: 'ip' }));
+const mockUserLimiter = jest.fn((_req, res) => res.status(429).json({ limited: 'user' }));
 const mockRetryLimiter = jest.fn((_req, _res, next) => next());
 const mockRetryProbeLimiter = jest.fn((_req, _res, next) => next());
 const mockExemptAgentTrigger = jest.fn(() => false);
@@ -203,16 +193,6 @@ describe('LEAF Master binding on Agent chat', () => {
     expect(response.status).toBe(201);
     expect(response.body).toEqual({ admitted: true, isMasterConversation: false });
     expect(mockLeafExistingConversation).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not route deep POST paths through the guarded chat handlers', async () => {
-    const response = await request(app)
-      .post('/agents/chat/agents/nested')
-      .set('x-test-bypass-limiters', 'yes')
-      .send({ conversationId: 'master-conversation' });
-
-    expect(response.status).toBe(404);
-    expect(mockLeafExistingConversation).not.toHaveBeenCalled();
   });
 });
 

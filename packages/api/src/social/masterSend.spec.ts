@@ -140,10 +140,10 @@ it('keeps the claim ambiguous when the send failure cannot be recorded as not se
   await expect(d.dispatch(selection)).resolves.toEqual({ status: 'unknown_delivery' });
 });
 
-it('validates the transport request before claiming a delivery', async () => {
+it('rejects an oversized transport request before claiming a delivery', async () => {
   const d = setup();
   d.loadAuthorizedEvidence.mockResolvedValue({ ...evidence, body: 'x'.repeat(65536) });
-  await expect(d.dispatch(selection)).rejects.toThrow('INVALID_HUB_V2_SUBMIT');
+  await expect(d.dispatch(selection)).rejects.toThrow('HUB_V2_BODY_TOO_LARGE');
   expect(d.begin).not.toHaveBeenCalled();
   expect(d.send).not.toHaveBeenCalled();
 });
