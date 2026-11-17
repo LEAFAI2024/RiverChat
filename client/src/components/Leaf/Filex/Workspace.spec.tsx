@@ -342,6 +342,7 @@ it('passes FileX create permission without fabricating an upload control in the 
   });
   expect(configuration()).toMatchObject({
     uiProfile: 'simple',
+    permissionsByFolder: ['files.create', 'files.rename', 'files.delete'],
     showInfoPanel: false,
     sideNav: false,
   });

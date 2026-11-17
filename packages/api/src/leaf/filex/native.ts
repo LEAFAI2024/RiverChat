@@ -107,7 +107,7 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
         const action = typeof req.query.action === 'string' ? req.query.action : '';
         if (
           (endpoint !== '/api/files/manager' ||
-            !['newfolder', 'rename', 'delete'].includes(action)) &&
+            !['allowed', 'newfolder', 'rename', 'delete'].includes(action)) &&
           endpoint !== '/api/files/copy'
         ) {
           throw new FilexAccessError('FILEX_OPERATION_NOT_ALLOWED', 403);
@@ -132,6 +132,7 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
               return path;
             };
             let translated: Record<string, unknown>;
+            let permissionQuery: { permissions: string[]; items: { path: string }[] } | undefined;
             if (endpoint === '/api/files/copy') {
               const body = z
                 .object({ source: z.array(pathValue).min(1).max(100), target: pathValue })
@@ -142,6 +143,25 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
                 throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
               }
               translated = { source, target: translate(body.target) };
+            } else if (action === 'allowed') {
+              const body = z
+                .object({
+                  permissions: z
+                    .array(z.enum(['files.create', 'files.rename', 'files.delete']))
+                    .min(1)
+                    .max(3),
+                  items: z
+                    .array(z.object({ path: pathValue }).strict())
+                    .min(1)
+                    .max(1000),
+                })
+                .strict()
+                .parse(req.body);
+              permissionQuery = {
+                permissions: body.permissions,
+                items: body.items.map(({ path }) => ({ path: translate(path) })),
+              };
+              translated = permissionQuery;
             } else if (action === 'newfolder') {
               const body = z.object({ path: pathValue, name: nameValue }).strict().parse(req.body);
               translated = { path: translate(body.path), name: body.name };
@@ -189,6 +209,19 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
               );
             }
             const bytes = await readFilexBytes(response, config.maxDirectoryResponseBytes);
+            if (permissionQuery) {
+              const requested = new Set(permissionQuery.permissions);
+              const { allowed } = z
+                .object({
+                  allowed: z.array(z.array(z.string())).length(permissionQuery.items.length),
+                })
+                .parse(JSON.parse(bytes.toString('utf8')));
+              return Buffer.from(
+                JSON.stringify({
+                  allowed: allowed.map((item) => item.filter((p) => requested.has(p))),
+                }),
+              );
+            }
             if (endpoint !== '/api/files/copy') return bytes;
             const data = z
               .object({

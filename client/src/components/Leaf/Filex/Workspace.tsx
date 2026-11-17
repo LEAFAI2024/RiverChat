@@ -225,7 +225,7 @@ export default function FilexWorkspace() {
       permissions: canUpload
         ? ['files.download', 'files.create', 'files.rename', 'files.delete']
         : ['files.download'],
-      permissionsByFolder: [],
+      permissionsByFolder: canUpload ? ['files.create', 'files.rename', 'files.delete'] : [],
       // This is the host's first-party JWT. FileX credentials stay behind the proxy.
       auth: {
         kind: 'bearer',

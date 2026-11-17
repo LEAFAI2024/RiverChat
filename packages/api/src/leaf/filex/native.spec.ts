@@ -77,6 +77,38 @@ it('bootstraps the original UI without exposing a FileX identity or server origi
   expect(JSON.stringify(t.json.mock.calls)).not.toContain('employee@leaf.com.my');
 });
 
+it('forwards the native folder ACL query for confined paths and returns only requested rights', async () => {
+  const t = setup();
+  t.req.query = { action: 'allowed', resourceId: 'hillcrest:1' };
+  t.req.body = {
+    permissions: ['files.create'],
+    items: [{ path: 'brf://Documents/764' }, { path: 'brf://Documents/764/Documents' }],
+  };
+  t.fetcher.mockResolvedValueOnce(
+    Response.json({ allowed: [[], ['files.create', 'files.delete']] }),
+  );
+
+  await t.handlers.write(t.req, t.res);
+
+  const [, init] = t.fetcher.mock.calls[1];
+  expect(JSON.parse(String(init.body))).toEqual({
+    permissions: ['files.create'],
+    items: [{ path: 'Documents://764' }, { path: 'Documents://764/Documents' }],
+  });
+  expect(JSON.parse(String(t.send.mock.calls[0][0]))).toEqual({ allowed: [[], ['files.create']] });
+});
+
+it('blocks a folder ACL query outside the project before forwarding it', async () => {
+  const t = setup();
+  t.req.query = { action: 'allowed', resourceId: 'hillcrest:1' };
+  t.req.body = { permissions: ['files.create'], items: [{ path: 'Documents://765/private' }] };
+
+  await t.handlers.write(t.req, t.res);
+
+  expect(t.fetcher).toHaveBeenCalledTimes(1);
+  expect(t.send).not.toHaveBeenCalled();
+});
+
 it('rejects duplicate project endpoints without offering a connection choice', async () => {
   const t = setup([
     {

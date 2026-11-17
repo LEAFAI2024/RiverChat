@@ -27,6 +27,7 @@ function setup(
   });
   let role = 'user';
   let allowed = true;
+  let writableFolder: string | undefined;
   let written = 'abc';
   let storedPath: string | undefined;
   let omitStoredType = false;
@@ -42,7 +43,11 @@ function setup(
     const action = url.searchParams.get('action');
     if (url.pathname === '/api/auth/me')
       return Response.json({ user: { email: 'employee@leaf.com.my', role }, realm: 'hillcrest' });
-    if (action === 'allowed') return Response.json({ allowed: [allowed ? ['files.create'] : []] });
+    if (action === 'allowed') {
+      const requested = JSON.parse(String(options?.body)) as { items: { path: string }[] };
+      const canCreate = allowed && (!writableFolder || requested.items[0].path === writableFolder);
+      return Response.json({ allowed: [canCreate ? ['files.create'] : []] });
+    }
     if (action === 'index') {
       const path = url.searchParams.get('path') ?? 'Documents://764';
       return Response.json({
@@ -118,6 +123,9 @@ function setup(
     },
     allow: (value: boolean) => {
       allowed = value;
+    },
+    allowOnlyIn: (folder: string) => {
+      writableFolder = folder;
     },
     written: (value: string) => {
       written = value;
@@ -251,8 +259,9 @@ it('rejects native upload outside its authorized root', async () => {
   ).toBe(false);
 });
 
-it('checks upload capability independently without changing the read session', async () => {
+it('reports upload transport readiness without using the root folder ACL', async () => {
   const t = setup();
+  t.allow(false);
   const response = await request(t.app).get(
     '/upload-capability?projectId=764&resourceId=hillcrest%3A1',
   );
@@ -261,11 +270,37 @@ it('checks upload capability independently without changing the read session', a
     resourceId: 'hillcrest:1',
     maxUploadBytes: 10485760,
   });
-  t.allow(false);
   expect(
-    (await request(t.app).get('/upload-capability?projectId=764&resourceId=hillcrest%3A1')).body,
-  ).toEqual({ status: 'disabled' });
+    t.provider.mock.calls.some(([url]) => urlOf(url).searchParams.get('action') === 'allowed'),
+  ).toBe(false);
 });
+
+it.each([true, false])(
+  'checks the native destination rather than the project root (allowed: %s)',
+  async (writable) => {
+    const t = setup();
+    const parent = 'Documents://764/Documents';
+    t.allowOnlyIn(writable ? parent : 'Documents://764');
+    const response = await request(t.app)
+      .post('/native/764/api/files/manager?resourceId=hillcrest%3A1&action=upload')
+      .field('path', parent)
+      .field('name[]', 'evidence.txt')
+      .attach('file[]', Buffer.from('abc'), 'evidence.txt');
+    expect(response.status).toBe(writable ? 200 : 403);
+    const checks = t.provider.mock.calls.filter(
+      ([url]) => urlOf(url).searchParams.get('action') === 'allowed',
+    );
+    expect(checks).toHaveLength(1);
+    expect(JSON.parse(String(checks[0][1]?.body))).toEqual({
+      permissions: ['files.create'],
+      items: [{ path: parent }],
+    });
+    const writes = t.provider.mock.calls.filter(
+      ([url]) => urlOf(url).searchParams.get('action') === 'upload',
+    );
+    expect(writes).toHaveLength(writable ? 1 : 0);
+  },
+);
 
 it('reports project service disabled as a disabled upload capability', async () => {
   const t = setup();
@@ -314,9 +349,8 @@ it('reports ready upload capability using the same role and project authorizatio
     resourceId: 'hillcrest:1',
     maxUploadBytes: 10485760,
   });
-  expect(
-    t.provider.mock.calls.some(([url]) => urlOf(url).searchParams.get('action') === 'allowed'),
-  ).toBe(true);
+  expect(t.provider.mock.calls.some(([url]) => urlOf(url).pathname === '/api/auth/me')).toBe(true);
+  expect(t.membership).toHaveBeenCalled();
 });
 
 it('returns only a receipt after exact byte and hash readback with the authenticated proxy identity', async () => {

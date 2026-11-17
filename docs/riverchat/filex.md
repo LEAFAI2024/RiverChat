@@ -137,18 +137,17 @@ and [HTTP contract](https://github.com/BRF-Tech/filex/blob/v0.59.0/docs/BACKEND.
 
 ## Native upload flow
 
-The native FileX Upload action remains the only upload entry. RiverChat's
-`GET /api/filex/upload-capability?projectId=&resourceId=` checks project entry rights and
-asks FileX whether the current identity has `files.create` at the configured root. This
-query does not hold up read-session loading. FileX makes the final ACL decision for the
-destination folder on each upload; RiverChat does not grant write access from a role label.
-Operational failure is shown separately from the readable file view.
+The file page uses the FileX picker. RiverChat's
+`GET /api/filex/upload-capability?projectId=&resourceId=` verifies project access and
+provider identity independently of folder permissions. The Explorer asks FileX for
+permissions at the currently selected folder through the confined `manager?action=allowed`
+proxy. Read-session loading does not wait for upload readiness.
 
-`POST /api/filex/upload?projectId=&resourceId=` accepts one multipart `file[]` and `name[]`.
-The destination is the bound project documents root, not a caller-supplied path or the
-Explorer's currently navigated subfolder. The dialog states that destination. Identity,
-membership, binding revision and folder permission are checked before body buffering;
-authority is checked again before forwarding the write. File bytes are bounded by
+`POST /api/filex/native/:project/api/files/manager?action=upload` accepts one file in the
+selected folder inside the assigned project root. `POST /api/filex/upload` also serves
+the OnlyOffice save-back path. Identity, membership, and binding revision are checked
+before buffering. RiverChat checks the destination's live `files.create` before sending
+file bytes upstream. File bytes are bounded by
 `maxFileBytes` (default10MiB); the full multipart request is separately bounded by
 `maxUploadRequestBytes` (default16MiB). Keep request limits above the file limit plus form
 overhead and align proxy limits/timeouts with these settings.
@@ -163,8 +162,6 @@ upstream request, but cancellation or failed verification can occur after storag
 the file. The UI explicitly marks the result unconfirmed, refreshes with a fresh request,
 and asks the user to check before retrying. It never claims cancellation removed a stored file.
 
-FileX0.59 native staged-upload polling can finish after repeated polling failures and its
-small-upload cancellation does not abort. The host therefore narrows the Explorer through
-official `permissions`/`permissionsByFolder`, and exposes no native write/staged/ops proxy.
-There is no vendor fork. Native Space/context Preview and live-update tickets remain separate
-unverified/unsupported paths; deploying FileX remotely does not itself add those proxy routes.
+The upload proxy accepts the synchronous command and does not expose staged upload routes.
+The host passes its supported actions through `permissions` and delegates their folder-level
+visibility to FileX through `permissionsByFolder`.

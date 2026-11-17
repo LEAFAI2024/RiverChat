@@ -113,7 +113,11 @@ async function ensureDirectories(
   }
 }
 
-export async function filexUploadAllowed(session: FilexSession): Promise<boolean> {
+async function filexUploadAllowed(
+  session: FilexSession,
+  path: string,
+  signal: AbortSignal,
+): Promise<boolean> {
   const response = await session.request(
     '/api/files/manager',
     { action: 'allowed' },
@@ -122,8 +126,9 @@ export async function filexUploadAllowed(session: FilexSession): Promise<boolean
       contentType: 'application/json',
       body: JSON.stringify({
         permissions: ['files.create'],
-        items: [{ path: session.resource.rootPath }],
+        items: [{ path }],
       }),
+      signal,
     },
   );
   if (!response.ok) {
@@ -157,7 +162,6 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
         req as FilexActorRequest,
         groupId,
         async (session) => {
-          if (!(await filexUploadAllowed(session))) return { status: 'disabled' as const };
           return {
             status: 'ready' as const,
             resourceId,
@@ -207,8 +211,6 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
           req as FilexActorRequest,
           groupId,
           async (session) => {
-            if (!(await filexUploadAllowed(session)))
-              throw new FilexAccessError('FILEX_UPLOAD_DENIED', 403);
             // Identity, membership and resource revision precede body buffering.
             await new Promise<void>((resolve, reject) => {
               raw({ type: 'multipart/form-data', limit: session.config.maxUploadRequestBytes })(
@@ -361,16 +363,16 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
               if (operation.status === 'complete')
                 return { name, path: relativePath, size: file.size, sha256: digest };
             }
-            await ensureDirectories(session, parentPath, controller.signal);
+            const destination = parentPath
+              ? `${session.resource.rootPath.replace(/\/$/, '')}/${parentPath}`
+              : session.resource.rootPath;
+            if (!native) await ensureDirectories(session, parentPath, controller.signal);
+            if (!(await filexUploadAllowed(session, destination, controller.signal)))
+              throw new FilexAccessError('FILEX_UPLOAD_DENIED', 403);
             const uploadForm = new FormData();
             uploadForm.append('file[]', file, name);
             uploadForm.append('name[]', name);
-            uploadForm.set(
-              'path',
-              parentPath
-                ? `${session.resource.rootPath.replace(/\/$/, '')}/${parentPath}`
-                : session.resource.rootPath,
-            );
+            uploadForm.set('path', destination);
             // New documents only: retries never overwrite a previously stored file.
             uploadForm.set('expect', 'none');
             const response = await session.request(
