@@ -41,6 +41,7 @@ export type {
 } from './filex/tools';
 export { createFilexNativeHandlers } from './filex/native';
 export { createFilexUploadHandlers } from './filex/upload';
+export { createFilexRealtimeHandlers, createFilexRealtimeAuthenticator } from './filex/realtime';
 export { resolvePrivateEmailAdmissionContext } from './email/preflight';
 
 export { bindPrivateEmailConversationPersistence } from './email/persistence';

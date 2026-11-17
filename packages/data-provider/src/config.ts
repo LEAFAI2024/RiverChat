@@ -4370,6 +4370,12 @@ export const configSchema = z.object({
       maxFileBytes: z.number().int().min(65_536).max(52_428_800).default(10_485_760),
       maxUploadRequestBytes: z.number().int().min(65_536).max(67_108_864).default(16_777_216),
       maxToolResultChars: z.number().int().min(256).max(262_144).default(64_000),
+      /** Same-process, one-use relay tickets; replicas must route mint and upgrade to the same API. */
+      realtimeTicketTtlMs: z.number().int().min(1_000).max(60_000).default(30_000),
+      realtimeSessionTtlMs: z.number().int().min(30_000).max(300_000).default(300_000),
+      realtimeRecheckMs: z.number().int().min(1_000).max(30_000).default(25_000),
+      realtimeMaxConnections: z.number().int().min(1).max(1_024).default(128),
+      realtimeMaxMessageBytes: z.number().int().min(1_024).max(2_097_152).default(65_536),
       allowedAddresses: z.array(z.string()).default([]),
       resources: z
         .array(

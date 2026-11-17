@@ -17,6 +17,11 @@ const mockCreateFilexUploadHandlers = jest.fn(() => ({
   multipart: mockRouteHandler,
   native: mockRouteHandler,
 }));
+const mockCreateFilexRealtimeHandlers = jest.fn(() => ({
+  ticket: mockRouteHandler,
+  attach: jest.fn(),
+  close: jest.fn(),
+}));
 const mockCreateFilexAccess = jest.fn(() => jest.fn());
 const mockCreateOnlyOfficeRouter = jest.fn(() => require('express').Router());
 
@@ -26,6 +31,8 @@ jest.mock(
     createFilexHandlers: (...args) => mockCreateFilexHandlers(...args),
     createFilexNativeHandlers: (...args) => mockCreateFilexNativeHandlers(...args),
     createFilexUploadHandlers: (...args) => mockCreateFilexUploadHandlers(...args),
+    createFilexRealtimeHandlers: (...args) => mockCreateFilexRealtimeHandlers(...args),
+    createFilexRealtimeAuthenticator: jest.fn(),
     createFilexAccess: (...args) => mockCreateFilexAccess(...args),
     createOnlyOfficeStorage: jest.fn(() => ({})),
     createOnlyOfficeRouter: (...args) => mockCreateOnlyOfficeRouter(...args),
@@ -59,6 +66,7 @@ it('injects project role and membership authorization into every FileX route fac
     mockCreateFilexHandlers,
     mockCreateFilexNativeHandlers,
     mockCreateFilexUploadHandlers,
+    mockCreateFilexRealtimeHandlers,
   ]) {
     expect(createHandlers).toHaveBeenCalledTimes(1);
     expect(createHandlers.mock.calls[0][0]).toEqual(

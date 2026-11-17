@@ -3,7 +3,10 @@ const {
   createFilexHandlers,
   createFilexNativeHandlers,
   createFilexUploadHandlers,
+  createFilexRealtimeHandlers,
+  createFilexRealtimeAuthenticator,
 } = require('@librechat/api');
+const passport = require('passport');
 const { configSchema } = require('librechat-data-provider');
 const { logger } = require('@librechat/data-schemas');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -26,7 +29,12 @@ const dependencies = {
 const handlers = createFilexHandlers(dependencies);
 const native = createFilexNativeHandlers(dependencies);
 const upload = createFilexUploadHandlers(dependencies);
+const realtime = createFilexRealtimeHandlers(
+  dependencies,
+  createFilexRealtimeAuthenticator(passport),
+);
 router.use(requireJwtAuth);
+router.post(/^\/native\/([1-9]\d{0,15})\/api\/files\/ws-ticket$/, realtime.ticket);
 router.get('/entries', handlers.listEntries);
 router.get('/content', handlers.readFile);
 router.get('/native-session', native.session);
@@ -40,4 +48,6 @@ router.post(/^\/native\/([1-9]\d{0,15})\/(api\/.*)$/, (req, res, next) => {
 });
 router.get(/^\/native\/([1-9]\d{0,15})\/api\/files\/ops$/, native.operations);
 router.get(/^\/native\/([1-9]\d{0,15})\/(api\/.*)$/, native.read);
+router.attachRealtime = realtime.attach;
+router.closeRealtime = realtime.close;
 module.exports = router;

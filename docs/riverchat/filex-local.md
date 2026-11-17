@@ -207,3 +207,19 @@ routing from the AWS deployment. Local Docker IPs are specific to this local net
 
 - [FileX 0.59 header authentication and tenant provisioning](https://github.com/BRF-Tech/filex/blob/v0.59.0/docs/LDAP.md)
 - [FileX 0.59 configuration](https://github.com/BRF-Tech/filex/blob/v0.59.0/docs/CONFIGURATION.md)
+
+## 原生即時連線配對
+
+原生 0.59 Explorer 從 manager URL 衍生 `POST /api/files/ws-ticket`，不保留其 query。RiverChat 的專用 route 因此只接受伺服器選定的唯一專案 resource，不從票證請求接收 identity、root 或個人連線選項。HTTP 請求先走 `requireJwtAuth`；回傳的是同源的絕對 ws/wss URL 與 RiverChat 的短效單次票，不是 FileX 的票或服務位址。
+
+升級及每次定時重查重新跑現有 Passport `jwt` strategy，取得目前使用者角色並檢查憑證期限、帳號與 bearer retirement；再檢查 Leaf session、角色權限、專案成員、服務開通與 resource revision。重查失敗關閉兩端，預設最長重查週期 25 秒；既有正在進行的同步驗證仍可能延後關閉。每段連線最多 5 分鐘，SDK 透過正常 JWT HTTP 路徑重新申請票證。不要把 Leaf session 檢查當成已驗證原 JWT。
+
+FileX 上游票據以原本受控 proxy 身分及 `X-Filex-Root` 建立，只由 API 持有。出站 `brf://storage/path` 轉為上游實際 `storage://path` 房間，回傳事件轉回原生路徑格式；雙向路徑都驗 root。真實 FileX 測試必須收到 upload change 事件，不能只看 socket open 或 presence。
+
+配置欄位在 `filex`：`realtimeTicketTtlMs`（預設 30000）、`realtimeSessionTtlMs`（300000）、`realtimeRecheckMs`（25000）、`realtimeMaxConnections`（128）、`realtimeMaxMessageBytes`（65536）。本批使用 process-memory 單用票，只適用 mint 與 upgrade 路由到同一 API 進程的部署；AWS 多副本必須先配置可驗證的黏著路由或另交付共享原子取票。不得把本機測試當成多副本驗證。
+
+整合者需將 `infrastructure/runtime/filex-realtime.nginx.conf` 掛載並 include 到現有 Nginx server block，保留其 Docker DNS resolver。它只轉送精確 FileX WS path 的 Upgrade/Connection，並停用該路徑 access log，避免 query 票證寫入日誌；不得公開整個 FileX 上游。修改與 reload 由 BB2 處理，先 `nginx -t`，再以 33090 的真實 SDK 驗證。此文件及 snippet 本身不會改動現役設定。
+
+本批 WS 路由與 Nginx snippet 支援目前 33090 的根路徑部署；尚未支援以 `/chat/` 等 `BASE_URL` 子路徑提供服務。AWS 若不是根路徑部署，必須先補前綴接線及驗證，不能直接沿用本批設定。
+
+驗證範圍：108 項 FileX/API 測試及 3 項路由／Passport adapter 測試通過。Passport 測試使用真正 Passport 與 passport-jwt、測試用 verifier，證明已結束 HTTP request 的 custom callback 可重新取得角色並處理拒絕／過期；沒有直接執行正式 jwtStrategy 的所有帳號狀態分支。另以相同 digest 的隔離真實 FileX 驗證 presence、upload change、內容回讀、viewer 寫入拒絕及成員撤權斷線，未操作現役資料。API 與 data-provider 建置通過；data-provider 完整 noEmit、relay 範圍 noEmit 通過。API 完整 noEmit 仍在 userAgent/OnlyOffice/social 未修改路徑報錯，不能宣稱全 workspace 型別通過。實際部署後仍需 E LIN 的原生 SDK 即時連線驗收。

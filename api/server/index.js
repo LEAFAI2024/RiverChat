@@ -650,6 +650,8 @@ const startServer = async () => {
     }
   });
 
+  routes.filex.attachRealtime(server);
+  registerShutdownTask('filex realtime', routes.filex.closeRealtime, { phase: 'pre-drain' });
   configureServerTimeouts(server);
   logger.info('HTTP server timeout configuration', {
     keepAliveTimeout: server.keepAliveTimeout,
