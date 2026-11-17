@@ -9,7 +9,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { PermissionTypes, Permissions, roleDefaults, SystemRoles } from 'librechat-data-provider';
 import type { LeafContext, LeafGroup } from 'librechat-data-provider';
-import type { ContextType } from 'react';
+import type { ContextType, ReactNode } from 'react';
 import type {
   WhatsAppAccount,
   WhatsAppAccountsResponse,
@@ -26,12 +26,57 @@ import ContactsPage from './Page';
 
 jest.mock('~/utils', () => ({ cn: jest.requireActual('~/utils/cn').default }));
 jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('../../../../../packages/client/src/components/Alert'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Button'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Input'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Label'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Select'),
+jest.mock('@librechat/client', () => {
+  const React = jest.requireActual('react');
+  return {
+    ...jest.requireActual('../../../../../packages/client/src/components/Alert'),
+    ...jest.requireActual('../../../../../packages/client/src/components/Button'),
+    ...jest.requireActual('../../../../../packages/client/src/components/Input'),
+    ...jest.requireActual('../../../../../packages/client/src/components/Label'),
+    ...jest.requireActual('../../../../../packages/client/src/components/Select'),
+    ...jest.requireActual('../../../../../packages/client/src/components/Textarea'),
+    Dialog: ({ open, children }: { open: boolean; children: ReactNode }) =>
+      open ? React.createElement('div', { role: 'dialog' }, children) : null,
+    DialogContent: ({ children }: { children: ReactNode }) =>
+      React.createElement('div', null, children),
+    DialogTitle: ({ children }: { children: ReactNode }) =>
+      React.createElement('h2', null, children),
+  };
+});
+const mockPersonalContacts = {
+  items: [] as Array<{
+    id: string;
+    displayName: string;
+    sourceKind: 'manual' | 'business_card';
+    relationshipRoles: string[];
+    phones: Array<{ value: string; label?: string }>;
+    emails: Array<{ value: string; label?: string }>;
+    addresses: Array<{ value: string; label?: string }>;
+    websites: Array<{ value: string; label?: string }>;
+    createdAt: string;
+    updatedAt: string;
+  }>,
+  active: true,
+  isLoading: false,
+  isError: false,
+  error: null as Error | null,
+  isFetching: false,
+  hasNextPage: false,
+  isFetchingNextPage: false,
+  assertCurrent: jest.fn(),
+  refetch: jest.fn(),
+  fetchNextPage: jest.fn(),
+};
+const mockCreatePersonalContact = { isLoading: false, canCreate: true, mutateAsync: jest.fn() };
+const mockUpdatePersonalContact = { isLoading: false, canUpdate: true, mutateAsync: jest.fn() };
+const mockDeletePersonalContact = { isLoading: false, canDelete: true, mutateAsync: jest.fn() };
+const mockCheckPersonalContactDuplicates = { isLoading: false, mutateAsync: jest.fn() };
+jest.mock('~/data-provider/Leaf/personalContacts', () => ({
+  usePersonalContacts: () => mockPersonalContacts,
+  useCreatePersonalContact: () => mockCreatePersonalContact,
+  useUpdatePersonalContact: () => mockUpdatePersonalContact,
+  useDeletePersonalContact: () => mockDeletePersonalContact,
+  useCheckPersonalContactDuplicates: () => mockCheckPersonalContactDuplicates,
 }));
 jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
@@ -184,36 +229,52 @@ function Location() {
     </div>
   );
 }
-function mount() {
+function mount({
+  source = 'whatsapp',
+  area = 'personal',
+}: {
+  source?: 'saved' | 'whatsapp';
+  area?: 'personal' | 'riverchat';
+} = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
     logger: { log: console.log, warn: console.warn, error: () => undefined },
   });
   clients.add(client);
+  const view = render(
+    <AuthContext.Provider value={authContextValue()}>
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/contacts']}>
+            <StrictMode>
+              <FeatureAccess permissionType={PermissionTypes.LEAF_CONTACTS} leafOnly>
+                <ContactsPage />
+              </FeatureAccess>
+            </StrictMode>
+            <Location />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </I18nextProvider>
+    </AuthContext.Provider>,
+  );
+  if (area === 'riverchat') fireEvent.click(screen.getByRole('button', { name: 'RiverChat' }));
+  if (source === 'whatsapp')
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: area === 'riverchat' ? 'Company WhatsApp' : 'WhatsApp',
+      }),
+    );
   return {
     client,
-    ...render(
-      <AuthContext.Provider value={authContextValue()}>
-        <I18nextProvider i18n={i18n}>
-          <QueryClientProvider client={client}>
-            <MemoryRouter initialEntries={['/contacts']}>
-              <StrictMode>
-                <FeatureAccess permissionType={PermissionTypes.LEAF_CONTACTS} leafOnly>
-                  <ContactsPage />
-                </FeatureAccess>
-              </StrictMode>
-              <Location />
-            </MemoryRouter>
-          </QueryClientProvider>
-        </I18nextProvider>
-      </AuthContext.Provider>,
-    ),
+    ...view,
   };
 }
 function serve(data = page, authorized = accounts) {
   return jest.spyOn(axios, 'get').mockImplementation(async (url) => {
     if (url === '/api/auth/leaf/whatsapp/accounts') return { data: authorized };
     const parsed = new URL(String(url), 'https://local.test');
+    if (parsed.pathname === '/api/auth/leaf/contacts/personal')
+      return { data: { items: [], nextCursor: null } };
     if (parsed.pathname === '/api/auth/leaf/whatsapp/accounts/personal%2Fa/contacts')
       return { data };
     if (parsed.pathname === '/api/auth/leaf/whatsapp/accounts/second%2Fb/contacts')
@@ -259,6 +320,21 @@ beforeAll(async () => {
 beforeEach(() => {
   beginLeafSession('user-A');
   mockCommunityContext.data = groupContext([group('764', 'FRESH')]);
+  mockPersonalContacts.items = [];
+  mockPersonalContacts.active = true;
+  mockPersonalContacts.isLoading = false;
+  mockPersonalContacts.isError = false;
+  mockPersonalContacts.error = null;
+  mockPersonalContacts.isFetching = false;
+  mockPersonalContacts.hasNextPage = false;
+  mockPersonalContacts.isFetchingNextPage = false;
+  mockPersonalContacts.assertCurrent.mockReset();
+  mockPersonalContacts.refetch.mockReset();
+  mockPersonalContacts.fetchNextPage.mockReset();
+  mockCreatePersonalContact.mutateAsync.mockReset();
+  mockUpdatePersonalContact.mutateAsync.mockReset();
+  mockDeletePersonalContact.mutateAsync.mockReset();
+  mockCheckPersonalContactDuplicates.mutateAsync.mockReset();
   jest.spyOn(axios, 'post').mockRejectedValue(new Error('NO_WRITE_ALLOWED'));
 });
 afterEach(() => {
@@ -268,6 +344,71 @@ afterEach(() => {
   clients.clear();
   jest.restoreAllMocks();
   jest.useRealTimers();
+});
+
+test('personal contacts save only after explicit confirmation and keep source separate from relationship role', async () => {
+  serve();
+  const user = userEvent.setup();
+  mockCheckPersonalContactDuplicates.mutateAsync.mockResolvedValue({ matches: [] });
+  mockCreatePersonalContact.mutateAsync.mockResolvedValue({ id: 'new-contact' });
+  mount({ source: 'saved' });
+
+  await user.click(await screen.findByRole('button', { name: 'Add contact' }));
+  await user.type(screen.getByLabelText('Name'), 'Casey Tan');
+  await user.type(screen.getByLabelText('Company or organization'), 'Acme');
+  await user.type(screen.getByLabelText('Phone numbers (one per line)'), '+60123456789');
+  await user.type(screen.getByLabelText('Relationship (comma separated)'), 'customer');
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(mockCreatePersonalContact.mutateAsync).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole('button', { name: 'Add contact' }));
+  await user.type(screen.getByLabelText('Name'), 'Casey Tan');
+  await user.type(screen.getByLabelText('Company or organization'), 'Acme');
+  await user.type(screen.getByLabelText('Phone numbers (one per line)'), '+60123456789');
+  await user.type(screen.getByLabelText('Relationship (comma separated)'), 'customer');
+  const saveButton = screen.getByRole('button', { name: 'Save contact' });
+  expect(saveButton).not.toBeDisabled();
+  expect(saveButton).toHaveAttribute('type', 'submit');
+  expect(saveButton.closest('form')).not.toBeNull();
+  await user.click(saveButton);
+  expect(mockPersonalContacts.assertCurrent).toHaveBeenCalled();
+  await waitFor(() => expect(mockCheckPersonalContactDuplicates.mutateAsync).toHaveBeenCalled());
+  await waitFor(() =>
+    expect(mockCreatePersonalContact.mutateAsync).toHaveBeenCalledWith({
+      displayName: 'Casey Tan',
+      organization: 'Acme',
+      jobTitle: undefined,
+      phones: [{ value: '+60123456789' }],
+      emails: [],
+      addresses: [],
+      websites: [],
+      relationshipRoles: ['customer'],
+      sourceKind: 'manual',
+    }),
+  );
+});
+
+test('a possible duplicate requires confirmation and cancellation does not create another record', async () => {
+  serve();
+  const user = userEvent.setup();
+  mockCheckPersonalContactDuplicates.mutateAsync.mockResolvedValue({
+    matches: [
+      { id: 'existing-contact', displayName: 'Existing contact', matchedFields: ['email'] },
+    ],
+  });
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+  mount({ source: 'saved' });
+
+  await user.click(await screen.findByRole('button', { name: 'Add contact' }));
+  await user.type(screen.getByLabelText('Name'), 'New contact');
+  await user.type(screen.getByLabelText('Email addresses (one per line)'), 'person@example.com');
+  await user.click(screen.getByRole('button', { name: 'Save contact' }));
+
+  await waitFor(() =>
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Existing contact')),
+  );
+  expect(mockCreatePersonalContact.mutateAsync).not.toHaveBeenCalled();
+  expect(screen.getByRole('dialog')).toBeInTheDocument();
 });
 
 test('shows loading on mount, actual source/phone/raw names, detail focus, back focus and exact Open WhatsApp link', async () => {
@@ -642,7 +783,7 @@ test('logout hides list/detail immediately and cannot reuse contacts on a fresh 
 });
 
 test('loads the assigned private number when several accounts have no preferred account', async () => {
-  const assignedPrivate = { ...personal, assignedToCurrentUser: true };
+  const assignedPrivate: WhatsAppAccount = { ...personal, assignedToCurrentUser: true };
   const get = serve(page, {
     ...accounts,
     accounts: [second, assignedPrivate],
@@ -692,7 +833,7 @@ test('company contacts keep the exact chat when one contact belongs to two chats
     }
     throw new Error(`UNEXPECTED_GET:${url}`);
   });
-  mount();
+  mount({ area: 'riverchat' });
   const rows = await screen.findAllByRole('button', { name: /Shared person/ });
   expect(rows).toHaveLength(2);
   fireEvent.click(rows[1]);
@@ -704,8 +845,7 @@ test('company contacts keep the exact chat when one contact belongs to two chats
   ).toBe(false);
 });
 
-test('a revoked company account preference cannot keep an available personal account hidden', async () => {
-  const user = userEvent.setup();
+test('personal contacts stay visible when an unrelated company account is removed', async () => {
   const company: WhatsAppAccount = {
     ...personal,
     id: 'company/a',
@@ -733,11 +873,6 @@ test('a revoked company account preference cannot keep an available personal acc
   });
   const { client } = mount();
   expect(await screen.findByRole('button', { name: /Work supplier/ })).toBeInTheDocument();
-  await user.click(screen.getByRole('combobox', { name: 'WhatsApp account' }));
-  await user.click(await screen.findByRole('option', { name: 'Company line' }));
-  expect(
-    await screen.findByRole('heading', { name: 'Company WhatsApp contacts' }),
-  ).toBeInTheDocument();
   const companyReads = () =>
     get.mock.calls.filter(([url]) => String(url).includes('/accounts/company%2Fa/contacts'));
   const readsBeforeRevocation = companyReads().length;
