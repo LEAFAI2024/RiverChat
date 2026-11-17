@@ -9,6 +9,7 @@ import {
   canAgentGraphPause,
   copyToolApprovalAdmissionMetadata,
 } from './admission';
+import { PERSONAL_CONTACT_CARD_TOOL_NAME } from '../personalContactTools';
 import { loadToolDefinitions } from '~/tools/definitions';
 import { formatMCPServerTools } from '~/mcp/tools';
 import { mapToolApprovalPolicy } from './policy';
@@ -136,6 +137,22 @@ describe('canAgentGraphPause', () => {
       canAgentGraphPause({
         policy: { enabled: true },
         agents,
+        askUserQuestionAdminDisabled: true,
+      }),
+    ).toBe(false);
+  });
+
+  test('classifies the business-card tool as a top-level question interrupt', () => {
+    expect(
+      canAgentGraphPause({
+        policy: undefined,
+        agents: [{ tools: [PERSONAL_CONTACT_CARD_TOOL_NAME] }],
+      }),
+    ).toBe(true);
+    expect(
+      canAgentGraphPause({
+        policy: undefined,
+        agents: [{ tools: [PERSONAL_CONTACT_CARD_TOOL_NAME] }],
         askUserQuestionAdminDisabled: true,
       }),
     ).toBe(false);

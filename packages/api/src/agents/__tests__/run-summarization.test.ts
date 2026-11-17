@@ -17,6 +17,7 @@ import type { OpenAI } from 'openai';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { OpenAIConfiguration, AzureOptions } from '~/types';
 import { clearToolApprovalHooks, registerToolApprovalHook } from '~/agents/hitl/hooks';
+import { PERSONAL_CONTACT_CARD_TOOL_NAME } from '~/agents/personalContactTools';
 import { executionFixture } from '~/schedules/authorization/execution.helper';
 import { createRun, isAskUserQuestionAdminDisabled } from '~/agents/run';
 import { initializeOpenAI } from '~/endpoints/openai/initialize';
@@ -4478,10 +4479,7 @@ describe('createRun deferred-tool replay (HITL resume)', () => {
   it('restores LEAF tools for the same paused request and ignores unavailable tools', async () => {
     const agents = await captureAgents(
       makeDeferredAgent([
-        [
-          'leaf_company_whatsapp_send',
-          { name: 'leaf_company_whatsapp_send', defer_loading: true },
-        ],
+        ['leaf_company_whatsapp_send', { name: 'leaf_company_whatsapp_send', defer_loading: true }],
       ]),
       { messages: [], discoveredToolNames: ['leaf_company_whatsapp_send', 'leaf_revoked'] },
     );
@@ -4988,13 +4986,34 @@ describe('ask_user_question run wiring', () => {
     expect(getCheckpointer(viaDefinitions)).toBeDefined();
   });
 
+  it('routes the business-card confirmation through the in-graph interrupt path', async () => {
+    const cardTool = { name: PERSONAL_CONTACT_CARD_TOOL_NAME, invoke: jest.fn() };
+    const config = await runAndGetConfig(makeAgent({ tools: [cardTool] }), {
+      hitlCapable: true,
+    });
+    expect(getCheckpointer(config)).toBeDefined();
+    const agent = firstAgent(config);
+    expect((agent.graphTools as Array<{ name: string }>).map((tool) => tool.name)).toEqual([
+      ASK,
+      PERSONAL_CONTACT_CARD_TOOL_NAME,
+    ]);
+    expect((agent.tools as Array<{ name: string }>).map((tool) => tool.name)).not.toContain(
+      PERSONAL_CONTACT_CARD_TOOL_NAME,
+    );
+  });
+
   it('strips the tool and attaches no checkpointer for a non-HITL caller', async () => {
     const config = await runAndGetConfig(
       makeAgent({
-        tools: [askToolInstance, { name: 'other_tool' }],
-        toolDefinitions: [{ name: ASK }, { name: 'other_tool' }],
+        tools: [askToolInstance, { name: PERSONAL_CONTACT_CARD_TOOL_NAME }, { name: 'other_tool' }],
+        toolDefinitions: [
+          { name: ASK },
+          { name: PERSONAL_CONTACT_CARD_TOOL_NAME },
+          { name: 'other_tool' },
+        ],
         toolRegistry: new Map([
           [ASK, { name: ASK }],
+          [PERSONAL_CONTACT_CARD_TOOL_NAME, { name: PERSONAL_CONTACT_CARD_TOOL_NAME }],
           ['other_tool', { name: 'other_tool' }],
         ]),
       }),
@@ -5007,6 +5026,9 @@ describe('ask_user_question run wiring', () => {
       'other_tool',
     ]);
     expect((agent.toolRegistry as Map<string, unknown>).has(ASK)).toBe(false);
+    expect((agent.toolRegistry as Map<string, unknown>).has(PERSONAL_CONTACT_CARD_TOOL_NAME)).toBe(
+      false,
+    );
     expect((agent.toolRegistry as Map<string, unknown>).has('other_tool')).toBe(true);
   });
 
@@ -5058,9 +5080,13 @@ describe('ask_user_question run wiring', () => {
   });
 
   it('excludes ask_user_question from eager event tool execution', async () => {
-    const config = await runAndGetConfig(makeAgent(), { hitlCapable: true });
+    const config = await runAndGetConfig(
+      makeAgent({ tools: [{ name: PERSONAL_CONTACT_CARD_TOOL_NAME }] }),
+      { hitlCapable: true },
+    );
     const eager = config.eagerEventToolExecution as { excludeToolNames: string[] };
     expect(eager.excludeToolNames).toContain(ASK);
+    expect(eager.excludeToolNames).toContain(PERSONAL_CONTACT_CARD_TOOL_NAME);
   });
 
   it('admin filteredTools is a real kill switch: strips the tool and blocks the checkpointer even on an HITL-capable run', async () => {

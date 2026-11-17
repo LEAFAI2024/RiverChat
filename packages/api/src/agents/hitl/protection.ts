@@ -1245,6 +1245,7 @@ export function getResumeUserSubmittedMessageFieldPaths(
   body:
     | {
         readonly answer?: string;
+        readonly answers?: unknown;
         readonly decisions?: readonly Agents.ToolApprovalResolution[];
       }
     | null
@@ -1252,17 +1253,26 @@ export function getResumeUserSubmittedMessageFieldPaths(
 ): UserSubmittedMessageFieldPath[] {
   const parts = Array.isArray(content) ? content : [];
   const payload = pendingAction?.payload;
-  if (payload?.type === 'ask_user_question' && typeof body?.answer === 'string') {
+  const hasAskAnswer =
+    typeof body?.answer === 'string' ||
+    (Array.isArray(payload?.questions) &&
+      body?.answers != null &&
+      typeof body.answers === 'object' &&
+      !Array.isArray(body.answers));
+  if (payload?.type === 'ask_user_question' && hasAskAnswer) {
     const toolCallId = payload.tool_call_id;
     for (let index = parts.length - 1; index >= 0; index--) {
       const toolCall = parts[index]?.tool_call;
-      if (toolCall?.name !== ASK_USER_QUESTION_TOOL_NAME) {
+      if (toolCall == null) {
         continue;
       }
       if (typeof toolCallId === 'string' && toolCallId.length > 0) {
         if (toolCall.id === toolCallId) {
           return [{ path: `/content/${index}/tool_call/output`, field: 'answer' }];
         }
+        continue;
+      }
+      if (toolCall.name !== ASK_USER_QUESTION_TOOL_NAME) {
         continue;
       }
       // Provenance can be recomputed after the current answer is stamped. The
