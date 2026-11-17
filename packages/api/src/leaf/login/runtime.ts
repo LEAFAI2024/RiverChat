@@ -35,6 +35,7 @@ import type {
 } from '../whatsapp/assistant-tools';
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
 import type { WhatsAppActionTerminalHandler } from '../../actionGovernance/terminal';
+import type { FilexDependencies, FilexActorRequest, FilexPrincipal } from '../filex';
 import type { ActionGovernanceDependencies } from '../../actionGovernance/runtime';
 import type { WhatsAppActionPhotoInput } from '../../actionGovernance/request';
 import type { PrivateEmailFirstTurnAdmissionScope } from '../email/admission';
@@ -46,7 +47,6 @@ import type { WhatsAppPhotoEvidence } from '../whatsapp/photoEvidence';
 import type { LeafFeatureDependencies } from '../features/permissions';
 import type { PrivateEmailSenderDependencies } from '../email/sender';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
-import type { FilexDependencies, FilexActorRequest } from '../filex';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
 import type { VoiceConversationIdentity } from '../../voice/http';
@@ -149,6 +149,7 @@ import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/po
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
 import { createVerifiedLeafIntegrationContextResolver } from './integrationPrincipal';
 import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
+import { canOpenOnlyOfficeFilex, createFilexIdentitySynchronizer } from '../filex';
 import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp';
 import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
 import { createPrivateEmailReadOnlySession } from '../email/readOnlySession';
@@ -200,7 +201,6 @@ import { executeAuthorizedWorkSql } from '../work/sql';
 import { createRcRuntimeRouter } from '../rc/runtime';
 import { createActiveRcResolver } from '../rc/active';
 import { createVoiceRouter } from '../../voice/http';
-import { canOpenOnlyOfficeFilex } from '../filex';
 import { LeafWorkService } from '../work/service';
 import { LeafWorkClient } from '../work/client';
 import { allowLeafGeneration } from './guards';
@@ -404,7 +404,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     tenantId: string,
     projectId: string,
   ) => Promise<Array<{ userId: string; name: string; email: string }>>;
-  resolveFilexPrincipal: (req: Request) => Promise<AuthContext>;
+  resolveFilexPrincipal: (req: Request) => Promise<FilexPrincipal>;
   authorizeFilexRole: (req: Request, tenantId: string, riverUserId: string) => Promise<boolean>;
   isFilexProjectEnabled: (
     tenantId: string,
@@ -776,6 +776,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }),
   });
   const resolveIntegrationContext = createVerifiedLeafIntegrationContextResolver(bridge);
+  const resolveFilexPrincipal: FilexDependencies['resolvePrincipal'] = async (request) => {
+    const principal = await resolveIntegrationContext(request);
+    const email = request.user?.email;
+    if (typeof email !== 'string' || !email.trim()) throw new FoundationError('SESSION_INVALID');
+    return { ...principal, email };
+  };
   const privateEmailGrant = createPrivateEmailProjectGrant({
     pilotConfig: options.env.LEAF_EMAIL_PROJECT_PILOT,
     tenantId,
@@ -889,29 +895,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     if (scopeTenantId !== trustedTenantId) return false;
     return hasFilexRoleAccess(trustedTenantId, userId, (req as ServerRequest).user?.role);
   }
-  async function hasFilexReadGrant(
-    scopeTenantId: string,
-    groupId: string,
-    riverUserId: string,
-  ): Promise<boolean> {
-    if (!options.getFilexRuntimeConfig) return false;
-    const filex = configSchema.shape.filex.parse(
-      (await options.getFilexRuntimeConfig()).config?.filex,
-    );
-    return filex.resources.some(
-      (resource) =>
-        resource.tenantId === scopeTenantId &&
-        resource.groupId === groupId &&
-        resource.identities.some(
-          (identity) => identity.riverUserId === riverUserId && identity.readGrant === true,
-        ),
-    );
-  }
   async function createOnlyOfficeFilexSessionReference(
     req: Request,
     projectId: string,
     riverUserId: string,
-    mode: 'view' | 'edit',
+    _mode: 'view' | 'edit',
   ): Promise<{ sessionHash: string; filexTenantId: string }> {
     const context = await resolveIntegrationContext(req);
     if (
@@ -921,17 +909,16 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     ) {
       throw new FoundationError('FILEX_ACCESS_DENIED');
     }
-    const [hasRole, hasReadGrant] = await Promise.all([
-      hasFilexRoleAccess(context.tenantId, context.riverUserId, (req as ServerRequest).user?.role),
-      hasFilexReadGrant(context.tenantId, projectId, context.riverUserId),
-    ]);
+    const hasRole = await hasFilexRoleAccess(
+      context.tenantId,
+      context.riverUserId,
+      (req as ServerRequest).user?.role,
+    );
     if (
       !canOpenOnlyOfficeFilex({
         isProjectMember: true,
         isProjectEnabled: true,
         hasRole,
-        hasReadGrant,
-        mode,
       })
     ) {
       throw new FoundationError('FILEX_ACCESS_DENIED');
@@ -994,17 +981,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     if (!hasGroupAccess) throw new FoundationError('FILEX_ACCESS_DENIED');
     if (!(await isFilexProjectEnabled(context.tenantId, scope.projectId)))
       throw new FoundationError('FILEX_ACCESS_DENIED');
-    const [hasRole, hasReadGrant] = await Promise.all([
-      hasFilexRoleAccess(context.tenantId, context.riverUserId, native.role),
-      hasFilexReadGrant(context.tenantId, scope.projectId, context.riverUserId),
-    ]);
+    const hasRole = await hasFilexRoleAccess(context.tenantId, context.riverUserId, native.role);
     if (
       !canOpenOnlyOfficeFilex({
         isProjectMember: true,
         isProjectEnabled: true,
         hasRole,
-        hasReadGrant,
-        mode: scope.mode,
       })
     ) {
       throw new FoundationError('FILEX_ACCESS_DENIED');
@@ -1317,6 +1299,58 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     context: socialContext,
     getConversation: (actor, conversationId) => conversations.get(actor, conversationId),
   });
+
+  const syncFilexIdentity: NonNullable<LeafHttpOptions['syncFilexIdentity']> = async (
+    request,
+    verifiedContext,
+  ) => {
+    await ready;
+    initialization.assertReady();
+    if (!options.getFilexRuntimeConfig) return;
+    const filexConfig = configSchema.shape.filex.parse(
+      (await options.getFilexRuntimeConfig()).config?.filex,
+    );
+    const resources = filexConfig.resources.filter(
+      (resource) =>
+        resource.tenantId === tenantId && resource.tenantId === verifiedContext.tenantId,
+    );
+    const user = (request as ServerRequest).user;
+    if (!resources.length || !user?._id || typeof user.email !== 'string' || !user.email.trim())
+      return;
+    if (
+      !(await hasFilexRoleAccess(verifiedContext.tenantId, verifiedContext.riverUserId, user.role))
+    )
+      return;
+
+    const groups = await foundation.listGroups(verifiedContext);
+    const memberGroupIds = new Set(
+      groups
+        .filter((group) => ['FRESH', 'CACHED'].includes(group.state))
+        .map((group) => group.groupId),
+    );
+    const configuredGroupIds = [...new Set(resources.map((resource) => resource.groupId))].filter(
+      (groupId) => memberGroupIds.has(groupId),
+    );
+    const enabledGroupIds = (
+      await Promise.all(
+        configuredGroupIds.map(async (groupId) =>
+          (await isFilexProjectEnabled(verifiedContext.tenantId, groupId, true)) ? groupId : null,
+        ),
+      )
+    ).filter((groupId): groupId is string => groupId !== null);
+    if (!enabledGroupIds.length) return;
+
+    const synchronizeIdentity = createFilexIdentitySynchronizer({
+      getConfig: async () => filexConfig,
+      resolvePrincipal: resolveFilexPrincipal,
+      authorizeFilexRole,
+      isFilexProjectEnabled,
+      isProjectMember: isFilexProjectMember,
+      // The login boundary reports a stable, sanitized failure code for this background task.
+      logError: () => undefined,
+    });
+    await synchronizeIdentity(request as FilexActorRequest, enabledGroupIds);
+  };
 
   const actionDependencies = options.actionGovernance;
   const whatsAppActions =
@@ -2265,13 +2299,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         const filexConfig = await getConfig();
         const actor = req as FilexActorRequest;
         if (
-          filexConfig.resources.some(
-            (resource) =>
-              resource.tenantId === actor.user?.tenantId &&
-              resource.identities.some(
-                (identity) => identity.riverUserId === actor.user?._id?.toString(),
-              ),
-          )
+          filexConfig.resources.some((resource) => resource.tenantId === required('LEAF_TENANT_ID'))
         ) {
           const authorizeFilexGroup = async (groupId: string): Promise<void> => {
             await ready;
@@ -2289,9 +2317,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             parseDocument: parseFilexDocument,
             dependencies: {
               getConfig,
-              getSecret: (name) => options.env[name],
-              resolvePrincipal: resolveIntegrationContext,
-              getRoleByName: readRoleForRequest,
+              resolvePrincipal: resolveFilexPrincipal,
               authorizeFilexRole,
               isFilexProjectEnabled,
               isProjectMember: isFilexProjectMember,
@@ -2938,6 +2964,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       publicOrigin: publicOrigin.origin,
       secureCookies: publicOrigin.protocol === 'https:',
       issueNativeSession,
+      syncFilexIdentity: options.getFilexRuntimeConfig ? syncFilexIdentity : undefined,
       ready,
       loginReady,
     }),
@@ -3063,7 +3090,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       if (tenantId !== trustedTenantId) throw new FoundationError('SESSION_INVALID');
       return nextcloudProjectDirectory.listMembers(trustedTenantId, projectId);
     },
-    resolveFilexPrincipal: resolveIntegrationContext,
+    resolveFilexPrincipal,
     authorizeFilexRole,
     isFilexProjectEnabled,
     createOnlyOfficeFilexSessionReference,

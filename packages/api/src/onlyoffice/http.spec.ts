@@ -28,6 +28,7 @@ const session = {
 function setup(
   overrides: {
     getActiveSession?: () => Promise<typeof session | null>;
+    getSession?: () => Promise<typeof session | null>;
     nativeTenant?: string;
   } = {},
 ) {
@@ -61,6 +62,8 @@ function setup(
   >(async () => null);
   const acknowledgeFilexSaveOperation = jest.fn(async () => true);
   const readSource = jest.fn(async () => Buffer.from('PK\x03\x04'));
+  const fetchEditedFile = jest.fn(async () => Buffer.from('PK\x03\x04'));
+  const saveEditedCopy = jest.fn(async () => ({ fileId: 'file-1' }));
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
@@ -89,7 +92,7 @@ function setup(
       createFilexSessionReference,
       authorizeFilexRead,
       getActiveSession: overrides.getActiveSession ?? jest.fn(async () => null),
-      getSession: jest.fn(async () => null),
+      getSession: overrides.getSession ?? jest.fn(async () => null),
       getScopedSession: jest.fn(async () => null),
       hasSaveReceipt: jest.fn(async () => false),
       getSaveReceipt: jest.fn(async () => null),
@@ -99,8 +102,8 @@ function setup(
       acknowledgeFilexSaveOperation,
       getEditedCopies: jest.fn(async () => []),
       readSource,
-      fetchEditedFile: jest.fn(async () => Buffer.from('')),
-      saveEditedCopy: jest.fn(async () => ({ fileId: 'file-1' })),
+      fetchEditedFile,
+      saveEditedCopy,
       readSecret: () => 'local-onlyoffice-test-secret-with-at-least-32-bytes',
     }),
   );
@@ -110,6 +113,8 @@ function setup(
     createFilexSessionReference,
     authorizeFilexRead,
     readSource,
+    fetchEditedFile,
+    saveEditedCopy,
     beginFilexSaveOperation,
     getPendingFilexSaveOperation,
     acknowledgeFilexSaveOperation,
@@ -263,6 +268,7 @@ describe('ONLYOFFICE FileX session conversation binding', () => {
     expect(createFilexSessionReference).toHaveBeenCalledWith(expect.anything(), {
       projectId: '764',
       userId: 'user-1',
+      mode: 'view',
     });
     expect(createFilexSession).toHaveBeenCalledWith(
       expect.anything(),
@@ -306,4 +312,39 @@ describe('ONLYOFFICE FileX session conversation binding', () => {
     expect(response.body).toEqual({ error_code: 'ONLYOFFICE_SOURCE_ACCESS_DENIED' });
     expect(readSource).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])(
+    'rechecks the bound Leaf session before saving a FileX edit (allowed: %s)',
+    async (allowed) => {
+      const { app, authorizeFilexRead, fetchEditedFile, saveEditedCopy } = setup({
+        getSession: async () => ({ ...session, mode: 'edit' }),
+      });
+      if (!allowed) authorizeFilexRead.mockRejectedValueOnce(new Error('SESSION_INVALID'));
+      const claims = {
+        key: session.documentKey,
+        status: 2,
+        url: 'http://onlyoffice.test/result.xlsx',
+      };
+      const token = jwt.sign(claims, 'local-onlyoffice-test-secret-with-at-least-32-bytes', {
+        algorithm: 'HS256',
+      });
+      const response = await request(app)
+        .post('/sessions/session-1/callback')
+        .send({ ...claims, token });
+
+      expect(authorizeFilexRead).toHaveBeenCalledWith(expect.anything(), {
+        userId: session.userId,
+        projectId: session.filexProjectId,
+        sessionHash: session.leafSessionHash,
+        filexTenantId: session.filexTenantId,
+        mode: 'edit',
+      });
+      expect(response.status).toBe(allowed ? 200 : 403);
+      expect(response.body).toEqual(
+        allowed ? { error: 0 } : { error_code: 'ONLYOFFICE_SOURCE_ACCESS_DENIED' },
+      );
+      expect(fetchEditedFile).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(saveEditedCopy).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    },
+  );
 });

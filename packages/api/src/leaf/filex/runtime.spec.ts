@@ -18,20 +18,29 @@ function setup() {
         realm: 'hillcrest',
         rootPath: 'Documents://764',
         displayName: 'Documents',
-        identities: [{ riverUserId: 'employee', filexUserId: 2, tokenEnv: 'FILEX_TOKEN' }],
       },
     ],
   });
   const dependencies: FilexDependencies = {
     getConfig: jest.fn().mockResolvedValue(config),
-    getSecret: jest.fn().mockReturnValue('backend-secret'),
-    getRoleByName: jest
-      .fn()
-      .mockResolvedValue({ permissions: { NEXTCLOUD_FILES: { USE: true, READ: true } } }),
+    authorizeFilexRole: jest.fn().mockResolvedValue(true),
+    isFilexProjectEnabled: jest.fn().mockResolvedValue(true),
     isProjectMember: jest.fn().mockResolvedValue(true),
-    resolvePrincipal: jest.fn().mockResolvedValue({ tenantId: 'tenant', riverUserId: 'employee' }),
+    resolvePrincipal: jest.fn().mockResolvedValue({
+      tenantId: 'tenant',
+      riverUserId: 'employee',
+      email: 'employee@leaf.com.my',
+    }),
     logError: jest.fn(),
-    fetcher: Object.assign(jest.fn(), { preconnect: jest.fn() }),
+    fetcher: Object.assign(
+      jest.fn(async () =>
+        Response.json({
+          user: { email: 'employee@leaf.com.my', role: 'viewer' },
+          realm: 'hillcrest',
+        }),
+      ),
+      { preconnect: jest.fn() },
+    ),
   };
   const resolvers = new Map<string, CapabilityResolver>();
   const authorizeGroup = jest.fn().mockResolvedValue(undefined);
@@ -46,7 +55,7 @@ function setup() {
   return { dependencies, resolvers, authorizeGroup, tools };
 }
 
-it('discovers four real schemas in the shared Hub without provider health calls or secrets', async () => {
+it('discovers four real schemas after verifying the authorized project', async () => {
   const t = setup();
   expect(t.resolvers.size).toBe(4);
   for (const resolve of t.resolvers.values()) {
@@ -101,15 +110,19 @@ it('rechecks authority when a previously discovered tool is invoked', async () =
   expect(t.dependencies.fetcher).not.toHaveBeenCalled();
 });
 
-it('withholds discovery after the backend credential has been removed', async () => {
+it('withholds discovery when the authenticated FileX email is missing', async () => {
   const t = setup();
-  jest.mocked(t.dependencies.getSecret).mockReturnValue(undefined);
+  jest.mocked(t.dependencies.resolvePrincipal).mockResolvedValue({
+    tenantId: 'tenant',
+    riverUserId: 'employee',
+    email: '',
+  });
   await expect(t.resolvers.get('rc.filex.documents.read')!('764')).rejects.toMatchObject({
     code: 'PERMISSION_DENIED',
   });
 });
 
-it('keeps all four tools discoverable with their request-bound execution callbacks', async () => {
+it('keeps all five tools discoverable with their request-bound execution callbacks', async () => {
   const t = setup();
   const response = {};
   bindLeafExecutionTools(response, 'assistant', t.tools);
@@ -123,7 +136,7 @@ it('keeps all four tools discoverable with their request-bound execution callbac
   }
   t.authorizeGroup.mockRejectedValue(new FoundationError('PERMISSION_DENIED'));
   const [executor] = resolveLeafExecutionTools(response, 'leaf', 'assistant', ['leaf_filex_list']);
-  expect(JSON.parse(String(await executor.invoke({ groupId: '764', path: '' })))).toEqual({
+  expect(JSON.parse(String(await executor.invoke({ groupId: '764' })))).toEqual({
     success: false,
     code: 'PERMISSION_DENIED',
   });

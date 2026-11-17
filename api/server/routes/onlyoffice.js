@@ -21,9 +21,7 @@ const leaf = require('~/server/services/leaf');
 const filexDependencies = {
   getConfig: async () =>
     configSchema.shape.filex.parse((await getAppConfig({ baseOnly: true })).config?.filex),
-  getSecret: (name) => process.env[name],
   resolvePrincipal: leaf.resolveFilexPrincipal,
-  getRoleByName: (request, name) => leaf.readRoleForRequest(request, name),
   authorizeFilexRole: leaf.authorizeFilexRole,
   isFilexProjectEnabled: leaf.isFilexProjectEnabled,
   isProjectMember: leaf.isFilexProjectMember,

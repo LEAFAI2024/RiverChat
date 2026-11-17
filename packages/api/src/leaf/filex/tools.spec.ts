@@ -1,4 +1,4 @@
-import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { configSchema } from 'librechat-data-provider';
 import type { FilexActorRequest, FilexDependencies } from '../filex';
 import { createFilexAssistantReader, createFilexAssistantTools } from './tools';
 
@@ -15,7 +15,6 @@ function setup() {
         realm: 'hillcrest',
         rootPath: 'Documents://764',
         displayName: 'Documents',
-        identities: [{ riverUserId: 'employee', filexUserId: 2, tokenEnv: 'FILEX_EMPLOYEE_TOKEN' }],
       },
     ],
   });
@@ -31,7 +30,10 @@ function setup() {
   };
   const fetcher = jest.fn(async (url: URL) => {
     if (url.pathname === '/api/auth/me')
-      return Response.json({ user: { id: 2, role: 'viewer' }, realm: 'hillcrest' });
+      return Response.json({
+        user: { email: 'employee@leaf.com.my', role: 'viewer' },
+        realm: 'hillcrest',
+      });
     if (url.pathname === '/api/ai/root')
       return Response.json({ confined: true, root: 'Documents://764' });
     if (url.pathname === '/api/ai/info') return Response.json({ entry });
@@ -41,13 +43,13 @@ function setup() {
   });
   const deps: FilexDependencies = {
     getConfig: jest.fn().mockResolvedValue(config),
-    resolvePrincipal: jest.fn().mockResolvedValue({ tenantId: 'tenant', riverUserId: 'employee' }),
-    getSecret: jest.fn().mockReturnValue('server-only-credential'),
-    getRoleByName: jest.fn().mockResolvedValue({
-      permissions: {
-        [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.READ]: true, [Permissions.USE]: true },
-      },
+    resolvePrincipal: jest.fn().mockResolvedValue({
+      tenantId: 'tenant',
+      riverUserId: 'employee',
+      email: 'employee@leaf.com.my',
     }),
+    authorizeFilexRole: jest.fn().mockResolvedValue(true),
+    isFilexProjectEnabled: jest.fn().mockResolvedValue(true),
     isProjectMember: jest.fn().mockResolvedValue(true),
     logError: jest.fn(),
     fetcher: Object.assign(
@@ -61,19 +63,41 @@ function setup() {
   return { deps, req, config, entry, fetcher, read: createFilexAssistantReader(deps, () => req) };
 }
 
-it('searches the native API with an employee credential, validates confinement and returns relative references', async () => {
+it('exposes only the four FileX read tools and resolves the configured project endpoint directly', async () => {
   const t = setup();
-  const result = await t.read('search', { groupId: '764', path: '', query: 'report' });
+  const tools = createFilexAssistantTools(t.read, 64000);
+  expect(tools.map(({ name }) => name)).toEqual([
+    'leaf_filex_list',
+    'leaf_filex_search',
+    'leaf_filex_info',
+    'leaf_filex_read',
+  ]);
+  const listing = JSON.parse(String(await tools[0].invoke({ groupId: '764', path: '' })));
+  expect(listing.data).toEqual(
+    expect.objectContaining({
+      groupId: '764',
+      entries: [expect.objectContaining({ path: 'report.txt' })],
+    }),
+  );
+  expect(JSON.stringify(listing)).not.toContain('company:1');
+});
+
+it('searches the native API with the proxy identity, validates confinement and returns relative references', async () => {
+  const t = setup();
+  const result = await t.read('search', {
+    groupId: '764',
+    path: '',
+    query: 'report',
+  });
   expect(result).toEqual(
     expect.objectContaining({
-      resourceId: 'company:1',
       returnedCount: 1,
       entries: [expect.objectContaining({ path: 'report.txt' })],
     }),
   );
   const call = t.fetcher.mock.calls.find(([url]) => url.pathname === '/api/ai/search');
   expect(call?.[0].searchParams.get('q')).toBe('report');
-  expect(JSON.stringify(result)).not.toContain('server-only-credential');
+  expect(JSON.stringify(result)).not.toContain('employee@leaf.com.my');
 });
 
 it('refuses a nonmember before any provider request', async () => {
@@ -96,7 +120,12 @@ it('refuses another company instead of reusing the current binding', async () =>
 it('requires the real token ceiling, since AI REST does not use the UI root header', async () => {
   const t = setup();
   t.fetcher
-    .mockResolvedValueOnce(Response.json({ user: { id: 2, role: 'viewer' }, realm: 'hillcrest' }))
+    .mockResolvedValueOnce(
+      Response.json({
+        user: { email: 'employee@leaf.com.my', role: 'viewer' },
+        realm: 'hillcrest',
+      }),
+    )
     .mockResolvedValueOnce(Response.json({ confined: false, root: '' }));
   await expect(t.read('list', { groupId: '764', path: '' })).rejects.toThrow();
   expect(t.fetcher).toHaveBeenCalledTimes(2);
@@ -114,7 +143,6 @@ it('paginates text with a source hash and never returns the full file implicitly
   const t = setup();
   const result = await t.read('read', {
     groupId: '764',
-    resourceId: 'company:1',
     path: 'report.txt',
     offset: 2,
     limit: 4,
@@ -136,7 +164,6 @@ it('does not return downloaded text after membership is revoked', async () => {
   await expect(
     t.read('read', {
       groupId: '764',
-      resourceId: 'company:1',
       path: 'report.txt',
       offset: 0,
       limit: 4,
@@ -148,7 +175,10 @@ it('does not put PDF bytes or base64 into a model response when no parser is ins
   const t = setup();
   t.fetcher.mockImplementation(async (url) => {
     if (url.pathname === '/api/auth/me')
-      return Response.json({ user: { id: 2, role: 'viewer' }, realm: 'hillcrest' });
+      return Response.json({
+        user: { email: 'employee@leaf.com.my', role: 'viewer' },
+        realm: 'hillcrest',
+      });
     if (url.pathname === '/api/ai/root')
       return Response.json({ confined: true, root: 'Documents://764' });
     if (url.pathname === '/api/ai/info') return Response.json({ entry: t.entry });
@@ -158,7 +188,6 @@ it('does not put PDF bytes or base64 into a model response when no parser is ins
   expect(
     await tools[3].invoke({
       groupId: '764',
-      resourceId: 'company:1',
       path: 'report.txt',
       offset: 0,
       limit: 4,
@@ -179,7 +208,6 @@ it('uses the injected document parser for non-text formats and returns only the 
   expect(
     await read('read', {
       groupId: '764',
-      resourceId: 'company:1',
       path: 'report.txt',
       offset: 0,
       limit: 6,
@@ -202,7 +230,6 @@ it('does not expose a PDF body mislabelled as UTF-8 text', async () => {
   expect(
     await tools[3].invoke({
       groupId: '764',
-      resourceId: 'company:1',
       path: 'report.txt',
       offset: 0,
       limit: 4,
@@ -222,11 +249,11 @@ it('returns a safe failure for provider exceptions and for oversized tool output
   const failed = createFilexAssistantTools(async () => {
     throw new Error('server-only-credential');
   }, 256);
-  expect(await failed[0].invoke({ groupId: '764', path: '' })).toBe(
+  expect(await failed[0].invoke({ groupId: '764' })).toBe(
     '{"success":false,"code":"FILEX_UNAVAILABLE"}',
   );
   const large = createFilexAssistantTools(async () => ({ content: 'x'.repeat(300) }), 256);
-  expect(await large[0].invoke({ groupId: '764', path: '' })).toBe(
+  expect(await large[0].invoke({ groupId: '764' })).toBe(
     '{"success":false,"code":"FILEX_RESULT_TOO_LARGE"}',
   );
 });

@@ -16,8 +16,6 @@ const dependencies = {
   resolvePrincipal: leaf.resolveFilexPrincipal,
   getConfig: async () =>
     configSchema.shape.filex.parse((await getAppConfig({ baseOnly: true })).config?.filex),
-  getSecret: (name) => process.env[name],
-  getRoleByName: leaf.readRoleForRequest,
   authorizeFilexRole: leaf.authorizeFilexRole,
   isFilexProjectEnabled: leaf.isFilexProjectEnabled,
   isProjectMember: leaf.isFilexProjectMember,

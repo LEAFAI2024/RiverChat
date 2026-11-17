@@ -1,51 +1,53 @@
 import express from 'express';
 import request from 'supertest';
 import { createHash } from 'node:crypto';
-import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { configSchema } from 'librechat-data-provider';
 import { createFilexUploadHandlers } from './upload';
 
 function urlOf(input: Parameters<typeof fetch>[0]): URL {
   return new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
 }
-function setup(enabled = true) {
+function setup(
+  resources = [
+    {
+      id: 'hillcrest',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '764',
+      serverUrl: 'https://127.0.0.1',
+      realm: 'hillcrest',
+      rootPath: 'Documents://764',
+      displayName: 'Hillcrest',
+    },
+  ],
+) {
   const config = configSchema.shape.filex.parse({
     allowedAddresses: ['127.0.0.1:443'],
-    resources: [
-      {
-        id: 'hillcrest',
-        revision: 1,
-        tenantId: 'tenant',
-        groupId: '764',
-        serverUrl: 'https://127.0.0.1',
-        realm: 'hillcrest',
-        rootPath: 'Documents://764',
-        displayName: 'Hillcrest',
-        identities: [
-          {
-            riverUserId: 'employee',
-            filexUserId: 2,
-            tokenEnv: 'FILEX_READ',
-            ...(enabled ? { uploadTokenEnv: 'FILEX_UPLOAD' } : {}),
-          },
-        ],
-      },
-    ],
+    resources,
   });
   let role = 'user';
   let allowed = true;
+  let writableFolder: string | undefined;
   let written = 'abc';
   let storedPath: string | undefined;
   let omitStoredType = false;
   let status = 200;
+  let projectEnabled = true;
+  let authorizeRole = true;
   const membership = jest.fn().mockResolvedValue(true);
+  const logError = jest.fn();
   const getOfficeSaveOperation = jest.fn().mockResolvedValue({ status: 'pending' });
   const completeOfficeSaveOperation = jest.fn().mockResolvedValue({ status: 'complete' });
   const provider = jest.fn(async (input: Parameters<typeof fetch>[0], options?: RequestInit) => {
     const url = urlOf(input);
     const action = url.searchParams.get('action');
     if (url.pathname === '/api/auth/me')
-      return Response.json({ user: { id: 2, role }, realm: 'hillcrest' });
-    if (action === 'allowed') return Response.json({ allowed: [allowed ? ['files.create'] : []] });
+      return Response.json({ user: { email: 'employee@leaf.com.my', role }, realm: 'hillcrest' });
+    if (action === 'allowed') {
+      const requested = JSON.parse(String(options?.body)) as { items: { path: string }[] };
+      const canCreate = allowed && (!writableFolder || requested.items[0].path === writableFolder);
+      return Response.json({ allowed: [canCreate ? ['files.create'] : []] });
+    }
     if (action === 'index') {
       const path = url.searchParams.get('path') ?? 'Documents://764';
       return Response.json({
@@ -78,16 +80,16 @@ function setup(enabled = true) {
     return Response.json({ success: false }, { status: 404 });
   });
   const handlers = createFilexUploadHandlers({
-    resolvePrincipal: async () => ({ tenantId: 'tenant', riverUserId: 'employee' }),
-    getConfig: async () => config,
-    getSecret: (key) => (key === 'FILEX_UPLOAD' ? 'private-upload' : 'private-read'),
-    getRoleByName: async () => ({
-      permissions: {
-        [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.USE]: true, [Permissions.READ]: true },
-      },
+    resolvePrincipal: async () => ({
+      tenantId: 'tenant',
+      riverUserId: 'employee',
+      email: 'employee@leaf.com.my',
     }),
+    getConfig: async () => config,
+    authorizeFilexRole: async () => authorizeRole,
+    isFilexProjectEnabled: async () => projectEnabled,
     isProjectMember: membership,
-    logError: jest.fn(),
+    logError,
     getOnlyOfficeFilexSaveOperation: getOfficeSaveOperation,
     completeOnlyOfficeFilexSaveOperation: completeOfficeSaveOperation,
     fetcher: Object.assign(provider, { preconnect: jest.fn() }),
@@ -114,12 +116,16 @@ function setup(enabled = true) {
     membership,
     getOfficeSaveOperation,
     completeOfficeSaveOperation,
+    logError,
     send,
     role: (value: string) => {
       role = value;
     },
     allow: (value: boolean) => {
       allowed = value;
+    },
+    allowOnlyIn: (folder: string) => {
+      writableFolder = folder;
     },
     written: (value: string) => {
       written = value;
@@ -132,6 +138,12 @@ function setup(enabled = true) {
     },
     status: (value: number) => {
       status = value;
+    },
+    projectEnabled: (value: boolean) => {
+      projectEnabled = value;
+    },
+    authorizeRole: (value: boolean) => {
+      authorizeRole = value;
     },
   };
 }
@@ -153,6 +165,87 @@ it('accepts native multipart in the authorized root and verifies its contents', 
   ).toBe(true);
 });
 
+it('uses the authenticated proxy identity without a per-user FileX credential mapping', async () => {
+  const t = setup();
+  const response = await t.send();
+  expect(response.status).toBe(200);
+  const write = t.provider.mock.calls.find(
+    ([url]) => urlOf(url).searchParams.get('action') === 'upload',
+  );
+  expect(write?.[1]?.headers).toMatchObject({
+    'X-Auth-User': 'employee',
+    'X-Auth-Email': 'employee@leaf.com.my',
+    'X-Filex-Root': 'Documents://764',
+  });
+});
+
+it('fails closed when a project has multiple configured FileX endpoints', async () => {
+  const t = setup([
+    {
+      id: 'hillcrest-a',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '764',
+      serverUrl: 'https://files-a.example.test',
+      realm: 'hillcrest',
+      rootPath: 'Documents://764',
+      displayName: 'Hillcrest',
+    },
+    {
+      id: 'hillcrest-b',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '764',
+      serverUrl: 'https://files-b.example.test',
+      realm: 'hillcrest',
+      rootPath: 'Documents://764',
+      displayName: 'Hillcrest',
+    },
+  ]);
+  const response = await t.send('picked.txt', 'hillcrest-b:1');
+  expect(response.status).toBe(503);
+  expect(response.body).toEqual({
+    success: false,
+    error_code: 'FILEX_PROJECT_CONFIGURATION_INVALID',
+  });
+  expect(t.provider).not.toHaveBeenCalled();
+  expect(t.logError).toHaveBeenCalledWith(
+    '[filex] Upload failed (FILEX_PROJECT_CONFIGURATION_INVALID)',
+    { type: 'Error', status: 503 },
+  );
+});
+
+it('rejects an upload without an explicit resource ID and does not select the first endpoint', async () => {
+  const t = setup([
+    {
+      id: 'hillcrest-a',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '764',
+      serverUrl: 'https://files-a.example.test',
+      realm: 'hillcrest',
+      rootPath: 'Documents://764',
+      displayName: 'Hillcrest',
+    },
+    {
+      id: 'hillcrest-b',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '764',
+      serverUrl: 'https://files-b.example.test',
+      realm: 'hillcrest',
+      rootPath: 'Documents://764',
+      displayName: 'Hillcrest',
+    },
+  ]);
+  const response = await request(t.app)
+    .post('/upload?projectId=764')
+    .field('name[]', 'picked.txt')
+    .attach('file[]', Buffer.from('abc'), 'picked.txt');
+  expect(response.status).toBe(400);
+  expect(t.provider).not.toHaveBeenCalled();
+});
+
 it('rejects native upload outside its authorized root', async () => {
   const t = setup();
   const response = await request(t.app)
@@ -166,16 +259,9 @@ it('rejects native upload outside its authorized root', async () => {
   ).toBe(false);
 });
 
-it('refuses disabled upload before buffering or contacting FileX', async () => {
-  const t = setup(false);
-  const response = await t.send();
-  expect(response.status).toBe(403);
-  expect(response.body.error_code).toBe('FILEX_UPLOAD_DISABLED');
-  expect(t.provider).not.toHaveBeenCalled();
-});
-
-it('checks upload capability independently without changing the read session', async () => {
+it('reports upload transport readiness without using the root folder ACL', async () => {
   const t = setup();
+  t.allow(false);
   const response = await request(t.app).get(
     '/upload-capability?projectId=764&resourceId=hillcrest%3A1',
   );
@@ -184,16 +270,90 @@ it('checks upload capability independently without changing the read session', a
     resourceId: 'hillcrest:1',
     maxUploadBytes: 10485760,
   });
-  t.allow(false);
   expect(
-    (await request(t.app).get('/upload-capability?projectId=764&resourceId=hillcrest%3A1')).body,
-  ).toEqual({ status: 'disabled' });
-  t.role('viewer');
-  expect(
-    (await request(t.app).get('/upload-capability?projectId=764&resourceId=hillcrest%3A1')).body,
-  ).toEqual({ status: 'disabled' });
+    t.provider.mock.calls.some(([url]) => urlOf(url).searchParams.get('action') === 'allowed'),
+  ).toBe(false);
 });
-it('returns only a receipt after exact byte and hash readback with a confined server write credential', async () => {
+
+it.each([true, false])(
+  'checks the native destination rather than the project root (allowed: %s)',
+  async (writable) => {
+    const t = setup();
+    const parent = 'Documents://764/Documents';
+    t.allowOnlyIn(writable ? parent : 'Documents://764');
+    const response = await request(t.app)
+      .post('/native/764/api/files/manager?resourceId=hillcrest%3A1&action=upload')
+      .field('path', parent)
+      .field('name[]', 'evidence.txt')
+      .attach('file[]', Buffer.from('abc'), 'evidence.txt');
+    expect(response.status).toBe(writable ? 200 : 403);
+    const checks = t.provider.mock.calls.filter(
+      ([url]) => urlOf(url).searchParams.get('action') === 'allowed',
+    );
+    expect(checks).toHaveLength(1);
+    expect(JSON.parse(String(checks[0][1]?.body))).toEqual({
+      permissions: ['files.create'],
+      items: [{ path: parent }],
+    });
+    const writes = t.provider.mock.calls.filter(
+      ([url]) => urlOf(url).searchParams.get('action') === 'upload',
+    );
+    expect(writes).toHaveLength(writable ? 1 : 0);
+  },
+);
+
+it('reports project service disabled as a disabled upload capability', async () => {
+  const t = setup();
+  t.projectEnabled(false);
+
+  const response = await request(t.app).get(
+    '/upload-capability?projectId=764&resourceId=hillcrest%3A1',
+  );
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ status: 'disabled' });
+  expect(t.provider).not.toHaveBeenCalled();
+});
+
+it('reports denied RiverChat FileX role as a disabled upload capability', async () => {
+  const t = setup();
+  t.authorizeRole(false);
+
+  const response = await request(t.app).get(
+    '/upload-capability?projectId=764&resourceId=hillcrest%3A1',
+  );
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ status: 'disabled' });
+  expect(t.provider).not.toHaveBeenCalled();
+});
+
+it('rejects an upload after RiverChat revokes the FileX role', async () => {
+  const t = setup();
+  t.authorizeRole(false);
+
+  const response = await t.send();
+
+  expect(response.status).toBe(403);
+  expect(t.provider).not.toHaveBeenCalled();
+});
+
+it('reports ready upload capability using the same role and project authorization', async () => {
+  const t = setup();
+  const response = await request(t.app).get(
+    '/upload-capability?projectId=764&resourceId=hillcrest%3A1',
+  );
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({
+    status: 'ready',
+    resourceId: 'hillcrest:1',
+    maxUploadBytes: 10485760,
+  });
+  expect(t.provider.mock.calls.some(([url]) => urlOf(url).pathname === '/api/auth/me')).toBe(true);
+  expect(t.membership).toHaveBeenCalled();
+});
+
+it('returns only a receipt after exact byte and hash readback with the authenticated proxy identity', async () => {
   const t = setup();
   const response = await t.send();
   expect(response.status).toBe(200);
@@ -207,7 +367,8 @@ it('returns only a receipt after exact byte and hash readback with a confined se
     ([url]) => urlOf(url).searchParams.get('action') === 'upload',
   );
   expect(write?.[1]?.headers).toMatchObject({
-    Authorization: 'Bearer private-upload',
+    'X-Auth-User': 'employee',
+    'X-Auth-Email': 'employee@leaf.com.my',
     'X-Filex-Root': 'Documents://764',
   });
   const form = write?.[1]?.body;
@@ -313,13 +474,18 @@ it('refuses an Office upload without a matching durable pending operation', asyn
   ).toBe(false);
   expect(t.completeOfficeSaveOperation).not.toHaveBeenCalled();
 });
-it.each(['viewer', 'admin'])('refuses provider role %s', async (role) => {
-  const t = setup();
-  t.role(role);
-  const response = await t.send();
-  expect(response.status).not.toBe(200);
-  expect(t.provider.mock.calls.every(([url]) => urlOf(url).pathname === '/api/auth/me')).toBe(true);
-});
+it.each(['viewer', 'admin'])(
+  'uses FileX files.create permission instead of the identity role %s',
+  async (role) => {
+    const t = setup();
+    t.role(role);
+    const response = await t.send();
+    expect(response.status).toBe(200);
+    expect(
+      t.provider.mock.calls.some(([url]) => urlOf(url).searchParams.get('action') === 'upload'),
+    ).toBe(true);
+  },
+);
 it('refuses a valid user without create permission', async () => {
   const t = setup();
   t.allow(false);

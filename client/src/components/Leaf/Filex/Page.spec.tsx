@@ -1,9 +1,16 @@
-import { MemoryRouter } from 'react-router-dom';
-import { render, screen } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { fireEvent, render, screen } from '@testing-library/react';
 import FilexPage from './Page';
 
 let mockAllowed = true;
 jest.mock('./Workspace', () => () => <div>{'FileX workspace'}</div>);
+jest.mock('~/components/UnifiedSidebar/useChatReturn', () => ({
+  __esModule: true,
+  default: (fallback: () => void) => fallback,
+}));
+function Location() {
+  return <output data-testid="location">{useLocation().pathname}</output>;
+}
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({
     roles: { MANAGER: {} },
@@ -21,14 +28,13 @@ it('opens the FileX workspace through the shared guarded shell', async () => {
   render(
     <MemoryRouter initialEntries={['/files']}>
       <FilexPage />
+      <Location />
     </MemoryRouter>,
   );
   expect(await screen.findByText('FileX workspace')).toBeInTheDocument();
   expect(document.querySelector('iframe')).toBeNull();
-  expect(screen.getByRole('link', { name: 'com_ui_filex_back_to_chat' })).toHaveAttribute(
-    'href',
-    '/c/new',
-  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_filex_back_to_chat' }));
+  expect(screen.getByTestId('location')).toHaveTextContent('/c/new');
 });
 
 it('does not render the Files layout when role access is denied', () => {
@@ -36,14 +42,13 @@ it('does not render the Files layout when role access is denied', () => {
   render(
     <MemoryRouter initialEntries={['/files']}>
       <FilexPage />
+      <Location />
     </MemoryRouter>,
   );
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
   expect(screen.queryByText('com_ui_nextcloud_data_not_connected')).toBeNull();
-  expect(screen.getByRole('link', { name: 'com_ui_filex_back_to_chat' })).toHaveAttribute(
-    'href',
-    '/c/new',
-  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_filex_back_to_chat' }));
+  expect(screen.getByTestId('location')).toHaveTextContent('/c/new');
 });
 
 it('keeps the return path to the bound chat even when Files access is denied', () => {
@@ -51,10 +56,9 @@ it('keeps the return path to the bound chat even when Files access is denied', (
   render(
     <MemoryRouter initialEntries={['/files?conversationId=acceptance-chat']}>
       <FilexPage />
+      <Location />
     </MemoryRouter>,
   );
-  expect(screen.getByRole('link', { name: 'com_ui_filex_back_to_chat' })).toHaveAttribute(
-    'href',
-    '/c/acceptance-chat',
-  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_filex_back_to_chat' }));
+  expect(screen.getByTestId('location')).toHaveTextContent('/c/acceptance-chat');
 });

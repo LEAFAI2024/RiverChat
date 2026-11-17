@@ -26,7 +26,11 @@ export default function useFilexGrant(enabled: boolean, conversationId?: string)
     { enabled: ready, retry: false, cacheTime: 0, refetchOnWindowFocus: true },
   );
   return {
-    allowed: ready && session.isSuccess && session.data.groupId === groupId,
+    allowed:
+      ready &&
+      session.isSuccess &&
+      session.data.status === 'ready' &&
+      session.data.groupId === groupId,
     loading: ready && session.isLoading,
   };
 }

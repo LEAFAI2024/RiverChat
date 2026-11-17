@@ -46,6 +46,7 @@ describe('LEAF login separates authenticated admission from Access Right updates
       res.json({ authenticated: true });
     },
     logout: jest.Mock = jest.fn(async () => {}),
+    syncFilexIdentity?: LeafHttpOptions['syncFilexIdentity'],
   ) => {
     const app = express();
     app.use(express.json());
@@ -65,6 +66,7 @@ describe('LEAF login separates authenticated admission from Access Right updates
         requireAuth: (_req, _res, next) => next(),
         getNativeUserId: () => 'synthetic-user',
         issueNativeSession,
+        syncFilexIdentity,
         reportFailure: report,
       }),
     );
@@ -229,11 +231,15 @@ describe('LEAF login separates authenticated admission from Access Right updates
       throw new Error('telemetry unavailable');
     });
     const logout = jest.fn(async () => {});
+    const syncFilexIdentity = jest.fn<
+      ReturnType<NonNullable<LeafHttpOptions['syncFilexIdentity']>>,
+      Parameters<NonNullable<LeafHttpOptions['syncFilexIdentity']>>
+    >();
     const issueNativeSession: LeafHttpOptions['issueNativeSession'] = async (_req, res) => {
       res.status(500).json({ error: 'NATIVE_TEST_FAILURE' });
     };
     const failingServer = createServer(
-      createApp(Promise.resolve(), failingReporter, issueNativeSession, logout),
+      createApp(Promise.resolve(), failingReporter, issueNativeSession, logout, syncFilexIdentity),
     );
     await new Promise<void>((resolve) => failingServer.listen(0, '127.0.0.1', resolve));
     const failingBaseUrl = `http://127.0.0.1:${(failingServer.address() as AddressInfo).port}`;
@@ -249,6 +255,7 @@ describe('LEAF login separates authenticated admission from Access Right updates
       expect(response.headers.get('set-cookie')).toContain('leaf_bridge=;');
       expect(logout).toHaveBeenCalledTimes(1);
       expect(failingReporter).toHaveBeenCalledWith('NATIVE_LOGIN_FAILED');
+      expect(syncFilexIdentity).not.toHaveBeenCalled();
     } finally {
       await new Promise<void>((resolve, reject) =>
         failingServer.close((error) => (error ? reject(error) : resolve())),
@@ -281,6 +288,47 @@ describe('LEAF login separates authenticated admission from Access Right updates
     } finally {
       await new Promise<void>((resolve, reject) =>
         failingServer.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  });
+
+  it('starts FileX identity sync after successful login without waiting for it', async () => {
+    const report = jest.fn();
+    let rejectSync: ((error: Error) => void) | undefined;
+    const pendingSync = new Promise<void>((_resolve, reject) => {
+      rejectSync = reject;
+    });
+    const syncFilexIdentity = jest.fn<
+      ReturnType<NonNullable<LeafHttpOptions['syncFilexIdentity']>>,
+      Parameters<NonNullable<LeafHttpOptions['syncFilexIdentity']>>
+    >((_req, _context) => pendingSync);
+    const local = createServer(
+      createApp(Promise.resolve(), report, undefined, undefined, syncFilexIdentity),
+    );
+    await new Promise<void>((resolve) => local.listen(0, '127.0.0.1', resolve));
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${(local.address() as AddressInfo).port}/login`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1' },
+          body: JSON.stringify({ email: 'synthetic@example.invalid', password: 'test-only' }),
+        },
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ authenticated: true });
+      expect(syncFilexIdentity).toHaveBeenCalledTimes(1);
+      expect(syncFilexIdentity.mock.calls[0][0].cookies).toEqual({ leaf_bridge: 'a'.repeat(64) });
+      expect(syncFilexIdentity.mock.calls[0][1]).toBe(verifiedContext);
+
+      rejectSync?.(new Error('private FileX endpoint details'));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(report).toHaveBeenCalledWith('FILEX_IDENTITY_SYNC_FAILED');
+      expect(response.status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        local.close((error) => (error ? reject(error) : resolve())),
       );
     }
   });

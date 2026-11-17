@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Agent } from 'undici';
-import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { configSchema } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import { hasControlCharacters, isSafeFilexPath } from './filex/path';
 import { createSSRFSafeUndiciConnect } from '~/auth/agent';
@@ -8,12 +8,13 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveHostnameSSRF } from '~/auth/domain';
 
 export type FilexActorRequest = Request & {
-  user?: { _id?: { toString(): string }; tenantId?: string; role?: string };
+  user?: { _id?: { toString(): string }; tenantId?: string; role?: string; email?: string };
 };
 type FilexConfig = z.infer<typeof configSchema.shape.filex>;
+export type FilexPrincipal = { tenantId: string; riverUserId: string; email: string };
 
 export interface FilexDependencies {
-  resolvePrincipal: (req: FilexActorRequest) => Promise<{ tenantId: string; riverUserId: string }>;
+  resolvePrincipal: (req: FilexActorRequest) => Promise<FilexPrincipal>;
   getConfig: () => Promise<FilexConfig>;
   /** Reads the authenticated actor's FileX role grant in the trusted tenant. */
   authorizeFilexRole: (
@@ -27,13 +28,6 @@ export interface FilexDependencies {
     groupId: string,
     configured: boolean,
   ) => Promise<boolean>;
-  getSecret: (name: string) => string | undefined;
-  getRoleByName: (
-    req: FilexActorRequest,
-    role: string,
-  ) => Promise<{
-    permissions?: Partial<Record<PermissionTypes, Partial<Record<Permissions, boolean>>>>;
-  } | null>;
   isProjectMember: (
     req: FilexActorRequest,
     tenantId: string,
@@ -70,7 +64,7 @@ export interface FilexDependencies {
 }
 
 const identitySchema = z.object({
-  user: z.object({ id: z.number().int().positive().safe(), role: z.enum(['user', 'viewer']) }),
+  user: z.object({ email: z.string().email() }),
   realm: z.string().min(1),
 });
 const listingSchema = z.object({
@@ -147,14 +141,8 @@ export function canOpenOnlyOfficeFilex(input: {
   isProjectMember: boolean;
   isProjectEnabled: boolean;
   hasRole: boolean;
-  hasReadGrant: boolean;
-  mode: 'view' | 'edit';
 }): boolean {
-  return (
-    input.isProjectMember &&
-    input.isProjectEnabled &&
-    (input.hasRole || (input.mode === 'view' && input.hasReadGrant))
-  );
+  return input.isProjectMember && input.isProjectEnabled && input.hasRole;
 }
 
 export interface FilexSession {
@@ -183,59 +171,56 @@ export type FilexAccess = <T>(
 ) => Promise<T>;
 
 type FilexResource = FilexConfig['resources'][number];
-type FilexBinding = FilexResource['identities'][number];
 type AuthorizedFilexProject = {
   config: FilexConfig;
   resource: FilexResource;
-  binding: FilexBinding;
+  principal: FilexPrincipal;
 };
 
 export function findFilexResource(
   config: FilexConfig,
   tenantId: string,
   groupId: string,
-  riverUserId: string,
 ): FilexResource | undefined {
-  return config.resources.find(
-    (resource) =>
-      resource.tenantId === tenantId &&
-      resource.groupId === groupId &&
-      resource.identities.some((identity) => identity.riverUserId === riverUserId),
+  const matches = config.resources.filter(
+    (resource) => resource.tenantId === tenantId && resource.groupId === groupId,
   );
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
-/** Resolve service authority without changing the authenticated user's native scope. */
+/** Resolve project authority without changing the authenticated user's native scope. */
 export async function authorizeFilexProject(
   deps: FilexDependencies,
   req: FilexActorRequest,
   groupId: string,
-  purpose: 'read' | 'upload' = 'read',
+  expectedResourceId?: string,
 ): Promise<AuthorizedFilexProject> {
-  const { tenantId, riverUserId } = await deps.resolvePrincipal(req);
+  if (!/^[1-9]\d{0,15}$/.test(groupId)) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+  if (!req.user?._id) throw new FilexAccessError('AUTHENTICATED_ACTOR_REQUIRED', 401);
+  const principal = await deps.resolvePrincipal(req);
+  const { tenantId, riverUserId } = principal;
   const config = await deps.getConfig();
-  const configured = config.resources.some(
-    (entry) => entry.tenantId === tenantId && entry.groupId === groupId,
+  const resources = config.resources.filter(
+    (resource) => resource.tenantId === tenantId && resource.groupId === groupId,
   );
-  if (!(await deps.isFilexProjectEnabled(tenantId, groupId, configured)))
+  if (!(await deps.isFilexProjectEnabled(tenantId, groupId, resources.length > 0)))
     throw new FilexAccessError('FILEX_PROJECT_SERVICE_DISABLED', 403);
-  const resource = findFilexResource(config, tenantId, groupId, riverUserId);
-  const binding = resource?.identities.find((identity) => identity.riverUserId === riverUserId);
-  // Legacy per-user read grants remain a read-only exception. They never override the
-  // project switch or the live membership check below, and they do not authorize uploads.
-  if (
-    !(purpose === 'read' && binding?.readGrant) &&
-    !(await deps.authorizeFilexRole(req, tenantId, riverUserId))
-  )
+  if (!(await deps.authorizeFilexRole(req, tenantId, riverUserId)))
     throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
   if (!(await deps.isProjectMember(req, tenantId, groupId, riverUserId)))
     throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
-  if (
-    !resource &&
-    !config.resources.some((entry) => entry.tenantId === tenantId && entry.groupId === groupId)
-  )
+  if (!resources.length) throw new FilexAccessError('FILEX_RESOURCE_UNASSIGNED', 404);
+  if (resources.length > 1) throw new FilexAccessError('FILEX_PROJECT_CONFIGURATION_INVALID', 503);
+  if (!principal.email || hasControlCharacters(principal.email) || !principal.email.includes('@'))
+    throw new FilexAccessError('FILEX_IDENTITY_UNASSIGNED', 403);
+  const resource = resources[0];
+  const currentResourceId = `${resource.id}:${resource.revision}`;
+  if (expectedResourceId && expectedResourceId !== currentResourceId) {
+    const expectedId = expectedResourceId.slice(0, expectedResourceId.lastIndexOf(':'));
+    if (expectedId === resource.id) throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
     throw new FilexAccessError('FILEX_RESOURCE_UNASSIGNED', 404);
-  if (!resource || !binding) throw new FilexAccessError('FILEX_IDENTITY_UNASSIGNED', 403);
-  return { config, resource, binding };
+  }
+  return { config, resource, principal };
 }
 
 export function createFilexAccess(
@@ -253,19 +238,15 @@ export function createFilexAccess(
     let dispatcher: Agent | undefined;
     let stage = 'project authorization';
     try {
-      const { config, resource, binding } = await authorizeFilexProject(
+      const { config, resource, principal } = await authorizeFilexProject(
         deps,
         req,
         groupId,
-        purpose,
+        expectedResourceId,
       );
       if (expectedResourceId && expectedResourceId !== `${resource.id}:${resource.revision}`)
         throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
       rootParts(resource.rootPath);
-      const tokenEnv = purpose === 'upload' ? binding.uploadTokenEnv : binding.tokenEnv;
-      if (!tokenEnv) throw new FilexAccessError('FILEX_UPLOAD_DISABLED', 403);
-      const token = deps.getSecret(tokenEnv);
-      if (!token || hasControlCharacters(token)) throw new Error('FILEX_CREDENTIAL_MISSING');
       const base = new URL(resource.serverUrl);
       if (base.username || base.password || base.search || base.hash)
         throw new Error('FILEX_URL_INVALID');
@@ -292,7 +273,8 @@ export function createFilexAccess(
             ? AbortSignal.any([upload.signal, AbortSignal.timeout(config.requestTimeoutMs)])
             : AbortSignal.timeout(config.requestTimeoutMs),
           headers: {
-            Authorization: `Bearer ${token}`,
+            'X-Auth-User': principal.riverUserId,
+            [config.proxyAuthEmailHeader]: principal.email.trim().toLowerCase(),
             'X-Filex-Root': resource.rootPath,
             ...(upload?.contentType ? { 'Content-Type': upload.contentType } : {}),
           },
@@ -314,17 +296,19 @@ export function createFilexAccess(
           ),
         ),
       );
-      if (identity.realm !== resource.realm || identity.user.id !== binding.filexUserId)
+      if (
+        identity.realm !== resource.realm ||
+        identity.user.email.trim().toLowerCase() !== principal.email.trim().toLowerCase()
+      )
         throw new Error('FILEX_REALM_MISMATCH');
-      if (purpose === 'upload' && identity.user.role !== 'user')
-        throw new FilexAccessError('FILEX_UPLOAD_DENIED', 403);
 
       const revalidate = async (): Promise<void> => {
-        const latest = await authorizeFilexProject(deps, req, groupId, purpose);
+        const latest = await authorizeFilexProject(deps, req, groupId, expectedResourceId);
         if (
-          latest.binding.riverUserId !== binding.riverUserId ||
+          latest.principal.riverUserId !== principal.riverUserId ||
+          latest.principal.email.trim().toLowerCase() !== principal.email.trim().toLowerCase() ||
           JSON.stringify(latest.resource) !== JSON.stringify(resource) ||
-          deps.getSecret(tokenEnv) !== token
+          latest.config.proxyAuthEmailHeader !== config.proxyAuthEmailHeader
         )
           throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
       };
@@ -349,6 +333,27 @@ export function createFilexAccess(
     } finally {
       await dispatcher?.close();
     }
+  };
+}
+
+/**
+ * Provision or recognize a FileX login identity for each project the caller may enter.
+ * This deliberately performs only FileX's authenticated identity request; it never
+ * writes FileX groups, folder permissions, or document ACLs.
+ */
+export function createFilexIdentitySynchronizer(
+  deps: FilexDependencies,
+): (req: FilexActorRequest, projectIds: readonly string[]) => Promise<void> {
+  const access = createFilexAccess(deps);
+  return async (req, projectIds) => {
+    const projects = [...new Set(projectIds)];
+    const outcomes = await Promise.allSettled(
+      projects.map(async (groupId) => {
+        await access(req, groupId, async () => undefined);
+      }),
+    );
+    const failed = outcomes.find((outcome) => outcome.status === 'rejected');
+    if (failed?.status === 'rejected') throw failed.reason;
   };
 }
 
@@ -422,7 +427,7 @@ export function createFilexHandlers(deps: FilexDependencies) {
             },
           };
         },
-        content && typeof req.query.resourceId === 'string' ? req.query.resourceId : undefined,
+        typeof req.query.resourceId === 'string' ? req.query.resourceId : undefined,
       );
       if ('content' in result) {
         res.setHeader('Content-Type', result.contentType ?? 'application/octet-stream');

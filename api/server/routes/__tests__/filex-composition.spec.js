@@ -1,0 +1,86 @@
+const mockAuthorizeFilexRole = jest.fn();
+const mockIsFilexProjectEnabled = jest.fn();
+const mockIsProjectMember = jest.fn();
+const mockRouteHandler = jest.fn();
+const mockCreateFilexHandlers = jest.fn(() => ({
+  listEntries: mockRouteHandler,
+  readFile: mockRouteHandler,
+}));
+const mockCreateFilexNativeHandlers = jest.fn(() => ({
+  session: mockRouteHandler,
+  write: mockRouteHandler,
+  operations: mockRouteHandler,
+  read: mockRouteHandler,
+}));
+const mockCreateFilexUploadHandlers = jest.fn(() => ({
+  capability: mockRouteHandler,
+  multipart: mockRouteHandler,
+  native: mockRouteHandler,
+}));
+const mockCreateFilexAccess = jest.fn(() => jest.fn());
+const mockCreateOnlyOfficeRouter = jest.fn(() => require('express').Router());
+
+jest.mock(
+  '@librechat/api',
+  () => ({
+    createFilexHandlers: (...args) => mockCreateFilexHandlers(...args),
+    createFilexNativeHandlers: (...args) => mockCreateFilexNativeHandlers(...args),
+    createFilexUploadHandlers: (...args) => mockCreateFilexUploadHandlers(...args),
+    createFilexAccess: (...args) => mockCreateFilexAccess(...args),
+    createOnlyOfficeStorage: jest.fn(() => ({})),
+    createOnlyOfficeRouter: (...args) => mockCreateOnlyOfficeRouter(...args),
+  }),
+  { virtual: true },
+);
+jest.mock('librechat-data-provider', () => ({
+  configSchema: { shape: { filex: { parse: jest.fn() } } },
+}));
+jest.mock('@librechat/data-schemas', () => ({ logger: { error: jest.fn() } }));
+jest.mock('~/server/middleware', () => ({ requireJwtAuth: jest.fn() }));
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
+jest.mock('~/server/services/leaf', () => ({
+  resolveFilexPrincipal: jest.fn(),
+  authorizeFilexRole: mockAuthorizeFilexRole,
+  isFilexProjectEnabled: mockIsFilexProjectEnabled,
+  isFilexProjectMember: mockIsProjectMember,
+}));
+jest.mock('~/models', () => ({}));
+jest.mock('~/server/services/Files/strategies', () => ({ getStrategyFunctions: jest.fn() }));
+jest.mock('~/server/utils/getFileStrategy', () => ({ getFileStrategy: jest.fn() }));
+
+beforeEach(() => {
+  jest.clearAllMocks();
+});
+
+it('injects project role and membership authorization into every FileX route factory', () => {
+  jest.isolateModules(() => require('../filex'));
+
+  for (const createHandlers of [
+    mockCreateFilexHandlers,
+    mockCreateFilexNativeHandlers,
+    mockCreateFilexUploadHandlers,
+  ]) {
+    expect(createHandlers).toHaveBeenCalledTimes(1);
+    expect(createHandlers.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        authorizeFilexRole: mockAuthorizeFilexRole,
+        isFilexProjectEnabled: mockIsFilexProjectEnabled,
+        isProjectMember: mockIsProjectMember,
+      }),
+    );
+  }
+});
+
+it('injects project role and membership authorization into OnlyOffice FileX access', () => {
+  jest.isolateModules(() => require('../onlyoffice'));
+
+  expect(mockCreateFilexAccess).toHaveBeenCalledTimes(1);
+  expect(mockCreateFilexAccess.mock.calls[0][0]).toEqual(
+    expect.objectContaining({
+      authorizeFilexRole: mockAuthorizeFilexRole,
+      isFilexProjectEnabled: mockIsFilexProjectEnabled,
+      isProjectMember: mockIsProjectMember,
+    }),
+  );
+  expect(mockCreateOnlyOfficeRouter).toHaveBeenCalledTimes(1);
+});

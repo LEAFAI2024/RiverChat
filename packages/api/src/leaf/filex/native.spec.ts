@@ -1,28 +1,32 @@
-import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { configSchema } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import { createFilexNativeHandlers } from './native';
 
-function setup() {
+function setup(
+  resources = [
+    {
+      id: 'hillcrest',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '764',
+      serverUrl: 'https://127.0.0.1',
+      realm: 'hillcrest',
+      rootPath: 'Documents://764',
+      displayName: 'Hillcrest',
+    },
+  ],
+) {
   const config = configSchema.shape.filex.parse({
     allowedAddresses: ['127.0.0.1:443'],
-    resources: [
-      {
-        id: 'hillcrest',
-        revision: 1,
-        tenantId: 'tenant',
-        groupId: '764',
-        serverUrl: 'https://127.0.0.1',
-        realm: 'hillcrest',
-        rootPath: 'Documents://764',
-        displayName: 'Hillcrest',
-        identities: [{ riverUserId: 'employee', filexUserId: 2, tokenEnv: 'FILEX_READ_TOKEN' }],
-      },
-    ],
+    resources,
   });
   const fetcher = jest
     .fn()
     .mockImplementationOnce(async () =>
-      Response.json({ user: { id: 2, role: 'viewer' }, realm: 'hillcrest' }),
+      Response.json({
+        user: { email: 'employee@leaf.com.my', role: 'viewer' },
+        realm: 'hillcrest',
+      }),
     )
     .mockResolvedValue(Response.json({ files: [] }));
   const membership = jest.fn().mockResolvedValue(true);
@@ -35,7 +39,7 @@ function setup() {
     status: jest.fn().mockReturnValue({ json }),
   } as unknown as Response;
   const req = {
-    user: { _id: 'employee', tenantId: 'tenant', role: 'USER' },
+    user: { _id: 'employee', tenantId: 'tenant', role: 'USER', email: 'employee@leaf.com.my' },
     params: { '0': '764', '1': 'api/files/manager' },
     query: {
       projectId: '764',
@@ -45,14 +49,14 @@ function setup() {
     },
   } as unknown as Request;
   const handlers = createFilexNativeHandlers({
-    resolvePrincipal: jest.fn().mockResolvedValue({ tenantId: 'tenant', riverUserId: 'employee' }),
-    getConfig: async () => config,
-    getSecret: () => 'server-credential',
-    getRoleByName: async () => ({
-      permissions: {
-        [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.READ]: true, [Permissions.USE]: true },
-      },
+    resolvePrincipal: jest.fn().mockResolvedValue({
+      tenantId: 'tenant',
+      riverUserId: 'employee',
+      email: 'employee@leaf.com.my',
     }),
+    getConfig: async () => config,
+    authorizeFilexRole: jest.fn().mockResolvedValue(true),
+    isFilexProjectEnabled: jest.fn().mockResolvedValue(true),
     isProjectMember: membership,
     logError: jest.fn(),
     fetcher: Object.assign(fetcher, { preconnect: jest.fn() }),
@@ -60,16 +64,150 @@ function setup() {
   return { req, res, json, send, fetcher, membership, handlers };
 }
 
-it('bootstraps the original UI without exposing a FileX token or server origin', async () => {
+it('bootstraps the original UI without exposing a FileX identity or server origin', async () => {
   const t = setup();
   await t.handlers.session(t.req, t.res);
   expect(t.json).toHaveBeenCalledWith({
+    status: 'ready',
     resourceId: 'hillcrest:1',
     groupId: '764',
     rootPath: 'Documents://764',
     displayName: 'Hillcrest',
   });
-  expect(JSON.stringify(t.json.mock.calls)).not.toContain('server-credential');
+  expect(JSON.stringify(t.json.mock.calls)).not.toContain('employee@leaf.com.my');
+});
+
+it('forwards the native folder ACL query for confined paths and returns only requested rights', async () => {
+  const t = setup();
+  t.req.query = { action: 'allowed', resourceId: 'hillcrest:1' };
+  t.req.body = {
+    permissions: ['files.create'],
+    items: [{ path: 'brf://Documents/764' }, { path: 'brf://Documents/764/Documents' }],
+  };
+  t.fetcher.mockResolvedValueOnce(
+    Response.json({ allowed: [[], ['files.create', 'files.delete']] }),
+  );
+
+  await t.handlers.write(t.req, t.res);
+
+  const [, init] = t.fetcher.mock.calls[1];
+  expect(JSON.parse(String(init.body))).toEqual({
+    permissions: ['files.create'],
+    items: [{ path: 'Documents://764' }, { path: 'Documents://764/Documents' }],
+  });
+  expect(JSON.parse(String(t.send.mock.calls[0][0]))).toEqual({ allowed: [[], ['files.create']] });
+});
+
+it('blocks a folder ACL query outside the project before forwarding it', async () => {
+  const t = setup();
+  t.req.query = { action: 'allowed', resourceId: 'hillcrest:1' };
+  t.req.body = { permissions: ['files.create'], items: [{ path: 'Documents://765/private' }] };
+
+  await t.handlers.write(t.req, t.res);
+
+  expect(t.fetcher).toHaveBeenCalledTimes(1);
+  expect(t.send).not.toHaveBeenCalled();
+});
+
+it('rejects duplicate project endpoints without offering a connection choice', async () => {
+  const t = setup([
+    {
+      id: 'hillcrest-a',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '764',
+      serverUrl: 'https://files-a.example.test',
+      realm: 'hillcrest',
+      rootPath: 'Documents://764',
+      displayName: 'Hillcrest',
+    },
+    {
+      id: 'hillcrest-b',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '764',
+      serverUrl: 'https://files-b.example.test',
+      realm: 'hillcrest',
+      rootPath: 'Documents://764',
+      displayName: 'Hillcrest',
+    },
+  ]);
+  await t.handlers.session(t.req, t.res);
+  expect(t.res.status).toHaveBeenCalledWith(503);
+  expect(t.json).toHaveBeenCalledWith({
+    success: false,
+    error_code: 'FILEX_PROJECT_CONFIGURATION_INVALID',
+  });
+  expect(t.fetcher).not.toHaveBeenCalled();
+});
+
+it('uses the only project endpoint directly without a caller-selected resource ID', async () => {
+  const t = setup();
+  await t.handlers.read(t.req, t.res);
+  expect(t.fetcher).toHaveBeenCalledTimes(2);
+  expect(
+    t.fetcher.mock.calls.every(([input]) => new URL(String(input)).origin === 'https://127.0.0.1'),
+  ).toBe(true);
+  expect(t.send).toHaveBeenCalledWith(Buffer.from('{"files":[]}'));
+});
+
+it('rejects an unassigned cross-project resource without contacting any FileX endpoint', async () => {
+  const t = setup([
+    {
+      id: 'hillcrest',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '764',
+      serverUrl: 'https://files-a.example.test',
+      realm: 'hillcrest',
+      rootPath: 'Documents://764',
+      displayName: 'Hillcrest',
+    },
+    {
+      id: 'other-project',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '315',
+      serverUrl: 'https://files-b.example.test',
+      realm: 'hillcrest',
+      rootPath: 'Documents://315',
+      displayName: 'Hillcrest',
+    },
+  ]);
+  t.req.query.resourceId = 'other-project:1';
+  await t.handlers.read(t.req, t.res);
+  expect(t.res.status).toHaveBeenCalledWith(404);
+  expect(t.send).not.toHaveBeenCalled();
+  expect(t.fetcher).not.toHaveBeenCalled();
+});
+
+it('fails closed for duplicate project endpoints before querying either FileX service', async () => {
+  const t = setup([
+    {
+      id: 'hillcrest-a',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '764',
+      serverUrl: 'https://files-a.example.test',
+      realm: 'hillcrest',
+      rootPath: 'Documents://764',
+      displayName: 'Hillcrest',
+    },
+    {
+      id: 'hillcrest-b',
+      revision: 1,
+      tenantId: 'tenant',
+      groupId: '764',
+      serverUrl: 'https://files-b.example.test',
+      realm: 'hillcrest',
+      rootPath: 'Documents://764',
+      displayName: 'Hillcrest',
+    },
+  ]);
+  await t.handlers.read(t.req, t.res);
+  expect(t.res.status).toHaveBeenCalledWith(503);
+  expect(t.send).not.toHaveBeenCalled();
+  expect(t.fetcher).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -94,12 +232,13 @@ it('refuses a manager mutation disguised as a GET', async () => {
   expect(t.fetcher).not.toHaveBeenCalled();
 });
 
-it('preserves the native listing format and injects only the server credential and root', async () => {
+it('preserves the native listing format and injects only the proxy identity and root', async () => {
   const t = setup();
   await t.handlers.read(t.req, t.res);
   expect(t.send).toHaveBeenCalledWith(Buffer.from('{"files":[]}'));
   expect(t.fetcher.mock.calls[1][1].headers).toEqual({
-    Authorization: 'Bearer server-credential',
+    'X-Auth-User': 'employee',
+    'X-Auth-Email': 'employee@leaf.com.my',
     'X-Filex-Root': 'Documents://764',
   });
 });
@@ -128,7 +267,12 @@ it('removes global storage IDs from capabilities before sending them to the conf
   t.req.params[1] = 'api/files/capabilities';
   t.fetcher
     .mockReset()
-    .mockResolvedValueOnce(Response.json({ user: { id: 2, role: 'viewer' }, realm: 'hillcrest' }))
+    .mockResolvedValueOnce(
+      Response.json({
+        user: { email: 'employee@leaf.com.my', role: 'viewer' },
+        realm: 'hillcrest',
+      }),
+    )
     .mockResolvedValueOnce(
       Response.json({
         storage: { '1': {}, '4': {} },
@@ -155,7 +299,12 @@ it('returns measured storage usage only for the assigned company drive', async (
   t.req.params[1] = 'api/files/quota/storages';
   t.fetcher
     .mockReset()
-    .mockResolvedValueOnce(Response.json({ user: { id: 2, role: 'viewer' }, realm: 'hillcrest' }))
+    .mockResolvedValueOnce(
+      Response.json({
+        user: { email: 'employee@leaf.com.my', role: 'viewer' },
+        realm: 'hillcrest',
+      }),
+    )
     .mockResolvedValueOnce(
       Response.json({
         storages: [
@@ -175,7 +324,12 @@ it('preserves null thumbnails and rewrites direct and folder-preview thumbnails 
   t.req.query.uiBase = '/chat/api/filex/native/764';
   t.fetcher
     .mockReset()
-    .mockResolvedValueOnce(Response.json({ user: { id: 2, role: 'viewer' }, realm: 'hillcrest' }))
+    .mockResolvedValueOnce(
+      Response.json({
+        user: { email: 'employee@leaf.com.my', role: 'viewer' },
+        realm: 'hillcrest',
+      }),
+    )
     .mockResolvedValueOnce(
       Response.json({
         files: [
@@ -211,7 +365,12 @@ it('refuses a non-FileX folder-preview URL rather than passing host credentials 
   const t = setup();
   t.fetcher
     .mockReset()
-    .mockResolvedValueOnce(Response.json({ user: { id: 2, role: 'viewer' }, realm: 'hillcrest' }))
+    .mockResolvedValueOnce(
+      Response.json({
+        user: { email: 'employee@leaf.com.my', role: 'viewer' },
+        realm: 'hillcrest',
+      }),
+    )
     .mockResolvedValueOnce(
       Response.json({ files: [{ preview: [{ thumb_url: 'https://outside.example/thumb' }] }] }),
     );

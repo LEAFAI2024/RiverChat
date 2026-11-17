@@ -1,4 +1,5 @@
 export interface FilexNativeSession {
+  status: 'ready';
   resourceId: string;
   groupId: string;
   rootPath: string;
