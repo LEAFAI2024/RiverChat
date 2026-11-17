@@ -89,6 +89,7 @@ jest.mock('~/server/services/MCP', () => ({
 jest.mock('~/config', () => ({
   getMCPServersRegistry: jest.fn(() => ({
     getServerConfig: (...args) => mockGetServerConfig(...args),
+    resolveAllowlists: jest.fn(async () => ({ allowedDomains: ['browser.example'] })),
   })),
 }));
 
@@ -549,6 +550,152 @@ describe('Tool Handlers', () => {
           config: serverConfig,
         }),
       );
+    });
+
+    it('loads the selected Browser tool from the run catalog and passes its runtime to dispatch', async () => {
+      const serverName = 'Leaf Browser Session';
+      const toolKey = `browser_open${Constants.mcp_delimiter}Leaf_Browser_Session`;
+      const config = {
+        type: 'streamable-http',
+        url: 'https://browser.example/mcp',
+        source: 'yaml',
+        startup: false,
+      };
+      const binding = {
+        id: 'browser.open',
+        revision: '1',
+        sourceKind: 'mcp',
+        sourceRef: 'browser',
+        sourceRevision: 'rev-1',
+        operation: 'browser_open',
+        availability: 'platform',
+      };
+      const runtime = {
+        discover: jest
+          .fn()
+          .mockResolvedValue([
+            binding,
+            { ...binding, id: 'browser.close', operation: 'browser_close' },
+          ]),
+      };
+      const { resolveMcpServerContext } = require('~/server/services/MCP');
+      resolveMcpServerContext.mockResolvedValueOnce({
+        configServers: { [serverName]: config },
+        serverNames: ['Leaf_Browser_Session'],
+        rawServerNames: [serverName],
+      });
+      mockGetServerConfig.mockImplementation(async (name) => (name === serverName ? config : null));
+      mockGetMCPServerTools.mockClear();
+      mockCreateMCPTool.mockReset().mockResolvedValue({ name: toolKey });
+      const result = await loadTools({
+        user: fakeUser._id.toString(),
+        tools: [toolKey],
+        options: {
+          capabilityHubRuntime: runtime,
+          req: { user: { id: fakeUser._id.toString(), role: 'USER', tenantId: 'tenant-1' } },
+          res: {
+            locals: {
+              capabilityHubBrowserManifestResolver: ({ tenantId, serverName: name }) =>
+                tenantId === 'tenant-1' && name === serverName
+                  ? {
+                      managed: true,
+                      manifest: {
+                        sourceRevision: 'rev-1',
+                        tools: [
+                          {
+                            name: 'browser_open',
+                            description: 'Open',
+                            inputSchema: { type: 'object' },
+                          },
+                        ],
+                      },
+                    }
+                  : undefined,
+            },
+          },
+        },
+      });
+      expect(result.loadedTools).toEqual([{ name: toolKey }]);
+      expect(mockGetMCPServerTools).not.toHaveBeenCalled();
+      expect(runtime.discover).toHaveBeenCalled();
+      expect(mockCreateMCPTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          capabilityHubRuntime: runtime,
+          serverName,
+          availableTools: expect.objectContaining({ [toolKey]: expect.anything() }),
+        }),
+      );
+      runtime.discover.mockResolvedValue([
+        { ...binding, sourceRevision: 'other-revision' },
+        {
+          ...binding,
+          id: 'browser.close',
+          operation: 'browser_close',
+          sourceRevision: 'other-revision',
+        },
+      ]);
+      resolveMcpServerContext.mockResolvedValueOnce({
+        configServers: { [serverName]: config },
+        serverNames: ['Leaf_Browser_Session'],
+        rawServerNames: [serverName],
+      });
+      mockCreateMCPTool.mockClear();
+      await expect(
+        loadTools({
+          user: fakeUser._id.toString(),
+          tools: [toolKey],
+          options: {
+            capabilityHubRuntime: runtime,
+            req: { user: { id: fakeUser._id.toString(), role: 'USER', tenantId: 'tenant-1' } },
+            res: {
+              locals: {
+                capabilityHubBrowserManifestResolver: () => ({
+                  managed: true,
+                  manifest: {
+                    sourceRevision: 'rev-1',
+                    tools: [
+                      {
+                        name: 'browser_open',
+                        description: 'Open',
+                        inputSchema: { type: 'object' },
+                      },
+                    ],
+                  },
+                }),
+              },
+            },
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'CAPABILITY_REVISION_MISMATCH' });
+      expect(mockGetMCPServerTools).not.toHaveBeenCalled();
+    });
+
+    it('does not fall back to generic discovery for a managed Browser without a Hub runtime', async () => {
+      const serverName = 'Leaf Browser Session';
+      const toolKey = `browser_open${Constants.mcp_delimiter}Leaf_Browser_Session`;
+      const config = {
+        type: 'streamable-http',
+        url: 'https://browser.example/mcp',
+        source: 'yaml',
+      };
+      const { resolveMcpServerContext } = require('~/server/services/MCP');
+      resolveMcpServerContext.mockResolvedValueOnce({
+        configServers: { [serverName]: config },
+        serverNames: ['Leaf_Browser_Session'],
+        rawServerNames: [serverName],
+      });
+      mockGetServerConfig.mockImplementation(async (name) => (name === serverName ? config : null));
+      mockGetMCPServerTools.mockClear();
+      mockCreateMCPTool.mockClear();
+      await loadTools({
+        user: fakeUser._id.toString(),
+        tools: [toolKey],
+        options: {
+          req: { user: { id: fakeUser._id.toString(), role: 'USER' } },
+          res: { locals: { capabilityHubBrowserManifestResolver: () => ({ managed: true }) } },
+        },
+      });
+      expect(mockGetMCPServerTools).not.toHaveBeenCalled();
     });
 
     it('resolves normalized tool keys back to the raw server for config lookups', async () => {

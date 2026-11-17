@@ -9,6 +9,7 @@ const {
   checkToolRolePermission,
   createSafeUser,
   loadMCPTools,
+  withCapabilityHubBrowserCatalog,
   createAuthIdentityContext,
   selectMCPUpstreamTokenProvider,
   mcpToolPattern,
@@ -610,6 +611,21 @@ const loadTools = async ({
       }),
   });
 
+  const getAvailableMCPTools = (userId, serverName, config) =>
+    withCapabilityHubBrowserCatalog({
+      runtime: options.capabilityHubRuntime,
+      resolveManifest: options.res?.locals?.capabilityHubBrowserManifestResolver,
+      tenantId: options.req?.user?.tenantId ?? getTenantId(),
+      getServerConfig: (userId, serverName) =>
+        getMCPServersRegistry().getServerConfig(serverName, userId, configServers),
+      resolveAllowlists: (userId) =>
+        getMCPServersRegistry().resolveAllowlists({ userId, role: options.req?.user?.role }),
+      capture: () => {},
+      remember: () => {},
+      fallback: (fallbackUserId, fallbackServerName) =>
+        getMCPServerTools(fallbackUserId, fallbackServerName, config, capabilityProfile),
+    })(userId, serverName);
+
   loadedTools.push(
     ...(await loadMCPTools({
       userId: user,
@@ -617,11 +633,11 @@ const loadTools = async ({
       availableTools: options.mcpAvailableTools,
       createTools: createMCPTools,
       createTool: createMCPTool,
-      getAvailableTools: (userId, serverName, config) =>
-        getMCPServerTools(userId, serverName, config, capabilityProfile),
+      getAvailableTools: getAvailableMCPTools,
       context: {
         agentId: agent?.id,
         mcpPermissionContext,
+        capabilityHubRuntime: options.capabilityHubRuntime,
         signal,
         user: safeUser,
         userMCPAuthMap,
