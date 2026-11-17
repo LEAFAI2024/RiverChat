@@ -13,6 +13,7 @@ const {
   createDirectAgentCapabilityAuthority,
   createDirectAgentReceiveAuthority,
   createDirectAgentReceiptAuthority,
+  readDirectFireReceiptExecution,
   createHubDirectAgentMessageFetcher,
   createHubDirectAgentSender,
   createDirectAgentReceiptIssuer,
@@ -600,6 +601,15 @@ async function runHubMessageForSavedAgent(selector, pointer) {
     orderingKey: `hub-agent:${selector.agentId}`,
     requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
   });
+  const fireIdentity = {
+    deliveryId,
+    deliveryKey: queued.deliveryKey,
+    sourceId,
+    tenantId: selector.tenantId,
+    userId: executionUserId,
+    messageId: message.id,
+    agentId: selector.agentId,
+  };
   const readReceiptEvidence = async (kind, workloadId, messageId) => {
     if (workloadId !== 'riverchat-social-api' || messageId !== message.id) return null;
     const [delivery, currentTarget] = await Promise.all([
@@ -623,11 +633,11 @@ async function runHubMessageForSavedAgent(selector, pointer) {
       return null;
     let execution = null;
     if (kind === 'agent_ack') {
-      execution = readDirectFireExecution(delivery, {
-        deliveryId,
-        deliveryKey: queued.deliveryKey,
-        sourceId,
-      });
+      execution = await readDirectFireReceiptExecution(
+        delivery,
+        fireIdentity,
+        getSocialModelResult,
+      );
       if (!execution) return null;
     }
     return {
@@ -688,7 +698,7 @@ async function runHubMessageForSavedAgent(selector, pointer) {
   const delivery = await getAgentTriggerDelivery(queued.deliveryKey);
   const execution =
     delivery &&
-    readDirectFireExecution(delivery, { deliveryId, deliveryKey: queued.deliveryKey, sourceId });
+    (await readDirectFireReceiptExecution(delivery, fireIdentity, getSocialModelResult));
   if (!execution) return { message, deliveryId, status: 'pending', connectorReceipt };
   if (connectorReceipt !== 'confirmed') {
     return { message, deliveryId, status: 'pending', connectorReceipt };
@@ -706,48 +716,6 @@ async function runHubMessageForSavedAgent(selector, pointer) {
     status: execution.status === 'failed' ? 'failed' : 'complete',
     connectorReceipt,
     agentAck: 'confirmed',
-  };
-}
-
-function readDirectFireExecution(delivery, expected) {
-  const result = delivery?.result;
-  const handling = delivery?.handling;
-  const settledAt = handling?.settledAt instanceof Date ? handling.settledAt.getTime() : NaN;
-  const outcome = handling?.status;
-  if (
-    delivery?.deliveryKey !== expected.deliveryKey ||
-    delivery.status !== 'succeeded' ||
-    !Number.isSafeInteger(delivery.attempts) ||
-    delivery.attempts < 1 ||
-    result?.mode !== 'fire' ||
-    !['started', 'resumed', 'replaced'].includes(result.status) ||
-    !result.conversationId ||
-    !result.streamId ||
-    !Number.isSafeInteger(result.generationCreatedAt) ||
-    !['applied', 'completed_no_action', 'failed', 'cancelled'].includes(outcome) ||
-    handling.conversationId !== result.conversationId ||
-    handling.streamId !== result.streamId ||
-    handling.generationCreatedAt !== result.generationCreatedAt ||
-    !Number.isSafeInteger(settledAt) ||
-    settledAt < 1
-  )
-    return null;
-  const status = outcome === 'failed' || outcome === 'cancelled' ? 'failed' : 'succeeded';
-  return {
-    mode: 'fire',
-    executionId: `fire_${createHash('sha256')
-      .update(
-        JSON.stringify([expected.deliveryKey, expected.deliveryId, result.generationCreatedAt]),
-      )
-      .digest('hex')}`,
-    status,
-    outcome,
-    deliveryId: expected.deliveryId,
-    sourceId: expected.sourceId,
-    deliveryStatus: 'succeeded',
-    attempt: delivery.attempts,
-    generationCreatedAt: result.generationCreatedAt,
-    settledAt,
   };
 }
 

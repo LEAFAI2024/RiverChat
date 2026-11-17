@@ -3,6 +3,7 @@ import type {
   AgentReceiptAuthorityEvidence,
   AgentReceiptCapability,
 } from './agentReceiptAuthorization';
+import type { SocialModelResult, SocialResultIdentity } from '../agents/triggers/socialResult';
 import { getAgentTriggerFireIdempotencyKey } from '../agents/triggers/fireKey';
 
 type CurrentAgent = {
@@ -40,6 +41,7 @@ type TriggerDelivery = {
   };
 };
 type FireExecutionEvidence = {
+  mode: 'fire';
   deliveryId: string;
   executionId: string;
   status: 'succeeded' | 'failed';
@@ -99,11 +101,78 @@ function isMatchingFire(
 const text = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.trim() === value;
 
+export async function readDirectFireReceiptExecution(
+  delivery: TriggerDelivery,
+  identity: SocialResultIdentity,
+  getModelResult?: (identity: SocialResultIdentity) => Promise<SocialModelResult>,
+): Promise<FireExecutionEvidence | null> {
+  const result = delivery.result;
+  if (
+    delivery.deliveryKey !== identity.deliveryKey ||
+    delivery.status !== 'succeeded' ||
+    !Number.isSafeInteger(delivery.attempts) ||
+    delivery.attempts < 1 ||
+    result?.mode !== 'fire' ||
+    !['started', 'resumed', 'replaced'].includes(result.status ?? '') ||
+    !text(result.conversationId) ||
+    !text(result.streamId) ||
+    typeof result.generationCreatedAt !== 'number' ||
+    !Number.isSafeInteger(result.generationCreatedAt)
+  )
+    return null;
+
+  const generationCreatedAt = result.generationCreatedAt;
+  const handling = delivery.handling;
+  let outcome: FireExecutionEvidence['outcome'];
+  let settledAt: number;
+  if (handling != null) {
+    const completedAt = handling.settledAt?.getTime();
+    if (
+      handling.status === 'started' ||
+      handling.conversationId !== result.conversationId ||
+      handling.streamId !== result.streamId ||
+      handling.generationCreatedAt !== generationCreatedAt ||
+      typeof completedAt !== 'number'
+    )
+      return null;
+    outcome = handling.status;
+    settledAt = completedAt;
+  } else {
+    const model = await getModelResult?.(identity);
+    if (
+      model?.status !== 'complete' ||
+      model.conversationId !== result.conversationId ||
+      typeof model.completedAt !== 'number'
+    )
+      return null;
+    outcome = 'applied';
+    settledAt = model.completedAt;
+  }
+  if (!Number.isSafeInteger(settledAt) || settledAt < 1 || settledAt < generationCreatedAt)
+    return null;
+
+  return {
+    mode: 'fire',
+    executionId: `fire_${createHash('sha256')
+      .update(JSON.stringify([identity.deliveryKey, identity.deliveryId, generationCreatedAt]))
+      .digest('hex')}`,
+    status: outcome === 'failed' || outcome === 'cancelled' ? 'failed' : 'succeeded',
+    outcome,
+    deliveryId: identity.deliveryId,
+    sourceId: identity.sourceId,
+    deliveryStatus: 'succeeded',
+    attempt: delivery.attempts,
+    generationCreatedAt,
+    settledAt,
+  };
+}
+
 /** Builds direct receipt evidence only from the saved Agent and durable fire/result records. */
 export function createDirectAgentReceiptAuthority(input: {
   tenantId: string;
   getAgent: (tenantId: string, agentId: string) => Promise<CurrentAgent | null>;
   getDelivery: (deliveryKey: string) => Promise<TriggerDelivery | null>;
+  getModelResult?: (identity: SocialResultIdentity) => Promise<SocialModelResult>;
   getHubReceiptStatus: (input: {
     tenantId: string;
     agentId: string;
@@ -335,43 +404,20 @@ export function createDirectAgentReceiptAuthority(input: {
         messageId: capability.messageId,
       });
       if (hubStatus !== 'connector_persisted' && hubStatus !== 'agent_ack') return null;
-      const result = delivery.result;
-      const handling = delivery.handling;
-      const settledAt = handling?.settledAt?.getTime();
-      const outcome = handling?.status;
-      if (
-        delivery.status !== 'succeeded' ||
-        !Number.isSafeInteger(delivery.attempts) ||
-        delivery.attempts < 1 ||
-        result?.mode !== 'fire' ||
-        !['started', 'resumed', 'replaced'].includes(result.status ?? '') ||
-        !text(result.conversationId) ||
-        !text(result.streamId) ||
-        !Number.isSafeInteger(result.generationCreatedAt) ||
-        !handling ||
-        !['applied', 'completed_no_action', 'failed', 'cancelled'].includes(outcome ?? '') ||
-        handling.conversationId !== result.conversationId ||
-        handling.streamId !== result.streamId ||
-        handling.generationCreatedAt !== result.generationCreatedAt ||
-        !Number.isSafeInteger(settledAt) ||
-        settledAt! < 1
-      )
-        return null;
-      const executionId = `fire_${createHash('sha256')
-        .update(JSON.stringify([deliveryKey, deliveryId, result.generationCreatedAt]))
-        .digest('hex')}`;
-      const status = outcome === 'failed' || outcome === 'cancelled' ? 'failed' : 'succeeded';
-      const fireEvidence: FireExecutionEvidence = {
-        deliveryId,
-        executionId,
-        status,
-        outcome: outcome as FireExecutionEvidence['outcome'],
-        sourceId,
-        deliveryStatus: 'succeeded',
-        attempt: delivery.attempts,
-        generationCreatedAt: result.generationCreatedAt!,
-        settledAt: settledAt!,
-      };
+      const fireEvidence = await readDirectFireReceiptExecution(
+        delivery,
+        {
+          deliveryKey,
+          deliveryId,
+          sourceId,
+          tenantId: capability.tenantId,
+          userId,
+          messageId: capability.messageId,
+          agentId: capability.agentInstanceId,
+        },
+        input.getModelResult,
+      );
+      if (!fireEvidence) return null;
       if (
         capability.executionId !== fireEvidence.executionId ||
         capability.executionStatus !== fireEvidence.status ||

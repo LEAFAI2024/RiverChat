@@ -11,7 +11,10 @@ export { getBrowserOpenIMAddresses } from './social/browserSession';
 export { createPlatformSocialAgentProvisioner } from './social/agentProvision';
 export { createDirectAgentCapabilityAuthority } from './social/directAgentCapabilityAuthority';
 export { createDirectAgentReceiveAuthority } from './social/directAgentReceiveAuthority';
-export { createDirectAgentReceiptAuthority } from './social/directAgentReceiptAuthority';
+export {
+  createDirectAgentReceiptAuthority,
+  readDirectFireReceiptExecution,
+} from './social/directAgentReceiptAuthority';
 export { createHubDirectAgentMessageFetcher } from './social/hubDirectAgentMessage';
 export { createHubDirectAgentSender } from './social/hubDirectAgentSend';
 export {

@@ -21,6 +21,7 @@ export interface SocialResultDependencies {
     conversationId?: string;
     agentId?: string;
     createdAt: number;
+    completedAt?: number;
     status: 'running' | 'complete' | 'error' | 'aborted' | 'requires_action';
     terminalPersistencePending?: boolean;
     responseMessageId?: string;
@@ -42,7 +43,13 @@ export interface SocialResultDependencies {
 
 export type SocialModelResult =
   | { status: 'pending' | 'unknown' | 'failed' }
-  | { status: 'complete'; text: string; responseMessageId: string; conversationId: string };
+  | {
+      status: 'complete';
+      text: string;
+      responseMessageId: string;
+      conversationId: string;
+      completedAt?: number;
+    };
 
 /** Adapt the actual generation facade without treating job admission as completion. */
 export function createSocialGenerationReader(
@@ -50,6 +57,7 @@ export function createSocialGenerationReader(
     | {
         status: 'running' | 'complete' | 'error' | 'aborted' | 'requires_action';
         createdAt: number;
+        completedAt?: number;
         metadata: {
           userId: string;
           tenantId?: string;
@@ -75,6 +83,7 @@ export function createSocialGenerationReader(
       terminalPersistencePending: job.metadata.terminalPersistencePending,
       status: job.status,
       createdAt: job.createdAt,
+      ...(job.completedAt !== undefined && { completedAt: job.completedAt }),
     };
   };
 }
@@ -162,5 +171,6 @@ export async function readSocialModelResult(
     text: visibleText,
     responseMessageId: message.messageId,
     conversationId: message.conversationId,
+    ...(generation.completedAt !== undefined && { completedAt: generation.completedAt }),
   };
 }

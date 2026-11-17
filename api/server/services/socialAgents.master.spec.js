@@ -79,6 +79,9 @@ jest.mock('@librechat/api', () => ({
       mockCheckDirectAgentCapability(...args),
   createDirectAgentReceiveAuthority: () => jest.fn(),
   createDirectAgentReceiptAuthority: () => jest.fn(),
+  readDirectFireReceiptExecution: jest.requireActual(
+    '../../../packages/api/src/social/directAgentReceiptAuthority',
+  ).readDirectFireReceiptExecution,
   createDirectAgentReceiptIssuer:
     ({ loadEvidence, authorize }) =>
     async (workloadId, messageId, kind) => {
@@ -377,29 +380,19 @@ it('synthetic direct fire triggers the saved Agent and records internal ACK with
       streamId: 'staff-stream',
       generationCreatedAt: 123,
     },
-    handling: {
-      status: 'applied',
-      conversationId: 'staff-chat',
-      streamId: 'staff-stream',
-      generationCreatedAt: 123,
-      settledAt: new Date(456),
-    },
   };
-  const pendingDelivery = {
-    ...terminalDelivery,
-    handling: {
-      ...terminalDelivery.handling,
-      status: 'started',
-      settledAt: undefined,
-    },
-  };
-  mockGetTriggerDelivery
-    .mockResolvedValueOnce(pendingDelivery)
-    .mockResolvedValueOnce(pendingDelivery)
-    .mockResolvedValue(terminalDelivery);
+  mockGetTriggerDelivery.mockResolvedValue(terminalDelivery);
   mockEnqueueTrigger.mockResolvedValue({ status: 'accepted', deliveryKey });
   const triggerService = require('~/server/services/Agents/triggers');
-  triggerService.getSocialModelResult.mockResolvedValue({ status: 'unknown' });
+  triggerService.getSocialModelResult
+    .mockResolvedValueOnce({ status: 'pending' })
+    .mockResolvedValue({
+      status: 'complete',
+      conversationId: 'staff-chat',
+      responseMessageId: 'staff-response',
+      text: 'Saved Staff response',
+      completedAt: 456,
+    });
 
   const previousPrivateKey = process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY;
   process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = 'test-only-key';
@@ -431,7 +424,9 @@ it('synthetic direct fire triggers the saved Agent and records internal ACK with
       'connector_persisted',
       'agent_ack',
     ]);
-    expect(triggerService.getSocialModelResult).not.toHaveBeenCalled();
+    expect(triggerService.getSocialModelResult).toHaveBeenCalledWith(
+      expect.objectContaining({ deliveryKey, deliveryId, messageId: message.id, agentId: 'staff' }),
+    );
     expect(mockSubmit).not.toHaveBeenCalled();
     expect(mockReceiptError.value).toBeNull();
   } finally {

@@ -122,6 +122,7 @@ function createAuthority(
       getAgent,
       getDelivery,
       getHubReceiptStatus,
+      getModelResult: overrides.getModelResult,
       getContinuationEvidence: overrides.getContinuationEvidence,
     }),
     getAgent,
@@ -165,6 +166,39 @@ it('authorizes direct ACK only from the exact persisted fire and terminal AgentT
     agentId: 'agent-b',
     messageId: 'hub-message-1',
   });
+});
+
+it('requires a persisted terminal model result when a fire delivery has no handling record', async () => {
+  const getModelResult = jest
+    .fn()
+    .mockResolvedValueOnce({ status: 'pending' })
+    .mockResolvedValueOnce({ status: 'complete', conversationId: 'other-chat', completedAt: 456 })
+    .mockResolvedValueOnce({ status: 'complete', conversationId: 'staff-chat', completedAt: 456 });
+  const { authority } = createAuthority({
+    getModelResult,
+    getDelivery: jest.fn(async (key) => ({
+      deliveryKey: key,
+      status: 'succeeded',
+      attempts: 1,
+      envelope,
+      result: {
+        mode: 'fire',
+        status: 'started',
+        conversationId: 'staff-chat',
+        streamId: 'staff-stream',
+        generationCreatedAt: 123,
+      },
+    })),
+  });
+
+  await expect(authority(capability)).resolves.toBeNull();
+  await expect(authority(capability)).resolves.toBeNull();
+  await expect(authority(capability)).resolves.toMatchObject({
+    acceptedFire: { executionId, generationCreatedAt: 123, settledAt: 456 },
+  });
+  expect(getModelResult).toHaveBeenCalledWith(
+    expect.objectContaining({ messageId: capability.messageId, agentId: 'agent-b', deliveryKey }),
+  );
 });
 
 it('fails closed when Hub has not persisted the connector receipt', async () => {
