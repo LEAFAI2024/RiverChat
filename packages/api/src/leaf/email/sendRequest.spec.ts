@@ -103,6 +103,7 @@ function setup(
   const resolveContent = jest.fn().mockResolvedValue(resolvedContent);
   const port: PrivateEmailSendAssistantPort = createPrivateEmailSendRequestPort({
     request: {} as Request,
+    identity: { userId: actor.userId, tenantId: actor.tenantId },
     readPort,
     context,
     authorizeSend: jest.fn().mockResolvedValue(undefined),
