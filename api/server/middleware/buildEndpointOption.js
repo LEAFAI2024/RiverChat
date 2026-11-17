@@ -150,6 +150,7 @@ async function buildEndpointOption(req, res, next) {
         endpoint,
         endpointType,
         defaultParamsEndpoint,
+        socialAgentId: req._isSocialAgentTrigger === true ? req.body.agent_id : undefined,
         includePresetDefaults: true,
       });
       parsedBody = result.parsedBody;
@@ -175,6 +176,7 @@ async function buildEndpointOption(req, res, next) {
           endpoint,
           endpointType,
           defaultParamsEndpoint,
+          socialAgentId: req._isSocialAgentTrigger === true ? req.body.agent_id : undefined,
         });
         parsedBody = result.parsedBody;
         appliedModelSpecPrivateFields = result.appliedPrivateFields;

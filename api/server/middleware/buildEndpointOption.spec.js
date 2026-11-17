@@ -293,6 +293,40 @@ describe('buildEndpointOption - defaultParamsEndpoint parsing', () => {
     expect(req.body.endpointOption.chatProjectId).toBe('project-1');
   });
 
+  it('keeps the verified Social recipient when the preset names the Master', async () => {
+    mockGetEndpointsConfig.mockResolvedValue({});
+    mockAgentBuildOptions.mockImplementationOnce((_req, endpoint, parsedBody) => ({
+      ...parsedBody,
+      endpoint,
+      agent: { id: parsedBody.agent_id },
+    }));
+    const req = createReq(
+      { endpoint: EModelEndpoint.agents, agent_id: 'agent-staff' },
+      {
+        modelSpecs: {
+          enforce: true,
+          list: [
+            {
+              name: 'leaf-assistant',
+              preset: {
+                endpoint: EModelEndpoint.agents,
+                agent_id: 'agent-master',
+              },
+            },
+          ],
+        },
+      },
+    );
+    req.baseUrl = '/api/agents/chat';
+    req.user = { provider: 'local' };
+    req._isAgentTrigger = true;
+    req._isSocialAgentTrigger = true;
+    const next = jest.fn();
+    await buildEndpointOption(req, createRes(), next);
+    expect(mockAgentBuildOptions.mock.calls[0][2].agent_id).toBe('agent-staff');
+    expect(next).toHaveBeenCalled();
+  });
+
   it('uses the sole enforced Agent model spec for a verified internal Agent trigger', async () => {
     mockGetEndpointsConfig.mockResolvedValue({});
 

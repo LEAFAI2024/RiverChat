@@ -113,6 +113,24 @@ describe('modelSpecs helpers', () => {
     expect([...enforcedFields].sort()).toEqual([...Object.keys(modelSpec.preset)].sort());
   });
 
+  it('preserves an authenticated Social recipient despite an enforced Agent preset', () => {
+    const modelSpec: TModelSpec = {
+      name: 'leaf-assistant',
+      label: 'LEAF Assistant',
+      preset: { endpoint: EModelEndpoint.agents, agent_id: 'agent-master' },
+    };
+    const input = {
+      modelSpec,
+      parsedBody: { endpoint: EModelEndpoint.agents, agent_id: 'agent-staff' },
+      endpoint: EModelEndpoint.agents,
+      includePresetDefaults: true,
+    };
+    expect(applyModelSpecPreset(input).parsedBody.agent_id).toBe('agent-master');
+    expect(
+      applyModelSpecPreset({ ...input, socialAgentId: 'agent-staff' }).parsedBody.agent_id,
+    ).toBe('agent-staff');
+  });
+
   it('should restore preset defaults when model specs are enforced', () => {
     const modelSpec: TModelSpec = {
       name: 'enforced-openai',

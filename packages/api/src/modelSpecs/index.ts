@@ -42,6 +42,8 @@ export type ApplyModelSpecPresetParams = {
   endpointType?: string | null;
   defaultParamsEndpoint?: string | null;
   includePresetDefaults?: boolean;
+  /** Agent ID previously authenticated and authorized for a Social trigger. */
+  socialAgentId?: string;
 };
 
 export type ApplyModelSpecPresetResult = {
@@ -175,6 +177,7 @@ export function applyModelSpecPreset({
   endpointType,
   defaultParamsEndpoint,
   includePresetDefaults,
+  socialAgentId,
 }: ApplyModelSpecPresetParams): ApplyModelSpecPresetResult {
   const { parsedBody: conversation, appliedPrivateFields } = mergeModelSpecPreset(
     modelSpec,
@@ -186,7 +189,8 @@ export function applyModelSpecPreset({
   const reparsedBody = parseCompactConvo({
     endpoint: endpoint as EModelEndpoint | undefined,
     endpointType: endpointType as EModelEndpoint | null | undefined,
-    conversation,
+    conversation:
+      socialAgentId == null ? conversation : { ...conversation, agent_id: socialAgentId },
     defaultParamsEndpoint,
   });
 
