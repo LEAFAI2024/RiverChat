@@ -304,9 +304,8 @@ it('executes send through the existing MCP tool with actual SDK invocation coord
     { type: 'tool_call', id: 'call-1', name: send.name, args: sendInput },
     toolConfig,
   );
-  expect(result.content).toBe(
-    'EMAIL_SEND_ACCEPTED\nOriginal CRS assessment could not be verified.',
-  );
+  expect(result.content).toBe('EMAIL_SEND_ACCEPTED\nCRS result unavailable');
+  expect(result.content).not.toContain('CRS_MANDATORY_APPROVAL');
   expect(sendPort.send).toHaveBeenCalledWith(
     sendInput,
     {
@@ -315,6 +314,7 @@ it('executes send through the existing MCP tool with actual SDK invocation coord
     },
     expect.any(AbortSignal),
   );
+  expect(sendPort.send).toHaveBeenCalledTimes(1);
   expect(port.protectConversation).toHaveBeenCalledWith('private-project', 'conversation');
 });
 

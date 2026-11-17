@@ -186,7 +186,7 @@ describe('private email send service candidate', () => {
     },
   );
 
-  it('uses Project CRS to require quotation approval and sends an approved retry once', async () => {
+  it('uses the Project CRS threshold to auto-send a low-risk quotation once', async () => {
     const policy: ActionPolicy = {
       scopeType: 'project',
       scopeId: '764',
@@ -264,16 +264,12 @@ describe('private email send service candidate', () => {
     });
     await tenantStorage.run(owner, async () => {
       await expect(service(content, session, operation)).resolves.toEqual({
-        ok: false,
-        code: 'EMAIL_SEND_APPROVAL_REQUIRED',
-      });
-      expect(delivered).not.toHaveBeenCalled();
-      approvedDigest = hasApproval.mock.calls[0][1];
-      await expect(service(content, session, operation)).resolves.toEqual({
         ok: true,
         status: 'sent',
-        report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 0, threshold: 16 },
+        report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 0, threshold: 16 },
       });
+      expect(delivered).toHaveBeenCalledTimes(1);
+      expect(hasApproval).not.toHaveBeenCalled();
       await expect(
         service(content, session, { ...operation, toolCall: { id: 'retry' } }),
       ).resolves.toEqual({ ok: true, status: 'sent' });
@@ -721,7 +717,7 @@ describe('private email send service candidate', () => {
     });
   });
 
-  it('requires approval for quotations and never dispatches the same invocation twice', async () => {
+  it('requires approval for a CRS-held quotation and never dispatches the same invocation twice', async () => {
     let approvedDigest = '';
     const authorize = jest.fn(
       async (item) => item.tenantId === owner.tenantId && item.userId === owner.userId,
@@ -741,7 +737,7 @@ describe('private email send service candidate', () => {
       send,
       prepareMime: async (item) => Buffer.from(JSON.stringify(item)),
       assess: async () => ({
-        decision: 'auto_execute',
+        decision: 'requires_approval',
         quotation: 'yes',
         policyVersion: 1,
         policyGroupId: '764',

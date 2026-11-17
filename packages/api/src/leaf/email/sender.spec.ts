@@ -941,7 +941,7 @@ it.each(['legacy', 'tampered'])(
       .post('/send')
       .send({ subject, callId: 'retry', viaMcp: true });
     expect(retry.body).toEqual({
-      content: 'EMAIL_SEND_ACCEPTED\nOriginal CRS assessment could not be verified.',
+      content: 'EMAIL_SEND_ACCEPTED\nCRS result unavailable',
       status: 'success',
     });
     expect(f.count()).toBe(1);
@@ -971,11 +971,26 @@ it('denies another account or tenant and does not dispatch a quotation without t
     .set('x-test-tenant', 'another-tenant')
     .send({ subject: 'Hello', callId: 'other-tenant' });
   expect(otherTenant.body).toEqual({ ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' });
+  await runAsOwner(owner, () => mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'));
   const quote = await request(f.app).post('/send').send({ subject: 'Quotation', callId: 'quote' });
   if (f.error()) throw f.error();
   expect(quote.body).toEqual({ ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' });
   expect(f.count()).toBe(0);
   expect(f.fetchProvider).not.toHaveBeenCalled();
+});
+
+it('automatically sends a low-risk quotation under the Project CRS threshold', async () => {
+  const f = await setup();
+  const result = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Quotation', callId: 'quote-auto' });
+  if (f.error()) throw f.error();
+  expect(result.body).toEqual({
+    ok: true,
+    status: 'sent',
+    report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 0, threshold: 16 },
+  });
+  expect(f.count()).toBe(1);
 });
 
 it('rejects unsupported forwarding before contacting the provider instead of omitting the source contents', async () => {
@@ -991,6 +1006,7 @@ it('rejects unsupported forwarding before contacting the provider instead of omi
 
 it('dispatches a quotation only after the native approval is persisted and consumed, and never resends it', async () => {
   const f = await setup();
+  await runAsOwner(owner, () => mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'));
   const approved = await request(f.app)
     .post('/send')
     .send({ subject: 'Quotation', callId: 'quote-approved', approve: true });
@@ -998,7 +1014,7 @@ it('dispatches a quotation only after the native approval is persisted and consu
   expect(approved.body).toEqual({
     ok: true,
     status: 'sent',
-    report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 0, threshold: 16 },
+    report: { reasonCode: 'CRS_USER_APPROVAL_REQUIRED', score: 0, threshold: 16 },
   });
   const retry = await request(f.app)
     .post('/send')
@@ -1115,16 +1131,17 @@ it('uses Hub-discovered MCP send for greetings and rejects another account witho
       .send({ subject: 'Merry Christmas', callId, viaMcp: true });
     if (f.error()) throw f.error();
     expect(result.body).toEqual({
-      content:
-        'EMAIL_SEND_ACCEPTED\nCRS score 0 · review threshold 16 · CRS_AUTO_EXECUTION_ALLOWED',
+      content: 'EMAIL_SEND_ACCEPTED\nCRS result: automatic · score 0 · review threshold 16',
       status: 'success',
     });
+    expect(result.body.content).not.toContain('CRS_AUTO_EXECUTION_ALLOWED');
   }
   expect(f.count()).toBe(1);
 });
 
 it('keeps native quotation approval and durable no-resend through Hub-discovered MCP', async () => {
   const f = await setup();
+  await runAsOwner(owner, () => mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'));
   const pending = await request(f.app)
     .post('/send')
     .send({ subject: 'Quotation', callId: 'mcp-quote', viaMcp: true });
@@ -1136,9 +1153,13 @@ it('keeps native quotation approval and durable no-resend through Hub-discovered
     .send({ subject: 'Quotation', callId: 'mcp-quote-approved', viaMcp: true, approve: true });
   if (f.error()) throw f.error();
   expect(approved.body).toEqual({
-    content: 'EMAIL_SEND_ACCEPTED\nCRS score 0 · review threshold 16 · CRS_MANDATORY_APPROVAL',
+    content: 'EMAIL_SEND_ACCEPTED\nCRS result: approval required · score 0 · review threshold 16',
     status: 'success',
   });
+  expect(approved.body.content).not.toContain('EMAIL_SEND_APPROVAL_REQUIRED');
+  expect(approved.body.content).not.toContain('CRS_MANDATORY_APPROVAL');
+  expect(approved.body.content).not.toContain('EMAIL_SEND_CONFLICT');
+  expect(approved.body.content).not.toContain('approval is still required');
   const retry = await request(f.app)
     .post('/send')
     .send({ subject: 'Quotation', callId: 'mcp-quote-retry', viaMcp: true });
@@ -1152,6 +1173,7 @@ it('keeps native quotation approval and durable no-resend through Hub-discovered
 it('carries a reviewed quotation through Hub send to a private sent preview without resending', async () => {
   const sent = { folder: 'Sent', uid: '42', uidValidity: '12' };
   const f = await setup(false, false, 'project', sent);
+  await runAsOwner(owner, () => mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'));
   const pending = await request(f.app)
     .post('/send')
     .send({ subject: 'Quotation', callId: 'preview-pending', viaMcp: true });
@@ -1165,8 +1187,11 @@ it('carries a reviewed quotation through Hub send to a private sent preview with
   if (f.error()) throw f.error();
   expect(approved.body.status).toBe('success');
   expect(approved.body.content).toContain(
-    'CRS score 0 · review threshold 16 · CRS_MANDATORY_APPROVAL',
+    'EMAIL_SEND_ACCEPTED\nCRS result: approval required · score 0 · review threshold 16',
   );
+  expect(approved.body.content).not.toContain('CRS_MANDATORY_APPROVAL');
+  expect(approved.body.content).not.toContain('EMAIL_SEND_APPROVAL_REQUIRED');
+  expect(approved.body.content).not.toContain('approval is still required');
   const preview = parsePrivateEmailSentResult(approved.body.content);
   expect(preview).toEqual({ ...sent, mailboxId, mailboxRevision: 1 });
   expect(privateEmailSentPreviewUrl(preview!)).toMatch(/^\/email#sent=/);
@@ -1201,6 +1226,7 @@ it('supports no-chat-folder draft create/update and approved send with durable s
     })
     .expect(200);
   expect(f.draftCount()).toBe(2);
+  await runAsOwner(owner, () => mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'));
   const unapproved = await request(f.app)
     .post('/send')
     .send({ subject: 'Quotation', callId: 'no-folder-quote' });
@@ -1214,7 +1240,7 @@ it('supports no-chat-folder draft create/update and approved send with durable s
   expect(approved.body).toEqual({
     ok: true,
     status: 'sent',
-    report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 0, threshold: 16 },
+    report: { reasonCode: 'CRS_USER_APPROVAL_REQUIRED', score: 0, threshold: 16 },
   });
   const retry = await request(f.app)
     .post('/send')
@@ -1235,6 +1261,7 @@ it('denies no-chat-folder sends when the separately authorized Group is revoked 
 
 it('reassesses the final edited recipient and sends once after native approval', async () => {
   const f = await setup();
+  await runAsOwner(owner, () => mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'));
   const result = await request(f.app).post('/send').send({
     subject: 'Quotation',
     callId: 'edited-recipient',

@@ -174,7 +174,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     return {
       ...plan,
       assessment,
-      approvalRequired: assessment.decision !== 'auto_execute' || assessment.quotation !== 'no',
+      approvalRequired: assessment.decision !== 'auto_execute',
     };
   };
   const service = async (

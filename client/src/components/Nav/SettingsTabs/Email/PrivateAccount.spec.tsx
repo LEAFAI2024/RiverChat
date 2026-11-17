@@ -164,3 +164,21 @@ it('shows loading and service-unavailable states with retry', () => {
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_connection_access_denied');
   expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
 });
+
+it('explains that the LEAF session must be restored after a scoped-session 401', () => {
+  mockUsePrivateEmailMailboxes.mockReturnValue({
+    isLoading: false,
+    isError: true,
+    error: {
+      response: { status: 401, data: { code: 'LEAF_ROLE_SCOPE_SESSION_INVALID' } },
+    },
+    refetch: mockRefetch,
+  });
+  mockGetResponseErrorCode.mockReturnValue('LEAF_ROLE_SCOPE_SESSION_INVALID');
+  mockGetResponseStatus.mockReturnValue(401);
+
+  render(<PrivateAccount />);
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_session_required');
+  expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+});

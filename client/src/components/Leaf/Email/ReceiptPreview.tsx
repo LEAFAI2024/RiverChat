@@ -8,8 +8,8 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { atom, useAtom } from 'jotai';
-import { Alert, Button } from '@librechat/client';
 import { ExternalLink } from 'lucide-react';
+import { Alert, Button } from '@librechat/client';
 import { Link, useLocation } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -36,6 +36,7 @@ import { useInteractionNavigation } from '~/components/InteractionHost';
 import InteractionPanel from '~/components/InteractionPanel';
 import { useAuthContext, useLocalize } from '~/hooks';
 import SavedDraftEditor from './SavedDraftEditor';
+import CrsSummary from './CrsSummary';
 import EmailMark from './Mark';
 
 type Preview =
@@ -72,11 +73,7 @@ export default function ReceiptPreview({
           <EmailMark className="size-8" />
           {title}
         </Button>
-        {report?.score !== undefined && (
-          <span className="text-text-secondary text-sm">
-            {localize('com_ui_email_crs_score', { score: report.score })}
-          </span>
-        )}
+        {preview.kind === 'sent' && <CrsSummary report={report} />}
       </div>
       {preview.kind === 'draft' && <DraftReceipts preview={preview.value} />}
       {open && (
@@ -194,11 +191,7 @@ function ReceiptPanel({
       target={(enabled && mailbox?.emailAddress) || localize('com_ui_email_title')}
       onClose={onClose}
     >
-      {preview.kind === 'sent' && report?.score !== undefined && (
-        <p className="text-text-secondary mb-3 text-sm">
-          {localize('com_ui_email_crs_score', { score: report.score })}
-        </p>
-      )}
+      {preview.kind === 'sent' && <CrsSummary report={report} className="mb-3" />}
       {content}
     </InteractionPanel>
   );

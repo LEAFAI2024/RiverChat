@@ -22,7 +22,7 @@ export function createPrivateEmailSendAuthority(deps: {
   authorizeReviewMode?: (content: Content, approvalRequired: boolean) => Promise<boolean>;
 }): Begin {
   return async (reservation, content, approvalRequired, assessment, invocation) => {
-    const required = assessment.decision !== 'auto_execute' || assessment.quotation !== 'no';
+    const required = assessment.decision !== 'auto_execute';
     if (required && !approvalRequired) return false;
     if (deps.authorizeReviewMode && !(await deps.authorizeReviewMode(content, approvalRequired)))
       return false;

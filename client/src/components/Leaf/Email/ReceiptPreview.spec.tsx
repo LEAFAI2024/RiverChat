@@ -21,8 +21,15 @@ jest.mock('librechat-data-provider', () => ({
 }));
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ isAuthenticated: true, user: { id: 'owner', provider: 'leaf' } }),
-  useLocalize: () => (key: string, values?: { score?: number }) =>
-    key === 'com_ui_email_crs_score' ? `CRS score: ${values?.score}` : key,
+  useLocalize: () => (key: string, values?: { score?: number; threshold?: number }) => {
+    if (key === 'com_ui_email_crs_score') return `CRS score: ${values?.score}`;
+    if (key === 'com_ui_email_crs_threshold') return `Approval threshold: ${values?.threshold}`;
+    if (key === 'com_ui_email_crs_sent_after_approval') return 'Sent after approval';
+    if (key === 'com_ui_email_crs_auto_sent') return 'Sent automatically';
+    if (key === 'com_ui_email_crs_score_unavailable') return 'CRS score unavailable';
+    if (key === 'com_ui_email_crs_threshold_unavailable') return 'Approval threshold unavailable';
+    return key;
+  },
 }));
 jest.mock('~/hooks/useLocalize', () => () => (key: string) => key);
 jest.mock('~/components/Chat/Input/Composer/EmailPreview', () => () => null);
@@ -199,9 +206,14 @@ it('shows the verified CRS score beside a sent email and inside its preview', ()
       </QueryClientProvider>
     </MemoryRouter>,
   );
+  expect(screen.getByText('Sent after approval')).toBeVisible();
   expect(screen.getByText('CRS score: 9')).toBeVisible();
+  expect(screen.getByText('Approval threshold: 16')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_open_sent' }));
-  expect(within(screen.getByRole('dialog')).getByText('CRS score: 9')).toBeVisible();
+  const panel = within(screen.getByRole('dialog'));
+  expect(panel.getByText('Sent after approval')).toBeVisible();
+  expect(panel.getByText('CRS score: 9')).toBeVisible();
+  expect(panel.getByText('Approval threshold: 16')).toBeVisible();
 });
 
 it('does not invent a CRS score when the sent result has no verified score', () => {
@@ -224,7 +236,8 @@ it('does not invent a CRS score when the sent result has no verified score', () 
       </QueryClientProvider>
     </MemoryRouter>,
   );
-  expect(screen.queryByText(/^CRS score:/)).not.toBeInTheDocument();
+  expect(screen.getByText('CRS score unavailable')).toBeVisible();
+  expect(screen.getByText('Approval threshold unavailable')).toBeVisible();
 });
 
 it('keeps draft navigation visible while opening and switching two drafts in either order', async () => {

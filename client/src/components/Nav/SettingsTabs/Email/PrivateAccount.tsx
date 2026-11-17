@@ -51,6 +51,9 @@ function connectionError(error: unknown): TranslationKeys {
 function mailboxLoadError(error: unknown): TranslationKeys {
   const code = getResponseErrorCode<string>(error);
   const status = getResponseStatus(error);
+  if (status === 401 || code === 'LEAF_ROLE_SCOPE_SESSION_INVALID') {
+    return 'com_ui_email_session_required';
+  }
   return status === 403 || code === 'LEAF_FEATURE_DENIED'
     ? 'com_ui_email_connection_access_denied'
     : 'com_ui_email_connection_unavailable';

@@ -67,7 +67,7 @@ it('assesses the verified edited content using the real project policy and attac
   const assess = createManualDraftCrsAssessor({ resolveGroup, readPolicies, classify });
   const result = await assess(scope, draft, contents);
   expect(result).toMatchObject({
-    decision: 'requires_approval',
+    decision: 'auto_execute',
     policyGroupId: 'group',
     policyVersion: 1,
     report: { score: 1, threshold: 16 },

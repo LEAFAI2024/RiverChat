@@ -98,7 +98,8 @@ it.each([
   { risk: 0, quotation: 'no', email: 'auto_execute', whatsapp: 'auto_execute' },
   { risk: 16, quotation: 'no', email: 'auto_execute', whatsapp: 'auto_execute' },
   { risk: 17, quotation: 'no', email: 'requires_approval', whatsapp: 'requires_approval' },
-  { risk: 0, quotation: 'yes', email: 'requires_approval', whatsapp: 'auto_execute' },
+  { risk: 0, quotation: 'yes', email: 'auto_execute', whatsapp: 'auto_execute' },
+  { risk: 17, quotation: 'yes', email: 'requires_approval', whatsapp: 'requires_approval' },
 ] as const)('applies the same Project CRS policy in both channels: %j', async (scenario) => {
   const scope = { scopeType: 'project' as const, scopeId: policy.scopeId };
   const readPolicy = jest.fn(async (tenantId: string, groupId: string) =>
@@ -187,19 +188,16 @@ it('uses the real Project CRS policy for an assessed low-risk message', async ()
   expect(f.resolveProjectGroup).toHaveBeenCalledTimes(2);
 });
 
-it.each(['yes', 'unknown'] as const)(
-  'requires approval for quotation classification %s',
-  async (quotation) => {
-    await expect(setup(quotation).assess(content)).resolves.toEqual({
-      decision: 'requires_approval',
-      report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 0, threshold: 16 },
-      quotation,
-      policyVersion: 3,
-      policyGroupId: '764',
-      policyDigest: digestActionApprovalArguments(policy),
-    });
-  },
-);
+it('requires review when the quotation classifier is uncertain', async () => {
+  await expect(setup('unknown').assess(content)).resolves.toEqual({
+    decision: 'requires_approval',
+    report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 0, threshold: 16 },
+    quotation: 'unknown',
+    policyVersion: 3,
+    policyGroupId: '764',
+    policyDigest: digestActionApprovalArguments(policy),
+  });
+});
 
 it('records a verified missing policy without classifying content or inventing a score', async () => {
   const missing = setup('no');
@@ -265,7 +263,7 @@ it('detects policy edits even when a stale writer does not increment its version
   expect(matchesPrivateEmailCrsPolicy(assessment, '764', [])).toBe(false);
 });
 
-it('allows a classified greeting but requires quotation approval even if the model downgrades it', async () => {
+it('scores recognized quotations under CRS even if the classifier initially downgrades them', async () => {
   const assessContent = createPrivateEmailRiskAssessor({
     invoke: jest.fn().mockResolvedValue({ content: JSON.stringify({ quotation: 'no', factors }) }),
   });
@@ -279,5 +277,5 @@ it('allows a classified greeting but requires quotation approval even if the mod
   ).resolves.toMatchObject({ decision: 'auto_execute' });
   await expect(
     assess({ ...content, subject: '服務報價單', text: '請確認附件內容。' }),
-  ).resolves.toMatchObject({ decision: 'requires_approval', quotation: 'yes' });
+  ).resolves.toMatchObject({ decision: 'auto_execute', quotation: 'yes' });
 });
