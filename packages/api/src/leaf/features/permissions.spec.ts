@@ -14,6 +14,7 @@ import {
   leafFeatureAction,
   leafRouteRequirements,
 } from './permissions';
+import { FoundationError } from '../foundation/types';
 import pmsCatalog from '../mcp/pms.json';
 
 const features: LeafFeature[] = [
@@ -91,6 +92,54 @@ it.each([null, new Error('role database unavailable')])(
     expect(business).not.toHaveBeenCalled();
   },
 );
+
+it('returns 401 for an invalid scoped LEAF session before Email handlers run', async () => {
+  const app = express();
+  const business = jest.fn((_req, res) => res.json({ success: true }));
+  const getRoleForRequest = jest.fn(async () => {
+    throw new FoundationError('LEAF_ROLE_SCOPE_SESSION_INVALID');
+  });
+  app.use(
+    express.json(),
+    auth,
+    createLeafFeatureMiddleware({ getRoleForRequest }, PermissionTypes.LEAF_EMAIL),
+    business,
+  );
+
+  const result = await request(app)
+    .get('/email/private/mailboxes')
+    .set('X-Test-Role', 'EMAIL_USER');
+
+  expect(result.status).toBe(401);
+  expect(result.body).toMatchObject({
+    error_code: 'LEAF_ROLE_SCOPE_SESSION_INVALID',
+    code: 'LEAF_ROLE_SCOPE_SESSION_INVALID',
+    write_allowed: false,
+  });
+  expect(business).not.toHaveBeenCalled();
+});
+
+it('keeps request-scoped role storage failures at 503', async () => {
+  const app = express();
+  const business = jest.fn((_req, res) => res.json({ success: true }));
+  const getRoleForRequest = jest.fn(async () => {
+    throw new Error('role database unavailable');
+  });
+  app.use(
+    express.json(),
+    auth,
+    createLeafFeatureMiddleware({ getRoleForRequest }, PermissionTypes.LEAF_EMAIL),
+    business,
+  );
+
+  const result = await request(app)
+    .get('/email/private/mailboxes')
+    .set('X-Test-Role', 'EMAIL_USER');
+
+  expect(result.status).toBe(503);
+  expect(result.body.error_code).toBe('LEAF_ROLE_LOOKUP_UNAVAILABLE');
+  expect(business).not.toHaveBeenCalled();
+});
 
 it('never grants ADMIN an absent permission block or truthy malformed boolean', async () => {
   for (const permissions of [{}, { LEAF_TODOS: { USE: true, READ: 'true' } }]) {

@@ -35,6 +35,13 @@ export class LeafFeatureError extends FoundationError {
   }
 }
 
+function roleLookupFailure(error: unknown): LeafFeatureError {
+  if (error instanceof FoundationError && error.code === 'LEAF_ROLE_SCOPE_SESSION_INVALID') {
+    return new LeafFeatureError('LEAF_ROLE_SCOPE_SESSION_INVALID', 401);
+  }
+  return new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+}
+
 const requestRoles = new WeakMap<Request, Map<string, Promise<IRole>>>();
 const authorizers = new WeakMap<Response, LeafFeatureAuthorizer>();
 const actionPermissions = {
@@ -83,8 +90,8 @@ function requestRole(req: LeafFeatureRequest, deps: LeafFeatureDependencies): Pr
         if (!role) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
         return role;
       })
-      .catch(() => {
-        throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+      .catch((error: unknown) => {
+        throw roleLookupFailure(error);
       });
   }
   let roles = requestRoles.get(req);
@@ -106,8 +113,8 @@ function requestRole(req: LeafFeatureRequest, deps: LeafFeatureDependencies): Pr
         const result = await read;
         if (!result) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
         return result;
-      } catch {
-        throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+      } catch (error) {
+        throw roleLookupFailure(error);
       }
     })();
     roles.set(key, role);
