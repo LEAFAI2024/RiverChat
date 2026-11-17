@@ -44,15 +44,21 @@ it('keeps distinct project endpoint conflicts available for runtime validation',
   ).toBe(true);
 });
 
-it('rejects duplicate resource IDs and duplicate FileX company endpoints', () => {
+it('rejects duplicate resource IDs', () => {
   expect(
     configSchema.shape.filex.safeParse({
       resources: [resource, { ...resource, serverUrl: 'https://files-secondary.example.test' }],
     }).success,
   ).toBe(false);
+});
+
+it('allows separate projects to share a FileX service with separate project roots', () => {
   expect(
     configSchema.shape.filex.safeParse({
-      resources: [resource, { ...resource, id: 'hillcrest-secondary' }],
+      resources: [
+        resource,
+        { ...resource, id: 'another-project', groupId: '765', rootPath: 'Documents://765' },
+      ],
     }).success,
-  ).toBe(false);
+  ).toBe(true);
 });

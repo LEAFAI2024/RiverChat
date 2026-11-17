@@ -4397,22 +4397,14 @@ export const configSchema = z.object({
     .strict()
     .superRefine((config, ctx) => {
       const ids = new Set<string>();
-      const companies = new Set<string>();
-      for (const resource of config.resources) {
-        if (!z.string().url().safeParse(resource.serverUrl).success) continue;
-        const url = new URL(resource.serverUrl);
-        const company = JSON.stringify([
-          url.origin,
-          url.pathname.replace(/\/+$/, ''),
-          resource.realm,
-        ]);
-        if (ids.has(resource.id) || companies.has(company))
+      for (const [index, resource] of config.resources.entries()) {
+        if (ids.has(resource.id))
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
-            message: 'FileX resources require unique IDs and company endpoints',
+            path: ['resources', index, 'id'],
+            message: 'FileX resource IDs must be unique',
           });
         ids.add(resource.id);
-        companies.add(company);
       }
     })
     .default({}),
