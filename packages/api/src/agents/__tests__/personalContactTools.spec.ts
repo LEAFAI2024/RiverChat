@@ -1,7 +1,9 @@
 import { askUserQuestions } from '@librechat/agents';
-import { describe, expect, jest, test } from '@jest/globals';
 import type { PersonalContactAssistantPort } from '../personalContactTools';
-import { createPersonalContactAssistantTool } from '../personalContactTools';
+import {
+  createPersonalContactAssistantTool,
+  PERSONAL_CONTACT_CARD_TOOL_NAME,
+} from '../personalContactTools';
 
 const candidate = {
   displayName: 'Lin Shih Wei',
@@ -20,7 +22,9 @@ function createAskQuestions(answer: string) {
   return askQuestions;
 }
 
-const toolConfig = { toolCall: { id: 'card-call-1' } };
+const toolConfig = {
+  toolCall: { id: 'card-call-1', name: PERSONAL_CONTACT_CARD_TOOL_NAME, args: candidate },
+};
 
 describe('Personal contact business card assistant tool', () => {
   test('shows the extracted candidate and requires an explicit save choice before writing', async () => {
