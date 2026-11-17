@@ -34,6 +34,7 @@ function setup(
   let projectEnabled = true;
   let authorizeRole = true;
   const membership = jest.fn().mockResolvedValue(true);
+  const logError = jest.fn();
   const getOfficeSaveOperation = jest.fn().mockResolvedValue({ status: 'pending' });
   const completeOfficeSaveOperation = jest.fn().mockResolvedValue({ status: 'complete' });
   const provider = jest.fn(async (input: Parameters<typeof fetch>[0], options?: RequestInit) => {
@@ -88,7 +89,7 @@ function setup(
     authorizeFilexRole: async () => authorizeRole,
     isFilexProjectEnabled: async () => projectEnabled,
     isProjectMember: membership,
-    logError: jest.fn(),
+    logError,
     getOnlyOfficeFilexSaveOperation: getOfficeSaveOperation,
     completeOnlyOfficeFilexSaveOperation: completeOfficeSaveOperation,
     fetcher: Object.assign(provider, { preconnect: jest.fn() }),
@@ -115,6 +116,7 @@ function setup(
     membership,
     getOfficeSaveOperation,
     completeOfficeSaveOperation,
+    logError,
     send,
     role: (value: string) => {
       role = value;
@@ -204,6 +206,10 @@ it('fails closed when a project has multiple configured FileX endpoints', async 
     error_code: 'FILEX_PROJECT_CONFIGURATION_INVALID',
   });
   expect(t.provider).not.toHaveBeenCalled();
+  expect(t.logError).toHaveBeenCalledWith(
+    '[filex] Upload failed (FILEX_PROJECT_CONFIGURATION_INVALID)',
+    { type: 'Error', status: 503 },
+  );
 });
 
 it('rejects an upload without an explicit resource ID and does not select the first endpoint', async () => {

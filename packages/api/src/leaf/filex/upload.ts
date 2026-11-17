@@ -455,7 +455,8 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
         );
         if (!res.destroyed) res.json(result);
       } catch (error) {
-        deps.logError('[filex] Upload failed', getSafeErrorMetadata(error));
+        const reason = error instanceof FilexAccessError ? ` (${error.code})` : '';
+        deps.logError(`[filex] Upload failed${reason}`, getSafeErrorMetadata(error));
         if (res.destroyed) return;
         res.status(error instanceof FilexAccessError ? error.status : 503).json({
           success: false,
