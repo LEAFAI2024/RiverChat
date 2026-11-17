@@ -374,7 +374,7 @@ function ChatView({
                                 }
                                 className={cn(
                                   'flex min-h-0 min-w-0 flex-1 flex-col',
-                                  browserViewerOpen && 'lg:flex-[0_0_54%]',
+                                  browserViewerOpen && 'lg:flex-[0_0_43%]',
                                   isLandingPage && 'relative',
                                   isLandingPage
                                     ? /* The gutter is reserved once per state, wherever the
