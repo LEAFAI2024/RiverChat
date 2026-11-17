@@ -10,7 +10,7 @@ const mockStartNewChat = jest.fn();
 const mockAuthUser = { id: 'account-1', provider: 'local' };
 const mockRoom = { type: 'single', groupIds: ['1'] };
 const mockBootstrap = jest.fn();
-const mockArchive = jest.fn();
+const mockPin = jest.fn();
 const mockUnread = jest.fn();
 function CurrentPath() {
   return <span data-testid="current-path">{useLocation().pathname}</span>;
@@ -25,7 +25,7 @@ jest.mock('~/data-provider/Leaf/masterBootstrap', () => ({
   ],
 }));
 jest.mock('~/data-provider', () => ({
-  useArchiveConvoMutation: () => ({ mutate: mockArchive, isLoading: false }),
+  usePinConversationMutation: () => ({ mutate: mockPin, isLoading: false }),
   useMarkConversationUnreadMutation: () => ({ mutate: mockUnread, isLoading: false }),
   useGetStartupConfig: () => ({
     data: {
@@ -47,6 +47,7 @@ const mockNavigateToConvo = jest.fn();
 jest.mock('~/hooks/Conversations/useNavigateToConvo', () => ({
   __esModule: true,
   default: () => ({ navigateToConvo: mockNavigateToConvo }),
+  supersedeNavigation: jest.fn(),
 }));
 
 jest.mock('~/hooks/AuthContext', () => ({
@@ -152,6 +153,7 @@ describe('PrimaryAssistant', () => {
     mockStartNewChat.mockClear();
     mockNavigateToConvo.mockClear();
     mockBootstrap.mockReset();
+    mockPin.mockReset();
     mockHandleNewChatClick.mockClear();
     mockUseNewChat.mockClear();
     localStorage.clear();
@@ -160,13 +162,16 @@ describe('PrimaryAssistant', () => {
     });
   });
 
-  it('offers unread and rename for Master without offering archive or delete', async () => {
-    jest
-      .spyOn(dataService, 'getConversationById')
-      .mockResolvedValueOnce({ conversationId: 'master-id', isArchived: false } as never);
+  it('offers pin and unread for Master without offering rename, archive, or delete', async () => {
+    jest.spyOn(dataService, 'getConversationById').mockResolvedValueOnce({
+      conversationId: 'master-id',
+      isArchived: false,
+      pinned: false,
+    } as never);
     renderAssistant(jest.fn(), undefined, false, undefined, 'master-id');
     await waitFor(() => expect(dataService.getConversationById).toHaveBeenCalledWith('master-id'));
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
+    expect(screen.getByText('com_ui_pin')).toBeInTheDocument();
     const unread = await screen.findByText('com_ui_mark_unread');
     await waitFor(() =>
       expect(unread.closest('[role="menuitem"]')).not.toHaveAttribute('aria-disabled', 'true'),
@@ -174,26 +179,27 @@ describe('PrimaryAssistant', () => {
     fireEvent.click(unread);
     expect(mockUnread).toHaveBeenCalledWith({ conversationId: 'master-id' }, expect.any(Object));
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
-    expect(screen.getByText('com_ui_rename')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_rename')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_archive')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_delete')).not.toBeInTheDocument();
   });
 
-  it('allows restoring an already archived Master without offering archive', async () => {
-    mockArchive.mockClear();
+  it('offers unpin for a pinned Master', async () => {
     jest.spyOn(dataService, 'getConversationById').mockResolvedValueOnce({
       conversationId: 'master-id',
-      isArchived: true,
+      pinned: true,
     } as never);
     renderAssistant(jest.fn(), undefined, false, undefined, 'master-id');
     await waitFor(() => expect(dataService.getConversationById).toHaveBeenCalledWith('master-id'));
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
-    fireEvent.click(await screen.findByText('com_ui_unarchive'));
-    expect(mockArchive).toHaveBeenCalledWith(
-      { conversationId: 'master-id', isArchived: false },
+    fireEvent.click(await screen.findByText('com_ui_unpin'));
+    expect(mockPin).toHaveBeenCalledWith(
+      { conversationId: 'master-id', pinned: false },
       expect.any(Object),
     );
+    expect(screen.queryByText('com_ui_rename')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_archive')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_delete')).not.toBeInTheDocument();
   });
 
   it('leaves the active Master before marking it unread', async () => {
@@ -374,35 +380,15 @@ describe('PrimaryAssistant', () => {
     expect(strokedPaths[1]).toHaveAttribute('d', 'M18 30c1.3-4.8 10.7-4.8 12 0');
   });
 
-  it('saves a user-defined assistant display name and uses it as the entry label', async () => {
+  it('keeps the Master name fixed and does not offer rename', async () => {
+    localStorage.setItem('leafAssistantName', JSON.stringify('Old custom name'));
     renderAssistant();
 
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
     expect(screen.queryByRole('menuitem', { name: 'com_ui_delete' })).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_rename' }));
-    const input = screen.getByRole('textbox', { name: 'com_ui_leaf_assistant_name_placeholder' });
-    fireEvent.change(input, { target: { value: 'Facilities Helper' } });
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_assistant_save_name' }));
-
-    expect(screen.getByRole('link', { name: 'Facilities Helper' })).toBeInTheDocument();
-    expect(localStorage.getItem('leafAssistantName')).toBe('"Facilities Helper"');
-    expect(document.activeElement).toBe(
-      screen.getByRole('button', { name: 'com_nav_convo_menu_options' }),
-    );
-  });
-
-  it('returns focus to the menu trigger when editing is cancelled with Escape', async () => {
-    renderAssistant();
-
-    fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_rename' }));
-    const input = screen.getByRole('textbox', { name: 'com_ui_leaf_assistant_name_placeholder' });
-    fireEvent.keyDown(input, { key: 'Escape' });
-
+    expect(screen.queryByRole('menuitem', { name: 'com_ui_rename' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'com_ui_leaf_assistant' })).toBeInTheDocument();
-    expect(document.activeElement).toBe(
-      screen.getByRole('button', { name: 'com_nav_convo_menu_options' }),
-    );
+    expect(localStorage.getItem('leafAssistantName')).toBe(JSON.stringify('Old custom name'));
   });
   it.each([false, true])('opens regular chat without Workspace (compact=%s)', (compact) => {
     const settings = jest.spyOn(dataService, 'getWorkspaceSettings');

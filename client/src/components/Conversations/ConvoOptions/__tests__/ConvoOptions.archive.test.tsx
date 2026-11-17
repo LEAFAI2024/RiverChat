@@ -7,9 +7,14 @@ import { supersedeNavigation } from '~/hooks/Conversations/useNavigateToConvo';
 let mockNavigationEpoch = 0;
 jest.mock('~/hooks/Conversations/useNavigateToConvo', () => ({
   captureConversationNavigationEpoch: () => mockNavigationEpoch,
-  supersedeNavigation: () => { mockNavigationEpoch++; },
+  supersedeNavigation: () => {
+    mockNavigationEpoch++;
+  },
 }));
-const beginConversationIntent = (_index: number) => { supersedeNavigation(); return Symbol(); };
+const beginConversationIntent = (_index: number) => {
+  supersedeNavigation();
+  return Symbol();
+};
 const endConversationIntent = (_index: number, _token: symbol) => {};
 import ConvoOptions from '../ConvoOptions';
 
@@ -72,9 +77,15 @@ jest.mock('@librechat/client', () => ({
         .filter(
           (item) =>
             item.show !== false &&
-            ['com_ui_archive', 'com_ui_unarchive', 'com_ui_delete', 'com_ui_rename'].includes(
-              item.label,
-            ),
+            [
+              'com_ui_archive',
+              'com_ui_unarchive',
+              'com_ui_delete',
+              'com_ui_rename',
+              'com_ui_pin',
+              'com_ui_unpin',
+              'com_ui_mark_unread',
+            ].includes(item.label),
         )
         .map((item) => (
           <button key={item.label} type="button" onClick={item.onClick}>
@@ -198,12 +209,14 @@ const renderOptions = (
 
 describe('fixed assistant conversation actions', () => {
   it.each([false, true])(
-    'hides destructive controls for fixed assistants with shift=%s',
+    'shows only pin and unread actions for fixed assistants with shift=%s',
     (shift) => {
       renderOptions(false, true, true, shift);
       expect(screen.queryByRole('button', { name: 'com_ui_archive' })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'com_ui_delete' })).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'com_ui_rename' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'com_ui_rename' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'com_ui_pin' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'com_ui_mark_unread' })).toBeInTheDocument();
     },
   );
   it('keeps archive available for an ordinary conversation', () => {
