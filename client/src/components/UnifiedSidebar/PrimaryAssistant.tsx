@@ -1,18 +1,15 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
-import { useAtom } from 'jotai';
 import { flushSync } from 'react-dom';
 import * as Ariakit from '@ariakit/react';
 import { useQuery } from '@tanstack/react-query';
+import { Ellipsis, Mail, Pin } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { DropdownPopup, useToastContext } from '@librechat/client';
-import { ArchiveRestore, Check, Ellipsis, Mail, Pencil, X } from 'lucide-react';
 import type { Agent } from 'librechat-data-provider';
-import type { FormEvent } from 'react';
 import type { AssistantFaceMood } from '~/components/UnifiedSidebar/AssistantFaceIcon';
-import { useArchiveConvoMutation, useMarkConversationUnreadMutation } from '~/data-provider';
+import { useMarkConversationUnreadMutation, usePinConversationMutation } from '~/data-provider';
 import useMasterConversation from '~/data-provider/Leaf/useMasterConversation';
-import { assistantNameAtom } from '~/components/UnifiedSidebar/assistantState';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
 import AgentAppearance from '~/components/Agents/Appearance';
 import useNewChat from '~/hooks/Conversations/useNewChat';
@@ -50,16 +47,14 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     const navigate = useNavigate();
     const { conversationId: activeId } = useParams();
     const { showToast } = useToastContext();
-    const archiveMutation = useArchiveConvoMutation();
     const unreadMutation = useMarkConversationUnreadMutation();
+    const pinMutation = usePinConversationMutation();
     const {
       open: openMaster,
       openError,
       setOpenError,
       opening,
     } = useMasterConversation(onNavigate);
-    const [savedName, setSavedName] = useAtom(assistantNameAtom);
-    const [isEditing, setIsEditing] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const masterQuery = useQuery(
       [QueryKeys.conversation, masterId],
@@ -67,12 +62,8 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
       { enabled: !!masterId, retry: false, staleTime: 30000 },
     );
     const menuId = useId();
-    const [draftName, setDraftName] = useState('');
-    const nameInputRef = useRef<HTMLInputElement>(null);
-    const renameButtonRef = useRef<HTMLButtonElement>(null);
-    const wasEditing = useRef(false);
-    const defaultName = localize('com_ui_leaf_assistant');
-    const label = savedName.trim() || defaultName;
+    const menuButtonRef = useRef<HTMLButtonElement>(null);
+    const label = localize('com_ui_leaf_assistant');
     const assistantAvatar = (className: string) =>
       masterAgentId ? (
         <AgentAppearance
@@ -88,31 +79,6 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
       window.addEventListener('leaf:master-claim-failed', failed);
       return () => window.removeEventListener('leaf:master-claim-failed', failed);
     }, [setOpenError]);
-
-    useEffect(() => {
-      if (isEditing) {
-        nameInputRef.current?.focus();
-        nameInputRef.current?.select();
-      } else if (wasEditing.current) {
-        renameButtonRef.current?.focus();
-      }
-      wasEditing.current = isEditing;
-    }, [isEditing]);
-
-    const startEditing = () => {
-      setDraftName(savedName.trim() || defaultName);
-      setIsEditing(true);
-    };
-
-    const saveName = (event: FormEvent<HTMLFormElement>) => {
-      event.preventDefault();
-      const nextName = draftName.trim();
-      if (!nextName) {
-        return;
-      }
-      setSavedName(nextName === defaultName ? '' : nextName);
-      setIsEditing(false);
-    };
 
     useImperativeHandle(ref, () => ({ open: () => void openMaster() }));
     useEffect(() => {
@@ -178,114 +144,74 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
 
     return (
       <div className="shrink-0 px-3 pb-1">
-        {isEditing ? (
-          <form className="flex h-12 items-center gap-1.5" onSubmit={saveName}>
-            {assistantAvatar('size-7 shrink-0 md:size-9')}
-            <input
-              ref={nameInputRef}
-              className="text-text-primary bg-surface-primary border-border-medium focus:border-border-heavy min-w-0 flex-1 rounded-md border px-2 py-1 text-sm outline-none"
-              aria-label={localize('com_ui_leaf_assistant_name_placeholder')}
-              maxLength={40}
-              required
-              pattern=".*\S.*"
-              value={draftName}
-              onChange={(event) => setDraftName(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault();
-                  setIsEditing(false);
-                }
-              }}
-            />
-            <button
-              type="submit"
-              className="hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 focus-visible:ring-2 focus-visible:outline-none"
-              aria-label={localize('com_ui_leaf_assistant_save_name')}
-            >
-              <Check className="size-4" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 focus-visible:ring-2 focus-visible:outline-none"
-              aria-label={localize('com_ui_leaf_assistant_cancel_rename')}
-              onClick={() => setIsEditing(false)}
-            >
-              <X className="size-4" aria-hidden="true" />
-            </button>
-          </form>
-        ) : (
-          <div className="group flex h-12 items-center gap-1 md:h-11">
-            {chatEntry}
-            <DropdownPopup
-              menuId={menuId}
-              portal={true}
-              className="z-[125]"
-              isOpen={menuOpen}
-              setIsOpen={setMenuOpen}
-              finalFocus={renameButtonRef}
-              trigger={
-                <Ariakit.MenuButton
-                  ref={renameButtonRef}
-                  aria-label={localize('com_nav_convo_menu_options')}
-                  className="text-text-secondary hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 focus-visible:ring-2 focus-visible:outline-none"
-                >
-                  <Ellipsis className="size-4" aria-hidden="true" />
-                </Ariakit.MenuButton>
-              }
-              items={[
-                {
-                  label: localize('com_ui_mark_unread'),
-                  show: !!masterId && !isConversationUnseen(masterQuery.data),
-                  disabled: !masterQuery.data || unreadMutation.isLoading,
-                  onClick: () => {
-                    if (!masterId) return;
-                    if (activeId === masterId) {
-                      flushSync(() => navigate('/c/new'));
-                    }
-                    unreadMutation.mutate(
-                      { conversationId: masterId },
-                      {
-                        onError: () =>
-                          showToast({
-                            message: localize('com_ui_mark_unread_error'),
-                            severity: NotificationSeverity.ERROR,
-                            showIcon: true,
-                          }),
-                      },
-                    );
-                  },
-                  icon: <Mail className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
+        <div className="group flex h-12 items-center gap-1 md:h-11">
+          {chatEntry}
+          <DropdownPopup
+            menuId={menuId}
+            portal={true}
+            className="z-[125]"
+            isOpen={menuOpen}
+            setIsOpen={setMenuOpen}
+            finalFocus={menuButtonRef}
+            trigger={
+              <Ariakit.MenuButton
+                ref={menuButtonRef}
+                aria-label={localize('com_nav_convo_menu_options')}
+                className="text-text-secondary hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 focus-visible:ring-2 focus-visible:outline-none"
+              >
+                <Ellipsis className="size-4" aria-hidden="true" />
+              </Ariakit.MenuButton>
+            }
+            items={[
+              {
+                label: localize(masterQuery.data?.pinned ? 'com_ui_unpin' : 'com_ui_pin'),
+                disabled: !masterId || !masterQuery.data || pinMutation.isLoading,
+                onClick: () => {
+                  if (!masterId || !masterQuery.data) return;
+                  const wasPinned = masterQuery.data.pinned === true;
+                  pinMutation.mutate(
+                    { conversationId: masterId, pinned: !wasPinned },
+                    {
+                      onError: () =>
+                        showToast({
+                          message: localize(wasPinned ? 'com_ui_unpin_error' : 'com_ui_pin_error'),
+                          severity: NotificationSeverity.ERROR,
+                          showIcon: true,
+                        }),
+                    },
+                  );
                 },
-                {
-                  label: localize('com_ui_rename'),
-                  onClick: startEditing,
-                  icon: <Pencil className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
+                icon: <Pin className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
+              },
+              {
+                label: localize('com_ui_mark_unread'),
+                disabled:
+                  !masterQuery.data ||
+                  isConversationUnseen(masterQuery.data) ||
+                  unreadMutation.isLoading,
+                onClick: () => {
+                  if (!masterId) return;
+                  if (activeId === masterId) {
+                    flushSync(() => navigate('/c/new'));
+                  }
+                  unreadMutation.mutate(
+                    { conversationId: masterId },
+                    {
+                      onError: () =>
+                        showToast({
+                          message: localize('com_ui_mark_unread_error'),
+                          severity: NotificationSeverity.ERROR,
+                          showIcon: true,
+                        }),
+                    },
+                  );
                 },
-                {
-                  label: localize('com_ui_unarchive'),
-                  show: !!masterId && masterQuery.data?.isArchived === true,
-                  disabled: archiveMutation.isLoading,
-                  onClick: () => {
-                    if (!masterId) return;
-                    archiveMutation.mutate(
-                      { conversationId: masterId, isArchived: false },
-                      {
-                        onError: () =>
-                          showToast({
-                            message: localize('com_ui_unarchive_error'),
-                            severity: NotificationSeverity.ERROR,
-                            showIcon: true,
-                          }),
-                      },
-                    );
-                  },
-                  icon: <ArchiveRestore className="icon-sm mr-2" aria-hidden="true" />,
-                },
-              ]}
-            />
-          </div>
-        )}
-        {openError && !isEditing && (
+                icon: <Mail className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
+              },
+            ]}
+          />
+        </div>
+        {openError && (
           <p role="alert" className="text-text-secondary px-2.5 pb-1 text-xs">
             {localize('com_ui_leaf_master_open_failed')}
           </p>

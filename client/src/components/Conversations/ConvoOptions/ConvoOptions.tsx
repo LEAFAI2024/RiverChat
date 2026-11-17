@@ -10,7 +10,7 @@ import ConvoMenuController from './Controller';
 import DeleteButton from './DeleteButton';
 import { useLocalize } from '~/hooks';
 
-const IDLE: ConvoMenuLoading = { pin: false, archive: false, delete: false };
+const IDLE: ConvoMenuLoading = { pin: false, markUnread: false, archive: false, delete: false };
 
 /** The overflow menu and the shift-held quick action show the same archive control in two
  *  sizes, and must never disagree about which direction it moves the conversation. */
@@ -118,14 +118,13 @@ function ConvoOptions({
       {
         label: localize('com_ui_mark_unread'),
         onClick: handleMarkUnreadClick,
-        /* The conversation on screen is definitionally read: its own seen triggers would
-           clear the flag the moment it is set. */
-        show: !isActiveConvo && !isUnseen,
+        disabled: isUnseen || loading.markUnread,
         icon: <Mail className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
       },
       {
         label: localize('com_ui_rename'),
         onClick: renameHandler,
+        show: !isFixedAssistant,
         disabled: !canRename,
         icon: <Pen className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
       },
@@ -153,8 +152,8 @@ function ConvoOptions({
       localize,
       isPinned,
       isUnseen,
-      isActiveConvo,
       isPinLoading,
+      loading.markUnread,
       renameHandler,
       canRename,
       deleteHandler,

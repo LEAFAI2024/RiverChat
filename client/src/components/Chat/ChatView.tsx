@@ -32,7 +32,6 @@ import {
   useFileMapContext,
   ComposerRestoreProvider,
 } from '~/Providers';
-import { assistantNameAtom } from '~/components/UnifiedSidebar/assistantState';
 import { WorkSelectionProvider, useWorkSelection } from './Selection/context';
 import { masterConversationKey } from '~/data-provider/Leaf/masterBootstrap';
 import Footer, { useLandingFooter, useConfiguredFooter } from './Footer';
@@ -142,7 +141,6 @@ function ChatView({
     () => dataService.resolveLeafMasterConversation(masterScope!),
     { enabled: !!lifecycle && !!masterScope && !!user, staleTime: 30000, retry: false },
   );
-  const assistantName = useAtomValue(assistantNameAtom);
   const openBrowserConversation = useAtomValue(browserViewerConversationAtom);
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
   const browserViewerOpen =
@@ -317,7 +315,7 @@ function ChatView({
   const isMaster = !!conversationId && masterQuery.data?.conversationId === conversationId;
   let pageHeading = conversationTitle || localize('com_ui_new_chat');
   if (isLandingPage) pageHeading = localize('com_ui_new_chat');
-  if (isMaster) pageHeading = assistantName.trim() || localize('com_ui_leaf_assistant');
+  if (isMaster) pageHeading = localize('com_ui_leaf_assistant');
   const parentConversationId = activeSubagentThread?.parentConversationId;
   /** Durable child threads are an execution record owned by their parent agent.
    * Human continuation is a separate future fork/promotion flow, never an

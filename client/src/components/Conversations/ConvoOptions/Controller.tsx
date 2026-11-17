@@ -1,4 +1,5 @@
 import { useRef, useCallback, useLayoutEffect } from 'react';
+import { flushSync } from 'react-dom';
 import { QueryKeys } from 'librechat-data-provider';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
@@ -33,6 +34,7 @@ export type ConvoMenuHandlers = {
 
 export type ConvoMenuLoading = {
   pin: boolean;
+  markUnread: boolean;
   archive: boolean;
   delete: boolean;
 };
@@ -209,7 +211,7 @@ function ConvoMenuController({
       });
       deleteMutation.mutate(vars);
     },
-    [conversationId, deleteMutation, queryClient, user?.id, routeRevision],
+    [conversationId, deleteMutation, queryClient, user?.id, user?.provider, routeRevision],
   );
 
   const archive = useCallback(
@@ -230,7 +232,7 @@ function ConvoMenuController({
       });
       archiveConvoMutation.mutate(vars);
     },
-    [conversationId, user?.id, routeRevision, isArchived, archiveConvoMutation],
+    [conversationId, user?.id, user?.provider, routeRevision, isArchived, archiveConvoMutation],
   );
 
   const pin = useCallback(() => {
@@ -258,6 +260,9 @@ function ConvoMenuController({
     if (!convoId) {
       return;
     }
+    if (openConvoIdRef.current === convoId) {
+      flushSync(() => leaveRemovedChat(providerRef.current, navigate, newConversation));
+    }
     markUnreadMutation.mutate(
       { conversationId: convoId },
       {
@@ -271,16 +276,30 @@ function ConvoMenuController({
         },
       },
     );
-  }, [conversationId, markUnreadMutation, setIsPopoverActive, showToast, localize]);
+  }, [
+    conversationId,
+    markUnreadMutation,
+    navigate,
+    newConversation,
+    setIsPopoverActive,
+    showToast,
+    localize,
+  ]);
 
   handlersRef.current = { pin, markUnread, archive, instantDelete };
 
   const pinLoading = pinConvoMutation.isLoading;
+  const markUnreadLoading = markUnreadMutation.isLoading;
   const archiveLoading = archiveConvoMutation.isLoading;
   const deleteLoading = deleteMutation.isLoading;
   useLayoutEffect(() => {
-    onLoadingChange({ pin: pinLoading, archive: archiveLoading, delete: deleteLoading });
-  }, [onLoadingChange, pinLoading, archiveLoading, deleteLoading]);
+    onLoadingChange({
+      pin: pinLoading,
+      markUnread: markUnreadLoading,
+      archive: archiveLoading,
+      delete: deleteLoading,
+    });
+  }, [onLoadingChange, pinLoading, markUnreadLoading, archiveLoading, deleteLoading]);
 
   return null;
 }
