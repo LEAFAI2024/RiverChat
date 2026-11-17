@@ -108,9 +108,8 @@ The top-level `filex` configuration has `proxyAuthEmailHeader` (default `X-Auth-
 
 Legacy per-user `identities` entries are ignored and removed from parsed configuration;
 they are not used for access, provisioning or uploads. Remove old token variables and
-identity bindings from deployment configuration separately. Resource IDs must be unique.
-Separate projects can share a FileX endpoint with their own assigned roots. A duplicate
-tenant/project mapping is refused at request time so it cannot interrupt other projects.
+identity bindings from deployment configuration separately. Resource IDs and company
+endpoints must be unique. A duplicate tenant/project mapping is refused at request time.
 HTTP is allowed only for a host:port explicitly listed in `allowedAddresses`; HTTPS is
 required otherwise. Requests use the SSRF-safe resolver/connector and refuse redirects.
 
