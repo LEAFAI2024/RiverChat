@@ -21,6 +21,7 @@ export type HubAgentSendService = (input: HubAgentSendInput) => Promise<{
 
 export type HubAgentSendPort = (input: {
   senderAgentId: string;
+  toolCallId: string;
   recipientAgentId?: string;
   recipientAgentName?: string;
   text: string;
@@ -79,7 +80,10 @@ export function createHubAgentChatSendPort(input: {
       !turnId ||
       turnId.trim() !== turnId ||
       input.isSocialAgentTrigger ||
-      request.senderAgentId !== input.senderAgentId
+      request.senderAgentId !== input.senderAgentId ||
+      typeof request.toolCallId !== 'string' ||
+      !request.toolCallId ||
+      request.toolCallId.trim() !== request.toolCallId
     ) {
       throw new Error('SOCIAL_AGENT_SEND_UNAUTHORIZED');
     }
@@ -116,7 +120,13 @@ export function createHubAgentChatSendPort(input: {
       tenantId: input.tenantId,
       senderAgentId: request.senderAgentId,
       recipientAgentId,
-      requestId: createRequestId([turnId, request.senderAgentId, recipientAgentId, request.text]),
+      requestId: createRequestId([
+        turnId,
+        request.toolCallId,
+        request.senderAgentId,
+        recipientAgentId,
+        request.text,
+      ]),
       requestedAt,
       text: request.text,
     });
@@ -127,7 +137,11 @@ const inputSchema = z
   .object({
     recipientAgentId: z.string().trim().min(1).max(128).optional(),
     recipientAgentName: z.string().trim().min(1).max(128).optional(),
-    text: z.string().trim().min(1).max(4096),
+    text: z
+      .string()
+      .min(1)
+      .max(4096)
+      .refine((text) => text.trim().length > 0),
   })
   .strict()
   .refine(
@@ -145,13 +159,18 @@ export function createHubAgentSendTool(
   }
 
   return tool(
-    async (rawInput) => {
+    async (rawInput, config?: { toolCall?: { id?: string } }) => {
       const parsed = inputSchema.safeParse(rawInput);
       if (!parsed.success) return JSON.stringify({ success: false, code: 'INVALID_AGENT_SEND' });
+      const toolCallId = config?.toolCall?.id;
+      if (typeof toolCallId !== 'string' || !toolCallId.trim()) {
+        return JSON.stringify({ success: false, code: 'SOCIAL_AGENT_SEND_UNAVAILABLE' });
+      }
 
       try {
         const result = await send({
           senderAgentId,
+          toolCallId,
           ...parsed.data,
         });
         if (result.status !== 'accepted') {
@@ -176,7 +195,7 @@ export function createHubAgentSendTool(
     {
       name: 'leaf_messenger_hub_send',
       description:
-        'Send one internal Agent-to-Agent message through RiverChat Messenger Hub. Whenever the user asks you to notify, assign, ask, or send instructions to another RiverChat Agent (for example Staff Agent, Operation Agent, or Accounting Agent), use this tool, not WhatsApp, email, or human-contact messaging. Resolve the saved Agent the user named and pass its exact name or ID. For multiple Agents, send one message to each. Do not send if the target is ambiguous or unavailable; ask for clarification instead of switching channels. A successful result means Hub accepted the message; it does not mean the recipient has completed the work or replied.',
+        'Send the supplied text as one internal Agent-to-Agent message through RiverChat Messenger Hub. Whenever the user asks you to notify, assign, ask, or send instructions to another RiverChat Agent (for example Staff Agent, Operation Agent, or Accounting Agent), use this tool, not WhatsApp, email, or human-contact messaging. Resolve the saved Agent the user named and pass its exact name or ID. For multiple Agents, send one message to each. Do not send if the target is ambiguous or unavailable; ask for clarification instead of switching channels. A successful result means Hub accepted the message; it does not mean the recipient has completed the work or replied.',
       schema: inputSchema,
     },
   ) satisfies StructuredToolInterface;

@@ -18,8 +18,6 @@ const {
   createDirectAgentReceiptIssuer,
   sendAgentReceipt,
   createAgentTriggerEnvelope,
-  GenerationJobManager,
-  waitForGenerationSettled,
   getHubOidcKey,
   createHubOpenIMUserProvisionClient,
   createHubOpenIMUserSessionClient,
@@ -33,7 +31,6 @@ const {
 
 const configuredTenantId = process.env.SOCIAL_TENANT_ID || process.env.LEAF_TENANT_ID;
 const hubTimeoutMs = Number(process.env.OPENIM_REQUEST_TIMEOUT_MS ?? '10000');
-const socialModelResultWaitMs = 30 * 60 * 1000;
 // This user ID is only private AgentTrigger execution/idempotency context. The
 // Hub and OpenIM principals and signed claims remain ownerless saved Agent IDs.
 const replyAttempts = createSocialReplyAttemptMethods(mongoose, async () => true);
@@ -688,7 +685,6 @@ async function sendHubMessageFromSavedAgent(input) {
 
   const executionUserId = String(sender.savedAgent.author);
   if (!mongoose.isValidObjectId(executionUserId)) throw new Error('HUB_AGENT_SEND_UNAVAILABLE');
-  const sourceId = 'riverchat-social-agent-outbound';
   const deliveryId = `hub_send_${createHash('sha256')
     .update(
       JSON.stringify([
@@ -699,41 +695,6 @@ async function sendHubMessageFromSavedAgent(input) {
       ]),
     )
     .digest('hex')}`;
-  const envelope = createAgentTriggerEnvelope({
-    mode: 'fire',
-    requestId: randomUUID(),
-    deliveryId,
-    receivedAt: Date.now(),
-    principal: { id: executionUserId, tenantId: input.tenantId },
-    event: {
-      id: input.requestId,
-      type: 'messenger_hub.message',
-      occurredAt: input.requestedAt,
-      source: { id: sourceId, type: 'messenger_hub' },
-    },
-    target: { agentId: input.senderAgentId },
-    input: `Return the message below as plain text, exactly as written. Do not use tools or add commentary.\n\n${input.text.trim()}`,
-  });
-  const queued = await withSocialSendStage('enqueue', () =>
-    enqueueAgentTrigger(envelope, {
-      orderingKey: `hub-agent:${input.senderAgentId}`,
-      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
-    }),
-  );
-  const identity = {
-    tenantId: input.tenantId,
-    userId: executionUserId,
-    deliveryKey: queued.deliveryKey,
-    deliveryId,
-    sourceId,
-    messageId: input.requestId,
-    agentId: input.senderAgentId,
-  };
-  const result = await withSocialSendStage('model', () =>
-    waitForSocialModelResult(identity, queued.deliveryKey),
-  );
-  if (result.status !== 'complete') return { status: result.status, deliveryId };
-
   const outbound = {
     projectId: null,
     senderProjectScope: 'unscoped',
@@ -745,9 +706,9 @@ async function sendHubMessageFromSavedAgent(input) {
       projectScope: 'unscoped',
     },
     kind: 'request',
-    body: result.text,
+    body: input.text,
     idempotencyKey: `hub_send_${createHash('sha256')
-      .update(JSON.stringify([input.tenantId, deliveryId, result.responseMessageId]))
+      .update(JSON.stringify([input.tenantId, deliveryId, input.requestId]))
       .digest('hex')}`,
   };
   const requestHash = createHash('sha256')
@@ -788,15 +749,10 @@ async function sendHubMessageFromSavedAgent(input) {
     loadAuthorizedEvidence: async (workloadId, request) => {
       if (
         workloadId !== 'riverchat-social-api' ||
+        request.body !== outbound.body ||
         request.idempotencyKey !== outbound.idempotencyKey ||
         request.recipient.address !== outbound.recipient.address ||
         request.recipient.principalId !== outbound.recipient.principalId
-      )
-        return null;
-      const currentResult = await getSocialModelResult(identity);
-      if (
-        currentResult.status !== 'complete' ||
-        currentResult.responseMessageId !== result.responseMessageId
       )
         return null;
       const [currentSender, currentRecipient] = await Promise.all([
@@ -809,7 +765,7 @@ async function sendHubMessageFromSavedAgent(input) {
           tenantId: input.tenantId,
           agentId: input.senderAgentId,
           revision: currentSender.principal.revision,
-          executionId: currentResult.responseMessageId,
+          executionId: input.requestId,
           recipient: outbound.recipient,
         }),
       );
@@ -821,7 +777,7 @@ async function sendHubMessageFromSavedAgent(input) {
         agentInstanceId: currentSender.principal.instanceId,
         agentDefinitionId: currentSender.principal.definitionId,
         agentRevision: currentSender.principal.revision,
-        executionId: currentResult.responseMessageId,
+        executionId: input.requestId,
         recipient: outbound.recipient,
       };
     },
@@ -835,45 +791,6 @@ async function sendHubMessageFromSavedAgent(input) {
   return { status: 'accepted', deliveryId, messageId: sent.messageId };
 }
 
-async function waitForSocialModelResult(
-  identity,
-  deliveryKey,
-  maxWaitMs = socialModelResultWaitMs,
-) {
-  if (!Number.isSafeInteger(maxWaitMs) || maxWaitMs < 0) return { status: 'unknown' };
-  const deadline = Date.now() + maxWaitMs;
-  while (true) {
-    const delivery = await getAgentTriggerDelivery(deliveryKey);
-    if (!delivery || delivery.status === 'dead' || delivery.status === 'capability_dead') {
-      return { status: 'unknown' };
-    }
-
-    const started = delivery.result;
-    if (
-      started?.mode === 'fire' &&
-      started.status === 'started' &&
-      typeof started.conversationId === 'string' &&
-      started.conversationId &&
-      Number.isSafeInteger(started.generationCreatedAt) &&
-      started.generationCreatedAt >= 0
-    ) {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) return { status: 'unknown' };
-      await waitForGenerationSettled(GenerationJobManager, started.conversationId, {
-        generationCreatedAt: started.generationCreatedAt,
-        recheckMs: 1000,
-        maxWaitMs: remainingMs,
-      });
-      return getSocialModelResult(identity);
-    }
-
-    if (delivery.status === 'succeeded') return getSocialModelResult(identity);
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) return { status: 'unknown' };
-    await new Promise((resolve) => setTimeout(resolve, Math.min(250, remainingMs)));
-  }
-}
-
 module.exports = {
   provisionPlatformSocialAgent,
   authorizeDirectAgentCapability,
@@ -883,5 +800,4 @@ module.exports = {
   fetchHubMessageForSavedAgent,
   runHubMessageForSavedAgent,
   sendHubMessageFromSavedAgent,
-  waitForSocialModelResult,
 };
