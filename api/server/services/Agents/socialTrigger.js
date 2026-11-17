@@ -12,6 +12,27 @@ function createSocialTriggerHost({ createWorker, dependencies, options, register
  * Reads a completed Social Agent generation only from the fenced trigger result,
  * the exact generation job, and the persisted assistant message for that owner.
  */
+function createSocialNativeMessageReader({ readPrincipal, resolveScope, runScoped, getMessage }) {
+  return async ({ user, messageId, identity }) => {
+    if (user !== identity.userId) return null;
+    const principal = await readPrincipal(user);
+    if (!principal || principal.id !== user) return null;
+    const nativeDataScope = await resolveScope(user, principal.tenantId);
+    const message = await runScoped(
+      { tenantId: identity.tenantId, userId: user, nativeDataScope },
+      () => getMessage({ user, messageId }),
+    );
+    if (
+      !message ||
+      (nativeDataScope.kind === 'absent'
+        ? message.tenantId !== undefined
+        : message.tenantId !== nativeDataScope.tenantId)
+    )
+      return null;
+    return message;
+  };
+}
+
 function createSocialModelResultReader({
   createGenerationReader,
   readModelResult,
@@ -35,8 +56,8 @@ function createSocialModelResultReader({
         readAdmission: getAdmission,
         readGeneration,
         readMessage: async (userId, messageId) => {
-          const message = await getMessage({ user: userId, messageId });
-          if (!message || message.tenantId !== identity.tenantId) {
+          const message = await getMessage({ user: userId, messageId, identity });
+          if (!message) {
             return null;
           }
           return {
@@ -55,4 +76,8 @@ function createSocialModelResultReader({
     );
 }
 
-module.exports = { createSocialTriggerHost, createSocialModelResultReader };
+module.exports = {
+  createSocialTriggerHost,
+  createSocialModelResultReader,
+  createSocialNativeMessageReader,
+};

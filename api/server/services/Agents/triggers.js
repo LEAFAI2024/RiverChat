@@ -13,9 +13,19 @@ const {
   GenerationJobManager,
 } = require('@librechat/api');
 const methods = require('~/models');
-const { createSocialModelResultReader } = require('./socialTrigger');
+const {
+  createSocialModelResultReader,
+  createSocialNativeMessageReader,
+} = require('./socialTrigger');
 const { createSocialGenerationReader, readSocialModelResult } = require('@librechat/api');
-const { runAsSystem, tenantStorage } = require('@librechat/data-schemas');
+const {
+  runAsSystem,
+  tenantStorage,
+  createUserErasurePrincipalReader,
+} = require('@librechat/data-schemas');
+const mongoose = require('mongoose');
+const resolveNativeScope = require('~/server/services/UserErasureAuthority');
+const readNativePrincipal = createUserErasurePrincipalReader(mongoose);
 
 const getSocialModelResult = createSocialModelResultReader({
   createGenerationReader: createSocialGenerationReader,
@@ -27,9 +37,13 @@ const getSocialModelResult = createSocialModelResultReader({
       ),
     ),
   getGenerationJob: (streamId) => GenerationJobManager.getJob(streamId),
-  getMessage: ({ user, messageId }) => runAsSystem(() => methods.getMessage({ user, messageId })),
+  getMessage: createSocialNativeMessageReader({
+    readPrincipal: readNativePrincipal,
+    resolveScope: resolveNativeScope,
+    runScoped: (scope, fn) => tenantStorage.run(scope, async () => fn()),
+    getMessage: (selector) => methods.getMessage(selector),
+  }),
 });
-
 
 const getGenerationAdmissionEvidence = (userId, clientRequestId, streamId, conversationId) =>
   GenerationJobManager.getGenerationAdmissionEvidence(
