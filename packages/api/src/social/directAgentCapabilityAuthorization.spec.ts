@@ -32,6 +32,7 @@ const input: DirectAgentCapabilityRequest = {
       organizationScope: 'unscoped',
     },
     agentAuthorization: {
+      mode: 'direct',
       agentId: 'saved-agent-a',
       definitionId: 'saved-agent-a',
       agentRevision: 3,

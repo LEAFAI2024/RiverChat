@@ -27,6 +27,7 @@ const request: DirectAgentCapabilityRequest = {
       organizationScope: 'unscoped',
     },
     agentAuthorization: {
+      mode: 'direct',
       agentId: 'agent-a',
       definitionId: 'agent-a',
       agentRevision: 2,

@@ -3,6 +3,7 @@ import type { HubResolverConfig, VerifyHubResolverToken } from './resolver';
 import { hasValidExpiry } from './resolver';
 
 type DirectAgentAuthorization = {
+  mode: 'direct';
   agentId: string;
   definitionId: string;
   agentRevision: number;
@@ -96,6 +97,7 @@ function parseRequest(value: unknown): DirectRequest | null {
     ]) ||
     !exactKeys(principal, ['id', 'type', 'ownerId', 'organizationId', 'organizationScope']) ||
     !exactKeys(agent, [
+      'mode',
       'agentId',
       'definitionId',
       'agentRevision',
@@ -129,6 +131,7 @@ function parseRequest(value: unknown): DirectRequest | null {
     principal.organizationId !== null ||
     principal.organizationScope !== 'unscoped' ||
     !isText(principal.id) ||
+    agent.mode !== 'direct' ||
     !isText(agent.agentId) ||
     !isText(agent.definitionId) ||
     !Number.isSafeInteger(agent.agentRevision) ||
@@ -219,6 +222,7 @@ export function createDirectAgentCapabilityAuthorizationHandler(input: {
         (result.decision === 'deny' && evidence !== null) ||
         (result.decision === 'allow' &&
           (!evidence ||
+            evidence.mode !== expected.mode ||
             evidence.agentId !== expected.agentId ||
             evidence.definitionId !== expected.definitionId ||
             evidence.agentRevision !== expected.agentRevision ||

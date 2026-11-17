@@ -477,6 +477,7 @@ function directCapabilityRequest({
         organizationScope: 'unscoped',
       },
       agentAuthorization: {
+        mode: 'direct',
         agentId,
         definitionId: agentId,
         agentRevision: revision,
