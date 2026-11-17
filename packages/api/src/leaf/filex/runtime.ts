@@ -51,16 +51,12 @@ export function createFilexCapabilityTools(
     if (!tool) throw new Error('FILEX_TOOL_REGISTRATION_INVALID');
     options.resolvers.set(definition.id, async (groupId) => {
       await options.authorizeGroup(groupId);
-      const { binding } = await authorizeFilexProject(
-        options.dependencies,
-        options.request,
-        groupId,
-      ).catch((error: unknown) => {
-        if (error instanceof FilexAccessError) throw new FoundationError('PERMISSION_DENIED');
-        throw error;
-      });
-      if (!options.dependencies.getSecret(binding.tokenEnv))
-        throw new FoundationError('PERMISSION_DENIED');
+      await authorizeFilexProject(options.dependencies, options.request, groupId).catch(
+        (error: unknown) => {
+          if (error instanceof FilexAccessError) throw new FoundationError('PERMISSION_DENIED');
+          throw error;
+        },
+      );
       return {
         id: definition.id,
         revision: 1,

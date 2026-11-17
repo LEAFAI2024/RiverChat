@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { toJsonSchema } from '@librechat/agents';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createTcpServer, connect } from 'node:net';
-import { tenantStorage, WhatsAppActionOutbox } from '@librechat/data-schemas';
+import { ProjectServicesStore, tenantStorage, WhatsAppActionOutbox } from '@librechat/data-schemas';
 import {
   PermissionTypes,
   roleDefaults,
@@ -242,6 +242,7 @@ async function createWorkRuntimeFixture(
     reportSourceApiEnabled?: boolean;
     reportSourceApiLocalOnly?: boolean;
     reportSourceApiUrl?: string;
+    getFilexRuntimeConfig?: LeafRuntimeOptions['getFilexRuntimeConfig'];
     nodeEnv?: string;
     hubDiscovery?: {
       workOrderReadAllowed: boolean;
@@ -288,6 +289,13 @@ async function createWorkRuntimeFixture(
   track(jest.spyOn(VoiceAdmissionsStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(WhatsAppStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(WhatsAppSummaryStore.prototype, 'bootstrap').mockResolvedValue(undefined));
+  if (options.getFilexRuntimeConfig) {
+    track(
+      jest
+        .spyOn(ProjectServicesStore.prototype, 'initializeFilexSettings')
+        .mockResolvedValue(undefined),
+    );
+  }
   track(
     jest.spyOn(whatsappSchema, 'bootstrapWhatsAppCompanyLineSchema').mockResolvedValue(undefined),
   );
@@ -608,6 +616,9 @@ async function createWorkRuntimeFixture(
     issueNativeSession: async () => undefined,
     getRoleByName: roleLookup as never,
     getCompanyFormsRuntimeConfig: companyFormSyncRuntimeConfig,
+    ...(options.getFilexRuntimeConfig
+      ? { getFilexRuntimeConfig: options.getFilexRuntimeConfig }
+      : {}),
     reportFailure,
   });
 
@@ -625,6 +636,11 @@ async function createWorkRuntimeFixture(
     text: options.hubDiscovery ? 'Hello' : 'How many work orders are assigned to me?',
   };
   const response: Response = Object.create(express.response);
+  response.app = express();
+  response.setHeader = jest.fn();
+  response.getHeader = jest.fn();
+  response.status = jest.fn().mockReturnThis();
+  response.json = jest.fn().mockReturnThis();
   response.locals = { leafScope: { type: 'single', groupIds: ['901'] } };
 
   const dispose = async (): Promise<void> => {
@@ -736,6 +752,36 @@ describe('report generation source API runtime configuration', () => {
 });
 
 describe('FileX project access', () => {
+  it('registers project FileX tools without a per-user FileX mapping', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      getFilexRuntimeConfig: async () => ({
+        config: {
+          filex: {
+            resources: [
+              {
+                id: 'company',
+                revision: 1,
+                tenantId: 'runtime-test-tenant',
+                groupId: '901',
+                serverUrl: 'https://files.example.test',
+                realm: 'leaf-group-901',
+                rootPath: 'Documents://901',
+                displayName: 'Company Files',
+              },
+            ],
+          },
+        },
+      }),
+    });
+    try {
+      const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
+      expect(tools.some(({ name }) => name === 'leaf_filex_resources')).toBe(false);
+      expect(tools.some(({ name }) => name === 'leaf_filex_list')).toBe(true);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('binds the request to the LEAF session and verifies current access', async () => {
     const fixture = await createWorkRuntimeFixture(() => true);
     const context = jest.spyOn(LeafLoginBridge.prototype, 'context').mockResolvedValue({
@@ -1822,7 +1868,16 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
         'b'.repeat(64),
       );
       expect(fixture.executeSql).toHaveBeenCalledWith(
-        input.sql, input.sources, [], '00061', false, [], [], [], undefined, 'not_established',
+        input.sql,
+        input.sources,
+        [],
+        '00061',
+        false,
+        [],
+        [],
+        [],
+        undefined,
+        'not_established',
       );
     } finally {
       await fixture.dispose();
@@ -1964,7 +2019,16 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     try {
       await invoke(fixture);
       expect(fixture.executeSql).toHaveBeenCalledWith(
-        input.sql, input.sources, [], '00061', false, [], [], [], undefined, 'not_established',
+        input.sql,
+        input.sources,
+        [],
+        '00061',
+        false,
+        [],
+        [],
+        [],
+        undefined,
+        'not_established',
       );
       expect(fixture.databaseQueries[0]).toContain('FROM leaf_foundation.work_system_orders');
       expect(fixture.databaseQueries[0]).not.toContain(
@@ -1980,7 +2044,16 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     try {
       await invoke(fixture);
       expect(fixture.executeSql).toHaveBeenCalledWith(
-        input.sql, input.sources, [], '00061', true, [], [], [], undefined, 'not_established',
+        input.sql,
+        input.sources,
+        [],
+        '00061',
+        true,
+        [],
+        [],
+        [],
+        undefined,
+        'not_established',
       );
       expect(fixture.databaseQueries[0]).toContain('assignees_source_json,assignees_source_hash');
     } finally {
@@ -1994,7 +2067,16 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
       await expect(invoke(fixture)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
       expect(fixture.executeSql).toHaveBeenCalledTimes(1);
       expect(fixture.executeSql).toHaveBeenCalledWith(
-        input.sql, input.sources, [], '00061', true, [], [], [], undefined, 'not_established',
+        input.sql,
+        input.sources,
+        [],
+        '00061',
+        true,
+        [],
+        [],
+        [],
+        undefined,
+        'not_established',
       );
       expect(
         fixture.createScope.mock.calls.filter(

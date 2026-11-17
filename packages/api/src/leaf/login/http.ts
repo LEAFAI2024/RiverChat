@@ -119,6 +119,8 @@ export interface LeafHttpOptions {
     riverUserId: string,
     verifiedContext: AuthContext,
   ) => Promise<void>;
+  /** Best-effort provisioning after the native session and verified bridge cookie exist. */
+  syncFilexIdentity?: (request: Request, verifiedContext: AuthContext) => Promise<void>;
   reportFailure: (code: string, diagnostic?: LeafFailureDiagnostic) => void;
 }
 
@@ -426,6 +428,7 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
           await revokeBridgeSession();
           reportFailureSafely('NATIVE_LOGIN_FAILED');
         } else {
+          req.cookies = { ...(req.cookies ?? {}), [LEAF_SESSION_COOKIE]: result.sessionId };
           res.cookie(LEAF_SESSION_COOKIE, result.sessionId, {
             ...cookieOptions,
             expires: result.expiresAt,
@@ -437,6 +440,15 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
         throw error;
       } finally {
         res.end = originalEnd;
+      }
+      if (res.statusCode < 400 && options.syncFilexIdentity) {
+        try {
+          void options
+            .syncFilexIdentity(req, result.verifiedContext)
+            .catch(() => reportFailureSafely('FILEX_IDENTITY_SYNC_FAILED'));
+        } catch {
+          reportFailureSafely('FILEX_IDENTITY_SYNC_FAILED');
+        }
       }
       if (bufferedEnd) res.end(...bufferedEnd);
     }),

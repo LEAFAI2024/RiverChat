@@ -2597,8 +2597,12 @@ export function revokeScheduleMCPConsent(id: string, expectedRevision: string): 
   });
 }
 
-export function listFilexFiles(projectId: string, path = ''): Promise<FilexFilesPage> {
-  return request.get(endpoints.filexEntries(projectId, path));
+export function listFilexFiles(
+  projectId: string,
+  path = '',
+  resourceId?: string,
+): Promise<FilexFilesPage> {
+  return request.get(endpoints.filexEntries(projectId, path, resourceId));
 }
 export function getFilexNativeSession(projectId: string): Promise<FilexNativeSession> {
   return request.get(endpoints.filexNativeSession(projectId));

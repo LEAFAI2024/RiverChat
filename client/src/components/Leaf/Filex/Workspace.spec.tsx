@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ExplorerConfig } from '@brftech/filex-react';
 import Workspace from './Workspace';
 
@@ -24,6 +24,7 @@ jest.mock('./Preview', () => ({
     <div data-testid="host-preview">{selection.path}</div>
   ),
 }));
+jest.mock('@brftech/filex-core', () => ({ applyAccountDensity: jest.fn() }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useAuthContext: () => ({
@@ -54,42 +55,83 @@ jest.mock('react-router-dom', () => ({
 // credential lifetime, optional-endpoint configuration and SDK-owned error states.
 jest.mock('@brftech/filex-react', () => {
   const React = jest.requireActual<typeof import('react')>('react');
+  type MockNativeConfig = { permissions?: string[]; endpoint?: string };
   return {
     FileManager: React.forwardRef<
       HTMLDivElement,
-      {
-        onError?: () => void;
-        onFileOpened?: (event: CustomEvent) => void;
-        onDragEnter?: React.DragEventHandler<HTMLDivElement>;
-        onDragOver?: React.DragEventHandler<HTMLDivElement>;
-        onDragLeave?: React.DragEventHandler<HTMLDivElement>;
-        onDrop?: React.DragEventHandler<HTMLDivElement>;
-      }
-    >(({ onError, onFileOpened, onDragEnter, onDragOver, onDragLeave, onDrop }, ref) =>
-      React.createElement('div', {
-        ref,
-        onDragEnter,
-        onDragOver,
-        onDragLeave,
-        onDrop,
-        onClick: () => {
-          if (mockNativeDownloadUrl) {
-            globalThis.open(mockNativeDownloadUrl, '_blank');
-            return;
-          }
-          onError?.();
+      { onError?: () => void; onFileOpened?: (event: CustomEvent) => void }
+    >(({ onError, onFileOpened }, forwardedRef) => {
+      const [config, setConfig] = React.useState<MockNativeConfig>();
+      const [pickedFile, setPickedFile] = React.useState('');
+      const [nativeDrop, setNativeDrop] = React.useState(false);
+      const elementRef = React.useRef<HTMLDivElement>(null);
+      React.useImperativeHandle(forwardedRef, () => {
+        const element = elementRef.current as
+          | (HTMLDivElement & { config?: MockNativeConfig })
+          | null;
+        if (!element) throw new Error('FileX element is unavailable');
+        Object.defineProperty(element, 'config', {
+          configurable: true,
+          get: () => config,
+          set: setConfig,
+        });
+        return element;
+      }, [config]);
+      return React.createElement(
+        'div',
+        {
+          ref: elementRef,
+          onClick: (event: React.MouseEvent<HTMLDivElement>) => {
+            if (event.target !== event.currentTarget) return;
+            if (mockNativeDownloadUrl) {
+              globalThis.open(mockNativeDownloadUrl, '_blank');
+              return;
+            }
+            onError?.();
+          },
+          onDoubleClick: () =>
+            onFileOpened?.(
+              new CustomEvent('file-opened', {
+                detail: mockWrappedEvent
+                  ? [{ path: mockOpenedPath, basename: mockOpenedName }]
+                  : { path: mockOpenedPath, basename: mockOpenedName },
+              }),
+            ),
+          onDrop: (event: React.DragEvent<HTMLDivElement>) => {
+            event.preventDefault();
+            if (config?.permissions?.includes('files.create')) setNativeDrop(true);
+          },
+          'data-testid': 'native-filex',
         },
-        onDoubleClick: () =>
-          onFileOpened?.(
-            new CustomEvent('file-opened', {
-              detail: mockWrappedEvent
-                ? [{ path: mockOpenedPath, basename: mockOpenedName }]
-                : { path: mockOpenedPath, basename: mockOpenedName },
-            }),
-          ),
-        'data-testid': 'native-filex',
-      }),
-    ),
+        React.createElement(
+          'div',
+          { className: 'fe-toolbar__primary' },
+          config?.permissions?.includes('files.create') &&
+            React.createElement(
+              React.Fragment,
+              null,
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  'aria-label': 'filex-native-upload',
+                  onClick: () => elementRef.current?.querySelector('input')?.click(),
+                },
+                'Upload',
+              ),
+              React.createElement('input', {
+                type: 'file',
+                hidden: true,
+                'aria-label': 'filex-native-picker',
+                onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+                  setPickedFile(event.currentTarget.files?.[0]?.name ?? ''),
+              }),
+            ),
+        ),
+        pickedFile && React.createElement('p', { role: 'status' }, pickedFile),
+        nativeDrop && React.createElement('p', { role: 'status' }, 'filex-native-drop-received'),
+      );
+    }),
   };
 });
 
@@ -124,12 +166,65 @@ beforeEach(() => {
   mockNativeDownloadUrl = null;
   mockRefetchContext.mockReset().mockResolvedValue({ isSuccess: true });
   jest.spyOn(dataService, 'getFilexNativeSession').mockResolvedValue({
+    status: 'ready',
     resourceId: 'company:1',
     groupId: '764',
     rootPath: 'Documents://764',
     displayName: 'Documents',
   });
   jest.spyOn(dataService, 'getFilexUploadCapability').mockResolvedValue({ status: 'disabled' });
+});
+
+it('opens the single configured FileX endpoint without a connection selector', async () => {
+  const getSession = jest.mocked(dataService.getFilexNativeSession);
+  mount();
+  await screen.findByTestId('native-filex');
+  expect(getSession).toHaveBeenCalledWith('764');
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  await waitFor(() => {
+    expect(configuration().endpoint).toContain('resourceId=company%3A1');
+    expect(configuration()).toMatchObject({
+      uiProfile: 'simple',
+      sideNav: false,
+      connections: false,
+      showInfoPanel: false,
+    });
+  });
+  await waitFor(() =>
+    expect(dataService.getFilexUploadCapability).toHaveBeenCalledWith(
+      '764',
+      'company:1',
+      expect.any(AbortSignal),
+    ),
+  );
+});
+
+it('shows a retry when loading the project FileX endpoint fails transiently', async () => {
+  const getSession = jest.mocked(dataService.getFilexNativeSession);
+  getSession
+    .mockRejectedValueOnce(
+      Object.assign(new Error('temporarily unavailable'), {
+        isAxiosError: true,
+        response: { status: 503 },
+      }),
+    )
+    .mockRejectedValueOnce(
+      Object.assign(new Error('temporarily unavailable'), {
+        isAxiosError: true,
+        response: { status: 503 },
+      }),
+    )
+    .mockResolvedValueOnce({
+      status: 'ready',
+      resourceId: 'company-b:1',
+      groupId: '764',
+      rootPath: 'Documents://764',
+      displayName: 'Documents',
+    });
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }, { timeout: 4000 }));
+  await screen.findByTestId('native-filex');
+  expect(getSession).toHaveBeenLastCalledWith('764');
 });
 afterEach(() => {
   window.open = originalWindowOpen;
@@ -184,6 +279,9 @@ it('keeps the captured native token getter current after host JWT refresh', asyn
   expect(config.multiStorageRoot).toBe(true);
   expect(config.openInHost).toBe(true);
   expect(config.endpoint).toContain('/api/filex/native/764/api/files/manager');
+  expect(config.capabilities).toContain('resourceId=company%3A1');
+  expect(config.limits).toContain('resourceId=company%3A1');
+  expect(config.me).toContain('resourceId=company%3A1');
 });
 
 it('downloads native FileX bytes through the authenticated host API and preserves the file hash', async () => {
@@ -268,57 +366,37 @@ it.each([
   },
 );
 
-it('offers the host upload action only after the upload capability is verified', async () => {
+it('keeps FileX native upload and drag-drop while omitting the host upload UI', async () => {
   jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
     status: 'ready',
     resourceId: 'company:1',
     maxUploadBytes: 10485760,
-  });
-  mount();
-  await screen.findByTestId('native-filex');
-  expect(configuration().permissions).toContain('files.create');
-  expect(await screen.findByRole('button', { name: 'com_ui_filex_upload' })).toBeInTheDocument();
-});
-
-it('uploads a dropped file through the scoped host upload API', async () => {
-  jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
-    status: 'ready',
-    resourceId: 'company:1',
-    maxUploadBytes: 10485760,
-  });
-  const file = new File(['verified upload bytes'], 'request.pdf', { type: 'application/pdf' });
-  const upload = jest.spyOn(dataService, 'uploadFilexFile').mockResolvedValue({
-    name: file.name,
-    path: file.name,
-    size: file.size,
-    sha256: 'a'.repeat(64),
   });
   mount();
   const explorer = await screen.findByTestId('native-filex');
-  const entry = {
-    name: file.name,
-    isFile: true,
-    isDirectory: false,
-    file: (resolve: (value: File) => void) => resolve(file),
-  };
-  const transfer = {
-    types: ['Files'],
-    items: [{ kind: 'file', getAsFile: () => file, webkitGetAsEntry: () => entry }],
-    files: [file],
-  } as unknown as DataTransfer;
-
-  fireEvent.drop(explorer, { dataTransfer: transfer });
-  const dialog = await screen.findByRole('dialog', { name: 'com_ui_filex_upload' });
-  expect(within(dialog).getByText(file.name)).toBeInTheDocument();
-  fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_filex_upload' }));
-  await within(dialog).findByText('com_ui_filex_upload_success');
-  expect(upload).toHaveBeenCalledWith(
-    '764',
-    'company:1',
-    file,
-    file.name,
-    expect.any(AbortSignal),
-  );
+  await waitFor(() => {
+    expect(configuration().permissions).toContain('files.create');
+  });
+  expect(configuration()).toMatchObject({
+    uiProfile: 'simple',
+    showInfoPanel: false,
+    sideNav: false,
+  });
+  expect(await screen.findByRole('button', { name: 'filex-native-upload' })).toBeInTheDocument();
+  expect(screen.getAllByRole('button', { name: /upload/i })).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: 'com_ui_filex_upload' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  const picker = screen.getByLabelText('filex-native-picker') as HTMLInputElement;
+  const pickerClick = jest.spyOn(picker, 'click');
+  fireEvent.click(screen.getByRole('button', { name: 'filex-native-upload' }));
+  expect(pickerClick).toHaveBeenCalledTimes(1);
+  const file = new File(['native selection'], 'native.txt', { type: 'text/plain' });
+  fireEvent.change(picker, { target: { files: [file] } });
+  expect(await screen.findByText('native.txt')).toBeInTheDocument();
+  fireEvent.drop(explorer, {
+    dataTransfer: { types: ['Files'], files: [file] } as unknown as DataTransfer,
+  });
+  expect(await screen.findByText('filex-native-drop-received')).toBeInTheDocument();
 });
 
 it('does not delay the native file view while the separate upload permission check is pending', async () => {
@@ -332,7 +410,8 @@ it('does not delay the native file view while the separate upload permission che
     );
   mount();
   await screen.findByTestId('native-filex');
-  expect(screen.queryByRole('button', { name: 'com_ui_filex_upload' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'filex-native-upload' })).not.toBeInTheDocument();
+  expect(configuration().permissions).toEqual(['files.download']);
 });
 
 it('shows a separate upload failure while preserving the readable file view', async () => {
@@ -342,6 +421,7 @@ it('shows a separate upload failure while preserving the readable file view', as
   mount();
   await screen.findByText('com_ui_filex_upload_unavailable');
   expect(screen.getByTestId('native-filex')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'filex-native-upload' })).not.toBeInTheDocument();
 });
 
 it('retries a transient FileX session failure once before showing the file view', async () => {
@@ -371,7 +451,7 @@ it('does not retry a FileX authorization failure', async () => {
   expect(getSession).toHaveBeenCalledTimes(1);
 });
 
-it('revokes picker and drop upload after session revalidation fails and restores them after Retry', async () => {
+it('revokes native write permissions after session revalidation fails', async () => {
   jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
     status: 'ready',
     resourceId: 'company:1',
@@ -380,7 +460,7 @@ it('revokes picker and drop upload after session revalidation fails and restores
   const getSession = jest.mocked(dataService.getFilexNativeSession);
   const { client } = mount();
   const explorer = await screen.findByTestId('native-filex');
-  await screen.findByRole('button', { name: 'com_ui_filex_upload' });
+  await screen.findByRole('button', { name: 'filex-native-upload' });
   const unavailable = Object.assign(new Error('temporarily unavailable'), {
     isAxiosError: true,
     response: { status: 503 },
@@ -389,19 +469,14 @@ it('revokes picker and drop upload after session revalidation fails and restores
   await revalidateSession(client);
   expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_filex_unavailable');
   expect(configuration().permissions).toEqual(['files.download']);
-  expect(screen.queryByRole('button', { name: 'com_ui_filex_upload' })).not.toBeInTheDocument();
-  const transfer = {
-    types: ['Files'],
-    items: [],
-    files: [new File(['blocked'], 'blocked.txt')],
-    dropEffect: 'copy',
-  } as unknown as DataTransfer;
-  fireEvent.dragOver(explorer, { dataTransfer: transfer });
-  expect(transfer.dropEffect).toBe('none');
-  fireEvent.drop(explorer, { dataTransfer: transfer });
-  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'filex-native-upload' })).not.toBeInTheDocument();
+  const file = new File(['blocked'], 'blocked.txt');
+  fireEvent.drop(explorer, {
+    dataTransfer: { types: ['Files'], files: [file] } as unknown as DataTransfer,
+  });
+  expect(screen.queryByText('filex-native-drop-received')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-  expect(await screen.findByRole('button', { name: 'com_ui_filex_upload' })).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: 'filex-native-upload' })).toBeInTheDocument();
   expect(configuration().permissions).toContain('files.create');
 });
 

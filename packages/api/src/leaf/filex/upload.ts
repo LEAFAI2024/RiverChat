@@ -170,7 +170,12 @@ export function createFilexUploadHandlers(deps: FilexDependencies): {
     } catch (error) {
       if (
         error instanceof FilexAccessError &&
-        ['FILEX_UPLOAD_DISABLED', 'FILEX_UPLOAD_DENIED'].includes(error.code)
+        [
+          'FILEX_UPLOAD_DISABLED',
+          'FILEX_UPLOAD_DENIED',
+          'FILEX_PROJECT_SERVICE_DISABLED',
+          'FILEX_ACCESS_DENIED',
+        ].includes(error.code)
       ) {
         res.json({ status: 'disabled' });
         return;

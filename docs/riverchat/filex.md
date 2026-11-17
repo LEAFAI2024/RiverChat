@@ -1,44 +1,59 @@
 # FileX integration
 
-Status: the native Explorer list and assistant search/text/PDF reads have been deployed
-and verified in visible Chrome for the first Hillcrest employee binding. Default Open,
-host PDF preview, mobile return, repeated Refresh and split panes have also been verified.
-Other employees/companies and the upload candidate below are not yet browser-accepted.
+Status: this source change is not deployed. The proxy identity flow requires FileX to accept
+trusted proxy-header authentication and automatically create or recognize an account from
+that identity. The currently inspected Hillcrest service reports local authentication, so
+RiverChat-side code alone cannot restore E LIN's upload or complete the login sync.
 
 ## Entry and authority
 
-`/files` opens the native FileX Explorer. The retired `/nextcloud/files` page, WebDAV
-read/admin routes and resource-management implementation are removed by this batch.
-The client uses RiverChat login and never receives a FileX token. `GET /api/filex/entries`
-and `GET /api/filex/content` validate the authenticated tenant, the existing Files USE/READ
-policy, and current LEAF project membership. The existing persisted `NEXTCLOUD_FILES`
-permission identifier remains in use for FileX so saved user permissions are preserved;
-it does not activate a Nextcloud provider. Company Email configuration is not involved.
+`/files` opens the native FileX Explorer. RiverChat decides whether the signed-in user may
+enter FileX by checking the existing `NEXTCLOUD_FILES` USE/READ Access Right, current LEAF
+project membership, the project's FileX service setting, and exactly one configured FileX
+location. The legacy permission identifier remains so saved roles keep their access.
 
-The entries/content/native endpoints remain read-only. Upload is a separate host action;
-account administration, sharing and sync are not implied by a successful file read.
+After native login succeeds, RiverChat starts a non-blocking identity sync for eligible
+projects. It calls FileX `/api/auth/me` with the stable RiverChat user ID in `X-Auth-User`
+and the verified email in the configured proxy-auth header. FileX 0.59's proxy-header
+driver requires `X-Auth-User` to identify the account. A FileX failure does not fail
+RiverChat login; the server records only the stable `FILEX_IDENTITY_SYNC_FAILED` code.
+This sync provisions or recognizes the FileX login identity only. FileX remains responsible
+for folder and file ACLs, including the destination's live `files.create` check for uploads.
+RiverChat does not write those ACLs.
 
-## Native Explorer candidate
+The FileX operator must configure proxy-header authentication so only the trusted
+RiverChat backend can assert the identity header, and enable FileX's create-on-first-login
+behavior. Users must not be able to reach that trusted-header path directly. RiverChat
+does not expose FileX credentials to the browser or choose a FileX location per user.
+Company Email configuration is not involved.
 
-The `/files` candidate mounts the published `@brftech/filex-react` FileManager at the same
+## Native Explorer source implementation
+
+The `/files` route mounts the published `@brftech/filex-react` FileManager at the same
 0.59.0 version as the service, using the original UI rather than another custom file table.
 It is loaded only on the Files route. The dedicated `filex` asset is not precached as part
 of the offline chat shell; no global asset-size budget is increased. Live file access still
 requires a reachable provider and current authentication.
 
-`GET /api/filex/native-session?projectId=` supplies the non-secret binding/root.
-`GET /api/filex/native/{projectId}/api/...` proxies an explicit allow-list of native read
-endpoints. The browser supplies its RiverChat JWT; the server injects the employee's FileX
-credential/root and rechecks authority before returning bytes. Native UI globals do not
-override the server's read-only boundary. Administration, credential management, writes,
-public shares, WebSocket tickets and arbitrary proxy targets are not exposed.
+`GET /api/filex/native-session?projectId=` supplies the non-secret project root and a
+server-issued resource revision. More than one configured location for the same tenant and
+project fails closed with `FILEX_PROJECT_CONFIGURATION_INVALID`; the first entry is never
+chosen implicitly.
+`GET /api/filex/native/{projectId}/api/...` proxies an explicit allow-list of native file
+endpoints. The browser supplies its RiverChat JWT; the server injects the verified email
+and stable user ID (`X-Auth-User`) plus configured root, and rechecks RiverChat authority
+before returning bytes. FileX applies
+its own per-user ACL to every operation. Administration, credential management, public
+shares, WebSocket tickets and arbitrary proxy targets are not exposed.
 Global storage IDs in FileX 0.59 capabilities are removed before reaching this confined UI.
 Default Open uses FileX's supported `openInHost` hook and the authenticated FileX preview
 inside RiverChat. Native context Preview/Space are separate SDK paths, not yet verified.
 Permission failure unmounts the Explorer to clear visible data.
-Connections/global sidebar/trash are disabled for this folder embed.
+Connections/global sidebar/trash are disabled for this folder embed. The embed uses FileX's
+simple profile and compact density: search, New folder and the native Upload action share
+the toolbar row, and the embed has no connection selector or second host upload control.
 
-This candidate requires deployment and visible Chrome verification of initial load,
+This source change still requires deployment and visible Chrome verification of initial load,
 folder navigation, file/PDF preview, denied access, retry and restored login. A successful
 local build or mocked endpoint test does not establish this acceptance.
 
@@ -72,42 +87,43 @@ additional application isolation boundary; it must not collapse several companie
 one document scope. Bind the stable groupId to its confirmed FileX company realm and
 storage/folder. Display names are not identity keys. All Group is an aggregate selector,
 not a company, realm or root. Disabled/unavailable groups confer no document access.
-BB2 confirmed this company model. Actual company and per-user mapping values still require
-verification before provisioning.
+Duplicate locations for one project must be reconciled by an operator; the employee and
+assistant never choose the location.
 
 ## Server configuration
 
-The top-level `filex` configuration has `requestTimeoutMs`, `maxDirectoryResponseBytes`,
-`maxFileBytes`, `maxUploadRequestBytes`, `allowedAddresses`, and `resources`. Each resource requires:
+The top-level `filex` configuration has `proxyAuthEmailHeader` (default `X-Auth-Email`),
+`requestTimeoutMs`, `maxDirectoryResponseBytes`, `maxFileBytes`, `maxUploadRequestBytes`,
+`allowedAddresses`, and `resources`. Each resource requires:
 
-| Field         | Source                                                              |
-| ------------- | ------------------------------------------------------------------- |
-| id / revision | Operator-maintained binding identity and positive revision          |
-| tenantId      | Actual authenticated RiverChat tenant                               |
-| groupId       | Actual authorized LEAF group                                        |
-| serverUrl     | FileX backend origin and optional base path                         |
-| realm         | Actual FileX tenant realm                                           |
-| rootPath      | Actual storage URI and confined folder                              |
-| displayName   | Approved document resource label                                    |
-| identities    | Per-user riverUserId, filexUserId and server-only tokenEnv bindings |
+| Field             | Source                                                     |
+| ----------------- | ---------------------------------------------------------- |
+| `id` / `revision` | Operator-maintained project location and positive revision |
+| `tenantId`        | Authenticated RiverChat tenant                             |
+| `groupId`         | LEAF project                                               |
+| `serverUrl`       | FileX backend origin and optional base path                |
+| `realm`           | FileX tenant realm                                         |
+| `rootPath`        | Approved storage URI and project root                      |
+| `displayName`     | Approved document resource label                           |
 
-IDs, tenant/group pairs and FileX company realms must be unique. BB2 confirmed that
-each company Group uses an independent FileX tenant/realm. No binding is created by default. HTTP is allowed
-only for a host:port explicitly listed in allowedAddresses; HTTPS remains required otherwise.
-Requests use the existing SSRF-safe resolver/connector and refuse redirects.
+Legacy per-user `identities` entries are ignored and removed from parsed configuration;
+they are not used for access, provisioning or uploads. Remove old token variables and
+identity bindings from deployment configuration separately. Resource IDs and company
+endpoints must be unique. A duplicate tenant/project mapping is refused at request time.
+HTTP is allowed only for a host:port explicitly listed in `allowedAddresses`; HTTPS is
+required otherwise. Requests use the SSRF-safe resolver/connector and refuse redirects.
 
-Each RiverChat user must have their own non-admin FileX identity and read credential.
-A company-shared credential cannot preserve individual folder permissions and is not supported.
-Use a non-admin FileX Viewer credential confined to the mapped folder. The service verifies
-`/api/auth/me`, rejects admin credentials, user-ID mismatches and realm mismatches, injects `X-Filex-Root`, and
-constructs paths itself. Client auth and confinement headers are never forwarded.
-Responses are size-limited, listing paths are verified, and role/membership/config are checked
-again before returning data. Errors do not expose provider payloads or credentials.
+The server verifies `/api/auth/me` returns the same email and realm, injects the stable
+`X-Auth-User` identity, configured email header and root, and constructs paths itself. Client
+auth and confinement headers are never forwarded.
+Responses are size-limited, listing paths are verified, and role/membership/service config
+are checked again before returning data. FileX applies ACL decisions. Errors do not expose
+provider payloads or credentials.
 
 ## Acceptance and retirement
 
 Verify a valid user can list and read a synthetic file through RiverChat; then verify another
-company, unauthorized group, changed binding, revoked membership, expired/revoked credential,
+company, unauthorized group, changed binding, revoked membership, expired RiverChat session,
 path traversal and provider outage all refuse access. Inspect the real Chrome entry and preview.
 Do not bind POC Alpha/Beta tenants to Hillcrest without an explicit verified mapping.
 The user explicitly requested source retirement on 2026-11-09. This removes the old reader,
@@ -119,19 +135,14 @@ The XML parser remains required by DOCX extraction and SAML; it is not an obsole
 Versioned provider source: [FileX v0.59 integration guide](https://github.com/BRF-Tech/filex/blob/v0.59.0/docs/INTEGRATION.md)
 and [HTTP contract](https://github.com/BRF-Tech/filex/blob/v0.59.0/docs/BACKEND.md).
 
-## Host upload candidate
+## Native upload flow
 
-The native file table stays in place. A host Upload file dialog is offered only after an
-independent `GET /api/filex/upload-capability?projectId=&resourceId=` verifies the employee's
-upload identity and `files.create` at the configured company documents root. This query does
-not hold up read-session loading. Disabled configuration/permission returns `status:disabled`;
-operational failure is a non-success response and a separate visible upload error.
-
-Provision an optional per-employee `identities[].uploadTokenEnv` only after verifying a
-FileX user role, editor grant at that root and a distinct root-confined read/write token.
-Never use the read credential for writes, share a credential between employee bindings, or
-grant admin/delete privileges for upload. Native browsing and assistant tools keep `tokenEnv`.
-Missing/invalid upload credentials never silently acquire read credentials instead.
+The native FileX Upload action remains the only upload entry. RiverChat's
+`GET /api/filex/upload-capability?projectId=&resourceId=` checks project entry rights and
+asks FileX whether the current identity has `files.create` at the configured root. This
+query does not hold up read-session loading. FileX makes the final ACL decision for the
+destination folder on each upload; RiverChat does not grant write access from a role label.
+Operational failure is shown separately from the readable file view.
 
 `POST /api/filex/upload?projectId=&resourceId=` accepts one multipart `file[]` and `name[]`.
 The destination is the bound project documents root, not a caller-supplied path or the

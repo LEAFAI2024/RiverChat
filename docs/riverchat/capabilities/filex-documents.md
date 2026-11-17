@@ -4,12 +4,20 @@ Owner and delegated Hub runtime wiring: D3. Shared Hub: K. Integration/deploymen
 
 ## Delivery state
 
-The employee-scoped FileX v0.59.0 REST root, list, name search and metadata endpoints
-were verified against the running service on 2026-11-08. The implementation exports a
-shared authorization service and assistant tools. Runtime wiring registers these tools in
-the existing request-scoped collector and Capability Hub when the authenticated employee
-has a configured tenant binding. **Deployment and visible chat acceptance remain required.**
-Native FileX Explorer replacement and Nextcloud Files retirement are separate batches.
+The FileX v0.59.0 REST root, list, name search and metadata endpoints were verified against
+the running service on 2026-11-08. The read-only assistant tools were deployed and visibly
+accepted on 2026-11-09. This D3 change adds project-scoped basic FileX login eligibility
+sync and the native FileX workspace; that source change is not yet deployed or accepted.
+Nextcloud Files retirement remains a separate batch.
+
+RiverChat syncs only the authenticated user's identity and basic FileX entry eligibility
+after a successful login. Eligibility uses the RiverChat FileX access right, current
+project membership, and that project's FileX service state. The sync is best-effort and
+does not delay RiverChat login. FileX owns folder and file permissions, including upload
+authorization. RiverChat does not write FileX ACLs, create FileX groups, or issue
+per-user FileX tokens. The configured FileX service must support trusted proxy identity
+and account recognition/provisioning; the running Hillcrest service has not yet passed
+that deployment prerequisite.
 
 This uses the existing LEAF work-assistant collector gate (`LEAF_WORK_ASSISTANT_TOOLS=true`)
 and its request work port. It does not require the remote PMS/MCP tool flag. When this
@@ -27,8 +35,9 @@ the existing remote tool assignment, so the earlier assignment cannot overwrite 
 
 Revision: 1. Source: `filex:v0.59.0:/api/ai`. All four are read-only. There is
 no upload, write, share, send, delete or credential-management operation in this batch.
-API and MCP must not be registered as duplicate business capabilities. Existing credentials
-have `read` plus a root ceiling, not `mcp`; this implementation deliberately uses REST.
+API and MCP must not be registered as duplicate business capabilities. This implementation
+deliberately uses the provider's REST API and a server-verified identity, not an assistant-
+supplied account or FileX credential.
 
 The actual strict Zod schemas live with the tools in
 `packages/api/src/leaf/filex/tools.ts`. Hub discovery must serialize each returned tool's
@@ -44,7 +53,7 @@ into a second schema. Parameters are:
 5. Read: required `path` and `resourceId` from a prior result; `offset` defaults to 0;
    `limit` defaults to 4000, maximum 8000 characters. Continue with `nextOffset` until null.
 
-Results identify the Group and binding revision. Text pages include the source file's
+Results identify the Group and configured resource revision. Text pages include the source file's
 SHA256, relative path, MIME, total character count and next offset. Provider failures,
 oversized output, missing parser, denied access and changed bindings return failures,
 never a successful empty result. Tokens, server origins and provider exceptions are not
@@ -72,15 +81,16 @@ Map access-denied/unassigned outcomes to the Hub's documented unavailable/permis
 handling; do not expose these as available capabilities or hide operational outages.
 
 The request context must retain the existing tenant context and trusted identity lifetime.
-Authority checks include Files USE/READ policy, current LEAF membership, exact tenant/Group
-binding, individual FileX user ID and realm. FileX admin credentials are rejected.
-Discovery and actual calls each check authority. Current configuration, credential and
-membership are checked again before a successful result leaves the service.
+Authority checks include Files USE/READ policy, current LEAF membership, project service
+state, one exact tenant/Group endpoint, and the verified RiverChat email/realm identity.
+Discovery and actual calls each check authority. Current configuration, identity and
+membership are checked again before a successful result leaves the service. FileX remains
+the authority for document ACLs; RiverChat does not synchronize those ACLs.
 
-`/api/ai` relies on the credential's root scope, unlike the UI's narrowing header.
-Therefore every assistant operation verifies `/api/ai/root` reports `confined: true`
-with exactly the configured root before requesting data. Returned paths are checked again.
-User role, FileX ACL and token revocation continue to apply at the provider.
+Every assistant operation verifies `/api/ai/root` reports `confined: true` with exactly
+the configured project root before requesting data. The client-supplied root header is not
+an authorization boundary. Returned paths are checked again, and FileX applies the user's
+ACL to each request.
 
 ## Document extraction and result budget
 
@@ -102,17 +112,17 @@ budget is explicitly refused, not silently truncated into a complete-looking ans
 ## Evidence and remaining acceptance
 
 Local records: `D:/LIN_RD/_records/LibreChat/filex-integration-20261108/ai-rest-probe.json`.
-The live employee root was confined to Hillcrest Documents, and name search found the
-existing customer PDF. Earlier provider ACL tests covered cross-company access, restricted
-folders and credential/grant revocation. No administrative credential is used for data reads.
+The live test identity's root was confined to Hillcrest Documents, and name search found the
+existing customer PDF. Earlier provider checks covered cross-company access and restricted
+folders. FileX's own ACL remains authoritative for each operation.
 
-The resolver/tool wiring was deployed on 2026-11-09. Visible Chrome acceptance in the
-dedicated Hillcrest test chat verified name search, the actual synthetic text file contents,
-PDF extraction and a follow-up summary. Evidence: `chrome-ai-filex-read.jpg` and
-`chrome-ai-filex-pdf.jpg` in the same records directory. This verifies the mapped employee;
-it does not verify every company. Automated/provider checks separately cover denied other
-Group, revoked access, missing binding and provider failure.
-Other companies/employees and the Group 315 selector issue remain separately unverified.
+The assistant resolver/tool wiring was deployed on 2026-11-09. Visible Chrome acceptance in
+the dedicated Hillcrest test chat verified name search, the actual synthetic text file
+contents, PDF extraction and a follow-up summary. Evidence: `chrome-ai-filex-read.jpg` and
+`chrome-ai-filex-pdf.jpg` in the same records directory. This verifies that prior read-only
+assistant delivery, not the current D3 login-sync change. Other companies and employees remain
+unverified. The current D3 change still needs deployment acceptance for first-login identity
+recognition, duplicate-resource rejection, FileX ACL enforcement and native upload/readback.
 
 The existing 29-page customer presentation was parsed locally from its actual bytes:
 4,744,832 bytes, SHA-256 `f5ce11dca711ac6c0db439873049ce0dd8217a4636bc9d85da5802abe2f2fd7c`.

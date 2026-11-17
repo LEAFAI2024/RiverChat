@@ -230,6 +230,7 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
       try {
         const groupId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
         const result = await access(req as FilexActorRequest, groupId, async ({ resource }) => ({
+          status: 'ready' as const,
           resourceId: `${resource.id}:${resource.revision}`,
           groupId,
           rootPath: resource.rootPath,
@@ -245,13 +246,11 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
       try {
         const groupId = req.params[0];
         const endpoint = `/${req.params[1]}`;
-        if (
-          !routes.has(endpoint) &&
-          !/^\/api\/files\/thumb\/[1-9]\d*$/.test(endpoint)
-        )
+        if (!routes.has(endpoint) && !/^\/api\/files\/thumb\/[1-9]\d*$/.test(endpoint))
           throw new FilexAccessError('FILEX_OPERATION_NOT_ALLOWED', 403);
         const params = z.record(z.string()).parse(req.query);
         const uiBase = params.uiBase;
+        const resourceId = params.resourceId;
         delete params.uiBase;
         delete params.resourceId;
         const listingRequest =
@@ -342,6 +341,7 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
             delete capabilities.pdf_preview;
             return { bytes: Buffer.from(JSON.stringify(capabilities)), mime: 'application/json' };
           },
+          resourceId,
         );
         res.setHeader('Content-Type', result.mime ?? 'application/octet-stream');
         res.setHeader('X-Content-Type-Options', 'nosniff');

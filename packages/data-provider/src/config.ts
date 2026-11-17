@@ -4357,9 +4357,14 @@ export const configSchema = z.object({
     })),
   notebook: notebookConfigSchema,
   workspace: workspaceConfigSchema.default(() => workspaceConfigSchema.parse({})),
-  /** FileX folder bindings; credentials remain on the server. */
+  /** FileX project endpoints and request limits. */
   filex: z
     .object({
+      /** Header used by FileX proxy-header auth. The value always comes from RiverChat's authenticated user. */
+      proxyAuthEmailHeader: z
+        .string()
+        .regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/)
+        .default('X-Auth-Email'),
       requestTimeoutMs: z.number().int().min(1_000).max(60_000).default(15_000),
       maxDirectoryResponseBytes: z.number().int().min(65_536).max(8_388_608).default(2_097_152),
       maxFileBytes: z.number().int().min(65_536).max(52_428_800).default(10_485_760),
@@ -4368,67 +4373,30 @@ export const configSchema = z.object({
       allowedAddresses: z.array(z.string()).default([]),
       resources: z
         .array(
-          z
-            .object({
-              id: z.string().regex(/^[a-zA-Z0-9_-]+$/),
-              revision: z.number().int().positive(),
-              tenantId: z.string().min(1),
-              groupId: z.string().regex(/^[1-9]\d{0,15}$/),
-              serverUrl: z.string().url(),
-              realm: z.string().min(1),
-              rootPath: z.string().min(1),
-              displayName: z.string().min(1),
-              identities: z
-                .array(
-                  z
-                    .object({
-                      riverUserId: z.string().min(1),
-                      filexUserId: z.number().int().positive().safe(),
-                      tokenEnv: z.string().regex(/^FILEX_[A-Z0-9_]+$/),
-                      readGrant: z.literal(true).optional(),
-                      uploadTokenEnv: z
-                        .string()
-                        .regex(/^FILEX_[A-Z0-9_]+$/)
-                        .optional(),
-                    })
-                    .strict(),
-                )
-                .min(1)
-                .superRefine((identities, ctx) => {
-                  if (
-                    identities.some((identity) => identity.readGrant && identity.uploadTokenEnv)
-                  ) {
-                    ctx.addIssue({
-                      code: z.ZodIssueCode.custom,
-                      message: 'An individual FileX read grant cannot include an upload credential',
-                    });
-                  }
-                  const credentials = identities.flatMap((identity) =>
-                    identity.uploadTokenEnv
-                      ? [identity.tokenEnv, identity.uploadTokenEnv]
-                      : [identity.tokenEnv],
-                  );
-                  if (
-                    new Set(identities.map((identity) => identity.riverUserId)).size !==
-                      identities.length ||
-                    new Set(identities.map((identity) => identity.filexUserId)).size !==
-                      identities.length ||
-                    new Set(credentials).size !== credentials.length
-                  )
-                    ctx.addIssue({
-                      code: z.ZodIssueCode.custom,
-                      message: 'Duplicate FileX user binding',
-                    });
-                }),
-            })
-            .strict(),
+          z.preprocess(
+            (value) =>
+              typeof value === 'object' && value !== null && !Array.isArray(value)
+                ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'identities'))
+                : value,
+            z
+              .object({
+                id: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+                revision: z.number().int().positive(),
+                tenantId: z.string().min(1),
+                groupId: z.string().regex(/^[1-9]\d{0,15}$/),
+                serverUrl: z.string().url(),
+                realm: z.string().min(1),
+                rootPath: z.string().min(1),
+                displayName: z.string().min(1),
+              })
+              .strict(),
+          ),
         )
         .default([]),
     })
     .strict()
     .superRefine((config, ctx) => {
       const ids = new Set<string>();
-      const actors = new Set<string>();
       const companies = new Set<string>();
       for (const resource of config.resources) {
         if (!z.string().url().safeParse(resource.serverUrl).success) continue;
@@ -4441,18 +4409,9 @@ export const configSchema = z.object({
         if (ids.has(resource.id) || companies.has(company))
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
-            message: 'FileX resources require unique IDs and company realms',
+            message: 'FileX resources require unique IDs and company endpoints',
           });
         ids.add(resource.id);
-        for (const identity of resource.identities) {
-          const actor = JSON.stringify([resource.tenantId, resource.groupId, identity.riverUserId]);
-          if (actors.has(actor))
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              message: 'FileX resources require unique user bindings within each tenant and group',
-            });
-          actors.add(actor);
-        }
         companies.add(company);
       }
     })
@@ -4475,10 +4434,14 @@ export const configSchema = z.object({
     })
     .strict()
     .superRefine((config, ctx) => {
-      if (config.enabled && (!config.documentServerUrl || !config.riverChatUrl || !config.browserRiverChatUrl)) {
+      if (
+        config.enabled &&
+        (!config.documentServerUrl || !config.riverChatUrl || !config.browserRiverChatUrl)
+      ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Enabled ONLYOFFICE integration requires documentServerUrl, riverChatUrl and browserRiverChatUrl',
+          message:
+            'Enabled ONLYOFFICE integration requires documentServerUrl, riverChatUrl and browserRiverChatUrl',
         });
       }
       for (const key of [
