@@ -742,7 +742,7 @@ test('cancel all sends the complete native rejection map once', () => {
   ]);
 });
 
-test('a terminal pending-envelope removal cannot revive generic approval controls in the thread', () => {
+test('a terminal pending-envelope removal preserves a read-only WhatsApp draft snapshot in the thread', () => {
   const { store } = setup(
     original,
     'leaf_company_whatsapp_send',
@@ -756,8 +756,16 @@ test('a terminal pending-envelope removal cannot revive generic approval control
   const staleLink = within(screen.getByTestId('thread-approval')).getByRole('button', {
     name: 'View WhatsApp draft',
   });
-  expect(staleLink).toBeDisabled();
+  expect(staleLink).toBeEnabled();
   fireEvent.click(staleLink);
+  const snapshot = screen.getByRole('dialog', { name: 'WhatsApp draft' });
+  expect(snapshot).toBeVisible();
+  expect(snapshot).toHaveTextContent(original.text);
+  expect(within(snapshot).queryByRole('textbox')).not.toBeInTheDocument();
+  expect(within(snapshot).queryByRole('button', { name: 'Send message' })).not.toBeInTheDocument();
+  expect(
+    within(snapshot).queryByRole('button', { name: 'Cancel message' }),
+  ).not.toBeInTheDocument();
   expect(mockSubmit).not.toHaveBeenCalled();
 });
 

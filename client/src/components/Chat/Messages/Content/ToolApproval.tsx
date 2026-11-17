@@ -18,17 +18,17 @@ import {
   useComposerPresentsApproval,
   whatsappReviewActionFamily,
 } from '~/components/Chat/approval/state';
-import { emailSurfaceKey, isPrivateEmailSendTool } from '~/components/Chat/approval/email';
 import {
   whatsappDraft,
   validWhatsAppDraftText,
   whatsappSurfaceKey,
 } from '~/components/Chat/approval/whatsapp';
+import { emailSurfaceKey, isPrivateEmailSendTool } from '~/components/Chat/approval/email';
+import EmailReviewButton from '~/components/Chat/approval/EmailReviewButton';
 import { WhatsAppDraftSnapshot } from '~/components/Chat/approval/Draft';
 import { useInteractionNavigation } from '~/components/InteractionHost';
 import { boundApprovalLabel } from '~/components/Chat/approval/preview';
 import { useApprovalContext, useResumeSubmit } from './ApprovalContext';
-import EmailReviewButton from '~/components/Chat/approval/EmailReviewButton';
 import WhatsAppMark from '~/components/Chat/approval/Mark';
 import { ChatContext } from '~/Providers/ChatContext';
 import { useLocalize } from '~/hooks';
@@ -305,18 +305,39 @@ export default function ToolApproval({
   }
 
   if (isWhatsApp && surface === 'thread') {
-    const current = pendingAction?.actionId === actionId && pendingAction.payload.type === 'tool_approval' && isActionCurrent(actionId) && !locked;
+    const current =
+      pendingAction?.actionId === actionId &&
+      pendingAction.payload.type === 'tool_approval' &&
+      isActionCurrent(actionId) &&
+      !locked;
     return (
       <div className="my-2 flex flex-wrap items-center gap-2 text-sm" data-testid="tool-approval">
         <WhatsAppMark />
         <span className="text-text-primary">{localize('com_ui_whatsapp_draft_ready')}</span>
-        <Button variant="hyperlink" size="bare" disabled={!current && draft == null} onClick={() => {
-          if (current && pendingAction?.payload.type === 'tool_approval') {
-            setOpenedWhatsAppAction(actionId); setPanelOpen(true);
-            navigate(whatsappSurfaceKey(actionId, pendingAction.payload.action_requests));
-          } else if (draft != null) setSnapshotOpen(true);
-        }}>{localize('com_ui_whatsapp_view_draft')}</Button>
-        {snapshotOpen && !current && <WhatsAppDraftSnapshot actionId={actionId} toolCallId={toolCallId} args={args} description={description} onClose={() => setSnapshotOpen(false)} />}
+        <Button
+          variant="hyperlink"
+          size="bare"
+          disabled={!current && draft == null}
+          onClick={() => {
+            if (current && pendingAction?.payload.type === 'tool_approval') {
+              setOpenedWhatsAppAction(actionId);
+              setPanelOpen(true);
+              navigate(whatsappSurfaceKey(actionId, pendingAction.payload.action_requests));
+            } else if (draft != null) setSnapshotOpen(true);
+          }}
+        >
+          {localize('com_ui_whatsapp_view_draft')}
+        </Button>
+        {snapshotOpen && !current && (
+          <WhatsAppDraftSnapshot
+            actionId={actionId}
+            toolCallId={toolCallId}
+            args={args}
+            text={draft?.text ?? ''}
+            description={description}
+            onClose={() => setSnapshotOpen(false)}
+          />
+        )}
       </div>
     );
   }
