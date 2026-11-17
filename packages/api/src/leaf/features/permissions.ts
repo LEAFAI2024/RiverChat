@@ -191,6 +191,8 @@ export function leafFeatureAction(method: string, path: string): LeafFeatureActi
 
 export function leafRouteRequirements(method: string, path: string): LeafFeatureRequirement[] {
   const route = path.toLowerCase().replace(/\/$/, '') || '/';
+  if (method === 'POST' && route === '/contacts/personal/duplicate-check')
+    return [{ feature: PermissionTypes.LEAF_CONTACTS, actions: ['READ'] }];
   if (
     (method === 'POST' && route === '/email/private/connect') ||
     (method === 'POST' && route === '/email/private/session-tickets') ||

@@ -353,6 +353,17 @@ export type {
   LeafWorkCategorySearchRows,
   LeafWorkCategorySnapshot,
 } from './methods/leafWorkCategoryCatalog';
+export {
+  LeafPersonalContactsError,
+  LeafPersonalContactsStore,
+} from './methods/leafPersonalContacts';
+export type {
+  LeafPersonalContactsAuthorize,
+  LeafPersonalContactsClient,
+  LeafPersonalContactsErrorCode,
+  LeafPersonalContactsOwner,
+  LeafPersonalContactsPool,
+} from './methods/leafPersonalContacts';
 export type {
   WhatsAppProjectLine,
   WhatsAppProjectLineWrite,

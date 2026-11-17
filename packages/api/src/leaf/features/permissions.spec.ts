@@ -336,6 +336,9 @@ it('covers work order aliases, task work endpoints, WhatsApp contacts and planne
   expect(leafRouteRequirements('GET', '/whatsapp/approved-replies')).toEqual([
     { feature: PermissionTypes.LEAF_WHATSAPP, actions: ['READ'] },
   ]);
+  expect(leafRouteRequirements('POST', '/contacts/personal/duplicate-check')).toEqual([
+    { feature: PermissionTypes.LEAF_CONTACTS, actions: ['READ'] },
+  ]);
   expect(leafRouteRequirements('GET', '/calendar')[0].feature).toBe(PermissionTypes.LEAF_CALENDAR);
   expect(leafRouteRequirements('GET', '/email')[0].feature).toBe(PermissionTypes.LEAF_EMAIL);
   expect(leafRouteRequirements('POST', '/email/private/connect')).toEqual([

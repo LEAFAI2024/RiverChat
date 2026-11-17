@@ -18,6 +18,7 @@ import {
   ProjectServicesStore,
   LeafProjectDirectoryStore,
   LeafWorkCategoryCatalogStore,
+  LeafPersonalContactsStore,
   bindLeafGroupIds,
   createRcAccountStore,
   createRcConversationStore,
@@ -45,6 +46,7 @@ import type { WorkHandoffRuntimeDependencies } from '../handoff/runtime';
 import type { WorkspaceSessionResolver } from '../../workspace/session';
 import type { WhatsAppPhotoEvidence } from '../whatsapp/photoEvidence';
 import type { LeafFeatureDependencies } from '../features/permissions';
+import type { PersonalContactsPermission } from '../contacts/personal-http';
 import type { PrivateEmailSenderDependencies } from '../email/sender';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
@@ -166,6 +168,12 @@ import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import { LeafWorkCategoryCatalog } from '../work-categories/catalog';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
+import {
+  PersonalContactsService,
+  createPersonalContactAssistantPort,
+  isInteractiveResumableAgentRequest,
+} from '../contacts/personal';
+import { createPersonalContactsRouter } from '../contacts/personal-http';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { LeafLoginBridge, leafSessionTtlFromEnv } from './bridge';
 import { readOwnedWhatsAppPhoto } from '../whatsapp/photoSource';
@@ -614,6 +622,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30000,
   });
+  const personalContacts = new PersonalContactsService(new LeafPersonalContactsStore(pool));
+  let personalContactsReady: Promise<void> | undefined;
+  const ensurePersonalContactsReady = () => {
+    if (!personalContactsReady) {
+      personalContactsReady = personalContacts.bootstrap().catch((error) => {
+        personalContactsReady = undefined;
+        throw error;
+      });
+    }
+    return personalContactsReady;
+  };
   const nextcloudProjectDirectory = new LeafProjectDirectoryStore(pool);
   const projectServices = new ProjectServicesStore(pool);
   const workCategoryCatalog = new LeafWorkCategoryCatalog(
@@ -2632,6 +2651,50 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         owner,
         sessionIdentity.verifiedName,
       );
+      if (isInteractiveResumableAgentRequest(req)) {
+        let active = true;
+        const retire = () => {
+          active = false;
+          req.removeListener('aborted', retire);
+          res.removeListener('close', retire);
+          res.removeListener('finish', retire);
+        };
+        req.once('aborted', retire);
+        res.once('close', retire);
+        res.once('finish', retire);
+        const nativeUserId = options.getNativeUserId(req);
+        const assistantPort = createPersonalContactAssistantPort({
+          service: personalContacts,
+          owner,
+          context: (client) => bridge.context(nativeUserId, sessionId, client),
+          authorizeWrite: async (currentOwner, client) => {
+            await authorizeFeature(PermissionTypes.LEAF_CONTACTS, Permissions.CREATE);
+            await bridge.authorizeWrite(currentOwner, client);
+          },
+          ensureReady: ensurePersonalContactsReady,
+          assertActive: () => {
+            if (!active || req.aborted || res.destroyed)
+              throw new FoundationError('SESSION_INVALID');
+          },
+        });
+        res.locals.leafPersonalContactToolPort = {
+          createContact: (
+            input: Parameters<typeof assistantPort.createContact>[0],
+            toolCallId: string,
+          ) => {
+            if (typeof toolCallId !== 'string' || toolCallId.length === 0)
+              throw new FoundationError('CONTACTS_PERSONAL_REQUEST_INVALID');
+            return assistantPort.createContact(
+              input,
+              createHash('sha256')
+                .update(_conversationId)
+                .update('\0')
+                .update(toolCallId)
+                .digest('hex'),
+            );
+          },
+        };
+      }
       if (!asksAboutWork) return true;
       if (!asksAboutTask) {
         await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
@@ -3037,6 +3100,46 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         if (context.tenantId !== owner.tenantId || context.riverUserId !== owner.riverUserId)
           throw new FoundationError('SESSION_INVALID');
         await bridge.authorizeWrite(context, client);
+      },
+      reportFailure: options.reportFailure,
+    }),
+  );
+  router.use(
+    '/contacts',
+    createPersonalContactsRouter({
+      pool,
+      publicOrigin: publicOrigin.origin,
+      requireAuth,
+      service: personalContacts,
+      context: async (req, client) => {
+        await ready;
+        if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
+        const sessionId = getLeafRequestSessionId(req);
+        if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+        return bridge.context(options.getNativeUserId(req), sessionId, client);
+      },
+      authorize: async (req, owner, client, permission) => {
+        const sessionId = getLeafRequestSessionId(req);
+        if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+        const context = await bridge.context(options.getNativeUserId(req), sessionId, client);
+        if (
+          context.tenantId !== owner.tenantId ||
+          context.riverUserId !== owner.riverUserId ||
+          context.leafUserId !== owner.leafUserId ||
+          context.sessionId !== owner.sessionId
+        )
+          throw new FoundationError('SESSION_INVALID');
+        const actions: Record<PersonalContactsPermission, 'READ' | 'CREATE' | 'UPDATE' | 'DELETE'> = {
+          read: 'READ',
+          create: 'CREATE',
+          update: 'UPDATE',
+          delete: 'DELETE',
+        };
+        await createLeafFeatureAuthorizer(req, featureDependencies)(
+          PermissionTypes.LEAF_CONTACTS,
+          actions[permission],
+        );
+        if (permission !== 'read') await bridge.authorizeWrite(context, client);
       },
       reportFailure: options.reportFailure,
     }),
