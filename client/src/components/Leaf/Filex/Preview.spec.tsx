@@ -48,14 +48,14 @@ const selection: FileSelection = {
   name: 'Minutes.txt',
 };
 
-function mountPreview() {
+function mountPreview(fullPage = false) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
     logger: { log: () => undefined, warn: () => undefined, error: () => undefined },
   });
   return render(
     <QueryClientProvider client={client}>
-      <Preview selection={selection} onClose={jest.fn()} />
+      <Preview fullPage={fullPage} selection={selection} onClose={jest.fn()} />
     </QueryClientProvider>,
   );
 }
@@ -66,7 +66,7 @@ beforeEach(() => {
   URL.revokeObjectURL = jest.fn();
 });
 
-it('loads content with an abort signal, previews it, and offers a named download', async () => {
+it('loads content with an abort signal, previews it, and does not expose a second download path', async () => {
   jest.mocked(dataService.getFilexFileContent).mockResolvedValue({
     data: new Blob(['minutes'], { type: 'text/plain' }),
   } as never);
@@ -76,10 +76,7 @@ it('loads content with an abort signal, previews it, and offers a named download
   expect(preview.tagName).toBe('IFRAME');
   expect(preview).toHaveAttribute('src', 'blob:file-preview');
   expect(preview).toHaveAttribute('sandbox', 'allow-scripts');
-  expect(screen.getByRole('link', { name: 'com_ui_download' })).toHaveAttribute(
-    'download',
-    'Minutes.txt',
-  );
+  expect(screen.queryByRole('link', { name: 'com_ui_download' })).not.toBeInTheDocument();
   expect(dataService.getFilexFileContent).toHaveBeenCalledWith(
     '764',
     'minutes.txt',
@@ -90,13 +87,13 @@ it('loads content with an abort signal, previews it, and offers a named download
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:file-preview');
 });
 
-it('offers download rather than framing unsupported content', async () => {
+it('does not frame unsupported content or add a download action', async () => {
   jest.mocked(dataService.getFilexFileContent).mockResolvedValue({
     data: new Blob(['file'], { type: 'application/octet-stream' }),
   } as never);
   mountPreview();
   expect(await screen.findByText('com_ui_nextcloud_file_preview_unavailable')).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'com_ui_download' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'com_ui_download' })).not.toBeInTheDocument();
   expect(document.querySelector('iframe')).toBeNull();
   expect(document.querySelector('object')).toBeNull();
 });
@@ -124,6 +121,28 @@ it('shows an error and can retry the file request', async () => {
   expect(preview.tagName).toBe('IFRAME');
   expect(preview).toHaveAttribute('sandbox', 'allow-scripts');
   expect(document.querySelector('object')).toBeNull();
+});
+
+it('renders the route preview shell through loading, error, retry, and URL cleanup', async () => {
+  jest
+    .mocked(dataService.getFilexFileContent)
+    .mockRejectedValueOnce(new Error('provider offline'))
+    .mockResolvedValueOnce({ data: new Blob(['hello'], { type: 'text/plain' }) } as never);
+  const view = mountPreview(true);
+
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'com_ui_nextcloud_file_content_failed',
+  );
+  expect(screen.getByRole('heading', { name: 'Minutes.txt' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'com_ui_filex_back_to_chat' })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  expect(await screen.findByTitle('Minutes.txt')).toHaveAttribute('sandbox', 'allow-scripts');
+  expect(screen.queryByRole('link', { name: 'com_ui_download' })).not.toBeInTheDocument();
+
+  view.unmount();
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:file-preview');
 });
 
 it('cancels a pending request on unmount and does not recreate a preview from a late result', async () => {
@@ -159,6 +178,19 @@ it('requires refreshing the list instead of retrying a changed resource', async 
     response: { status: 409 },
   });
   mountPreview();
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'com_ui_nextcloud_file_resource_changed',
+  );
+  expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+});
+
+it('shows the changed-resource error without retry in the direct route shell', async () => {
+  jest.mocked(dataService.getFilexFileContent).mockRejectedValue({
+    isAxiosError: true,
+    response: { status: 409 },
+  });
+  mountPreview(true);
+
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'com_ui_nextcloud_file_resource_changed',
   );

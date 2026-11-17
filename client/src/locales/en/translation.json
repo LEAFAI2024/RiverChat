@@ -4133,6 +4133,7 @@
   "com_ui_filex_unavailable": "FileX could not verify access or read these files. Please retry or contact your administrator.",
   "com_ui_filex_identity_unassigned": "Your FileX account has not been linked for this group. Contact your administrator.",
   "com_ui_filex_files": "FileX Files",
+  "com_ui_filex_open_invalid": "This FileX file link is invalid or incomplete.",
   "com_ui_filex_download_denied": "You don't have permission to download this file.",
   "com_ui_filex_download_failed": "FileX couldn't download this file. Try again.",
   "com_ui_filex_download_invalid_path": "This file path is outside the project's documents folder. Download was blocked.",

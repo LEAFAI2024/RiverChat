@@ -223,3 +223,47 @@ FileX 上游票據以原本受控 proxy 身分及 `X-Filex-Root` 建立，只由
 本批 WS 路由與 Nginx snippet 支援目前 33090 的根路徑部署；尚未支援以 `/chat/` 等 `BASE_URL` 子路徑提供服務。AWS 若不是根路徑部署，必須先補前綴接線及驗證，不能直接沿用本批設定。
 
 驗證範圍：108 項 FileX/API 測試及 3 項路由／Passport adapter 測試通過。Passport 測試使用真正 Passport 與 passport-jwt、測試用 verifier，證明已結束 HTTP request 的 custom callback 可重新取得角色並處理拒絕／過期；沒有直接執行正式 jwtStrategy 的所有帳號狀態分支。另以相同 digest 的隔離真實 FileX 驗證 presence、upload change、內容回讀、viewer 寫入拒絕及成員撤權斷線，未操作現役資料。API 與 data-provider 建置通過；data-provider 完整 noEmit、relay 範圍 noEmit 通過。API 完整 noEmit 仍在 userAgent/OnlyOffice/social 未修改路徑報錯，不能宣稱全 workspace 型別通過。實際部署後仍需 E LIN 的原生 SDK 即時連線驗收。
+
+## Assistant document search and direct links
+
+The assistant uses the same proxy-header identity as the native Explorer. Its fixed
+read contract is `GET /api/files/manager?action=index|preview` and
+`GET /api/files/search?q=...&scope=name&under=...`. It does not call the token-only
+AI REST endpoints or select a personal API token. The pinned v0.59.0 service returned
+401 `missing api token` for the former reader and 200 for these native APIs.
+
+Every invocation checks RiverChat admission, FileX email/realm, the server-selected
+resource and relative subtree; admission is checked again before returning. Listings
+must report the exact requested directory, direct children with matching basenames,
+and unique in-root paths. Each selected search hit is verified against its current
+parent listing under the same identity. Malformed, inaccessible or stale results fail
+explicitly; they are not reported as an empty successful search. FileX owns its ACL.
+
+`filex.assistantSearchConcurrency` (default 4, range 1–8) bounds parallel directory
+verification; only selected entries are retained across batches. List/search return
+at most the requested `limit` (default 20, maximum 100), plus `total`, `truncated`
+and coverage. Search is by name, not document contents. Directory listings do not
+recurse. `sort: modified_desc` orders by provider modification time. Modification
+time and catalogue creation are not authoritative upload events; do not label them
+as upload time or claim project-wide newest uploads.
+
+Verified files include an encoded root-relative `/files/open` link with project,
+resource revision, relative path and filename, without provider host or credentials.
+The existing content/OnlyOffice API rechecks the current caller and revision on open.
+These links assume the same root-mounted deployment as the realtime relay; a subpath
+deployment must supply and verify frontend/backend prefixes together.
+
+The pinned image's OCI revision is `43a8ce92a9a0484494c76d516630593acb226e03`.
+Its [RBAC model](https://github.com/BRF-Tech/filex/blob/43a8ce92a9a0484494c76d516630593acb226e03/docs/RBAC.md)
+uses the highest direct/inherited grant and has no child-deny override. Its
+[search contract](https://github.com/BRF-Tech/filex/blob/43a8ce92a9a0484494c76d516630593acb226e03/docs/SEARCH.md)
+states results and totals are tenant/RBAC-filtered. These are pinned-source checks,
+not a live test of every ACL arrangement. RiverChat still validates references and
+re-reads selected parents, rather than treating a search hit as authority.
+
+[Action permissions](https://github.com/BRF-Tech/filex/blob/43a8ce92a9a0484494c76d516630593acb226e03/docs/PERMISSIONS.md)
+are separate: `files.download` governs explicit download while preview remains
+available. The assistant reads through preview under the provider's read ACL; do
+not describe disabling download as disabling preview or assistant reading. The new
+direct preview page must not add an unconditional download action from preview
+bytes. Native Explorer remains the entry point for separately authorized downloads.

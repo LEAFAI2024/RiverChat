@@ -59,7 +59,7 @@ export function createFilexCapabilityTools(
       );
       return {
         id: definition.id,
-        revision: 1,
+        revision: 2,
         source: definition.source,
         groupId,
         tool: tool.name,

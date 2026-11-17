@@ -67,6 +67,16 @@ const identitySchema = z.object({
   user: z.object({ email: z.string().email() }),
   realm: z.string().min(1),
 });
+interface FilexListingEntry {
+  path: string;
+  basename: string;
+  type: 'file' | 'dir';
+  size?: number;
+  last_modified?: number;
+  mime_type?: string;
+  encrypted?: boolean;
+  unavailable?: boolean;
+}
 const listingSchema = z.object({
   dirname: z.string().min(1),
   files: z.array(
@@ -77,9 +87,29 @@ const listingSchema = z.object({
       size: z.number().finite().nonnegative().optional(),
       last_modified: z.number().finite().optional(),
       mime_type: z.string().optional(),
+      encrypted: z.boolean().optional(),
+      unavailable: z.boolean().optional(),
     }),
   ),
 });
+
+/** Verify native provider entries before exposing any reference outside its assigned root. */
+export function parseFilexListing(root: string, path: string, value: unknown): FilexListingEntry[] {
+  const parsed = listingSchema.safeParse(value);
+  if (!parsed.success) throw new Error('FILEX_LISTING_INVALID');
+  const listing = parsed.data;
+  if (filexRelativePath(root, listing.dirname) !== path)
+    throw new Error('FILEX_DIRECTORY_MISMATCH');
+  const seen = new Set<string>();
+  return listing.files.map((file) => {
+    const relative = filexRelativePath(root, file.path);
+    const parent = relative.includes('/') ? relative.slice(0, relative.lastIndexOf('/')) : '';
+    if (parent !== path || seen.has(relative) || relative.split('/').slice(-1)[0] !== file.basename)
+      throw new Error('FILEX_ENTRY_INVALID');
+    seen.add(relative);
+    return { ...file, path: relative };
+  });
+}
 
 function rootParts(root: string) {
   const match = /^([^:/\\]+):\/\/(.*)$/.exec(root);
@@ -390,25 +420,14 @@ export function createFilexHandlers(deps: FilexDependencies) {
           );
 
           if (content) return { content: bytes, contentType: response.headers.get('content-type') };
-          const listing = listingSchema.parse(JSON.parse(bytes.toString('utf8')));
-          if (filexRelativePath(resource.rootPath, listing.dirname) !== path)
-            throw new Error('FILEX_DIRECTORY_MISMATCH');
-          const seen = new Set<string>();
-          const entries = listing.files.map((file) => {
-            const relative = filexRelativePath(resource.rootPath, file.path);
-            const parent = relative.includes('/')
-              ? relative.slice(0, relative.lastIndexOf('/'))
-              : '';
-            if (
-              parent !== path ||
-              seen.has(relative) ||
-              relative.split('/').slice(-1)[0] !== file.basename
-            )
-              throw new Error('FILEX_ENTRY_INVALID');
-            seen.add(relative);
+          const entries = parseFilexListing(
+            resource.rootPath,
+            path,
+            JSON.parse(bytes.toString('utf8')),
+          ).map((file) => {
             return {
               name: file.basename,
-              path: relative,
+              path: file.path,
               directory: file.type === 'dir',
               modified:
                 file.last_modified === undefined

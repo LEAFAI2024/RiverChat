@@ -34,7 +34,7 @@ import LoginLayout from './Layouts/Login';
 import dashboardRoutes from './Dashboard';
 import AuthLayout from './Layouts/Auth';
 import ShareRoute from './ShareRoute';
-import ChatRoute from './ChatRoute';
+import FilexOpen from './FilexOpen';
 import Assistant from './Assistant';
 import Search from './Search';
 import Root from './Root';
@@ -156,6 +156,11 @@ export const router = createBrowserRouter(
             {
               path: 'office-preview',
               element: <OnlyOfficeWorkspace />,
+              errorElement: <RouteErrorBoundary />,
+            },
+            {
+              path: 'files/open',
+              element: <FilexOpen />,
               errorElement: <RouteErrorBoundary />,
             },
             {

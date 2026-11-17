@@ -4370,6 +4370,8 @@ export const configSchema = z.object({
       maxFileBytes: z.number().int().min(65_536).max(52_428_800).default(10_485_760),
       maxUploadRequestBytes: z.number().int().min(65_536).max(67_108_864).default(16_777_216),
       maxToolResultChars: z.number().int().min(256).max(262_144).default(64_000),
+      /** Bounds native directory reads used to verify indexed assistant search hits. */
+      assistantSearchConcurrency: z.number().int().min(1).max(8).default(4),
       /** Same-process, one-use relay tickets; replicas must route mint and upgrade to the same API. */
       realtimeTicketTtlMs: z.number().int().min(1_000).max(60_000).default(30_000),
       realtimeSessionTtlMs: z.number().int().min(30_000).max(300_000).default(300_000),

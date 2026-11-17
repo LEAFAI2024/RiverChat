@@ -1,3 +1,4 @@
+import { resolveFilexOpenUrl } from './filex';
 import { configSchema } from './config';
 
 const resource = {
@@ -55,4 +56,45 @@ it('rejects duplicate resource IDs and duplicate FileX company endpoints', () =>
       resources: [resource, { ...resource, id: 'hillcrest-secondary' }],
     }).success,
   ).toBe(false);
+});
+
+describe('resolveFilexOpenUrl', () => {
+  const openUrl =
+    '/files/open?projectId=764&resourceId=hillcrest%3A2&path=Annual%20Report%2Freport.xlsx&fileName=report.xlsx';
+
+  it('accepts the same-origin FileX route and prefixes an explicit app base path', () => {
+    const rootUrl = resolveFilexOpenUrl(openUrl);
+    const nestedUrl = resolveFilexOpenUrl(openUrl, '/chat/');
+    const expectedParams = [...new URL(openUrl, 'https://riverchat.invalid').searchParams];
+
+    expect(rootUrl).not.toBeNull();
+    expect(new URL(rootUrl!, 'https://riverchat.invalid').pathname).toBe('/files/open');
+    expect([...new URL(rootUrl!, 'https://riverchat.invalid').searchParams]).toEqual(
+      expectedParams,
+    );
+    expect(new URL(nestedUrl!, 'https://riverchat.invalid').pathname).toBe('/chat/files/open');
+    expect([...new URL(nestedUrl!, 'https://riverchat.invalid').searchParams]).toEqual(
+      expectedParams,
+    );
+  });
+
+  it.each([
+    'https://attacker.example/files/open?projectId=764&resourceId=r1&path=a.txt&fileName=a.txt',
+    '//attacker.example/files/open?projectId=764&resourceId=r1&path=a.txt&fileName=a.txt',
+    '/files/open?projectId=764&resourceId=r1%3A1&path=../secret.txt&fileName=secret.txt',
+    '/files/open?projectId=764&projectId=765&resourceId=r1%3A1&path=a.txt&fileName=a.txt',
+    '/files/open?projectId=764&resourceId=r1%3A1&path=%2Fsecret.txt&fileName=secret.txt',
+    '/files/open?projectId=764&resourceId=bad&path=a.txt&fileName=a.txt',
+    '/files/open?projectId=764&resourceId=r1%3A1&path=reports%2Fa.txt&fileName=other.txt',
+    '/files/open?projectId=764&resourceId=r1%3A1&path=a.txt&fileName=a.txt&token=secret',
+    `/files/open?projectId=764&resourceId=r1%3A1&path=${'a'.repeat(1025)}&fileName=${'a'.repeat(1025)}`,
+    '/other/open?projectId=764&resourceId=r1%3A1&path=a.txt&fileName=a.txt',
+  ])('rejects invalid or non-local targets: %s', (target) => {
+    expect(resolveFilexOpenUrl(target)).toBeNull();
+  });
+
+  it('rejects an invalid configured base path', () => {
+    expect(resolveFilexOpenUrl(openUrl, 'https://attacker.example/chat')).toBeNull();
+    expect(resolveFilexOpenUrl(openUrl, '/chat/../admin')).toBeNull();
+  });
 });

@@ -1,6 +1,11 @@
 import React, { memo, useMemo, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { PermissionTypes, Permissions, apiBaseUrl } from 'librechat-data-provider';
+import {
+  PermissionTypes,
+  Permissions,
+  apiBaseUrl,
+  resolveFilexOpenUrl,
+} from 'librechat-data-provider';
 import type { ExtraProps } from 'react-markdown';
 import type { WorkReference } from '~/components/Chat/Selection/work';
 import {
@@ -170,6 +175,16 @@ export const a = memo(function MarkdownAnchor({ href, children }: TAnchorProps) 
   const user = useUser();
   const showToast = useToast();
   const localize = useLocalize();
+  const filexOpenHref = useMemo(() => {
+    if (typeof document === 'undefined') return null;
+    const baseHref = document.querySelector('base')?.getAttribute('href') ?? '/';
+    try {
+      const basePath = new URL(baseHref, 'https://riverchat.invalid').pathname;
+      return resolveFilexOpenUrl(safeHref, basePath === '/' ? '' : basePath);
+    } catch {
+      return null;
+    }
+  }, [safeHref]);
 
   const {
     file_id = '',
@@ -214,6 +229,18 @@ export const a = memo(function MarkdownAnchor({ href, children }: TAnchorProps) 
     safeHref === ''
   ) {
     return <span>{children}</span>;
+  }
+
+  if (safeHref.startsWith('/files/open') && !filexOpenHref) {
+    return <span>{children}</span>;
+  }
+
+  if (filexOpenHref) {
+    return (
+      <a href={filexOpenHref} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    );
   }
 
   const internalNotebookPath = notebookPath(safeHref);

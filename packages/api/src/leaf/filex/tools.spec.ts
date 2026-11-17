@@ -23,10 +23,11 @@ function setup() {
   } as unknown as FilexActorRequest;
   const entry = {
     path: 'Documents://764/report.txt',
-    name: 'report.txt',
+    basename: 'report.txt',
     type: 'file',
     size: 10,
-    mime: 'text/plain',
+    mime_type: 'text/plain',
+    last_modified: 1794950058380,
   };
   const fetcher = jest.fn(async (url: URL) => {
     if (url.pathname === '/api/auth/me')
@@ -34,12 +35,19 @@ function setup() {
         user: { email: 'employee@leaf.com.my', role: 'viewer' },
         realm: 'hillcrest',
       });
-    if (url.pathname === '/api/ai/root')
-      return Response.json({ confined: true, root: 'Documents://764' });
-    if (url.pathname === '/api/ai/info') return Response.json({ entry });
-    if (url.pathname === '/api/ai/download')
+    if (url.pathname === '/api/files/search')
+      return Response.json({
+        results: [
+          { storage: 'Documents', path: '/764/report.txt', name: 'report.txt', type: 'file' },
+        ],
+        total: 1,
+        truncated: false,
+      });
+    if (url.searchParams.get('action') === 'preview')
       return new Response('abcdefghij', { headers: { 'content-type': 'text/plain' } });
-    return Response.json({ entries: [entry] });
+    if (url.pathname === '/api/files/manager' && url.searchParams.get('action') === 'index')
+      return Response.json({ dirname: 'Documents://764', files: [entry] });
+    throw new Error('UNEXPECTED_PROVIDER_REQUEST');
   });
   const deps: FilexDependencies = {
     getConfig: jest.fn().mockResolvedValue(config),
@@ -79,7 +87,9 @@ it('exposes only the four FileX read tools and resolves the configured project e
       entries: [expect.objectContaining({ path: 'report.txt' })],
     }),
   );
-  expect(JSON.stringify(listing)).not.toContain('company:1');
+  expect(listing.data.entries[0].openUrl).toBe(
+    '/files/open?projectId=764&resourceId=company%3A1&path=report.txt&fileName=report.txt',
+  );
 });
 
 it('searches the native API with the proxy identity, validates confinement and returns relative references', async () => {
@@ -95,7 +105,7 @@ it('searches the native API with the proxy identity, validates confinement and r
       entries: [expect.objectContaining({ path: 'report.txt' })],
     }),
   );
-  const call = t.fetcher.mock.calls.find(([url]) => url.pathname === '/api/ai/search');
+  const call = t.fetcher.mock.calls.find(([url]) => url.pathname === '/api/files/search');
   expect(call?.[0].searchParams.get('q')).toBe('report');
   expect(JSON.stringify(result)).not.toContain('employee@leaf.com.my');
 });
@@ -117,7 +127,7 @@ it('refuses another company instead of reusing the current binding', async () =>
   expect(t.fetcher).not.toHaveBeenCalled();
 });
 
-it('requires the real token ceiling, since AI REST does not use the UI root header', async () => {
+it('rejects a native directory response outside the requested root', async () => {
   const t = setup();
   t.fetcher
     .mockResolvedValueOnce(
@@ -126,14 +136,26 @@ it('requires the real token ceiling, since AI REST does not use the UI root head
         realm: 'hillcrest',
       }),
     )
-    .mockResolvedValueOnce(Response.json({ confined: false, root: '' }));
+    .mockResolvedValueOnce(Response.json({ dirname: 'Documents://315', files: [] }));
   await expect(t.read('list', { groupId: '764', path: '' })).rejects.toThrow();
   expect(t.fetcher).toHaveBeenCalledTimes(2);
 });
 
 it('rejects an upstream cross-company search result without returning it', async () => {
   const t = setup();
-  t.entry.path = 'Documents://315/report.txt';
+  t.fetcher
+    .mockImplementationOnce(async () =>
+      Response.json({ user: { email: 'employee@leaf.com.my' }, realm: 'hillcrest' }),
+    )
+    .mockImplementationOnce(async () =>
+      Response.json({
+        results: [
+          { storage: 'Documents', path: '/315/report.txt', name: 'report.txt', type: 'file' },
+        ],
+        total: 1,
+        truncated: false,
+      }),
+    );
   await expect(t.read('search', { groupId: '764', path: '', query: 'report' })).rejects.toThrow(
     'FILEX_PATH_OUTSIDE_ROOT',
   );
@@ -179,9 +201,8 @@ it('does not put PDF bytes or base64 into a model response when no parser is ins
         user: { email: 'employee@leaf.com.my', role: 'viewer' },
         realm: 'hillcrest',
       });
-    if (url.pathname === '/api/ai/root')
-      return Response.json({ confined: true, root: 'Documents://764' });
-    if (url.pathname === '/api/ai/info') return Response.json({ entry: t.entry });
+    if (url.searchParams.get('action') === 'index')
+      return Response.json({ dirname: 'Documents://764', files: [t.entry] });
     return new Response('%PDF-test', { headers: { 'content-type': 'application/pdf' } });
   });
   const tools = createFilexAssistantTools(t.read, 64000);
@@ -199,7 +220,7 @@ it('uses the injected document parser for non-text formats and returns only the 
   const t = setup();
   const original = t.fetcher.getMockImplementation()!;
   t.fetcher.mockImplementation(async (url) =>
-    url.pathname === '/api/ai/download'
+    url.searchParams.get('action') === 'preview'
       ? new Response('%PDF-test', { headers: { 'content-type': 'application/pdf' } })
       : original(url),
   );
@@ -222,7 +243,7 @@ it('does not expose a PDF body mislabelled as UTF-8 text', async () => {
   const t = setup();
   const original = t.fetcher.getMockImplementation()!;
   t.fetcher.mockImplementation(async (url) =>
-    url.pathname === '/api/ai/download'
+    url.searchParams.get('action') === 'preview'
       ? new Response('%PDF-1.4\nraw ASCII objects', { headers: { 'content-type': 'text/plain' } })
       : original(url),
   );
@@ -256,4 +277,181 @@ it('returns a safe failure for provider exceptions and for oversized tool output
   expect(await large[0].invoke({ groupId: '764' })).toBe(
     '{"success":false,"code":"FILEX_RESULT_TOO_LARGE"}',
   );
+});
+
+it('preserves provider failure rather than returning an empty successful search', async () => {
+  const t = setup();
+  const original = t.fetcher.getMockImplementation()!;
+  t.fetcher.mockImplementation(async (url) =>
+    url.pathname === '/api/files/search'
+      ? new Response('private-error', { status: 403 })
+      : original(url),
+  );
+  const tools = createFilexAssistantTools(t.read, 64000);
+  expect(await tools[1].invoke({ groupId: '764', query: 'report' })).toBe(
+    '{"success":false,"code":"FILEX_READ_FAILED"}',
+  );
+});
+
+it('does not publish stale index hits or links', async () => {
+  const t = setup();
+  const original = t.fetcher.getMockImplementation()!;
+  t.fetcher.mockImplementation(async (url) =>
+    url.searchParams.get('action') === 'index'
+      ? Response.json({ dirname: 'Documents://764', files: [] })
+      : original(url),
+  );
+  await expect(t.read('search', { groupId: '764', query: 'report' })).rejects.toMatchObject({
+    code: 'FILEX_SEARCH_ENTRY_UNAVAILABLE',
+  });
+});
+
+it.each(['duplicate', 'wrong-name', 'nested', 'wrong-directory'])(
+  'rejects invalid native listing: %s',
+  async (mode) => {
+    const t = setup();
+    const original = t.fetcher.getMockImplementation()!;
+    t.fetcher.mockImplementation(async (url) =>
+      url.searchParams.get('action') === 'index'
+        ? Response.json({
+            dirname: mode === 'wrong-directory' ? 'Documents://764/other' : 'Documents://764',
+            files:
+              mode === 'duplicate'
+                ? [t.entry, t.entry]
+                : [
+                    {
+                      ...t.entry,
+                      ...(mode === 'wrong-name' ? { basename: 'wrong.txt' } : {}),
+                      ...(mode === 'nested' ? { path: 'Documents://764/nested/report.txt' } : {}),
+                    },
+                  ],
+          })
+        : original(url),
+    );
+    await expect(t.read('list', { groupId: '764' })).rejects.toThrow();
+  },
+);
+
+it('bounds and orders recent modifications without claiming upload time', async () => {
+  const t = setup();
+  const original = t.fetcher.getMockImplementation()!;
+  t.fetcher.mockImplementation(async (url) =>
+    url.searchParams.get('action') === 'index'
+      ? Response.json({
+          dirname: 'Documents://764',
+          files: [
+            t.entry,
+            {
+              ...t.entry,
+              basename: 'new.txt',
+              path: 'Documents://764/new.txt',
+              last_modified: t.entry.last_modified + 1000,
+            },
+          ],
+        })
+      : original(url),
+  );
+  await expect(
+    t.read('list', { groupId: '764', sort: 'modified_desc', limit: 1 }),
+  ).resolves.toMatchObject({
+    entries: [{ path: 'new.txt' }],
+    total: 2,
+    truncated: true,
+    timestampMeaning: 'last_modified_not_upload_time',
+  });
+});
+
+it('refuses sorting by missing modification timestamps', async () => {
+  const t = setup();
+  const original = t.fetcher.getMockImplementation()!;
+  t.fetcher.mockImplementation(async (url) =>
+    url.searchParams.get('action') === 'index'
+      ? Response.json({
+          dirname: 'Documents://764',
+          files: [{ ...t.entry, last_modified: undefined }],
+        })
+      : original(url),
+  );
+  await expect(t.read('list', { groupId: '764', sort: 'modified_desc' })).rejects.toMatchObject({
+    code: 'FILEX_MODIFIED_TIME_UNAVAILABLE',
+  });
+});
+
+it('limits concurrent parent verification and keeps output order', async () => {
+  const t = setup();
+  t.config.assistantSearchConcurrency = 2;
+  const original = t.fetcher.getMockImplementation()!;
+  let active = 0;
+  let maximum = 0;
+  t.fetcher.mockImplementation(async (url) => {
+    if (url.pathname === '/api/files/search')
+      return Response.json({
+        results: Array.from({ length: 7 }, (_, i) => ({
+          storage: 'Documents',
+          path: `/764/f${i}/report.txt`,
+          name: 'report.txt',
+          type: 'file',
+        })),
+        total: 7,
+        truncated: false,
+      });
+    if (url.searchParams.get('action') !== 'index') return original(url);
+    active++;
+    maximum = Math.max(maximum, active);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    active--;
+    const parent = url.searchParams.get('path')!;
+    return Response.json({
+      dirname: parent,
+      files: [{ ...t.entry, path: `${parent}/report.txt` }],
+    });
+  });
+  await expect(t.read('search', { groupId: '764', query: 'report' })).resolves.toMatchObject({
+    entries: Array.from({ length: 7 }, (_, i) => ({ path: `f${i}/report.txt` })),
+  });
+  expect(maximum).toBe(2);
+  expect(active).toBe(0);
+});
+
+it('does not describe malformed provider responses as invalid user requests', async () => {
+  const t = setup();
+  const original = t.fetcher.getMockImplementation()!;
+  t.fetcher.mockImplementation(async (url) =>
+    url.pathname === '/api/files/search'
+      ? Response.json({ error: 'internal secret' })
+      : original(url),
+  );
+  expect(
+    await createFilexAssistantTools(t.read, 64000)[1].invoke({ groupId: '764', query: 'report' }),
+  ).toBe('{"success":false,"code":"FILEX_PROVIDER_RESPONSE_INVALID"}');
+});
+
+it('returns no search metadata after late membership revocation', async () => {
+  const t = setup();
+  jest.mocked(t.deps.isProjectMember).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  await expect(t.read('search', { groupId: '764', query: 'report' })).rejects.toMatchObject({
+    code: 'FILEX_ACCESS_DENIED',
+  });
+});
+
+it('omits provider identities and signed thumbnails from assistant metadata', async () => {
+  const t = setup();
+  const original = t.fetcher.getMockImplementation()!;
+  t.fetcher.mockImplementation(async (url) =>
+    url.searchParams.get('action') === 'index'
+      ? Response.json({
+          dirname: 'Documents://764',
+          files: [
+            {
+              ...t.entry,
+              owner_name: 'private-person',
+              thumb_url: 'https://private/?token=secret',
+            },
+          ],
+        })
+      : original(url),
+  );
+  const result = JSON.stringify(await t.read('list', { groupId: '764' }));
+  expect(result).not.toContain('private-person');
+  expect(result).not.toContain('secret');
 });

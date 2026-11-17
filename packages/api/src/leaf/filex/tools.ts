@@ -4,18 +4,33 @@ import { tool } from '@librechat/agents/langchain/tools';
 import { isNativelyReadableText } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { FilexActorRequest, FilexDependencies } from '../filex';
-import { createFilexAccess, FilexAccessError, filexRelativePath, readFilexBytes } from '../filex';
+import {
+  createFilexAccess,
+  FilexAccessError,
+  filexRelativePath,
+  filexScopedPath,
+  parseFilexListing,
+  readFilexBytes,
+} from '../filex';
 import { hasControlCharacters, isSafeFilexPath } from './path';
 import { FoundationError } from '../foundation/types';
 
 const path = z.string().refine(isSafeFilexPath, 'A relative path inside the assigned folder');
 const scope = { groupId: z.string().regex(/^[1-9]\d{0,15}$/) };
 const inputs = {
-  list: z.object({ ...scope, path: path.default('') }).strict(),
+  list: z
+    .object({
+      ...scope,
+      path: path.default(''),
+      sort: z.enum(['name', 'modified_desc']).default('name'),
+      limit: z.number().int().min(1).max(100).default(20),
+    })
+    .strict(),
   search: z
     .object({
       ...scope,
       path: path.default(''),
+      limit: z.number().int().min(1).max(100).default(20),
       query: z
         .string()
         .trim()
@@ -40,6 +55,7 @@ export interface FilexReadInput {
   groupId: string;
   path?: string;
   query?: string;
+  sort?: 'name' | 'modified_desc';
   offset?: number;
   limit?: number;
 }
@@ -55,15 +71,17 @@ export interface FilexDocument {
 /** A host document parser returns extracted text; it must not execute document instructions. */
 export type FilexDocumentParser = (document: FilexDocument) => Promise<string>;
 
-const entrySchema = z.object({
-  path: z.string().min(1),
-  name: z.string().min(1),
-  type: z.enum(['file', 'dir']),
-  size: z.number().int().nonnegative().optional(),
-  mime: z.string().optional(),
-  last_modified: z.number().finite().optional(),
-  encrypted: z.boolean().optional(),
-  unavailable: z.boolean().optional(),
+const searchSchema = z.object({
+  results: z.array(
+    z.object({
+      storage: z.string().min(1),
+      path: z.string().min(1),
+      name: z.string().min(1),
+      type: z.enum(['file', 'dir']),
+    }),
+  ),
+  total: z.number().int().nonnegative(),
+  truncated: z.boolean(),
 });
 
 /** Reuses the exact Files authority. getRequest is server-owned, never supplied by the model. */
@@ -88,48 +106,138 @@ export function createFilexAssistantReader(
         );
       };
       const project = { groupId: input.groupId, displayName: resource.displayName };
-      const entry = (value: z.infer<typeof entrySchema>) => {
-        const relative = filexRelativePath(resource.rootPath, value.path);
-        if (relative.split('/').slice(-1)[0] !== value.name) throw new Error('FILEX_ENTRY_INVALID');
-        return { ...value, path: relative };
-      };
-      // FileX must report the authenticated identity's effective root. A request header
-      // cannot establish that ACL boundary, so verify the provider's root on every call.
-      const root = z
-        .object({ confined: z.literal(true), root: z.string() })
-        .parse(await json('/api/ai/root', {}));
-      if (root.root !== resource.rootPath) throw new Error('FILEX_ROOT_MISMATCH');
-      if (operation === 'list' || operation === 'search') {
-        const result = z
-          .object({ entries: z.array(entrySchema), truncated: z.boolean().optional() })
-          .parse(
-            await json(operation === 'list' ? '/api/ai/files' : '/api/ai/search', {
-              path: requestedPath,
-              ...(operation === 'search' ? { q: input.query ?? '' } : {}),
-            }),
-          );
-        const entries = result.entries.map(entry);
-        if (entries.some((item) => requestedPath && !item.path.startsWith(`${requestedPath}/`)))
-          throw new Error('FILEX_ENTRY_INVALID');
+      const listing = async (relative: string) =>
+        parseFilexListing(
+          resource.rootPath,
+          relative,
+          await json('/api/files/manager', {
+            action: 'index',
+            path: filexScopedPath(resource.rootPath, relative),
+          }),
+        );
+      type Entry = Awaited<ReturnType<typeof listing>>[number];
+      const entry = (value: Entry) => ({
+        path: value.path,
+        name: value.basename,
+        type: value.type,
+        ...(value.size === undefined ? {} : { size: value.size }),
+        ...(value.mime_type === undefined ? {} : { mime: value.mime_type }),
+        ...(value.last_modified === undefined ? {} : { last_modified: value.last_modified }),
+        ...(value.encrypted === undefined ? {} : { encrypted: value.encrypted }),
+        ...(value.unavailable === undefined ? {} : { unavailable: value.unavailable }),
+        ...(value.type === 'file'
+          ? {
+              openUrl: `/files/open?${new URLSearchParams({ projectId: input.groupId, resourceId: `${resource.id}:${resource.revision}`, path: value.path, fileName: value.basename })}`,
+            }
+          : {}),
+      });
+      if (operation === 'list') {
+        const listInput = inputs.list.parse(unparsed);
+        const files = await listing(requestedPath);
+        if (
+          listInput.sort === 'modified_desc' &&
+          files.some((file) => file.last_modified === undefined)
+        )
+          throw new FilexAccessError('FILEX_MODIFIED_TIME_UNAVAILABLE', 409);
+        files.sort((a, b) =>
+          listInput.sort === 'modified_desc'
+            ? b.last_modified! - a.last_modified! || a.path.localeCompare(b.path)
+            : a.path.localeCompare(b.path),
+        );
+        const entries = files.slice(0, listInput.limit).map(entry);
         return {
           ...project,
           entries,
           returnedCount: entries.length,
-          ...(result.truncated === undefined ? {} : { truncated: result.truncated }),
-          coverage:
-            operation === 'search' ? 'provider_name_search_results' : 'provider_directory_listing',
+          total: files.length,
+          truncated: entries.length < files.length,
+          coverage: 'provider_directory_listing',
+          timestampMeaning: 'last_modified_not_upload_time',
+          sort: listInput.sort,
         };
       }
-      const info = entry(
-        z.object({ entry: entrySchema }).parse(await json('/api/ai/info', { path: requestedPath }))
-          .entry,
-      );
-      if (info.path !== requestedPath) throw new Error('FILEX_ENTRY_INVALID');
+      if (operation === 'search') {
+        const searchInput = inputs.search.parse(unparsed);
+        const parsed = searchSchema.safeParse(
+          await json('/api/files/search', {
+            q: searchInput.query,
+            scope: 'name',
+            under: filexScopedPath(resource.rootPath, requestedPath),
+          }),
+        );
+        if (!parsed.success) throw new FilexAccessError('FILEX_PROVIDER_RESPONSE_INVALID', 502);
+        const result = parsed.data;
+        const seen = new Set<string>();
+        const hits = result.results.map((hit) => {
+          if (!isSafeFilexPath(hit.path, true)) throw new Error('FILEX_ENTRY_INVALID');
+          const relative = filexRelativePath(
+            resource.rootPath,
+            `${hit.storage}://${hit.path.slice(1)}`,
+          );
+          if (
+            !relative ||
+            (requestedPath && !relative.startsWith(`${requestedPath}/`)) ||
+            relative.split('/').slice(-1)[0] !== hit.name ||
+            seen.has(relative)
+          )
+            throw new Error('FILEX_ENTRY_INVALID');
+          seen.add(relative);
+          return {
+            ...hit,
+            path: relative,
+            parent: relative.includes('/') ? relative.slice(0, relative.lastIndexOf('/')) : '',
+          };
+        });
+        if (result.total < hits.length) throw new Error('FILEX_SEARCH_INVALID');
+        const selected = hits.slice(0, searchInput.limit);
+        // Index hits are references, not an ACL grant. Re-read each selected parent with
+        // the same user identity before publishing its metadata or a clickable link.
+        const parents = [...new Set(selected.map((hit) => hit.parent))];
+        const verified = new Map<string, Entry>();
+        for (let start = 0; start < parents.length; start += config.assistantSearchConcurrency) {
+          const outcomes = await Promise.allSettled(
+            parents.slice(start, start + config.assistantSearchConcurrency).map(async (parent) => {
+              const wanted = new Set(
+                selected.filter((hit) => hit.parent === parent).map((hit) => hit.path),
+              );
+              for (const file of await listing(parent)) {
+                if (wanted.has(file.path)) verified.set(file.path, file);
+              }
+            }),
+          );
+          const failed = outcomes.find((outcome) => outcome.status === 'rejected');
+          if (failed?.status === 'rejected') throw failed.reason;
+        }
+        const entries = selected.map((hit) => {
+          const file = verified.get(hit.path);
+          if (!file || file.type !== hit.type)
+            throw new FilexAccessError('FILEX_SEARCH_ENTRY_UNAVAILABLE', 409);
+          return entry(file);
+        });
+        return {
+          ...project,
+          entries,
+          returnedCount: entries.length,
+          total: result.total,
+          truncated: result.truncated || entries.length < result.total,
+          coverage: 'provider_name_search_results',
+          timestampMeaning: 'last_modified_not_upload_time',
+        };
+      }
+      const parent = requestedPath.includes('/')
+        ? requestedPath.slice(0, requestedPath.lastIndexOf('/'))
+        : '';
+      const file = (await listing(parent)).find((item) => item.path === requestedPath);
+      if (!file) throw new FilexAccessError('FILEX_ENTRY_NOT_FOUND', 404);
+      const info = entry(file);
       if (operation === 'info') return { ...project, entry: info };
       const readInput = inputs.read.parse(unparsed);
       if (info.encrypted || info.unavailable || info.type !== 'file')
         throw new FilexAccessError('FILEX_CONTENT_UNAVAILABLE', 409);
-      const response = await request('/api/ai/download', { path: requestedPath });
+      const response = await request('/api/files/manager', {
+        action: 'preview',
+        path: filexScopedPath(resource.rootPath, requestedPath),
+      });
       if (!response.ok) {
         await response.body?.cancel();
         throw new FilexAccessError('FILEX_READ_FAILED', response.status === 403 ? 403 : 502);
@@ -175,14 +283,14 @@ const definitions = [
     name: 'leaf_filex_list',
     id: 'rc.filex.documents.list',
     description:
-      'List files in the FileX folder configured for this project. Returned paths are relative to that folder. Read-only.',
+      'List files in one authorized project folder. Use sort modified_desc for recent modifications, not upload time; this does not recurse into subfolders. Respect truncated and total. Present returned openUrl as a clickable Markdown link. Read-only.',
   },
   {
     operation: 'search',
     name: 'leaf_filex_search',
     id: 'rc.filex.documents.search',
     description:
-      'Search file names and tags in the authorized company folder. This is not document-content search; results reflect the provider index, not guaranteed full coverage. Read-only.',
+      'Search file names in the authorized project subtree. This is not document-content search; results reflect the provider index, not guaranteed full coverage. Present returned openUrl as a clickable Markdown link. Read-only.',
   },
   {
     operation: 'info',
@@ -208,7 +316,7 @@ export const filexReadCapabilities: ReadonlyArray<{
   id: item.id,
   tool: item.name,
   operation: item.operation,
-  source: 'filex:v0.59.0:/api/ai',
+  source: 'filex:v0.59.0:/api/files/manager,/api/files/search',
 }));
 
 export function createFilexAssistantTools(
