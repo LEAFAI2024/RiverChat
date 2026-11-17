@@ -2536,10 +2536,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           photoSendEnabled: async () => (await whatsAppActions.settings()).photoSendEnabled,
           markRun: whatsAppActions.markRun,
           assertRunReady: whatsAppActions.assertRunReady,
-          assessMessage: async (input, signal) => {
-            const assess = res.locals.leafWhatsAppMessageAssessor;
-            return typeof assess === 'function' ? assess(input, signal) : undefined;
-          },
           authorize,
           assertCapability: assertWhatsAppCapability,
           resolveOutboundLink: createAuthorizedWhatsAppConversationLinkResolver(actionLineReadPort),
