@@ -1,4 +1,8 @@
-import { createSocialGenerationReader, readSocialModelResult } from './socialResult';
+import {
+  createSocialGenerationReader,
+  createSocialGenerationTenantAuthorizer,
+  readSocialModelResult,
+} from './socialResult';
 
 const identity = {
   tenantId: 't',
@@ -27,6 +31,10 @@ const message = {
   text: 'actual reply',
 };
 const deps = () => ({
+  authorizeGenerationTenant: jest.fn(
+    async (_identity: typeof identity, tenantId: string | undefined) =>
+      tenantId === identity.tenantId,
+  ),
   readAdmission: jest.fn().mockResolvedValue(admission),
   readGeneration: jest.fn().mockResolvedValue(generation),
   readMessage: jest.fn().mockResolvedValue(message),
@@ -153,4 +161,42 @@ it('does not return incomplete legacy reasoning', async () => {
   const d = deps();
   d.readMessage.mockResolvedValue({ ...message, text: ':::thinking secret' });
   expect(await readSocialModelResult(d, identity)).toEqual({ status: 'unknown' });
+});
+
+it('verifies generation tenant against authoritative native scope, including local users', async () => {
+  const readPrincipal = jest.fn(async () => ({ id: 'u' }));
+  const resolveScope = jest.fn(async () => ({ kind: 'absent' as const }));
+  const authorize = createSocialGenerationTenantAuthorizer({ readPrincipal, resolveScope });
+  const d = deps();
+  d.authorizeGenerationTenant = authorize as typeof d.authorizeGenerationTenant;
+  d.readGeneration.mockResolvedValue({ ...generation, tenantId: undefined });
+  expect(await readSocialModelResult(d, identity)).toMatchObject({ status: 'complete' });
+  d.readGeneration.mockResolvedValue({ ...generation, tenantId: 'other' });
+  expect(await readSocialModelResult(d, identity)).toEqual({ status: 'unknown' });
+});
+
+it('rejects a generation in a different native tenant or with a missing owner', async () => {
+  const readPrincipal = jest.fn(async () => ({ id: 'u', tenantId: 'identity' }));
+  const resolveScope = jest.fn(async () => ({ kind: 'tenant' as const, tenantId: 'native' }));
+  const authorize = createSocialGenerationTenantAuthorizer({ readPrincipal, resolveScope });
+  expect(await authorize(identity, 'native')).toBe(true);
+  expect(await authorize(identity, 'other')).toBe(false);
+  expect(await authorize(identity, undefined)).toBe(false);
+  readPrincipal.mockResolvedValueOnce({ id: 'other', tenantId: 'identity' });
+  expect(await authorize(identity, 'native')).toBe(false);
+});
+
+it('fails closed if native authority cannot resolve the owner', async () => {
+  const authorize = createSocialGenerationTenantAuthorizer({
+    readPrincipal: async () => null,
+    resolveScope: async () => ({ kind: 'absent' }),
+  });
+  expect(await authorize(identity, undefined)).toBe(false);
+  const unavailable = createSocialGenerationTenantAuthorizer({
+    readPrincipal: async () => ({ id: 'u' }),
+    resolveScope: async () => {
+      throw new Error('authority unavailable');
+    },
+  });
+  await expect(unavailable(identity, undefined)).rejects.toThrow('authority unavailable');
 });

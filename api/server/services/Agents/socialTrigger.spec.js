@@ -1,4 +1,7 @@
-const { createSocialNativeMessageReader } = require('./socialTrigger');
+const {
+  createSocialNativeMessageReader,
+  createSocialModelResultReader,
+} = require('./socialTrigger');
 
 const identity = { userId: 'user-a', tenantId: 'business-a' };
 
@@ -61,4 +64,16 @@ it('returns a matching tenant message and denies missing or changed owner identi
   await expect(d.read({ user: 'user-a', messageId: 'm', identity })).rejects.toThrow(
     'USER_ERASURE_IDENTITY_CHANGED',
   );
+});
+
+it('requires generation scope authorization before creating the result reader', () => {
+  expect(() =>
+    createSocialModelResultReader({
+      createGenerationReader: () => {},
+      readModelResult: () => {},
+      getAdmission: () => {},
+      getGenerationJob: () => {},
+      getMessage: () => {},
+    }),
+  ).toThrow('SOCIAL_MODEL_RESULT_READER_UNAVAILABLE');
 });

@@ -38,6 +38,7 @@ function createSocialModelResultReader({
   readModelResult,
   getAdmission,
   getGenerationJob,
+  authorizeGenerationTenant,
   getMessage,
 }) {
   if (
@@ -45,6 +46,7 @@ function createSocialModelResultReader({
     typeof readModelResult !== 'function' ||
     typeof getAdmission !== 'function' ||
     typeof getGenerationJob !== 'function' ||
+    typeof authorizeGenerationTenant !== 'function' ||
     typeof getMessage !== 'function'
   ) {
     throw new Error('SOCIAL_MODEL_RESULT_READER_UNAVAILABLE');
@@ -54,6 +56,7 @@ function createSocialModelResultReader({
     readModelResult(
       {
         readAdmission: getAdmission,
+        authorizeGenerationTenant,
         readGeneration,
         readMessage: async (userId, messageId) => {
           const message = await getMessage({ user: userId, messageId, identity });

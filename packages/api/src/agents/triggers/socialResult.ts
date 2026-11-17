@@ -10,6 +10,10 @@ export interface SocialResultIdentity {
 }
 
 export interface SocialResultDependencies {
+  authorizeGenerationTenant: (
+    identity: SocialResultIdentity,
+    tenantId: string | undefined,
+  ) => Promise<boolean>;
   readAdmission: (identity: SocialResultIdentity) => Promise<{
     conversationId: string;
     streamId: string;
@@ -50,6 +54,27 @@ export type SocialModelResult =
       conversationId: string;
       completedAt?: number;
     };
+
+/** Resolve the generation's native namespace from current server-side user authority. */
+export function createSocialGenerationTenantAuthorizer(deps: {
+  readPrincipal: (userId: string) => Promise<{ id: string; tenantId?: string } | null>;
+  resolveScope: (
+    userId: string,
+    tenantId?: string,
+  ) => Promise<{ kind: 'absent' } | { kind: 'tenant'; tenantId: string }>;
+}) {
+  return async (
+    identity: SocialResultIdentity,
+    generationTenantId: string | undefined,
+  ): Promise<boolean> => {
+    const principal = await deps.readPrincipal(identity.userId);
+    if (!principal || principal.id !== identity.userId) return false;
+    const scope = await deps.resolveScope(identity.userId, principal.tenantId);
+    return scope.kind === 'absent'
+      ? generationTenantId === undefined
+      : generationTenantId === scope.tenantId;
+  };
+}
 
 /** Adapt the actual generation facade without treating job admission as completion. */
 export function createSocialGenerationReader(
@@ -118,11 +143,12 @@ export async function readSocialModelResult(
   if (
     !generation ||
     generation.userId !== identity.userId ||
-    generation.tenantId !== identity.tenantId ||
     generation.agentId !== identity.agentId ||
     generation.conversationId !== admission.conversationId ||
     generation.createdAt !== admission.generationCreatedAt
   )
+    return { status: 'unknown' };
+  if (!(await deps.authorizeGenerationTenant(identity, generation.tenantId)))
     return { status: 'unknown' };
   if (
     generation.status === 'running' ||

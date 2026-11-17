@@ -17,7 +17,11 @@ const {
   createSocialModelResultReader,
   createSocialNativeMessageReader,
 } = require('./socialTrigger');
-const { createSocialGenerationReader, readSocialModelResult } = require('@librechat/api');
+const {
+  createSocialGenerationReader,
+  createSocialGenerationTenantAuthorizer,
+  readSocialModelResult,
+} = require('@librechat/api');
 const {
   runAsSystem,
   tenantStorage,
@@ -37,6 +41,10 @@ const getSocialModelResult = createSocialModelResultReader({
       ),
     ),
   getGenerationJob: (streamId) => GenerationJobManager.getJob(streamId),
+  authorizeGenerationTenant: createSocialGenerationTenantAuthorizer({
+    readPrincipal: readNativePrincipal,
+    resolveScope: resolveNativeScope,
+  }),
   getMessage: createSocialNativeMessageReader({
     readPrincipal: readNativePrincipal,
     resolveScope: resolveNativeScope,
