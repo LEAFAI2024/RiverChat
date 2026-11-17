@@ -2528,6 +2528,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           sources,
           readPhoto,
           execution: whatsAppActions.execution,
+          scoreCrs: async (input, signal) => {
+            const scorer = res.locals.leafWhatsAppCrsScorer;
+            if (typeof scorer !== 'function') return undefined;
+            return scorer(input, signal);
+          },
           photoSendEnabled: async () => (await whatsAppActions.settings()).photoSendEnabled,
           markRun: whatsAppActions.markRun,
           assertRunReady: whatsAppActions.assertRunReady,
@@ -2543,7 +2548,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           send: async (input, clientRequestId, audit, assertReady, photo, photoReplayEvidence) => {
             if (!('text' in input)) throw new FoundationError('WHATSAPP_ACTION_INPUT_INVALID');
             const actor = await authorize('send', input.groupId);
-            return whatsapp.sendAssistantLineAction({
+            return whatsapp.sendAssignedCompanyLineAction({
               actor,
               groupId: input.groupId,
               accountId: input.accountId,

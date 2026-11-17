@@ -10,12 +10,15 @@ import type {
   WhatsAppActionOperation,
   WhatsAppActionPort,
 } from '../leaf/whatsapp/action-tools';
-import type { WhatsAppPreparedAction, WhatsAppExecutionIdentity } from './execution';
+import type {
+  WhatsAppPreparedAction,
+  WhatsAppExecutionIdentity,
+  WhatsAppCrsScorer,
+} from './execution';
 import type { CapabilityResolutionContext } from '../leaf/capabilities/catalog';
 import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
 import type { AuthContext } from '../leaf/foundation/types';
-import type { WhatsAppMessageAssessor } from './execution';
 import type { ActionInstructionSource } from './events';
 import {
   bindActionApprovalCallbacks,
@@ -60,6 +63,7 @@ export interface WhatsAppActionRequestDependencies {
   /** Absent only for a genuinely unscoped verified request identity. */
   generationTenantId?: string;
   execution: WhatsAppActionExecution;
+  scoreCrs?: WhatsAppCrsScorer;
   sources: OwnedNativeUserInstructionReader;
   readPhoto?: (
     input: WhatsAppActionPhotoInput,
@@ -76,7 +80,6 @@ export interface WhatsAppActionRequestDependencies {
   markRun: (identity: WhatsAppExecutionIdentity) => Promise<void>;
   /** Redis/native generation check only; called while the sender owns its SQL client. */
   assertRunReady: (identity: WhatsAppExecutionIdentity) => Promise<void>;
-  assessMessage?: WhatsAppMessageAssessor;
   read: (
     operation: Exclude<WhatsAppActionOperation, 'send'>,
     input: WhatsAppActionInput,
@@ -315,7 +318,7 @@ export function bindWhatsAppActionRequest(
         source,
         { ...input },
         photo?.evidence,
-        options.assessMessage ? { assess: options.assessMessage, signal } : undefined,
+        options.scoreCrs ? { score: options.scoreCrs, signal } : undefined,
       ));
     if (approved && Boolean(approved.photoEvidence) !== Boolean(photo))
       throw new FoundationError('WHATSAPP_ACTION_PHOTO_EVIDENCE_INVALID');

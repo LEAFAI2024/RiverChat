@@ -33,6 +33,7 @@ import type { GenericTool, LCToolRegistry, ToolMap, LCTool } from '@librechat/ag
 import type { AppConfig, IMongoFile, FileOwnerScope } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, Response as ServerResponse } from 'express';
+import type { ClientOptions } from '@librechat/agents';
 import type {
   TFileUpdate,
   ProvisionState,
@@ -141,7 +142,7 @@ import { extractAgentContent, extractSkillContent } from '../protection/adapters
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { createWorkspaceTools, masterWorkspaceInstructions } from '../workspace/tools';
-import { createOutboundMessageAssessor } from '../actionGovernance/messageRisk';
+import { createWhatsAppCrsScorer } from '../actionGovernance/whatsappCrsScoring';
 import { requireRequestCapabilityScope } from '../leaf/capabilities/request';
 import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
@@ -2613,16 +2614,25 @@ export async function initializeAgent(
     if (typeof res.locals?.leafWhatsAppActionPort === 'function') {
       if (appConfig?.endpoints?.agents?.toolApproval?.enabled !== true)
         throw new Error('WHATSAPP_ACTION_APPROVAL_RUNTIME_REQUIRED');
-      const assess = createOutboundMessageAssessor({
-        channel: 'WhatsApp message',
-        invalidResponse: 'WHATSAPP_CRS_RESPONSE_INVALID',
-        invoke: (messages, signal) =>
-          initializeModel({
-            provider: agent.provider,
-            clientOptions: privateEmailRiskModelOptions(options.llmConfig),
-          }).invoke(messages, { signal }),
+      const scoringOptions: Record<string, unknown> = { ...llmConfig, streaming: false };
+      delete scoringOptions.tools;
+      delete scoringOptions.functions;
+      delete scoringOptions.tool_choice;
+      if (scoringOptions.modelKwargs && typeof scoringOptions.modelKwargs === 'object') {
+        const modelKwargs = { ...(scoringOptions.modelKwargs as Record<string, unknown>) };
+        delete modelKwargs.plugins;
+        if (Object.keys(modelKwargs).length > 0) scoringOptions.modelKwargs = modelKwargs;
+        else delete scoringOptions.modelKwargs;
+      }
+      const crsModel = initializeModel({
+        provider: agent.provider as Providers,
+        clientOptions: scoringOptions as ClientOptions,
       });
-      res.locals.leafWhatsAppMessageAssessor = async (
+      const scoreWhatsAppCrs = createWhatsAppCrsScorer({
+        invalidResponse: 'WHATSAPP_CRS_RESPONSE_INVALID',
+        invoke: (messages, signal) => crsModel.invoke(messages, { signal }),
+      });
+      res.locals.leafWhatsAppCrsScorer = async (
         input: Readonly<Record<string, unknown>>,
         signal?: AbortSignal,
       ) => {
@@ -2630,7 +2640,7 @@ export async function initializeAgent(
         if (typeof input.text !== 'string' || typeof input.chatId !== 'string')
           throw new Error('WHATSAPP_CRS_INPUT_INVALID');
         const recipientType = input.chatId.endsWith('@g.us') ? 'group' : 'one existing chat';
-        return assess({ text: input.text, recipientType }, input.text, false, signal);
+        return scoreWhatsAppCrs({ text: input.text, recipientType }, signal);
       };
       workTools.push(
         ...createWhatsAppActionTools(

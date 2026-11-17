@@ -1,5 +1,6 @@
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { InteractionHost } from '~/components/InteractionHost';
 import { formatDisplayDateTime } from '~/utils/date';
 import WhatsAppReceipt from '../Receipt';
 
@@ -160,7 +161,7 @@ test('excludes successful query payloads from the receipt instead of showing JSO
       })}
     />,
   );
-  expect(screen.getByText('com_ui_whatsapp_read_complete')).toBeVisible();
+  expect(screen.queryByText('com_ui_whatsapp_read_complete')).not.toBeInTheDocument();
   expect(screen.queryByText(/synthetic-account/)).not.toBeInTheDocument();
   expect(screen.queryByText('com_ui_whatsapp_send_accepted')).not.toBeInTheDocument();
 });
@@ -257,4 +258,73 @@ test('provider acceptance remains visible if a later projection still marks the 
   );
   expect(screen.getByText('com_ui_whatsapp_send_accepted')).toBeVisible();
   expect(screen.queryByText('com_ui_whatsapp_working')).not.toBeInTheDocument();
+});
+
+test('sent WhatsApp history opens the exact approved draft with concise CRS status', () => {
+  mockUseActualTranslations = true;
+  render(
+    <MemoryRouter>
+      <InteractionHost>
+        <WhatsAppReceipt
+          toolCallId="call-1"
+          args={{ accountId: 'account-1', chatId: '60123456789@s.whatsapp.net', text: 'Draft' }}
+          output={JSON.stringify({
+            status: 'sent',
+            approvalStatus: 'approved',
+            contentOrigin: 'human_edited_ai_draft',
+            actionId: 'action-1',
+            accountId: 'account-1',
+            chatId: '60123456789@s.whatsapp.net',
+            finalText: 'Exact edited final wording',
+            outbound: {
+              status: 'sent',
+              scoreAvailability: 'available',
+              thresholdAvailability: 'available',
+              linkAvailability: 'available',
+              assessment: {
+                decision: 'auto_execute',
+                reasonCode: 'CRS_BELOW_THRESHOLD',
+                score: 1,
+                threshold: 16,
+              },
+              sentLink: '/c/account-1/chat-1',
+            },
+          })}
+        />
+      </InteractionHost>
+    </MemoryRouter>,
+  );
+
+  expect(screen.getByRole('link', { name: 'Open WhatsApp conversation' })).toHaveAttribute(
+    'href',
+    '/c/account-1/chat-1',
+  );
+  expect(screen.getByText('CRS assessment')).toBeVisible();
+  expect(screen.getByText('Score: 1')).toBeVisible();
+  expect(screen.getByText('Human review threshold: 16')).toBeVisible();
+
+  fireEvent.click(screen.getByRole('button', { name: 'View WhatsApp draft' }));
+  const panel = screen.getByRole('dialog', { name: 'WhatsApp draft' });
+  expect(panel).toBeVisible();
+  expect(panel).toHaveTextContent('Exact edited final wording');
+  expect(panel).not.toHaveTextContent('Draft');
+});
+
+test('does not offer a sent draft when the original call identity differs', () => {
+  render(
+    <WhatsAppReceipt
+      args={{ accountId: 'other-account', chatId: '60123456789@s.whatsapp.net', text: 'Draft' }}
+      output={JSON.stringify({
+        status: 'sent',
+        approvalStatus: 'approved',
+        contentOrigin: 'ai_draft',
+        accountId: 'account-1',
+        chatId: '60123456789@s.whatsapp.net',
+        finalText: 'Exact sent wording',
+      })}
+    />,
+  );
+  expect(
+    screen.queryByRole('button', { name: 'com_ui_whatsapp_view_draft' }),
+  ).not.toBeInTheDocument();
 });

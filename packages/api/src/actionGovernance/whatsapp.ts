@@ -104,7 +104,7 @@ export function createWhatsAppActionGovernance(options: {
       }
     },
     lockReviewMode: (client, scope) => readWhatsAppReviewMode(client, scope, true),
-    // V1.0 explicitly leaves some rating definitions incomplete. No invented runtime grades.
+    // An absent request scorer stays unscorable; never invent factor values.
     score: options.dependencies.assessWhatsAppAction ?? (async () => undefined),
     reportReviewDiagnostic: (reason) =>
       options.reportFailure(`WHATSAPP_ACTION_REVIEW_CHANGED_${reason.toUpperCase()}`),

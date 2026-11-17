@@ -56,7 +56,7 @@ function ComplexInput({ data }: { data: Record<string, unknown> }) {
       {Object.entries(data).map(([key, value]) => (
         <div key={key} className="flex items-baseline gap-1.5">
           <span className="text-text-secondary font-medium">{key}</span>
-          <span className="bg-surface-tertiary text-text-primary max-w-[18.75rem] overflow-hidden truncate rounded px-1.5 py-0.5 font-mono">
+          <span className="bg-surface-tertiary text-text-primary max-w-[18.75rem] truncate overflow-hidden rounded px-1.5 py-0.5 font-mono">
             {formatParamValue(value)}
           </span>
         </div>
@@ -80,13 +80,13 @@ function InputRenderer({ input }: { input: string }) {
     }
     // Valid JSON but not a plain object (array, string, number, boolean) — render formatted
     return (
-      <pre className="text-text-primary whitespace-pre-wrap text-xs">
+      <pre className="text-text-primary text-xs whitespace-pre-wrap">
         {typeof parsed === 'string' ? parsed : JSON.stringify(parsed, null, 2)}
       </pre>
     );
   } catch {
     // Not JSON — render as plain text
-    return <pre className="text-text-primary whitespace-pre-wrap text-xs">{input}</pre>;
+    return <pre className="text-text-primary text-xs whitespace-pre-wrap">{input}</pre>;
   }
 }
 
@@ -108,7 +108,7 @@ export default function ToolCallInfo({
   const hasParams = useMemo(() => hasToolParams(input), [input]);
 
   if (nativeTool && toolName === 'leaf_company_whatsapp_send') {
-    return <WhatsAppReceipt output={output} />;
+    return <WhatsAppReceipt output={output} args={input} />;
   }
   if (
     nativeTool &&
@@ -133,7 +133,7 @@ export default function ToolCallInfo({
             type="button"
             className={cn(
               'text-text-secondary inline-flex items-center gap-1 text-xs',
-              'focus-visible:ring-focus-subtle focus-visible:outline-hidden focus-visible:ring-2',
+              'focus-visible:ring-focus-subtle focus-visible:ring-2 focus-visible:outline-hidden',
             )}
             onClick={() => setShowParams((prev) => !prev)}
             aria-expanded={showParams}

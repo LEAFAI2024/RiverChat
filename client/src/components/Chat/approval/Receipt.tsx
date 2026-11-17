@@ -52,17 +52,21 @@ export default function WhatsAppReceipt({
   const [snapshotOpen, setSnapshotOpen] = useState(false);
   const result = receiptRecord(output);
   const draft = whatsappDraft('leaf_company_whatsapp_send', args);
+  const editedDraft = result?.contentOrigin === 'human_edited_ai_draft';
+  const finalText = typeof result?.finalText === 'string' ? result.finalText : undefined;
   const canShowDraft =
     !readOnly &&
     result?.status === 'sent' &&
     result.approvalStatus === 'approved' &&
-    result.contentOrigin === 'ai_draft' &&
+    (result.contentOrigin === 'ai_draft' || editedDraft) &&
     typeof result.actionId === 'string' &&
     typeof toolCallId === 'string' &&
     draft != null &&
     result.accountId === draft.accountId &&
     result.chatId === draft.chatId &&
-    result.finalText === draft.text;
+    typeof finalText === 'string' &&
+    finalText.trim().length > 0 &&
+    (editedDraft || finalText === draft.text);
   const outbound = parseWhatsAppOutboundResult(result?.outbound);
   const uncertainSend =
     result?.code === 'WHATSAPP_SEND_UNCERTAIN' ||
@@ -113,6 +117,7 @@ export default function WhatsAppReceipt({
           actionId={result.actionId as string}
           toolCallId={toolCallId as string}
           args={args}
+          text={finalText as string}
           onClose={() => setSnapshotOpen(false)}
         />
       )}

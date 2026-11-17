@@ -25,12 +25,14 @@ export function WhatsAppDraftSnapshot({
   actionId,
   toolCallId,
   args,
+  text,
   description,
   onClose,
 }: {
   actionId: string;
   toolCallId: string;
   args: string | Record<string, unknown> | undefined;
+  text: string;
   description?: string;
   onClose: () => void;
 }) {
@@ -48,7 +50,7 @@ export function WhatsAppDraftSnapshot({
       <div className="space-y-3">
         {presentation && <WhatsAppCrsStatus presentation={presentation} />}
         {draft ? (
-          <p className="text-text-primary text-sm break-words whitespace-pre-wrap">{draft.text}</p>
+          <p className="text-text-primary text-sm break-words whitespace-pre-wrap">{text}</p>
         ) : (
           <p role="alert">{localize('com_ui_whatsapp_draft_unavailable')}</p>
         )}

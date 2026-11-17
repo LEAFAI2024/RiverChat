@@ -35,6 +35,18 @@ const photoEvidence = {
   byteLength: 15,
   sha256: '6f252e1d85c9df6308cbb574aa764fcb8d35d477e9cca0adfa6257617f1fffd7',
 };
+const lowRiskFactors = {
+  risk: 1,
+  urgency: 0,
+  importance: 1,
+  sensitivity: 0,
+  financialLevel: 0,
+  exposure: 1,
+  contact: 1,
+  amount: 'A0' as const,
+  delayImpact: 0,
+  legalReputation: 0,
+};
 function setup() {
   const events = new Map<string, ActionLogItem>();
   const policy = actionPolicySchema.parse({
@@ -67,7 +79,7 @@ function setup() {
     },
     policies: { getActionPoliciesForScopes: jest.fn(async () => [policy]) },
     score: jest.fn(async () => undefined),
-    reviewMode: async () => 'risk_policy',
+    reviewMode: jest.fn(async () => 'risk_policy' as const),
     lockReviewMode: jest.fn(async () => 'risk_policy' as 'risk_policy' | 'manual_review'),
     reportReviewDiagnostic: jest.fn(),
     now: () => '2026-10-25T00:01:00.000Z',
@@ -129,7 +141,9 @@ it('blocks a changed policy from reusing the same reviewed tool call', async () 
   await expect(execution.prepare(identity, source, input)).rejects.toMatchObject({
     code: 'WHATSAPP_ACTION_REVIEW_CHANGED',
   });
-  expect(dependencies.reportReviewDiagnostic).toHaveBeenCalledWith('prepared_plan_changed');
+  expect(dependencies.reportReviewDiagnostic).toHaveBeenCalledWith(
+    'durable_plan_arguments_changed',
+  );
 });
 
 it('keeps the manual review dispatch fence and records a content-free diagnostic reason', async () => {
@@ -147,6 +161,53 @@ it('keeps the manual review dispatch fence and records a content-free diagnostic
     }),
   ).rejects.toMatchObject({ code: 'WHATSAPP_ACTION_REVIEW_CHANGED' });
   expect(dependencies.reportReviewDiagnostic).toHaveBeenCalledWith('review_mode_fenced');
+});
+it('reuses the durable plan without rescoring an identical tool call', async () => {
+  const { execution } = setup();
+  const scoreCrs = jest.fn(async () => ({ factors: lowRiskFactors }));
+  const first = await execution.prepare(identity, source, input, undefined, { score: scoreCrs });
+  const replay = await execution.prepare(identity, source, input, undefined, { score: scoreCrs });
+
+  expect(replay.event).toEqual(first.event);
+  expect(scoreCrs).toHaveBeenCalledTimes(1);
+});
+it('keeps a draft for human review when CRS scoring fails', async () => {
+  const { execution } = setup();
+  const scoreCrs = jest.fn(async () => {
+    throw new Error('provider unavailable');
+  });
+
+  const plan = await execution.prepare(identity, source, input, undefined, { score: scoreCrs });
+
+  expect(plan.event).toMatchObject({ status: 'awaiting_approval', approvalStatus: 'awaiting' });
+  expect(plan.assessment).toMatchObject({
+    decision: 'unscorable',
+    reasonCode: 'CRS_SCORE_UNAVAILABLE',
+  });
+  expect(plan.input.text).toBe(input.text);
+});
+it('requires human review when the saved account preference is manual review', async () => {
+  const { dependencies, execution } = setup();
+  const policies = await dependencies.policies.getActionPoliciesForScopes({
+    tenantId: source.tenantId,
+    scopes: [{ scopeType: 'project', scopeId: source.projectId }],
+  });
+  jest
+    .mocked(dependencies.policies.getActionPoliciesForScopes)
+    .mockResolvedValue(
+      policies.map((savedPolicy) => ({ ...savedPolicy, automaticExecutionEnabled: true })),
+    );
+  jest.mocked(dependencies.reviewMode).mockResolvedValue('manual_review');
+
+  const plan = await execution.prepare(identity, source, input, undefined, {
+    score: async () => ({ factors: lowRiskFactors }),
+  });
+
+  expect(plan.assessment).toMatchObject({
+    decision: 'requires_approval',
+    reasonCode: 'CRS_USER_REVIEW_SELECTED',
+  });
+  expect(plan.event.approvalStatus).toBe('awaiting');
 });
 it('persists and restores exact server photo evidence with the action plan', async () => {
   const { execution } = setup();
