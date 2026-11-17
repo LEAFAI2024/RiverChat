@@ -40,7 +40,6 @@ jest.mock('~/server/middleware', () => ({ requireJwtAuth: jest.fn() }));
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/leaf', () => ({
   resolveFilexPrincipal: jest.fn(),
-  readRoleForRequest: jest.fn(),
   authorizeFilexRole: mockAuthorizeFilexRole,
   isFilexProjectEnabled: mockIsFilexProjectEnabled,
   isFilexProjectMember: mockIsProjectMember,

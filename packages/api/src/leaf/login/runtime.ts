@@ -1345,7 +1345,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       resolvePrincipal: resolveFilexPrincipal,
       authorizeFilexRole,
       isFilexProjectEnabled,
-      getRoleByName: readRoleForRequest,
       isProjectMember: isFilexProjectMember,
       // The login boundary reports a stable, sanitized failure code for this background task.
       logError: () => undefined,
@@ -2319,7 +2318,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             dependencies: {
               getConfig,
               resolvePrincipal: resolveFilexPrincipal,
-              getRoleByName: readRoleForRequest,
               authorizeFilexRole,
               isFilexProjectEnabled,
               isProjectMember: isFilexProjectMember,

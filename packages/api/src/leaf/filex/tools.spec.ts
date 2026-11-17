@@ -1,4 +1,4 @@
-import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { configSchema } from 'librechat-data-provider';
 import type { FilexActorRequest, FilexDependencies } from '../filex';
 import { createFilexAssistantReader, createFilexAssistantTools } from './tools';
 
@@ -47,11 +47,6 @@ function setup() {
       tenantId: 'tenant',
       riverUserId: 'employee',
       email: 'employee@leaf.com.my',
-    }),
-    getRoleByName: jest.fn().mockResolvedValue({
-      permissions: {
-        [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.READ]: true, [Permissions.USE]: true },
-      },
     }),
     authorizeFilexRole: jest.fn().mockResolvedValue(true),
     isFilexProjectEnabled: jest.fn().mockResolvedValue(true),

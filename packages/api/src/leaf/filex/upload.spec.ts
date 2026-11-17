@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { createHash } from 'node:crypto';
-import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { configSchema } from 'librechat-data-provider';
 import { createFilexUploadHandlers } from './upload';
 
 function urlOf(input: Parameters<typeof fetch>[0]): URL {
@@ -81,11 +81,6 @@ function setup(
       email: 'employee@leaf.com.my',
     }),
     getConfig: async () => config,
-    getRoleByName: async () => ({
-      permissions: {
-        [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.USE]: true, [Permissions.READ]: true },
-      },
-    }),
     authorizeFilexRole: async () => authorizeRole,
     isFilexProjectEnabled: async () => projectEnabled,
     isProjectMember: membership,

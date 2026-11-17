@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Agent } from 'undici';
-import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { configSchema } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import { hasControlCharacters, isSafeFilexPath } from './filex/path';
 import { createSSRFSafeUndiciConnect } from '~/auth/agent';
@@ -28,12 +28,6 @@ export interface FilexDependencies {
     groupId: string,
     configured: boolean,
   ) => Promise<boolean>;
-  getRoleByName: (
-    req: FilexActorRequest,
-    role: string,
-  ) => Promise<{
-    permissions?: Partial<Record<PermissionTypes, Partial<Record<Permissions, boolean>>>>;
-  } | null>;
   isProjectMember: (
     req: FilexActorRequest,
     tenantId: string,

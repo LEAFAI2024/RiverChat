@@ -22,7 +22,6 @@ const filexDependencies = {
   getConfig: async () =>
     configSchema.shape.filex.parse((await getAppConfig({ baseOnly: true })).config?.filex),
   resolvePrincipal: leaf.resolveFilexPrincipal,
-  getRoleByName: (request, name) => leaf.readRoleForRequest(request, name),
   authorizeFilexRole: leaf.authorizeFilexRole,
   isFilexProjectEnabled: leaf.isFilexProjectEnabled,
   isProjectMember: leaf.isFilexProjectMember,

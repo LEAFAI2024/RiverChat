@@ -1,4 +1,4 @@
-import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { configSchema } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import {
   canOpenOnlyOfficeFilex,
@@ -58,11 +58,6 @@ function setup() {
       email: 'actor@leaf.com.my',
     }),
     getConfig: jest.fn().mockResolvedValue(config),
-    getRoleByName: jest.fn().mockResolvedValue({
-      permissions: {
-        [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.USE]: true, [Permissions.READ]: true },
-      },
-    }),
     authorizeFilexRole: jest.fn().mockResolvedValue(true),
     isFilexProjectEnabled: jest.fn().mockResolvedValue(true),
     isProjectMember: jest.fn().mockResolvedValue(true),

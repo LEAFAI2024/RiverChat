@@ -23,9 +23,6 @@ function setup() {
   });
   const dependencies: FilexDependencies = {
     getConfig: jest.fn().mockResolvedValue(config),
-    getRoleByName: jest
-      .fn()
-      .mockResolvedValue({ permissions: { NEXTCLOUD_FILES: { USE: true, READ: true } } }),
     authorizeFilexRole: jest.fn().mockResolvedValue(true),
     isFilexProjectEnabled: jest.fn().mockResolvedValue(true),
     isProjectMember: jest.fn().mockResolvedValue(true),

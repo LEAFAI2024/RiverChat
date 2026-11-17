@@ -1,4 +1,4 @@
-import { configSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { configSchema } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import { createFilexNativeHandlers } from './native';
 
@@ -55,11 +55,6 @@ function setup(
       email: 'employee@leaf.com.my',
     }),
     getConfig: async () => config,
-    getRoleByName: async () => ({
-      permissions: {
-        [PermissionTypes.NEXTCLOUD_FILES]: { [Permissions.READ]: true, [Permissions.USE]: true },
-      },
-    }),
     authorizeFilexRole: jest.fn().mockResolvedValue(true),
     isFilexProjectEnabled: jest.fn().mockResolvedValue(true),
     isProjectMember: membership,
