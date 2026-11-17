@@ -12,6 +12,7 @@ import type {
 import type {
   LeafPersonalContactsAuthorize,
   LeafPersonalContactsOwner,
+  PersonalContactSourceImageData,
 } from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type { PoolClient } from 'pg';
@@ -158,15 +159,35 @@ export class PersonalContactsService {
     input: PersonalContactCreateInput,
     authorize: LeafPersonalContactsAuthorize,
     assistantOperationKey?: string,
+    sourceImage?: PersonalContactSourceImageData,
   ): Promise<PersonalContact> {
     const parsed = createSchema.safeParse(input);
     if (!parsed.success) throw new FoundationError('CONTACTS_PERSONAL_REQUEST_INVALID');
     try {
       const owner = ownerFields(context);
       const contactId = randomUUID();
-      return assistantOperationKey === undefined
-        ? await this.store.create(owner, contactId, parsed.data, authorize)
-        : await this.store.create(owner, contactId, parsed.data, authorize, assistantOperationKey);
+      if (assistantOperationKey === undefined && sourceImage === undefined)
+        return await this.store.create(owner, contactId, parsed.data, authorize);
+      return await this.store.create(
+        owner,
+        contactId,
+        parsed.data,
+        authorize,
+        assistantOperationKey,
+        sourceImage,
+      );
+    } catch (error) {
+      mapError(error);
+    }
+  }
+
+  async getSourceImage(
+    context: AuthContext,
+    contactId: string,
+    authorize: LeafPersonalContactsAuthorize,
+  ): Promise<PersonalContactSourceImageData> {
+    try {
+      return await this.store.getSourceImage(ownerFields(context), contactId, authorize);
     } catch (error) {
       mapError(error);
     }
@@ -234,6 +255,7 @@ export function createPersonalContactAssistantPort(options: {
   authorizeWrite: (owner: AuthContext, client: PoolClient) => Promise<void>;
   assertActive: () => void;
   ensureReady: () => Promise<void>;
+  resolveSourceImage: () => Promise<PersonalContactSourceImageData | null>;
 }): PersonalContactAssistantPort {
   ownerFields(options.owner);
   return {
@@ -242,6 +264,14 @@ export function createPersonalContactAssistantPort(options: {
       if (!stableToolCallId || stableToolCallId.length > 256 || stableToolCallId.includes('\0'))
         throw new FoundationError('CONTACTS_PERSONAL_REQUEST_INVALID');
       await options.ensureReady();
+      options.assertActive();
+      let sourceImage: PersonalContactSourceImageData | undefined;
+      if (input.sourceKind === 'business_card') {
+        const resolvedImage = await options.resolveSourceImage();
+        options.assertActive();
+        if (!resolvedImage) throw new FoundationError('CONTACTS_PERSONAL_CARD_IMAGE_REQUIRED');
+        sourceImage = resolvedImage;
+      }
       const operationKey = createHash('sha256').update(stableToolCallId).digest('hex');
       return options.service.create(
         options.owner,
@@ -254,6 +284,7 @@ export function createPersonalContactAssistantPort(options: {
           options.assertActive();
         },
         operationKey,
+        sourceImage,
       );
     },
   };

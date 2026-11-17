@@ -114,6 +114,49 @@ export function createPersonalContactsRouter(options: PersonalContactsHttpOption
       }
     };
 
+  router.get('/personal/:contactId/source-image', async (req, res) => {
+    let active = true;
+    const retire = () => {
+      active = false;
+    };
+    req.once('aborted', retire);
+    res.once('close', retire);
+    const assertActive = () => {
+      if (!active || req.aborted || res.destroyed) throw new FoundationError('SESSION_INVALID');
+    };
+    try {
+      validateRequest(req, false, options.publicOrigin);
+      assertActive();
+      const owner = await options.context(req);
+      assertActive();
+      const authorize: LeafPersonalContactsAuthorize = async (client) => {
+        assertActive();
+        const current = await options.context(req, client as PoolClient);
+        if (!sameContext(current, owner)) throw new FoundationError('SESSION_INVALID');
+        await options.authorize(req, current, client as PoolClient, 'read');
+        assertActive();
+      };
+      await initialize();
+      assertActive();
+      const image = await service.getSourceImage(owner, req.params.contactId, authorize);
+      assertActive();
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Type', image.mimeType);
+      res.setHeader('Content-Disposition', 'inline; filename="business-card"');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(200).end(Buffer.from(image.bytes));
+    } catch (error) {
+      const code =
+        error instanceof FoundationError ? error.code : 'CONTACTS_PERSONAL_DATABASE_FAILED';
+      options.reportFailure(code);
+      if (!res.destroyed && !res.headersSent)
+        res.status(status(code)).json({ success: false, error_code: code, write_allowed: false });
+    } finally {
+      req.removeListener('aborted', retire);
+      res.removeListener('close', retire);
+    }
+  });
+
   router.get(
     '/personal',
     handle(false, 'read', async (req, owner, authorize) => {

@@ -24,7 +24,12 @@ import {
   createRcConversationStore,
   createRcAssignmentWriter,
 } from '@librechat/data-schemas';
-import type { AuditLogMethods, SystemCapability, IRole } from '@librechat/data-schemas';
+import type {
+  AuditLogMethods,
+  SystemCapability,
+  IRole,
+  PersonalContactSourceImageData,
+} from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, RequestHandler, Response } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -41,12 +46,12 @@ import type { ActionGovernanceDependencies } from '../../actionGovernance/runtim
 import type { WhatsAppActionPhotoInput } from '../../actionGovernance/request';
 import type { PrivateEmailFirstTurnAdmissionScope } from '../email/admission';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
+import type { PersonalContactsPermission } from '../contacts/personal-http';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
 import type { WorkHandoffRuntimeDependencies } from '../handoff/runtime';
 import type { WorkspaceSessionResolver } from '../../workspace/session';
 import type { WhatsAppPhotoEvidence } from '../whatsapp/photoEvidence';
 import type { LeafFeatureDependencies } from '../features/permissions';
-import type { PersonalContactsPermission } from '../contacts/personal-http';
 import type { PrivateEmailSenderDependencies } from '../email/sender';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
@@ -95,6 +100,11 @@ import {
   isLeafReportGenerationConfigured,
   isLeafReportSourceApiConfigured,
 } from '../mcp/report-generation';
+import {
+  PersonalContactsService,
+  createPersonalContactAssistantPort,
+  isInteractiveResumableAgentRequest,
+} from '../contacts/personal';
 import {
   reportGenerationCapabilityId,
   workOrderQueryCapabilityId,
@@ -157,6 +167,7 @@ import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
 import { createPrivateEmailReadOnlySession } from '../email/readOnlySession';
 import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
+import { createPersonalContactsRouter } from '../contacts/personal-http';
 import { installRequestCapabilityScope } from '../capabilities/request';
 import { whatsappActionPhotoFilename } from '../whatsapp/photoEvidence';
 import { createPrivateEmailProjectGrant } from '../email/projectAccess';
@@ -168,12 +179,6 @@ import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import { LeafWorkCategoryCatalog } from '../work-categories/catalog';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
-import {
-  PersonalContactsService,
-  createPersonalContactAssistantPort,
-  isInteractiveResumableAgentRequest,
-} from '../contacts/personal';
-import { createPersonalContactsRouter } from '../contacts/personal-http';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { LeafLoginBridge, leafSessionTtlFromEnv } from './bridge';
 import { readOwnedWhatsAppPhoto } from '../whatsapp/photoSource';
@@ -189,6 +194,7 @@ import { WorkOrderSearchService } from '../workorders/search';
 import { describeWorkOrderCapability } from '../work/catalog';
 import { createRcAdminWriteRouter } from '../rc/writeRouter';
 import { createSpecialConversationHandler } from './special';
+import { ContactProfileReader } from '../contacts/profiles';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import { withFreshCapability } from '../rc/freshCapability';
 import { createPrivateEmailSender } from '../email/sender';
@@ -381,6 +387,10 @@ export interface LeafRuntimeOptions
   };
   privateEmail?: LeafPrivateEmailHostOptions;
   emailSender?: PrivateEmailSenderDependencies;
+  resolvePersonalContactCardImage?: (
+    request: Request,
+    owner: AuthContext,
+  ) => Promise<PersonalContactSourceImageData | null>;
 }
 
 export function requiredLeafAccessSecret(env: Record<string, string | undefined>): string {
@@ -2672,6 +2682,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             await bridge.authorizeWrite(currentOwner, client);
           },
           ensureReady: ensurePersonalContactsReady,
+          resolveSourceImage: () =>
+            options.resolvePersonalContactCardImage?.(req, owner) ?? Promise.resolve(null),
           assertActive: () => {
             if (!active || req.aborted || res.destroyed)
               throw new FoundationError('SESSION_INVALID');
@@ -3129,12 +3141,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           context.sessionId !== owner.sessionId
         )
           throw new FoundationError('SESSION_INVALID');
-        const actions: Record<PersonalContactsPermission, 'READ' | 'CREATE' | 'UPDATE' | 'DELETE'> = {
-          read: 'READ',
-          create: 'CREATE',
-          update: 'UPDATE',
-          delete: 'DELETE',
-        };
+        const actions: Record<PersonalContactsPermission, 'READ' | 'CREATE' | 'UPDATE' | 'DELETE'> =
+          {
+            read: 'READ',
+            create: 'CREATE',
+            update: 'UPDATE',
+            delete: 'DELETE',
+          };
         await createLeafFeatureAuthorizer(req, featureDependencies)(
           PermissionTypes.LEAF_CONTACTS,
           actions[permission],
@@ -3153,6 +3166,37 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       foundation,
       native: { ...options, requireAuth },
       publicOrigin: publicOrigin.origin,
+      createProfileReader(req, owner, groupId) {
+        if (!workMcpUrl) throw new FoundationError('COMMUNITY_MCP_NOT_CONFIGURED');
+        if (!options.env.AI_SOP_MCP_TOKEN?.trim())
+          throw new FoundationError('WIKI_MCP_TOKEN_NOT_CONFIGURED');
+        const wikiClient = new LeafRemoteClient(
+          workMcpUrl,
+          options.env.LEAF_SOP_MCP_URL || 'https://doc.leaf.com.my/api/ai/sop/mcp',
+          () => options.env.AI_SOP_MCP_TOKEN,
+          fetch,
+          () => options.env.AI_SOP_API_TOKEN,
+        );
+        const authorizeFeature = createLeafFeatureAuthorizer(req, featureDependencies);
+        return new ContactProfileReader(groupId, randomUUID(), async (name, input) => {
+          await ready;
+          const definition = remoteDefinitions.find((item) => item.name === name);
+          if (!definition?.wiki) throw new FoundationError('MCP_TOOL_NOT_ALLOWED');
+          const sessionId = getLeafRequestSessionId(req);
+          if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+          const current = await bridge.context(options.getNativeUserId(req), sessionId);
+          if (
+            current.tenantId !== owner.tenantId ||
+            current.riverUserId !== owner.riverUserId ||
+            current.leafUserId !== owner.leafUserId ||
+            current.sessionId !== owner.sessionId
+          )
+            throw new FoundationError('SESSION_INVALID');
+          await authorizeWikiRemoteTool(authorizeFeature, definition.remote);
+          await companyForms.authorizeGroup(current, groupId);
+          return wikiClient.call(name, input, current);
+        });
+      },
     }),
   );
   return {

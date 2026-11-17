@@ -1,7 +1,10 @@
 import { useId, useState } from 'react';
 import { Alert, Button, Input } from '@librechat/client';
+import {
+  useCommunityContactProfile,
+  useCommunityContacts,
+} from '~/data-provider/Leaf/communityContacts';
 import { useCommunityResidents } from '~/data-provider/Leaf/communityResidents';
-import { useCommunityContacts } from '~/data-provider/Leaf/communityContacts';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -12,15 +15,25 @@ export default function Community({ userId, groupId }: { userId: string; groupId
   const residents = useCommunityResidents(userId, groupId);
   const detailId = useId();
   const scope = JSON.stringify([userId, groupId, contacts.generation, contacts.active]);
-  const [view, setView] = useState({ scope, search: '', selectedId: '' });
+  const [view, setView] = useState({ scope, search: '', selectedId: '', profileRequestedId: '' });
   const [residentView, setResidentView] = useState({ scope, unit: '' });
-  if (view.scope !== scope) setView({ scope, search: '', selectedId: '' });
+  if (view.scope !== scope) setView({ scope, search: '', selectedId: '', profileRequestedId: '' });
   if (residentView.scope !== scope) setResidentView({ scope, unit: '' });
   const unit = residentView.scope === scope ? residentView.unit : '';
   const search = view.scope === scope ? view.search : '';
   const selectedId = view.scope === scope ? view.selectedId : '';
   const items = contacts.data?.items;
   const selected = items?.find((item) => item.leafUserId === selectedId);
+  const profileRequested =
+    selected !== undefined &&
+    view.scope === scope &&
+    view.profileRequestedId === selected.leafUserId;
+  const profile = useCommunityContactProfile(
+    userId,
+    groupId,
+    selected?.leafUserId ?? '',
+    profileRequested,
+  );
   const query = search.trim().toLocaleLowerCase();
   const matches = items?.filter((item) =>
     [item.legalName, item.email, item.phone, ...item.roles.map((role) => role.name)].some(
@@ -100,7 +113,9 @@ export default function Community({ userId, groupId }: { userId: string; groupId
             aria-label={communityText('com_ui_contacts_community_search')}
             placeholder={communityText('com_ui_contacts_community_search')}
             value={search}
-            onChange={(event) => setView({ scope, search: event.target.value, selectedId: '' })}
+            onChange={(event) =>
+              setView({ scope, search: event.target.value, selectedId: '', profileRequestedId: '' })
+            }
           />
           {visible?.length === 0 && (
             <p role="status">
@@ -118,12 +133,12 @@ export default function Community({ userId, groupId }: { userId: string; groupId
                 <Button
                   variant={item.leafUserId === selectedId ? 'secondary' : 'row-action'}
                   size="row"
-                  className="w-full justify-start whitespace-normal text-left"
+                  className="w-full justify-start text-left whitespace-normal"
                   aria-pressed={item.leafUserId === selectedId}
                   aria-controls={detailId}
                   onClick={() => {
                     contacts.assertCurrent();
-                    setView({ ...view, selectedId: item.leafUserId });
+                    setView({ ...view, selectedId: item.leafUserId, profileRequestedId: '' });
                   }}
                 >
                   <span className="min-w-0 break-words">
@@ -153,10 +168,13 @@ export default function Community({ userId, groupId }: { userId: string; groupId
           <div id={detailId} className="border-border-light space-y-3 border-t pt-4">
             {selected ? (
               <>
-                <Button variant="ghost" onClick={() => setView({ ...view, selectedId: '' })}>
+                <Button
+                  variant="ghost"
+                  onClick={() => setView({ ...view, selectedId: '', profileRequestedId: '' })}
+                >
                   {localize('com_ui_contacts_back')}
                 </Button>
-                <dl className="space-y-3 break-words text-sm">
+                <dl className="space-y-3 text-sm break-words">
                   {(
                     [
                       ['com_ui_contacts_community_legal_name', selected.legalName],
@@ -180,6 +198,61 @@ export default function Community({ userId, groupId }: { userId: string; groupId
                     </dd>
                   </div>
                 </dl>
+                {!profile.readable ? (
+                  <p role="status">{communityText('com_ui_contacts_community_wiki_unavailable')}</p>
+                ) : (
+                  <div className="border-border-light space-y-3 border-t pt-3">
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        contacts.assertCurrent();
+                        if (profileRequested) profile.clear();
+                        setView({
+                          ...view,
+                          profileRequestedId: profileRequested ? '' : selected.leafUserId,
+                        });
+                      }}
+                    >
+                      {communityText(
+                        profileRequested
+                          ? 'com_ui_contacts_community_wiki_hide'
+                          : 'com_ui_contacts_community_wiki_view',
+                      )}
+                    </Button>
+                    {profile.isLoading && (
+                      <p role="status">{communityText('com_ui_contacts_community_wiki_loading')}</p>
+                    )}
+                    {profile.missing && (
+                      <p role="status">{communityText('com_ui_contacts_community_wiki_missing')}</p>
+                    )}
+                    {profile.error && !profile.missing && (
+                      <Alert variant="error">
+                        <p>{communityText('com_ui_contacts_community_wiki_error')}</p>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={profile.isFetching}
+                          onClick={() => void profile.retry()}
+                        >
+                          {localize('com_ui_contacts_retry')}
+                        </Button>
+                      </Alert>
+                    )}
+                    {profile.data && (
+                      <div aria-label={communityText('com_ui_contacts_community_wiki_profile')}>
+                        <p className="text-text-secondary text-xs">
+                          {localize('com_ui_contacts_read_at')}{' '}
+                          <time dateTime={profile.data.reference.sourceReadAt}>
+                            {formatDisplayDateTime(new Date(profile.data.reference.sourceReadAt))}
+                          </time>
+                        </p>
+                        <pre className="bg-surface-secondary max-h-96 overflow-auto rounded-md p-3 text-sm break-words whitespace-pre-wrap">
+                          {profile.data.markdown}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             ) : (
               <p className="text-text-secondary text-sm">

@@ -4257,6 +4257,9 @@ export const userRoleDirectorySchema = z
 
 export type TUserRoleDirectoryConfig = z.infer<typeof userRoleDirectorySchema>;
 
+/** Keep stored business-card photos small enough for bounded request memory and Postgres bytea rows. */
+export const MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES = 15 * 1024 * 1024;
+
 export const configSchema = z.object({
   /** Operator-owned USER definition authority; never changes user identity or content scope. */
   systemRoleDirectory: z
@@ -4311,6 +4314,18 @@ export const configSchema = z.object({
     })
     .strict()
     .default(() => ({ enabled: false, claimLeaseMs: 60_000 })),
+  /** Bounds the retained original image attached to a Personal business-card contact. */
+  leafContacts: z
+    .object({
+      personalCardImageMaxBytes: z
+        .number()
+        .int()
+        .min(1_048_576)
+        .max(MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES)
+        .default(MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES),
+    })
+    .strict()
+    .default(() => ({ personalCardImageMaxBytes: MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES })),
   /** Provider-side silent socket failure detection for the LEAF WhatsApp receiver. */
   leafWhatsApp: z
     .object({

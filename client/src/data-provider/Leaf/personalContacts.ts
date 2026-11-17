@@ -15,6 +15,7 @@ import type {
   PersonalContactCreateInput,
   PersonalContactDuplicateInput,
   PersonalContactDuplicateMatches,
+  PersonalContactSourceImage,
   PersonalContactUpdateInput,
   PersonalContactsPage,
 } from 'librechat-data-provider';
@@ -42,6 +43,12 @@ const contactSchema = z
     addresses: z.array(pointSchema).max(20),
     websites: z.array(pointSchema).max(20),
     sourceKind: z.enum(['manual', 'business_card']),
+    sourceImage: z
+      .object({
+        mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif']),
+      })
+      .strict()
+      .optional(),
     relationshipRoles: z
       .array(text(80, true))
       .max(20)
@@ -112,6 +119,7 @@ function usePersonalContactLifetime(userId: string) {
       lifetime.controller?.abort();
       client.removeQueries(key);
       client.removeQueries([QueryKeys.leafPersonalContact, ...key.slice(1)]);
+      client.removeQueries([QueryKeys.leafPersonalContactSourceImage, ...key.slice(1)]);
       for (const mutation of client.getMutationCache().findAll({ mutationKey: key }))
         client.getMutationCache().remove(mutation);
     };
@@ -246,6 +254,63 @@ export function usePersonalContact(userId: string, contactId: string) {
     active: readable,
     generation,
     assertCurrent,
+    data: readable ? query.data : undefined,
+    error: readable ? query.error : null,
+    isLoading: readable && query.isLoading && query.isFetching,
+    refetch: () => {
+      assertCurrent();
+      return query.refetch();
+    },
+  };
+}
+
+export function usePersonalContactSourceImage(
+  userId: string,
+  contactId: string,
+  mimeType?: PersonalContactSourceImage['mimeType'],
+) {
+  const { client, generation, active, assertCurrent } = usePersonalContactLifetime(userId);
+  const canUse = useHasAccess({
+    permissionType: PermissionTypes.LEAF_CONTACTS,
+    permission: Permissions.USE,
+  });
+  const canRead = useHasAccess({
+    permissionType: PermissionTypes.LEAF_CONTACTS,
+    permission: Permissions.READ,
+  });
+  const readable =
+    active &&
+    canUse &&
+    canRead &&
+    mimeType !== undefined &&
+    z.string().uuid().safeParse(contactId).success;
+  const key = useMemo(
+    () => DynamicQueryKeys.leafPersonalContactSourceImage(userId, generation, contactId),
+    [userId, generation, contactId],
+  );
+  const query = useQuery<Blob, Error>(
+    key,
+    async ({ signal }) => {
+      assertCurrent();
+      if (signal?.aborted) throw new Error('PERSONAL_CONTACT_IMAGE_RETIRED');
+      const response = await request.authenticatedFetch(
+        `${apiBaseUrl()}/api/auth/leaf/contacts/personal/${encodeURIComponent(contactId)}/source-image`,
+        { signal },
+      );
+      assertCurrent();
+      if (!response.ok || response.headers.get('content-type') !== mimeType)
+        throw new Error('PERSONAL_CONTACT_IMAGE_LOAD_FAILED');
+      const source = await response.blob();
+      if (source.size === 0) throw new Error('PERSONAL_CONTACT_IMAGE_INVALID');
+      return new Blob([source], { type: mimeType });
+    },
+    { enabled: readable, retry: false, staleTime: 0, cacheTime: 0, keepPreviousData: false },
+  );
+  useEffect(() => {
+    if (!readable) client.removeQueries(key, { exact: true });
+  }, [client, key, readable]);
+  return {
+    active: readable,
     data: readable ? query.data : undefined,
     error: readable ? query.error : null,
     isLoading: readable && query.isLoading && query.isFetching,

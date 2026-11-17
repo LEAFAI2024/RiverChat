@@ -43,6 +43,10 @@ function createStore() {
     bootstrap: jest.fn(async () => {}),
     list: jest.fn(async () => ({ items: [contact], nextCursor: null })),
     get: jest.fn(async () => contact),
+    getSourceImage: jest.fn(async () => ({
+      mimeType: 'image/jpeg' as const,
+      bytes: Buffer.from([1]),
+    })),
     create: jest.fn(async () => contact),
     update: jest.fn(async () => contact),
     delete: jest.fn(async () => {}),
@@ -194,6 +198,8 @@ describe('PersonalContactsService', () => {
     const authorizeWrite = jest.fn(async () => {});
     const ensureReady = jest.fn(async () => {});
     const assertActive = jest.fn();
+    const sourceImage = { mimeType: 'image/jpeg' as const, bytes: Buffer.from([1, 2, 3]) };
+    const resolveSourceImage = jest.fn(async () => sourceImage);
     const port = createPersonalContactAssistantPort({
       service,
       owner: context,
@@ -201,6 +207,7 @@ describe('PersonalContactsService', () => {
       authorizeWrite,
       ensureReady,
       assertActive,
+      resolveSourceImage,
     });
     const input: PersonalContactCreateInput = {
       displayName: 'Lin Shih Wei',
@@ -217,7 +224,9 @@ describe('PersonalContactsService', () => {
       input,
       expect.any(Function),
       expect.stringMatching(/^[0-9a-f]{64}$/),
+      sourceImage,
     );
+    expect(resolveSourceImage).toHaveBeenCalledTimes(1);
     expect(assertActive).toHaveBeenCalled();
   });
 
@@ -247,11 +256,30 @@ describe('PersonalContactsService', () => {
       authorizeWrite,
       ensureReady: async () => {},
       assertActive: () => {},
+      resolveSourceImage: async () => ({ mimeType: 'image/jpeg', bytes: Buffer.from([1]) }),
     });
     await expect(
       port.createContact({ displayName: 'Lin', sourceKind: 'manual' }, 'stable-tool-call'),
     ).rejects.toMatchObject({ code: 'SESSION_INVALID' });
     expect(authorizeWrite).not.toHaveBeenCalled();
     expect(store.create).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not create a card-sourced contact when the original image cannot be recovered', async () => {
+    const store = createStore();
+    const service = new PersonalContactsService(store as never);
+    const port = createPersonalContactAssistantPort({
+      service,
+      owner: context,
+      context: async () => context,
+      authorizeWrite: async () => {},
+      ensureReady: async () => {},
+      assertActive: () => {},
+      resolveSourceImage: async () => null,
+    });
+    await expect(
+      port.createContact({ displayName: 'Lin', sourceKind: 'business_card' }, 'stable-tool-call'),
+    ).rejects.toMatchObject({ code: 'CONTACTS_PERSONAL_CARD_IMAGE_REQUIRED' });
+    expect(store.create).not.toHaveBeenCalled();
   });
 });

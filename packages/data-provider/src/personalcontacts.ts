@@ -6,6 +6,10 @@ export interface PersonalContactPoint {
 
 export type PersonalContactSourceKind = 'manual' | 'business_card';
 
+export interface PersonalContactSourceImage {
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif' | 'image/avif';
+}
+
 /** Owner-private RiverChat contact. Source provenance and relationship roles are independent. */
 export interface PersonalContact {
   id: string;
@@ -17,6 +21,7 @@ export interface PersonalContact {
   addresses: PersonalContactPoint[];
   websites: PersonalContactPoint[];
   sourceKind: PersonalContactSourceKind;
+  sourceImage?: PersonalContactSourceImage;
   relationshipRoles: string[];
   createdAt: string;
   updatedAt: string;

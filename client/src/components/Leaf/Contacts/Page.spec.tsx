@@ -48,6 +48,9 @@ const mockPersonalContacts = {
     id: string;
     displayName: string;
     sourceKind: 'manual' | 'business_card';
+    sourceImage?: {
+      mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif' | 'image/avif';
+    };
     relationshipRoles: string[];
     phones: Array<{ value: string; label?: string }>;
     emails: Array<{ value: string; label?: string }>;
@@ -71,12 +74,19 @@ const mockCreatePersonalContact = { isLoading: false, canCreate: true, mutateAsy
 const mockUpdatePersonalContact = { isLoading: false, canUpdate: true, mutateAsync: jest.fn() };
 const mockDeletePersonalContact = { isLoading: false, canDelete: true, mutateAsync: jest.fn() };
 const mockCheckPersonalContactDuplicates = { isLoading: false, mutateAsync: jest.fn() };
+const mockPersonalContactPhoto = {
+  data: undefined as Blob | undefined,
+  isLoading: false,
+  error: null as Error | null,
+  refetch: jest.fn(),
+};
 jest.mock('~/data-provider/Leaf/personalContacts', () => ({
   usePersonalContacts: () => mockPersonalContacts,
   useCreatePersonalContact: () => mockCreatePersonalContact,
   useUpdatePersonalContact: () => mockUpdatePersonalContact,
   useDeletePersonalContact: () => mockDeletePersonalContact,
   useCheckPersonalContactDuplicates: () => mockCheckPersonalContactDuplicates,
+  usePersonalContactSourceImage: () => mockPersonalContactPhoto,
 }));
 jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
@@ -335,6 +345,10 @@ beforeEach(() => {
   mockUpdatePersonalContact.mutateAsync.mockReset();
   mockDeletePersonalContact.mutateAsync.mockReset();
   mockCheckPersonalContactDuplicates.mutateAsync.mockReset();
+  mockPersonalContactPhoto.data = undefined;
+  mockPersonalContactPhoto.isLoading = false;
+  mockPersonalContactPhoto.error = null;
+  mockPersonalContactPhoto.refetch.mockReset();
   jest.spyOn(axios, 'post').mockRejectedValue(new Error('NO_WRITE_ALLOWED'));
 });
 afterEach(() => {
@@ -357,7 +371,10 @@ test('personal contacts save only after explicit confirmation and keep source se
   await user.type(screen.getByLabelText('Name'), 'Casey Tan');
   await user.type(screen.getByLabelText('Company or organization'), 'Acme');
   await user.type(screen.getByLabelText('Phone numbers (one per line)'), '+60123456789');
-  await user.type(screen.getByLabelText('Relationship (comma separated)'), 'customer');
+  await user.type(
+    screen.getByLabelText('Contact type or relationship (comma separated)'),
+    'customer',
+  );
   await user.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(mockCreatePersonalContact.mutateAsync).not.toHaveBeenCalled();
 
@@ -365,7 +382,10 @@ test('personal contacts save only after explicit confirmation and keep source se
   await user.type(screen.getByLabelText('Name'), 'Casey Tan');
   await user.type(screen.getByLabelText('Company or organization'), 'Acme');
   await user.type(screen.getByLabelText('Phone numbers (one per line)'), '+60123456789');
-  await user.type(screen.getByLabelText('Relationship (comma separated)'), 'customer');
+  await user.type(
+    screen.getByLabelText('Contact type or relationship (comma separated)'),
+    'customer',
+  );
   const saveButton = screen.getByRole('button', { name: 'Save contact' });
   expect(saveButton).not.toBeDisabled();
   expect(saveButton).toHaveAttribute('type', 'submit');
@@ -386,6 +406,69 @@ test('personal contacts save only after explicit confirmation and keep source se
       sourceKind: 'manual',
     }),
   );
+});
+
+test('personal contact details show its relationship and retained original business card photo', async () => {
+  serve();
+  mockPersonalContacts.items = [
+    {
+      id: 'fd6d2a73-7758-4a46-a87f-c41f7b276f83',
+      displayName: 'Casey Tan',
+      sourceKind: 'business_card',
+      sourceImage: { mimeType: 'image/jpeg' },
+      relationshipRoles: ['customer'],
+      phones: [],
+      emails: [],
+      addresses: [],
+      websites: [],
+      createdAt: '2026-11-17T01:02:03.123Z',
+      updatedAt: '2026-11-17T01:02:03.123Z',
+    },
+  ];
+  mockPersonalContactPhoto.data = new Blob(['saved card photo'], { type: 'image/jpeg' });
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: jest.fn(() => 'blob:business-card'),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
+  mount({ source: 'saved' });
+
+  fireEvent.click(await screen.findByRole('button', { name: /Casey Tan/ }));
+  expect(screen.getByText(/Contact type or relationship/)).toBeInTheDocument();
+  expect(screen.getByText('customer')).toBeInTheDocument();
+  expect(screen.getByText('Original business card')).toBeInTheDocument();
+  expect(screen.getByRole('img', { name: 'Original business card' })).toHaveAttribute(
+    'src',
+    'blob:business-card',
+  );
+});
+
+test('personal contact card image exposes loading and retry when saved photo is unavailable', async () => {
+  serve();
+  mockPersonalContacts.items = [
+    {
+      id: 'fd6d2a73-7758-4a46-a87f-c41f7b276f83',
+      displayName: 'Casey Tan',
+      sourceKind: 'business_card',
+      sourceImage: { mimeType: 'image/jpeg' },
+      relationshipRoles: ['customer'],
+      phones: [],
+      emails: [],
+      addresses: [],
+      websites: [],
+      createdAt: '2026-11-17T01:02:03.123Z',
+      updatedAt: '2026-11-17T01:02:03.123Z',
+    },
+  ];
+  mockPersonalContactPhoto.isLoading = true;
+  mockPersonalContactPhoto.error = new Error('unavailable');
+  mount({ source: 'saved' });
+
+  fireEvent.click(await screen.findByRole('button', { name: /Casey Tan/ }));
+  expect(await screen.findByRole('status')).toHaveTextContent('Loading the card photo');
+  expect(screen.getByText('Could not load the saved card photo.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(mockPersonalContactPhoto.refetch).toHaveBeenCalled();
 });
 
 test('a possible duplicate requires confirmation and cancellation does not create another record', async () => {

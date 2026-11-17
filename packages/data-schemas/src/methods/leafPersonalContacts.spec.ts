@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES } from 'librechat-data-provider';
 import type { LeafPersonalContactsClient, LeafPersonalContactsPool } from './leafPersonalContacts';
 import { LeafPersonalContactsError, LeafPersonalContactsStore } from './leafPersonalContacts';
 
@@ -14,6 +15,7 @@ const row = {
   addresses: [{ value: 'Synthetic business address' }],
   websites: [],
   source_kind: 'business_card',
+  source_image_mime_type: null,
   relationship_roles: ['customer', 'committee member'],
   created_at: '2026-11-17T01:02:03.123456Z',
   updated_at: '2026-11-17T01:02:03.123456Z',
@@ -50,11 +52,23 @@ describe('LeafPersonalContactsStore', () => {
     expect(statements[3]).toContain('PRIMARY KEY (tenant_id,river_user_id,contact_id)');
     expect(statements[3]).toContain("source_kind IN ('manual','business_card')");
     expect(statements).toContainEqual(
+      expect.stringContaining(
+        'CREATE TABLE IF NOT EXISTS leaf_contacts.personal_contact_source_images',
+      ),
+    );
+    expect(statements.join('\n')).toContain(
+      `octet_length(image_bytes) BETWEEN 1 AND ${MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES}`,
+    );
+    expect(statements).toContainEqual(
       expect.stringContaining('ADD COLUMN IF NOT EXISTS assistant_operation_key'),
     );
     expect(statements).toContainEqual(
       expect.stringContaining('ADD COLUMN IF NOT EXISTS assistant_payload_hash'),
     );
+    expect(statements).toContainEqual(
+      expect.stringContaining('ADD CONSTRAINT personal_contact_source_images_size_limit'),
+    );
+    expect(statements).toContainEqual(expect.stringContaining('CHECK (octet_length(image_bytes)'));
     expect(statements).toContainEqual(expect.stringContaining('USING GIN (phone_keys)'));
     expect(statements).toContainEqual(expect.stringContaining('USING GIN (email_keys)'));
     expect(statements[statements.length - 1]).toBe('COMMIT');
@@ -90,12 +104,13 @@ describe('LeafPersonalContactsStore', () => {
       relationshipRoles: ['customer', 'committee member'],
     });
     const insert = fake.calls[1];
-    expect(insert.sql).toContain('source_kind,relationship_roles');
+    expect(insert.sql).toContain('source_kind,source_image_mime_type,relationship_roles');
     expect(insert.values?.slice(0, 3)).toEqual([owner.tenantId, owner.riverUserId, contactId]);
     expect(insert.values?.[10]).toEqual(['60164154938']);
     expect(insert.values?.[11]).toEqual(['linsw@example.test']);
     expect(insert.values?.[12]).toBe('business_card');
-    expect(insert.values?.[13]).toBe(JSON.stringify(['customer', 'committee member']));
+    expect(insert.values?.[13]).toBeNull();
+    expect(insert.values?.[14]).toBe(JSON.stringify(['customer', 'committee member']));
     expect(authorize).toHaveBeenCalledTimes(2);
     expect(fake.client.release).toHaveBeenCalledWith(false);
   });
@@ -120,6 +135,7 @@ describe('LeafPersonalContactsStore', () => {
           phoneKeys: [],
           emailKeys: [],
           sourceKind: input.sourceKind,
+          sourceImage: null,
           relationshipRoles: input.relationshipRoles,
         }),
       )
@@ -143,6 +159,99 @@ describe('LeafPersonalContactsStore', () => {
       changedStore.create(owner, contactId, input, async () => {}, key),
     ).rejects.toMatchObject({
       code: 'LEAF_PERSONAL_CONTACT_IDEMPOTENCY_CONFLICT',
+    });
+  });
+
+  test('stores the original card image with the contact in the same authorized transaction', async () => {
+    const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const fake = fakeClient([[], [row], []]);
+    const store = new LeafPersonalContactsStore(fake.pool);
+    const authorize = jest.fn(async () => {});
+    const sourceImage = { mimeType: 'image/jpeg' as const, bytes };
+    await expect(
+      store.create(
+        owner,
+        contactId,
+        {
+          displayName: 'Lin Shih Wei',
+          sourceKind: 'business_card',
+          relationshipRoles: ['customer'],
+        },
+        authorize,
+        'a'.repeat(64),
+        sourceImage,
+      ),
+    ).resolves.toMatchObject({ id: contactId });
+    expect(fake.calls[2].sql).toContain('INSERT INTO leaf_contacts.personal_contact_source_images');
+    expect(fake.calls[2].values).toEqual([
+      owner.tenantId,
+      owner.riverUserId,
+      contactId,
+      'image/jpeg',
+      bytes,
+    ]);
+    expect(fake.calls.map(({ sql }) => sql)).toEqual([
+      'BEGIN',
+      expect.stringContaining('INSERT INTO leaf_contacts.personal_contacts'),
+      expect.stringContaining('INSERT INTO leaf_contacts.personal_contact_source_images'),
+      'COMMIT',
+    ]);
+    expect(authorize).toHaveBeenCalledTimes(2);
+  });
+
+  test('rejects an oversized card image before opening a database transaction', async () => {
+    const fake = fakeClient();
+    const connect = jest.fn(fake.pool.connect);
+    const store = new LeafPersonalContactsStore({ ...fake.pool, connect });
+    await expect(
+      store.create(
+        owner,
+        contactId,
+        { displayName: 'Lin Shih Wei', sourceKind: 'business_card' },
+        async () => {},
+        undefined,
+        {
+          mimeType: 'image/jpeg',
+          bytes: new Uint8Array(MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES + 1),
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'LEAF_PERSONAL_CONTACTS_INVALID_INPUT' });
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  test('reads the saved card image only within its owner scope and authorization transaction', async () => {
+    const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const fake = fakeClient([[], [{ mime_type: 'image/jpeg', image_bytes: bytes }], []]);
+    const store = new LeafPersonalContactsStore(fake.pool);
+    const authorize = jest.fn(async () => {});
+    await expect(store.getSourceImage(owner, contactId, authorize)).resolves.toEqual({
+      mimeType: 'image/jpeg',
+      bytes,
+    });
+    expect(fake.calls[1].sql).toContain('AND octet_length(image_bytes) <= $4');
+    expect(fake.calls[1].values).toEqual([
+      owner.tenantId,
+      owner.riverUserId,
+      contactId,
+      MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES,
+    ]);
+    expect(authorize).toHaveBeenCalledTimes(2);
+  });
+
+  test('does not return an oversized image left by an older schema version', async () => {
+    const fake = fakeClient([
+      [],
+      [
+        {
+          mime_type: 'image/jpeg',
+          image_bytes: new Uint8Array(MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES + 1),
+        },
+      ],
+      [],
+    ]);
+    const store = new LeafPersonalContactsStore(fake.pool);
+    await expect(store.getSourceImage(owner, contactId, async () => {})).rejects.toMatchObject({
+      code: 'LEAF_PERSONAL_CONTACT_ROW_INVALID',
     });
   });
 

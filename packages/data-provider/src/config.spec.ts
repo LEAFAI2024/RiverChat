@@ -153,10 +153,27 @@ describe('ONLYOFFICE config', () => {
   });
 
   it('requires a valid browser-visible RiverChat URL when enabled', () => {
-    const base = { version: '1.0', onlyOffice: { enabled: true, documentServerUrl: 'http://docs.test', riverChatUrl: 'http://internal.test' } };
+    const base = {
+      version: '1.0',
+      onlyOffice: {
+        enabled: true,
+        documentServerUrl: 'http://docs.test',
+        riverChatUrl: 'http://internal.test',
+      },
+    };
     expect(configSchema.safeParse(base).success).toBe(false);
-    expect(configSchema.safeParse({ ...base, onlyOffice: { ...base.onlyOffice, browserRiverChatUrl: 'file:///tmp/not-http' } }).success).toBe(false);
-    expect(configSchema.safeParse({ ...base, onlyOffice: { ...base.onlyOffice, browserRiverChatUrl: 'https://example.test' } }).success).toBe(true);
+    expect(
+      configSchema.safeParse({
+        ...base,
+        onlyOffice: { ...base.onlyOffice, browserRiverChatUrl: 'file:///tmp/not-http' },
+      }).success,
+    ).toBe(false);
+    expect(
+      configSchema.safeParse({
+        ...base,
+        onlyOffice: { ...base.onlyOffice, browserRiverChatUrl: 'https://example.test' },
+      }).success,
+    ).toBe(true);
   });
 
   it('rejects internal URLs with credentials', () => {
@@ -189,6 +206,26 @@ describe('LEAF WhatsApp receiver config', () => {
       configSchema.safeParse({
         version: '1.0',
         leafWhatsApp: { receiverStaleThresholdMs: 140_000 },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('LEAF Contacts config', () => {
+  it('bounds retained business-card images and supports a lower configured ceiling', () => {
+    expect(configSchema.parse({ version: '1.0' }).leafContacts.personalCardImageMaxBytes).toBe(
+      15 * 1024 * 1024,
+    );
+    expect(
+      configSchema.parse({
+        version: '1.0',
+        leafContacts: { personalCardImageMaxBytes: 8 * 1024 * 1024 },
+      }).leafContacts.personalCardImageMaxBytes,
+    ).toBe(8 * 1024 * 1024);
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        leafContacts: { personalCardImageMaxBytes: 16 * 1024 * 1024 },
       }).success,
     ).toBe(false);
   });

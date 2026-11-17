@@ -363,6 +363,7 @@ export type {
   LeafPersonalContactsErrorCode,
   LeafPersonalContactsOwner,
   LeafPersonalContactsPool,
+  PersonalContactSourceImageData,
 } from './methods/leafPersonalContacts';
 export type {
   WhatsAppProjectLine,

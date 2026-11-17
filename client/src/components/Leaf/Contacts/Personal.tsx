@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Search, UserRound, X } from 'lucide-react';
 import {
   Alert,
@@ -23,6 +23,7 @@ import {
   useCreatePersonalContact,
   useDeletePersonalContact,
   usePersonalContacts,
+  usePersonalContactSourceImage,
   useUpdatePersonalContact,
 } from '~/data-provider/Leaf/personalContacts';
 import useLocalize from '~/hooks/useLocalize';
@@ -63,6 +64,55 @@ function points(value: string): PersonalContactPoint[] {
       const labeled = /^\[([^\]]+)\]\s+(.+)$/.exec(entry);
       return labeled ? { label: labeled[1], value: labeled[2] } : { value: entry };
     });
+}
+
+function PersonalContactCardPhoto({
+  userId,
+  contact,
+}: {
+  userId: string;
+  contact: PersonalContact;
+}) {
+  const localize = useLocalize();
+  const photo = usePersonalContactSourceImage(userId, contact.id, contact.sourceImage?.mimeType);
+  const [imageUrl, setImageUrl] = useState<string>();
+  useEffect(() => {
+    if (!photo.data) {
+      setImageUrl(undefined);
+      return;
+    }
+    const url = URL.createObjectURL(photo.data);
+    setImageUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photo.data]);
+
+  return (
+    <figure className="mt-6">
+      <figcaption className="mb-2 text-sm font-medium">
+        {localize('com_ui_contacts_personal_original_card')}
+      </figcaption>
+      {photo.isLoading && (
+        <p role="status" className="text-text-secondary text-sm">
+          {localize('com_ui_contacts_personal_image_loading')}
+        </p>
+      )}
+      {photo.error && (
+        <Alert variant="error">
+          <p>{localize('com_ui_contacts_personal_image_error')}</p>
+          <Button variant="outline" size="sm" className="mt-2" onClick={() => void photo.refetch()}>
+            {localize('com_ui_contacts_retry')}
+          </Button>
+        </Alert>
+      )}
+      {imageUrl && (
+        <img
+          src={imageUrl}
+          alt={localize('com_ui_contacts_personal_original_card')}
+          className="border-border-light max-h-96 w-full rounded-md border object-contain"
+        />
+      )}
+    </figure>
+  );
 }
 
 function ContactEditor({
@@ -450,6 +500,9 @@ export default function PersonalContacts({ userId }: { userId: string }) {
                   </Button>
                 </div>
               </div>
+              {selected.sourceImage && (
+                <PersonalContactCardPhoto userId={userId} contact={selected} />
+              )}
               <dl className="mt-5 grid gap-4 sm:grid-cols-2">
                 {(
                   [

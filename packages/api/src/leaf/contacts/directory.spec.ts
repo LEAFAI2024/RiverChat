@@ -1,9 +1,12 @@
+import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
-import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
-import { FoundationError } from '../foundation/types';
+import type { Request } from 'express';
+import type { AuthContext } from '../foundation/types';
+import type { ContactProfileReader } from './profiles';
 import { createCommunityContactsRouter } from './directory';
+import { FoundationError } from '../foundation/types';
 
 const integration = process.env.LEAF_CONTACTS_PG_TEST === '1' ? describe : describe.skip;
 describe('Community Contacts admission cache headers', () => {
@@ -43,6 +46,126 @@ describe('Community Contacts admission cache headers', () => {
     const denied = await request(app).get('/contacts/groups/764').set('x-test-user', 'synthetic');
     expect(denied.status).toBe(403);
     expect(denied.headers['cache-control']).toBe('no-store');
+  });
+});
+
+describe('Community Wiki profile HTTP', () => {
+  const owner = {
+    tenantId: 'synthetic-tenant',
+    riverUserId: 'synthetic-owner',
+    leafUserId: '7',
+    sessionId: 'synthetic-session',
+  };
+  const profile = {
+    reference: {
+      source: 'wiki' as const,
+      scope: 'community' as const,
+      groupId: '764',
+      leafUserId: '7',
+      path: 'User_Profile/user-7.md',
+      sourceReadAt: '2026-10-08T01:00:00.000Z',
+      sha1: 'a'.repeat(40),
+      byteLength: 38,
+    },
+    markdown: '# User Profile\nVerified fixture content.',
+  };
+
+  function setup(
+    input: {
+      paths?: string[];
+      failDiscovery?: FoundationError;
+      currentOwner?: typeof owner;
+      configured?: boolean;
+    } = {},
+  ) {
+    const app = express();
+    const discover = jest.fn(async () => input.paths ?? ['User_Profile/user-7.md']);
+    const read = jest.fn(async () => profile);
+    const context = jest
+      .fn()
+      .mockResolvedValueOnce(owner)
+      .mockResolvedValue(input.currentOwner ?? owner);
+    if (input.failDiscovery) discover.mockRejectedValue(input.failDiscovery);
+    const reader = { discover, read } as unknown as ContactProfileReader;
+    const createProfileReader = jest.fn(
+      (_req: Request, _owner: AuthContext, _groupId: string) => reader,
+    );
+    app.use(
+      '/contacts',
+      createCommunityContactsRouter({
+        pool: {} as Pool,
+        publicOrigin: 'http://localhost:33090',
+        requireAuth(req, res, next) {
+          if (!req.get('x-test-user')) return void res.status(401).end();
+          next();
+        },
+        context,
+        async authorize() {
+          throw new Error('PMS_DIRECTORY_AUTH_MUST_NOT_BE_REUSED_FOR_WIKI');
+        },
+        ...(input.configured === false ? {} : { createProfileReader }),
+        async readSource() {
+          throw new Error('PROFILE_REQUEST_MUST_NOT_READ_PMS_DIRECTORY');
+        },
+        reportFailure() {},
+      }),
+    );
+    return { app, discover, read, createProfileReader, context };
+  }
+
+  test('reads only the exact discovered user path and rechecks the authenticated session', async () => {
+    const { app, discover, read, context } = setup();
+    const response = await request(app)
+      .get('/contacts/groups/764/profiles/7')
+      .set('x-test-user', 'owner')
+      .expect(200);
+    expect(response.body).toEqual(profile);
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith('User_Profile/user-7.md', '7');
+    expect(context).toHaveBeenCalledTimes(2);
+  });
+
+  test('returns explicit not-found without attempting a guessed or undiscovered path', async () => {
+    const { app, read } = setup({ paths: ['User_Profile/user-8.md'] });
+    const response = await request(app)
+      .get('/contacts/groups/764/profiles/7')
+      .set('x-test-user', 'owner')
+      .expect(404);
+    expect(response.body.error_code).toBe('WIKI_PROFILE_NOT_FOUND');
+    expect(response.body.markdown).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test('does not return profile data if the authenticated identity changes during the read', async () => {
+    const { app } = setup({
+      currentOwner: { ...owner, sessionId: 'replaced-session' },
+    });
+    const response = await request(app)
+      .get('/contacts/groups/764/profiles/7')
+      .set('x-test-user', 'owner')
+      .expect(401);
+    expect(response.body.markdown).toBeUndefined();
+  });
+
+  test('requires authentication and fails closed when the profile adapter is not configured', async () => {
+    const unconfigured = setup({ configured: false });
+    await request(unconfigured.app).get('/contacts/groups/764/profiles/7').expect(401);
+    const response = await request(unconfigured.app)
+      .get('/contacts/groups/764/profiles/7')
+      .set('x-test-user', 'owner')
+      .expect(503);
+    expect(response.body.error_code).toBe('WIKI_PROFILE_UNAVAILABLE');
+    expect(unconfigured.discover).not.toHaveBeenCalled();
+  });
+
+  test('maps Wiki authorization denial to a non-cacheable forbidden response', async () => {
+    const { app } = setup({ failDiscovery: new FoundationError('LEAF_FEATURE_DENIED') });
+    const response = await request(app)
+      .get('/contacts/groups/764/profiles/7')
+      .set('x-test-user', 'owner')
+      .expect(403);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.body.markdown).toBeUndefined();
   });
 });
 

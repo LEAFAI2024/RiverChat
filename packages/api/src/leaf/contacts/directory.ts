@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { Router } from 'express';
-import type { Pool, PoolClient } from 'pg';
 import type { Request, RequestHandler } from 'express';
+import type { Pool, PoolClient } from 'pg';
 import type { AuthContext } from '../foundation/types';
+import type { ContactProfileReader } from './profiles';
 import { FoundationError } from '../foundation/types';
 import { parseCommunityContacts } from './community';
 import { CommunityContactsArchive } from './archive';
@@ -18,6 +19,8 @@ export interface CommunityContactsHttpOptions {
     groupId: string,
     client?: PoolClient,
   ) => Promise<void>;
+  /** The reader's remote port must revalidate native identity and LEAF_WIKI READ per source call. */
+  createProfileReader?: (req: Request, owner: AuthContext, groupId: string) => ContactProfileReader;
   readSource: (groupId: string) => Promise<unknown>;
   reportFailure: (code: string) => void;
 }
@@ -31,11 +34,24 @@ const empty = z.object({}).strict();
 function failureStatus(code: string): number {
   if (code === 'SESSION_INVALID') return 401;
   if (
-    ['GROUP_NOT_AUTHORIZED', 'ORIGIN_REJECTED', 'ACCESS_DENIED', 'PERMISSION_DENIED'].includes(code)
+    [
+      'GROUP_NOT_AUTHORIZED',
+      'ORIGIN_REJECTED',
+      'ACCESS_DENIED',
+      'PERMISSION_DENIED',
+      'LEAF_FEATURE_DENIED',
+    ].includes(code)
   )
     return 403;
-  if (code === 'CONTACTS_COMMUNITY_NOT_FOUND') return 404;
-  if (['CONTACTS_REQUEST_INVALID', 'CONTACTS_GROUP_INVALID'].includes(code)) return 400;
+  if (code === 'CONTACTS_COMMUNITY_NOT_FOUND' || code === 'WIKI_PROFILE_NOT_FOUND') return 404;
+  if (
+    [
+      'CONTACTS_REQUEST_INVALID',
+      'CONTACTS_GROUP_INVALID',
+      'WIKI_PROFILE_IDENTITY_INVALID',
+    ].includes(code)
+  )
+    return 400;
   return 503;
 }
 
@@ -121,5 +137,54 @@ export function createCommunityContactsRouter(options: CommunityContactsHttpOpti
     };
   router.get('/groups/:groupId', handle(false));
   router.post('/groups/:groupId/sync', handle(true));
+  router.get('/groups/:groupId/profiles/:leafUserId', async (req, res) => {
+    let active = true;
+    const retire = () => {
+      active = false;
+    };
+    req.once('aborted', retire);
+    res.once('close', retire);
+    const assertActive = () => {
+      if (!active || req.aborted || res.destroyed) throw new FoundationError('SESSION_INVALID');
+    };
+    try {
+      if (Object.keys(req.query).length > 0) throw new FoundationError('CONTACTS_REQUEST_INVALID');
+      const parsedGroup = group.safeParse(req.params.groupId);
+      const parsedUser = group.safeParse(req.params.leafUserId);
+      if (!parsedGroup.success) throw new FoundationError('CONTACTS_GROUP_INVALID');
+      if (!parsedUser.success) throw new FoundationError('WIKI_PROFILE_IDENTITY_INVALID');
+      if (!options.createProfileReader) throw new FoundationError('WIKI_PROFILE_UNAVAILABLE');
+      assertActive();
+      const owner = await options.context(req);
+      assertActive();
+      const reader = options.createProfileReader(req, owner, parsedGroup.data);
+      const discoveredPaths = await reader.discover();
+      assertActive();
+      const expectedPath = `User_Profile/user-${parsedUser.data}.md`;
+      if (!discoveredPaths.includes(expectedPath))
+        throw new FoundationError('WIKI_PROFILE_NOT_FOUND');
+      const profile = await reader.read(expectedPath, parsedUser.data);
+      assertActive();
+      const current = await options.context(req);
+      if (
+        current.tenantId !== owner.tenantId ||
+        current.riverUserId !== owner.riverUserId ||
+        current.leafUserId !== owner.leafUserId ||
+        current.sessionId !== owner.sessionId
+      )
+        throw new FoundationError('SESSION_INVALID');
+      res.json(profile);
+    } catch (error) {
+      const code = error instanceof FoundationError ? error.code : 'WIKI_PROFILE_READ_FAILED';
+      options.reportFailure(code);
+      if (!res.destroyed && !res.headersSent)
+        res
+          .status(failureStatus(code))
+          .json({ success: false, error_code: code, write_allowed: false });
+    } finally {
+      req.removeListener('aborted', retire);
+      res.removeListener('close', retire);
+    }
+  });
   return router;
 }

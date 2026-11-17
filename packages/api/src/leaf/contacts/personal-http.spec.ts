@@ -85,6 +85,12 @@ function serviceStub() {
       await authorizeTwice(args[2]);
       return contact;
     }),
+    getSourceImage: jest.fn(
+      async (...args: Parameters<PersonalContactsService['getSourceImage']>) => {
+        await authorizeTwice(args[2]);
+        return { mimeType: 'image/jpeg' as const, bytes: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) };
+      },
+    ),
     create: jest.fn(async (...args: Parameters<PersonalContactsService['create']>) => {
       await authorizeTwice(args[2]);
       return contact;
@@ -168,6 +174,23 @@ describe('Personal Contacts HTTP boundary', () => {
     expect(authorize).toHaveBeenCalledTimes(6);
     expect(authorize.mock.calls.map((call) => call[3])).toEqual(Array(6).fill('read'));
     expect(context).toHaveBeenCalledTimes(9);
+  });
+
+  test('serves the stored card photo through the authenticated, owner-authorized no-store route', async () => {
+    const service = serviceStub();
+    const { app, context, authorize } = appFor({ service: service as never });
+    const response = await request(app)
+      .get(`/contacts/personal/${contact.id}/source-image`)
+      .expect(200);
+
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(response.headers['content-type']).toBe('image/jpeg');
+    expect(response.headers['x-content-type-options']).toBe('nosniff');
+    expect(response.body).toEqual(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    expect(service.getSourceImage).toHaveBeenCalledWith(owner, contact.id, expect.any(Function));
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(authorize.mock.calls.map((call) => call[3])).toEqual(['read', 'read']);
+    expect(context).toHaveBeenCalledTimes(3);
   });
 
   test('creates, updates and deletes with owner-scoped write authorization rechecked around the transaction', async () => {

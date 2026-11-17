@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import { MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES } from 'librechat-data-provider';
 import type {
   PersonalContact,
   PersonalContactCreateInput,
   PersonalContactDuplicateMatch,
   PersonalContactPoint,
+  PersonalContactSourceImage,
   PersonalContactUpdateInput,
   PersonalContactsPage,
 } from 'librechat-data-provider';
@@ -26,6 +28,11 @@ export interface LeafPersonalContactsOwner {
 }
 
 export type LeafPersonalContactsAuthorize = (client: LeafPersonalContactsClient) => Promise<void>;
+
+export interface PersonalContactSourceImageData {
+  mimeType: PersonalContactSourceImage['mimeType'];
+  bytes: Uint8Array;
+}
 
 export type LeafPersonalContactsErrorCode =
   | 'LEAF_PERSONAL_CONTACTS_INVALID_OWNER'
@@ -53,6 +60,7 @@ interface ContactRow {
   addresses: unknown;
   websites: unknown;
   source_kind: string;
+  source_image_mime_type: string | null;
   relationship_roles: unknown;
   created_at: string;
   updated_at: string;
@@ -74,11 +82,22 @@ interface Cursor {
 }
 
 const rowColumns = `contact_id,display_name,organization,job_title,phones,emails,addresses,websites,
-  source_kind,relationship_roles,
+  source_kind,source_image_mime_type,relationship_roles,
   to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
   to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at`;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const pageTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+const sourceImageMimeTypes = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+] as const;
+
+function isSourceImageMimeType(value: string): value is PersonalContactSourceImage['mimeType'] {
+  return sourceImageMimeTypes.some((mimeType) => mimeType === value);
+}
 const arrayFields = ['phones', 'emails', 'addresses', 'websites'] as const;
 const updateColumns = {
   displayName: 'display_name',
@@ -111,12 +130,26 @@ const schema = `CREATE TABLE IF NOT EXISTS leaf_contacts.personal_contacts (
   phone_keys text[] NOT NULL,
   email_keys text[] NOT NULL,
   source_kind text NOT NULL CHECK (source_kind IN ('manual','business_card')),
+  source_image_mime_type text,
   relationship_roles jsonb NOT NULL CHECK (jsonb_typeof(relationship_roles)='array'),
   assistant_operation_key text,
   assistant_payload_hash text,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (tenant_id,river_user_id,contact_id)
+)`;
+
+const sourceImageSchema = `CREATE TABLE IF NOT EXISTS leaf_contacts.personal_contact_source_images (
+  tenant_id text NOT NULL,
+  river_user_id text NOT NULL,
+  contact_id uuid NOT NULL,
+  mime_type text NOT NULL CHECK (mime_type IN ('image/jpeg','image/png','image/webp','image/gif','image/avif')),
+  image_bytes bytea NOT NULL,
+  PRIMARY KEY (tenant_id,river_user_id,contact_id),
+  CONSTRAINT personal_contact_source_images_size_limit
+    CHECK (octet_length(image_bytes) BETWEEN 1 AND ${MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES}),
+  FOREIGN KEY (tenant_id,river_user_id,contact_id)
+    REFERENCES leaf_contacts.personal_contacts (tenant_id,river_user_id,contact_id) ON DELETE CASCADE
 )`;
 
 function isText(value: unknown, max: number, required = false): value is string {
@@ -126,6 +159,18 @@ function isText(value: unknown, max: number, required = false): value is string 
     value === value.trim() &&
     !value.includes('\0') &&
     (!required || value.length > 0)
+  );
+}
+
+function isSourceImage(value: unknown): value is PersonalContactSourceImageData {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const image = value as PersonalContactSourceImageData;
+  return (
+    Object.keys(value).every((key) => key === 'mimeType' || key === 'bytes') &&
+    isSourceImageMimeType(image.mimeType) &&
+    image.bytes instanceof Uint8Array &&
+    image.bytes.byteLength > 0 &&
+    image.bytes.byteLength <= MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES
   );
 }
 
@@ -215,6 +260,7 @@ function contact(row: ContactRow): PersonalContact {
     (row.organization !== null && !isText(row.organization, 256, true)) ||
     (row.job_title !== null && !isText(row.job_title, 256, true)) ||
     (row.source_kind !== 'manual' && row.source_kind !== 'business_card') ||
+    (row.source_image_mime_type !== null && !isSourceImageMimeType(row.source_image_mime_type)) ||
     !pageTimestamp.test(row.created_at) ||
     !pageTimestamp.test(row.updated_at)
   ) {
@@ -235,6 +281,9 @@ function contact(row: ContactRow): PersonalContact {
     addresses: parseJsonArray(row.addresses, isPoint),
     websites: parseJsonArray(row.websites, isPoint),
     sourceKind: row.source_kind,
+    ...(row.source_image_mime_type !== null && isSourceImageMimeType(row.source_image_mime_type)
+      ? { sourceImage: { mimeType: row.source_image_mime_type } }
+      : {}),
     relationshipRoles,
     createdAt: new Date(row.created_at.replace(/(\.\d{3})\d{3}Z$/, '$1Z')).toISOString(),
     updatedAt: new Date(row.updated_at.replace(/(\.\d{3})\d{3}Z$/, '$1Z')).toISOString(),
@@ -327,10 +376,24 @@ export class LeafPersonalContactsStore {
       );
       await client.query('CREATE SCHEMA IF NOT EXISTS leaf_contacts');
       await client.query(schema);
+      await client.query(sourceImageSchema);
+      await client.query(`DO $$ BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conname = 'personal_contact_source_images_size_limit'
+            AND conrelid = 'leaf_contacts.personal_contact_source_images'::regclass
+        ) THEN
+          ALTER TABLE leaf_contacts.personal_contact_source_images
+            ADD CONSTRAINT personal_contact_source_images_size_limit
+            CHECK (octet_length(image_bytes) BETWEEN 1 AND ${MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES}) NOT VALID;
+        END IF;
+      END $$`);
       await client.query(`ALTER TABLE leaf_contacts.personal_contacts
         ADD COLUMN IF NOT EXISTS assistant_operation_key text`);
       await client.query(`ALTER TABLE leaf_contacts.personal_contacts
         ADD COLUMN IF NOT EXISTS assistant_payload_hash text`);
+      await client.query(`ALTER TABLE leaf_contacts.personal_contacts
+        ADD COLUMN IF NOT EXISTS source_image_mime_type text`);
       await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS personal_contacts_assistant_operation
         ON leaf_contacts.personal_contacts (tenant_id,river_user_id,assistant_operation_key)
         WHERE assistant_operation_key IS NOT NULL`);
@@ -440,6 +503,7 @@ export class LeafPersonalContactsStore {
     input: PersonalContactCreateInput,
     authorize: LeafPersonalContactsAuthorize,
     assistantOperationKey?: string,
+    sourceImage?: PersonalContactSourceImageData,
   ): Promise<PersonalContact> {
     const ownerScope = ownerValues(owner);
     if (!uuid.test(contactId))
@@ -450,6 +514,8 @@ export class LeafPersonalContactsStore {
     )
       throw new LeafPersonalContactsError('LEAF_PERSONAL_CONTACTS_INVALID_INPUT');
     validateCreate(input);
+    if (sourceImage !== undefined && !isSourceImage(sourceImage))
+      throw new LeafPersonalContactsError('LEAF_PERSONAL_CONTACTS_INVALID_INPUT');
     const normalized = {
       displayName: input.displayName,
       organization: input.organization ?? null,
@@ -461,6 +527,12 @@ export class LeafPersonalContactsStore {
       phoneKeys: normalizedKeys(input.phones ?? [], 'phone'),
       emailKeys: normalizedKeys(input.emails ?? [], 'email'),
       sourceKind: input.sourceKind,
+      sourceImage: sourceImage
+        ? {
+            mimeType: sourceImage.mimeType,
+            hash: createHash('sha256').update(sourceImage.bytes).digest('hex'),
+          }
+        : null,
       relationshipRoles: input.relationshipRoles ?? [],
     };
     const payloadHash = assistantOperationKey
@@ -470,8 +542,9 @@ export class LeafPersonalContactsStore {
       const result = await client.query<ContactRow>(
         `INSERT INTO leaf_contacts.personal_contacts
           (tenant_id,river_user_id,contact_id,display_name,organization,job_title,phones,emails,addresses,websites,
-           phone_keys,email_keys,source_kind,relationship_roles,assistant_operation_key,assistant_payload_hash)
-         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13,$14::jsonb,$15,$16)
+           phone_keys,email_keys,source_kind,source_image_mime_type,relationship_roles,
+           assistant_operation_key,assistant_payload_hash)
+         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13,$14,$15::jsonb,$16,$17)
          ON CONFLICT (tenant_id,river_user_id,assistant_operation_key)
            WHERE assistant_operation_key IS NOT NULL DO NOTHING
          RETURNING ${rowColumns}`,
@@ -488,12 +561,23 @@ export class LeafPersonalContactsStore {
           normalized.phoneKeys,
           normalized.emailKeys,
           normalized.sourceKind,
+          sourceImage?.mimeType ?? null,
           JSON.stringify(normalized.relationshipRoles),
           assistantOperationKey ?? null,
           payloadHash,
         ],
       );
-      if (result.rows.length === 1) return contact(result.rows[0]);
+      if (result.rows.length === 1) {
+        if (sourceImage) {
+          await client.query(
+            `INSERT INTO leaf_contacts.personal_contact_source_images
+              (tenant_id,river_user_id,contact_id,mime_type,image_bytes)
+             VALUES ($1,$2,$3,$4,$5)`,
+            [...ownerScope, contactId, sourceImage.mimeType, sourceImage.bytes],
+          );
+        }
+        return contact(result.rows[0]);
+      }
       if (assistantOperationKey !== undefined) {
         const existing = await client.query<ContactRow & { assistant_payload_hash: string | null }>(
           `SELECT ${rowColumns},assistant_payload_hash FROM leaf_contacts.personal_contacts
@@ -507,6 +591,37 @@ export class LeafPersonalContactsStore {
         }
       }
       throw new LeafPersonalContactsError('LEAF_PERSONAL_CONTACT_ROW_INVALID');
+    }, authorize);
+  }
+
+  async getSourceImage(
+    owner: LeafPersonalContactsOwner,
+    contactId: string,
+    authorize: LeafPersonalContactsAuthorize,
+  ): Promise<PersonalContactSourceImageData> {
+    const values = [...ownerValues(owner), contactId];
+    if (!uuid.test(contactId))
+      throw new LeafPersonalContactsError('LEAF_PERSONAL_CONTACT_NOT_FOUND');
+    return this.transaction(async (client) => {
+      const result = await client.query<{ mime_type: string; image_bytes: Uint8Array }>(
+        `SELECT mime_type,image_bytes FROM leaf_contacts.personal_contact_source_images
+         WHERE tenant_id=$1 AND river_user_id=$2 AND contact_id=$3
+           AND octet_length(image_bytes) <= $4`,
+        [...values, MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES],
+      );
+      const image = result.rows[0];
+      if (!image) throw new LeafPersonalContactsError('LEAF_PERSONAL_CONTACT_NOT_FOUND');
+      if (
+        !isSourceImageMimeType(image.mime_type) ||
+        !(image.image_bytes instanceof Uint8Array) ||
+        image.image_bytes.byteLength === 0 ||
+        image.image_bytes.byteLength > MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES
+      )
+        throw new LeafPersonalContactsError('LEAF_PERSONAL_CONTACT_ROW_INVALID');
+      return {
+        mimeType: image.mime_type,
+        bytes: image.image_bytes,
+      };
     }, authorize);
   }
 

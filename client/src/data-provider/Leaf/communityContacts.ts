@@ -1,13 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { isAxiosError } from 'axios';
-import { apiBaseUrl, PermissionTypes, Permissions, request } from 'librechat-data-provider';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { CommunityContactsSnapshot } from '../../../../packages/data-provider/src/communitycontacts';
-import useHasAccess from '~/hooks/Roles/useHasAccess';
+import { apiBaseUrl, PermissionTypes, Permissions, request } from 'librechat-data-provider';
+import type {
+  CommunityContactsSnapshot,
+  ContactProfileDocument,
+} from '../../../../packages/data-provider/src/communitycontacts';
 import { captureLeafSession, isLeafSessionCurrent, subscribeLeafSession } from './session';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
 
 const rootKey = 'leaf-community-contacts';
+const profileRootKey = 'leaf-community-contact-profile';
 const text = z.string().refine((value) => value.trim().length > 0 && !value.includes('\0'));
 const sourceId = z
   .string()
@@ -66,6 +70,172 @@ export function validateCommunityContactsSnapshot(
     throw new Error('COMMUNITY_CONTACTS_SNAPSHOT_INVALID');
   }
   return snapshot;
+}
+
+const profileSchema = z
+  .object({
+    reference: z
+      .object({
+        source: z.literal('wiki'),
+        scope: z.literal('community'),
+        groupId: sourceId,
+        leafUserId: sourceId,
+        path: text,
+        sourceReadAt: timestamp,
+        sha1: z.string().regex(/^[a-f0-9]{40}$/),
+        byteLength: z.number().int().positive().safe(),
+      })
+      .strict(),
+    markdown: z.string().refine((value) => !value.includes('\0')),
+  })
+  .strict();
+
+export function validateCommunityContactProfile(
+  response: ContactProfileDocument,
+  groupId: string,
+  leafUserId: string,
+): ContactProfileDocument {
+  const profile = profileSchema.parse(response);
+  if (
+    profile.reference.groupId !== groupId ||
+    profile.reference.leafUserId !== leafUserId ||
+    profile.reference.path !== `User_Profile/user-${leafUserId}.md` ||
+    new TextEncoder().encode(profile.markdown).byteLength !== profile.reference.byteLength
+  ) {
+    throw new Error('WIKI_PROFILE_RESPONSE_INVALID');
+  }
+  return profile;
+}
+
+export function useCommunityContactProfile(
+  userId: string,
+  groupId: string,
+  leafUserId: string,
+  requested: boolean,
+) {
+  const client = useQueryClient();
+  const canUseContacts = useHasAccess({
+    permissionType: PermissionTypes.LEAF_CONTACTS,
+    permission: Permissions.USE,
+  });
+  const canReadContacts = useHasAccess({
+    permissionType: PermissionTypes.LEAF_CONTACTS,
+    permission: Permissions.READ,
+  });
+  const canUseWiki = useHasAccess({
+    permissionType: PermissionTypes.LEAF_WIKI,
+    permission: Permissions.USE,
+  });
+  const canReadWiki = useHasAccess({
+    permissionType: PermissionTypes.LEAF_WIKI,
+    permission: Permissions.READ,
+  });
+  const generation = useSyncExternalStore(
+    subscribeLeafSession,
+    () => captureLeafSession(userId).generation,
+  );
+  const session = useMemo(() => ({ accountId: userId, generation }), [userId, generation]);
+  const active = isLeafSessionCurrent(session);
+  const readable =
+    canUseContacts &&
+    canReadContacts &&
+    canUseWiki &&
+    canReadWiki &&
+    active &&
+    text.safeParse(userId).success &&
+    sourceId.safeParse(groupId).success &&
+    sourceId.safeParse(leafUserId).success;
+  const queryKey = useMemo(
+    () => [profileRootKey, userId, generation, groupId, leafUserId],
+    [userId, generation, groupId, leafUserId],
+  );
+  const lifetime = useMemo(
+    () => ({
+      queryKey,
+      session,
+      readable,
+      retired: false,
+      controller: null as AbortController | null,
+    }),
+    [queryKey, session, readable],
+  );
+  const current = useRef(lifetime);
+  current.current = lifetime;
+  const assertCurrent = () => {
+    if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+    if (lifetime.retired || current.current !== lifetime || !lifetime.readable)
+      throw new Error('COMMUNITY_CONTACTS_RETIRED');
+  };
+  useLayoutEffect(() => {
+    lifetime.retired = false;
+    const removeCache = () => {
+      lifetime.controller?.abort();
+      client.removeQueries(queryKey, { exact: true });
+    };
+    const unsubscribe = subscribeLeafSession(() => {
+      lifetime.controller?.abort();
+      client.removeQueries([profileRootKey, userId]);
+    });
+    return () => {
+      lifetime.retired = true;
+      removeCache();
+      unsubscribe();
+    };
+  }, [client, queryKey, lifetime, userId]);
+  const base = `${apiBaseUrl()}/api/auth/leaf/contacts/groups/${encodeURIComponent(groupId)}`;
+  const query = useQuery<ContactProfileDocument, Error>(
+    queryKey,
+    async ({ signal }) => {
+      const check = () => {
+        assertCurrent();
+        if (signal?.aborted) throw new Error('COMMUNITY_CONTACTS_RETIRED');
+      };
+      check();
+      const result = await request.get<ContactProfileDocument>(
+        `${base}/profiles/${encodeURIComponent(leafUserId)}`,
+        { signal },
+      );
+      check();
+      return validateCommunityContactProfile(result, groupId, leafUserId);
+    },
+    {
+      enabled: readable && requested,
+      retry: false,
+      staleTime: 0,
+      cacheTime: 0,
+      keepPreviousData: false,
+    },
+  );
+  const accessDenied =
+    query.isError &&
+    isAxiosError(query.error) &&
+    [401, 403].includes(query.error.response?.status ?? 0);
+  const missing =
+    query.isError &&
+    isAxiosError(query.error) &&
+    query.error.response?.status === 404 &&
+    query.error.response?.data?.error_code === 'WIKI_PROFILE_NOT_FOUND';
+  useEffect(() => {
+    if (!active) client.removeQueries([profileRootKey, userId]);
+    else if (!readable) client.removeQueries(queryKey, { exact: true });
+  }, [client, userId, queryKey, active, readable]);
+  return {
+    readable,
+    requested,
+    data: readable && requested && !accessDenied ? query.data : undefined,
+    error: readable && requested ? query.error : null,
+    missing,
+    isLoading: readable && requested && query.isLoading && query.isFetching,
+    isFetching: readable && requested && query.isFetching,
+    retry: () => {
+      assertCurrent();
+      return query.refetch();
+    },
+    clear: () => {
+      assertCurrent();
+      client.removeQueries(queryKey, { exact: true });
+    },
+  };
 }
 
 export function useCommunityContacts(userId: string, groupId: string) {

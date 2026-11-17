@@ -22,6 +22,7 @@ export enum QueryKeys {
   leafPrivateEmailReviewMode = 'leafPrivateEmailReviewMode',
   leafPersonalContacts = 'leafPersonalContacts',
   leafPersonalContact = 'leafPersonalContact',
+  leafPersonalContactSourceImage = 'leafPersonalContactSourceImage',
   leafEmailSignInTicket = 'leafEmailSignInTicket',
   messagePageCursor = 'messagePageCursor',
   messagePageNewerCursor = 'messagePageNewerCursor',
@@ -194,6 +195,8 @@ export const DynamicQueryKeys = {
     [QueryKeys.leafPersonalContacts, userId, generation, search] as const,
   leafPersonalContact: (userId: string, generation: number, contactId: string) =>
     [QueryKeys.leafPersonalContact, userId, generation, contactId] as const,
+  leafPersonalContactSourceImage: (userId: string, generation: number, contactId: string) =>
+    [QueryKeys.leafPersonalContactSourceImage, userId, generation, contactId] as const,
   codeEnvironmentStatus: (id: string) => [QueryKeys.codeEnvironments, id, 'status'] as const,
 } as const;
 
