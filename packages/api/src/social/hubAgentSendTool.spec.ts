@@ -1,4 +1,8 @@
-import { createHubAgentChatSendPort, createHubAgentSendTool } from './hubAgentSendTool';
+import {
+  createHubAgentChatSendPort,
+  createHubAgentSendTool,
+  resolveHubAgentSenderId,
+} from './hubAgentSendTool';
 import { discoverLeafTools } from '../agents/leafDiscovery';
 
 const invokeSendTool = async (
@@ -12,6 +16,61 @@ const invokeSendTool = async (
   if (typeof result.content !== 'string') throw new Error('Expected string tool result');
   return JSON.parse(result.content);
 };
+
+describe('resolveHubAgentSenderId', () => {
+  it('uses only the server-bound Master identity for a LEAF Master conversation', () => {
+    expect(
+      resolveHubAgentSenderId({
+        provider: 'leaf',
+        isMasterConversation: true,
+        masterAgentId: 'agent_saved_master',
+      }),
+    ).toBe('agent_saved_master');
+  });
+
+  it('does not treat an ordinary conversation or selected endpoint as an Agent sender', () => {
+    expect(
+      resolveHubAgentSenderId({
+        provider: 'leaf',
+        isMasterConversation: false,
+        masterAgentId: 'agent_saved_master',
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveHubAgentSenderId({
+        provider: 'leaf',
+        isMasterConversation: false,
+        masterAgentId: undefined,
+        endpointAgentId: 'selected-agent',
+        specialAgentId: 'bound-special',
+      } as Parameters<typeof resolveHubAgentSenderId>[0]),
+    ).toBeUndefined();
+  });
+
+  it('fails closed when the Master binding is missing, ephemeral, or from another provider', () => {
+    expect(
+      resolveHubAgentSenderId({
+        provider: 'leaf',
+        isMasterConversation: true,
+        masterAgentId: undefined,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveHubAgentSenderId({
+        provider: 'leaf',
+        isMasterConversation: true,
+        masterAgentId: 'ephemeral',
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveHubAgentSenderId({
+        provider: 'openid',
+        isMasterConversation: true,
+        masterAgentId: 'agent_saved_master',
+      }),
+    ).toBeUndefined();
+  });
+});
 
 it('discovers and executes a direct saved-Agent send through the Social send service', async () => {
   const send = jest.fn().mockResolvedValue({ status: 'accepted', messageId: 'hub-message-1' });
@@ -48,7 +107,7 @@ it('discovers and executes a direct saved-Agent send through the Social send ser
   expect(result).toEqual({ success: true, status: 'accepted', messageId: 'hub-message-1' });
   expect(findAgentsByName).toHaveBeenCalledWith('Staff Agent');
   expect(authorizeAgentResource.mock.calls).toEqual([
-    ['agent-a', 'edit'],
+    ['agent-a', 'view'],
     ['agent-b', 'view'],
   ]);
   expect(send).toHaveBeenCalledWith({

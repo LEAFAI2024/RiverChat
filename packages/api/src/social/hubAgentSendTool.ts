@@ -31,9 +31,7 @@ export type HubAgentSendPort = (input: {
 export function resolveHubAgentSenderId(input: {
   provider: string | undefined;
   isMasterConversation: boolean;
-  masterAgentId?: unknown;
-  specialAgentId?: unknown;
-  endpointAgentId?: unknown;
+  masterAgentId: unknown;
 }): string | undefined {
   if (input.provider !== 'leaf') return undefined;
 
@@ -45,9 +43,8 @@ export function resolveHubAgentSenderId(input: {
       ? value
       : undefined;
 
-  if (input.isMasterConversation) return savedAgentId(input.masterAgentId);
-  if (input.specialAgentId != null) return savedAgentId(input.specialAgentId);
-  return savedAgentId(input.endpointAgentId);
+  if (!input.isMasterConversation) return undefined;
+  return savedAgentId(input.masterAgentId);
 }
 
 function createRequestId(parts: readonly string[]): string {
@@ -69,7 +66,7 @@ export function createHubAgentChatSendPort(input: {
   findAgentsByName: (
     name: string,
   ) => Promise<Array<{ id?: string; name?: string; tenantId?: string | null }>>;
-  authorizeAgentResource: (agentId: string, permission: 'edit' | 'view') => Promise<boolean>;
+  authorizeAgentResource: (agentId: string, permission: 'view') => Promise<boolean>;
   send: HubAgentSendService;
 }): HubAgentSendPort {
   const turnId = input.turnId;
@@ -111,7 +108,7 @@ export function createHubAgentChatSendPort(input: {
     }
 
     const [senderAllowed, recipientAllowed] = await Promise.all([
-      input.authorizeAgentResource(request.senderAgentId, 'edit'),
+      input.authorizeAgentResource(request.senderAgentId, 'view'),
       input.authorizeAgentResource(recipientAgentId, 'view'),
     ]);
     if (!senderAllowed || !recipientAllowed) throw new Error('SOCIAL_AGENT_SEND_UNAUTHORIZED');

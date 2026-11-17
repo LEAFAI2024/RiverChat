@@ -116,8 +116,6 @@ if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
       provider: req.user?.provider,
       isMasterConversation: res.locals?.leafMasterConversation === true,
       masterAgentId: res.locals?.leafMasterAgentId,
-      specialAgentId: res.locals?.leafSpecialAgentId,
-      endpointAgentId: req.body?.endpointOption?.agent_id,
     });
     if (
       req._isSocialAgentTrigger !== true &&
