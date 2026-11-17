@@ -35,7 +35,11 @@ export default function FilexPage() {
     content = (
       <Alert variant="error" className="m-4">
         <p>{localize('com_ui_leaf_roles_load_failed')}</p>
-        <p>{roleLoadRequestId ? `${localize('com_ui_leaf_request_id')}: ${roleLoadRequestId}` : localize('com_ui_leaf_no_server_request_id')}</p>
+        <p>
+          {roleLoadRequestId
+            ? `${localize('com_ui_leaf_request_id')}: ${roleLoadRequestId}`
+            : localize('com_ui_leaf_no_server_request_id')}
+        </p>
         <Button variant="outline" size="sm" onClick={retryRoles}>
           {localize('com_ui_retry')}
         </Button>
@@ -67,13 +71,13 @@ export default function FilexPage() {
     );
   return (
     <main className="flex h-full min-h-0 flex-col">
-      <header className="border-border-light flex shrink-0 items-center gap-3 border-b px-4 py-3">
+      <header className="border-border-light flex shrink-0 items-center gap-2 border-b px-3 py-1">
         <Button type="button" variant="ghost" size="sm" onClick={() => void returnToChat()}>
           <ArrowLeft className="size-4" aria-hidden="true" />
           <span>{localize('com_ui_filex_back_to_chat')}</span>
         </Button>
         <Files className="text-text-secondary size-5 shrink-0" aria-hidden="true" />
-        <h1 className="truncate text-xl font-semibold">{localize('com_ui_filex_files')}</h1>
+        <h1 className="truncate text-base font-semibold">{localize('com_ui_filex_files')}</h1>
       </header>
       {content}
     </main>
