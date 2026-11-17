@@ -38,6 +38,12 @@ interface AssignedSendDependencies {
     actor: WhatsAppOwner,
     client: PoolClient,
   ) => Promise<readonly { line: WhatsAppCompanyLine }[]>;
+  /** A verified private line may send text only; it is not tied to a Project assignment. */
+  resolvePrivateBinding?: (
+    actor: WhatsAppOwner,
+    accountId: string,
+    client: PoolClient,
+  ) => Promise<WhatsAppBinding | undefined>;
   receivingEnabled: (tenantId: string, lineId: string, client: PoolClient) => Promise<boolean>;
   assertReady: (binding: WhatsAppBinding, actor: WhatsAppOwner) => Promise<void>;
 }
@@ -109,6 +115,63 @@ export function createAssignedCompanyLineSender(
     )
       throw new FoundationError('WHATSAPP_SEND_AUTHORIZATION_FAILED');
     if (photo && photoReplayEvidence) throw new FoundationError('WHATSAPP_PHOTO_INPUT_INVALID');
+
+    const resolvePrivateBinding = options.resolvePrivateBinding;
+    if (resolvePrivateBinding) {
+      const client = await options.pool.connect();
+      let privateBinding: WhatsAppBinding | undefined;
+      try {
+        await authorizeWrite(client);
+        privateBinding = await resolvePrivateBinding(actor, accountId, client);
+      } finally {
+        client.release();
+      }
+      if (privateBinding) {
+        const originalPrivateBinding = privateBinding;
+        if (
+          originalPrivateBinding.tenantId !== actor.tenantId ||
+          originalPrivateBinding.riverUserId !== actor.riverUserId ||
+          originalPrivateBinding.accountId !== accountId ||
+          originalPrivateBinding.privateLine !== true ||
+          originalPrivateBinding.companyLine === true
+        )
+          throw new WhatsAppSendNotDispatchedError('WHATSAPP_ACCOUNT_NOT_FOUND');
+        if (photo || photoReplayEvidence)
+          throw new WhatsAppSendNotDispatchedError('WHATSAPP_PHOTO_COMPANY_LINE_REQUIRED');
+        try {
+          await options.initialize();
+        } catch (error) {
+          throw new WhatsAppSendNotDispatchedError(
+            error instanceof FoundationError ? error.code : 'WHATSAPP_SEND_PREPARATION_FAILED',
+          );
+        }
+        const authorize = async (currentClient: PoolClient) => {
+          await authorizeWrite(currentClient);
+          const current = await resolvePrivateBinding(actor, accountId, currentClient);
+          if (
+            !current ||
+            current.tenantId !== originalPrivateBinding.tenantId ||
+            current.riverUserId !== originalPrivateBinding.riverUserId ||
+            current.accountId !== originalPrivateBinding.accountId ||
+            current.storePath !== originalPrivateBinding.storePath ||
+            current.privateLine !== true ||
+            current.companyLine === true
+          )
+            throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+        };
+        const assertReady = async (current: WhatsAppBinding) => {
+          await options.assertReady({ ...current, riverUserId: actor.riverUserId }, actor);
+        };
+        return options.service.send(
+          originalPrivateBinding,
+          { clientRequestId, chatId, text },
+          authorize,
+          assertReady,
+          audit,
+        );
+      }
+    }
+
     let original: Assignment | undefined;
     const resolve = async (client: PoolClient): Promise<Assignment> => {
       await authorizeWrite(client);

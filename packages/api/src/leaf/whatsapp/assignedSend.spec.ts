@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppCompanyLine } from '../whatsapp-company-lines/types';
+import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import type { WhatsAppManualSend } from './send';
 import type { WhatsAppUploads } from './uploads';
-import type { WhatsAppBinding } from './types';
 import { createAssignedCompanyLineSender } from './assignedSend';
 import { WhatsAppSendNotDispatchedError } from './send';
 
@@ -33,7 +33,15 @@ const line = {
 } as WhatsAppCompanyLine;
 const audit = { onFence: jest.fn(), onOutcome: jest.fn() };
 
-function setup(mimeType = 'image/png') {
+function setup(
+  mimeType = 'image/png',
+  privateBinding?: WhatsAppBinding,
+  resolvePrivateBinding?: (
+    actor: WhatsAppOwner,
+    accountId: string,
+    client: PoolClient,
+  ) => Promise<WhatsAppBinding | undefined>,
+) {
   const client = { release: jest.fn() } as unknown as PoolClient;
   const pool = { connect: jest.fn(async () => client) } as unknown as Pool;
   const serviceSend = jest.fn(
@@ -44,7 +52,7 @@ function setup(mimeType = 'image/png') {
       assertReady: Parameters<WhatsAppManualSend['send']>[3],
     ) => {
       await authorize(client);
-      await assertReady(binding);
+      await assertReady(_binding);
       return { status: 'sent' };
     },
   );
@@ -78,16 +86,29 @@ function setup(mimeType = 'image/png') {
     }),
     cancel: jest.fn(async () => undefined),
   } as unknown as WhatsAppUploads;
-  const send = createAssignedCompanyLineSender({
+  const groupLineIds = jest.fn(async () => ['line-1']);
+  const assignedLines = jest.fn(async () => [{ line }]);
+  const dependencies = {
     pool,
     service,
     uploads,
     initialize: async () => undefined,
     resolveBindings: async () => [binding],
-    groupLineIds: async () => ['line-1'],
-    assignedLines: async () => [{ line }],
+    groupLineIds,
+    assignedLines,
     receivingEnabled: async () => true,
     assertReady: async () => undefined,
+  };
+  const send = createAssignedCompanyLineSender({
+    ...dependencies,
+    ...(privateBinding || resolvePrivateBinding
+      ? {
+          resolvePrivateBinding:
+            resolvePrivateBinding ??
+            (async (_actor: WhatsAppOwner, id: string) =>
+              id === privateBinding?.accountId ? privateBinding : undefined),
+        }
+      : {}),
   });
   const input = {
     actor: { tenantId: 'tenant', riverUserId: 'operator' },
@@ -106,7 +127,17 @@ function setup(mimeType = 'image/png') {
       sha256,
     },
   };
-  return { send, input, uploads, service, serviceSend, serviceReplay, client };
+  return {
+    send,
+    input,
+    uploads,
+    service,
+    serviceSend,
+    serviceReplay,
+    groupLineIds,
+    assignedLines,
+    client,
+  };
 }
 
 test('stages verified bytes in the exact chat upload ledger and reuses the send provider', async () => {
@@ -138,6 +169,74 @@ test('stages verified bytes in the exact chat upload ledger and reuses the send 
       .digest('hex'),
   );
   expect(state.uploads.cancel).not.toHaveBeenCalled();
+});
+
+test('sends text from the verified holder private line without requiring a Project line assignment', async () => {
+  const privateBinding: WhatsAppBinding = {
+    ...binding,
+    riverUserId: 'operator',
+    companyLine: undefined,
+    privateLine: true,
+  };
+  const state = setup('image/png', privateBinding);
+
+  await expect(state.send({ ...state.input, photo: undefined })).resolves.toMatchObject({
+    status: 'sent',
+  });
+
+  expect(state.service.send).toHaveBeenCalledWith(
+    privateBinding,
+    {
+      clientRequestId: state.input.clientRequestId,
+      chatId: state.input.chatId,
+      text: state.input.text,
+    },
+    expect.any(Function),
+    expect.any(Function),
+    audit,
+  );
+  expect(state.uploads.begin).not.toHaveBeenCalled();
+  expect(state.serviceReplay).not.toHaveBeenCalled();
+  expect(state.groupLineIds).not.toHaveBeenCalled();
+  expect(state.assignedLines).not.toHaveBeenCalled();
+});
+
+test('private lines reject photos before upload or send', async () => {
+  const privateBinding: WhatsAppBinding = {
+    ...binding,
+    riverUserId: 'operator',
+    companyLine: undefined,
+    privateLine: true,
+  };
+  const state = setup('image/png', privateBinding);
+
+  await expect(state.send(state.input)).rejects.toMatchObject({
+    code: 'WHATSAPP_PHOTO_COMPANY_LINE_REQUIRED',
+  });
+
+  expect(state.service.send).not.toHaveBeenCalled();
+  expect(state.uploads.begin).not.toHaveBeenCalled();
+});
+
+test('a private-line holder change before dispatch prevents the send', async () => {
+  const privateBinding: WhatsAppBinding = {
+    ...binding,
+    riverUserId: 'operator',
+    companyLine: undefined,
+    privateLine: true,
+  };
+  let lookups = 0;
+  const state = setup('image/png', privateBinding, async () => {
+    lookups += 1;
+    return lookups === 1 ? privateBinding : undefined;
+  });
+
+  await expect(state.send({ ...state.input, photo: undefined })).rejects.toMatchObject({
+    code: 'WHATSAPP_ACCOUNT_NOT_FOUND',
+  });
+
+  expect(lookups).toBe(2);
+  expect(state.uploads.begin).not.toHaveBeenCalled();
 });
 
 test('uses the same evidence identity when a photo send is retried with a fresh upload id', async () => {

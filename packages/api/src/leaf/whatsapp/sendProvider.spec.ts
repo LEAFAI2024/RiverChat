@@ -119,14 +119,20 @@ describe('manual send validates input and provider evidence', () => {
         expect(whatsappSendInputSchema.safeParse({ ...input, [key]: value }).success).toBe(false);
     },
   );
+  test.each(['Someone', 'status@broadcast', '--account other', '123@s.whatsapp.net\0'])(
+    'rejects non-exact or unsupported recipient %s',
+    (chatId) => {
+      expect(whatsappSendInputSchema.safeParse({ ...input, chatId }).success).toBe(false);
+    },
+  );
   test.each([
-    'Someone',
-    '+60123456789',
-    'status@broadcast',
-    '--account other',
-    '123@s.whatsapp.net\0',
-  ])('rejects non-exact or unsupported recipient %s', (chatId) => {
-    expect(whatsappSendInputSchema.safeParse({ ...input, chatId }).success).toBe(false);
+    ['+6012 345 6789', '60123456789@s.whatsapp.net'],
+    ['60123456789', '60123456789@s.whatsapp.net'],
+    ['012-345 6789', '0123456789@s.whatsapp.net'],
+    ['60123456789@s.whatsapp.net', '60123456789@s.whatsapp.net'],
+    ['123456789-123456@g.us', '123456789-123456@g.us'],
+  ])('accepts a new recipient without contact registration: %s', (chatId, normalized) => {
+    expect(whatsappSendInputSchema.parse({ ...input, chatId }).chatId).toBe(normalized);
   });
   test('does not accept paths, owners, or message escape switches from the caller', () => {
     for (const key of ['storePath', 'accountId', 'tenantId', 'allowSelf', 'messageEscapes'])
@@ -186,6 +192,9 @@ describe('manual send validates input and provider evidence', () => {
       references: [reference],
     };
     expect(whatsappApprovalInputSchema.safeParse(draft).success).toBe(true);
+    expect(
+      whatsappApprovalInputSchema.parse({ ...draft, recipients: ['+60 12-345 6789'] }).recipients,
+    ).toEqual(['60123456789@s.whatsapp.net']);
     for (const invalid of [
       { ...draft, references: undefined },
       { ...draft, references: Array(101).fill(reference) },
@@ -323,6 +332,13 @@ describe('manual send validates input and provider evidence', () => {
     expect(args).not.toContain('--allow-self');
     expect(args).not.toContain('--message-escapes');
     expect(args[args.indexOf('--to') + 1]).toBe(input.chatId);
+  });
+  test('normalizes an explicit new international phone before constructing provider arguments', () => {
+    const args = whatsappSendArguments(join(tmpdir(), 'synthetic-store'), {
+      ...input,
+      chatId: '+60 12-345 6789',
+    });
+    expect(args[args.indexOf('--to') + 1]).toBe('60123456789@s.whatsapp.net');
   });
   test('reply and repeatable mentions are literal arguments; missing sender and path receipts fail closed', () => {
     const groupInput = {

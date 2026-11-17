@@ -1,9 +1,9 @@
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import type { WhatsAppActionPort } from './action-tools';
 import { whatsappActionInputs, createWhatsAppActionTools } from './action-tools';
+import { toolValidationFeedback } from '../../agents/validationFeedback';
 import { FoundationError } from '../foundation/types';
 import { whatsappSendActionSchema } from './inputs';
-import { toolValidationFeedback } from '../../agents/validationFeedback';
 
 const accountId = '9f5036fd-0e12-4d36-8dce-8ef9a761e299';
 const groupId = '764';
@@ -129,6 +129,30 @@ describe('request-owned WhatsApp action tool factory with the real SDK', () => {
     ).toBe(false);
     expect(whatsappSendActionSchema.safeParse({ ...photo, imageFileId: ' ' }).success).toBe(false);
     expect(whatsappSendActionSchema.safeParse({ ...photo, imageFileId: '\0' }).success).toBe(false);
+  });
+  test('normalizes a user-provided new number without requiring a saved chat', async () => {
+    const port = jest.fn(async () => ({ success: true }));
+    const send = createWhatsAppActionTools(port, agentId, limit)[3];
+    const recipient = '+60 12-345 6789';
+
+    expect(send.description).toContain('need not exist in RiverChat contacts or chats');
+    expect(JSON.parse(await invoke(send, { ...cases[3].args, chatId: recipient }))).toEqual({
+      success: true,
+    });
+    expect(port).toHaveBeenCalledWith(
+      'send',
+      { ...cases[3].args, chatId: '60123456789@s.whatsapp.net' },
+      expect.any(Object),
+      limit,
+    );
+
+    await invoke(send, { ...cases[3].args, chatId: '012-345 6789' });
+    expect(port).toHaveBeenLastCalledWith(
+      'send',
+      { ...cases[3].args, chatId: '0123456789@s.whatsapp.net' },
+      expect.any(Object),
+      limit,
+    );
   });
   test.each(['', 'Caption'])(
     'real SDK tool sends a verified photo reference with caption %j through its server port',

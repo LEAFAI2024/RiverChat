@@ -311,21 +311,13 @@ export class WhatsAppManualSend {
     authorize: WhatsAppSendAuthorize,
   ): Promise<WhatsAppReplyApproval> {
     const values = scope(binding);
-    if (!whatsappApprovalInputSchema.safeParse(input).success)
-      throw new FoundationError('WHATSAPP_APPROVAL_INPUT_INVALID');
+    const parsedInput = whatsappApprovalInputSchema.safeParse(input);
+    if (!parsedInput.success) throw new FoundationError('WHATSAPP_APPROVAL_INPUT_INVALID');
+    input = parsedInput.data;
     const approvalId = randomUUID();
     return this.transaction(async (client) => {
       await authorize(client);
       await verifyWhatsAppAssistantSource(binding, input.conversationId, input.assistantMessageId);
-      const chats = await client.query<{ chat_id: string }>(
-        `SELECT c.chat_id FROM leaf_whatsapp.chats c JOIN leaf_whatsapp.accounts a
-         USING (tenant_id,river_user_id,account_id)
-         WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3
-         AND c.chat_id=ANY($4::text[]) AND a.source_account_ref=$5 FOR SHARE OF c,a`,
-        [...values, input.recipients, binding.storePath],
-      );
-      if (chats.rowCount !== input.recipients.length)
-        throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
       await authorize(client);
       const created = await client.query<ApprovalRow>(
         `INSERT INTO leaf_whatsapp.approved_replies
@@ -699,6 +691,10 @@ export class WhatsAppManualSend {
     access?: WhatsAppOperationAccess,
     stableAttachmentIdentity?: string,
   ): Promise<WhatsAppSendResult> {
+    const parsedInput = whatsappSendInputSchema.safeParse(input);
+    if (!parsedInput.success)
+      throw new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_INPUT_INVALID');
+    input = parsedInput.data;
     const values = scope(binding, access);
     const hash = requestHash(input, stableAttachmentIdentity);
     if (
@@ -721,22 +717,11 @@ export class WhatsAppManualSend {
           JSON.stringify(['manual-send', ...values, input.clientRequestId]),
         ]);
         await authorize(client);
+        await this.assertSendAccount(client, binding, access);
         await this.verifyApproval(client, binding, input);
         const previous = await this.readReplay(client, binding, input, hash, authorize, access);
         if (previous) return previous;
         newRequestConfirmed = true;
-        if (access) await access.assertChat(client, input.chatId);
-        else {
-          const chat = await client.query<{ chat_id: string }>(
-            `SELECT c.chat_id FROM leaf_whatsapp.chats c JOIN leaf_whatsapp.accounts a
-          USING (tenant_id,river_user_id,account_id)
-          WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3 AND c.chat_id=$4
-            AND a.source_account_ref=$5 FOR SHARE OF c,a`,
-            [...values, input.chatId, binding.storePath],
-          );
-          if (chat.rows.length !== 1)
-            throw new WhatsAppSendNotDispatchedError('WHATSAPP_CHAT_NOT_FOUND');
-        }
         if (input.retryOfRequestId) {
           const retryState = await lockWhatsAppFailedRetry(
             client,
@@ -1035,17 +1020,7 @@ export class WhatsAppManualSend {
           await assertReady(binding);
           await this.transaction(async (client) => {
             await authorize(client);
-            if (access) await access.assertChat(client, input.chatId);
-            else {
-              const current = await client.query(
-                `SELECT c.chat_id FROM leaf_whatsapp.chats c
-            JOIN leaf_whatsapp.accounts a USING (tenant_id,river_user_id,account_id)
-            WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3 AND c.chat_id=$4
-              AND a.source_account_ref=$5 FOR SHARE OF c,a`,
-                [...values, input.chatId, binding.storePath],
-              );
-              if (current.rowCount !== 1) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
-            }
+            await this.assertSendAccount(client, binding, access);
             if (input.attachment && this.uploads) {
               const currentUpload = await this.uploads.resolve(
                 client,
@@ -1273,15 +1248,7 @@ export class WhatsAppManualSend {
       }))
     )
       throw new FoundationError('WHATSAPP_SEND_IDEMPOTENCY_CONFLICT');
-    if (access) await access.assertChat(client, input.chatId);
-    else {
-      const source = await client.query<{ source_account_ref: string }>(
-        'SELECT source_account_ref FROM leaf_whatsapp.accounts WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3',
-        values,
-      );
-      if (source.rows[0]?.source_account_ref !== binding.storePath)
-        throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
-    }
+    await this.assertSendAccount(client, binding, access);
     if (
       row.input_hash !== hash ||
       row.chat_id !== input.chatId ||
@@ -1294,6 +1261,24 @@ export class WhatsAppManualSend {
     if (value.status === 'dispatching') throw new FoundationError('WHATSAPP_SEND_IN_PROGRESS');
     if (value.status === 'uncertain') throw new FoundationError('WHATSAPP_SEND_UNCERTAIN');
     throw new FoundationError('WHATSAPP_SEND_REJECTED');
+  }
+
+  private async assertSendAccount(
+    client: PoolClient,
+    binding: WhatsAppBinding,
+    access?: WhatsAppOperationAccess,
+  ): Promise<void> {
+    if (access) {
+      await access.assertAccount(client);
+      return;
+    }
+    const rows = await client.query<{ source_account_ref: string }>(
+      `SELECT source_account_ref FROM leaf_whatsapp.accounts
+       WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 FOR SHARE`,
+      scope(binding),
+    );
+    if (rows.rowCount !== 1 || rows.rows[0].source_account_ref !== binding.storePath)
+      throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
   }
 
   private async validateOptions(

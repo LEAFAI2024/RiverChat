@@ -1,5 +1,5 @@
-import { Pool } from 'pg';
 import { z } from 'zod';
+import { Pool } from 'pg';
 import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
@@ -732,17 +732,46 @@ integration('manual-send durable fencing in real isolated PostgreSQL', () => {
       );
     expect(senderCalls).toBe(1);
   });
-  test('another owner, unknown chat, and wrong source cannot dispatch', async () => {
+  test('another owner and wrong account source cannot dispatch', async () => {
     for (const changed of [
       { ...account, riverUserId: 'other' },
       { ...account, storePath: join(tmpdir(), 'another-source') },
     ])
       await expect(service.send(changed, input(), authorize, ready)).rejects.toThrow(
-        'WHATSAPP_CHAT_NOT_FOUND',
+        'WHATSAPP_ACCOUNT_NOT_FOUND',
       );
-    await expect(
-      service.send(account, { ...input(), chatId: '60999999999@s.whatsapp.net' }, authorize, ready),
-    ).rejects.toThrow('WHATSAPP_CHAT_NOT_FOUND');
+    expect(senderCalls).toBe(0);
+  });
+  test('sends to a new number that is absent from the captured chat directory', async () => {
+    const newRecipient = '60987654321@s.whatsapp.net';
+    const command = { ...input(), chatId: newRecipient };
+
+    await expect(service.send(account, command, authorize, ready)).resolves.toMatchObject({
+      status: 'sent',
+      chatId: newRecipient,
+    });
+    expect(senderCalls).toBe(1);
+    expect(sendCall).toHaveBeenCalledWith(
+      account,
+      expect.objectContaining({ chatId: newRecipient }),
+      expect.any(Function),
+    );
+  });
+  test('registers a human-reviewed reply for a new number without a captured chat', async () => {
+    const newRecipient = '60987654321@s.whatsapp.net';
+    const draft = {
+      conversationId: 'conversation-new-recipient',
+      assistantMessageId: 'answer-new-recipient',
+      text: 'Synthetic reviewed message',
+      recipients: [newRecipient],
+      references: [],
+    };
+    await addAssistantSource(draft);
+
+    await expect(service.registerApproval(account, draft, authorize)).resolves.toMatchObject({
+      recipients: [newRecipient],
+      sends: [],
+    });
     expect(senderCalls).toBe(0);
   });
   test('unknown exit is durable and never automatically dispatched again', async () => {
@@ -918,7 +947,7 @@ integration('manual-send durable fencing in real isolated PostgreSQL', () => {
     expect(senderCalls).toBe(1);
     expect(reported).not.toContain('private provider error containing message body');
   });
-  test('only proved origin/input/chat rejection permits a manual new attempt without accepting or dispatching', async () => {
+  test('only proved origin or malformed input rejection permits a manual new attempt', async () => {
     const app = httpApp();
     const url = `/accounts/${account.accountId}/send`;
     const cases = [
@@ -931,9 +960,9 @@ integration('manual-send durable fencing in real isolated PostgreSQL', () => {
       },
       {
         origin: 'http://localhost:33090',
-        command: { ...input(), chatId: '60999999999@s.whatsapp.net' },
-        status: 404,
-        code: 'WHATSAPP_CHAT_NOT_FOUND',
+        command: { ...input(), chatId: 'vendor@example.org' },
+        status: 400,
+        code: 'WHATSAPP_SEND_INPUT_INVALID',
       },
     ];
     for (const rejection of cases) {
@@ -957,12 +986,12 @@ integration('manual-send durable fencing in real isolated PostgreSQL', () => {
     expect(senderCalls).toBe(1);
     expect(await ledgerCount()).toBe(1);
   });
-  test('service schema/chat rejections carry the specific not-dispatched type', async () => {
+  test('service rejects malformed recipient input before creating a dispatch fence', async () => {
     await expect(
       service.send(account, { ...input(), text: '' }, authorize, ready),
     ).rejects.toBeInstanceOf(WhatsAppSendNotDispatchedError);
     await expect(
-      service.send(account, { ...input(), chatId: '60999999999@s.whatsapp.net' }, authorize, ready),
+      service.send(account, { ...input(), chatId: 'vendor@example.org' }, authorize, ready),
     ).rejects.toBeInstanceOf(WhatsAppSendNotDispatchedError);
     expect(await ledgerCount()).toBe(0);
     expect(sendCall).not.toHaveBeenCalled();

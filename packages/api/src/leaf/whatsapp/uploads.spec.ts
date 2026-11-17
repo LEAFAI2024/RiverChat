@@ -2,19 +2,19 @@ import { Pool } from 'pg';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm, realpath, readFile, readdir } from 'node:fs/promises';
+import type { WhatsAppSendRequest } from 'librechat-data-provider';
 import type { WhatsAppUploadTypeDetector } from './uploadSecurity';
 import type { WhatsAppSendProvider } from './sendProvider';
+import type { WhatsAppVoiceArtifact } from './voice';
 import type { WhatsAppBinding } from './types';
-import type { WhatsAppSendRequest } from 'librechat-data-provider';
-import { inspectWhatsAppSendUpload, WHATSAPP_VOICE_MIME } from './uploads';
 import { validateWhatsAppVoiceBytes, verifyWhatsAppVoiceUpload, WhatsAppUploads } from './uploads';
+import { convertWhatsAppVoice, cleanupWhatsAppVoiceArtifact } from './voice';
+import { inspectWhatsAppSendUpload, WHATSAPP_VOICE_MIME } from './uploads';
 import { WhatsAppManualSend } from './send';
 import { WhatsAppStore } from './store';
-import { convertWhatsAppVoice, cleanupWhatsAppVoiceArtifact } from './voice';
-import type { WhatsAppVoiceArtifact } from './voice';
 
 // Three independently checksummed Ogg pages: mono OpusHead, OpusTags, and a 20ms Opus silence packet.
 const opus = Buffer.from(
@@ -48,7 +48,7 @@ function oggWithPacket(packet: Buffer): Buffer {
 const opusPacket = (header: number[], payloadLength = 0): Buffer =>
   Buffer.concat([Buffer.from(header), Buffer.alloc(payloadLength)]);
 
-const fileTypeModule = join(process.cwd(), '../../node_modules/file-type/index.js');
+const fileTypeModule = require.resolve('../../../../../api/node_modules/file-type/index.js');
 const detectFileType: WhatsAppUploadTypeDetector = async (path) => {
   const stdout = await new Promise<string>((resolve, reject) => {
     execFile(
@@ -349,12 +349,12 @@ integration('recorded voice staging and ledger in isolated PostgreSQL', () => {
   afterAll(async () => {
     await pool.end();
   });
-  const stage = async (bytes: Buffer = opus): Promise<WhatsAppSendRequest> => {
+  const stage = async (bytes: Buffer = opus, recipient = chatId): Promise<WhatsAppSendRequest> => {
     const id = await uploads.begin(binding, authorize);
     await uploads.receive(id, Readable.from([bytes]));
-    await uploads.finish(binding, id, chatId, 'recording.ogg', authorize);
+    await uploads.finish(binding, id, recipient, 'recording.ogg', authorize);
     return {
-      chatId,
+      chatId: recipient,
       clientRequestId: randomUUID(),
       text: '',
       attachment: { uploadId: id, voice: true },
@@ -399,10 +399,10 @@ integration('recorded voice staging and ledger in isolated PostgreSQL', () => {
     const input = await stage();
     await expect(
       service.send({ ...binding, riverUserId: 'other' }, input, authorize, ready),
-    ).rejects.toThrow('WHATSAPP_CHAT_NOT_FOUND');
+    ).rejects.toThrow('WHATSAPP_ACCOUNT_NOT_FOUND');
     await expect(
       service.send(binding, { ...input, chatId: '60999@s.whatsapp.net' }, authorize, ready),
-    ).rejects.toThrow('WHATSAPP_CHAT_NOT_FOUND');
+    ).rejects.toThrow('WHATSAPP_UPLOAD_NOT_FOUND');
     await expect(
       service.send(binding, { ...input, text: 'caption' }, authorize, ready),
     ).rejects.toThrow('WHATSAPP_SEND_INPUT_INVALID');
@@ -411,6 +411,21 @@ integration('recorded voice staging and ledger in isolated PostgreSQL', () => {
       'WHATSAPP_VOICE_TYPE_UNSUPPORTED',
     );
     expect(send).not.toHaveBeenCalled();
+  });
+  test('stages and sends an attachment to a number absent from captured chats', async () => {
+    const newRecipient = '60987654321@s.whatsapp.net';
+    const input = await stage(opus, newRecipient);
+
+    await expect(service.send(binding, input, authorize, ready)).resolves.toMatchObject({
+      status: 'sent',
+      chatId: newRecipient,
+    });
+    expect(send).toHaveBeenCalledWith(
+      binding,
+      expect.objectContaining({ chatId: newRecipient }),
+      expect.any(Function),
+      expect.anything(),
+    );
   });
   encodedAudio('browser recording conversion and durable dispatch proof', () => {
     test.each(['webm', 'mp4'] as const)(

@@ -765,6 +765,14 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
             ),
           assignedLines: (actor, client) =>
             companyLineStore.listAssignedLines(actor.tenantId, actor.riverUserId, client),
+          resolvePrivateBinding: async (actor, accountId, client) => {
+            const access = await numberAccessForAccount(actor, accountId, client);
+            if (access?.numberType !== 'private') return undefined;
+            const binding = await resolveCompanyOrPersonalBinding(actor, accountId, client);
+            if (!binding.privateLine || binding.riverUserId !== actor.riverUserId)
+              throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+            return binding;
+          },
           receivingEnabled: async (tenantId, lineId, client) => {
             const policy = await companyPolicyStore.get(tenantId, lineId, client);
             if (!policy) throw new FoundationError('WHATSAPP_COMPANY_POLICY_REQUIRED');

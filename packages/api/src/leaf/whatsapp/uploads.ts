@@ -22,6 +22,7 @@ import {
   WHATSAPP_DWG_MIME,
   WHATSAPP_UPLOAD_MAX_BYTES,
 } from './uploadSecurity';
+import { whatsappRecipientInputSchema } from './recipient';
 import { FoundationError } from '../foundation/types';
 import { operationSource } from './operation';
 import { WhatsAppStore } from './store';
@@ -507,8 +508,9 @@ export class WhatsAppUploads {
     access?: WhatsAppOperationAccess,
   ): Promise<WhatsAppUploadResult> {
     const name = whatsappUploadFilename(filename);
-    if (!/^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/.test(chatId))
-      throw new FoundationError('WHATSAPP_UPLOAD_INPUT_INVALID');
+    const parsedRecipient = whatsappRecipientInputSchema.safeParse(chatId);
+    if (!parsedRecipient.success) throw new FoundationError('WHATSAPP_UPLOAD_INPUT_INVALID');
+    chatId = parsedRecipient.data;
     const root = await whatsappUploadRoot(this.stagingRoot);
     const evidence = await inspectWhatsAppSendUpload(root, id, this.detectFileType);
     validateWhatsAppUploadFilename(name, evidence.mimeType);
@@ -516,16 +518,15 @@ export class WhatsAppUploads {
       throw new FoundationError('WHATSAPP_UPLOAD_TYPE_UNSUPPORTED');
     return this.transaction(async (client) => {
       await authorize(client);
-      if (access) await access.assertChat(client, chatId);
+      if (access) await access.assertAccount(client);
       else {
-        const chat = await client.query(
-          `SELECT c.chat_id FROM leaf_whatsapp.chats c
-        JOIN leaf_whatsapp.accounts a USING (tenant_id,river_user_id,account_id)
-        WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3 AND c.chat_id=$4
-          AND a.source_account_ref=$5 FOR SHARE OF c,a`,
-          [...values(binding), chatId, binding.storePath],
+        const account = await client.query<{ source_account_ref: string }>(
+          `SELECT source_account_ref FROM leaf_whatsapp.accounts
+           WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 FOR SHARE`,
+          values(binding),
         );
-        if (chat.rowCount !== 1) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+        if (account.rowCount !== 1 || account.rows[0].source_account_ref !== binding.storePath)
+          throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
       }
       const rows = await client.query<UploadRow>(
         `UPDATE leaf_whatsapp.uploads SET

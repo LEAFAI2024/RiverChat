@@ -24,6 +24,7 @@ import {
   convertWhatsAppVoice,
   verifyWhatsAppVoiceArtifact,
 } from './voice';
+import { whatsappRecipientInputSchema, whatsappRecipientIdSchema } from './recipient';
 import { FoundationError } from '../foundation/types';
 
 interface WhatsAppApprovalReference {
@@ -52,7 +53,7 @@ const isTrimmedWithoutControlCharacters = (value: string): boolean =>
   });
 
 const replyIdentity = z.string().min(1).max(256).refine(isTrimmedWithoutControlCharacters);
-const recipientChatId = z.string().regex(/^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/);
+const recipientChatId = whatsappRecipientIdSchema;
 const workReference = z
   .object({
     kind: z.enum(['task', 'subtask', 'work_order', 'unit', 'resident', 'group_user']),
@@ -78,7 +79,7 @@ export const whatsappApprovalInputSchema: z.ZodObject<WhatsAppApprovalShape, 'st
       .max(65536)
       .refine((value) => !value.includes('\0') && value.trim().length > 0),
     recipients: z
-      .array(recipientChatId)
+      .array(whatsappRecipientInputSchema)
       .min(1)
       .max(256)
       .refine((value) => new Set(value).size === value.length),
@@ -88,7 +89,7 @@ export const whatsappApprovalInputSchema: z.ZodObject<WhatsAppApprovalShape, 'st
 
 export const whatsappSendInputSchema: z.ZodType<WhatsAppSendRequest> = z
   .object({
-    chatId: recipientChatId,
+    chatId: whatsappRecipientInputSchema,
     text: z
       .string()
       .max(65536)
@@ -310,8 +311,9 @@ export function whatsappSendArguments(
 ): string[] {
   if (typeof storePath !== 'string' || !isAbsolute(storePath) || storePath.includes('\0'))
     throw new FoundationError('WHATSAPP_SEND_CONFIG_INVALID');
-  if (!whatsappSendInputSchema.safeParse(input).success)
-    throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
+  const parsedInput = whatsappSendInputSchema.safeParse(input);
+  if (!parsedInput.success) throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
+  input = parsedInput.data;
   if (
     (input.attachment !== undefined) !== (attachment !== undefined) ||
     (attachment && attachment.uploadId !== input.attachment?.uploadId)
@@ -540,8 +542,9 @@ export function createWhatsAppSendProvider(
       }
     },
     async send(binding, input, authorizeImmediatelyBeforeSpawn, attachment) {
-      if (!whatsappSendInputSchema.safeParse(input).success)
-        throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
+      const parsedInput = whatsappSendInputSchema.safeParse(input);
+      if (!parsedInput.success) throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
+      input = parsedInput.data;
       if (
         (input.attachment !== undefined) !== (attachment !== undefined) ||
         (attachment && attachment.uploadId !== input.attachment?.uploadId)
