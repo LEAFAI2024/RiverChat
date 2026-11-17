@@ -42,6 +42,7 @@ agentRouter.use(
       'mode' in selector ? socialAgents.authorizeDirectAgentReceive(selector, proof) : null,
     checkAgentReceiptAuthority: socialAgents.authorizeDirectAgentReceipt,
     checkDirectAgentCapability: socialAgents.authorizeDirectAgentCapability,
+    checkHubV2Authorization: socialAgents.authorizeHubV2,
     provisionPlatformAgent: socialAgents.provisionPlatformSocialAgent,
     logError: (message) => logger.error(message),
   }),

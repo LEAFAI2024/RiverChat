@@ -55,7 +55,11 @@ export function isVerifiedSocialPrincipal(
       ((principal.projectScope === 'individual' || principal.projectScope === 'unscoped') &&
         principal.projectId === null)) &&
     ((principal.principalType === 'person' && principal.ownerId === null) ||
-      (principal.principalType === 'agent' && present(principal.ownerId)))
+      (principal.principalType === 'agent' &&
+        (present(principal.ownerId) ||
+          (principal.ownerId === null &&
+            principal.organizationScope === 'unscoped' &&
+            principal.projectScope === 'unscoped'))))
   );
 }
 

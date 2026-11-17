@@ -3,7 +3,7 @@ import type { VerifiedSocialPrincipal } from './recipient';
 export type HubV2AuthorizationRequest = {
   action: 'message.create' | 'message.fetch' | 'message.dispatch' | 'message.replies.fetch';
   subject: string;
-  sessionRefHash: string;
+  sessionRefHash: string | null;
   tenantId: string;
   hubAddress: string;
   targetAddress: string;
@@ -33,16 +33,27 @@ export type HubReplyTo = {
   senderBinding: HubMessageSenderSelector;
   recipientBinding: HubMessageSenderSelector;
 };
-export type HubAgentAuthorization = {
-  agentId: string;
-  definitionId: string;
-  delegationId: string;
-  agentRevision: number;
-  delegateUserId: string;
-  scope: 'send' | 'receive';
-  projectScope: 'project' | 'individual' | 'unscoped';
-  projectId: string | null;
-};
+export type HubAgentAuthorization =
+  | {
+      agentId: string;
+      definitionId: string;
+      delegationId: string;
+      agentRevision: number;
+      delegateUserId: string;
+      scope: 'send' | 'receive';
+      projectScope: 'project' | 'individual' | 'unscoped';
+      projectId: string | null;
+    }
+  | {
+      mode: 'direct';
+      agentId: string;
+      definitionId: string;
+      agentRevision: number;
+      executionId: string;
+      scope: 'send';
+      projectScope: 'unscoped';
+      projectId: null;
+    };
 
 export type HubRoomAssociation = {
   schemaVersion: 1;
@@ -131,7 +142,10 @@ export function validHubRoomAssociation(value: unknown): value is HubRoomAssocia
   );
 }
 
-function validMessageSender(value: unknown): value is HubMessageSenderSelector {
+function validMessageSender(
+  value: unknown,
+  authorization?: unknown,
+): value is HubMessageSenderSelector {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const input = value as Record<string, unknown>;
   const keys = [
@@ -155,7 +169,11 @@ function validMessageSender(value: unknown): value is HubMessageSenderSelector {
     present(input.address, 1024) &&
     present(input.principalId) &&
     ((input.principalType === 'person' && input.ownerId === null) ||
-      (input.principalType === 'agent' && present(input.ownerId))) &&
+      (input.principalType === 'agent' &&
+        (present(input.ownerId) ||
+          (input.ownerId === null &&
+            validAgentAuthorization(authorization) &&
+            'mode' in authorization)))) &&
     ((input.organizationScope === 'organization' && present(input.organizationId)) ||
       ((input.organizationScope === 'individual' || input.organizationScope === 'unscoped') &&
         input.organizationId === null)) &&
@@ -168,6 +186,30 @@ function validMessageSender(value: unknown): value is HubMessageSenderSelector {
 function validAgentAuthorization(value: unknown): value is HubAgentAuthorization {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
+  const directKeys = [
+    'mode',
+    'agentId',
+    'definitionId',
+    'agentRevision',
+    'executionId',
+    'scope',
+    'projectScope',
+    'projectId',
+  ];
+  if (
+    item.mode === 'direct' &&
+    Object.keys(item).length === directKeys.length &&
+    directKeys.every((key) => Object.prototype.hasOwnProperty.call(item, key))
+  ) {
+    return (
+      [item.agentId, item.definitionId, item.executionId].every((v) => present(v)) &&
+      Number.isSafeInteger(item.agentRevision) &&
+      (item.agentRevision as number) > 0 &&
+      item.scope === 'send' &&
+      item.projectScope === 'unscoped' &&
+      item.projectId === null
+    );
+  }
   const keys = [
     'agentId',
     'definitionId',
@@ -230,7 +272,11 @@ export function parseHubV2Request(body: unknown): HubV2AuthorizationRequest | un
   if (Object.keys(input).some((key) => !allowed.has(key))) return undefined;
   const validPrincipal =
     (input.senderPrincipalType === 'person' && input.senderOwnerId === null) ||
-    (input.senderPrincipalType === 'agent' && present(input.senderOwnerId));
+    (input.senderPrincipalType === 'agent' &&
+      (present(input.senderOwnerId) ||
+        (input.senderOwnerId === null &&
+          validAgentAuthorization(input.senderAgentAuthorization) &&
+          'mode' in input.senderAgentAuthorization)));
   const validOrganization =
     (input.senderOrganizationScope === 'organization' && present(input.senderOrganizationId)) ||
     ((input.senderOrganizationScope === 'individual' ||
@@ -254,8 +300,13 @@ export function parseHubV2Request(body: unknown): HubV2AuthorizationRequest | un
       input.action !== 'message.dispatch' &&
       input.action !== 'message.replies.fetch') ||
     !present(input.subject) ||
-    !present(input.sessionRefHash, 64) ||
-    !/^[a-f0-9]{64}$/.test(input.sessionRefHash) ||
+    (!(present(input.sessionRefHash, 64) && /^[a-f0-9]{64}$/.test(input.sessionRefHash)) &&
+      !(
+        input.sessionRefHash === null &&
+        input.senderPrincipalType === 'agent' &&
+        validAgentAuthorization(input.senderAgentAuthorization) &&
+        'mode' in input.senderAgentAuthorization
+      )) ||
     !present(input.tenantId) ||
     !present(input.hubAddress, 1024) ||
     !present(input.targetAddress, 1024) ||
@@ -276,12 +327,19 @@ export function parseHubV2Request(body: unknown): HubV2AuthorizationRequest | un
     (input.senderAgentAuthorization !== undefined &&
       (input.senderPrincipalType !== 'agent' ||
         !validAgentAuthorization(input.senderAgentAuthorization) ||
-        input.senderAgentAuthorization.delegateUserId !== input.subject)) ||
+        ('mode' in input.senderAgentAuthorization
+          ? input.senderAgentAuthorization.agentId !== input.senderPrincipalId ||
+            input.senderAgentAuthorization.agentId !== input.subject ||
+            input.sessionRefHash !== null
+          : input.senderAgentAuthorization.delegateUserId !== input.subject))) ||
     (input.messageSenderAgentAuthorization !== undefined &&
       (input.action !== 'message.fetch' ||
-        !validMessageSender(input.messageSender) ||
+        !validMessageSender(input.messageSender, input.messageSenderAgentAuthorization) ||
         input.messageSender.principalType !== 'agent' ||
-        !validAgentAuthorization(input.messageSenderAgentAuthorization))) ||
+        !validAgentAuthorization(input.messageSenderAgentAuthorization) ||
+        ('mode' in input.messageSenderAgentAuthorization &&
+          (input.messageSenderAgentAuthorization.agentId !== input.messageSender.principalId ||
+            input.messageSender.ownerId !== null)))) ||
     (input.roomId !== undefined && (input.action !== 'message.create' || !present(input.roomId))) ||
     (input.roomAssociation !== undefined &&
       (input.action === 'message.create' || !validHubRoomAssociation(input.roomAssociation))) ||

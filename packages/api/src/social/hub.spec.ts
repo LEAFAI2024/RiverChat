@@ -2,6 +2,7 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { generateKeyPairSync } from 'node:crypto';
+import type { HubV2AuthorizationRequest } from './authorizationV2';
 import type { GroupState } from '../leaf/foundation/service';
 import { createSocialHubRouter } from './hub';
 import { createHubOidcRouter } from './oidc';
@@ -197,6 +198,129 @@ describe('RiverChat Hub routes', () => {
       )
       .send(body)
       .expect(404);
+  });
+  test('accepts direct ownerless Agent create and dispatch only with current v2 authority', async () => {
+    const body = {
+      action: 'message.create',
+      subject: 'agent-a',
+      sessionRefHash: null,
+      tenantId,
+      hubAddress: 'agent:agent-a',
+      targetAddress: 'agent:agent-b',
+      projectId: null,
+      senderPrincipalId: 'agent-a',
+      senderPrincipalType: 'agent',
+      senderOwnerId: null,
+      senderOrganizationId: null,
+      senderOrganizationScope: 'unscoped',
+      senderProjectScope: 'unscoped',
+      recipientTenantId: tenantId,
+      recipientPrincipalId: 'agent-b',
+      recipientProjectId: null,
+      recipientProjectScope: 'unscoped',
+      senderAgentAuthorization: {
+        mode: 'direct',
+        agentId: 'agent-a',
+        definitionId: 'agent-a',
+        agentRevision: 3,
+        executionId: 'execution-a-1',
+        scope: 'send',
+        projectScope: 'unscoped',
+        projectId: null,
+      },
+    };
+    const binding = (agentId: string) => ({
+      principalId: agentId,
+      principalType: 'agent' as const,
+      ownerId: null,
+      hubAddress: `agent:${agentId}`,
+      tenantId,
+      organizationId: null,
+      organizationScope: 'unscoped' as const,
+      projectId: null,
+      projectScope: 'unscoped' as const,
+    });
+    const checkHubV2Authorization = jest.fn(async (request: HubV2AuthorizationRequest) => ({
+      senderBinding: binding(request.senderPrincipalId),
+      recipientBinding: binding(request.recipientPrincipalId),
+      policyVersion: 'tenant:policy-3',
+      ...(request.action === 'message.dispatch'
+        ? {
+            senderOpenIMUserId: request.senderPrincipalId,
+            recipientOpenIMUserId: request.recipientPrincipalId,
+          }
+        : {}),
+    }));
+    const testApp = express();
+    testApp.use(express.json());
+    testApp.use(
+      '/api/social',
+      createSocialHubRouter({
+        db: { getActiveSocialHubAddress: async () => null },
+        env: { SOCIAL_HUB_RESOLVER_JWT_PUBLIC_KEY: resolverPublicKey },
+        checkHubV2Authorization,
+        logError: jest.fn(),
+      }),
+    );
+    const token = signResolverToken({ scope: 'riverchat.authorization.check' });
+    await request(testApp)
+      .post('/api/social/v1/hub-authorization:check')
+      .set('Authorization', `Bearer ${token}`)
+      .send(body)
+      .expect(200)
+      .expect((response) => {
+        expect(response.body).toMatchObject({
+          allowed: true,
+          policyVersion: 'tenant:policy-3',
+          senderBinding: binding('agent-a'),
+          recipientBinding: binding('agent-b'),
+        });
+      });
+    await request(testApp)
+      .post('/api/social/v1/hub-authorization:check')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ ...body, action: 'message.dispatch', messageId: 'hub-message-a-1' })
+      .expect(200)
+      .expect((response) =>
+        expect(response.body).toMatchObject({
+          senderOpenIMUserId: 'agent-a',
+          recipientOpenIMUserId: 'agent-b',
+        }),
+      );
+    expect(checkHubV2Authorization).toHaveBeenCalledTimes(2);
+
+    const failClosed = express();
+    failClosed.use(express.json());
+    failClosed.use(
+      '/api/social',
+      createSocialHubRouter({
+        db: { getActiveSocialHubAddress: async () => null },
+        env: { SOCIAL_HUB_RESOLVER_JWT_PUBLIC_KEY: resolverPublicKey },
+        logError: jest.fn(),
+      }),
+    );
+    await request(failClosed)
+      .post('/api/social/v1/hub-authorization:check')
+      .set('Authorization', `Bearer ${token}`)
+      .send(body)
+      .expect(503, { error: 'AUTHORIZATION_UNAVAILABLE' });
+
+    const denied = express();
+    denied.use(express.json());
+    denied.use(
+      '/api/social',
+      createSocialHubRouter({
+        db: { getActiveSocialHubAddress: async () => null },
+        env: { SOCIAL_HUB_RESOLVER_JWT_PUBLIC_KEY: resolverPublicKey },
+        checkHubV2Authorization: async () => null,
+        logError: jest.fn(),
+      }),
+    );
+    await request(denied)
+      .post('/api/social/v1/hub-authorization:check')
+      .set('Authorization', `Bearer ${token}`)
+      .send(body)
+      .expect(403, { allowed: false });
   });
   test('receipt authorization route is mounted and unavailable until current authority is wired', async () => {
     const { app } = createApp();

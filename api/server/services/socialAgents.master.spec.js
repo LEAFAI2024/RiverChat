@@ -8,6 +8,7 @@ const mockAttempts = {
   clearReceiveParent: jest.fn(),
 };
 const mockPrincipal = { getActivePlatform: jest.fn() };
+const mockCheckDirectAgentCapability = jest.fn();
 const mockDb = {
   getAgent: jest.fn(),
   getConvo: jest.fn(),
@@ -72,7 +73,10 @@ jest.mock('@librechat/api', () => ({
     },
   GenerationJobManager: { getJob: (...args) => mockJob(...args) },
   waitForGenerationSettled: (...args) => mockWaitForGenerationSettled(...args),
-  createDirectAgentCapabilityAuthority: () => async () => ({ decision: 'allow' }),
+  createDirectAgentCapabilityAuthority:
+    () =>
+    (...args) =>
+      mockCheckDirectAgentCapability(...args),
   createDirectAgentReceiveAuthority: () => jest.fn(),
   createDirectAgentReceiptAuthority: () => jest.fn(),
   createDirectAgentReceiptIssuer:
@@ -127,7 +131,7 @@ beforeEach(() => {
     endpoint: 'agents',
     agent_id: id === 'master' ? 'master-agent' : 'staff',
   }));
-  mockDb.getAgent.mockImplementation(async ({ id }) => ({ _id: id, id }));
+  mockDb.getAgent.mockImplementation(async ({ id, tenantId }) => ({ _id: id, id, tenantId }));
   mockDb.getMessages.mockResolvedValue([
     { messageId: 'staff-response', parentMessageId: 'hub-input' },
   ]);
@@ -164,6 +168,7 @@ beforeEach(() => {
     },
   });
   mockPrincipal.getActivePlatform.mockImplementation(async ({ agentId }) => ({
+    tenantId: 'tenant',
     state: 'active',
     ownerUserId: null,
     instanceId: agentId,
@@ -174,8 +179,12 @@ beforeEach(() => {
   }));
   mockDb.getUniqueActiveSocialHubAddressByAddress.mockImplementation(async ({ hubAddress }) => ({
     status: 'found',
-    record: { status: 'active', openIMUserId: hubAddress.slice(6), hubAddress },
+    record: { status: 'active', tenantId: 'tenant', openIMUserId: hubAddress.slice(6), hubAddress },
   }));
+  mockCheckDirectAgentCapability.mockReset().mockResolvedValue({
+    decision: 'allow',
+    policyRevision: 'tenant:policy-1',
+  });
   mockSubmit.mockResolvedValue({ status: 'accepted', messageId: 'hub' });
   mockGetTriggerDelivery.mockReset();
   mockEnqueueTrigger.mockReset();
@@ -183,6 +192,83 @@ beforeEach(() => {
   mockSendAgentReceipt.mockReset().mockResolvedValue(undefined);
   mockSendEvidence.value = null;
   mockReceiptError.value = null;
+});
+
+it('authorizes Hub direct Agent create and dispatch against current Agent mappings and policy', async () => {
+  const { authorizeHubV2 } = require('./socialAgents');
+  const request = {
+    action: 'message.create',
+    subject: 'agent-a',
+    sessionRefHash: null,
+    tenantId: 'tenant',
+    hubAddress: 'agent:agent-a',
+    targetAddress: 'agent:agent-b',
+    projectId: null,
+    senderPrincipalId: 'agent-a',
+    senderPrincipalType: 'agent',
+    senderOwnerId: null,
+    senderOrganizationId: null,
+    senderOrganizationScope: 'unscoped',
+    senderProjectScope: 'unscoped',
+    recipientTenantId: 'tenant',
+    recipientPrincipalId: 'agent-b',
+    recipientProjectId: null,
+    recipientProjectScope: 'unscoped',
+    senderAgentAuthorization: {
+      mode: 'direct',
+      agentId: 'agent-a',
+      definitionId: 'agent-a',
+      agentRevision: 1,
+      executionId: 'execution-a-1',
+      scope: 'send',
+      projectScope: 'unscoped',
+      projectId: null,
+    },
+  };
+  const created = await authorizeHubV2(request);
+  expect(created).toMatchObject({
+    policyVersion: 'tenant:policy-1',
+    senderBinding: { principalId: 'agent-a', ownerId: null, hubAddress: 'agent:agent-a' },
+    recipientBinding: { principalId: 'agent-b', ownerId: null, hubAddress: 'agent:agent-b' },
+  });
+  expect(mockCheckDirectAgentCapability).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      actor: expect.objectContaining({
+        principal: {
+          id: 'agent-a',
+          type: 'agent',
+          ownerId: null,
+          organizationId: null,
+          organizationScope: 'unscoped',
+        },
+        agentAuthorization: expect.objectContaining({ executionId: 'execution-a-1' }),
+      }),
+      operation: expect.objectContaining({ action: 'message.create', stage: 'request' }),
+    }),
+  );
+
+  const dispatch = await authorizeHubV2({
+    ...request,
+    action: 'message.dispatch',
+    messageId: 'hub-message-a-1',
+  });
+  expect(dispatch).toMatchObject({
+    senderOpenIMUserId: 'agent-a',
+    recipientOpenIMUserId: 'agent-b',
+  });
+  expect(mockCheckDirectAgentCapability).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      operation: expect.objectContaining({
+        action: 'message.dispatch',
+        stage: 'dispatch',
+        messageId: 'hub-message-a-1',
+      }),
+    }),
+  );
+
+  mockCheckDirectAgentCapability.mockResolvedValueOnce(null);
+  await expect(authorizeHubV2(request)).resolves.toBeNull();
+  await expect(authorizeHubV2({ ...request, targetAddress: 'agent:other' })).resolves.toBeNull();
 });
 
 it('sends the tool-provided text directly without starting another Agent run', async () => {
@@ -249,7 +335,12 @@ it('synthetic direct fire triggers the saved Agent and records internal ACK with
       },
     },
   });
-  mockDb.getAgent.mockImplementation(async ({ id }) => ({ _id: id, id, author: ownerUserId }));
+  mockDb.getAgent.mockImplementation(async ({ id }) => ({
+    _id: id,
+    id,
+    author: ownerUserId,
+    tenantId: 'tenant',
+  }));
   const { createAgentTriggerEnvelope, getAgentTriggerIdempotencyKey } = jest.requireActual(
     '../../../packages/api/src/agents/triggers/envelope',
   );

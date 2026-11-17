@@ -206,6 +206,95 @@ async function authorizeDirectAgentCapability(request) {
   );
 }
 
+/** Hub v2 authorization for the current ownerless Agent-to-Agent POC only. */
+async function authorizeHubV2(request) {
+  if (
+    !request ||
+    (request.action !== 'message.create' && request.action !== 'message.dispatch') ||
+    request.tenantId !== configuredTenantId ||
+    request.sessionRefHash !== null ||
+    request.senderPrincipalType !== 'agent' ||
+    request.senderOwnerId !== null ||
+    request.senderOrganizationId !== null ||
+    request.senderOrganizationScope !== 'unscoped' ||
+    request.projectId !== null ||
+    request.senderProjectScope !== 'unscoped' ||
+    request.recipientTenantId !== configuredTenantId ||
+    request.recipientProjectId !== null ||
+    request.recipientProjectScope !== 'unscoped' ||
+    request.subject !== request.senderPrincipalId ||
+    request.hubAddress !== `agent:${request.senderPrincipalId}` ||
+    request.targetAddress !== `agent:${request.recipientPrincipalId}`
+  )
+    return null;
+
+  const authorization = request.senderAgentAuthorization;
+  if (
+    !authorization ||
+    !('mode' in authorization) ||
+    authorization.mode !== 'direct' ||
+    authorization.agentId !== request.senderPrincipalId ||
+    authorization.definitionId !== request.senderPrincipalId ||
+    authorization.scope !== 'send' ||
+    authorization.projectScope !== 'unscoped' ||
+    authorization.projectId !== null ||
+    (request.action === 'message.create' && request.messageId !== undefined) ||
+    (request.action === 'message.dispatch' && !request.messageId)
+  )
+    return null;
+
+  const [sender, recipient] = await Promise.all([
+    getPlatformAgent(configuredTenantId, request.senderPrincipalId),
+    getPlatformAgent(configuredTenantId, request.recipientPrincipalId),
+  ]);
+  if (
+    !sender ||
+    !recipient ||
+    sender.principal.revision !== authorization.agentRevision ||
+    sender.principal.definitionId !== authorization.definitionId
+  )
+    return null;
+
+  const capability = await authorizeDirectAgentCapability(
+    directCapabilityRequest({
+      tenantId: configuredTenantId,
+      agentId: authorization.agentId,
+      revision: authorization.agentRevision,
+      executionId: authorization.executionId,
+      recipient: {
+        address: request.targetAddress,
+        principalId: request.recipientPrincipalId,
+      },
+      action: request.action,
+      ...(request.messageId ? { messageId: request.messageId } : {}),
+    }),
+  );
+  if (capability?.decision !== 'allow') return null;
+
+  const binding = (current, agentId) => ({
+    principalId: current.principal.principalId,
+    principalType: 'agent',
+    ownerId: null,
+    hubAddress: `agent:${agentId}`,
+    tenantId: configuredTenantId,
+    organizationId: null,
+    organizationScope: 'unscoped',
+    projectId: null,
+    projectScope: 'unscoped',
+  });
+  return {
+    senderBinding: binding(sender, request.senderPrincipalId),
+    recipientBinding: binding(recipient, request.recipientPrincipalId),
+    policyVersion: capability.policyRevision,
+    ...(request.action === 'message.dispatch'
+      ? {
+          senderOpenIMUserId: sender.principal.openIMUserId,
+          recipientOpenIMUserId: recipient.principal.openIMUserId,
+        }
+      : {}),
+  };
+}
+
 /** Hub current-authority callback. Only ownerless, same-tenant direct Agent messages are accepted. */
 async function authorizeDirectAgentReceive(selector, messageAuthorization) {
   if (!directAgentReceiveAuthority || selector.tenantId !== configuredTenantId) return null;
@@ -362,7 +451,15 @@ function scoped(userId, tenantId, fn) {
   return runAsSystem(() => tenantStorage.run({ tenantId, ...(userId ? { userId } : {}) }, fn));
 }
 
-function directCapabilityRequest({ tenantId, agentId, revision, executionId, recipient }) {
+function directCapabilityRequest({
+  tenantId,
+  agentId,
+  revision,
+  executionId,
+  recipient,
+  action = 'message.create',
+  messageId,
+}) {
   return {
     schemaVersion: 1,
     requestId: randomUUID(),
@@ -390,8 +487,8 @@ function directCapabilityRequest({ tenantId, agentId, revision, executionId, rec
       },
     },
     operation: {
-      action: 'message.create',
-      stage: 'request',
+      action,
+      stage: action === 'message.dispatch' ? 'dispatch' : 'request',
       tenantId,
       projectId: null,
       projectScope: 'unscoped',
@@ -402,6 +499,7 @@ function directCapabilityRequest({ tenantId, agentId, revision, executionId, rec
         projectId: null,
         projectScope: 'unscoped',
       },
+      ...(messageId ? { messageId } : {}),
     },
   };
 }
@@ -420,8 +518,10 @@ async function getPlatformAgent(tenantId, agentId) {
   if (
     !savedAgent?._id ||
     savedAgent.id !== agentId ||
+    savedAgent.tenantId !== tenantId ||
     !principal ||
     principal.state !== 'active' ||
+    principal.tenantId !== tenantId ||
     principal.ownerUserId !== null ||
     principal.instanceId !== agentId ||
     principal.definitionId !== agentId ||
@@ -429,6 +529,7 @@ async function getPlatformAgent(tenantId, agentId) {
     principal.openIMUserId !== agentId ||
     address?.status !== 'found' ||
     address.record.status !== 'active' ||
+    address.record.tenantId !== tenantId ||
     address.record.openIMUserId !== agentId
   )
     return null;
@@ -794,6 +895,7 @@ async function sendHubMessageFromSavedAgent(input) {
 module.exports = {
   provisionPlatformSocialAgent,
   authorizeDirectAgentCapability,
+  authorizeHubV2,
   authorizeDirectAgentReceive,
   authorizeDirectAgentReceipt,
   createOpenIMSessionForSavedAgent,
