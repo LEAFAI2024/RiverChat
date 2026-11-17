@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
 import { ChevronDown, ChevronLeft, MessageCircle, Send } from 'lucide-react';
 import { Constants, OnlyOfficeForceSaveNoChangesError } from 'librechat-data-provider';
@@ -40,6 +40,36 @@ type SavedOfficeRequest = {
 };
 
 const officeAssistantPanelOpen = new Map<string, boolean>();
+
+function parseOfficeDocumentLink(line: string): { name: string; url: string } | null {
+  const match = /^📄 \[((?:\\.|[^\\\]])+)\]\((https?:\/\/[^\s)]+)\)$/.exec(line);
+  if (!match) return null;
+  try {
+    const url = new URL(match[2], window.location.href);
+    if (url.origin !== window.location.origin) return null;
+    return { name: match[1].replace(/\\([\\[\]])/g, '$1'), url: url.toString() };
+  } catch {
+    return null;
+  }
+}
+
+function renderOfficeMessageText(text: string) {
+  return text.split('\n').map((line, index) => {
+    const documentLink = parseOfficeDocumentLink(line);
+    return (
+      <Fragment key={`${index}:${line}`}>
+        {index > 0 && <br />}
+        {documentLink ? (
+          <a href={documentLink.url} rel="noreferrer" target="_blank">
+            <span aria-hidden="true">📄</span> {documentLink.name}
+          </a>
+        ) : (
+          line
+        )}
+      </Fragment>
+    );
+  });
+}
 
 function getRequestStatusKey(status: 'send-error' | 'send-timeout' | 'reply-timeout') {
   switch (status) {
@@ -127,16 +157,8 @@ export default function OfficeAssistantPanel({
       );
     const savedRequests: SavedOfficeRequest[] = historyMessages.flatMap((message) => {
       if (message.isCreatedByUser !== true || !message.messageId || !message.text) return [];
-      const linkMatch = message.text.match(/📄 \[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/);
-      if (!linkMatch || !message.text.includes('[File:')) return [];
-      let documentUrl: string;
-      try {
-        const parsedUrl = new URL(linkMatch[2], window.location.href);
-        if (parsedUrl.origin !== window.location.origin) return [];
-        documentUrl = parsedUrl.toString();
-      } catch {
-        return [];
-      }
+      const documentLink = message.text.split('\n').map(parseOfficeDocumentLink).find(Boolean);
+      if (!documentLink || !message.text.includes('[File:')) return [];
       const fileMarker = message.text.indexOf('\n\n[File:');
       const prompt = (fileMarker < 0 ? message.text : message.text.slice(0, fileMarker)).trim();
       const requestId = message.messageId.split(Constants.COMMON_DIVIDER)[0];
@@ -148,8 +170,8 @@ export default function OfficeAssistantPanel({
             id: message.messageId,
             role: 'user',
             text: prompt,
-            documentName: linkMatch[1],
-            documentUrl,
+            documentName: documentLink.name,
+            documentUrl: documentLink.url,
           },
         },
       ];
@@ -674,7 +696,7 @@ export default function OfficeAssistantPanel({
                 : 'text-text-primary mr-3 text-sm break-words whitespace-pre-wrap'
             }
           >
-            {message.text}
+            {message.role === 'assistant' ? renderOfficeMessageText(message.text) : message.text}
             {message.role === 'user' && message.documentUrl && message.documentName && (
               <a
                 className="text-text-primary mt-2 flex items-center gap-2 underline"
