@@ -2396,6 +2396,7 @@ export async function initializeAgent(
   let structuredTools = loadedStructuredTools ?? [];
   const privateEmailExecutionTools: StructuredToolInterface[] = [];
   const personalContactExecutionTools: StructuredToolInterface[] = [];
+  let calendarAppointmentTool: StructuredToolInterface | undefined;
   const trustedCodeExecutionContext = loadedCodeExecutionContext ?? codeExecutionContext;
   const attachedWorkspaceOperations =
     trustedCodeExecutionContext.environmentType === 'attached'
@@ -2602,7 +2603,7 @@ export async function initializeAgent(
     ) {
       const authorizeCalendar = getLeafFeatureAuthorizer(res);
       const calendarMethods = { createCalendarEvent: db.createCalendarEvent };
-      const calendarTool = createCalendarAppointmentTool(
+      calendarAppointmentTool = createCalendarAppointmentTool(
         createCalendarAppointmentPort(
           calendarMethods,
           { userId: req.user.id, tenantId: resolveNativeOwnerTenantId(user) },
@@ -2610,10 +2611,10 @@ export async function initializeAgent(
           runAsSystem,
         ),
       );
-      workTools.push(calendarTool);
+      workTools.push(calendarAppointmentTool);
       appendAdditionalInstructions(
         agent,
-        'When the user asks to add or schedule an appointment in RiverChat Calendar, use leaf_calendar_set_appointment. Ask for missing date, start/end time, or timezone instead of guessing. This creates a personal calendar event; it does not create or update a Task or Work Order.',
+        'For requests to add an appointment to the user’s personal Calendar, use the available leaf_calendar_set_appointment tool directly. Ask for missing date, start time, end time or duration, or timezone instead of guessing. Report success only after the tool confirms creation.',
       );
     }
     const messengerHubSendPort = res.locals?.leafMessengerHubSendPort as
@@ -2931,6 +2932,7 @@ export async function initializeAgent(
     const discovery = discoverLeafTools(structuredTools, toolRegistry, toolDefinitions, [
       ...privateEmailExecutionTools,
       ...personalContactExecutionTools,
+      ...(calendarAppointmentTool ? [calendarAppointmentTool] : []),
     ]);
     toolRegistry = discovery.registry;
     toolDefinitions = discovery.definitions;
