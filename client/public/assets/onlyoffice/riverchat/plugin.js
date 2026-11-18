@@ -8,6 +8,7 @@
   var timer = null;
   var selectionTimer = null;
   var selectionPolling = false;
+  var selectionSnapshot = null;
   var spreadsheetSnapshot = null;
   var captureRevision = 0;
   var status = document.getElementById('status');
@@ -85,6 +86,11 @@
     bridgePort = channel.port1;
     bridgePort.onmessage = function (event) {
       var command = event.data;
+      if (command && command.type === 'capture' && typeof command.requestId === 'string') {
+        clearTimeout(timer);
+        void capture(++captureRevision, command.requestId);
+        return;
+      }
       if (!command || command.type !== 'apply' || typeof command.requestId !== 'string') return;
       try {
         Promise.resolve(applyText(command)).catch(function () {
@@ -145,70 +151,55 @@
         sendApplyResult(command.requestId, false, 'SELECTION_REQUIRED');
         return Promise.resolve();
       }
-      window.Asc.plugin.executeMethod(
-        'GetSelectedText',
-        [
-          {
-            Numbering: false,
-            Math: false,
-            TableCellSeparator: '\n',
-            TableRowSeparator: '\n',
-            ParaSeparator: '\n',
-            TabSymbol: '\t',
-            NewLineSeparator: '\n',
+      return completeSelectedText().then(function (currentText) {
+        if (target.captureRevision !== captureRevision) {
+          sendApplyResult(command.requestId, false, 'SELECTION_REVISION_CHANGED');
+          return;
+        }
+        if (currentText !== target.selectedText) {
+          sendApplyResult(command.requestId, false, 'SELECTION_CHANGED');
+          return;
+        }
+        if (editorType === 'word') {
+          window.Asc.plugin.executeMethod('PasteText', [command.text], function (result) {
+            sendApplyResult(
+              command.requestId,
+              result === true,
+              result === true ? 'APPLIED' : 'EDITOR_WRITE_FAILED',
+            );
+          });
+          return;
+        }
+        window.Asc.scope.leafOfficeEditorType = editorType;
+        queueCommand(
+          function () {
+            if (Asc.scope.leafOfficeEditorType === 'slide') {
+              Api.GetPresentation().CreateNewHistoryPoint();
+              return true;
+            }
+            return Api.GetDocument().CreateNewHistoryPoint();
           },
-        ],
-        function (currentText) {
-          if (target.captureRevision !== captureRevision) {
-            sendApplyResult(command.requestId, false, 'SELECTION_REVISION_CHANGED');
-            return;
-          }
-          if (currentText !== target.selectedText) {
-            sendApplyResult(command.requestId, false, 'SELECTION_CHANGED');
-            return;
-          }
-          if (editorType === 'word') {
+          false,
+          true,
+          function (checkpointCreated) {
+            if (target.captureRevision !== captureRevision) {
+              sendApplyResult(command.requestId, false, 'SELECTION_REVISION_CHANGED');
+              return;
+            }
+            if (checkpointCreated !== true) {
+              sendApplyResult(command.requestId, false, 'HISTORY_CHECKPOINT_FAILED');
+              return;
+            }
             window.Asc.plugin.executeMethod('PasteText', [command.text], function (result) {
-              sendApplyResult(
-                command.requestId,
-                result === true,
-                result === true ? 'APPLIED' : 'EDITOR_WRITE_FAILED',
-              );
+              if (result !== true) {
+                sendApplyResult(command.requestId, false, 'EDITOR_WRITE_FAILED');
+                return;
+              }
+              sendApplyResult(command.requestId, true, 'APPLIED');
             });
-            return;
-          }
-          window.Asc.scope.leafOfficeEditorType = editorType;
-          queueCommand(
-            function () {
-              if (Asc.scope.leafOfficeEditorType === 'slide') {
-                Api.GetPresentation().CreateNewHistoryPoint();
-                return true;
-              }
-              return Api.GetDocument().CreateNewHistoryPoint();
-            },
-            false,
-            true,
-            function (checkpointCreated) {
-              if (target.captureRevision !== captureRevision) {
-                sendApplyResult(command.requestId, false, 'SELECTION_REVISION_CHANGED');
-                return;
-              }
-              if (checkpointCreated !== true) {
-                sendApplyResult(command.requestId, false, 'HISTORY_CHECKPOINT_FAILED');
-                return;
-              }
-              window.Asc.plugin.executeMethod('PasteText', [command.text], function (result) {
-                if (result !== true) {
-                  sendApplyResult(command.requestId, false, 'EDITOR_WRITE_FAILED');
-                  return;
-                }
-                sendApplyResult(command.requestId, true, 'APPLIED');
-              });
-            },
-          );
-        },
-      );
-      return Promise.resolve();
+          },
+        );
+      });
     }
 
     if (editorType !== 'cell') {
@@ -532,6 +523,28 @@
     }
   }
 
+  async function checkDocumentSelection() {
+    if (selectionPolling) return;
+    selectionPolling = true;
+    var revision = captureRevision;
+    try {
+      var type = await selectionType();
+      var selected = type === 'text' ? await selectedText() : '';
+      var snapshot = type + '\u0000' + selected;
+      if (selectionSnapshot === null) {
+        selectionSnapshot = snapshot;
+        if (selected) scheduleCapture();
+      } else if (snapshot !== selectionSnapshot) {
+        selectionSnapshot = snapshot;
+        if (revision === captureRevision) scheduleCapture();
+      }
+    } catch (error) {
+      // Keep the last known selection; editor events can still trigger a fresh read.
+    } finally {
+      selectionPolling = false;
+    }
+  }
+
   function wholeDocumentText() {
     return new Promise(function (resolve, reject) {
       window.Asc.plugin.executeMethod('GetFileHTML', [], function (result) {
@@ -552,7 +565,19 @@
       });
     });
   }
-  async function capture(revision) {
+  async function capture(revision, requestId) {
+    function deliver(kind, context, selection) {
+      publish(kind, context, selection);
+      if (requestId && bridgePort) {
+        bridgePort.postMessage({
+          type: 'capture-result',
+          requestId: requestId,
+          kind: kind,
+          context: context,
+          selection: Object.assign({}, selection, { captureRevision: revision }),
+        });
+      }
+    }
     var kind = window.Asc.plugin.info.editorType;
     try {
       if (kind === 'cell') {
@@ -571,7 +596,7 @@
         ]
           .filter(Boolean)
           .join('\n');
-        publish('spreadsheet', context, data.snapshot);
+        deliver('spreadsheet', context, data.snapshot);
         return;
       }
 
@@ -608,7 +633,7 @@
       ]
         .filter(Boolean)
         .join('\n');
-      publish(kind === 'slide' ? 'presentation' : 'word', textContext, {
+      deliver(kind === 'slide' ? 'presentation' : 'word', textContext, {
         selectedText: selected.length <= 9000 ? selected : '',
       });
     } catch (error) {
@@ -668,6 +693,7 @@
       // This event fires when the document selection/caret target changes, including a drag.
       window.Asc.plugin.attachEditorEvent('onTargetPositionChanged', scheduleCapture);
       window.Asc.plugin.attachEditorEvent('onExternalMouseUp', scheduleCapture);
+      selectionTimer = setInterval(checkDocumentSelection, 400);
     }
   };
 

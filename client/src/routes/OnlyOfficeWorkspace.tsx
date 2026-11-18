@@ -7,6 +7,7 @@ import type { TMessage } from 'librechat-data-provider';
 import type {
   OfficeApplyCommand,
   OfficeSelectionTarget,
+  ReadOfficeSelection,
 } from '~/components/Chat/Messages/Content/officeAssistant';
 import type { OfficeChatRequest } from '~/hooks/Chat/OfficeChatHost';
 import {
@@ -129,6 +130,10 @@ function OnlyOfficeWorkspaceContent() {
   }
   const generation = sourceLifetime.current.generation;
   const sourceIdentity = JSON.stringify([sourceKey, generation]);
+  const selectionReader = useRef<ReadOfficeSelection | null>(null);
+  const registerSelectionReader = useCallback((reader: ReadOfficeSelection | null) => {
+    selectionReader.current = reader;
+  }, []);
   const sourceIsCurrent = useCallback(
     () =>
       sourceLifetime.current.generation === generation &&
@@ -142,6 +147,10 @@ function OnlyOfficeWorkspaceContent() {
       ),
     [sourceIdentity, sourceIsCurrent],
   );
+  const readOfficeSelection = useCallback<ReadOfficeSelection>(async () => {
+    const result = await selectionReader.current?.();
+    return sourceIsCurrent() ? (result ?? null) : null;
+  }, [sourceIsCurrent]);
   const handleRecoveryReady = useCallback(
     (available: boolean) => {
       setRecoveryState((current) =>
@@ -374,6 +383,7 @@ function OnlyOfficeWorkspaceContent() {
           mode={mode}
           onOfficeContextChange={handleOfficeContextChange}
           onOfficeTargetChange={handleOfficeTargetChange}
+          onReadSelectionReady={registerSelectionReader}
           onApplyHandlerReady={handleApplyHandlerReady}
           onSaveHandlerReady={handleSaveHandlerReady}
           onFilexSaveControlReady={handleFilexSaveControlReady}
@@ -437,15 +447,18 @@ function OnlyOfficeWorkspaceContent() {
                 historyMessages={view.messages}
                 agentAvatarUrl={agentAvatarUrl}
                 context={officeContext}
+                readSelection={readOfficeSelection}
                 connected={view.status === 'ready'}
                 target={officeTarget}
                 applyReady={Boolean(applyHandler)}
+                onOpenEditor={mode === 'view' ? () => setMode('edit') : undefined}
                 onApply={async (command) => (applyHandler ? applyHandler(command) : false)}
                 onSave={saveHandler}
                 onDocumentSaved={persistSavedDocument}
                 recoveryAvailable={recoveryAvailable}
                 recoveryError={recoveryError}
                 editorIdentity={sourceIdentity}
+                receiptScope={chatKey}
                 submitOffice={(request: OfficeChatRequest) => view.submit(request)}
                 recoverOffice={view.recover}
                 onHostEventReady={handleHostEventReady}
@@ -460,17 +473,20 @@ function OnlyOfficeWorkspaceContent() {
             fileName={fileName}
             agentAvatarUrl={agentAvatarUrl}
             context={officeContext}
+            readSelection={readOfficeSelection}
             connected={
               !isFilex && Boolean(assistantConversationId && assistantConversationId !== 'new')
             }
             target={officeTarget}
             applyReady={Boolean(applyHandler)}
+            onOpenEditor={mode === 'view' ? () => setMode('edit') : undefined}
             onApply={async (command) => (applyHandler ? applyHandler(command) : false)}
             onSave={saveHandler}
             onDocumentSaved={persistSavedDocument}
             recoveryAvailable={recoveryAvailable}
             recoveryError={recoveryError}
             editorIdentity={sourceIdentity}
+            receiptScope={chatKey}
           />
         )}
       </section>

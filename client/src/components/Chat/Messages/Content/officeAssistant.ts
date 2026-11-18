@@ -21,6 +21,10 @@ export interface OfficeApplyCommand {
 }
 
 export const MAX_OFFICE_CONTEXT_CHARS = 100_000;
+export type ReadOfficeSelection = () => Promise<{
+  context: string;
+  target: OfficeSelectionTarget | null;
+} | null>;
 export const MAX_OFFICE_APPLY_CHARS = 100_000;
 const MAX_SPREADSHEET_CELLS = 1000;
 

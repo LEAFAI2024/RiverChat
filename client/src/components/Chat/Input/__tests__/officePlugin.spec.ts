@@ -85,9 +85,11 @@ function createPlugin(
       } else if (method === 'GetSelectionType') {
         callback(currentSelectionType ?? (currentSelection || readSelection ? 'text' : 'none'));
       } else {
-        if (method === 'GetSelectedText') callback(currentSelection);
-        else if (method === 'GetSelectedContent') callback(selectedContent);
-        else callback(fileHtml ?? '');
+        let result: string;
+        if (method === 'GetSelectedText') result = currentSelection;
+        else if (method === 'GetSelectedContent') result = selectedContent;
+        else result = fileHtml ?? '';
+        callback(result);
       }
     },
     callCommand(
@@ -265,6 +267,16 @@ function createPlugin(
 }
 
 describe('ONLYOFFICE editor plugin document context', () => {
+  it('reads the current selection on demand without a selection event', async () => {
+    const instance = createPlugin('Earlier selection');
+    instance.setSelectedText('1.1 Introduction\n1.4 Platform Objective');
+    await expect(instance.apply({ type: 'capture', requestId: 'read-1' })).resolves.toMatchObject({
+      type: 'capture-result',
+      requestId: 'read-1',
+      selection: { selectedText: '1.1 Introduction\n1.4 Platform Objective' },
+    });
+  });
+
   it('waits for a document selection event before reading Word content', async () => {
     const instance = createPlugin(
       'Selected paragraph',
@@ -319,6 +331,24 @@ describe('ONLYOFFICE editor plugin document context', () => {
     expect(selection?.context).toContain(finalSelection);
   });
 
+  it('captures a changed Word selection even when ONLYOFFICE emits no selection event', async () => {
+    const instance = createPlugin('', undefined, undefined, undefined, true, 'word', false, false);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    instance.setSelectedText(
+      'Part A — Company & Proposal Overview\n1. Company & Platform Overview\n10. Hardware Integration, Installation, Testing & Labor',
+    );
+    await instance.poll();
+    await instance.capture();
+
+    const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
+    expect(selection?.selection).toMatchObject({
+      selectedText:
+        'Part A — Company & Proposal Overview\n1. Company & Platform Overview\n10. Hardware Integration, Installation, Testing & Labor',
+    });
+  });
+
   it('reads the selected table content when the editor returns no plain selection text', async () => {
     const tableRows = [
       'Part A — Company &amp; Proposal Overview',
@@ -356,11 +386,9 @@ describe('ONLYOFFICE editor plugin document context', () => {
     await instance.capture();
 
     const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
-    expect(selection?.context).toContain('Part A — Company & Proposal Overview');
-    expect(selection?.context).toContain('1. Company & Platform Overview');
-    expect(selection?.context).toContain('8. Visitor Management System');
-    expect(selection?.context).toContain('9. Additional Requirement');
-    expect(selection?.context).toContain('10. Hardware Integration, Installation, Testing & Labor');
+    for (const row of tableRows) {
+      expect(selection?.context).toContain(row.replaceAll('&amp;', '&'));
+    }
     expect(selection?.selection).toMatchObject({
       selectedText: expect.stringContaining('1. Company & Platform Overview'),
     });
@@ -865,6 +893,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
       target,
       text: 'Replacement',
     });
+    await Promise.resolve();
     instance.fireEditorEvent('onExternalMouseUp');
     if (!finishRead) throw new Error('Expected editor selection read');
     finishRead('Selected text');
