@@ -294,14 +294,14 @@ test('concurrent HTTP policy updates have exactly one real CAS winner', async ()
   expect(results.map((result) => result.status).sort()).toEqual([200, 409]);
   expect((await request(app).get(`${admin}/policies/764/history`)).body.versions).toHaveLength(2);
 });
-test('Project policies and identical Project IDs in separate tenants remain isolated', async () => {
+test('Project policies and identical Project IDs in separate tenants do not overwrite each other', async () => {
   await save().expect(200);
   await save({ ...policy('765'), mandatoryApproval: true }).expect(200);
   expect((await simulate(officialCases[0].factors, 1, '764')).body.assessment.decision).toBe(
     'auto_execute',
   );
   expect((await simulate(officialCases[0].factors, 1, '765')).body.assessment.decision).toBe(
-    'auto_execute',
+    'requires_approval',
   );
   state.tenantId = tenantB;
   expect((await request(app).get(`${admin}/policies`)).body.policies).toEqual([]);
@@ -339,12 +339,11 @@ test('stored adjustable amount points exercise exact 16/17 threshold without cha
     decision: 'requires_approval',
   });
 });
-test('financial exposure is assessed only through the configured CRS score', async () => {
+test('formal F4 approval cannot be bypassed by a high threshold and zero financial weight', async () => {
   await save({ ...policy(), humanReviewThreshold: 1000, financialWeight: 0 }).expect(200);
   expect((await simulate(officialCases[4].factors)).body.assessment).toMatchObject({
-    score: 8,
-    threshold: 1000,
-    decision: 'auto_execute',
+    decision: 'requires_approval',
+    reasonCode: 'CRS_FINANCIAL_APPROVAL_REQUIRED',
   });
 });
 test('simulation rejects stale policy versions without execution or policy writes', async () => {

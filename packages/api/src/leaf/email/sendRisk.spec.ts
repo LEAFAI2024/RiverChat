@@ -61,6 +61,7 @@ it.each([
   { content: '{}' },
   { content: JSON.stringify({ ...assessment, factors: { ...assessment.factors, risk: 'low' } }) },
   { content: JSON.stringify({ ...assessment, factors: { ...assessment.factors, risk: -1 } }) },
+  { content: JSON.stringify({ ...assessment, quotation: 'yes' }) },
   { content: JSON.stringify({ ...assessment, approved: true }) },
   { content: [{ type: 'image', text: JSON.stringify(assessment) }] },
 ])(

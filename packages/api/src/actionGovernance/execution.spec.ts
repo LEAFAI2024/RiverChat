@@ -209,6 +209,31 @@ it('requires human review when the saved account preference is manual review', a
   });
   expect(plan.event.approvalStatus).toBe('awaiting');
 });
+it('uses the CRS threshold as the only WhatsApp send risk gate', async () => {
+  const { dependencies, execution } = setup();
+  const policies = await dependencies.policies.getActionPoliciesForScopes({
+    tenantId: source.tenantId,
+    scopes: [{ scopeType: 'project', scopeId: source.projectId }],
+  });
+  jest.mocked(dependencies.policies.getActionPoliciesForScopes).mockResolvedValue(
+    policies.map((savedPolicy) => ({
+      ...savedPolicy,
+      automaticExecutionEnabled: false,
+      mandatoryApproval: true,
+      humanReviewThreshold: 1000,
+    })),
+  );
+
+  const plan = await execution.prepare(identity, source, input, undefined, {
+    score: async () => ({ factors: { ...lowRiskFactors, financialLevel: 4 } }),
+  });
+
+  expect(plan.assessment).toMatchObject({
+    decision: 'auto_execute',
+    threshold: 1000,
+  });
+  expect(plan.event.approvalStatus).toBe('not_required');
+});
 it('persists and restores exact server photo evidence with the action plan', async () => {
   const { execution } = setup();
   const imageInput = { ...input, imageFileId: photoEvidence.fileId };

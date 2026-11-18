@@ -353,6 +353,7 @@ export class WhatsAppActionExecution {
           factors,
           scopes: [{ scopeType: 'project', scopeId: source.projectId }],
           policies,
+          riskOnly: true,
           userRequiresReview,
         })
       : undefined;

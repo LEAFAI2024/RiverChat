@@ -221,10 +221,10 @@ it('holds when the CRS policy or score is unavailable instead of inventing a low
   });
 });
 
-it('does not let quote wording or legacy classifier fields override CRS factors', async () => {
+it('does not let quote wording introduce a separate CRS gate', async () => {
   const assessContent = createPrivateEmailRiskAssessor({
     invoke: jest.fn().mockResolvedValue({
-      content: JSON.stringify({ quotation: 'yes', factors }),
+      content: JSON.stringify({ factors }),
     }),
   });
   const assessor = createPrivateEmailCrsAssessor({

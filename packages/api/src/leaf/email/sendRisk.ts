@@ -21,7 +21,6 @@ type RiskAssessor = <T extends PrivateEmailRiskContent>(
 
 const resultSchema = z.strictObject({
   factors: crsFactorsSchema,
-  quotation: z.unknown().optional(),
 });
 
 const classifierMessageSchema = z.object({
