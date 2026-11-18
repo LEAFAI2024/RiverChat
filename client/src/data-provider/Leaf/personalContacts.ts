@@ -134,8 +134,7 @@ function usePersonalContactLifetime(userId: string) {
 }
 
 export function usePersonalContacts(userId: string, search: string) {
-  const { client, generation, active, key, lifetime, assertCurrent } =
-    usePersonalContactLifetime(userId);
+  const { client, generation, active, assertCurrent } = usePersonalContactLifetime(userId);
   const canUse = useHasAccess({
     permissionType: PermissionTypes.LEAF_CONTACTS,
     permission: Permissions.USE,

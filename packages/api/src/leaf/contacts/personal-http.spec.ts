@@ -152,7 +152,7 @@ describe('Personal Contacts HTTP boundary', () => {
 
   test('lists, reads and suggests duplicates using only the authenticated owner scope', async () => {
     const service = serviceStub();
-    const { app, context, authorize, reportFailure } = appFor({ service: service as never });
+    const { app, context, authorize } = appFor({ service: service as never });
     await request(app)
       .get('/contacts/personal?search=Lin&limit=1')
       .expect(200, { items: [contact], nextCursor: 'next-page' });
