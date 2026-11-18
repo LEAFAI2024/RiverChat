@@ -884,20 +884,31 @@ async function loadToolDefinitionsWrapper({
   }
 
   const appConfig = req.config;
-  const capabilityHubRuntime = getOrCreateCapabilityHubMCPRuntime({
-    locals: res?.locals,
-    response: res,
-    jobOwned: capabilityHubJobOwned,
-    requestId: capabilityHubRunId,
-    tenantId: req?.user?.tenantId ?? getTenantId(),
-    actorId: req?.user?.id,
-    actorKind: 'user',
-    runId: capabilityHubRunId,
-    source: capabilityHubSource,
-    signal,
-    agentId: agent?.id,
-    onCleanupError: (code) => logger.error(`[MCP Capability Hub] Run cleanup failed: ${code}`),
-  });
+  const runtimeRequestBody = requestBody ?? req.body;
+  const browserUiRunId = runtimeRequestBody?.browserRunId;
+  const capabilityHubRuntime = browserUiRunId
+    ? resolveBrowserUiRun({
+        runId: browserUiRunId,
+        tenantId: req?.user?.tenantId ?? getTenantId(),
+        actorId: req?.user?.id,
+        conversationId:
+          req?.resolvedConversation?.conversationId ?? runtimeRequestBody?.conversationId,
+      })
+    : getOrCreateCapabilityHubMCPRuntime({
+        locals: res?.locals,
+        response: res,
+        jobOwned: capabilityHubJobOwned,
+        requestId: capabilityHubRunId,
+        tenantId: req?.user?.tenantId ?? getTenantId(),
+        actorId: req?.user?.id,
+        actorKind: 'user',
+        runId: capabilityHubRunId,
+        source: capabilityHubSource,
+        signal,
+        agentId: agent?.id,
+        onCleanupError: (code) => logger.error(`[MCP Capability Hub] Run cleanup failed: ${code}`),
+      });
+  if (browserUiRunId && !capabilityHubRuntime) throw new Error('CAPABILITY_CONTEXT_REQUIRED');
   const mcpApps = resolveMCPAppsPolicy(
     appConfig?.mcpSettings?.apps,
     undefined,
@@ -909,7 +920,6 @@ async function loadToolDefinitionsWrapper({
     appConfig?.mcpAppSandbox?.operationLimits,
   );
   const capabilityProfile = resolveMCPClientCapabilityProfile(mcpApps);
-  const runtimeRequestBody = requestBody ?? req.body;
   const hasExpectedMCPTools = configuredToolNames?.some(isExpectedMCPTool) === true;
   const enabledCapabilities = await resolveAgentCapabilities(req, appConfig, agent.id);
 

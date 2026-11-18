@@ -73,8 +73,10 @@ jest.mock('~/server/services/Config', () => ({
 
 const mockLoadToolDefinitions = jest.fn();
 const mockGetUserMCPAuthMap = jest.fn();
+const mockResolveBrowserUiRun = jest.fn();
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
+  resolveBrowserUiRun: (...args) => mockResolveBrowserUiRun(...args),
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
   isFatalAgentInitializationError: (error, { signal } = {}) =>
     (signal?.aborted === true && (error === signal.reason || error?.name === 'AbortError')) ||
@@ -234,6 +236,7 @@ beforeAll(() => {
 describe('ToolService - Action Capability Gating', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockResolveBrowserUiRun.mockReset();
     mockLoadToolDefinitions.mockResolvedValue({
       toolDefinitions: [],
       toolRegistry: new Map(),
@@ -253,6 +256,32 @@ describe('ToolService - Action Capability Gating', () => {
     mockPrimeSearchFiles.mockResolvedValue({});
     mockPrimeCodeFiles.mockResolvedValue({});
   });
+
+  it.each([true, false])(
+    'uses the owner-checked browser runtime for model definitions (owned=%s)',
+    async (owned) => {
+      const req = createMockReq([AgentCapabilities.tools]);
+      req.user.tenantId = 'tenant-1';
+      req.body = { browserRunId: 'ui-run', conversationId: 'untrusted-chat' };
+      req.resolvedConversation = { conversationId: 'resolved-chat' };
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig([AgentCapabilities.tools]));
+      mockResolveBrowserUiRun.mockReturnValue(owned ? { runId: 'ui-run' } : undefined);
+      const loading = loadAgentTools({
+        req,
+        res: {},
+        agent: { id: 'agent-1', tools: ['calculator'] },
+        definitionsOnly: true,
+      });
+      if (owned) await loading;
+      else await expect(loading).rejects.toThrow('CAPABILITY_CONTEXT_REQUIRED');
+      expect(mockResolveBrowserUiRun).toHaveBeenCalledWith({
+        runId: 'ui-run',
+        tenantId: 'tenant-1',
+        actorId: 'user_123',
+        conversationId: 'resolved-chat',
+      });
+    },
+  );
 
   describe('processRequiredActions content protection', () => {
     afterEach(() => {

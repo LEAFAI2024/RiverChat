@@ -95,12 +95,20 @@ export async function buildCapabilityHubBrowserCatalog(input: {
     const shortName = normalizedNames.get(tool.name) ?? tool.name;
     const name = `${shortName}${Constants.mcp_delimiter}${normalizedServer}`;
     if (result[name]) throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
+    const active =
+      input.runtime.browserRunSource === 'browser_ui'
+        ? input.runtime.getActiveViewerSession()
+        : undefined;
+    const sessionContext =
+      active?.sourceRef === selected.binding.sourceRef
+        ? `\nCurrent authenticated browser session_id: ${active.sessionId}. Use this current ID for this browser, not IDs from old conversation history. browser_open resolves this same session without creating another.`
+        : '';
     result[name] = {
       type: 'function',
       ...(shortName !== tool.name && { serverToolName: tool.name }),
       function: {
         name,
-        description: tool.description,
+        description: tool.description + sessionContext,
         parameters: normalizeJsonSchema(
           resolveJsonSchemaRefs(selected.parameters),
         ) as JsonSchemaType,
