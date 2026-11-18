@@ -103,7 +103,6 @@ export function BrowserViewerPanel({
   const localize = useLocalize();
   const frame = useRef<HTMLIFrameElement>(null);
   const [status, setStatus] = useState<PanelStatus>('loading');
-  const [hasViewerFrame, setHasViewerFrame] = useState(false);
   const [controlStatus, setControlStatus] = useState<ControlStatus>('waiting');
   const lastConfirmedControlStatus = useRef<Exclude<ControlStatus, 'requesting'>>('waiting');
   const [needsUserMessage, setNeedsUserMessage] = useState('');
@@ -129,9 +128,7 @@ export function BrowserViewerPanel({
   const bookmarkRequest = useRef<string>();
   const bookmarkTimeout = useRef<number>();
   const bookmarkKey = userId ? `leaf-browser-bookmarks:${userId}` : undefined;
-  useEffect(() => {
-    setHasViewerFrame(false);
-  }, [browserRunId, createdAt]);
+  useEffect(() => {}, [browserRunId, createdAt]);
   useEffect(() => {
     setBookmarks([]);
     if (!bookmarkKey) return;
@@ -299,7 +296,6 @@ export function BrowserViewerPanel({
       ) {
         finished = true;
         window.clearTimeout(timeout);
-        setHasViewerFrame(true);
         setStatus('connected');
       } else if (
         event.data?.type === 'leaf-browser-viewer:status' &&
@@ -665,31 +661,6 @@ export function BrowserViewerPanel({
             }}
           />
         )}
-        {status !== 'connected' && (
-          <div
-            className={`border-border-light bg-surface-primary text-text-primary absolute top-1/2 left-1/2 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 rounded-xl border px-5 py-4 text-center text-sm shadow-lg ${hasViewerFrame ? 'z-10' : ''}`}
-            role={status === 'error' ? 'alert' : 'status'}
-          >
-            <p>{statusCopy}</p>
-            {status === 'error' && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  if (!browserRunId && createdAt == null) {
-                    autoStarted.current = false;
-                    setStatus('idle');
-                    return;
-                  }
-                  setStatus('loading');
-                  setRetry((value) => value + 1);
-                }}
-              >
-                {localize('com_ui_retry')}
-              </Button>
-            )}
-          </div>
-        )}
         {menuPage !== null && (
           <aside
             className="bg-surface-primary border-border-light text-text-primary absolute inset-y-0 right-0 z-20 flex w-[min(100%,320px)] flex-col border-l shadow-lg"
@@ -779,7 +750,33 @@ export function BrowserViewerPanel({
       </div>
       <footer className="border-border-light bg-surface-primary flex shrink-0 flex-col items-center gap-1.5 border-t px-3 py-2">
         <div className="grid w-full grid-cols-2 items-center gap-4 sm:grid-cols-3">
-          <span className="hidden sm:block" />
+          <div className="col-span-2 min-w-0 sm:col-span-1">
+            {status !== 'connected' && (
+              <div
+                className="text-text-secondary flex min-w-0 flex-wrap items-center gap-2 text-left text-xs"
+                role={status === 'error' ? 'alert' : 'status'}
+              >
+                <p>{statusCopy}</p>
+                {status === 'error' && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      if (!browserRunId && createdAt == null) {
+                        autoStarted.current = false;
+                        setStatus('idle');
+                        return;
+                      }
+                      setStatus('loading');
+                      setRetry((value) => value + 1);
+                    }}
+                  >
+                    {localize('com_ui_retry')}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
           <Button
             variant="outline"
             size="sm"
