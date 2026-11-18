@@ -23,7 +23,7 @@ import { privateEmailSendInputSchema } from './sendInput';
 type SendInput = PrivateEmailSendToolInput;
 type SendResult =
   | { ok: true; status: 'sent'; report?: PrivateEmailCrsReport; sent?: PrivateEmailSentPreview }
-  | { ok: false; code: string };
+  | { ok: false; code: string; report?: PrivateEmailCrsReport };
 const crsReportMetaKey = 'leaf.emailCrs';
 const sentMetaKey = 'leaf.emailSent';
 const sendDescription =
@@ -78,7 +78,8 @@ export function registerPrivateEmailSendTool(
           return { isError: true, content: [{ type: 'text', text: 'EMAIL_SEND_ACCESS_DENIED' }] };
         invokedSend = true;
         const result = await port.send(input, trustedInvocation, extra.signal);
-        if (!result.ok)
+        if (!result.ok) {
+          const report = privateEmailCrsReportSchema.safeParse(result.report);
           return {
             isError: true,
             content: [
@@ -86,8 +87,16 @@ export function registerPrivateEmailSendTool(
                 type: 'text',
                 text: safeCodes.has(result.code) ? result.code : 'EMAIL_SEND_OUTCOME_UNCERTAIN',
               },
+              {
+                type: 'text',
+                text: describeAcceptedPrivateEmailCrsReport(
+                  report.success ? report.data : undefined,
+                ),
+              },
             ],
+            _meta: report.success ? { [crsReportMetaKey]: report.data } : {},
           };
+        }
         if (result.status !== 'sent')
           return {
             isError: true,
@@ -170,18 +179,19 @@ export function createPrivateEmailAssistantSendTool(
           ? items.data[0]?.text || 'EMAIL_SEND_OUTCOME_UNCERTAIN'
           : 'EMAIL_SEND_OUTCOME_UNCERTAIN';
         failed = response.isError === true || outcome !== 'EMAIL_SEND_ACCEPTED';
+        const parsedReport = privateEmailCrsReportSchema.safeParse(
+          response._meta?.[crsReportMetaKey],
+        );
+        report = describeAcceptedPrivateEmailCrsReport(
+          parsedReport.success ? parsedReport.data : undefined,
+        );
         if (!failed) {
-          const parsedReport = privateEmailCrsReportSchema.safeParse(
-            response._meta?.[crsReportMetaKey],
-          );
-          report = describeAcceptedPrivateEmailCrsReport(
-            parsedReport.success ? parsedReport.data : undefined,
-          );
           const sent = privateEmailSentPreviewSchema.safeParse(response._meta?.[sentMetaKey]);
           if (sent.success) sentReference = formatPrivateEmailSentResult(sent.data);
         }
       } catch {
         outcome = invokedTool ? 'EMAIL_SEND_OUTCOME_UNCERTAIN' : 'EMAIL_SEND_FAILED';
+        report = 'CRS score unavailable';
       }
       const cleanup = await Promise.allSettled([client.close(), server.close()]);
       if (cleanup.some((entry) => entry.status === 'rejected')) {
@@ -195,7 +205,9 @@ export function createPrivateEmailAssistantSendTool(
         tool_call_id: coordinates.data.toolCall.id,
         name: 'leaf_private_email_send',
         status: failed ? 'error' : 'success',
-        content: failed ? outcome : [outcome, report, sentReference].filter(Boolean).join('\n'),
+        content: [outcome, report ?? 'CRS score unavailable', sentReference]
+          .filter(Boolean)
+          .join('\n'),
       });
     },
     {

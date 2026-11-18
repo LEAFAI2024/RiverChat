@@ -5687,7 +5687,7 @@
   "com_ui_email_crs_approval_required": "This email needs your approval before it can be sent.",
   "com_ui_email_crs_auto_allowed": "This email meets the limit for automatic sending.",
   "com_ui_email_crs_auto_sent": "Sent automatically",
-  "com_ui_email_crs_score_threshold": "Risk score {{0}} · Approval threshold {{1}}",
+  "com_ui_email_crs_score_threshold": "CRS score {{0}} · Approval threshold {{1}}",
   "com_ui_email_crs_sent_after_approval": "Sent after your approval",
   "com_ui_email_crs_unscorable": "This email needs your approval because it could not be checked.",
   "com_ui_email_crs_score": "CRS score: {{score}}",

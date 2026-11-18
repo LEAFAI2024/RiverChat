@@ -4,16 +4,21 @@ import { useLocalize } from '~/hooks';
 
 export default function CrsSummary({
   report,
+  pending = false,
   className,
 }: {
   report?: PrivateEmailCrsReport | null;
+  pending?: boolean;
   className?: string;
 }) {
   const localize = useLocalize();
   const outcome = report?.outcome ?? 'unknown';
   let decision: TranslationKeys = 'com_ui_email_crs_decision_unavailable';
   if (outcome === 'auto') decision = 'com_ui_email_crs_auto_sent';
-  else if (outcome === 'approval') decision = 'com_ui_email_crs_sent_after_approval';
+  else if (outcome === 'approval')
+    decision = pending
+      ? 'com_ui_email_crs_approval_required'
+      : 'com_ui_email_crs_sent_after_approval';
   else if (outcome === 'unscorable') decision = 'com_ui_email_crs_unscored_result';
 
   return (

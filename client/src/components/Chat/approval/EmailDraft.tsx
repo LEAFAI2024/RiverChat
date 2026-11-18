@@ -157,13 +157,24 @@ export default function EmailDraft({
     >
       <div className="flex max-h-[70vh] min-h-0 flex-col gap-3">
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-          {report?.score !== undefined && (
-            <p className="text-text-secondary text-sm">
-              {localize(changed ? 'com_ui_email_crs_original_score' : 'com_ui_email_crs_score', {
-                score: report.score,
-              })}
-            </p>
-          )}
+          <div
+            role="group"
+            aria-label={localize('com_ui_email_crs_result')}
+            className="text-text-secondary flex flex-wrap gap-x-3 gap-y-1 text-sm"
+          >
+            <span>
+              {report?.score === undefined
+                ? localize('com_ui_email_crs_score_unavailable')
+                : localize(changed ? 'com_ui_email_crs_original_score' : 'com_ui_email_crs_score', {
+                    score: report.score,
+                  })}
+            </span>
+            <span>
+              {report?.threshold === undefined
+                ? localize('com_ui_email_crs_threshold_unavailable')
+                : localize('com_ui_email_crs_threshold', { threshold: report.threshold })}
+            </span>
+          </div>
           {content ? (
             <>
               <div className="flex items-start gap-3">

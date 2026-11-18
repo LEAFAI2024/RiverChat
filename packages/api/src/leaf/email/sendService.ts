@@ -297,7 +297,11 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       approvalRequired &&
       (!assessment || (await deps.hasApproval(content, digest, assessment)) !== true)
     )
-      return { ok: false as const, code: 'EMAIL_SEND_APPROVAL_REQUIRED' as const };
+      return {
+        ok: false as const,
+        code: 'EMAIL_SEND_APPROVAL_REQUIRED' as const,
+        ...(assessment.report ? { report: assessment.report } : {}),
+      };
     const state = await deps.journal.reserve(reservation);
     if (state === 'sent') {
       return existingSend();

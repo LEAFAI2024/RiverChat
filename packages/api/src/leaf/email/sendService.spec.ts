@@ -916,7 +916,11 @@ describe('private email send service candidate', () => {
         decision: 'requires_approval' as const,
         report: { reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD', score: 20, threshold: 16 },
       },
-      expected: { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' },
+      expected: {
+        ok: false,
+        code: 'EMAIL_SEND_APPROVAL_REQUIRED',
+        report: { reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD', score: 20, threshold: 16 },
+      },
       approvalRequired: true,
     },
   ])(

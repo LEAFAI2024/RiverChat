@@ -113,9 +113,32 @@ it('passes server SDK invocation coordinates and preserves an uncertain outcome'
     { type: 'tool_call', id: 'call-1', name: assistant.name, args: input },
     { configurable: invocation.configurable },
   );
-  expect(result.content).toBe('EMAIL_SEND_OUTCOME_UNCERTAIN');
+  expect(result.content).toBe('EMAIL_SEND_OUTCOME_UNCERTAIN\nCRS result unavailable');
   expect(result.status).toBe('error');
   expect(port.send).toHaveBeenCalledWith(input, invocation, expect.any(AbortSignal));
+});
+
+it('keeps the verified CRS report in a review-required send result', async () => {
+  const port = {
+    authorize: jest.fn().mockResolvedValue(undefined),
+    canUseContext: jest.fn().mockResolvedValue(true),
+    bindCapabilityAuthorization: jest.fn(),
+    send: jest.fn().mockResolvedValue({
+      ok: false,
+      code: 'EMAIL_SEND_APPROVAL_REQUIRED',
+      report,
+    }),
+  };
+  const assistant = createPrivateEmailAssistantSendTool(port, 'project', 'conversation');
+  const result = await assistant.invoke(
+    { type: 'tool_call', id: 'call-1', name: assistant.name, args: input },
+    { configurable: invocation.configurable },
+  );
+  expect(result.content).toBe(
+    'EMAIL_SEND_APPROVAL_REQUIRED\nCRS result: approval required · score 17 · review threshold 16',
+  );
+  expect(result.status).toBe('error');
+  expect(port.send).toHaveBeenCalledTimes(1);
 });
 
 it('marks an invalid invocation as a tool error without sending', async () => {

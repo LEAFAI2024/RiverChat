@@ -25,6 +25,7 @@ jest.mock('~/hooks', () => ({
     if (key === 'com_ui_email_crs_score') return `CRS score: ${values?.score}`;
     if (key === 'com_ui_email_crs_threshold') return `Approval threshold: ${values?.threshold}`;
     if (key === 'com_ui_email_crs_sent_after_approval') return 'Sent after approval';
+    if (key === 'com_ui_email_crs_approval_required') return 'Approval required before sending';
     if (key === 'com_ui_email_crs_auto_sent') return 'Sent automatically';
     if (key === 'com_ui_email_crs_score_unavailable') return 'CRS score unavailable';
     if (key === 'com_ui_email_crs_threshold_unavailable') return 'Approval threshold unavailable';
@@ -211,6 +212,22 @@ it('shows the verified CRS score beside a sent email and inside its preview', ()
   expect(panel.getByText('Sent after approval')).toBeVisible();
   expect(panel.getByText('CRS score: 9')).toBeVisible();
   expect(panel.getByText('Approval threshold: 16')).toBeVisible();
+});
+
+it('shows the CRS score when a send is held for approval', () => {
+  render(
+    <MemoryRouter>
+      <SentEmailLink
+        output={[
+          'EMAIL_SEND_APPROVAL_REQUIRED',
+          'CRS result: approval required · score 20 · review threshold 16',
+        ].join('\n')}
+      />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText('CRS score: 20')).toBeVisible();
+  expect(screen.getByText('Approval threshold: 16')).toBeVisible();
+  expect(screen.getByText('Approval required before sending')).toBeVisible();
 });
 
 it('does not invent a CRS score when the sent result has no verified score', () => {

@@ -174,7 +174,9 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
       preview: previews[index],
       whatsapp: whatsappDraft(request.name, request.arguments),
       emailCrsReport:
-        request.name === emailSendTool ? parsePrivateEmailCrsReport(request.description) : null,
+        request.name === emailSendTool
+          ? (parsePrivateEmailCrsReport(request.description) ?? { outcome: 'unknown' as const })
+          : null,
       email:
         request.name === emailSendTool
           ? emailDraftSchema.safeParse(parseArguments(request.arguments))
@@ -325,14 +327,18 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
               )}
               {emailCrsReport && (
                 <div className="text-text-secondary space-y-1 text-xs">
-                  {emailCrsReport.score != null && emailCrsReport.threshold != null && (
-                    <p>
-                      {localize('com_ui_email_crs_score_threshold', {
-                        0: emailCrsReport.score,
-                        1: emailCrsReport.threshold,
-                      })}
-                    </p>
-                  )}
+                  <p>
+                    {emailCrsReport.score == null
+                      ? localize('com_ui_email_crs_score_unavailable')
+                      : localize('com_ui_email_crs_score', { score: emailCrsReport.score })}
+                  </p>
+                  <p>
+                    {emailCrsReport.threshold == null
+                      ? localize('com_ui_email_crs_threshold_unavailable')
+                      : localize('com_ui_email_crs_threshold', {
+                          threshold: emailCrsReport.threshold,
+                        })}
+                  </p>
                   {emailCrsReport.outcome === 'auto' && (
                     <p>{localize('com_ui_email_crs_auto_allowed')}</p>
                   )}

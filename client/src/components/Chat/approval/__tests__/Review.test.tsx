@@ -51,6 +51,9 @@ jest.mock('~/hooks', () => ({
       com_ui_email_draft: 'Email draft',
       com_ui_email_crs_score: `CRS score: ${values?.score}`,
       com_ui_email_crs_original_score: `Original email CRS score: ${values?.score}`,
+      com_ui_email_crs_score_unavailable: 'CRS score unavailable',
+      com_ui_email_crs_threshold: `Approval threshold: ${values?.threshold}`,
+      com_ui_email_crs_threshold_unavailable: 'Approval threshold unavailable',
       com_ui_email_draft_to: 'To',
       com_ui_email_draft_cc: 'Cc',
       com_ui_email_draft_bcc: 'Bcc',
@@ -493,6 +496,8 @@ test('shows the actual risk status in a mixed email batch and disallows malforme
   expect(screen.getByText('com_ui_email_crs_unscorable')).toBeVisible();
   expect(screen.queryByText(/CRS_POLICY_REQUIRED/)).not.toBeInTheDocument();
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_preview_failed');
+  expect(screen.getAllByText('CRS score unavailable')).toHaveLength(2);
+  expect(screen.getAllByText('Approval threshold unavailable')).toHaveLength(2);
   expect(screen.getAllByRole('button', { name: 'Approve' })).toHaveLength(1);
 });
 
