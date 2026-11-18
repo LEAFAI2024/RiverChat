@@ -383,9 +383,27 @@ export function requiredLeafAccessSecret(env: Record<string, string | undefined>
   return secret;
 }
 
+type SocialPinnedChatSelection = {
+  tenantId: string;
+  sourceConversationId: string;
+  senderAgentId: string;
+  recipientAgentId: string;
+};
+
 export function createLeafRuntime(options: LeafRuntimeOptions): {
   resolveSocialGroupScope: ReturnType<typeof createSocialGroupScopeResolver<Request>>;
   verifySocialSourceConversation: ReturnType<typeof createSocialSourceConversationCheck<Request>>;
+  resolveSocialPinnedChat: (
+    request: Request,
+    input: SocialPinnedChatSelection,
+  ) => Promise<{ userId: string; conversationId: string; sessionHash: string } | null>;
+  verifySocialPinnedChat: (
+    input: SocialPinnedChatSelection & {
+      userId: string;
+      conversationId: string;
+      sessionHash: string;
+    },
+  ) => Promise<boolean>;
   router: Router;
   readRoleForRequest: (
     req: Request,
@@ -490,6 +508,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     return {
       resolveSocialGroupScope: async () => null,
       verifySocialSourceConversation: async () => false,
+      resolveSocialPinnedChat: async () => null,
+      verifySocialPinnedChat: async () => false,
       resolveWorkspaceWakeAuthority: async () => {
         throw new FoundationError('SESSION_INVALID');
       },
@@ -1350,6 +1370,25 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       logError: () => undefined,
     });
     await synchronizeIdentity(request as FilexActorRequest, enabledGroupIds);
+  };
+
+  const resolvePinnedChat = async (
+    userId: string,
+    sessionId: string,
+    input: SocialPinnedChatSelection,
+  ): Promise<string | null> => {
+    const owner = await bridge.context(userId, sessionId);
+    if (owner.riverUserId !== userId || owner.tenantId !== input.tenantId) return null;
+    const room = await conversations.get(owner, input.sourceConversationId);
+    if (!room || room.state !== 'READY') return null;
+    const scope = { type: room.type, groupIds: room.groupIds };
+    const master = await conversations.resolveMasterBinding(
+      owner,
+      input.sourceConversationId,
+      scope,
+    );
+    if (!master.isMaster || master.agentId !== input.senderAgentId) return null;
+    return conversations.agentConversation(owner, input.recipientAgentId, scope);
   };
 
   const actionDependencies = options.actionGovernance;
@@ -3056,6 +3095,24 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     router,
     resolveSocialGroupScope,
     verifySocialSourceConversation,
+    resolveSocialPinnedChat: async (request, input) => {
+      await ready;
+      const sessionId = getLeafRequestSessionId(request);
+      if (!sessionId || !options.isLeafUser(request)) return null;
+      const userId = options.getNativeUserId(request);
+      const allowed = await options.canUseSpecialAgent?.(request, input.recipientAgentId, (name) =>
+        readRoleForRequest(request, name),
+      );
+      if (!allowed) return null;
+      const conversationId = await resolvePinnedChat(userId, sessionId, input);
+      if (!conversationId || !(await options.getOwnedConversation?.(userId, conversationId)))
+        return null;
+      return {
+        userId,
+        conversationId,
+        sessionHash: createHash('sha256').update(sessionId).digest('hex'),
+      };
+    },
     readRoleForRequest,
     workIdPushRouter,
     readMasterAgentSetting: async () => {
@@ -3161,6 +3218,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     addConversationWorkContext,
     admitPrivateEmailFirstTurn: async (request, input) =>
       privateEmail ? privateEmail.admitFirstTurn(request, input) : null,
+    // Callers separately check the current native Agent ACL before using this binding.
+    verifySocialPinnedChat: async (input) => {
+      await ready;
+      const sessionId = await bridge.resolveSessionReference(input.userId, input.sessionHash);
+      return (await resolvePinnedChat(input.userId, sessionId, input)) === input.conversationId;
+    },
     resolveWorkspaceWakeAuthority: async (nativeUserId, sessionHash) => {
       await ready;
       const sessionId = await bridge.resolveSessionReference(nativeUserId, sessionHash);

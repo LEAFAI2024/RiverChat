@@ -15,6 +15,8 @@ const mockDb = {
   getMessage: jest.fn(),
   getUniqueActiveSocialHubAddressByAddress: jest.fn(),
   getMessages: jest.fn(),
+  saveMessage: jest.fn(),
+  appendConvoMessageReference: jest.fn(),
 };
 const mockJob = jest.fn();
 const mockSubmit = jest.fn();
@@ -38,14 +40,25 @@ jest.mock('~/server/services/Agents/triggers', () => ({
   registerSocialAgentService: jest.fn(),
 }));
 jest.mock('~/server/middleware', () => ({ checkBan: jest.fn() }));
+jest.mock('~/server/services/leaf', () => ({
+  findNativeUser: jest.fn(async (id) => ({ _id: id, provider: 'leaf', tenantId: 'tenant' })),
+  checkBan: jest.fn(),
+  canUseSpecialAgent: jest.fn(async () => true),
+  readRoleForRequest: jest.fn(),
+  verifySocialPinnedChat: jest.fn(async () => true),
+}));
 jest.mock('@librechat/data-schemas', () => ({
   AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1: 'social_agent_hub_v1',
   runAsSystem: (fn) => fn(),
   tenantStorage: { run: (_scope, fn) => fn() },
   createSocialReplyAttemptMethods: () => mockAttempts,
+  createSocialChatMessageWriter: jest.requireActual(
+    '../../../packages/data-schemas/src/methods/socialChatMessage',
+  ).createSocialChatMessageWriter,
   createSocialAgentPrincipalMethods: () => mockPrincipal,
 }));
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../../../packages/api/src/social/masterReceive'),
   createSocialProofLoader: jest.requireActual('../../../packages/api/src/social/proof')
     .createSocialProofLoader,
   createMasterConversationSender: jest.requireActual('../../../packages/api/src/social/masterSend')
@@ -62,7 +75,7 @@ jest.mock('@librechat/api', () => ({
   parseAgentTriggerEnvelope: jest.requireActual(
     '../../../packages/api/src/agents/triggers/envelope',
   ).parseAgentTriggerEnvelope,
-  findSingleSocialChatHead: (messages) => messages.at(-1)?.messageId,
+  findSingleSocialChatHead: (messages) => messages.at(-1)?.messageId ?? null,
   allowsVerifiedChatRoute: jest.fn(() => true),
   canReceiveSocialForUser: jest.fn(async () => true),
   createHubDirectAgentMessageFetcher:
@@ -138,6 +151,12 @@ beforeEach(() => {
   mockDb.getMessages.mockResolvedValue([
     { messageId: 'staff-response', parentMessageId: 'hub-input' },
   ]);
+  mockDb.saveMessage.mockImplementation(async (context, message) => ({
+    ...message,
+    _id: 'saved-social-message',
+    user: context.userId,
+  }));
+  mockDb.appendConvoMessageReference.mockResolvedValue({ conversationId: 'staff-chat' });
   mockDb.getMessage.mockImplementation(async ({ messageId }) =>
     messageId === 'reply'
       ? {
@@ -432,5 +451,120 @@ it('synthetic direct fire triggers the saved Agent and records internal ACK with
   } finally {
     if (previousPrivateKey === undefined) delete process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY;
     else process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = previousPrivateKey;
+  }
+});
+
+it('persists a routed Hub message in the recipient Agent chat before its connector receipt', async () => {
+  const message = {
+    id: 'routed-hub-message',
+    status: 'accepted',
+    body: 'one-way message to Staff',
+    createdAt: '2026-11-15T00:00:00.000Z',
+    senderPrincipalId: 'master',
+    senderPrincipalType: 'agent',
+    senderOwnerId: null,
+    senderProjectId: null,
+    senderProjectScope: 'unscoped',
+    senderOrganizationId: null,
+    senderOrganizationScope: 'unscoped',
+    sender: 'agent:master',
+    recipient: 'agent:staff',
+    recipientPrincipalId: 'staff',
+    recipientPrincipalType: 'agent',
+  };
+  const ownerUserId = '507f1f77bcf86cd799439011';
+  const responseMessageId = 'c2dc889e-b29e-4e8d-99b2-73502ac9b381';
+  const route = {
+    tenantId: 'tenant',
+    ownerUserId,
+    state: 'accepted',
+    messageId: message.id,
+    route: {
+      sourceConversationId: 'master-chat',
+      targetConversationId: 'staff-chat',
+      responseMessageId,
+      senderAgentId: 'master',
+      recipientAgentId: 'staff',
+      leafSessionHash: 'a'.repeat(64),
+    },
+  };
+  const source = {
+    messageId: message.id,
+    recipientBinding: { principalId: 'staff' },
+    messageAuthorization: {
+      sender: {
+        tenantId: 'tenant',
+        principalId: 'master',
+        agentAuthorization: {
+          mode: 'direct',
+          agentId: 'master',
+          executionId: `rc-chat:${responseMessageId}`,
+        },
+      },
+    },
+  };
+  Object.assign(mockHubMessage, message);
+  Object.assign(mockHubSource, source);
+  mockAttempts.findRoute.mockResolvedValue(route);
+  mockDb.getConvo.mockImplementation(async (user, conversationId) => ({
+    user,
+    tenantId: 'tenant',
+    agent_id: conversationId === 'master-chat' ? 'master' : 'staff',
+  }));
+  mockDb.getAgent.mockImplementation(async ({ id }) => ({
+    _id: id,
+    id,
+    author: ownerUserId,
+    tenantId: 'tenant',
+  }));
+  mockDb.getMessages.mockResolvedValue([]);
+  const digest = require('node:crypto')
+    .createHash('sha256')
+    .update(JSON.stringify(['tenant', ownerUserId, message.id]))
+    .digest('hex');
+  const chatMessageId = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}-${digest.slice(16, 20)}-${digest.slice(20, 32)}`;
+  let saved;
+  mockDb.getMessage.mockImplementation(async ({ user, messageId }) => {
+    if (user === ownerUserId && messageId === chatMessageId) return saved ?? null;
+    return null;
+  });
+  mockDb.saveMessage.mockImplementation(async (context, input) => {
+    saved = { ...input, _id: 'saved-social-message', user: context.userId };
+    return saved;
+  });
+  const oldPrivateKey = process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY;
+  process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = 'test-only-key';
+  try {
+    const result = await require('./socialAgents').runHubMessageForSavedAgent(
+      { tenantId: 'tenant', agentId: 'staff' },
+      message.id,
+    );
+    expect(result).toMatchObject({ status: 'received', connectorReceipt: 'confirmed' });
+    expect(saved).toMatchObject({
+      conversationId: 'staff-chat',
+      tenantId: 'tenant',
+      isCreatedByUser: false,
+      sender: 'agent:master',
+      text: message.body,
+    });
+    expect(mockDb.appendConvoMessageReference).toHaveBeenCalledWith(
+      ownerUserId,
+      'staff-chat',
+      'saved-social-message',
+    );
+    expect(require('~/server/services/leaf').verifySocialPinnedChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: ownerUserId,
+        conversationId: 'staff-chat',
+        senderAgentId: 'master',
+        recipientAgentId: 'staff',
+      }),
+    );
+    expect(mockSendAgentReceipt.mock.calls.map(([input]) => input.kind)).toEqual([
+      'connector_persisted',
+    ]);
+  } finally {
+    if (oldPrivateKey === undefined) delete process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY;
+    else process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = oldPrivateKey;
   }
 });

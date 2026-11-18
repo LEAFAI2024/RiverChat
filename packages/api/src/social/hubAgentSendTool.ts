@@ -4,6 +4,13 @@ import { tool } from '@librechat/agents/langchain/tools';
 import { isEphemeralAgentId } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 
+export type HubAgentChatBinding = {
+  userId: string;
+  conversationId: string;
+  sessionHash: string;
+  sourceConversationId: string;
+};
+
 export type HubAgentSendInput = {
   tenantId: string;
   senderAgentId: string;
@@ -11,6 +18,7 @@ export type HubAgentSendInput = {
   requestId: string;
   requestedAt: number;
   text: string;
+  chatBinding?: HubAgentChatBinding;
 };
 
 export type HubAgentSendService = (input: HubAgentSendInput) => Promise<{
@@ -67,6 +75,7 @@ export function createHubAgentChatSendPort(input: {
     name: string,
   ) => Promise<Array<{ id?: string; name?: string; tenantId?: string | null }>>;
   authorizeAgentResource: (agentId: string, permission: 'view') => Promise<boolean>;
+  resolveChatBinding?: (recipientAgentId: string) => Promise<HubAgentChatBinding | null>;
   send: HubAgentSendService;
 }): HubAgentSendPort {
   const turnId = input.turnId;
@@ -113,7 +122,13 @@ export function createHubAgentChatSendPort(input: {
     ]);
     if (!senderAllowed || !recipientAllowed) throw new Error('SOCIAL_AGENT_SEND_UNAUTHORIZED');
 
+    const chatBinding = input.resolveChatBinding
+      ? await input.resolveChatBinding(recipientAgentId)
+      : undefined;
+    if (input.resolveChatBinding && !chatBinding) throw new Error('SOCIAL_AGENT_SEND_UNAUTHORIZED');
+
     return input.send({
+      ...(chatBinding && { chatBinding }),
       tenantId: input.tenantId,
       senderAgentId: request.senderAgentId,
       recipientAgentId,

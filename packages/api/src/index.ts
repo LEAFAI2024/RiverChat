@@ -33,6 +33,11 @@ export { createAgentReply } from './social/agentReply';
 export { createHubOpenIMUserProvisionClient } from './social/hubOpenIMProvision';
 export { createHubOpenIMUserSessionClient } from './social/hubOpenIMSession';
 export { createOpenIMAgentReceiverSupervisor } from './social/openIMAgentReceiver';
+export {
+  canReceiveSocialForUser,
+  createMasterChatReceiveHost,
+  findSingleSocialChatHead,
+} from './social/masterReceive';
 export { createSocialSessionHandler } from './social/handler';
 export { createSocialRoomHandler, createSocialRoomsListHandler } from './social/rooms-handler';
 export { createLeafRoomListAccess } from './social/roomListAccess';

@@ -167,14 +167,9 @@ export function createMasterChatReceiveHost(deps: {
     try {
       return await receive(input);
     } catch (error) {
-      if (
-        error instanceof Error &&
-        (error.message === 'SOCIAL_MASTER_RECEIVE_UNAUTHORIZED' ||
-          error.message === 'SOCIAL_CHAT_MESSAGE_CONFLICT' ||
-          ('code' in error && error.code === 'SESSION_INVALID'))
-      )
-        throw error;
-      return { status: 'pending' as const };
+      if (error instanceof Error && error.message === 'SOCIAL_CHAT_BUSY')
+        return { status: 'pending' as const };
+      throw error;
     }
   };
 }

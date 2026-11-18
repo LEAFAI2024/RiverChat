@@ -135,6 +135,39 @@ it('discovers and executes a direct saved-Agent send through the Social send ser
   expect(send.mock.calls[2][0].requestId).not.toBe(send.mock.calls[0][0].requestId);
 });
 
+it('passes the server-resolved chat binding and refuses an unavailable chat', async () => {
+  const binding = {
+    userId: 'user-a',
+    sourceConversationId: 'master-chat',
+    conversationId: 'staff-chat',
+    sessionHash: 'a'.repeat(64),
+  };
+  const resolveChatBinding = jest.fn().mockResolvedValueOnce(binding).mockResolvedValueOnce(null);
+  const send = jest.fn().mockResolvedValue({ status: 'accepted', messageId: 'hub-message' });
+  const port = createHubAgentChatSendPort({
+    tenantId: 'tenant-a',
+    senderAgentId: 'agent-a',
+    turnId: 'turn-1',
+    isSocialAgentTrigger: false,
+    findAgentsById: async (id) => [{ id, tenantId: 'tenant-a' }],
+    findAgentsByName: async () => [],
+    authorizeAgentResource: async () => true,
+    resolveChatBinding,
+    send,
+  });
+  const request = {
+    senderAgentId: 'agent-a',
+    recipientAgentId: 'agent-b',
+    toolCallId: 'call-1',
+    text: 'message',
+  };
+  await port(request);
+  expect(resolveChatBinding).toHaveBeenCalledWith('agent-b');
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ chatBinding: binding }));
+  await expect(port(request)).rejects.toThrow('SOCIAL_AGENT_SEND_UNAUTHORIZED');
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
 it('does not send when the current Agent lacks send authority or is a Social trigger run', async () => {
   const send = jest.fn();
   const authorizeAgentResource = jest.fn().mockResolvedValue(false);

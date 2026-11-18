@@ -18,7 +18,7 @@ export type SocialReplyRoute = {
   sourceConversationId: string;
   targetConversationId: string;
   responseMessageId: string;
-  parentMessageId: string;
+  parentMessageId?: string;
   senderAgentId: string;
   recipientAgentId: string;
   leafSessionHash: string;
@@ -28,7 +28,7 @@ const routeSchema: z.ZodType<SocialReplyRoute> = z
     sourceConversationId: id,
     targetConversationId: id,
     responseMessageId: id,
-    parentMessageId: id,
+    parentMessageId: id.optional(),
     senderAgentId: id,
     recipientAgentId: id,
     leafSessionHash: z.string().regex(/^[a-f0-9]{64}$/),
@@ -55,7 +55,7 @@ const routeMongooseSchema = new Schema(
     sourceConversationId: { type: String, required: true },
     targetConversationId: { type: String, required: true },
     responseMessageId: { type: String, required: true },
-    parentMessageId: { type: String, required: true },
+    parentMessageId: { type: String },
     senderAgentId: { type: String, required: true },
     recipientAgentId: { type: String, required: true },
     leafSessionHash: { type: String, required: true },
