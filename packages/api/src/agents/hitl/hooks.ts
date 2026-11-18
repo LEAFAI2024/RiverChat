@@ -27,10 +27,10 @@ export interface ToolApprovalHookContext {
  * turn — not just the static name lists in `endpoints.agents.toolApproval`. Return an empty
  * object (`{}`) to abstain and fall through to the configured policy / other hooks.
  *
- * Hooks COMPOSE with the static policy through the SDK's `PreToolUse` fold, which resolves
- * decisions `deny` > `ask` > `allow`. A hook can therefore only ever TIGHTEN a configured
- * `ask` / `deny` — it can never silently auto-approve past policy. To loosen, change the
- * static policy. (The SDK's own `createWorkspacePolicyHook` is this exact shape.)
+ * Ordinary hooks COMPOSE with the static policy through the SDK's `PreToolUse` fold, which
+ * resolves decisions `deny` > `ask` > `allow`. A hook can therefore only ever TIGHTEN a
+ * configured `ask` / `deny`. A specifically marked CRS gate is the sole decision owner for its
+ * named outbound actions; runtime wiring excludes those names from ordinary policy hooks.
  */
 export type ToolApprovalHook = HookCallback<'PreToolUse'>;
 
@@ -53,6 +53,12 @@ export interface ResolvedToolApprovalHook {
   agentIds?: ReadonlySet<string>;
   /** Complete set of tool names this hook can ask about; omission means unresolved. */
   toolNames?: readonly string[];
+  /**
+   * Exact outbound actions whose automatic-send/review decision is owned by their CRS hook.
+   * Endpoint-wide tool approval rules must abstain for these names; the tool still enforces
+   * its own authorization, tenant, mailbox/capability, and content-integrity checks.
+   */
+  crsGateToolNames?: readonly string[];
 }
 
 interface RegisteredHook {
@@ -151,5 +157,18 @@ export function resolvedToolApprovalHooksCanMatch(
       regex.lastIndex = 0;
       return regex.test(name);
     });
+  });
+}
+
+/** Whether a resolved hook explicitly owns the CRS decision for one concrete tool. */
+export function resolvedToolApprovalHooksOwnCrsGate(
+  hooks: readonly ResolvedToolApprovalHook[],
+  toolName: string,
+  agentId?: string,
+): boolean {
+  return hooks.some(({ crsGateToolNames, toolNames, agentIds }) => {
+    if (!crsGateToolNames?.includes(toolName) || !toolNames?.includes(toolName)) return false;
+    if (agentIds != null && (agentId == null || !agentIds.has(agentId))) return false;
+    return true;
   });
 }

@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import type {
   PrivateEmailStoredApproval,
   PrivateEmailStoredReview,
@@ -85,6 +86,10 @@ function setup(expectation = expected) {
   const prepareReview = jest.fn(async () => ({
     review: { decision: 'ask' as const },
     expectation,
+    crsAssessment: {
+      decision: 'requires_approval' as const,
+      report: { reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD', score: 20, threshold: 16 },
+    },
   }));
   const store = {
     recordReview: jest.fn(async (review: PrivateEmailStoredReview) => {
@@ -185,6 +190,36 @@ test('native approval creates a durable, owner-bound receipt for the exact CRS/M
   });
   expect(stored[0].receiptId).toHaveLength(64);
   expect(JSON.stringify(stored[0])).not.toContain(args.text);
+});
+
+test('approval persistence failure stays denied and exposes the computed CRS result', async () => {
+  const { response, store } = setup();
+  store.recordReview.mockRejectedValue(new Error('EMAIL_APPROVAL_STORE_UNAVAILABLE'));
+  const log = jest.spyOn(logger, 'error').mockReturnValue(logger);
+  const [hook] = mergeActionApprovalHooks(response, [], scope)!;
+
+  const result = await hook.hook(
+    {
+      hook_event_name: 'PreToolUse',
+      runId: 'synthetic-run',
+      toolName: privateEmailSendActionToolName,
+      toolInput: args,
+      toolUseId: 'email-call-1',
+    },
+    new AbortController().signal,
+  );
+
+  expect(result).toMatchObject({ decision: 'deny' });
+  expect(result?.reason).toContain('EMAIL_SEND_APPROVAL_UNAVAILABLE');
+  expect(result?.reason).toContain(
+    'CRS score 20 · review threshold 16 · CRS_SCORE_ABOVE_THRESHOLD',
+  );
+  expect(result?.reason).not.toContain(args.text);
+  expect(log).toHaveBeenCalledWith('[PrivateEmailApproval] Review persistence failed', {
+    code: 'EMAIL_APPROVAL_STORE_UNAVAILABLE',
+  });
+  expect(JSON.stringify(log.mock.calls)).not.toContain(args.text);
+  log.mockRestore();
 });
 
 test('rejection is recorded but never becomes a consumable approval', async () => {

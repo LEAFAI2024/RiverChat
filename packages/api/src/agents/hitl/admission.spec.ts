@@ -9,6 +9,7 @@ import {
   canAgentGraphPause,
   copyToolApprovalAdmissionMetadata,
 } from './admission';
+import { privateEmailSendActionToolName } from '../../actionGovernance/approval';
 import { PERSONAL_CONTACT_CARD_TOOL_NAME } from '../personalContactTools';
 import { loadToolDefinitions } from '~/tools/definitions';
 import { formatMCPServerTools } from '~/mcp/tools';
@@ -186,6 +187,38 @@ describe('agentRunUsesCheckpointer', () => {
         askUserQuestionAdminDisabled: true,
       }),
     ).toBe(false);
+  });
+
+  test('CRS send review remains pause-capable and checkpointed without generic approval', () => {
+    const actionHook = {
+      hook: askHook,
+      matcher: `^${privateEmailSendActionToolName}$`,
+      toolNames: [privateEmailSendActionToolName],
+      crsGateToolNames: [privateEmailSendActionToolName],
+    };
+    const agents = [{ tools: [privateEmailSendActionToolName] }];
+
+    expect(
+      canAgentGraphPause({
+        policy: undefined,
+        agents,
+        resolvedProgrammaticHooks: [actionHook],
+      }),
+    ).toBe(true);
+    expect(
+      canAgentGraphPause({
+        policy: { enabled: true, mode: 'dontAsk', deny: [privateEmailSendActionToolName] },
+        agents,
+        resolvedProgrammaticHooks: [actionHook],
+      }),
+    ).toBe(true);
+    expect(
+      agentRunUsesCheckpointer({
+        policy: undefined,
+        agents,
+        resolvedProgrammaticHooks: [actionHook],
+      }),
+    ).toBe(true);
   });
 });
 

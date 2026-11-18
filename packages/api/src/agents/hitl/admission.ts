@@ -19,12 +19,12 @@ import {
   isToolBlockedByApprovalPolicy,
   healToolApprovalPolicy,
 } from './policy';
+import { resolvedToolApprovalHooksCanMatch, resolvedToolApprovalHooksOwnCrsGate } from './hooks';
 import { selectSkillPrimesForTurn, unionPrimeAllowedTools } from '~/agents/skills';
 import { isMCPAllPlaceholder, normalizeAgentToolKeys } from '~/mcp/utils';
 import { PERSONAL_CONTACT_CARD_TOOL_NAME } from '../personalContactTools';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { aliasMCPToolOptions } from '~/tools/classification';
-import { resolvedToolApprovalHooksCanMatch } from './hooks';
 import { buildEffectiveToolApprovalPolicy } from './allow';
 
 interface ApprovalToolReference {
@@ -350,11 +350,21 @@ export function canAgentGraphPause({
         (agentHasTool(agent, ASK_USER_QUESTION_TOOL_NAME) ||
           agentHasTool(agent, PERSONAL_CONTACT_CARD_TOOL_NAME)),
     );
+  const approvalGraph = collectApprovalAgents(agents);
+  const crsGateToolNames = new Set(
+    resolvedProgrammaticHooks.flatMap(({ crsGateToolNames: names }) => names ?? []),
+  );
+  const reachableCrsGate =
+    crsGateToolNames.size > 0 &&
+    (approvalGraph.agents.some((agent) => {
+      const surface = readAdmissionSurface(agent);
+      return Array.from(crsGateToolNames).some((name) => agentHasTool(surface, name));
+    }) ||
+      approvalGraph.lazyAgents.size > 0);
   if (!isHITLEnabled(policy)) {
-    return asksUserQuestion;
+    return asksUserQuestion || reachableCrsGate;
   }
 
-  const approvalGraph = collectApprovalAgents(agents);
   const toolOwners = new Map<string, Set<string | undefined>>();
   const reviewGatedTools = new Set<string>();
   let unresolvedModeCanAsk = false;
@@ -414,6 +424,12 @@ export function canAgentGraphPause({
 
   const effectivePolicy = buildEffectiveToolApprovalPolicy(policy, aliases, toolApprovalAllows);
   const knownToolCanPause = Array.from(toolOwners).some(([toolName, agentIds]) => {
+    if (
+      Array.from(agentIds).some((agentId) =>
+        resolvedToolApprovalHooksOwnCrsGate(resolvedProgrammaticHooks, toolName, agentId),
+      )
+    )
+      return true;
     if (isToolBlockedByApprovalPolicy(effectivePolicy, toolName)) return false;
     if (reviewGatedTools.has(toolName)) return true;
     const matcherNames = [toolName, ...(aliasesByToolName.get(toolName) ?? [])];
@@ -433,6 +449,7 @@ export function canAgentGraphPause({
     return true;
   }
   if (approvalGraph.lazyAgentIds.size > 0) {
+    if (crsGateToolNames.size > 0) return true;
     const pluginHookCanAsk = pluginHookSource?.hasToolApprovalHooks?.() === true;
     const exceptions = [...(effectivePolicy?.ask ?? []), ...(effectivePolicy?.allow ?? [])];
     const unboundedHookCanAsk =
@@ -551,13 +568,26 @@ export function canAgentGraphPause({
 export function agentRunUsesCheckpointer({
   policy,
   agents,
+  resolvedProgrammaticHooks = [],
   askUserQuestionAdminDisabled = false,
 }: Pick<
   ToolApprovalAdmissionInput,
-  'policy' | 'agents' | 'askUserQuestionAdminDisabled'
+  'policy' | 'agents' | 'resolvedProgrammaticHooks' | 'askUserQuestionAdminDisabled'
 >): boolean {
+  const crsGateToolNames = new Set(
+    resolvedProgrammaticHooks.flatMap(({ crsGateToolNames: names }) => names ?? []),
+  );
+  const approvalGraph = crsGateToolNames.size > 0 ? collectApprovalAgents(agents) : undefined;
+  const reachableCrsGate =
+    approvalGraph != null &&
+    (approvalGraph.agents.some((agent) => {
+      const surface = readAdmissionSurface(agent);
+      return Array.from(crsGateToolNames).some((name) => agentHasTool(surface, name));
+    }) ||
+      approvalGraph.lazyAgents.size > 0);
   return (
     isHITLEnabled(policy) ||
+    reachableCrsGate ||
     (!askUserQuestionAdminDisabled &&
       agents.some((agent) => agent != null && agentHasTool(agent, ASK_USER_QUESTION_TOOL_NAME)))
   );

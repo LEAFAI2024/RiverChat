@@ -6,7 +6,8 @@ import type { WhatsAppSendAction } from '../leaf/whatsapp/inputs';
 import { privateEmailSendInputSchema } from '../leaf/email/sendInput';
 import { whatsappSendActionSchema } from '../leaf/whatsapp/inputs';
 
-const sendTool = 'leaf_company_whatsapp_send';
+export const whatsappSendActionToolName = 'leaf_company_whatsapp_send';
+const sendTool = whatsappSendActionToolName;
 export const privateEmailSendActionToolName = 'leaf_private_email_send';
 export const whatsappActionToolNames: readonly string[] = Object.freeze([
   'leaf_company_whatsapp_lines',
@@ -70,6 +71,8 @@ export interface ActionApprovalCallbacks {
   onDenied?: HookCallback<'PermissionDenied'>;
   /** Optional action-specific choices. Omission preserves the WhatsApp defaults. */
   allowedDecisions?: readonly ('approve' | 'reject' | 'edit')[];
+  /** Outbound action names whose content decision is produced by the CRS assessment. */
+  crsGateToolNames?: readonly string[];
 }
 interface Entry {
   callbacks?: ActionApprovalCallbacks;
@@ -252,7 +255,7 @@ export function bindActionApprovalDecisionRecorder(
   }
   recorders.set(toolName, recorder);
 }
-/** Merge at both admission and execution seams; endpoint HITL enablement remains the caller's policy. */
+/** Merge request-bound native actions with ordinary hooks at admission and execution seams. */
 export function mergeActionApprovalHooks(
   response: object | undefined,
   existing: readonly ResolvedToolApprovalHook[] | undefined,
@@ -267,10 +270,14 @@ export function mergeActionApprovalHooks(
   }
   for (const [name, callbacks] of state.toolCallbacks ?? []) callbackTools.set(name, callbacks);
   const tools = [...callbackTools.keys()];
+  const crsGateToolNames = tools.filter((name) =>
+    callbackTools.get(name)?.crsGateToolNames?.includes(name),
+  );
   return [
     ...(existing ?? []),
     {
       toolNames: tools,
+      ...(crsGateToolNames.length > 0 && { crsGateToolNames }),
       matcher: `^(?:${tools.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})$`,
       onDenied: async (input, context) => {
         const callbacks = callbackTools.get(input.toolName);

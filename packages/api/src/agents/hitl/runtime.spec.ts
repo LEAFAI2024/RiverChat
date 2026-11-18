@@ -1,4 +1,8 @@
 import { HookRegistry, executeHooks } from '@librechat/agents';
+import {
+  privateEmailSendActionToolName,
+  whatsappSendActionToolName,
+} from '../../actionGovernance/approval';
 import { buildHITLRunWiring, buildToolApprovalExecutionConfig } from './runtime';
 import { registerToolApprovalHook, clearToolApprovalHooks } from './hooks';
 import { createAttachedCodeEnvironmentPolicyHook } from './byom';
@@ -212,6 +216,68 @@ describe('buildHITLRunWiring host-hook composition', () => {
     expect(hook).toHaveBeenCalledTimes(1);
     // Baseline policy + host matcher; plugins registered later remain last.
     expect(wiring?.hooks.getMatchers('PreToolUse')).toHaveLength(2);
+  });
+});
+
+describe('CRS-governed outbound actions', () => {
+  const crsHook = {
+    toolNames: [privateEmailSendActionToolName, whatsappSendActionToolName],
+    crsGateToolNames: [privateEmailSendActionToolName, whatsappSendActionToolName],
+    matcher: `^(?:${privateEmailSendActionToolName}|${whatsappSendActionToolName})$`,
+    hook: async ({ toolName }: { toolName: string }) =>
+      toolName === privateEmailSendActionToolName
+        ? { decision: 'allow' as const }
+        : { decision: 'ask' as const },
+  };
+
+  test('CRS decisions replace generic static and programmatic decisions only for sends', async () => {
+    const genericHook = jest.fn(async () => ({ decision: 'deny' as const }));
+    const wiring = buildHITLRunWiring(
+      {
+        enabled: true,
+        mode: 'default',
+        deny: [privateEmailSendActionToolName],
+        ask: [whatsappSendActionToolName],
+      },
+      {},
+      [],
+      [{ hook: genericHook }, crsHook],
+    );
+    const run = async (toolName: string) =>
+      executeHooks({
+        registry: wiring!.hooks,
+        matchQuery: toolName,
+        input: {
+          hook_event_name: 'PreToolUse',
+          runId: 'crs-gate',
+          toolName,
+          toolInput: {},
+          toolUseId: `call-${toolName}`,
+        },
+      });
+
+    expect((await run(privateEmailSendActionToolName)).decision).toBe('allow');
+    expect((await run(whatsappSendActionToolName)).decision).toBe('ask');
+    expect((await run('unrelated_tool')).decision).toBe('deny');
+    expect(genericHook).toHaveBeenCalledTimes(1);
+  });
+
+  test('CRS review remains wired when generic tool approval is disabled', async () => {
+    const wiring = buildHITLRunWiring({ enabled: false }, {}, [], [crsHook]);
+    expect(wiring).toBeDefined();
+    const result = await executeHooks({
+      registry: wiring!.hooks,
+      matchQuery: whatsappSendActionToolName,
+      input: {
+        hook_event_name: 'PreToolUse',
+        runId: 'crs-gate-disabled-policy',
+        toolName: whatsappSendActionToolName,
+        toolInput: {},
+        toolUseId: 'call-whatsapp',
+      },
+    });
+    expect(result.decision).toBe('ask');
+    expect(wiring?.hooks.getMatchers('PreToolUse')).toHaveLength(1);
   });
 });
 

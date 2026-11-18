@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { logger } from '@librechat/data-schemas';
 import type {
   PrivateEmailReviewIdentity,
   PrivateEmailApprovalScope,
@@ -19,6 +20,7 @@ import {
   privateEmailSendActionToolName,
   resolveActionApprovalGeneration,
 } from '../../actionGovernance/approval';
+import { describePrivateEmailCrsReport } from './report';
 
 type ReviewResult = Awaited<ReturnType<NonNullable<ResolvedToolApprovalHook['hook']>>>;
 type ReviewInput = Parameters<NonNullable<ResolvedToolApprovalHook['hook']>>[0];
@@ -26,6 +28,26 @@ type ApprovalRecorder = Pick<
   ReturnType<typeof import('@librechat/data-schemas').createPrivateEmailApprovalStore>,
   'recordReview' | 'readReview' | 'finalizeReview'
 >;
+
+const approvalStoreErrorCodes = new Set([
+  'EMAIL_APPROVAL_SCOPE_MISMATCH',
+  'EMAIL_APPROVAL_STORE_UNAVAILABLE',
+  'EMAIL_APPROVAL_REVIEW_CONFLICT',
+]);
+
+function approvalFailureCode(error: unknown): string {
+  return error instanceof Error && approvalStoreErrorCodes.has(error.message)
+    ? error.message
+    : 'UNCLASSIFIED_STORE_ERROR';
+}
+
+function denyWithCrsReport(
+  code: string,
+  assessment?: PrivateEmailStoredReview['crsAssessment'],
+): ReviewResult {
+  const report = describePrivateEmailCrsReport(assessment?.report);
+  return { decision: 'deny', reason: [code, report].filter(Boolean).join(' · ') };
+}
 
 const validHash = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -183,6 +205,7 @@ export function bindPrivateEmailNativeApproval(
 
   const callbacks: ActionApprovalCallbacks = {
     allowedDecisions: ['approve', 'reject', 'edit'],
+    crsGateToolNames: [privateEmailSendActionToolName],
     onDenied: deps.onDenied,
     beforeReview: async (input, signal) => {
       if (
@@ -202,10 +225,21 @@ export function bindPrivateEmailNativeApproval(
       }
 
       const result = await deps.prepareReview(input, signal);
-      if (result.review?.decision === 'deny') return result.review;
+      if (result.review?.decision === 'deny')
+        return result.crsAssessment
+          ? {
+              ...result.review,
+              reason: [
+                result.review.reason,
+                describePrivateEmailCrsReport(result.crsAssessment.report),
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            }
+          : result.review;
       if (result.review?.decision === 'allow' && !result.expectation) return result.review;
       if (!result.expectation)
-        return { decision: 'deny', reason: 'EMAIL_SEND_APPROVAL_UNAVAILABLE' };
+        return denyWithCrsReport('EMAIL_SEND_APPROVAL_UNAVAILABLE', result.crsAssessment);
       const scope = parseExpectation(result.expectation);
       if (
         (deps.tenantId !== undefined && scope.tenantId !== deps.tenantId) ||
@@ -224,7 +258,7 @@ export function bindPrivateEmailNativeApproval(
             !Number.isSafeInteger(scope.policyVersion) ||
             scope.policyVersion <= 0)
       )
-        return { decision: 'deny', reason: 'EMAIL_SEND_APPROVAL_SCOPE_MISMATCH' };
+        return denyWithCrsReport('EMAIL_SEND_APPROVAL_SCOPE_MISMATCH', result.crsAssessment);
 
       const argumentsDigest = digestActionApprovalArguments(input.toolInput);
       try {
@@ -234,8 +268,11 @@ export function bindPrivateEmailNativeApproval(
           argumentsDigest,
           ...(result.crsAssessment && { crsAssessment: result.crsAssessment }),
         });
-      } catch {
-        return { decision: 'deny', reason: 'EMAIL_SEND_APPROVAL_UNAVAILABLE' };
+      } catch (error) {
+        logger.error('[PrivateEmailApproval] Review persistence failed', {
+          code: approvalFailureCode(error),
+        });
+        return denyWithCrsReport('EMAIL_SEND_APPROVAL_UNAVAILABLE', result.crsAssessment);
       }
       return result.review;
     },

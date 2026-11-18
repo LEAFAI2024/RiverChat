@@ -29,6 +29,7 @@ import {
   ActionApprovalError,
   resolveActionApprovalForReview,
   resolveConsumedActionSourceReceipt,
+  whatsappSendActionToolName,
 } from './approval';
 import { WhatsAppSendNotDispatchedError } from '../leaf/whatsapp/send';
 import { whatsappActionInputs } from '../leaf/whatsapp/action-tools';
@@ -368,6 +369,7 @@ export function bindWhatsAppActionRequest(
   };
   bindActionApprovalCallbacks(response, {
     recordDecision: (receipt) => execution.recordDecision(receipt, options.tenantId),
+    crsGateToolNames: [whatsappSendActionToolName],
     onDenied: async (input) => {
       const plan = planned.get(input.toolUseId);
       if (

@@ -4617,23 +4617,24 @@ class AgentClient extends BaseClient {
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
       });
-      const resolvedToolApprovalHooks = isHITLEnabled(effectiveToolApprovalPolicy)
-        ? mergeActionApprovalHooks(
-            this.options.res,
-            buildToolApprovalHooks({
-              userId: this.options.req?.user?.id,
-              conversationId: this.conversationId,
-              tenantId: resolveRequestTenantId(this.options.req ?? {}),
-              appConfig,
-            }),
-            {
-              userId: this.options.req?.user?.id,
-              conversationId: this.conversationId,
-              assistantMessageId: this.responseMessageId,
-              runEpoch: this.jobCreatedAt,
-            },
-          )
-        : undefined;
+      const approvalHookContext = {
+        userId: this.options.req?.user?.id,
+        conversationId: this.conversationId,
+        tenantId: resolveRequestTenantId(this.options.req ?? {}),
+        appConfig,
+      };
+      const resolvedToolApprovalHooks = mergeActionApprovalHooks(
+        this.options.res,
+        isHITLEnabled(effectiveToolApprovalPolicy)
+          ? buildToolApprovalHooks(approvalHookContext)
+          : undefined,
+        {
+          userId: this.options.req?.user?.id,
+          conversationId: this.conversationId,
+          assistantMessageId: this.responseMessageId,
+          runEpoch: this.jobCreatedAt,
+        },
+      );
       const admissionToolApprovalHooks = [
         ...(resolvedToolApprovalHooks ?? []),
         ...buildAttachedCodeEnvironmentAdmissionHooks(
@@ -4661,6 +4662,7 @@ class AgentClient extends BaseClient {
       const runUsesCheckpointer = agentRunUsesCheckpointer({
         policy: effectiveToolApprovalPolicy,
         agents: topLevelAgents,
+        resolvedProgrammaticHooks: admissionToolApprovalHooks,
         askUserQuestionAdminDisabled,
       });
       if (this.options.req?._isScheduledFire === true && runCanPause) {
@@ -5509,23 +5511,24 @@ class AgentClient extends BaseClient {
 
       /** @type {AppConfig['endpoints']['agents']} */
       const agentsEConfig = appConfig.endpoints?.[EModelEndpoint.agents];
-      const resolvedToolApprovalHooks = isHITLEnabled(agentsEConfig?.toolApproval)
-        ? mergeActionApprovalHooks(
-            this.options.res,
-            buildToolApprovalHooks({
-              userId: this.options.req?.user?.id,
-              conversationId: this.conversationId,
-              tenantId: resolveRequestTenantId(this.options.req ?? {}),
-              appConfig,
-            }),
-            {
-              userId: this.options.req?.user?.id,
-              conversationId: this.conversationId,
-              assistantMessageId: this.responseMessageId,
-              runEpoch: this.jobCreatedAt,
-            },
-          )
-        : undefined;
+      const approvalHookContext = {
+        userId: this.options.req?.user?.id,
+        conversationId: this.conversationId,
+        tenantId: resolveRequestTenantId(this.options.req ?? {}),
+        appConfig,
+      };
+      const resolvedToolApprovalHooks = mergeActionApprovalHooks(
+        this.options.res,
+        isHITLEnabled(agentsEConfig?.toolApproval)
+          ? buildToolApprovalHooks(approvalHookContext)
+          : undefined,
+        {
+          userId: this.options.req?.user?.id,
+          conversationId: this.conversationId,
+          assistantMessageId: this.responseMessageId,
+          runEpoch: this.jobCreatedAt,
+        },
+      );
 
       BaseClient.prototype.setModelBoundStoredMessages.call(
         this,

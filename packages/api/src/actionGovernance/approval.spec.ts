@@ -12,6 +12,7 @@ import {
   bindActionApprovalToolCallbacks,
   bindActionApprovalDecisionRecorder,
   privateEmailSendActionToolName,
+  whatsappSendActionToolName,
 } from './approval';
 
 const toolName = 'leaf_company_whatsapp_send';
@@ -731,6 +732,7 @@ test('native Email approval routes its exact receipt to the Email recorder witho
     recordDecision: recordEmailDecision,
     beforeReview,
     allowedDecisions: ['approve', 'reject'],
+    crsGateToolNames: [privateEmailSendActionToolName],
   });
   const emailArgs = { operationId: 'synthetic-email-intent', revision: 2 };
   const emailRequest: Parameters<typeof bindConsumedActionApprovals>[1] = input();
@@ -750,6 +752,8 @@ test('native Email approval routes its exact receipt to the Email recorder witho
 
   const [review] = mergeActionApprovalHooks(response, [], scope)!;
   expect(review.toolNames).toContain(privateEmailSendActionToolName);
+  expect(review.crsGateToolNames).toEqual([privateEmailSendActionToolName]);
+  expect(review.crsGateToolNames).not.toContain(whatsappSendActionToolName);
   expect(
     await review.hook(
       {

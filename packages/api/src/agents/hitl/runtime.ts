@@ -45,8 +45,9 @@ export interface HITLRunWiring {
 
 /**
  * Assemble tool-approval policy hooks and optional interactive HITL wiring, or
- * `undefined` when the policy is disabled. Non-resumable callers attach only
- * `hooks`; the SDK denies `ask` rather than pausing without a resume surface.
+ * `undefined` when both generic approval and action-specific CRS gates are absent.
+ * Non-resumable callers attach only `hooks`; the SDK denies `ask` rather than
+ * pausing without a resume surface.
  *
  * The returned `hooks` registry carries the static-config `PreToolUse` policy hook built
  * from {@link mapToolApprovalPolicy} (an enabled policy with no allow/deny/ask lists falls
@@ -63,7 +64,13 @@ export function buildHITLRunWiring(
   resolvedProgrammaticHooks?: readonly ResolvedToolApprovalHook[],
   nativeEditFileAgentIds: ReadonlySet<string> = new Set(),
 ): HITLRunWiring | undefined {
-  if (!isHITLEnabled(policy)) {
+  const policyEnabled = isHITLEnabled(policy);
+  const programmaticHooks =
+    resolvedProgrammaticHooks ?? (policyEnabled ? buildToolApprovalHooks(context) : []);
+  const crsGateToolNames = new Set(
+    programmaticHooks.flatMap(({ crsGateToolNames: names }) => names ?? []),
+  );
+  if (!policyEnabled && crsGateToolNames.size === 0) {
     return undefined;
   }
 
@@ -106,18 +113,31 @@ export function buildHITLRunWiring(
   const registeredAliases = new Set(
     aliases.map(({ name, aliasName }) => `${name}\u0000${aliasName}`),
   );
-  // Static config-driven policy (mode/allow/deny/ask) — the baseline.
-  registry.register('PreToolUse', {
-    hooks: [
-      withNormalizedEdits(async (input, signal) =>
-        createToolPolicyHook(mapToolApprovalPolicy(activePolicy) ?? {})(input, signal),
-      ),
-    ],
-  });
+  // Static config-driven policy (mode/allow/deny/ask) — the baseline for ordinary tools.
+  // Outbound actions marked as CRS-gated are decided only by their action-specific hook.
+  if (policyEnabled) {
+    registry.register('PreToolUse', {
+      hooks: [
+        withNormalizedEdits(async (input, signal) => {
+          if (crsGateToolNames.has(input.toolName)) return {};
+          return createToolPolicyHook(mapToolApprovalPolicy(activePolicy) ?? {})(input, signal);
+        }),
+      ],
+    });
+  }
 
   // Host-registered programmatic hooks — context-aware, layered after the static-policy hook.
-  const programmaticHooks = resolvedProgrammaticHooks ?? buildToolApprovalHooks(context);
-  for (const { hook, matcher, onDenied } of programmaticHooks) {
+  for (const {
+    hook,
+    matcher,
+    onDenied,
+    crsGateToolNames: hookCrsGateToolNames,
+  } of programmaticHooks) {
+    const ownedCrsGateNames = new Set(hookCrsGateToolNames ?? []);
+    const runHook: HookCallback<'PreToolUse'> = async (input, signal) => {
+      if (crsGateToolNames.has(input.toolName) && !ownedCrsGateNames.has(input.toolName)) return {};
+      return hook(input, signal);
+    };
     let regex: RegExp | null = null;
     if (matcher != null) {
       try {
@@ -131,6 +151,8 @@ export function buildHITLRunWiring(
       registry.register('PermissionDenied', {
         hooks: [
           async (input, signal) => {
+            if (crsGateToolNames.has(input.toolName) && !ownedCrsGateNames.has(input.toolName))
+              return {};
             if (matcher == null) return onDenied(input, signal);
             if (compiled === null) return {};
             if (compiled.test(input.toolName)) return onDenied(input, signal);
@@ -144,7 +166,7 @@ export function buildHITLRunWiring(
       });
     }
     if (matcher == null) {
-      registry.register('PreToolUse', { hooks: [withNormalizedEdits(hook)] });
+      registry.register('PreToolUse', { hooks: [withNormalizedEdits(runHook)] });
       continue;
     }
     registry.register('PreToolUse', {
@@ -154,14 +176,14 @@ export function buildHITLRunWiring(
             return {};
           }
           if (compiled.test(input.toolName)) {
-            return hook(input, signal);
+            return runHook(input, signal);
           }
           for (const { name, aliasName } of aliases) {
             if (name !== input.toolName) {
               continue;
             }
             if (compiled.test(aliasName)) {
-              return hook(input, signal);
+              return runHook(input, signal);
             }
           }
           return {};
