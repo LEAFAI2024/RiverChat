@@ -34,7 +34,9 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   isEnabled: jest.fn(() => true),
-  rejectDisabledLeafGeneration: (_req, _res, next) => next(),
+  rejectDisabledLeafGeneration: jest.requireActual(
+    '../../../../../packages/api/src/leaf/login/guards',
+  ).rejectDisabledLeafGeneration,
   getSocialAgentTriggerId: jest.fn(() => undefined),
   detectGenerationRetry: async (req, _res, next) => {
     req._isConfirmedGenerationRetry = await mockHasGenerationClaim(
@@ -48,7 +50,12 @@ jest.mock('@librechat/api', () => ({
   generationRetryLimiter: (...args) => mockRetryLimiter(...args),
   isAgentTriggerRequest: jest.fn(() => false),
   captureScheduleFireContext: jest.fn(),
+  isNewAgentChatRequest: jest.requireActual(
+    '../../../../../packages/api/src/agents/existingChatGuard',
+  ).isNewAgentChatRequest,
   createBrowserViewerHandler: jest.fn(() => (_req, res) => res.sendStatus(204)),
+  createBrowserUiViewerHandler: jest.fn(() => (_req, res) => res.sendStatus(204)),
+  createBrowserUiRunHandler: jest.fn(() => (_req, res) => res.sendStatus(204)),
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
   exemptFromUserLimiter: (...args) => mockExemptSchedule(...args),
   createMessageFilterPii: jest.fn(() => (_req, _res, next) => next()),
@@ -68,7 +75,7 @@ jest.mock('~/server/middleware', () => ({
   uaParser: (_req, _res, next) => next(),
   checkBan: (...args) => mockCheckBan(...args),
   requireJwtAuth: (req, _res, next) => {
-    req.user = { id: 'user-1' };
+    req.user = { id: 'user-1', ...(req.headers['x-test-leaf'] ? { provider: 'leaf' } : {}) };
     next();
   },
   moderateText: (_req, _res, next) => next(),
@@ -101,6 +108,10 @@ jest.mock('~/server/routes/agents/management', () => {
   router.use((_req, res) => res.status(200).json({ surface: 'management' }));
   return router;
 });
+jest.mock('~/server/services/BrowserUiOpen', () => ({
+  openBrowserUiRun: jest.fn(),
+  stopBrowserUiRun: jest.fn(),
+}));
 jest.mock('~/server/controllers/agents/steer', () => {
   const controller = (_req, _res, next) => next();
   controller.SteerDeliveryController = (_req, _res, next) => next();
@@ -147,6 +158,55 @@ describe('LEAF Master binding on Agent chat', () => {
     jest.clearAllMocks();
     mockLeafExistingConversation.mockReset();
     mockLeafExistingConversation.mockImplementation((_req, _res, next) => next());
+  });
+
+  it.each([undefined, null, '', 'new'])(
+    'admits a new chat placeholder %p without invoking the existing-chat guard',
+    async (conversationId) => {
+      mockIpLimiter.mockImplementationOnce((_req, _res, next) => next());
+      mockUserLimiter.mockImplementationOnce((_req, _res, next) => next());
+      const response = await request(app).post('/agents/chat/agents').send({ conversationId });
+      expect(response.status).toBe(201);
+      expect(mockLeafExistingConversation).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects a new LEAF chat when LEAF generation is disabled', async () => {
+    const previous = process.env.LEAF_LOGIN_ENABLED;
+    process.env.LEAF_LOGIN_ENABLED = 'false';
+    try {
+      const response = await request(app)
+        .post('/agents/chat/agents')
+        .set('x-test-leaf', 'yes')
+        .send({});
+      expect(response.status).toBe(403);
+      expect(response.body.code).toBe('LEAF_LOGIN_DISABLED');
+      expect(mockLeafExistingConversation).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env.LEAF_LOGIN_ENABLED;
+      else process.env.LEAF_LOGIN_ENABLED = previous;
+    }
+  });
+
+  it.each(['/agents/chat/resume', '/agents/chat/RESUME'])(
+    'keeps the existing-chat guard on %s even without a conversation id',
+    async (route) => {
+      mockIpLimiter.mockImplementationOnce((_req, _res, next) => next());
+      mockUserLimiter.mockImplementationOnce((_req, _res, next) => next());
+      mockLeafExistingConversation.mockImplementationOnce((_req, res) => res.sendStatus(403));
+      const response = await request(app).post(route).send({});
+      expect(response.status).toBe(403);
+      expect(mockLeafExistingConversation).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('does not skip the guard for an invalid non-string conversation id', async () => {
+    mockIpLimiter.mockImplementationOnce((_req, _res, next) => next());
+    mockUserLimiter.mockImplementationOnce((_req, _res, next) => next());
+    mockLeafExistingConversation.mockImplementationOnce((_req, res) => res.sendStatus(403));
+    const response = await request(app).post('/agents/chat/agents').send({ conversationId: 0 });
+    expect(response.status).toBe(403);
+    expect(mockLeafExistingConversation).toHaveBeenCalledTimes(1);
   });
 
   it('runs the existing-conversation guard before the chat handler', async () => {

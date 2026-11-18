@@ -56,6 +56,7 @@ export {
 } from './crypto/jwt';
 export { SOCIAL_CONTINUATION_SOURCE } from './agents/triggers/envelope';
 export { getLeafRequestSessionId } from './leaf/login/session';
+export { isNewAgentChatRequest } from './agents/existingChatGuard';
 export { captureIssuedNativeSession, recordIssuedNativeSession } from './auth/sessionCapture';
 
 export * from './acl/middleware';

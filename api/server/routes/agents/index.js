@@ -35,6 +35,7 @@ const {
   createBrowserViewerHandler,
   createBrowserUiViewerHandler,
   createBrowserUiRunHandler,
+  isNewAgentChatRequest,
 } = require('@librechat/api');
 const { createSseStreamTelemetry } = require('@librechat/api/telemetry');
 const { logger } = require('@librechat/data-schemas');
@@ -1295,8 +1296,17 @@ if (useMessageUserLimiter) {
   );
 }
 
-// Bind saved LEAF conversation context before chat, endpoint, and resume handlers run.
-chatRouter.post(['/', '/:endpoint'], ...leafGuards, chat);
+// Existing chats need their LEAF context before agent initialization. New chats
+// receive their authoritative ID and scope in the generation controller.
+const leafChatGuards = leaf
+  ? [
+      unless(
+        (req) => isNewAgentChatRequest(req.params.endpoint, req.body?.conversationId),
+        leaf.existingConversation,
+      ),
+    ]
+  : [];
+chatRouter.post(['/', '/:endpoint'], ...leafChatGuards, chat);
 router.use('/chat', chatRouter);
 
 module.exports = router;
