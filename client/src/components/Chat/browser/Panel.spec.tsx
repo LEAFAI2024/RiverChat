@@ -148,6 +148,10 @@ describe('BrowserViewerPanel', () => {
     expect(screen.getByTestId('browser-viewer-frame')).toBe(frame);
     expect(screen.getByRole('alert')).toHaveClass('left-1/2', 'top-1/2');
     expect(screen.getByRole('alert')).not.toHaveClass('inset-0');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(screen.getByTestId('browser-viewer-frame')).toBe(frame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(postMessage).toHaveBeenCalledTimes(2));
   });
 
   afterEach(() => {

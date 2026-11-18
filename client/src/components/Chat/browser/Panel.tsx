@@ -388,6 +388,8 @@ export function BrowserViewerPanel({
     };
 
     window.addEventListener('message', onMessage);
+    // Retry must reconnect the existing frame, which will not fire another load event.
+    if (retry > 0) connect();
     return () => {
       finished = true;
       controller.abort();
@@ -626,7 +628,6 @@ export function BrowserViewerPanel({
       <div className="relative min-h-0 min-w-0 flex-1 bg-black">
         {viewer && (browserRunId != null || createdAt != null) && (
           <iframe
-            key={`${viewer.href}:${retry}`}
             ref={frame}
             title={localize('com_ui_browser_viewer_title')}
             src={viewer.href}
