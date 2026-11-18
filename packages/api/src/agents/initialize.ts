@@ -160,6 +160,7 @@ import { createPrivateEmailRiskAssessor } from '../leaf/email/sendRisk';
 import { getLeafFeatureAuthorizer } from '../leaf/features/permissions';
 import { createLeafCommunityTools } from '../leaf/work/community-tools';
 import { privateEmailRiskModelOptions } from '../leaf/email/riskModel';
+import { browserOperationInstructions } from './instructions/browser';
 import { bindLeafExecutionTools } from '../leaf/work/execution-tools';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
@@ -3275,6 +3276,11 @@ export async function initializeAgent(
     (toolDefinitions ?? [])
       .filter((toolDefinition) => isFileAuthoringToolDefinition(toolDefinition))
       .map((toolDefinition) => toolDefinition.name),
+  );
+
+  appendAdditionalInstructions(
+    agent,
+    browserOperationInstructions((toolDefinitions ?? []).map((tool) => tool.name)),
   );
 
   const initializedAgent: InitializedAgent = {
