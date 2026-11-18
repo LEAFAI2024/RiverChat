@@ -304,8 +304,11 @@ export function bindBrowserUiRunConversation(input: {
       : Promise.resolve(false);
   const previous = scopeKey(run);
   const next = scopeKey({ ...run, conversationId: input.conversationId });
-  const operation = run.bound ? bindings.get(previous) : undefined;
-  if ((run.bound && !operation) || bindings.has(next) || reservedConversationScopes.has(next))
+  if (
+    (run.bound && !bindings.has(previous)) ||
+    bindings.has(next) ||
+    reservedConversationScopes.has(next)
+  )
     return Promise.resolve(false);
   reservedConversationScopes.add(next);
   const result = withRunMutation(run, input.signal, async () => {
@@ -314,6 +317,11 @@ export function bindBrowserUiRunConversation(input: {
       run.controller.signal,
       AbortSignal.timeout(15_000),
     ]);
+    if (run.leaseCoordinator?.hasPending()) {
+      await run.leaseCoordinator.renew(bindSignal);
+    }
+    const operation = run.bound ? bindings.get(previous) : undefined;
+    if ((run.bound && !operation) || bindings.has(next)) return false;
     if (
       !(await run.runtime.bindBrowserConversation(
         input.conversationId,

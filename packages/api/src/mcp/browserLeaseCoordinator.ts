@@ -113,6 +113,7 @@ export function createBrowserLeaseCoordinator(deps: {
     return decision.leaseExpiresAt;
   }
   return {
+    hasPending: () => pending != null,
     renew(signal: AbortSignal) {
       if (inFlight) return inFlight;
       const operation = renew(signal);

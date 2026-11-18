@@ -367,6 +367,86 @@ it('waits for unbound renewal acknowledgement before binding a conversation', as
   }
 });
 
+it('retries an unconfirmed renewal before binding and returns the updated receipt', async () => {
+  const owner = { tenantId: 'tenant', actorId: 'user' };
+  const runId = 'lost-ack-bind-run';
+  const signal = new AbortController().signal;
+  const expiry = new Date(Date.now() + 60_000).toISOString();
+  const next = new Date(Date.now() + 120_000).toISOString();
+  const composition = {
+    port: {
+      beginRun: jest.fn().mockResolvedValue({
+        decision: 'allow',
+        source: 'browser_ui',
+        runId,
+        policyRevision: 'policy',
+        leaseExpiresAt: expiry,
+      }),
+    },
+    createCleanupSignal: () => new AbortController().signal,
+  } as unknown as CapabilityHubMCPComposition;
+  try {
+    await beginBrowserUiRun({
+      ...owner,
+      composition,
+      requestId: 'open',
+      signal,
+      initialize: async () => ({}),
+    });
+    const runtime = resolveBrowserUiRun({ ...owner, runId })!;
+    runtime.getBrowserLeaseSource = jest
+      .fn()
+      .mockReturnValue({ sourceRef: 'source', sourceRevision: 'rev', sessionId: 'session' });
+    runtime.commitBrowserLease = jest.fn().mockReturnValue(true);
+    runtime.issueBrowserLeaseRenewal = jest.fn(async (request) => ({
+      decision: 'allow' as const,
+      version: 1 as const,
+      renewalId: request.renewalId,
+      runId,
+      sessionId: 'session',
+      previousLeaseExpiresAt: expiry,
+      leaseExpiresAt: next,
+      policyRevision: 'policy',
+      grant: request.renewalId,
+    }));
+    mockRenewLease
+      .mockRejectedValueOnce(new Error('ack lost'))
+      .mockImplementation(async (_session, grant) => ({
+        version: 1,
+        run_id: runId,
+        session_id: 'session',
+        renewal_id: grant,
+        deadline_at: next,
+      }));
+    await expect(
+      renewBrowserUiRun({ ...owner, runId, signal, reauthorize: async () => true }),
+    ).rejects.toThrow('ack lost');
+    await expect(
+      bindBrowserUiRunConversation({ ...owner, runId, conversationId: 'chat', signal }),
+    ).resolves.toBe(true);
+    expect(mockRenewLease.mock.calls[0][1]).toBe(mockRenewLease.mock.calls[1][1]);
+    expect(runtime.bindBrowserConversation).toHaveBeenCalledWith(
+      'chat',
+      next,
+      'policy',
+      expect.any(AbortSignal),
+    );
+    await expect(
+      beginBrowserUiRun({
+        ...owner,
+        conversationId: 'chat',
+        composition,
+        requestId: 'reopen',
+        signal,
+        initialize: async () => ({}),
+      }),
+    ).resolves.toMatchObject({ runId, leaseExpiresAt: next });
+  } finally {
+    closeBrowserUiRun({ ...owner, runId });
+    mockRenewLease.mockReset();
+  }
+});
+
 it('records a close receipt only after the retired owner session cleanup is verified', async () => {
   jest.useFakeTimers();
   const owner = { tenantId: 'tenant', actorId: 'user', conversationId: 'cleanup-chat' };
