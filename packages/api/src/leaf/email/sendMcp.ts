@@ -44,6 +44,10 @@ export type PrivateEmailSendAssistantPort = {
 };
 const safeCodes = new Set([
   'EMAIL_SEND_INVALID',
+  'EMAIL_SEND_PLAN_INVALID',
+  'EMAIL_SEND_SESSION_INVALID',
+  'EMAIL_SEND_EXECUTION_CONTEXT_INVALID',
+  'EMAIL_SEND_MIME_INVALID',
   'EMAIL_SEND_ACCESS_DENIED',
   'EMAIL_SEND_POLICY_DENIED',
   'EMAIL_SEND_APPROVAL_REQUIRED',
@@ -150,9 +154,10 @@ export function createPrivateEmailAssistantSendTool(
             tool_call_id: coordinates.data.toolCall.id,
             name: 'leaf_private_email_send',
             status: 'error',
-            content: 'EMAIL_SEND_INVALID',
+            content:
+              'EMAIL_SEND_EXECUTION_CONTEXT_INVALID\nCRS score: not evaluated; sending did not start because the trusted execution context is missing.',
           });
-        throw new Error('EMAIL_SEND_INVALID');
+        throw new Error('EMAIL_SEND_EXECUTION_CONTEXT_INVALID');
       }
       const server = new Server({ name: 'leaf-private-email-send', version: '1.0.0' });
       const client = new Client({ name: 'leaf-private-email-agent', version: '1.0.0' });
@@ -201,13 +206,32 @@ export function createPrivateEmailAssistantSendTool(
             : 'EMAIL_SEND_OUTCOME_UNCERTAIN';
         failed = outcome !== 'EMAIL_SEND_ACCEPTED_CLEANUP_FAILED';
       }
+      let crsResult = report ?? 'CRS score unavailable';
+      if (!report) {
+        switch (outcome) {
+          case 'EMAIL_SEND_PLAN_INVALID':
+            crsResult =
+              'CRS score: not evaluated; the email or its trusted sending context did not pass pre-send validation.';
+            break;
+          case 'EMAIL_SEND_SESSION_INVALID':
+            crsResult =
+              'CRS score: not evaluated; sending did not start because the session context is invalid.';
+            break;
+          case 'EMAIL_SEND_EXECUTION_CONTEXT_INVALID':
+            crsResult =
+              'CRS score: not evaluated; sending did not start because the trusted execution context is missing.';
+            break;
+          case 'EMAIL_SEND_MIME_INVALID':
+            crsResult =
+              'CRS score: not evaluated; sending did not start because the email could not be prepared.';
+            break;
+        }
+      }
       return new ToolMessage({
         tool_call_id: coordinates.data.toolCall.id,
         name: 'leaf_private_email_send',
         status: failed ? 'error' : 'success',
-        content: [outcome, report ?? 'CRS score unavailable', sentReference]
-          .filter(Boolean)
-          .join('\n'),
+        content: [outcome, crsResult, sentReference].filter(Boolean).join('\n'),
       });
     },
     {

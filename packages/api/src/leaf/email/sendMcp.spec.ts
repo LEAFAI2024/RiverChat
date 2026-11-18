@@ -141,7 +141,7 @@ it('keeps the verified CRS report in a review-required send result', async () =>
   expect(port.send).toHaveBeenCalledTimes(1);
 });
 
-it('marks an invalid invocation as a tool error without sending', async () => {
+it('reports missing trusted execution context as unscored without sending', async () => {
   const port = {
     authorize: jest.fn().mockResolvedValue(undefined),
     canUseContext: jest.fn().mockResolvedValue(true),
@@ -155,10 +155,12 @@ it('marks an invalid invocation as a tool error without sending', async () => {
     name: assistant.name,
     args: input,
   });
-  expect(result.content).toBe('EMAIL_SEND_INVALID');
+  expect(result.content).toBe(
+    'EMAIL_SEND_EXECUTION_CONTEXT_INVALID\nCRS score: not evaluated; sending did not start because the trusted execution context is missing.',
+  );
   expect(result.status).toBe('error');
   expect(port.send).not.toHaveBeenCalled();
-  await expect(assistant.invoke(input)).rejects.toThrow('EMAIL_SEND_INVALID');
+  await expect(assistant.invoke(input)).rejects.toThrow('EMAIL_SEND_EXECUTION_CONTEXT_INVALID');
   expect(port.send).not.toHaveBeenCalled();
 });
 
