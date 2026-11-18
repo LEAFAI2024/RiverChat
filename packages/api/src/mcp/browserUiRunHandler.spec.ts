@@ -121,6 +121,31 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(response.status).toHaveBeenCalledWith(503);
   });
 
+  it.each([true, false])(
+    'accepts an already-retired run only with a verified close receipt (%s)',
+    async (verified) => {
+      const stopBrowser = jest.fn();
+      const handler = createBrowserUiRunHandler({
+        getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+        stopBrowser,
+      });
+      jest.mocked(resolveBrowserUiRun).mockReturnValue(undefined);
+      jest.mocked(closeBrowserUiRun).mockReturnValue(verified);
+      const request = makeRequest();
+      request.method = 'DELETE';
+      request.params = { runId: 'retired-run' };
+      const response = makeResponse();
+      await handler(request, response);
+      expect(response.status).toHaveBeenCalledWith(verified ? 204 : 404);
+      expect(stopBrowser).not.toHaveBeenCalled();
+      expect(closeBrowserUiRun).toHaveBeenCalledWith({
+        runId: 'retired-run',
+        tenantId: 'tenant-1',
+        actorId: 'user-1',
+      });
+    },
+  );
+
   it('opens the supplied URL in the user-owned run before returning it', async () => {
     const openBrowser = jest.fn().mockResolvedValue(undefined);
     const handler = createBrowserUiRunHandler({

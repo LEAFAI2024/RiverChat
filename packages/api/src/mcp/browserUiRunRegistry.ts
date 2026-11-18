@@ -27,6 +27,13 @@ type BrowserUiRunScope = Pick<BrowserUiRun, 'tenantId' | 'actorId' | 'conversati
 
 const runs = new Map<string, BrowserUiRun>();
 const bindings = new Map<string, Promise<BrowserUiRunReceipt>>();
+const closedReceipts = new Map<string, { tenantId: string; actorId: string; expiresAt: number }>();
+const CLOSED_RECEIPT_MS = 60 * 60_000;
+function pruneClosedReceipts() {
+  for (const [id, receipt] of closedReceipts) {
+    if (receipt.expiresAt <= Date.now()) closedReceipts.delete(id);
+  }
+}
 const scopeKey = ({ tenantId, actorId, conversationId }: BrowserUiRunScope) =>
   JSON.stringify([tenantId, actorId, conversationId ?? null]);
 
@@ -36,6 +43,15 @@ function expireIn(
   createCleanupSignal: CapabilityHubMCPComposition['createCleanupSignal'],
 ): void {
   if (runs.get(run.runtime.runId) !== run) return;
+  if (run.runtime.hasClosedBrowserSession()) {
+    pruneClosedReceipts();
+    if (closedReceipts.size >= 10_000) closedReceipts.delete(closedReceipts.keys().next().value!);
+    closedReceipts.set(run.runtime.runId, {
+      tenantId: run.tenantId,
+      actorId: run.actorId,
+      expiresAt: Date.now() + CLOSED_RECEIPT_MS,
+    });
+  }
   runs.delete(run.runtime.runId);
   if (run.bound) bindings.delete(scopeKey(run));
   clearTimeout(run.timer);
@@ -198,7 +214,11 @@ export function closeBrowserUiRun(input: {
   actorId: string;
 }): boolean {
   const runtime = resolveBrowserUiRun(input);
-  if (!runtime) return false;
+  if (!runtime) {
+    pruneClosedReceipts();
+    const receipt = closedReceipts.get(input.runId);
+    return receipt?.tenantId === input.tenantId && receipt.actorId === input.actorId;
+  }
   const run = runs.get(input.runId)!;
   expireIn(run, 'revoked', run.createCleanupSignal);
   return true;

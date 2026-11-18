@@ -81,7 +81,9 @@ export function createBrowserUiRunHandler(dependencies: {
         const owner = { runId, tenantId: req.user.tenantId, actorId: req.user.id };
         const runtime = resolveBrowserUiRun(owner);
         if (!runtime) {
-          res.status(404).end();
+          // Viewer refresh may already have retired a successfully closed run.
+          // Only an owner-bound verified-close receipt makes this idempotent.
+          res.status(closeBrowserUiRun(owner) ? 204 : 404).end();
           return;
         }
         let stop = pendingStops.get(runId);

@@ -1036,7 +1036,9 @@ export class CapabilityHubMCPRuntime {
   }
 
   public hasClosedBrowserSession(): boolean {
-    return this.closedSources.size > 0 && !this.getActiveViewerSession();
+    return (
+      this.closedSources.size > 0 && this.sessions.size === 0 && this.openingSources.size === 0
+    );
   }
 
   /** Resolve the server-owned source only for the still-active session. */

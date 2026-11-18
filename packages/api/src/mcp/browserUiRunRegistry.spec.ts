@@ -46,6 +46,21 @@ it('creates a new run after the prior browser is confirmed closed', async () => 
       runId: 'replacement-run',
     });
     expect(resolveBrowserUiRun({ ...owner, runId: 'closed-run' })).toBeUndefined();
+    expect(closeBrowserUiRun({ ...owner, runId: 'closed-run' })).toBe(true);
+    expect(closeBrowserUiRun({ ...owner, actorId: 'another-user', runId: 'closed-run' })).toBe(
+      false,
+    );
+    expect(closeBrowserUiRun({ ...owner, tenantId: 'another-tenant', runId: 'closed-run' })).toBe(
+      false,
+    );
+    expect(closeBrowserUiRun({ ...owner, runId: 'unknown-run' })).toBe(false);
+    const later = Date.now() + 60 * 60_000 + 1;
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      expect(closeBrowserUiRun({ ...owner, runId: 'closed-run' })).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
     expect(old.endRun).toHaveBeenCalled();
     expect(beginRun).toHaveBeenCalledTimes(2);
   } finally {
@@ -108,6 +123,7 @@ it('shares one opening across repeated requests even when the first requester le
   } finally {
     finishOpen();
     closeBrowserUiRun({ ...owner, runId: 'shared-browser-run' });
+    expect(closeBrowserUiRun({ ...owner, runId: 'shared-browser-run' })).toBe(false);
   }
 });
 
