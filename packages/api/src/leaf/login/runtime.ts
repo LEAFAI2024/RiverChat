@@ -1786,16 +1786,19 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       const rcVersion = req.get('X-LEAF-RC-VERSION');
       const hasBodyRcSelection = req.body?.leafRoom?.rcSelection !== undefined;
       const hasRcSelection = rcId !== undefined || rcVersion !== undefined || hasBodyRcSelection;
-      scopeStage = 'project-binding';
+      scopeStage = 'project-lookup';
       const binding = await rcConversations.findBinding(owner.tenantId, conversationId);
+      scopeStage = 'project-admission';
       const admission = rcAdmission(isNew, !!binding, hasRcSelection);
       if (admission === 'verify') {
+        scopeStage = 'project-verify';
         const verified = await verifyRcConversation(req, conversationId);
         if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
         rcStorageOwnerId = verified.binding.storageOwnerId;
       } else if (admission === 'create') {
         if (!hasBodyRcSelection && (rcId === undefined || rcVersion === undefined))
           throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+        scopeStage = 'project-resolve-active';
         const selection = await resolveActiveRc(req);
         if (!selection.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
         if (binding) throw new FoundationError('CONVERSATION_SCOPE_CONFLICT');
@@ -1809,6 +1812,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           rcCreationTokens.set(req, requestTokens);
         }
         requestTokens.set(conversationId, rcCreationToken);
+        scopeStage = 'project-create';
         const created = await rcConversations.createNew(
           owner,
           selection.value.id,
@@ -1822,6 +1826,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       } else if (admission === 'conflict') {
         throw new FoundationError('CONVERSATION_SCOPE_CONFLICT');
       }
+      scopeStage = 'project-storage-owner';
       if (
         rcStorageOwnerId !== undefined &&
         !isRcNativeStorageOwner(rcStorageOwnerId, options.getNativeUserId(req))
@@ -1872,9 +1877,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         }
       }
       const code = error instanceof FoundationError ? error.code : 'LEAF_CONVERSATION_SCOPE_FAILED';
+      let errorType = 'Error';
+      if (error instanceof TypeError) errorType = 'TypeError';
+      else if (error instanceof RangeError) errorType = 'RangeError';
       reportFailureSafely(
         options.reportFailure,
-        code === 'LEAF_CONVERSATION_SCOPE_FAILED' ? `${code} stage=${scopeStage}` : code,
+        code === 'LEAF_CONVERSATION_SCOPE_FAILED'
+          ? `${code} stage=${scopeStage} type=${errorType}`
+          : code,
       );
       res.setHeader('X-LibreChat-Generation-Protocol', String(protocol));
       let status = 503;
