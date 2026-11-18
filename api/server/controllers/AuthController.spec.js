@@ -826,12 +826,14 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidSubject: baseClaims.sub,
       openidIssuer: baseClaims.iss,
+      providerSession: undefined,
     });
     expect(storeOpenIDSession).toHaveBeenCalledWith(
       'user-db-id',
       'new-refresh',
       'tenant-1',
       'stored-refresh',
+      { providerSession: undefined },
     );
   };
 
@@ -894,6 +896,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidSubject: baseClaims.sub,
       openidIssuer: baseClaims.iss,
+      providerSession: undefined,
     });
   });
 
@@ -933,6 +936,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidSubject: baseClaims.sub,
       openidIssuer: baseClaims.iss,
+      providerSession: undefined,
     });
   });
 
@@ -958,6 +962,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidSubject: baseClaims.sub,
       openidIssuer: baseClaims.iss,
+      providerSession: undefined,
     });
   });
 
@@ -984,6 +989,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidSubject: baseClaims.sub,
       openidIssuer: baseClaims.iss,
+      providerSession: undefined,
     });
   });
 
@@ -1061,6 +1067,7 @@ describe('refreshController – OpenID path', () => {
       'advanced-refresh',
       'advanced-tenant',
       'advanced-refresh',
+      { providerSession: undefined },
     );
     expect(setOpenIDAuthTokens).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1076,6 +1083,7 @@ describe('refreshController – OpenID path', () => {
         tenantId: 'advanced-tenant',
         openidSubject: 'advanced-subject',
         openidIssuer: 'https://advanced-issuer.example.com',
+        providerSession: undefined,
       },
     );
   });
@@ -1139,6 +1147,148 @@ describe('refreshController – OpenID path', () => {
     expect(debugOutput).not.toContain(reusableIdToken);
     expect(debugOutput).not.toContain(signedUserId);
     expect(debugOutput).not.toContain('session-access-token');
+  });
+
+  /** Cached-session-token reuse skips the IdP round trip, so the recheck runs before the send. */
+  describe('provider-session recheck on cached OpenID session reuse', () => {
+    const providerSession = {
+      issuer: 'https://issuer.example.com',
+      clientId: 'client-1',
+      sid: 'sid-1',
+    };
+
+    const setUpCachedReuse = (openidTokensOverrides = {}) => {
+      const reusableIdToken = makeSessionToken();
+      setOpenIDReuseCookies();
+      req.session = {
+        openidTokens: {
+          accessToken: 'session-access-token',
+          idToken: reusableIdToken,
+          refreshToken: 'stored-refresh',
+          lastRefreshedAt: Date.now(),
+          appUserId: 'user-db-id',
+          openidSubject: baseClaims.sub,
+          tenantId: 'tenant-1',
+          openidIssuer: baseClaims.iss,
+          ...openidTokensOverrides,
+        },
+      };
+      getUserById.mockResolvedValue(defaultUser);
+      return reusableIdToken;
+    };
+
+    it('authorizes the bound provider session before sending the cached token', async () => {
+      const reusableIdToken = setUpCachedReuse({ providerSession });
+
+      await refreshController(req, res);
+
+      expect(mockAuthorizeProviderSession).toHaveBeenCalledWith({
+        ref: providerSession,
+        expiresAt: expect.any(Date),
+        legacy: false,
+      });
+      expect(setCloudFrontAuthCookies).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ token: reusableIdToken }));
+    });
+
+    it('denies the cached token and returns 401 when the bound provider session was revoked', async () => {
+      setUpCachedReuse({ providerSession });
+      mockAuthorizeProviderSession.mockResolvedValueOnce({
+        ok: false,
+        code: 'OPENID_SESSION_ENDED',
+      });
+
+      await refreshController(req, res);
+
+      expect(setCloudFrontAuthCookies).not.toHaveBeenCalled();
+      expect(clearOpenIDAuthTokens).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.send).toHaveBeenCalledWith({ code: 'OPENID_SESSION_ENDED' });
+    });
+
+    it('returns 503 without clearing cookies when the provider-session check is unavailable', async () => {
+      setUpCachedReuse({ providerSession });
+      mockAuthorizeProviderSession.mockRejectedValueOnce(new ProviderSessionUnavailableError());
+
+      await refreshController(req, res);
+
+      expect(setCloudFrontAuthCookies).not.toHaveBeenCalled();
+      expect(clearOpenIDAuthTokens).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.send).toHaveBeenCalledWith({ code: 'AUTH_SESSION_CHECK_UNAVAILABLE' });
+    });
+
+    it('authorizes a cached session that predates provider-session tracking as legacy', async () => {
+      setUpCachedReuse();
+
+      await refreshController(req, res);
+
+      expect(mockAuthorizeProviderSession).toHaveBeenCalledWith({
+        ref: null,
+        expiresAt: expect.any(Date),
+        legacy: true,
+      });
+      expect(setCloudFrontAuthCookies).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+  });
+
+  describe('provider-session binding on the full OpenID refresh path', () => {
+    const providerSession = {
+      issuer: 'https://issuer.example.com',
+      clientId: 'client-1',
+      sid: 'sid-full-refresh',
+    };
+
+    const signMarker = (refreshToken, markerProviderSession) =>
+      jwt.sign(
+        {
+          id: 'user-db-id',
+          refreshTokenHash: createHash('sha256').update(refreshToken).digest('base64url'),
+          ...(markerProviderSession ? { providerSession: markerProviderSession } : {}),
+        },
+        process.env.JWT_REFRESH_SECRET,
+        { expiresIn: '1h' },
+      );
+
+    it('authorizes the marker-bound provider session when the Express session has no provider-session association', async () => {
+      req.headers.cookie = [
+        'token_provider=openid',
+        'refreshToken=stored-refresh',
+        `openid_user_id=${signMarker('stored-refresh', providerSession)}`,
+      ].join('; ');
+      req.session = {};
+
+      await refreshController(req, res);
+
+      expect(mockAuthorizeProviderSession).toHaveBeenCalledWith(
+        expect.objectContaining({ ref: providerSession }),
+      );
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it('denies the refresh when the marker and session provider sessions disagree', async () => {
+      const otherProviderSession = { ...providerSession, sid: 'sid-conflict' };
+      req.headers.cookie = [
+        'token_provider=openid',
+        'refreshToken=stored-refresh',
+        `openid_user_id=${signMarker('stored-refresh', otherProviderSession)}`,
+      ].join('; ');
+      req.session = {
+        openidTokens: {
+          refreshToken: 'stored-refresh',
+          lastRefreshedAt: 0,
+          providerSession,
+        },
+      };
+
+      await refreshController(req, res);
+
+      expect(openIdClient.refreshTokenGrant).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.send).toHaveBeenCalledWith({ code: 'OPENID_SESSION_ENDED' });
+    });
   });
 
   it('rejects a late-saved session whose publication generation was tombstoned', async () => {
@@ -1925,7 +2075,7 @@ describe('refreshController – OpenID path', () => {
       .mockResolvedValueOnce(bridgeUser)
       .mockResolvedValueOnce({ ...bridgeUser, credentialsChangedAt: new Date() });
     openIdClient.refreshTokenGrant.mockRejectedValueOnce(new Error('invalid_grant'));
-    getRefreshTokenBridge.mockResolvedValueOnce('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValueOnce({ refreshToken: 'bridged-refresh' });
 
     await refreshController(req, res);
 
@@ -1951,7 +2101,7 @@ describe('refreshController – OpenID path', () => {
     });
     getRefreshTokenBridge.mockImplementationOnce(async () => {
       expect(mockActiveTenantId).toBe('tenant-1');
-      return 'bridged-refresh';
+      return { refreshToken: 'bridged-refresh' };
     });
     const nonRotatingTokenset = { ...mockTokenset };
     delete nonRotatingTokenset.refresh_token;
@@ -1966,6 +2116,7 @@ describe('refreshController – OpenID path', () => {
       'bridged-refresh',
       'tenant-1',
       'stored-refresh',
+      { providerSession: undefined },
     );
     expect(setOpenIDAuthTokens).toHaveBeenCalledWith(
       expect.objectContaining({ refresh_token: 'bridged-refresh' }),
@@ -1989,7 +2140,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidIssuer: 'https://issuer.example.com',
     });
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     let refreshCall = 0;
     refreshOpenIDSession.mockImplementation(async () => {
       refreshCall += 1;
@@ -2032,7 +2183,7 @@ describe('refreshController – OpenID path', () => {
       openidIssuer: 'https://issuer.example.com',
     };
     getUserById.mockResolvedValue(bridgeUser);
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     openIdClient.refreshTokenGrant
       .mockRejectedValueOnce(new Error('invalid_grant'))
       .mockResolvedValueOnce(mockTokenset);
@@ -2073,6 +2224,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidSubject: baseClaims.sub,
       openidIssuer: baseClaims.iss,
+      providerSession: undefined,
     });
     expect(completeOpenIDRefreshFlight).toHaveBeenCalledWith({
       key: 'bridge-flight-key',
@@ -2101,6 +2253,7 @@ describe('refreshController – OpenID path', () => {
       'new-refresh',
       'tenant-1',
       'stored-refresh',
+      { providerSession: undefined },
     );
     const lookupIdentity = getRefreshTokenBridge.mock.calls[0][0];
     const graceIdentity = storeRefreshTokenBridge.mock.calls[0][0];
@@ -2115,6 +2268,90 @@ describe('refreshController – OpenID path', () => {
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
+  /** The bridge record and the verified `openid_user_id` marker name the same provider session. */
+  it('threads the marker provider session through a successful bridge recovery', async () => {
+    const providerSession = {
+      issuer: 'https://issuer.example.com',
+      clientId: 'client-1',
+      sid: 'sid-1',
+    };
+    const signedUserId = jwt.sign(
+      {
+        id: 'user-db-id',
+        refreshTokenHash: createHash('sha256').update('stored-refresh').digest('base64url'),
+        providerSession,
+      },
+      process.env.JWT_REFRESH_SECRET,
+      { expiresIn: '1h' },
+    );
+    setOpenIDReuseCookies(signedUserId);
+    req.session = {};
+    const bridgeUser = {
+      _id: 'user-db-id',
+      email: baseClaims.email,
+      openidId: baseClaims.sub,
+      tenantId: 'tenant-1',
+      openidIssuer: 'https://issuer.example.com',
+    };
+    getUserById.mockResolvedValue(bridgeUser);
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh', providerSession });
+    openIdClient.refreshTokenGrant
+      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockResolvedValueOnce(mockTokenset);
+
+    await refreshController(req, res);
+
+    expect(storeRefreshTokenBridge).toHaveBeenCalledWith(
+      expect.objectContaining({ providerSession }),
+    );
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  /** The bridge and the verified `openid_user_id` marker name different provider sessions; recovery must refuse. */
+  it('denies bridge recovery when the marker and bridge provider sessions disagree', async () => {
+    const markerProviderSession = {
+      issuer: 'https://issuer.example.com',
+      clientId: 'client-1',
+      sid: 'sid-marker',
+    };
+    const bridgeProviderSession = {
+      issuer: 'https://issuer.example.com',
+      clientId: 'client-1',
+      sid: 'sid-bridge',
+    };
+    const signedUserId = jwt.sign(
+      {
+        id: 'user-db-id',
+        refreshTokenHash: createHash('sha256').update('stored-refresh').digest('base64url'),
+        providerSession: markerProviderSession,
+      },
+      process.env.JWT_REFRESH_SECRET,
+      { expiresIn: '1h' },
+    );
+    setOpenIDReuseCookies(signedUserId);
+    req.session = {};
+    getUserById.mockResolvedValue({
+      _id: 'user-db-id',
+      email: baseClaims.email,
+      openidId: baseClaims.sub,
+      tenantId: 'tenant-1',
+      openidIssuer: 'https://issuer.example.com',
+    });
+    getRefreshTokenBridge.mockResolvedValue({
+      refreshToken: 'bridged-refresh',
+      providerSession: bridgeProviderSession,
+    });
+    openIdClient.refreshTokenGrant.mockRejectedValueOnce(new Error('invalid_grant'));
+
+    await refreshController(req, res);
+
+    expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
+    expect(storeRefreshTokenBridge).not.toHaveBeenCalled();
+    expect(acquireOpenIDRefreshFlight).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.send).toHaveBeenCalledWith({ code: 'OPENID_SESSION_ENDED' });
+  });
+
   it('joins an existing stale-cookie recovery without rotating the bridged token again', async () => {
     setOpenIDReuseCookies();
     req.session = {};
@@ -2126,7 +2363,7 @@ describe('refreshController – OpenID path', () => {
       openidIssuer: 'https://issuer.example.com',
     };
     getUserById.mockResolvedValue(bridgeUser);
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     openIdClient.refreshTokenGrant.mockRejectedValueOnce(new Error('invalid_grant'));
     acquireOpenIDRefreshFlight.mockResolvedValue({ acquired: false, ownerId: 'other-owner' });
     waitForOpenIDRefreshFlight.mockResolvedValue({
@@ -2360,7 +2597,7 @@ describe('refreshController – OpenID path', () => {
   it('recovers with serialized identity claims when the refreshed ID token is omitted', async () => {
     setOpenIDReuseCookies();
     req.session = {};
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     refreshOpenIDSession
       .mockRejectedValueOnce(Object.assign(new Error('invalid_grant'), { error: 'invalid_grant' }))
       .mockResolvedValueOnce({
@@ -2400,7 +2637,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidIssuer: 'https://issuer.example.com',
     });
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     findOpenIDUser.mockResolvedValueOnce({
       user: { ...defaultUser, _id: 'different-user-id' },
       error: null,
@@ -2434,7 +2671,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidIssuer: 'https://issuer.example.com',
     });
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     openIdClient.refreshTokenGrant
       .mockRejectedValueOnce(new Error('invalid_grant'))
       .mockRejectedValueOnce(new Error('temporarily unavailable'));
@@ -2456,7 +2693,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidIssuer: 'https://issuer.example.com',
     });
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     storeRefreshTokenBridge.mockRejectedValueOnce(new Error('grace failed'));
     openIdClient.refreshTokenGrant
       .mockRejectedValueOnce(new Error('invalid_grant'))
@@ -2470,6 +2707,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidSubject: baseClaims.sub,
       openidIssuer: baseClaims.iss,
+      providerSession: undefined,
     });
     expect(storeRefreshTokenBridge).toHaveBeenCalledWith({
       oldRefreshToken: 'stored-refresh',
@@ -2496,7 +2734,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidIssuer: 'https://issuer.example.com',
     });
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     openIdClient.refreshTokenGrant
       .mockRejectedValueOnce(new Error('invalid_grant'))
       .mockResolvedValueOnce(mockTokenset);
@@ -2532,7 +2770,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidIssuer: 'https://issuer.example.com',
     });
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     openIdClient.refreshTokenGrant
       .mockRejectedValueOnce(new Error('invalid_grant'))
       .mockResolvedValueOnce(mockTokenset);
@@ -2556,7 +2794,7 @@ describe('refreshController – OpenID path', () => {
   it('removes a prepared durable session when logout wins before publication commits', async () => {
     setOpenIDReuseCookies();
     req.session = {};
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     openIdClient.refreshTokenGrant
       .mockRejectedValueOnce(new Error('invalid_grant'))
       .mockResolvedValueOnce(mockTokenset);
@@ -2579,6 +2817,7 @@ describe('refreshController – OpenID path', () => {
       'new-refresh',
       'tenant-1',
       'stored-refresh',
+      { providerSession: undefined },
     );
     expect(deleteSession).toHaveBeenCalledWith({ refreshToken: 'new-refresh' });
     expect(clearOpenIDAuthTokens).toHaveBeenCalledWith(req, res, 'user-db-id', 'tenant-1');
@@ -2590,7 +2829,7 @@ describe('refreshController – OpenID path', () => {
   it('cleans the prepared successor before emission when logout wins the final commit', async () => {
     setOpenIDReuseCookies();
     req.session = {};
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     openIdClient.refreshTokenGrant
       .mockRejectedValueOnce(new Error('invalid_grant'))
       .mockResolvedValueOnce(mockTokenset);
@@ -2607,7 +2846,7 @@ describe('refreshController – OpenID path', () => {
   it('preserves the successor and bridge when publication completion is indeterminate', async () => {
     setOpenIDReuseCookies();
     req.session = {};
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     openIdClient.refreshTokenGrant
       .mockRejectedValueOnce(new Error('invalid_grant'))
       .mockResolvedValueOnce(mockTokenset);
@@ -2621,6 +2860,7 @@ describe('refreshController – OpenID path', () => {
       'new-refresh',
       'tenant-1',
       'stored-refresh',
+      { providerSession: undefined },
     );
     expect(storeRefreshTokenBridge).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2646,7 +2886,7 @@ describe('refreshController – OpenID path', () => {
       tenantId: 'tenant-1',
       openidIssuer: 'https://issuer.example.com',
     });
-    getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+    getRefreshTokenBridge.mockResolvedValue({ refreshToken: 'bridged-refresh' });
     openIdClient.refreshTokenGrant
       .mockRejectedValueOnce(new Error('invalid_grant'))
       .mockResolvedValueOnce(mockTokenset);
