@@ -743,13 +743,6 @@ export function BrowserViewerPanel({
                     <ChevronRight size={16} />
                   </button>
                 ))}
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="hover:bg-surface-hover mt-2 rounded-md px-3 py-3 text-left text-sm"
-                >
-                  {localize('com_ui_browser_viewer_close')}
-                </button>
               </div>
             )}
             {menuPage === 'bookmarks' && (
@@ -785,19 +778,30 @@ export function BrowserViewerPanel({
         )}
       </div>
       <footer className="border-border-light bg-surface-primary flex shrink-0 flex-col items-center gap-1.5 border-t px-3 py-2">
-        <div className="flex justify-center">
+        <div className="grid w-full grid-cols-2 items-center gap-4 sm:grid-cols-3">
+          <span className="hidden sm:block" />
           <Button
             variant="outline"
             size="sm"
             disabled={status !== 'connected' || controlStatus === 'requesting'}
             onClick={requestControl}
             data-testid="browser-takeover-button"
+            className="min-h-11 justify-self-start sm:justify-self-center"
           >
             {localize(
               controlStatus === 'human'
                 ? 'com_ui_browser_viewer_return_control'
                 : 'com_ui_browser_viewer_takeover',
             )}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onClose}
+            className="min-h-11 justify-self-end"
+          >
+            {localize('com_ui_browser_viewer_close')}
           </Button>
         </div>
         <p

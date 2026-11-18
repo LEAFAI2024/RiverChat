@@ -14,6 +14,7 @@ function renderPanel(
   onStartBrowser = jest.fn(() => true),
   onReplyToAssistant = jest.fn(() => true),
   browserRunId?: string,
+  onClose = jest.fn(),
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -25,7 +26,7 @@ function renderPanel(
         browserRunId={browserRunId}
         userId="test-user"
         createdAt={createdAt}
-        onClose={jest.fn()}
+        onClose={onClose}
         onStartBrowser={onStartBrowser}
         onReplyToAssistant={onReplyToAssistant}
       />
@@ -43,6 +44,13 @@ describe('BrowserViewerPanel', () => {
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       accessMode: 'read_only',
     });
+  });
+
+  it('offers the close action directly in the footer', () => {
+    const onClose = jest.fn();
+    renderPanel(null, undefined, undefined, 'browser-run-1', onClose);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_close' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('saves the actual page reported by the viewer for the signed-in user', async () => {
