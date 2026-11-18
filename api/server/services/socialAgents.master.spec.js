@@ -29,6 +29,7 @@ const mockSendAgentReceipt = jest.fn();
 const mockReceiptError = { value: null };
 const mockHubMessage = {};
 const mockHubSource = {};
+const mockLogger = { error: jest.fn() };
 
 jest.mock('~/models', () => mockDb);
 jest.mock('~/server/services/Agents/triggers', () => ({
@@ -53,6 +54,7 @@ jest.mock('~/server/services/leaf', () => ({
 }));
 jest.mock('@librechat/data-schemas', () => ({
   AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1: 'social_agent_hub_v1',
+  logger: mockLogger,
   runAsSystem: (fn) => fn(),
   tenantStorage: new (require('node:async_hooks').AsyncLocalStorage)(),
   createUserErasurePrincipalReader: () => async (id) => ({ id, provider: 'leaf' }),
@@ -641,6 +643,31 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
         parentMessageId: '00000000-0000-0000-0000-000000000000',
       },
     });
+    route.receiveParentMessageId = undefined;
+    const privateFailure = new Error('private-message-body and private diagnostic');
+    mockAttempts.pinReceiveParent.mockRejectedValueOnce(privateFailure);
+    await expect(
+      require('./socialAgents').runHubMessageForSavedAgent(
+        { tenantId: 'tenant', agentId: 'staff' },
+        message.id,
+      ),
+    ).rejects.toBe(privateFailure);
+    expect(mockLogger.error).toHaveBeenCalledWith(
+      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=pin_receive_parent code=UNCLASSIFIED',
+    );
+    expect(JSON.stringify(mockLogger.error.mock.calls)).not.toContain('private-message-body');
+    const knownFailure = new Error('SOCIAL_REPLY_FORBIDDEN');
+    mockAttempts.pinReceiveParent.mockRejectedValueOnce(knownFailure);
+    await expect(
+      require('./socialAgents').runHubMessageForSavedAgent(
+        { tenantId: 'tenant', agentId: 'staff' },
+        message.id,
+      ),
+    ).rejects.toBe(knownFailure);
+    expect(mockLogger.error).toHaveBeenLastCalledWith(
+      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=pin_receive_parent code=SOCIAL_REPLY_FORBIDDEN',
+    );
+    expect(JSON.stringify(mockLogger.error.mock.calls)).not.toContain('private diagnostic');
     await require('./socialAgents').runHubMessageForSavedAgent(
       { tenantId: 'tenant', agentId: 'staff' },
       message.id,

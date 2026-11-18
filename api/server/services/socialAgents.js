@@ -9,6 +9,7 @@ const {
   createSocialAgentPrincipalMethods,
   createSocialReplyAttemptMethods,
   createSocialChatMessageWriter,
+  logger,
 } = require('@librechat/data-schemas');
 const resolveNativeScope = require('~/server/services/UserErasureAuthority');
 const {
@@ -46,6 +47,27 @@ const {
 const configuredTenantId = process.env.SOCIAL_TENANT_ID || process.env.LEAF_TENANT_ID;
 const readNativePrincipal = createUserErasurePrincipalReader(mongoose);
 const hubTimeoutMs = Number(process.env.OPENIM_REQUEST_TIMEOUT_MS ?? '10000');
+const socialReceiveErrorCodes = new Set([
+  'HUB_AGENT_RUN_UNAUTHORIZED',
+  'HUB_DIRECT_RECEIPT_SIGNING_UNAVAILABLE',
+  'SOCIAL_CHAT_BUSY',
+  'SOCIAL_CHAT_CONVERSATION_UNAVAILABLE',
+  'SOCIAL_CHAT_MESSAGE_CONFLICT',
+  'SOCIAL_CONTINUATION_INVALID',
+  'SOCIAL_REPLY_ATTEMPT_AMBIGUOUS',
+  'SOCIAL_REPLY_ATTEMPT_CORRUPT',
+  'SOCIAL_REPLY_FORBIDDEN',
+  'SOCIAL_REPLY_PARENT_UNAVAILABLE',
+]);
+
+function logSocialReceiveStageFailure(stage, error) {
+  const code =
+    error instanceof Error && socialReceiveErrorCodes.has(error.message)
+      ? error.message
+      : 'UNCLASSIFIED';
+  logger.error(`[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=${stage} code=${code}`);
+}
+
 // This user ID is only private AgentTrigger execution/idempotency context. The
 // Hub and OpenIM principals and signed claims remain ownerless saved Agent IDs.
 const replyAttempts = createSocialReplyAttemptMethods(mongoose, async () => true);
@@ -842,15 +864,20 @@ async function runHubMessageForSavedAgent(selector, pointer) {
         sessionHash: route.route.leafSessionHash,
       };
       const parentMessageId = await getSocialContinuationHead(proof);
-      receiveParentMessageId = await scoped(route.ownerUserId, selector.tenantId, () =>
-        authorizedAttempts.pinReceiveParent({
-          tenantId: route.tenantId,
-          ownerUserId: route.ownerUserId,
-          deliveryId: route.deliveryId,
-          messageId: message.id,
-          parentMessageId,
-        }),
-      );
+      try {
+        receiveParentMessageId = await scoped(route.ownerUserId, selector.tenantId, () =>
+          authorizedAttempts.pinReceiveParent({
+            tenantId: route.tenantId,
+            ownerUserId: route.ownerUserId,
+            deliveryId: route.deliveryId,
+            messageId: message.id,
+            parentMessageId,
+          }),
+        );
+      } catch (error) {
+        logSocialReceiveStageFailure('pin_receive_parent', error);
+        throw error;
+      }
     }
     const leaf = require('~/server/services/leaf');
     const receive = createMasterChatReceiveHost({
@@ -923,12 +950,18 @@ async function runHubMessageForSavedAgent(selector, pointer) {
         });
       },
     });
-    const received = await receive({
-      tenantId: selector.tenantId,
-      recipientAgentId: selector.agentId,
-      message,
-      source: verifiedSource,
-    });
+    let received;
+    try {
+      received = await receive({
+        tenantId: selector.tenantId,
+        recipientAgentId: selector.agentId,
+        message,
+        source: verifiedSource,
+      });
+    } catch (error) {
+      logSocialReceiveStageFailure('receive_authorize_and_persist', error);
+      throw error;
+    }
     if (received.status !== 'complete')
       return { message, status: 'pending', connectorReceipt: 'unconfirmed' };
 
