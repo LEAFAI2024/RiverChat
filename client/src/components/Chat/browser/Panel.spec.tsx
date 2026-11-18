@@ -48,6 +48,29 @@ describe('BrowserViewerPanel', () => {
     });
   });
 
+  it('does not reconnect a UI-owned browser when another chat generation starts', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const panel = (createdAt: number) => (
+      <QueryClientProvider client={queryClient}>
+        <BrowserViewerPanel
+          conversationId="conversation-1"
+          browserRunId="browser-run-1"
+          createdAt={createdAt}
+          onClose={jest.fn()}
+          onStartBrowser={jest.fn()}
+          onReplyToAssistant={jest.fn()}
+        />
+      </QueryClientProvider>
+    );
+    const view = render(panel(100));
+    const frame = await screen.findByTestId('browser-viewer-frame');
+    fireEvent.load(frame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+    view.rerender(panel(200));
+    expect(screen.getByTestId('browser-viewer-frame')).toBe(frame);
+    expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1);
+  });
+
   it('hides the viewer without ending the browser session', () => {
     const onClose = jest.fn();
     renderPanel(null, undefined, undefined, 'browser-run-1', onClose);

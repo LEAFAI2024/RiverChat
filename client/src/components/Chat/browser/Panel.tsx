@@ -103,6 +103,8 @@ export function BrowserViewerPanel({
   onReplyToAssistant: (message: string) => boolean;
 }) {
   const localize = useLocalize();
+  // A UI-owned browser outlives individual chat generations.
+  const viewerCreatedAt = browserRunId ? null : createdAt;
   const frame = useRef<HTMLIFrameElement>(null);
   const [status, setStatus] = useState<PanelStatus>('loading');
   const [controlStatus, setControlStatus] = useState<ControlStatus>('waiting');
@@ -215,7 +217,7 @@ export function BrowserViewerPanel({
       setStatus('loading');
       return;
     }
-    if (createdAt == null && !browserRunId) {
+    if (viewerCreatedAt == null && !browserRunId) {
       setStatus('idle');
       return;
     }
@@ -256,7 +258,7 @@ export function BrowserViewerPanel({
       exchanging = true;
       setStatus('connecting');
       void exchangeRef
-        .current({ signal: controller.signal, runId: browserRunId, createdAt })
+        .current({ signal: controller.signal, runId: browserRunId, createdAt: viewerCreatedAt })
         .then((value) => {
           if (finished || controller.signal.aborted || !isViewerAccess(value)) return fail();
           access.current = value;
@@ -448,7 +450,7 @@ export function BrowserViewerPanel({
       window.removeEventListener('message', onMessage);
       connectViewer.current = () => undefined;
     };
-  }, [config.isLoading, browserRunId, conversationId, createdAt, retry, viewer, bookmarkKey]);
+  }, [config.isLoading, browserRunId, conversationId, viewerCreatedAt, retry, viewer, bookmarkKey]);
 
   const statusCopy = localize(statusCopyKeys[status]);
   const controlCopy = localize(controlCopyKeys[controlStatus]);
