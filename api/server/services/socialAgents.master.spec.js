@@ -568,3 +568,72 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     else process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = oldPrivateKey;
   }
 });
+
+it('does not persist or acknowledge a routed message when the recipient room authorization is revoked', async () => {
+  const message = {
+    id: 'routed-hub-message-denied',
+    status: 'accepted',
+    body: 'must not be written after revocation',
+    createdAt: '2026-11-15T00:00:00.000Z',
+    senderPrincipalId: 'master',
+    senderPrincipalType: 'agent',
+    senderOwnerId: null,
+    senderProjectId: null,
+    senderProjectScope: 'unscoped',
+    senderOrganizationId: null,
+    senderOrganizationScope: 'unscoped',
+    sender: 'agent:master',
+    recipient: 'agent:staff',
+    recipientPrincipalId: 'staff',
+    recipientPrincipalType: 'agent',
+  };
+  const ownerUserId = '507f1f77bcf86cd799439011';
+  const responseMessageId = 'c2dc889e-b29e-4e8d-99b2-73502ac9b381';
+  Object.assign(mockHubMessage, message);
+  Object.assign(mockHubSource, {
+    messageId: message.id,
+    recipientBinding: { principalId: 'staff' },
+    messageAuthorization: {
+      sender: {
+        tenantId: 'tenant',
+        principalId: 'master',
+        agentAuthorization: {
+          mode: 'direct',
+          agentId: 'master',
+          executionId: `rc-chat:${responseMessageId}`,
+        },
+      },
+    },
+  });
+  mockAttempts.findRoute.mockResolvedValue({
+    tenantId: 'tenant',
+    ownerUserId,
+    state: 'accepted',
+    messageId: message.id,
+    route: {
+      sourceConversationId: 'master-chat',
+      targetConversationId: 'staff-chat',
+      responseMessageId,
+      senderAgentId: 'master',
+      recipientAgentId: 'staff',
+      leafSessionHash: 'a'.repeat(64),
+    },
+  });
+  mockDb.getConvo.mockImplementation(async (user, conversationId) => ({
+    user,
+    tenantId: 'tenant',
+    agent_id: conversationId === 'master-chat' ? 'master' : 'staff',
+  }));
+  const leaf = require('~/server/services/leaf');
+  leaf.canUseSpecialAgent.mockResolvedValueOnce(false);
+
+  await expect(
+    require('./socialAgents').runHubMessageForSavedAgent(
+      { tenantId: 'tenant', agentId: 'staff' },
+      message.id,
+    ),
+  ).rejects.toThrow('SOCIAL_MASTER_RECEIVE_UNAUTHORIZED');
+  expect(mockDb.saveMessage).not.toHaveBeenCalled();
+  expect(mockDb.appendConvoMessageReference).not.toHaveBeenCalled();
+  expect(mockSendAgentReceipt).not.toHaveBeenCalled();
+});
