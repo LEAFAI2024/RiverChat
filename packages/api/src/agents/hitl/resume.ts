@@ -583,13 +583,16 @@ function findAskPartIndex<
   for (let i = content.length - 1; i >= 0; i--) {
     const part = content[i];
     const toolCall = part?.tool_call;
-    if (part?.type !== 'tool_call' || toolCall?.name !== ASK_USER_QUESTION_TOOL_NAME) {
+    if (part?.type !== 'tool_call' || toolCall == null) {
       continue;
     }
     if (toolCallId != null && toolCallId.length > 0) {
       if (toolCall.id === toolCallId) {
         return i;
       }
+      continue;
+    }
+    if (toolCall?.name !== ASK_USER_QUESTION_TOOL_NAME) {
       continue;
     }
     if (isStampable(part)) {
@@ -721,12 +724,19 @@ export function attachAskUserQuestionAnswers<
   for (let index = 0; index < content.length; index++) {
     const part = content[index];
     const toolCall = part?.tool_call;
-    if (part?.type !== 'tool_call' || toolCall?.name !== ASK_USER_QUESTION_TOOL_NAME) {
+    if (part?.type !== 'tool_call' || toolCall == null) {
       continue;
     }
     const toolCallId = typeof toolCall.id === 'string' ? toolCall.id : undefined;
     const exactAnswer = toolCallId != null ? exactAnswers.get(toolCallId) : undefined;
     const indexedAnswer = indexedAnswers.get(index);
+    if (
+      toolCall?.name !== ASK_USER_QUESTION_TOOL_NAME &&
+      exactAnswer == null &&
+      indexedAnswer == null
+    ) {
+      continue;
+    }
     const legacyCandidate = legacyAnswers[legacyIndex];
     if (
       exactAnswer == null &&

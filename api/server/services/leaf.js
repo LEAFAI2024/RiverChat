@@ -24,6 +24,7 @@ const {
   createSocialSessionResolver,
   createLeafFeatureAuthorizer,
   createNativeInstructionImageOpener,
+  createPersonalContactCardPhotoResolver,
   createPrivateEmailHostOptions,
   createPrivateEmailOwnerRunner,
   createVoiceInputRepository,
@@ -35,6 +36,10 @@ const { getSocialContinuationHost } = require('~/server/services/Agents/triggers
 const {
   CacheKeys,
   SystemRoles,
+  FileSources,
+  EModelEndpoint,
+  MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES,
+  checkOpenAIStorage,
   PermissionTypes,
   Permissions,
   PermissionBits,
@@ -87,6 +92,64 @@ const { loginController } = require('~/server/controllers/auth/LoginController')
 const getLogStores = require('~/cache/getLogStores');
 const middleware = require('~/server/middleware');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+const { Readable } = require('stream');
+const { getOpenAIClient } = require('~/server/controllers/assistants/helpers');
+
+const openPersonalContactCardImageFile = createNativeInstructionImageOpener(getStrategyFunctions);
+const resolvePersonalContactCardImage = createPersonalContactCardPhotoResolver({
+  maxBytes: (req) =>
+    req.config?.config?.leafContacts?.personalCardImageMaxBytes ??
+    MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES,
+  findOwnedFiles: async (userId, tenantId, fileIds) =>
+    (await getFiles({ user: userId, tenantId, file_id: { $in: fileIds } }, null, {
+      file_id: 1,
+      filepath: 1,
+      storageKey: 1,
+      storageRegion: 1,
+      source: 1,
+      type: 1,
+      bytes: 1,
+      model: 1,
+      tenantId: 1,
+    })) ?? [],
+  openFile: async (req, file) => {
+    if (checkOpenAIStorage(file.source)) {
+      if (!file.model) return null;
+      const requestBody = req.body;
+      let result;
+      try {
+        req.body = { ...requestBody, model: file.model };
+        const endpointMap = {
+          [FileSources.openai]: EModelEndpoint.assistants,
+          [FileSources.azure]: EModelEndpoint.azureAssistants,
+        };
+        const { openai } = await getOpenAIClient({
+          req,
+          res: req.res,
+          overrideEndpoint: endpointMap[file.source],
+        });
+        result = await getStrategyFunctions(file.source).getDownloadStream(file.file_id, openai);
+      } finally {
+        req.body = requestBody;
+      }
+      const stream =
+        result?.body && typeof result.body.getReader === 'function'
+          ? Readable.fromWeb(result.body)
+          : (result?.body ?? result);
+      return stream && typeof stream[Symbol.asyncIterator] === 'function' ? stream : null;
+    }
+    return openPersonalContactCardImageFile(req, {
+      source: file.source,
+      filepath: file.filepath,
+      storageKey: file.storageKey,
+      storageRegion: file.storageRegion,
+    });
+  },
+  detectMimeType: async (bytes) => {
+    const { fileTypeFromBuffer } = await import('file-type');
+    return (await fileTypeFromBuffer(Buffer.from(bytes)))?.mime;
+  },
+});
 
 const privateEmail = createPrivateEmailHostOptions({
   roundcubeUrl: process.env.LEAF_EMAIL_ROUNDCUBE_URL,
@@ -184,6 +247,8 @@ module.exports = createLeafRuntime({
     runAsOwner: (owner, operation) =>
       tenantStorage.run({ tenantId: owner.tenantId, userId: owner.userId }, operation),
   },
+  resolvePersonalContactCardImage: async (req, owner) =>
+    resolvePersonalContactCardImage(req, owner),
   getRoleByName,
   findRolesByNames,
   handoff: {

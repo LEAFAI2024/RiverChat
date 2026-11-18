@@ -246,6 +246,11 @@ export { createVoiceInputProtection } from './voice/protection';
 export { createVoiceInputRepository } from './voice/persistence';
 export { preserveVoiceInput } from './voice/input';
 export { createMasterAdminHandlers } from './leaf/login/masterAdmin';
+export { createPersonalContactCardPhotoResolver } from './leaf/contacts/card-photo';
+export type {
+  PersonalContactCardPhotoFile,
+  PersonalContactCardPhotoImage,
+} from './leaf/contacts/card-photo';
 export { createLeafAgentAdminScope } from './leaf/login/agentAdminScope';
 export {
   createLeafAgentRolesHandler,

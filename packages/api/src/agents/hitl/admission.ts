@@ -21,6 +21,7 @@ import {
 } from './policy';
 import { selectSkillPrimesForTurn, unionPrimeAllowedTools } from '~/agents/skills';
 import { isMCPAllPlaceholder, normalizeAgentToolKeys } from '~/mcp/utils';
+import { PERSONAL_CONTACT_CARD_TOOL_NAME } from '../personalContactTools';
 import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { aliasMCPToolOptions } from '~/tools/classification';
 import { resolvedToolApprovalHooksCanMatch } from './hooks';
@@ -343,7 +344,12 @@ export function canAgentGraphPause({
   const asksUserQuestion =
     !askUserQuestionAdminDisabled &&
     !isToolDeniedByApprovalPolicy(policy, ASK_USER_QUESTION_TOOL_NAME) &&
-    agents.some((agent) => agent != null && agentHasTool(agent, ASK_USER_QUESTION_TOOL_NAME));
+    agents.some(
+      (agent) =>
+        agent != null &&
+        (agentHasTool(agent, ASK_USER_QUESTION_TOOL_NAME) ||
+          agentHasTool(agent, PERSONAL_CONTACT_CARD_TOOL_NAME)),
+    );
   if (!isHITLEnabled(policy)) {
     return asksUserQuestion;
   }

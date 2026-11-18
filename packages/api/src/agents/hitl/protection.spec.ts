@@ -4,11 +4,16 @@ import type {
   ResumeRuntimeContentProtectionDependencies,
 } from './protection';
 import {
+  assertResumeContentAllowed,
+  assertResumeRuntimeContentAllowed,
+  getResumeUserSubmittedMessageFieldPaths,
+} from './protection';
+import {
   assertAgentAttachmentLimits,
   AgentAttachmentLimitError,
   isModelBoundAttachmentFile,
 } from '../attachments';
-import { assertResumeContentAllowed, assertResumeRuntimeContentAllowed } from './protection';
+import { PERSONAL_CONTACT_CARD_TOOL_NAME } from '../personalContactTools';
 
 const user = {
   id: 'user-1',
@@ -826,5 +831,54 @@ describe('assertResumeRuntimeContentAllowed', () => {
         body: { source: 'agent_instruction', field: 'instructions' },
       });
     });
+  });
+});
+
+describe('getResumeUserSubmittedMessageFieldPaths', () => {
+  it('attributes a card-save confirmation to its exact nested tool call', () => {
+    const paths = getResumeUserSubmittedMessageFieldPaths(
+      [
+        {
+          type: 'tool_call',
+          tool_call: {
+            id: 'contact-call-1',
+            name: PERSONAL_CONTACT_CARD_TOOL_NAME,
+            output: '',
+          },
+        },
+      ],
+      {
+        payload: {
+          type: 'ask_user_question',
+          question: { question: 'Save?' },
+          questions: [{ id: 'save_role', question: 'Save?' }],
+          tool_call_id: 'contact-call-1',
+        },
+      } as never,
+      { answers: { save_role: 'save:customer' } },
+    );
+
+    expect(paths).toEqual([{ path: '/content/0/tool_call/output', field: 'answer' }]);
+  });
+
+  it('keeps the legacy ID-less fallback scoped to ask_user_question calls', () => {
+    const paths = getResumeUserSubmittedMessageFieldPaths(
+      [
+        {
+          type: 'tool_call',
+          tool_call: { id: 'contact-call-1', name: PERSONAL_CONTACT_CARD_TOOL_NAME, output: '' },
+        },
+      ],
+      {
+        payload: {
+          type: 'ask_user_question',
+          question: { question: 'Save?' },
+          questions: [{ id: 'save_role', question: 'Save?' }],
+        },
+      } as never,
+      { answer: 'save:customer' },
+    );
+
+    expect(paths).toEqual([]);
   });
 });

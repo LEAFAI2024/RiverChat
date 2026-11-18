@@ -7,7 +7,10 @@ import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { PermissionTypes, Permissions, roleDefaults, SystemRoles } from 'librechat-data-provider';
 import type { ContextType } from 'react';
-import type { CommunityContactsSnapshot } from '../../../../../../packages/data-provider/src/communitycontacts';
+import type {
+  CommunityContactsSnapshot,
+  ContactProfileDocument,
+} from '../../../../../../packages/data-provider/src/communitycontacts';
 import {
   beginLeafSession,
   captureLeafSession,
@@ -47,7 +50,14 @@ const english = {
   com_ui_contacts_community_not_provided: 'Not provided by the source',
   com_ui_contacts_community_no_roles: 'No roles provided by the source',
   com_ui_contacts_community_wiki_unavailable:
-    'Wiki profile unavailable until runtime access is authorized',
+    'Wiki profile access is not available for this account.',
+  com_ui_contacts_community_wiki_view: 'View Wiki profile',
+  com_ui_contacts_community_wiki_hide: 'Hide Wiki profile',
+  com_ui_contacts_community_wiki_loading: 'Loading the verified Wiki profile…',
+  com_ui_contacts_community_wiki_missing: 'No verified Wiki profile was found for this contact.',
+  com_ui_contacts_community_wiki_error:
+    'Could not load the Wiki profile. Access or source verification failed.',
+  com_ui_contacts_community_wiki_profile: 'Verified Wiki profile',
 };
 const snapshot: CommunityContactsSnapshot = {
   sourceTool: 'get_users_by_group',
@@ -74,6 +84,20 @@ const snapshot: CommunityContactsSnapshot = {
       roles: [],
     },
   ],
+};
+const profile: ContactProfileDocument = {
+  reference: {
+    source: 'wiki',
+    scope: 'community',
+    groupId: '764',
+    leafUserId: '7',
+    path: 'User_Profile/user-7.md',
+    sourceReadAt: '2026-10-08T02:00:00.000Z',
+    sha1: 'a'.repeat(40),
+    byteLength: new TextEncoder().encode('# User Profile\nVerified Wiki profile fixture.')
+      .byteLength,
+  },
+  markdown: '# User Profile\nVerified Wiki profile fixture.',
 };
 const clients = new Set<QueryClient>();
 const i18n = i18next.createInstance();
@@ -108,6 +132,11 @@ function authContextValue(): TestAuthContext {
           ...userRole.permissions,
           [PermissionTypes.LEAF_CONTACTS]: {
             ...userRole.permissions[PermissionTypes.LEAF_CONTACTS],
+            [Permissions.USE]: true,
+            [Permissions.READ]: true,
+          },
+          [PermissionTypes.LEAF_WIKI]: {
+            ...userRole.permissions[PermissionTypes.LEAF_WIKI],
             [Permissions.USE]: true,
             [Permissions.READ]: true,
           },
@@ -293,8 +322,10 @@ test('hides cached unit residents until the community permission recheck succeed
   expect(screen.queryByText(english.com_ui_contacts_community_empty)).not.toBeInTheDocument();
 });
 
-test('renders bounded source contacts and timestamp, searches locally, selects source fields, and omits unwired Wiki actions', async () => {
-  const get = jest.spyOn(axios, 'get').mockResolvedValue({ data: snapshot });
+test('renders community contacts and loads an exact Wiki profile only after the user requests it', async () => {
+  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => ({
+    data: String(url).includes('/profiles/') ? profile : snapshot,
+  }));
   const post = jest.spyOn(axios, 'post');
   mount();
   const person = await screen.findByRole('button', { name: /Legal Person/ });
@@ -305,10 +336,20 @@ test('renders bounded source contacts and timestamp, searches locally, selects s
   fireEvent.click(person);
   expect(screen.getByText('Legal name').nextElementSibling).toHaveTextContent('Legal Person');
   expect(screen.getByText('Email').nextElementSibling).toHaveTextContent('legal@example.test');
-  expect(
-    screen.queryByRole('button', { name: english.com_ui_contacts_community_wiki_unavailable }),
-  ).not.toBeInTheDocument();
   expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  const profileCalls = () => get.mock.calls.filter(([url]) => String(url).includes('/profiles/'));
+  expect(profileCalls()).toHaveLength(0);
+  const viewProfile = screen.getByRole('button', {
+    name: english.com_ui_contacts_community_wiki_view,
+  });
+  fireEvent.click(viewProfile);
+  expect(await screen.findByText(/Verified Wiki profile fixture/)).toBeInTheDocument();
+  expect(profileCalls()).toHaveLength(1);
+  expect(String(profileCalls()[0][0])).toContain('/contacts/groups/764/profiles/7');
+  fireEvent.click(
+    screen.getByRole('button', { name: english.com_ui_contacts_community_wiki_hide }),
+  );
+  expect(screen.queryByText(/Verified Wiki profile fixture/)).not.toBeInTheDocument();
   const search = screen.getByRole('searchbox');
   for (const query of ['committee', 'LEGAL@', '+60']) {
     fireEvent.change(search, { target: { value: query } });

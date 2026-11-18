@@ -18,7 +18,13 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const { z } = require('zod');
 const { tool } = require('@langchain/core/tools');
 const { HumanMessage } = require('@langchain/core/messages');
-const { Run, Providers, FakeChatModel, askUserQuestion } = require('@librechat/agents');
+const {
+  Run,
+  Providers,
+  FakeChatModel,
+  askUserQuestion,
+  askUserQuestions,
+} = require('@librechat/agents');
 
 const mockLogger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
 
@@ -65,6 +71,7 @@ const ResumeAgentController = require('~/server/controllers/agents/resume');
 const USER_ID = 'ask-e2e-user';
 const MONGO_CFG = { type: 'mongo', ttl: 3600 };
 const ASK_TOOL = 'ask_user_question';
+const PERSONAL_CONTACT_TOOL = 'leaf_personal_contact_from_business_card';
 
 /**
  * Body-run counter + captured resolution. The body executes TWICE per answered
@@ -75,6 +82,8 @@ const ASK_TOOL = 'ask_user_question';
  */
 let bodyRuns = 0;
 let resolvedAnswers = [];
+let personalContactToolRuns = 0;
+let personalContactWrites = 0;
 const askTool = tool(
   async (input) => {
     bodyRuns += 1;
@@ -90,6 +99,37 @@ const askTool = tool(
       description: z.string().optional(),
       options: z.array(z.object({ label: z.string(), value: z.string() })).optional(),
     }),
+  },
+);
+
+const personalContactTool = tool(
+  async (input, config) => {
+    personalContactToolRuns += 1;
+    const { answers } = askUserQuestions(
+      {
+        questions: [
+          {
+            id: 'save_role',
+            header: 'Personal contact',
+            question: `Add ${input.displayName} to Personal contacts? Choose a role or decline.`,
+            options: [
+              { label: 'Customer', value: 'save:customer' },
+              { label: "Don't save this contact", value: 'do_not_save' },
+            ],
+          },
+        ],
+      },
+      { toolCallId: config?.toolCall?.id },
+    );
+    resolvedAnswers.push(answers.save_role);
+    if (answers.save_role !== 'save:customer') return 'not_saved';
+    personalContactWrites += 1;
+    return 'created';
+  },
+  {
+    name: PERSONAL_CONTACT_TOOL,
+    description: 'Pause for explicit user confirmation before creating a contact.',
+    schema: z.object({ displayName: z.string() }),
   },
 );
 
@@ -134,7 +174,14 @@ async function buildAskRun({ saver, responses, toolCalls, runId }) {
  * `createRun` produces via `buildAgentInput`; the traditional-mode harness above
  * covers runs with zero toolDefinitions.
  */
-async function buildAskRunEventMode({ saver, responses, toolCalls, runId }) {
+async function buildAskRunEventMode({
+  saver,
+  responses,
+  toolCalls,
+  runId,
+  graphTools = [askTool],
+  toolDefinitions = [{ name: 'dummy_event_tool', description: 'host-executed event tool' }],
+}) {
   const run = await Run.create({
     runId,
     graphConfig: {
@@ -146,8 +193,8 @@ async function buildAskRunEventMode({ saver, responses, toolCalls, runId }) {
           clientOptions: { model: 'gpt-4o-mini', streaming: true, streamUsage: false },
           instructions: 'You are a helpful assistant.',
           maxContextTokens: 8000,
-          toolDefinitions: [{ name: 'dummy_event_tool', description: 'host-executed event tool' }],
-          graphTools: [askTool],
+          toolDefinitions,
+          graphTools,
         },
       ],
       compileOptions: { checkpointer: saver },
@@ -220,6 +267,8 @@ afterAll(async () => {
 beforeEach(() => {
   bodyRuns = 0;
   resolvedAnswers = [];
+  personalContactToolRuns = 0;
+  personalContactWrites = 0;
   jest.clearAllMocks();
 });
 
@@ -452,6 +501,115 @@ describe('ask_user_question lifecycle (full wiring, approval policy disabled)', 
 
     expect(bodyRuns).toBe(2);
     expect(resolvedAnswers).toEqual(['yes, proceed']);
+    await waitFor(async () => (await checkpointCounts(conversationId)).checkpoints === 0);
+  });
+
+  test('EVENT-DRIVEN business-card flow waits for the exact user choice before its one contact write', async () => {
+    const conversationId = `contact-card-e2e-${Date.now()}`;
+    const responseMessageId = 'resp-contact-card-1';
+    const job = await GenerationJobManager.createJob(conversationId, USER_ID, conversationId, {
+      initialMetadata: { generationProtocolVersion: 2 },
+    });
+    const checkpointNamespace = job.metadata.checkpointNamespace;
+
+    const run = await buildAskRunEventMode({
+      saver,
+      responses: ['I found a business card.'],
+      toolCalls: [
+        {
+          name: PERSONAL_CONTACT_TOOL,
+          args: { displayName: 'Jane Example', organization: 'Example Sdn Bhd' },
+          id: 'tc_contact_card_1',
+          type: 'tool_call',
+        },
+      ],
+      runId: responseMessageId,
+      graphTools: [personalContactTool],
+      toolDefinitions: [
+        { name: PERSONAL_CONTACT_TOOL, description: 'Ask before saving a business-card contact.' },
+      ],
+    });
+    await run.processStream(
+      { messages: [new HumanMessage('Add this business card to contacts if I confirm.')] },
+      runConfig(conversationId, checkpointNamespace),
+    );
+
+    const interrupt = run.getInterrupt();
+    expect(interrupt?.payload?.type).toBe('ask_user_question');
+    expect(interrupt?.payload?.tool_call_id).toBe('tc_contact_card_1');
+    expect(interrupt?.payload?.questions?.[0]).toMatchObject({
+      id: 'save_role',
+      question: 'Add Jane Example to Personal contacts? Choose a role or decline.',
+    });
+    expect(personalContactToolRuns).toBe(1);
+    expect(personalContactWrites).toBe(0);
+
+    await GenerationJobManager.updateMetadata(conversationId, {
+      endpoint: 'agents',
+      agent_id: 'agent-contact-card-e2e',
+      responseMessageId,
+    });
+    const pendingAction = buildPendingAction(interrupt.payload, {
+      streamId: conversationId,
+      conversationId,
+      runId: responseMessageId,
+      responseMessageId,
+      ttlMs: 60_000,
+    });
+    expect(await GenerationJobManager.approvals.pause(conversationId, pendingAction)).toBe(true);
+
+    const thinClient = {
+      contentParts: [],
+      artifactPromises: [],
+      conversationId,
+      responseMessageId,
+      pendingApproval: null,
+      async resumeCompletion({ resumeValue, abortController }) {
+        const resumed = await buildAskRunEventMode({
+          saver,
+          responses: ['Added Jane Example to Personal contacts as a customer.'],
+          runId: responseMessageId,
+          graphTools: [personalContactTool],
+          toolDefinitions: [],
+        });
+        await resumed.resume(resumeValue, {
+          ...runConfig(conversationId, checkpointNamespace),
+          signal: (abortController ?? new AbortController()).signal,
+        });
+        this.contentParts.push({ type: 'text', text: 'Added Jane Example to Personal contacts.' });
+        return resumed;
+      },
+    };
+    const initializeClient = jest.fn(async () => ({ client: thinClient }));
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.user = { id: USER_ID };
+      req.config = { endpoints: { agents: { checkpointer: MONGO_CFG } }, interfaceConfig: {} };
+      next();
+    });
+    app.post('/api/agents/chat/resume', (req, res, next) =>
+      ResumeAgentController(req, res, next, initializeClient, jest.fn()),
+    );
+
+    const response = await request(app)
+      .post('/api/agents/chat/resume')
+      .send({
+        conversationId,
+        actionId: pendingAction.actionId,
+        agent_id: 'agent-contact-card-e2e',
+        endpoint: 'agents',
+        answers: { save_role: 'save:customer' },
+      });
+
+    expect(response.status).toBe(200);
+    await waitFor(async () => {
+      const liveJob = await GenerationJobManager.getJob(conversationId);
+      return liveJob?.status !== 'requires_action' && liveJob?.status !== 'running';
+    });
+    expect(personalContactToolRuns).toBe(2);
+    expect(resolvedAnswers).toEqual(['save:customer']);
+    expect(personalContactWrites).toBe(1);
     await waitFor(async () => (await checkpointCounts(conversationId)).checkpoints === 0);
   });
 

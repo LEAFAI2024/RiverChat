@@ -20,6 +20,9 @@ export enum QueryKeys {
   leafPrivateEmailManualSend = 'leafPrivateEmailManualSend',
   leafPrivateEmailManualReceipts = 'leafPrivateEmailManualReceipts',
   leafPrivateEmailReviewMode = 'leafPrivateEmailReviewMode',
+  leafPersonalContacts = 'leafPersonalContacts',
+  leafPersonalContact = 'leafPersonalContact',
+  leafPersonalContactSourceImage = 'leafPersonalContactSourceImage',
   leafEmailSignInTicket = 'leafEmailSignInTicket',
   messagePageCursor = 'messagePageCursor',
   messagePageNewerCursor = 'messagePageNewerCursor',
@@ -188,6 +191,12 @@ export const DynamicQueryKeys = {
     [QueryKeys.projectAvailableFiles, projectId] as const,
   whatsappActionPhotoPreview: (userId: string, fileId: string) =>
     [QueryKeys.whatsappActionPhotoPreview, userId, fileId] as const,
+  leafPersonalContacts: (userId: string, generation: number, search: string) =>
+    [QueryKeys.leafPersonalContacts, userId, generation, search] as const,
+  leafPersonalContact: (userId: string, generation: number, contactId: string) =>
+    [QueryKeys.leafPersonalContact, userId, generation, contactId] as const,
+  leafPersonalContactSourceImage: (userId: string, generation: number, contactId: string) =>
+    [QueryKeys.leafPersonalContactSourceImage, userId, generation, contactId] as const,
   codeEnvironmentStatus: (id: string) => [QueryKeys.codeEnvironments, id, 'status'] as const,
 } as const;
 
@@ -203,6 +212,10 @@ export enum MutationKeys {
   whatsappDismissFailedSend = 'whatsappDismissFailedSend',
   resolveLeafSpecialConversation = 'resolveLeafSpecialConversation',
   leafPrivateEmailReviewMode = 'leafPrivateEmailReviewMode',
+  leafPersonalContactCreate = 'leafPersonalContactCreate',
+  leafPersonalContactUpdate = 'leafPersonalContactUpdate',
+  leafPersonalContactDelete = 'leafPersonalContactDelete',
+  leafPersonalContactDuplicateCheck = 'leafPersonalContactDuplicateCheck',
   leafEmailSignInTicket = 'leafEmailSignInTicket',
   submitWorkOrder = 'submitWorkOrder',
   createTodo = 'createTodo',

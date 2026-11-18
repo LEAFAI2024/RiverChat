@@ -132,6 +132,7 @@ export * from './filex';
 export * from './filex';
 export { filexNativeBase } from './api-endpoints';
 export * from './contacts';
+export * from './personalcontacts';
 export * from './whatsappCompanyContacts';
 export * from './communitycontacts';
 export * from './code/worker';

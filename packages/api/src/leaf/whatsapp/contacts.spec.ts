@@ -18,6 +18,7 @@ describe('WhatsApp contacts from real read-only SQLite', () => {
   let binding: WhatsAppBinding;
   const jid = '60111111111@s.whatsapp.net';
   const lid = '90111111111@lid';
+  const deviceLid = '90111111111:2@lid';
   const updated = 1791252000;
   const read = (query?: string, cursor?: string) =>
     readWhatsAppContactsSource(path, binding, query, cursor);
@@ -102,6 +103,18 @@ describe('WhatsApp contacts from real read-only SQLite', () => {
     expect(contacts[1]).not.toHaveProperty('phone');
   });
 
+  test('excludes device LID addresses from direct contacts without inventing phone identities', () => {
+    insert(deviceLid, 'Device LID name', '90111111111');
+    expect(read().items).toEqual([]);
+    expect(readWhatsAppContactNames(database, [deviceLid])).toEqual(new Map());
+    expect(() => readWhatsAppContactSource(path, binding.accountId, deviceLid)).toThrow(
+      'WHATSAPP_CONTACT_ID_INVALID',
+    );
+    insert(lid, 'Canonical LID name');
+    expect(read().items.map((item) => item.id)).toEqual([lid]);
+    expect(read().items[0].displayName).toBe('Canonical LID name');
+  });
+
   test.each(['123@lid', ' 6011@s.whatsapp.net ', '12-34@g.us', '123@C.US'])(
     'skips technical name %j while preserving raw provenance and JSON roundtrip',
     (technical) => {
@@ -177,11 +190,18 @@ describe('WhatsApp contacts from real read-only SQLite', () => {
     expect(read("' OR 1=1 --").items).toEqual([]);
   });
 
-  test('searches explicit phones and exact JIDs without interpreting LID digits as a phone', () => {
+  test('searches explicit phones and hides unidentifiable LIDs without treating their digits as phones', () => {
     insert(jid, null, '+60 (111) 111-111');
+    insert('60123456789@s.whatsapp.net', null, null);
     insert(lid, null, null);
     expect(read('+60111111111').items.map((item) => item.id)).toEqual([jid]);
-    expect(read(lid).items.map((item) => item.id)).toEqual([lid]);
+    expect(read('+60 1234-56789').items.map((item) => item.id)).toEqual([
+      '60123456789@s.whatsapp.net',
+    ]);
+    expect(read('123 456 789').items.map((item) => item.id)).toEqual([
+      '60123456789@s.whatsapp.net',
+    ]);
+    expect(read(lid).items).toEqual([]);
     expect(read('+90 111 111 111').items).toEqual([]);
     expect(read('90111111111').items).toEqual([]);
     database
@@ -189,11 +209,12 @@ describe('WhatsApp contacts from real read-only SQLite', () => {
       .run(lid, '90111111111', lid);
     expect(read('90111111111').items).toEqual([]);
     expect(read('+90 111 111 111').items).toEqual([]);
-    expect(read(lid).items.map((item) => item.id)).toEqual([lid]);
+    expect(read(lid).items).toEqual([]);
     database
       .prepare('UPDATE contacts SET system_name=? WHERE jid=?')
       .run('Person 90111111111', lid);
     expect(read('90111111111').items.map((item) => item.id)).toEqual([lid]);
+    expect(read().items.map((item) => item.id)).toEqual([jid, '60123456789@s.whatsapp.net', lid]);
   });
 
   test('binds the opaque cursor to account, owner, tenant, source and query', () => {

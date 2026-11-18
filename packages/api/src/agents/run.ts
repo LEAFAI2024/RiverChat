@@ -124,6 +124,7 @@ import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm
 import { createScheduledMCPRunPolicy } from '~/schedules/authorization/run';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
+import { PERSONAL_CONTACT_CARD_TOOL_NAME } from './personalContactTools';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
@@ -1788,28 +1789,33 @@ function anyAgentHasCodeEnv(agents: RunAgent[]): boolean {
 }
 
 /**
- * Whether a single agent's tool surface includes the `ask_user_question` tool, in any
- * of the three places a tool can live on a `RunAgent`: loaded instances (`tools`), the
+ * Whether a single agent's tool surface includes a tool that can raise an
+ * `ask_user_question` interrupt, in any of the three places a tool can live on a
+ * `RunAgent`: loaded instances (`tools`), the
  * schema-only registry (`toolRegistry`), or serialized definitions (`toolDefinitions`).
  * Checked against TOP-LEVEL agents only (not subagents — the tool is stripped from
  * child configs in `buildAgentInput`, since a child graph executing outside the parent
  * run's stream cannot pause the parent).
  *
  * Exported for AgentClient's pre-turn orphan-checkpoint prune gate: the prune must
- * fire whenever THIS turn may attach a checkpointer, which since the ask tool is no
- * longer coupled to `toolApproval.enabled` includes ask-capable runs.
+ * fire whenever THIS turn may attach a checkpointer, which since ask-capable tools
+ * are no longer coupled to `toolApproval.enabled` includes confirmation runs.
  */
 export function agentRequestsAskUserQuestion(agent: {
   tools?: unknown[];
   toolRegistry?: Map<string, unknown>;
   toolDefinitions?: Array<{ name: string }>;
 }): boolean {
+  const askCapableToolNames = new Set([
+    ASK_USER_QUESTION_TOOL_NAME,
+    PERSONAL_CONTACT_CARD_TOOL_NAME,
+  ]);
   return (
-    agent.tools?.some(
-      (tool) => (tool as { name?: string } | undefined)?.name === ASK_USER_QUESTION_TOOL_NAME,
+    agent.tools?.some((tool) =>
+      askCapableToolNames.has((tool as { name?: string } | undefined)?.name ?? ''),
     ) === true ||
-    agent.toolRegistry?.has(ASK_USER_QUESTION_TOOL_NAME) === true ||
-    agent.toolDefinitions?.some((def) => def.name === ASK_USER_QUESTION_TOOL_NAME) === true
+    [...askCapableToolNames].some((name) => agent.toolRegistry?.has(name) === true) ||
+    agent.toolDefinitions?.some((def) => askCapableToolNames.has(def.name)) === true
   );
 }
 
@@ -2556,8 +2562,9 @@ export async function createRun({
     }
 
     /**
-     * `ask_user_question` pauses via a LangGraph `interrupt()` raised from its own
-     * tool body, so it must execute IN-PROCESS inside the graph's ToolNode — the
+     * The built-in ask tool and the LEAF business-card tool pause via LangGraph
+     * `interrupt()` raised from their tool bodies, so they must execute IN-PROCESS
+     * inside the graph's ToolNode — the
      * event-dispatched path runs tool bodies in the host handler outside the Pregel
      * task frame, where `interrupt()` throws and becomes an error ToolMessage. The
      * tool therefore never rides the schema-only `toolDefinitions`/`toolRegistry`
@@ -2574,17 +2581,25 @@ export async function createRun({
     let tools = agent.tools;
     let graphTools: GenericTool[] | undefined;
     if (agentRequestsAskUserQuestion(agent)) {
-      tools = tools?.filter(
-        (tool) => (tool as { name?: string } | undefined)?.name !== ASK_USER_QUESTION_TOOL_NAME,
+      const askCapableToolNames = new Set([
+        ASK_USER_QUESTION_TOOL_NAME,
+        PERSONAL_CONTACT_CARD_TOOL_NAME,
+      ]);
+      const personalContactCardTool = tools?.find(
+        (tool) => (tool as { name?: string } | undefined)?.name === PERSONAL_CONTACT_CARD_TOOL_NAME,
       );
-      toolDefinitions = toolDefinitions.filter((def) => def.name !== ASK_USER_QUESTION_TOOL_NAME);
-      if (toolRegistry?.has(ASK_USER_QUESTION_TOOL_NAME)) {
+      tools = tools?.filter(
+        (tool) => !askCapableToolNames.has((tool as { name?: string } | undefined)?.name ?? ''),
+      );
+      toolDefinitions = toolDefinitions.filter((def) => !askCapableToolNames.has(def.name));
+      if ([...askCapableToolNames].some((name) => toolRegistry?.has(name) === true)) {
         toolRegistry = new Map(toolRegistry);
-        toolRegistry.delete(ASK_USER_QUESTION_TOOL_NAME);
+        for (const name of askCapableToolNames) toolRegistry.delete(name);
       }
       if (hitlCapable && !isSubagent && !askToolAdminDisabled) {
         graphTools = [
           createAskUserQuestionTool(toolInputValidationErrors) as unknown as GenericTool,
+          ...(personalContactCardTool ? [personalContactCardTool as GenericTool] : []),
         ];
       }
     }
@@ -2900,8 +2915,8 @@ export async function createRun({
     approvalWiring?.addMCPToolAliases(discoveredAliases, effectiveToolApprovalPolicy());
   };
   /**
-   * The `ask_user_question` tool pauses via LangGraph `interrupt()` from inside its own
-   * body, which needs only a durable checkpointer — NOT the tool-approval policy
+   * Ask-capable tools pause via LangGraph `interrupt()` from inside their bodies,
+   * which needs only a durable checkpointer — NOT the tool-approval policy
    * (`humanInTheLoop`/hooks stay off unless approval is separately enabled; verified
    * end-to-end in `api/.../agents/__tests__/askUserQuestion.e2e.spec.js`). Top-level
    * check only: subagent copies of the tool are stripped in `buildAgentInput`. Gated on
@@ -3072,6 +3087,7 @@ export async function createRun({
         Constants.EXECUTE_CODE,
         Constants.BASH_TOOL,
         ASK_USER_QUESTION_TOOL_NAME,
+        PERSONAL_CONTACT_CARD_TOOL_NAME,
         /**
          * Background-capable tools: eager execution could launch the detached
          * task with speculative/partial args before the final tool call, and a

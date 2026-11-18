@@ -86,6 +86,11 @@ projects:
 #     conversationMetadataFields: [conversationId, endpoint, model, modelLabel, spec]
 
 # File storage configuration
+# Retained original photos for Personal business-card contacts are capped at 15 MiB by default.
+# Lower this per-image ceiling when the deployment needs a smaller database/memory budget.
+# leafContacts:
+#   personalCardImageMaxBytes: 15728640
+
 # Single strategy for all file types (legacy format, still supported)
 # fileStrategy: "s3"
 # Maximum rows returned when GET /files receives an explicit `limit` query parameter.

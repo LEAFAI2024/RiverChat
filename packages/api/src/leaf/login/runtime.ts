@@ -18,12 +18,18 @@ import {
   ProjectServicesStore,
   LeafProjectDirectoryStore,
   LeafWorkCategoryCatalogStore,
+  LeafPersonalContactsStore,
   bindLeafGroupIds,
   createRcAccountStore,
   createRcConversationStore,
   createRcAssignmentWriter,
 } from '@librechat/data-schemas';
-import type { AuditLogMethods, SystemCapability, IRole } from '@librechat/data-schemas';
+import type {
+  AuditLogMethods,
+  SystemCapability,
+  IRole,
+  PersonalContactSourceImageData,
+} from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, RequestHandler, Response } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -40,6 +46,7 @@ import type { ActionGovernanceDependencies } from '../../actionGovernance/runtim
 import type { WhatsAppActionPhotoInput } from '../../actionGovernance/request';
 import type { PrivateEmailFirstTurnAdmissionScope } from '../email/admission';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
+import type { PersonalContactsPermission } from '../contacts/personal-http';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
 import type { WorkHandoffRuntimeDependencies } from '../handoff/runtime';
 import type { WorkspaceSessionResolver } from '../../workspace/session';
@@ -93,6 +100,11 @@ import {
   isLeafReportGenerationConfigured,
   isLeafReportSourceApiConfigured,
 } from '../mcp/report-generation';
+import {
+  PersonalContactsService,
+  createPersonalContactAssistantPort,
+  isInteractiveResumableAgentRequest,
+} from '../contacts/personal';
 import {
   reportGenerationCapabilityId,
   workOrderQueryCapabilityId,
@@ -155,6 +167,7 @@ import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
 import { createPrivateEmailReadOnlySession } from '../email/readOnlySession';
 import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
+import { createPersonalContactsRouter } from '../contacts/personal-http';
 import { installRequestCapabilityScope } from '../capabilities/request';
 import { whatsappActionPhotoFilename } from '../whatsapp/photoEvidence';
 import { createPrivateEmailProjectGrant } from '../email/projectAccess';
@@ -182,6 +195,7 @@ import { WorkOrderSearchService } from '../workorders/search';
 import { describeWorkOrderCapability } from '../work/catalog';
 import { createRcAdminWriteRouter } from '../rc/writeRouter';
 import { createSpecialConversationHandler } from './special';
+import { ContactProfileReader } from '../contacts/profiles';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import { withFreshCapability } from '../rc/freshCapability';
 import { createPrivateEmailSender } from '../email/sender';
@@ -378,6 +392,10 @@ export interface LeafRuntimeOptions
   };
   privateEmail?: LeafPrivateEmailHostOptions;
   emailSender?: PrivateEmailSenderDependencies;
+  resolvePersonalContactCardImage?: (
+    request: Request,
+    owner: AuthContext,
+  ) => Promise<PersonalContactSourceImageData | null>;
 }
 
 export function requiredLeafAccessSecret(env: Record<string, string | undefined>): string {
@@ -639,6 +657,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30000,
   });
+  const personalContacts = new PersonalContactsService(new LeafPersonalContactsStore(pool));
+  let personalContactsReady: Promise<void> | undefined;
+  const ensurePersonalContactsReady = () => {
+    if (!personalContactsReady) {
+      personalContactsReady = personalContacts.bootstrap().catch((error) => {
+        personalContactsReady = undefined;
+        throw error;
+      });
+    }
+    return personalContactsReady;
+  };
   const nextcloudProjectDirectory = new LeafProjectDirectoryStore(pool);
   const projectServices = new ProjectServicesStore(pool);
   const workCategoryCatalog = new LeafWorkCategoryCatalog(
@@ -2680,6 +2709,52 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         owner,
         sessionIdentity.verifiedName,
       );
+      if (isInteractiveResumableAgentRequest(req)) {
+        let active = true;
+        const retire = () => {
+          active = false;
+          req.removeListener('aborted', retire);
+          res.removeListener('close', retire);
+          res.removeListener('finish', retire);
+        };
+        req.once('aborted', retire);
+        res.once('close', retire);
+        res.once('finish', retire);
+        const nativeUserId = options.getNativeUserId(req);
+        const assistantPort = createPersonalContactAssistantPort({
+          service: personalContacts,
+          owner,
+          context: (client) => bridge.context(nativeUserId, sessionId, client),
+          authorizeWrite: async (currentOwner, client) => {
+            await authorizeFeature(PermissionTypes.LEAF_CONTACTS, Permissions.CREATE);
+            await bridge.authorizeWrite(currentOwner, client);
+          },
+          ensureReady: ensurePersonalContactsReady,
+          resolveSourceImage: () =>
+            options.resolvePersonalContactCardImage?.(req, owner) ?? Promise.resolve(null),
+          assertActive: () => {
+            if (!active || req.aborted || res.destroyed)
+              throw new FoundationError('SESSION_INVALID');
+          },
+        });
+        res.locals.leafPersonalContactToolPort = {
+          createContact: (
+            input: Parameters<typeof assistantPort.createContact>[0],
+            toolCallId: string,
+          ) => {
+            if (typeof toolCallId !== 'string' || toolCallId.length === 0)
+              throw new FoundationError('CONTACTS_PERSONAL_REQUEST_INVALID');
+            return assistantPort.createContact(
+              input,
+              createHash('sha256')
+                .update(_conversationId)
+                .update('\0')
+                .update(toolCallId)
+                .digest('hex'),
+            );
+          },
+        };
+      }
       if (!asksAboutWork) return true;
       if (!asksAboutTask) {
         await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
@@ -3091,6 +3166,47 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   );
   router.use(
     '/contacts',
+    createPersonalContactsRouter({
+      pool,
+      publicOrigin: publicOrigin.origin,
+      requireAuth,
+      service: personalContacts,
+      context: async (req, client) => {
+        await ready;
+        if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
+        const sessionId = getLeafRequestSessionId(req);
+        if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+        return bridge.context(options.getNativeUserId(req), sessionId, client);
+      },
+      authorize: async (req, owner, client, permission) => {
+        const sessionId = getLeafRequestSessionId(req);
+        if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+        const context = await bridge.context(options.getNativeUserId(req), sessionId, client);
+        if (
+          context.tenantId !== owner.tenantId ||
+          context.riverUserId !== owner.riverUserId ||
+          context.leafUserId !== owner.leafUserId ||
+          context.sessionId !== owner.sessionId
+        )
+          throw new FoundationError('SESSION_INVALID');
+        const actions: Record<PersonalContactsPermission, 'READ' | 'CREATE' | 'UPDATE' | 'DELETE'> =
+          {
+            read: 'READ',
+            create: 'CREATE',
+            update: 'UPDATE',
+            delete: 'DELETE',
+          };
+        await createLeafFeatureAuthorizer(req, featureDependencies)(
+          PermissionTypes.LEAF_CONTACTS,
+          actions[permission],
+        );
+        if (permission !== 'read') await bridge.authorizeWrite(context, client);
+      },
+      reportFailure: options.reportFailure,
+    }),
+  );
+  router.use(
+    '/contacts',
     createCommunityContactsRuntime({
       pool,
       ready,
@@ -3098,6 +3214,37 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       foundation,
       native: { ...options, requireAuth },
       publicOrigin: publicOrigin.origin,
+      createProfileReader(req, owner, groupId) {
+        if (!workMcpUrl) throw new FoundationError('COMMUNITY_MCP_NOT_CONFIGURED');
+        if (!options.env.AI_SOP_MCP_TOKEN?.trim())
+          throw new FoundationError('WIKI_MCP_TOKEN_NOT_CONFIGURED');
+        const wikiClient = new LeafRemoteClient(
+          workMcpUrl,
+          options.env.LEAF_SOP_MCP_URL || 'https://doc.leaf.com.my/api/ai/sop/mcp',
+          () => options.env.AI_SOP_MCP_TOKEN,
+          fetch,
+          () => options.env.AI_SOP_API_TOKEN,
+        );
+        const authorizeFeature = createLeafFeatureAuthorizer(req, featureDependencies);
+        return new ContactProfileReader(groupId, randomUUID(), async (name, input) => {
+          await ready;
+          const definition = remoteDefinitions.find((item) => item.name === name);
+          if (!definition?.wiki) throw new FoundationError('MCP_TOOL_NOT_ALLOWED');
+          const sessionId = getLeafRequestSessionId(req);
+          if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+          const current = await bridge.context(options.getNativeUserId(req), sessionId);
+          if (
+            current.tenantId !== owner.tenantId ||
+            current.riverUserId !== owner.riverUserId ||
+            current.leafUserId !== owner.leafUserId ||
+            current.sessionId !== owner.sessionId
+          )
+            throw new FoundationError('SESSION_INVALID');
+          await authorizeWikiRemoteTool(authorizeFeature, definition.remote);
+          await companyForms.authorizeGroup(current, groupId);
+          return wikiClient.call(name, input, current);
+        });
+      },
     }),
   );
   return {

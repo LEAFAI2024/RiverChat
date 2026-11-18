@@ -17,10 +17,11 @@ import type { ReactNode } from 'react';
 import type { WhatsAppContact } from '../../../../../packages/data-provider/src/contacts';
 import {
   contactHumanName,
+  contactPhoneLabel,
   useWhatsAppContacts,
   whatsappContactPath,
 } from '~/data-provider/Leaf/contacts';
-import { useWhatsAppAccounts, useWhatsAppSession } from '~/data-provider/Leaf/whatsapp';
+import { useWhatsAppAccounts } from '~/data-provider/Leaf/whatsapp';
 import { currentContext } from '~/data-provider/Leaf/context';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { useLeafContext } from '~/data-provider/Leaf/hooks';
@@ -28,6 +29,8 @@ import { useAuthContext } from '~/hooks/AuthContext';
 import { formatDisplayDateTime } from '~/utils/date';
 import CompanyContacts from './CompanyContacts';
 import useLocalize from '~/hooks/useLocalize';
+import RiverChatAssistants from './RiverChat';
+import PersonalContacts from './Personal';
 import Community from './Community';
 import Detail from './Detail';
 
@@ -74,7 +77,7 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
   const selected = items?.find((contact) => contact.id === selectedId);
   const title = (contact: WhatsAppContact) =>
     contactHumanName(contact).displayName ??
-    contact.phone ??
+    contactPhoneLabel(contact) ??
     localize('com_ui_contacts_name_unavailable');
   const searching =
     contacts.isSearchPending ||
@@ -154,9 +157,9 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
                   <UserRound aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
                   <span className="min-w-0 flex-1">
                     <span className="block break-words">{title(contact)}</span>
-                    {contact.displayName && contact.phone && (
+                    {contact.displayName && contactPhoneLabel(contact) && (
                       <span className="text-text-secondary block text-xs font-normal break-words">
-                        {contact.phone}
+                        {contactPhoneLabel(contact)}
                       </span>
                     )}
                     <span className="text-text-secondary block text-xs font-normal">
@@ -220,15 +223,17 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
 
 function AccountContacts({
   userId,
+  kind,
   renderHeader,
 }: {
   userId: string;
+  kind: 'personal' | 'company';
   renderHeader: (accountPicker?: ReactNode) => ReactNode;
 }) {
   const localize = useLocalize();
   const accounts = useWhatsAppAccounts(userId);
   const [chosenId, setChosenId] = useState<string>();
-  const available = accounts.data?.accounts ?? [];
+  const available = accounts.data?.accounts.filter((account) => account.kind === kind) ?? [];
   const assignedPrivateAccounts = available.filter(
     (account) =>
       account.kind === 'personal' &&
@@ -242,7 +247,7 @@ function AccountContacts({
     (available.length === 1 ? available[0].id : undefined);
   const selected =
     accounts.active && !accounts.isError
-      ? accounts.data?.accounts.find((account) => account.id === candidate)
+      ? available.find((account) => account.id === candidate)
       : undefined;
   const accountPicker = accounts.active && !accounts.isError && available.length > 0 && (
     <div className="ms-auto max-w-64 min-w-0 grow basis-40">
@@ -283,7 +288,7 @@ function AccountContacts({
             retry={() => void accounts.refetch()}
           />
         )}
-        {accounts.active && !accounts.isError && accounts.data?.accounts.length === 0 && (
+        {accounts.active && !accounts.isError && accounts.data && available.length === 0 && (
           <p role="status" className="text-text-secondary p-6">
             {localize('com_ui_contacts_no_account')}
           </p>
@@ -291,7 +296,7 @@ function AccountContacts({
         {accounts.active &&
           !accounts.isError &&
           accounts.data &&
-          accounts.data.accounts.length > 0 &&
+          available.length > 0 &&
           !selected && (
             <p role="status" className="text-text-secondary p-6">
               {localize('com_ui_contacts_select_account')}
@@ -381,8 +386,10 @@ function CommunityGroups({ userId }: { userId: string }) {
 function ContactsWorkspace({ userId }: { userId: string }) {
   const localize = useLocalize();
   const { setSidebarOpen } = useSidebarToggle();
-  const [scope, setScope] = useState<'personal' | 'community'>('personal');
-  const renderHeader = (accountPicker?: ReactNode) => (
+  const [scope, setScope] = useState<'personal' | 'riverchat' | 'community'>('personal');
+  const [personalSource, setPersonalSource] = useState<'saved' | 'whatsapp'>('saved');
+  const [riverChatSource, setRiverChatSource] = useState<'assistants' | 'whatsapp'>('assistants');
+  const renderHeader = (accountPicker?: ReactNode, sourcePicker?: ReactNode) => (
     <header className="border-border-light flex shrink-0 flex-wrap items-center gap-2 border-b p-3">
       <nav
         aria-label={localize('com_ui_contacts_scope')}
@@ -405,6 +412,13 @@ function ContactsWorkspace({ userId }: { userId: string }) {
           {localize('com_ui_contacts_personal')}
         </Button>
         <Button
+          variant={scope === 'riverchat' ? 'secondary' : 'outline'}
+          aria-pressed={scope === 'riverchat'}
+          onClick={() => setScope('riverchat')}
+        >
+          {localize('com_ui_contacts_riverchat')}
+        </Button>
+        <Button
           variant={scope === 'community' ? 'secondary' : 'outline'}
           aria-pressed={scope === 'community'}
           onClick={() => setScope('community')}
@@ -412,14 +426,81 @@ function ContactsWorkspace({ userId }: { userId: string }) {
           {localize('com_ui_contacts_community')}
         </Button>
       </nav>
+      {sourcePicker}
       {accountPicker}
     </header>
   );
+  const personalSourcePicker = (
+    <nav
+      aria-label={localize('com_ui_contacts_personal_sources')}
+      className="flex items-center gap-2"
+    >
+      <Button
+        variant={personalSource === 'saved' ? 'secondary' : 'outline'}
+        aria-pressed={personalSource === 'saved'}
+        onClick={() => setPersonalSource('saved')}
+      >
+        {localize('com_ui_contacts_personal_saved')}
+      </Button>
+      <Button
+        variant={personalSource === 'whatsapp' ? 'secondary' : 'outline'}
+        aria-pressed={personalSource === 'whatsapp'}
+        onClick={() => setPersonalSource('whatsapp')}
+      >
+        {localize('com_ui_contacts_source_whatsapp_personal')}
+      </Button>
+    </nav>
+  );
+  const riverChatSourcePicker = (
+    <nav
+      aria-label={localize('com_ui_contacts_riverchat_sources')}
+      className="flex items-center gap-2"
+    >
+      <Button
+        variant={riverChatSource === 'assistants' ? 'secondary' : 'outline'}
+        aria-pressed={riverChatSource === 'assistants'}
+        onClick={() => setRiverChatSource('assistants')}
+      >
+        {localize('com_ui_contacts_riverchat_assistants')}
+      </Button>
+      <Button
+        variant={riverChatSource === 'whatsapp' ? 'secondary' : 'outline'}
+        aria-pressed={riverChatSource === 'whatsapp'}
+        onClick={() => setRiverChatSource('whatsapp')}
+      >
+        {localize('com_ui_contacts_source_whatsapp_company')}
+      </Button>
+    </nav>
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {scope === 'personal' ? (
-        <AccountContacts userId={userId} renderHeader={renderHeader} />
-      ) : (
+      {scope === 'personal' && personalSource === 'saved' && (
+        <>
+          {renderHeader(undefined, personalSourcePicker)}
+          <PersonalContacts userId={userId} />
+        </>
+      )}
+      {scope === 'personal' && personalSource === 'whatsapp' && (
+        <AccountContacts
+          userId={userId}
+          kind="personal"
+          renderHeader={(accountPicker) => renderHeader(accountPicker, personalSourcePicker)}
+        />
+      )}
+      {scope === 'riverchat' && riverChatSource === 'assistants' && (
+        <>
+          {renderHeader(undefined, riverChatSourcePicker)}
+          <RiverChatAssistants />
+        </>
+      )}
+      {scope === 'riverchat' && riverChatSource === 'whatsapp' && (
+        <AccountContacts
+          userId={userId}
+          kind="company"
+          renderHeader={(accountPicker) => renderHeader(accountPicker, riverChatSourcePicker)}
+        />
+      )}
+      {scope === 'community' && (
         <>
           {renderHeader()}
           <CommunityGroups userId={userId} />
@@ -431,7 +512,6 @@ function ContactsWorkspace({ userId }: { userId: string }) {
 
 export default function ContactsPage() {
   const { user, isAuthenticated } = useAuthContext();
-  const { session } = useWhatsAppSession(user?.id ?? '');
   if (!isAuthenticated || user?.provider !== 'leaf') return <Navigate to="/c/new" replace />;
-  return <ContactsWorkspace key={`${user.id}:${session.generation}`} userId={user.id} />;
+  return <ContactsWorkspace key={user.id} userId={user.id} />;
 }

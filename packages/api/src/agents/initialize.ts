@@ -62,6 +62,7 @@ import type { LCAvailableTools, RequestScopedMCPConnectionStore } from '../mcp/t
 import type { WhatsAppCompanyLineReadPort } from '../leaf/whatsapp/assistant-tools';
 import type { ContentTraversalLimitError } from '../protection/adapters/nested';
 import type { SkillContentInput } from '../protection/adapters/submissions';
+import type { PersonalContactAssistantPort } from './personalContactTools';
 import type { LeafCapabilityHubPort } from '../leaf/capabilities/catalog';
 import type { WhatsAppActionPort } from '../leaf/whatsapp/action-tools';
 import type { RepositoryInstructionSource } from '../code/instructions';
@@ -86,6 +87,11 @@ import {
   unionPrimeAllowedTools,
   MAX_PRIMED_SKILLS_PER_TURN,
 } from './skills';
+import {
+  createPersonalContactAssistantTools,
+  PERSONAL_CONTACT_CARD_TOOL_NAME,
+  personalContactCardInstructions,
+} from './personalContactTools';
 import {
   resolveChatProjectFiles,
   resolveChatProjectPolicyFiles,
@@ -149,6 +155,7 @@ import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { hasConsumedActionApproval } from '../actionGovernance/approval';
+import { ASK_USER_QUESTION_TOOL_NAME } from './hitl/askUserQuestionTool';
 import { createPrivateEmailRiskAssessor } from '../leaf/email/sendRisk';
 import { getLeafFeatureAuthorizer } from '../leaf/features/permissions';
 import { createLeafCommunityTools } from '../leaf/work/community-tools';
@@ -2591,6 +2598,30 @@ export async function initializeAgent(
         agent,
         'For internal communication with another RiverChat Agent, identify the intended saved Agent from the instruction and use leaf_messenger_hub_send; never route Agent-to-Agent communication through WhatsApp, email, or a human-contact tool. If asked to contact multiple Agents, send one Hub message to each. If the requested Agent cannot be uniquely identified, ask the user rather than guessing or changing channels. Report only the send status returned by Messenger Hub; acceptance is not proof of receipt or task completion.',
       );
+    }
+    const includedTools = appConfig?.includedTools;
+    const askUserQuestionAllowed =
+      (includedTools == null ||
+        includedTools.length === 0 ||
+        includedTools.includes(ASK_USER_QUESTION_TOOL_NAME)) &&
+      appConfig?.filteredTools?.includes(ASK_USER_QUESTION_TOOL_NAME) !== true;
+    const personalContactCardAllowed =
+      askUserQuestionAllowed &&
+      (includedTools == null ||
+        includedTools.length === 0 ||
+        includedTools.includes(PERSONAL_CONTACT_CARD_TOOL_NAME)) &&
+      appConfig?.filteredTools?.includes(PERSONAL_CONTACT_CARD_TOOL_NAME) !== true;
+    const personalContactPort = res.locals?.leafPersonalContactToolPort;
+    if (
+      personalContactCardAllowed &&
+      personalContactPort != null &&
+      typeof personalContactPort === 'object' &&
+      typeof personalContactPort.createContact === 'function'
+    ) {
+      workTools.push(
+        ...createPersonalContactAssistantTools(personalContactPort as PersonalContactAssistantPort),
+      );
+      appendAdditionalInstructions(agent, personalContactCardInstructions);
     }
     if (typeof res.locals.leafCapabilityHubPort === 'function') {
       workTools.push(

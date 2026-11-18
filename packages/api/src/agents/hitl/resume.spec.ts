@@ -27,6 +27,7 @@ import {
   appendResolvedAskUserQuestion,
   findAskUserQuestionContentIndex,
 } from './resume';
+import { PERSONAL_CONTACT_CARD_TOOL_NAME } from '../personalContactTools';
 
 describe('mapToolApprovalResolutions', () => {
   test('maps each decision type to the SDK discriminated shape, keyed by tool_call_id', () => {
@@ -897,6 +898,37 @@ describe('attachAskUserQuestionArgs (pause-time stamp)', () => {
       question,
     );
     expect((next[1] as { tool_call: { args: string } }).tool_call.args).toBe('');
+  });
+
+  it('stamps and resumes a question raised inside a bound contact tool by exact tool-call ID', () => {
+    const request = {
+      questions: [{ id: 'save_role', question: 'Save this contact?' }],
+    };
+    const content: Array<{
+      type: string;
+      tool_call: { id: string; name: string; args: string; output?: string };
+    }> = [
+      {
+        type: 'tool_call',
+        tool_call: { id: 'contact-call-1', name: PERSONAL_CONTACT_CARD_TOOL_NAME, args: '' },
+      },
+    ];
+    const index = findAskUserQuestionContentIndex(content, 'contact-call-1', request);
+    expect(index).toBe(0);
+
+    const paused = attachAskUserQuestionArgs(content, request, 'contact-call-1');
+    expect(JSON.parse(paused[0].tool_call.args)).toEqual(request);
+
+    const answered = attachAskUserQuestionAnswers(paused, [
+      {
+        request,
+        output: JSON.stringify({ answers: { save_role: 'save:customer' } }),
+        toolCallId: 'contact-call-1',
+      },
+    ]);
+    expect(answered[0].tool_call.output).toBe(
+      JSON.stringify({ answers: { save_role: 'save:customer' } }),
+    );
   });
 
   it('stamps the complete batched request at pause time', () => {

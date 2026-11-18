@@ -1,12 +1,19 @@
 import { webcrypto } from 'node:crypto';
 import axios, { AxiosError } from 'axios';
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import type { CommunityContactsSnapshot } from '../../../../packages/data-provider/src/communitycontacts';
+import type {
+  CommunityContactsSnapshot,
+  ContactProfileDocument,
+} from '../../../../packages/data-provider/src/communitycontacts';
+import {
+  useCommunityContacts,
+  useCommunityContactProfile,
+  validateCommunityContactProfile,
+} from './communityContacts';
 import { beginLeafSession, lockActiveLeafSession } from './session';
-import { useCommunityContacts } from './communityContacts';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 let mockPermissions: Partial<Record<Permissions, boolean>>;
@@ -37,6 +44,19 @@ const snapshot: CommunityContactsSnapshot = {
       roles: [{ roleId: '2', name: 'Committee' }],
     },
   ],
+};
+const profile: ContactProfileDocument = {
+  reference: {
+    source: 'wiki',
+    scope: 'community',
+    groupId: '764',
+    leafUserId: '7',
+    path: 'User_Profile/user-7.md',
+    sourceReadAt: '2026-10-08T02:00:00.000Z',
+    sha1: 'a'.repeat(40),
+    byteLength: new TextEncoder().encode('# User Profile\nVerified fixture.').byteLength,
+  },
+  markdown: '# User Profile\nVerified fixture.',
 };
 const clients = new Set<QueryClient>();
 function setup() {
@@ -106,6 +126,42 @@ test('GET reads only the encoded local snapshot; only explicit sync POSTs an emp
   act(() => lockActiveLeafSession());
   expect(client.getQueryCache().findAll(['leaf-community-contacts'])).toHaveLength(0);
   expect(client.getMutationCache().getAll()).toHaveLength(0);
+});
+
+test('Wiki profile reads are on-demand, scoped to the exact Group and user, and cleared on session lock', async () => {
+  const get = jest.spyOn(axios, 'get').mockResolvedValue({ data: profile });
+  const { wrapper, client } = setup();
+  const { result, rerender } = renderHook(
+    ({ requested }: { requested: boolean }) =>
+      useCommunityContactProfile('user-A', '764', '7', requested),
+    { initialProps: { requested: false }, wrapper },
+  );
+  expect(get).not.toHaveBeenCalled();
+  rerender({ requested: true });
+  await waitFor(() => expect(result.current.data).toEqual(profile));
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(String(get.mock.calls[0][0])).toBe('/api/auth/leaf/contacts/groups/764/profiles/7');
+  expect(client.getQueryCache().findAll(['leaf-community-contact-profile'])).toHaveLength(1);
+  act(() => lockActiveLeafSession());
+  expect(result.current.data).toBeUndefined();
+  expect(client.getQueryCache().findAll(['leaf-community-contact-profile'])).toHaveLength(0);
+});
+
+test('profile response validation rejects a different Group, user, path, or byte receipt', () => {
+  expect(validateCommunityContactProfile(profile, '764', '7')).toEqual(profile);
+  expect(() => validateCommunityContactProfile(profile, '765', '7')).toThrow(
+    'WIKI_PROFILE_RESPONSE_INVALID',
+  );
+  expect(() => validateCommunityContactProfile(profile, '764', '8')).toThrow(
+    'WIKI_PROFILE_RESPONSE_INVALID',
+  );
+  expect(() =>
+    validateCommunityContactProfile(
+      { ...profile, reference: { ...profile.reference, byteLength: 1 } },
+      '764',
+      '7',
+    ),
+  ).toThrow('WIKI_PROFILE_RESPONSE_INVALID');
 });
 
 test('missing GET is an explicit 404 and never invokes remote sync; explicit sync can create the snapshot', async () => {

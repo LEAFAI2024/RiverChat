@@ -1,34 +1,45 @@
 import { StrictMode } from 'react';
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
 import i18next from 'i18next';
-import userEvent from '@testing-library/user-event';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { PermissionTypes, Permissions, roleDefaults, SystemRoles } from 'librechat-data-provider';
+import type { ContextType, ReactNode } from 'react';
 import type {
   ContactSourceLink,
   ContactInteractionsPage,
   WhatsAppContact,
 } from '../../../../../../packages/data-provider/src/contacts';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
-import { formatDisplayDateTime } from '~/utils/date';
 import translation from '~/locales/en/translation.json';
+import { formatDisplayDateTime } from '~/utils/date';
+import { AuthContext } from '~/hooks/AuthContext';
 import Detail from '../Detail';
 import Page from '../Page';
 
 jest.mock('~/utils', () => ({ cn: jest.requireActual('~/utils/cn').default }));
 jest.mock('../../../../../../packages/client/src/components/Field.css', () => ({}));
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('../../../../../../packages/client/src/components/Alert'),
-  ...jest.requireActual('../../../../../../packages/client/src/components/Button'),
-  ...jest.requireActual('../../../../../../packages/client/src/components/Input'),
-  ...jest.requireActual('../../../../../../packages/client/src/components/Label'),
-  ...jest.requireActual('../../../../../../packages/client/src/components/Select'),
-}));
-const mockAuth = { isAuthenticated: true, user: { id: 'user-A', provider: 'leaf' } };
-jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => mockAuth }));
+jest.mock('@librechat/client', () => {
+  const React = jest.requireActual('react');
+  return {
+    ...jest.requireActual('../../../../../../packages/client/src/components/Alert'),
+    ...jest.requireActual('../../../../../../packages/client/src/components/Button'),
+    ...jest.requireActual('../../../../../../packages/client/src/components/Input'),
+    ...jest.requireActual('../../../../../../packages/client/src/components/Label'),
+    ...jest.requireActual('../../../../../../packages/client/src/components/Select'),
+    ...jest.requireActual('../../../../../../packages/client/src/components/Textarea'),
+    Dialog: ({ open, children }: { open: boolean; children: ReactNode }) =>
+      open ? React.createElement('div', { role: 'dialog' }, children) : null,
+    DialogContent: ({ children }: { children: ReactNode }) =>
+      React.createElement('div', null, children),
+    DialogTitle: ({ children }: { children: ReactNode }) =>
+      React.createElement('h2', null, children),
+  };
+});
 jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
   default: () => ({ setSidebarOpen: jest.fn() }),
@@ -69,6 +80,49 @@ const page: ContactInteractionsPage = {
   ],
   nextCursor: 'second/page+1',
 };
+type TestAuthContext = NonNullable<ContextType<typeof AuthContext>>;
+function authContextValue(): TestAuthContext {
+  const userRole = roleDefaults[SystemRoles.USER];
+  return {
+    isAuthenticated: true,
+    user: {
+      id: 'user-A',
+      username: 'leaf-user',
+      email: 'leaf-user@example.test',
+      name: 'LEAF User',
+      avatar: '',
+      role: SystemRoles.USER,
+      provider: 'leaf',
+      createdAt: '2026-10-01T00:00:00.000Z',
+      updatedAt: '2026-10-01T00:00:00.000Z',
+    },
+    token: 'test-session-token',
+    isLoginPending: false,
+    isAuthReady: true,
+    completeAuthentication: jest.fn(),
+    error: undefined,
+    login: jest.fn(),
+    logout: jest.fn(),
+    setError: jest.fn(),
+    roles: {
+      [SystemRoles.USER]: {
+        ...userRole,
+        permissions: {
+          ...userRole.permissions,
+          [PermissionTypes.LEAF_CONTACTS]: {
+            ...userRole.permissions[PermissionTypes.LEAF_CONTACTS],
+            [Permissions.USE]: true,
+            [Permissions.READ]: true,
+          },
+        },
+      },
+    },
+    recoveryFailed: false,
+    retryRecovery: jest.fn(),
+    roleLoadFailed: false,
+    retryRoles: jest.fn(),
+  };
+}
 function deferred<T>() {
   let complete!: (value: T) => void;
   const promise = new Promise<T>((resolve) => {
@@ -92,28 +146,31 @@ function mount(usePage = false) {
   });
   clients.add(client);
   const tree = (value = contact) => (
-    <I18nextProvider i18n={i18n}>
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/contacts']}>
-          <StrictMode>
-            {usePage ? (
-              <Page />
-            ) : (
-              <Detail
-                userId="user-A"
-                contact={value}
-                title={value.displayName!}
-                back={jest.fn()}
-                openChat={jest.fn()}
-              />
-            )}
-          </StrictMode>
-          <Location />
-        </MemoryRouter>
-      </QueryClientProvider>
-    </I18nextProvider>
+    <AuthContext.Provider value={authContextValue()}>
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/contacts']}>
+            <StrictMode>
+              {usePage ? (
+                <Page />
+              ) : (
+                <Detail
+                  userId="user-A"
+                  contact={value}
+                  title={value.displayName!}
+                  back={jest.fn()}
+                  openChat={jest.fn()}
+                />
+              )}
+            </StrictMode>
+            <Location />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </I18nextProvider>
+    </AuthContext.Provider>
   );
   const view = render(tree());
+  if (usePage) fireEvent.click(screen.getByRole('button', { name: 'WhatsApp' }));
   return { client, ...view, changeContact: (value: WhatsAppContact) => view.rerender(tree(value)) };
 }
 function serve(data = page) {
@@ -126,6 +183,7 @@ function serve(data = page) {
           accounts: ['personal/a', 'second/b'].map((id) => ({
             id,
             label: id === 'personal/a' ? 'Personal account' : 'Second account',
+            kind: 'personal',
             revision: 1,
             settings: {
               mode: 'off',
@@ -179,7 +237,6 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   beginLeafSession('user-A');
-  mockAuth.isAuthenticated = true;
 });
 afterEach(() => {
   cleanup();
@@ -406,6 +463,7 @@ test('Page account switch removes detail and ignores its late history response',
           accounts: ['personal/a', 'second/b'].map((id) => ({
             id,
             label: id === 'personal/a' ? 'Personal account' : 'Second account',
+            kind: 'personal',
             revision: 1,
             settings: {
               mode: 'off',

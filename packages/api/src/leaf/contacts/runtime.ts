@@ -2,7 +2,9 @@ import { Router as createRouter } from 'express';
 import type { Request, Router } from 'express';
 import type { Pool } from 'pg';
 import type { LeafFoundation } from '../foundation/service';
+import type { AuthContext } from '../foundation/types';
 import type { LeafLoginBridge } from '../login/bridge';
+import type { ContactProfileReader } from './profiles';
 import type { LeafHttpOptions } from '../login/http';
 import { LeafCommunityReadClient } from '../work/community-tools';
 import { createResidentLookupRouter } from './resident-http';
@@ -26,6 +28,7 @@ export function createCommunityContactsRuntime(options: {
   foundation: LeafFoundation;
   native: CommunityContactsNative;
   publicOrigin: string;
+  createProfileReader?: (req: Request, owner: AuthContext, groupId: string) => ContactProfileReader;
 }): Router {
   const { bridge, foundation, native } = options;
   const endpoint = native.env.LEAF_WORK_MCP_URL;
@@ -84,6 +87,7 @@ export function createCommunityContactsRuntime(options: {
         if (!source) throw new FoundationError('COMMUNITY_MCP_NOT_CONFIGURED');
         return source.call('leaf_get_group_users', { groupId, limit: 200 });
       },
+      createProfileReader: options.createProfileReader,
       reportFailure: native.reportFailure,
     }),
   );
