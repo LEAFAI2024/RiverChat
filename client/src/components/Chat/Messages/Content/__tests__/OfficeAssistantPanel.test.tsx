@@ -972,9 +972,7 @@ it('lets the user check an unconfirmed save in the same panel', async () => {
   );
   expect(screen.getByText('Documents/Edited report.docx')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_check_status' }));
-  await waitFor(() =>
-    expect(screen.getByRole('status')).toHaveTextContent('com_ui_onlyoffice_recovered_copy'),
-  );
+  expect(await screen.findByText('com_ui_onlyoffice_recovered_copy')).toBeInTheDocument();
   expect(onSave).toHaveBeenCalledTimes(2);
 });
 
@@ -1138,6 +1136,7 @@ it('opens edit mode for a saved Word suggestion and verifies the reselected text
   ] as TMessage[];
   const props = {
     conversationId: 'saved-word-apply',
+    receiptScope: 'apply-receipt-test',
     fileName: 'report.docx',
     historyMessages,
     context: '',
@@ -1159,6 +1158,7 @@ it('opens edit mode for a saved Word suggestion and verifies the reselected text
   const apply = screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_apply' });
   fireEvent.click(apply);
   await screen.findByText('com_ui_onlyoffice_assistant_apply_failed');
+  expect(screen.getByText(/com_ui_onlyoffice_assistant_apply_record_failed/)).toBeInTheDocument();
   expect(onApply).not.toHaveBeenCalled();
   fireEvent.click(apply);
   await waitFor(() =>
@@ -1168,6 +1168,14 @@ it('opens edit mode for a saved Word suggestion and verifies the reselected text
       text: 'Simplified wording',
     }),
   );
+  const receipt = await screen.findByText(/com_ui_onlyoffice_assistant_apply_record_success/);
+  const timestamp = receipt.querySelector('time')?.dateTime;
+  expect(timestamp).toBeTruthy();
+  view.unmount();
+  render(<OfficeAssistantPanel {...props} applyReady={false} onOpenEditor={onOpenEditor} />);
+  expect(
+    screen.getByText(/com_ui_onlyoffice_assistant_apply_record_success/).querySelector('time'),
+  ).toHaveAttribute('datetime', timestamp);
 });
 
 it('restores Office chat history with a link to the original document', () => {

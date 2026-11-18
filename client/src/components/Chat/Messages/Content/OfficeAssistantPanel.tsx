@@ -30,6 +30,7 @@ type OfficeMessage = {
   applyContext?: string;
   originalWordSelection?: string;
   applyStatus?: 'applying' | 'applied' | 'failed';
+  applyReceipt?: ApplyReceipt;
   saveStatus?: 'saving' | 'saved' | 'recovered' | 'failed' | 'unconfirmed' | 'no-changes';
   documentLinkFailed?: boolean;
   documentName?: string;
@@ -39,6 +40,23 @@ type OfficeMessage = {
   acknowledging?: boolean;
   acknowledgeFailed?: boolean;
 };
+
+type ApplyReceipt = { status: 'applied' | 'failed'; at: string };
+
+function readApplyReceipt(key: string): ApplyReceipt | undefined {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (
+      (value?.status === 'applied' || value?.status === 'failed') &&
+      typeof value.at === 'string' &&
+      formatOfficeTimestamp(value.at)
+    ) {
+      return { status: value.status, at: value.at };
+    }
+  } catch {
+    return undefined;
+  }
+}
 
 type SavedOfficeRequest = {
   id: string;
@@ -147,6 +165,7 @@ interface OfficeAssistantPanelProps {
   recoveryAvailable?: boolean;
   recoveryError?: boolean;
   editorIdentity?: string;
+  receiptScope?: string;
 }
 
 export default function OfficeAssistantPanel({
@@ -169,9 +188,15 @@ export default function OfficeAssistantPanel({
   recoveryAvailable,
   recoveryError,
   editorIdentity,
+  receiptScope,
 }: OfficeAssistantPanelProps) {
   const localize = useLocalize();
   const panelStateKey = editorIdentity ?? `${conversationId}:${fileName}`;
+  const applyReceiptKey = useCallback(
+    (id: string) =>
+      receiptScope ? `office-apply:${JSON.stringify([receiptScope, conversationId, id])}` : '',
+    [receiptScope, conversationId],
+  );
   const [isOpen, setOpenState] = useState(
     () => officeAssistantPanelOpen.get(panelStateKey) ?? true,
   );
@@ -253,10 +278,11 @@ export default function OfficeAssistantPanel({
         text,
         createdAt: message.createdAt,
         originalWordSelection: request.message.originalWordSelection,
+        applyReceipt: readApplyReceipt(applyReceiptKey(message.messageId)),
       });
     }
     return [...savedMessages, ...messages];
-  }, [historyMessages, messages]);
+  }, [applyReceiptKey, historyMessages, messages]);
   const [status, setStatus] = useState<
     'idle' | 'sending' | 'waiting' | 'checking' | 'send-error' | 'send-timeout' | 'reply-timeout'
   >('idle');
@@ -547,10 +573,29 @@ export default function OfficeAssistantPanel({
   const applyResponse = useCallback(
     async (message: OfficeMessage) => {
       const updateStatus = (applyStatus: OfficeMessage['applyStatus']) => {
+        const receipt =
+          applyStatus === 'applied' || applyStatus === 'failed'
+            ? { status: applyStatus, at: new Date().toISOString() }
+            : undefined;
+        const key = applyReceiptKey(message.id);
+        if (key && receipt) {
+          try {
+            localStorage.setItem(key, JSON.stringify(receipt));
+          } catch {
+            // The current panel can still show the outcome when storage is unavailable.
+          }
+        }
         setMessages((current) =>
           current.some((item) => item.id === message.id)
-            ? current.map((item) => (item.id === message.id ? { ...item, applyStatus } : item))
-            : [...current, { ...message, applyStatus }],
+            ? current.map((item) =>
+                item.id === message.id
+                  ? { ...item, applyStatus, applyReceipt: receipt ?? item.applyReceipt }
+                  : item,
+              )
+            : [
+                ...current,
+                { ...message, applyStatus, applyReceipt: receipt ?? message.applyReceipt },
+              ],
         );
       };
       updateStatus('applying');
@@ -580,7 +625,7 @@ export default function OfficeAssistantPanel({
         updateStatus('failed');
       }
     },
-    [onApply, readSelection],
+    [applyReceiptKey, onApply, readSelection],
   );
 
   const saveResponse = useCallback(
@@ -783,6 +828,18 @@ export default function OfficeAssistantPanel({
               <time className="text-text-secondary mt-1 block text-xs" dateTime={message.createdAt}>
                 {formatOfficeTimestamp(message.createdAt)}
               </time>
+            )}
+            {message.applyReceipt && (
+              <p className="text-text-secondary mt-1 text-xs" role="status">
+                {localize(
+                  message.applyReceipt.status === 'applied'
+                    ? 'com_ui_onlyoffice_assistant_apply_record_success'
+                    : 'com_ui_onlyoffice_assistant_apply_record_failed',
+                )}{' '}
+                <time dateTime={message.applyReceipt.at}>
+                  {formatOfficeTimestamp(message.applyReceipt.at)}
+                </time>
+              </p>
             )}
             {message.role === 'user' && message.documentUrl && message.documentName && (
               <a

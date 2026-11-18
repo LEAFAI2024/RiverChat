@@ -458,6 +458,7 @@ function OnlyOfficeWorkspaceContent() {
                 recoveryAvailable={recoveryAvailable}
                 recoveryError={recoveryError}
                 editorIdentity={sourceIdentity}
+                receiptScope={chatKey}
                 submitOffice={(request: OfficeChatRequest) => view.submit(request)}
                 recoverOffice={view.recover}
                 onHostEventReady={handleHostEventReady}
@@ -485,6 +486,7 @@ function OnlyOfficeWorkspaceContent() {
             recoveryAvailable={recoveryAvailable}
             recoveryError={recoveryError}
             editorIdentity={sourceIdentity}
+            receiptScope={chatKey}
           />
         )}
       </section>
