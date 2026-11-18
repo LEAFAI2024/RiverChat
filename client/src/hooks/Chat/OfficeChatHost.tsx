@@ -182,6 +182,17 @@ function OfficeChatRuntime({
       onConfirmed: (response) => {
         pending.current = false;
         activeRequest.current = null;
+        queryClient.setQueryData<TMessage[]>(
+          [QueryKeys.messages, props.conversationId],
+          (current) => {
+            const messages = current ?? [];
+            const existingIndex = messages.findIndex(
+              (message) => message.messageId === response.messageId,
+            );
+            if (existingIndex < 0) return [...messages, response];
+            return messages.map((message, index) => (index === existingIndex ? response : message));
+          },
+        );
         void queryClient.invalidateQueries([QueryKeys.messages, props.conversationId]);
         props.onReply(requestId, response);
       },

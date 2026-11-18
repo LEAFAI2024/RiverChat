@@ -6,12 +6,22 @@ import type { ReactNode } from 'react';
 import { OfficeChatHost } from '../OfficeChatHost';
 
 const mockAsk = jest.fn();
+let mockPaneEvent: ((event: never) => void) | null = null;
 
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ isAuthenticated: true, user: { id: 'account-1' } }),
 }));
 jest.mock('../PaneProviders', () => ({
-  PaneProviders: ({ children }: { children: ReactNode }) => children,
+  PaneProviders: ({
+    children,
+    onEvent,
+  }: {
+    children: ReactNode;
+    onEvent: (event: never) => void;
+  }) => {
+    mockPaneEvent = onEvent;
+    return children;
+  },
 }));
 jest.mock('../usePaneRuntime', () => ({
   __esModule: true,
@@ -21,6 +31,7 @@ jest.mock('../usePaneRuntime', () => ({
 afterEach(() => {
   jest.restoreAllMocks();
   mockAsk.mockReset();
+  mockPaneEvent = null;
 });
 
 it('does not load messages when the server resolves another Staff Agent conversation', async () => {
@@ -191,4 +202,87 @@ it('recovers a completed response from the saved conversation after a missed str
   await waitFor(() => expect(recoveryResult).toBe('recovered'));
   await waitFor(() => expect(onReply).toHaveBeenCalledWith(requestId, responseMessage));
   expect(onAccepted).toHaveBeenCalledWith(requestId, requestId);
+  expect(client.getQueryData(['messages', 'expected'])).toEqual([userMessage, responseMessage]);
+});
+
+it('stores a confirmed assistant response in the message cache for panel remounts', async () => {
+  const requestId = '12345678-1234-1234-1234-123456789abc';
+  const userMessage = {
+    messageId: requestId,
+    conversationId: 'expected',
+    isCreatedByUser: true,
+  };
+  const responseMessage = {
+    messageId: 'response-2',
+    conversationId: 'expected',
+    parentMessageId: requestId,
+    isCreatedByUser: false,
+    text: 'Confirmed reply',
+  };
+  jest
+    .spyOn(dataService, 'resolveLeafSpecialConversation')
+    .mockResolvedValue({ conversationId: 'expected' } as never);
+  jest
+    .spyOn(dataService, 'getConversationById')
+    .mockResolvedValue({ conversationId: 'expected', agent_id: 'staff-agent-1' } as never);
+  jest.spyOn(dataService, 'getMessagesByConvoId').mockResolvedValue([userMessage] as never);
+  jest
+    .spyOn(dataService, 'getMessageById')
+    .mockImplementation(async (_conversationId, messageId) => {
+      if (messageId === requestId) return [userMessage] as never;
+      return [responseMessage] as never;
+    });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { getByTestId, getByText } = render(
+    <RecoilRoot>
+      <QueryClientProvider client={client}>
+        <OfficeChatHost
+          accountId="account-1"
+          groupId="764"
+          agentId="staff-agent-1"
+          conversationId="expected"
+          isCurrent={() => true}
+          onAccepted={jest.fn()}
+          onReply={jest.fn()}
+          onFailure={jest.fn()}
+        >
+          {(view) => (
+            <>
+              <div>{view.status}</div>
+              <button
+                data-testid="send"
+                onClick={() =>
+                  view.submit({
+                    requestId,
+                    prompt: 'Summarize',
+                    fileName: 'report.docx',
+                    context: '',
+                  })
+                }
+              />
+            </>
+          )}
+        </OfficeChatHost>
+      </QueryClientProvider>
+    </RecoilRoot>,
+  );
+  await waitFor(() => expect(getByText('ready')).toBeInTheDocument());
+  fireEvent.click(getByTestId('send'));
+  if (!mockPaneEvent) throw new Error('Expected the Office chat event handler');
+  mockPaneEvent({
+    type: 'created',
+    data: { message: userMessage },
+  } as never);
+  mockPaneEvent({
+    type: 'final',
+    data: {
+      conversation: { conversationId: 'expected' },
+      responseMessage,
+      terminalStatus: 'complete',
+    },
+  } as never);
+
+  await waitFor(() => {
+    expect(client.getQueryData(['messages', 'expected'])).toEqual([userMessage, responseMessage]);
+  });
 });

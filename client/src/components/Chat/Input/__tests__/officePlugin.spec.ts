@@ -6,6 +6,21 @@ const pluginSource = readFileSync(
   path.resolve(__dirname, '../../../../../public/assets/onlyoffice/riverchat/plugin.js'),
   'utf8',
 );
+const pluginConfig = JSON.parse(
+  readFileSync(
+    path.resolve(__dirname, '../../../../../public/assets/onlyoffice/riverchat/config.json'),
+    'utf8',
+  ),
+) as { version: string; variations: Array<{ url: string }> };
+const pluginHtml = readFileSync(
+  path.resolve(__dirname, '../../../../../public/assets/onlyoffice/riverchat/index.html'),
+  'utf8',
+);
+
+it('bumps both ONLYOFFICE plugin asset URLs when the plugin version changes', () => {
+  expect(pluginConfig.variations[0]?.url).toBe(`index.html?v=${pluginConfig.version}`);
+  expect(pluginHtml).toContain(`plugin.js?v=${pluginConfig.version}`);
+});
 
 function createPlugin(
   selection: string,

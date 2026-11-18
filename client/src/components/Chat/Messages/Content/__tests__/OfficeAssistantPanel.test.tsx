@@ -1142,3 +1142,45 @@ it('restores Office chat history with a link to the original document', () => {
     savedDocumentUrl,
   );
 });
+
+it('keeps a saved agent reply when its message id extends the local request id', () => {
+  const documentUrl = `${window.location.origin}/office-preview?path=Checklist.docx`;
+  const submitOffice = jest.fn().mockReturnValue(true);
+  const props = {
+    conversationId: 'conversation-nested-reply',
+    fileName: 'Checklist.docx',
+    context: '',
+    connected: true,
+    target: null,
+    applyReady: false,
+    onApply: jest.fn(),
+    submitOffice,
+  };
+  const view = render(<OfficeAssistantPanel {...props} />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_onlyoffice_assistant_input' }), {
+    target: { value: 'Explain this document' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_submit' }));
+
+  view.rerender(
+    <OfficeAssistantPanel
+      {...props}
+      historyMessages={[
+        {
+          messageId: 'request-1__0',
+          isCreatedByUser: true,
+          text: `Explain this document\n\n[File: Checklist.docx]\n\n📄 [Checklist.docx](${documentUrl})`,
+        } as TMessage,
+        {
+          messageId: 'request-1__0__0',
+          parentMessageId: 'request-1__0',
+          isCreatedByUser: false,
+          text: 'The saved reply is still available.',
+          createdAt: '2026-11-18T08:00:00.000Z',
+        } as TMessage,
+      ]}
+    />,
+  );
+
+  expect(screen.getByText('The saved reply is still available.')).toBeInTheDocument();
+});

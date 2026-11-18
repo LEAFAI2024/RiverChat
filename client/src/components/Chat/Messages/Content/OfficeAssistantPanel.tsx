@@ -189,14 +189,16 @@ export default function OfficeAssistantPanel({
     const officeRequestIds = new Set(savedRequests.flatMap((request) => [...request.requestIds]));
     const savedMessages: OfficeMessage[] = [];
     for (const message of historyMessages) {
-      if (!message.messageId || localIdsInclude(message.messageId)) continue;
+      if (!message.messageId) continue;
       if (message.isCreatedByUser === true) {
+        if (localIdsInclude(message.messageId)) continue;
         const request = savedRequests.find((item) => item.id === message.messageId);
         if (request) savedMessages.push(request.message);
         continue;
       }
       if (
         message.isCreatedByUser !== false ||
+        localIds.has(message.messageId) ||
         !message.parentMessageId ||
         (!officeRequestIds.has(message.parentMessageId) &&
           !officeRequestIds.has(message.parentMessageId.split(Constants.COMMON_DIVIDER)[0])) ||
