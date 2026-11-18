@@ -205,6 +205,33 @@ describe('hydrated native composer persistence with real AES cache and session r
     await cache.unlock(id, id === 'A' ? keyA : keyB);
   }
 
+  test('hydrates and retains more than 1000 cloud drafts through offline recovery', async () => {
+    await login();
+    const records: LeafComposerRecord[] = Array.from({ length: 1001 }, (_, index) => ({
+      room: target.room,
+      slot: { kind: 'conversation', id: crypto.randomUUID() },
+      revision: 1,
+      state: { ...state, text: `Synthetic draft ${index}` },
+    }));
+    const fixture = serverFixture();
+    fixture.transport.list = jest.fn(async () => records);
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    expect(controller.read(controller.capture(records[1000]))).toEqual(records[1000].state);
+    const retained = await cache.read<{ records: LeafComposerRecord[] }>('A', 'composer-v1');
+    expect(retained?.records).toHaveLength(1001);
+    controller.lock();
+
+    fixture.transport.list = jest.fn(async () => {
+      throw new AxiosError('offline');
+    });
+    const recovered = new LeafComposerController(cache, fixture.transport);
+    await recovered.initialize(context('A'));
+    expect(recovered.read(recovered.capture(records[0]))).toEqual(records[0].state);
+    expect(recovered.read(recovered.capture(records[1000]))).toEqual(records[1000].state);
+    recovered.lock();
+  });
+
   test('retains the observed durable version across an authenticated same-account key refresh', async () => {
     await login();
     const initial = { version: 1, records: [], operations: [] };
@@ -1095,6 +1122,19 @@ describe('hydrated native composer persistence with real AES cache and session r
     ).toEqual([]);
     await controller.write(lease, { ...state, text: 'Synthetic next edit' });
     expect(fixture.save.mock.calls[1][0].expectedRevision).toBe(3);
+  });
+
+  test('recovers a conflict when the cloud has more than 1000 drafts', async () => {
+    const { controller, fixture, operation, cloud } = await conflictingSave();
+    const extra: LeafComposerRecord[] = Array.from({ length: 1000 }, () => ({
+      ...cloud,
+      slot: { kind: 'conversation', id: crypto.randomUUID() },
+    }));
+    fixture.transport.list = jest.fn(async () => [cloud, ...extra]);
+    await expect(
+      controller.recoverConflict(operation.input.operationId, 'cloud'),
+    ).resolves.toBeUndefined();
+    expect(controller.read(controller.capture(target))).toEqual(cloud.state);
   });
 
   test('an explicit cloud choice retains all original pending data and survives reinitialization without cloud writes', async () => {

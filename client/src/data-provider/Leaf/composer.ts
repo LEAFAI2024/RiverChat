@@ -215,7 +215,7 @@ const isRevisionConflict = (error: unknown): error is Error =>
 const envelopeSchema = z
   .object({
     version: z.literal(1),
-    records: z.array(composerRecordSchema).max(1000),
+    records: z.array(composerRecordSchema),
     operations: z.array(operationSchema).max(1000),
     recoveries: z.array(recoverySchema).max(1000).optional(),
     revisionConflicts: z.array(z.string().uuid()).max(1000).optional(),
@@ -581,7 +581,7 @@ export class LeafComposerController {
         failureStage = 'cloud-fetch';
         const response = await this.transport.list();
         failureStage = 'cloud-validation';
-        cloud = z.array(composerRecordSchema).max(1000).parse(response);
+        cloud = z.array(composerRecordSchema).parse(response);
         failureStage = 'session-check';
         this.assertLifetime(lifetime);
       } catch (error) {
@@ -928,10 +928,7 @@ export class LeafComposerController {
       const conflict = this.conflicts.find((entry) => entry.id === id);
       if (!conflict) throw new Error('LEAF_COMPOSER_CONFLICT_MISSING');
       for (const target of conflict.targets) this.authorize(target);
-      const cloud = z
-        .array(composerRecordSchema)
-        .max(1000)
-        .parse(await this.transport.list());
+      const cloud = z.array(composerRecordSchema).parse(await this.transport.list());
       this.assertLifetime(lifetime);
       for (const target of conflict.targets) this.authorize(target);
       const keys = new Set(conflict.targets.map(composerTargetKey));
