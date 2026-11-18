@@ -1255,7 +1255,8 @@ export function getResumeUserSubmittedMessageFieldPaths(
   const payload = pendingAction?.payload;
   const hasAskAnswer =
     typeof body?.answer === 'string' ||
-    (Array.isArray(payload?.questions) &&
+    (payload?.type === 'ask_user_question' &&
+      Array.isArray(payload.questions) &&
       body?.answers != null &&
       typeof body.answers === 'object' &&
       !Array.isArray(body.answers));
