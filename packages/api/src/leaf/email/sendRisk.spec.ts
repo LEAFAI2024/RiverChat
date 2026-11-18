@@ -20,7 +20,6 @@ const content = parsePrivateEmailSendContent({
   attachments: [],
 });
 const assessment = {
-  quotation: 'no',
   factors: {
     risk: 0,
     urgency: 0,
@@ -60,7 +59,7 @@ it('passes content as untrusted data without credentials or internal identity to
 it.each([
   { content: '```json\n{}\n```' },
   { content: '{}' },
-  { content: JSON.stringify({ ...assessment, quotation: 'safe' }) },
+  { content: JSON.stringify({ ...assessment, factors: { ...assessment.factors, risk: 'low' } }) },
   { content: JSON.stringify({ ...assessment, factors: { ...assessment.factors, risk: -1 } }) },
   { content: JSON.stringify({ ...assessment, approved: true }) },
   { content: [{ type: 'image', text: JSON.stringify(assessment) }] },
@@ -88,16 +87,16 @@ it('propagates classifier outage and cancellation instead of authorizing a send'
 });
 
 it.each(['Quotation for maintenance', '維修報價單', '维修报价单', 'Sebutharga: sebut harga'])(
-  'does not let a classifier downgrade explicit quotation content: %s',
+  'does not use quotation keywords as a separate CRS gate: %s',
   async (subject) => {
     const invoke = jest.fn().mockResolvedValue({ content: JSON.stringify(assessment) });
     await expect(
       createPrivateEmailRiskAssessor({ invoke })({ ...content, subject }),
-    ).resolves.toMatchObject({ quotation: 'yes' });
+    ).resolves.toEqual(assessment);
   },
 );
 
-it('requires review when uninspected attachment content could change the risk', async () => {
+it('does not add a separate hold for attachment metadata', async () => {
   const invoke = jest.fn().mockResolvedValue({ content: JSON.stringify(assessment) });
   await expect(
     createPrivateEmailRiskAssessor({ invoke })({
@@ -113,5 +112,5 @@ it('requires review when uninspected attachment content could change the risk', 
         },
       ],
     }),
-  ).resolves.toMatchObject({ quotation: 'unknown' });
+  ).resolves.toEqual(assessment);
 });

@@ -3,10 +3,8 @@ import { createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { tenantStorage, createPrivateEmailSendJournal } from '@librechat/data-schemas';
 import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
-import type { ActionPolicy } from 'librechat-data-provider';
 import type { createPrivateEmailDraftSource } from './draftSource';
 import type { createPrivateEmailSendProvider } from './sendHost';
-import { digestActionApprovalArguments } from '../../actionGovernance/approval';
 import { createManualDraftHost } from './draftManualHost';
 import { buildPrivateDraftMime } from './draftMime';
 
@@ -30,29 +28,6 @@ const mime = buildPrivateDraftMime({
   ],
 });
 const revision = createHash('sha256').update(mime).digest('hex');
-const policy: ActionPolicy = {
-  scopeType: 'project',
-  scopeId: 'project',
-  automaticExecutionEnabled: true,
-  humanReviewThreshold: 16,
-  financialWeight: 3,
-  factorWeights: {
-    risk: 1,
-    urgency: 1,
-    importance: 1,
-    sensitivity: 1,
-    exposure: 1,
-    contact: 1,
-    delayImpact: 1,
-    legalReputation: 1,
-  },
-  amountPoints: { A0: 0, A1: 2, A2: 4 },
-  mandatoryApproval: false,
-  mandatoryReporting: true,
-  version: 1,
-  updatedBy: 'admin',
-  updatedAt: '2026-11-08T00:00:00.000Z',
-};
 let mongo: MongoMemoryServer;
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
@@ -63,7 +38,7 @@ afterAll(async () => {
   await mongo.stop();
 });
 
-test('binds a human review to the real journal and checks it again at grant redemption', async () => {
+test('binds a manual user send to the real journal and checks it again at grant redemption', async () => {
   const sentCopy = { folder: 'Sent', uid: '7', uidValidity: '8' };
   const journal = {
     ...createPrivateEmailSendJournal(mongoose.connection),
@@ -76,7 +51,6 @@ test('binds a human review to the real journal and checks it again at grant rede
   const source = {
     revalidate: jest.fn().mockResolvedValue({ ok: true, mime, revision }),
   } as unknown as ReturnType<typeof createPrivateEmailDraftSource>;
-  let currentPolicies = [policy];
   let capturedReservation: PrivateEmailSendReservation | undefined;
   let capturedIntent: string | null = null;
   const provider = jest.fn(
@@ -99,16 +73,6 @@ test('binds a human review to the real journal and checks it again at grant rede
     journal,
     runAsOwner,
     authorize: async (candidate) => candidate.userId === scope.userId,
-    resolveGroup: async () => 'project',
-    readPolicies: async () => currentPolicies,
-    assess: async () => ({
-      decision: 'requires_approval',
-      quotation: 'yes',
-      policyVersion: 1,
-      policyGroupId: 'project',
-      policyDigest: digestActionApprovalArguments(policy),
-      report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 9, threshold: 16 },
-    }),
     connectionFor: async () => ({
       emailAddress: 'owner@example.test',
       authMode: 'password',
@@ -158,8 +122,7 @@ test('binds a human review to the real journal and checks it again at grant rede
   expect(capturedReservation).toBeDefined();
   expect(capturedIntent).toBeTruthy();
   if (!capturedReservation || !capturedIntent) throw new Error('Missing dispatch evidence');
-  currentPolicies = [];
-  expect(await host.authorizeGrant(capturedReservation, capturedIntent)).toBe(false);
+  expect(await host.authorizeGrant(capturedReservation, capturedIntent)).toBe(true);
   expect(
     await host.authorizeGrant({ ...capturedReservation, userId: 'other' }, capturedIntent),
   ).toBe(false);

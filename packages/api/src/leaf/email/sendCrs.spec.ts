@@ -10,25 +10,6 @@ import { parsePrivateEmailSendContent } from './sendApproval';
 import { createPrivateEmailRiskAssessor } from './sendRisk';
 import * as crs from '../../actionGovernance/crs';
 
-it('requires user review in manual mode while preserving the real CRS score and policy result', () => {
-  const evaluated = {
-    decision: 'auto_execute' as const,
-    quotation: 'no' as const,
-    report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 3, threshold: 16 },
-    policyGroupId: 'group',
-    policyVersion: 1,
-    policyDigest: 'a'.repeat(64),
-  };
-  expect(applyPrivateEmailReviewMode(evaluated, 'risk_policy')).toEqual(evaluated);
-  expect(applyPrivateEmailReviewMode(evaluated, 'manual_review')).toEqual({
-    ...evaluated,
-    decision: 'requires_approval',
-    report: { ...evaluated.report, reasonCode: 'CRS_USER_APPROVAL_REQUIRED' },
-  });
-  const blocked = { ...evaluated, decision: 'blocked' as const };
-  expect(applyPrivateEmailReviewMode(blocked, 'manual_review')).toEqual(blocked);
-});
-
 const content = parsePrivateEmailSendContent({
   tenantId: 'tenant',
   userId: 'owner',
@@ -70,6 +51,15 @@ const policy: ActionPolicy = {
   updatedBy: 'admin',
   updatedAt: '2026-11-08T00:00:00.000Z',
 };
+const scoreDigest = (value: ActionPolicy) =>
+  digestActionApprovalArguments({
+    scopeType: value.scopeType,
+    scopeId: value.scopeId,
+    humanReviewThreshold: value.humanReviewThreshold,
+    financialWeight: value.financialWeight,
+    factorWeights: value.factorWeights,
+    amountPoints: value.amountPoints,
+  });
 const factors = {
   risk: 0,
   urgency: 0,
@@ -82,25 +72,31 @@ const factors = {
   delayImpact: 0,
   legalReputation: 0,
 };
-function setup(quotation: 'yes' | 'no' | 'unknown') {
-  const resolveProjectGroup = jest.fn().mockResolvedValue('764');
-  const readPolicies = jest.fn().mockResolvedValue([policy]);
-  const assessContent = jest.fn().mockResolvedValue({ factors, quotation });
-  return {
-    resolveProjectGroup,
-    readPolicies,
-    assessContent,
-    assess: createPrivateEmailCrsAssessor({ resolveProjectGroup, readPolicies, assessContent }),
+
+it('lets an explicit mailbox review preference add review without changing the CRS score', () => {
+  const evaluated = {
+    decision: 'auto_execute' as const,
+    report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 3, threshold: 16 },
+    policyGroupId: 'group',
+    policyVersion: 1,
+    policyDigest: 'a'.repeat(64),
   };
-}
+  expect(applyPrivateEmailReviewMode(evaluated, 'risk_policy')).toEqual(evaluated);
+  expect(applyPrivateEmailReviewMode(evaluated, 'manual_review')).toEqual({
+    ...evaluated,
+    decision: 'requires_approval',
+    report: { ...evaluated.report, reasonCode: 'CRS_USER_APPROVAL_REQUIRED' },
+  });
+  expect(
+    applyPrivateEmailReviewMode({ ...evaluated, decision: 'unscorable' }, 'manual_review'),
+  ).toMatchObject({ decision: 'unscorable' });
+});
 
 it.each([
-  { risk: 0, quotation: 'no', email: 'auto_execute', whatsapp: 'auto_execute' },
-  { risk: 16, quotation: 'no', email: 'auto_execute', whatsapp: 'auto_execute' },
-  { risk: 17, quotation: 'no', email: 'requires_approval', whatsapp: 'requires_approval' },
-  { risk: 0, quotation: 'yes', email: 'auto_execute', whatsapp: 'auto_execute' },
-  { risk: 17, quotation: 'yes', email: 'requires_approval', whatsapp: 'requires_approval' },
-] as const)('applies the same Project CRS policy in both channels: %j', async (scenario) => {
+  { risk: 0, decision: 'auto_execute', whatsapp: 'planned' },
+  { risk: 16, decision: 'auto_execute', whatsapp: 'planned' },
+  { risk: 17, decision: 'requires_approval', whatsapp: 'awaiting_approval' },
+] as const)('applies the same CRS threshold in Email and WhatsApp: %j', async (scenario) => {
   const scope = { scopeType: 'project' as const, scopeId: policy.scopeId };
   const readPolicy = jest.fn(async (tenantId: string, groupId: string) =>
     tenantId === content.tenantId && groupId === scope.scopeId ? [policy] : [],
@@ -109,7 +105,7 @@ it.each([
   const assessEmail = createPrivateEmailCrsAssessor({
     resolveProjectGroup: async () => scope.scopeId,
     readPolicies: readPolicy,
-    assessContent: async () => ({ factors: riskFactors, quotation: scenario.quotation }),
+    assessContent: async () => ({ factors: riskFactors }),
   });
   const source = {
     tenantId: content.tenantId,
@@ -159,123 +155,102 @@ it.each([
       },
     );
     expect(assess).toHaveBeenCalledTimes(2);
-    expect(readPolicy.mock.calls).toEqual(
-      Array.from({ length: 3 }, () => [content.tenantId, scope.scopeId]),
+    expect(email.decision).toBe(scenario.decision);
+    expect(whatsapp.assessment?.decision).toBe(
+      scenario.whatsapp === 'planned' ? 'auto_execute' : 'requires_approval',
     );
-    expect(email.decision).toBe(scenario.email);
-    expect(whatsapp.assessment?.decision).toBe(scenario.whatsapp);
     for (const call of assess.mock.results)
       expect(call.value).toMatchObject({ score: scenario.risk, threshold: 16 });
-    expect(whatsapp.event.status).toBe(
-      scenario.whatsapp === 'requires_approval' ? 'awaiting_approval' : 'planned',
-    );
+    expect(whatsapp.event.status).toBe(scenario.whatsapp);
   } finally {
     assess.mockRestore();
   }
 });
 
-it('uses the real Project CRS policy for an assessed low-risk message', async () => {
-  const f = setup('no');
-  await expect(f.assess(content)).resolves.toEqual({
+it('scores email content with CRS only and binds only the CRS scoring configuration', async () => {
+  const assessor = createPrivateEmailCrsAssessor({
+    resolveProjectGroup: async () => '764',
+    readPolicies: async () => [policy],
+    assessContent: async () => ({ factors }),
+  });
+  await expect(assessor(content)).resolves.toEqual({
     decision: 'auto_execute',
     report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 0, threshold: 16 },
-    quotation: 'no',
     policyVersion: 3,
     policyGroupId: '764',
-    policyDigest: digestActionApprovalArguments(policy),
+    policyDigest: scoreDigest(policy),
   });
-  expect(f.readPolicies).toHaveBeenCalledWith('tenant', '764');
-  expect(f.resolveProjectGroup).toHaveBeenCalledTimes(2);
+  expect(
+    matchesPrivateEmailCrsPolicy(
+      { policyVersion: 3, policyGroupId: '764', policyDigest: scoreDigest(policy) },
+      '764',
+      [{ ...policy, mandatoryApproval: true, automaticExecutionEnabled: false, version: 4 }],
+    ),
+  ).toBe(true);
+  expect(
+    matchesPrivateEmailCrsPolicy(
+      { policyVersion: 3, policyGroupId: '764', policyDigest: scoreDigest(policy) },
+      '764',
+      [{ ...policy, humanReviewThreshold: 15 }],
+    ),
+  ).toBe(false);
 });
 
-it('requires review when the quotation classifier is uncertain', async () => {
-  await expect(setup('unknown').assess(content)).resolves.toEqual({
-    decision: 'requires_approval',
-    report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 0, threshold: 16 },
-    quotation: 'unknown',
-    policyVersion: 3,
-    policyGroupId: '764',
-    policyDigest: digestActionApprovalArguments(policy),
-  });
-});
-
-it('records a verified missing policy without classifying content or inventing a score', async () => {
-  const missing = setup('no');
-  missing.readPolicies.mockResolvedValue([]);
-  const result = await missing.assess(content);
-  expect(result).toEqual({
+it('holds when the CRS policy or score is unavailable instead of inventing a low score', async () => {
+  const resolveProjectGroup = jest.fn().mockResolvedValue('764');
+  const readPolicies = jest.fn().mockResolvedValue([policy]);
+  const assessContent = jest.fn().mockRejectedValue(new Error('Synthetic scorer unavailable'));
+  const assessor = createPrivateEmailCrsAssessor({ resolveProjectGroup, readPolicies, assessContent });
+  await expect(assessor(content)).resolves.toMatchObject({
     decision: 'unscorable',
-    report: { reasonCode: 'CRS_POLICY_REQUIRED', score: undefined, threshold: undefined },
-    quotation: 'unknown',
+    report: { reasonCode: 'CRS_SCORE_REQUIRED' },
+    policyGroupId: '764',
+    policyVersion: 3,
+  });
+  const missing = createPrivateEmailCrsAssessor({
+    resolveProjectGroup,
+    readPolicies: async () => [],
+    assessContent: jest.fn(),
+  });
+  await expect(missing(content)).resolves.toMatchObject({
+    decision: 'unscorable',
+    report: { reasonCode: 'CRS_POLICY_REQUIRED' },
     policyGroupId: '764',
     policyVersion: null,
     policyDigest: null,
   });
-  expect(missing.assessContent).not.toHaveBeenCalled();
-  expect(matchesPrivateEmailCrsPolicy(result, '764', [])).toBe(true);
-  expect(matchesPrivateEmailCrsPolicy(result, '764', [policy])).toBe(false);
-  expect(matchesPrivateEmailCrsPolicy(result, '765', [])).toBe(false);
 });
 
-it('requires human review when the classifier cannot score, while retaining the current policy binding', async () => {
-  const fixture = setup('no');
-  fixture.assessContent.mockRejectedValue(new Error('Synthetic classifier unavailable'));
-  const result = await fixture.assess(content);
-  expect(result).toMatchObject({
-    decision: 'unscorable',
-    report: { reasonCode: 'CRS_SCORE_REQUIRED' },
-    quotation: 'unknown',
-    policyGroupId: '764',
-    policyVersion: 3,
-  });
-  expect(result.report.score).toBeUndefined();
-  expect(matchesPrivateEmailCrsPolicy(result, '764', [policy])).toBe(true);
-});
-
-it('rejects mismatched or changed policy and group and propagates lookup outages', async () => {
-  const mismatched = setup('no');
-  mismatched.readPolicies.mockResolvedValue([{ ...policy, scopeId: '765' }]);
-  await expect(mismatched.assess(content)).rejects.toThrow('EMAIL_SEND_POLICY_UNAVAILABLE');
-  const failed = setup('no');
-  const outage = new Error('Synthetic policy store unavailable');
-  failed.readPolicies.mockRejectedValue(outage);
-  await expect(failed.assess(content)).rejects.toBe(outage);
-  const appeared = setup('no');
-  appeared.readPolicies.mockResolvedValueOnce([]).mockResolvedValueOnce([policy]);
-  await expect(appeared.assess(content)).rejects.toThrow('EMAIL_SEND_POLICY_CHANGED');
-  const changed = setup('no');
-  changed.readPolicies
-    .mockResolvedValueOnce([policy])
-    .mockResolvedValueOnce([{ ...policy, version: 4 }]);
-  await expect(changed.assess(content)).rejects.toThrow('EMAIL_SEND_POLICY_CHANGED');
-  const moved = setup('no');
-  moved.resolveProjectGroup.mockResolvedValueOnce('764').mockResolvedValueOnce('765');
-  await expect(moved.assess(content)).rejects.toThrow('EMAIL_SEND_POLICY_CHANGED');
-});
-
-it('detects policy edits even when a stale writer does not increment its version', async () => {
-  const assessment = await setup('no').assess(content);
-  expect(matchesPrivateEmailCrsPolicy(assessment, '764', [policy])).toBe(true);
-  expect(
-    matchesPrivateEmailCrsPolicy(assessment, '764', [{ ...policy, mandatoryApproval: true }]),
-  ).toBe(false);
-  expect(matchesPrivateEmailCrsPolicy(assessment, '765', [policy])).toBe(false);
-  expect(matchesPrivateEmailCrsPolicy(assessment, '764', [])).toBe(false);
-});
-
-it('scores recognized quotations under CRS even if the classifier initially downgrades them', async () => {
+it('does not let quote wording or legacy classifier fields override CRS factors', async () => {
   const assessContent = createPrivateEmailRiskAssessor({
-    invoke: jest.fn().mockResolvedValue({ content: JSON.stringify({ quotation: 'no', factors }) }),
+    invoke: jest.fn().mockResolvedValue({
+      content: JSON.stringify({ quotation: 'yes', factors }),
+    }),
   });
-  const assess = createPrivateEmailCrsAssessor({
+  const assessor = createPrivateEmailCrsAssessor({
     resolveProjectGroup: async () => '764',
     readPolicies: async () => [policy],
     assessContent,
   });
   await expect(
-    assess({ ...content, subject: 'Merry Christmas', text: 'Wishing you a happy holiday.' }),
-  ).resolves.toMatchObject({ decision: 'auto_execute' });
-  await expect(
-    assess({ ...content, subject: '服務報價單', text: '請確認附件內容。' }),
-  ).resolves.toMatchObject({ decision: 'auto_execute', quotation: 'yes' });
+    assessor({ ...content, subject: 'Service quotation', text: 'Please see the pricing.' }),
+  ).resolves.toMatchObject({
+    decision: 'auto_execute',
+    report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 0 },
+  });
+});
+
+it('keeps policy/group failures from authorizing a dispatch', async () => {
+  const mismatched = createPrivateEmailCrsAssessor({
+    resolveProjectGroup: async () => '764',
+    readPolicies: async () => [{ ...policy, scopeId: '765' }],
+    assessContent: async () => ({ factors }),
+  });
+  await expect(mismatched(content)).rejects.toThrow('EMAIL_SEND_POLICY_UNAVAILABLE');
+  const changed = createPrivateEmailCrsAssessor({
+    resolveProjectGroup: jest.fn().mockResolvedValueOnce('764').mockResolvedValueOnce('765'),
+    readPolicies: async () => [policy],
+    assessContent: async () => ({ factors }),
+  });
+  await expect(changed(content)).rejects.toThrow('EMAIL_SEND_POLICY_CHANGED');
 });

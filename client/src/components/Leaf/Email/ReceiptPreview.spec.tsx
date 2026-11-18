@@ -53,7 +53,7 @@ beforeEach(() => {
   jest
     .mocked(prepareManualEmailDraft)
     .mockReset()
-    .mockResolvedValue({ ticket: 'reviewed-ticket', score: 9 });
+    .mockResolvedValue({ ticket: 'reviewed-ticket' });
   jest.mocked(sendManualEmailDraft).mockReset().mockResolvedValue({ status: 'accepted' });
 });
 
@@ -121,7 +121,7 @@ it('reviews the edited content before an explicit send, and does not send twice'
   const send = await within(panel).findByRole('button', { name: 'com_ui_email_send_message' });
   expect(send).toBeDisabled();
   await waitFor(() => expect(send).toBeEnabled(), { timeout: 3000 });
-  expect(within(panel).getByText('CRS score: 9')).toBeVisible();
+  expect(within(panel).queryByText('CRS score: 9')).not.toBeInTheDocument();
   expect(sendManualEmailDraft).not.toHaveBeenCalled();
   fireEvent.click(within(panel).getByRole('button', { name: 'com_ui_email_edit_message' }));
   fireEvent.change(within(panel).getByLabelText('com_ui_email_draft_body'), {

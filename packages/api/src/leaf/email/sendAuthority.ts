@@ -35,7 +35,6 @@ export function createPrivateEmailSendAuthority(deps: {
     const sealed = deps.intentVault.seal(reservation, content, {
       decision: assessment.decision,
       ...(assessment.report && { report: assessment.report }),
-      quotation: assessment.quotation,
       policyVersion: assessment.policyVersion,
       policyGroupId: assessment.policyGroupId,
       policyDigest: assessment.policyDigest,

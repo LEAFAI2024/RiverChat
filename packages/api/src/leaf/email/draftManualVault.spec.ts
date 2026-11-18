@@ -20,14 +20,6 @@ const plan: ManualDraftPlan = {
     subject: 'Private subject',
     text: 'Private draft contents',
   },
-  assessment: {
-    decision: 'requires_approval',
-    quotation: 'yes',
-    policyVersion: 1,
-    policyGroupId: 'project',
-    policyDigest: 'c'.repeat(64),
-    report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 9, threshold: 16 },
-  },
 };
 
 test('encrypts the review and binds it to the authenticated owner and session', () => {

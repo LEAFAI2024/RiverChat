@@ -357,26 +357,7 @@ async function setup(
         scope.userId === owner.userId &&
         scope.tenantId === owner.tenantId &&
         scope.sessionId === sessionId,
-      manualDraft: {
-        reviewLifetimeMs: 60_000,
-        assess: async () => {
-          const current = await runAsOwner(owner, () =>
-            policies.getActionPoliciesForScopes({
-              tenantId: owner.tenantId,
-              scopes: [{ scopeType: 'project', scopeId: '764' }],
-            }),
-          );
-          if (current.length !== 1) throw new Error('Policy unavailable');
-          return {
-            decision: 'requires_approval' as const,
-            quotation: 'yes' as const,
-            policyGroupId: '764',
-            policyVersion: current[0].version,
-            policyDigest: digestActionApprovalArguments(current[0]),
-            report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 9, threshold: 16 },
-          };
-        },
-      },
+      manualDraft: { reviewLifetimeMs: 60_000 },
     }),
     runAsOwner,
     fileLookup: async (scope, ref) => {
@@ -539,7 +520,6 @@ async function setup(
           assessedRecipients.push([...candidate.to]);
           if (req.body.unscorable === true) throw new Error('Synthetic classifier unavailable');
           return {
-            quotation: req.body.subject === 'Quotation' ? 'yes' : 'no',
             factors: {
               risk: 0,
               urgency: 0,
@@ -959,7 +939,7 @@ it('does not disclose persisted CRS or Sent evidence if access is revoked during
   expect(f.count()).toBe(1);
 });
 
-it('denies another account or tenant and does not dispatch a quotation without the native approval receipt', async () => {
+it('denies another account or tenant and respects the mailbox review preference', async () => {
   const f = await setup();
   const other = await request(f.app)
     .post('/send')

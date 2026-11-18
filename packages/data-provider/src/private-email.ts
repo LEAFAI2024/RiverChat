@@ -148,7 +148,7 @@ export async function prepareManualEmailDraft(input: {
   draft: PrivateEmailDraftPreview;
   revision: string;
   edit: PrivateEmailDraftEdit;
-}): Promise<{ ticket: string; score?: number }> {
+}): Promise<{ ticket: string }> {
   const response: unknown = await request.post(leafPrivateEmailManualReview(), input);
   return z
     .strictObject({
@@ -156,7 +156,6 @@ export async function prepareManualEmailDraft(input: {
         .string()
         .min(1)
         .max(512 * 1024),
-      score: z.number().int().nonnegative().safe().optional(),
     })
     .parse(response);
 }

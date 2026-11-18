@@ -42,6 +42,15 @@ const content = {
   text: 'Synthetic quotation',
   attachments: [],
 };
+const scorePolicyDigest = (policy: ActionPolicy) =>
+  digestActionApprovalArguments({
+    scopeType: policy.scopeType,
+    scopeId: policy.scopeId,
+    humanReviewThreshold: policy.humanReviewThreshold,
+    financialWeight: policy.financialWeight,
+    factorWeights: policy.factorWeights,
+    amountPoints: policy.amountPoints,
+  });
 
 describe('private email send service candidate', () => {
   let mongo: MongoMemoryServer;
@@ -71,7 +80,6 @@ describe('private email send service candidate', () => {
         buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
       assess: async () => ({
         decision: 'auto_execute',
-        quotation: 'no',
         policyVersion: 1,
         policyGroupId: '764',
         policyDigest: 'a'.repeat(64),
@@ -153,7 +161,6 @@ describe('private email send service candidate', () => {
         prepareMime: async () => Buffer.from('synthetic MIME'),
         assess: async () => ({
           decision: 'auto_execute',
-          quotation: 'no',
           policyVersion: 1,
           policyGroupId: '764',
           policyDigest: 'a'.repeat(64),
@@ -214,7 +221,6 @@ describe('private email send service candidate', () => {
       resolveProjectGroup: async () => '764',
       readPolicies: async () => [policy],
       assessContent: async () => ({
-        quotation: 'yes',
         factors: {
           risk: 0,
           urgency: 0,
@@ -306,7 +312,7 @@ describe('private email send service candidate', () => {
       updatedBy: 'admin',
       updatedAt: '2026-11-08T00:00:00.000Z',
     };
-    const policyDigest = digestActionApprovalArguments(policy);
+    const policyDigest = scorePolicyDigest(policy);
     let approvedDigest = '';
     const hasApproval = jest.fn(async (_item, digest) => approvedDigest === digest);
     const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
@@ -319,7 +325,6 @@ describe('private email send service candidate', () => {
       send,
       assess: async () => ({
         decision: 'blocked',
-        quotation: 'no',
         policyVersion: policy.version,
         policyGroupId: policy.scopeId,
         policyDigest,
@@ -359,8 +364,8 @@ describe('private email send service candidate', () => {
     });
   });
 
-  it('does not dispatch when the trusted policy changes after assessment', async () => {
-    let policyVersion = 3;
+  it('does not dispatch when CRS scoring inputs change after assessment', async () => {
+    let currentPolicyDigest = 'a'.repeat(64);
     const delivered = jest.fn();
     const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
       await dispatch.beforeDispatch();
@@ -375,10 +380,9 @@ describe('private email send service candidate', () => {
       prepareMime: async (item, operationId) =>
         buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
       assess: async () => {
-        policyVersion = 4;
+        currentPolicyDigest = 'b'.repeat(64);
         return {
           decision: 'auto_execute',
-          quotation: 'no',
           policyVersion: 3,
           policyGroupId: '764',
           policyDigest: 'a'.repeat(64),
@@ -387,7 +391,7 @@ describe('private email send service candidate', () => {
       hasApproval: async () => false,
       // Synthetic host: the real consumer must independently re-read the current policy.
       authorizeAndBegin: async (reservation, _item, _required, assessed) => {
-        if (assessed.policyVersion !== policyVersion) return false;
+        if (assessed.policyDigest !== currentPolicyDigest) return false;
         await journal.markDispatch(reservation);
         return true;
       },
@@ -452,10 +456,9 @@ describe('private email send service candidate', () => {
         buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
       assess: async () => ({
         decision: 'auto_execute',
-        quotation: 'no',
         policyVersion: 3,
         policyGroupId: '764',
-        policyDigest: digestActionApprovalArguments(policy),
+      policyDigest: scorePolicyDigest(policy),
       }),
       hasApproval: async () => false,
       authorizeAndBegin: createPrivateEmailSendAuthority({
@@ -551,10 +554,9 @@ describe('private email send service candidate', () => {
         buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
       assess: async () => ({
         decision: 'auto_execute',
-        quotation: 'no',
         policyVersion: 3,
         policyGroupId: '764',
-        policyDigest: digestActionApprovalArguments(policy),
+      policyDigest: scorePolicyDigest(policy),
       }),
       hasApproval: async () => false,
       authorizeAndBegin: createPrivateEmailSendAuthority({
@@ -606,7 +608,6 @@ describe('private email send service candidate', () => {
         buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
       assess: async () => ({
         decision: 'auto_execute',
-        quotation: 'no',
         policyVersion: 1,
         policyGroupId: '764',
         policyDigest: 'a'.repeat(64),
@@ -650,7 +651,6 @@ describe('private email send service candidate', () => {
       hasApproval: async () => true,
       assess: async () => ({
         decision: 'auto_execute',
-        quotation: 'no',
         policyVersion: 1,
         policyGroupId: '764',
         policyDigest: 'a'.repeat(64),
@@ -693,7 +693,6 @@ describe('private email send service candidate', () => {
         buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
       assess: async () => ({
         decision: 'auto_execute',
-        quotation: 'no',
         policyVersion: 1,
         policyGroupId: '764',
         policyDigest: 'a'.repeat(64),
@@ -738,7 +737,6 @@ describe('private email send service candidate', () => {
       prepareMime: async (item) => Buffer.from(JSON.stringify(item)),
       assess: async () => ({
         decision: 'requires_approval',
-        quotation: 'yes',
         policyVersion: 1,
         policyGroupId: '764',
         policyDigest: 'a'.repeat(64),
@@ -804,7 +802,6 @@ describe('private email send service candidate', () => {
       prepareMime: async (item) => Buffer.from(JSON.stringify(item)),
       assess: async () => ({
         decision: 'requires_approval',
-        quotation: 'yes',
         policyVersion: 1,
         policyGroupId: '764',
         policyDigest: 'a'.repeat(64),
@@ -861,7 +858,6 @@ describe('private email send service candidate', () => {
         }
         return {
           decision: 'auto_execute',
-          quotation: 'no',
           policyVersion: 1,
           policyGroupId: '764',
           policyDigest: 'a'.repeat(64),
@@ -940,7 +936,6 @@ describe('private email send service candidate', () => {
             job.abortController.abort();
             return {
               decision: 'requires_approval',
-              quotation: 'yes',
               policyVersion: 1,
               policyGroupId: '764',
               policyDigest: 'a'.repeat(64),
@@ -983,7 +978,6 @@ describe('private email send service candidate', () => {
       prepareMime: async (item) => Buffer.from(JSON.stringify(item)),
       assess: async () => ({
         decision: 'requires_approval',
-        quotation: 'yes',
         policyVersion: 1,
         policyGroupId: '764',
         policyDigest: 'a'.repeat(64),
@@ -1023,7 +1017,6 @@ describe('private email send service candidate', () => {
       prepareMime: async (item) => Buffer.from(JSON.stringify(item)),
       assess: async () => ({
         decision: 'requires_approval',
-        quotation: 'yes',
         policyVersion: 1,
         policyGroupId: '764',
         policyDigest: 'a'.repeat(64),

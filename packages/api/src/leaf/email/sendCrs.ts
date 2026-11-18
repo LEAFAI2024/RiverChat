@@ -10,7 +10,6 @@ import { privateEmailCrsReportSchema } from './report';
 export type PrivateEmailCrsAssessment = {
   decision: 'auto_execute' | 'requires_approval' | 'blocked' | 'unscorable';
   report?: PrivateEmailCrsReport;
-  quotation: 'yes' | 'no' | 'unknown';
   policyVersion: number | null;
   policyGroupId: string;
   policyDigest: string | null;
@@ -20,7 +19,6 @@ export const privateEmailCrsAssessmentSchema: z.ZodType<PrivateEmailCrsAssessmen
   .strictObject({
     decision: z.enum(['auto_execute', 'requires_approval', 'blocked', 'unscorable']),
     report: privateEmailCrsReportSchema.optional(),
-    quotation: z.enum(['yes', 'no', 'unknown']),
     policyVersion: z.number().int().positive().safe().nullable(),
     policyGroupId: z
       .string()
@@ -35,7 +33,9 @@ export const privateEmailCrsAssessmentSchema: z.ZodType<PrivateEmailCrsAssessmen
   .refine(
     (value) =>
       (value.policyVersion === null) === (value.policyDigest === null) &&
-      (value.policyVersion !== null || value.decision === 'unscorable') &&
+      (value.policyVersion !== null ||
+        value.decision === 'unscorable' ||
+        (value.decision === 'requires_approval' && value.report === undefined)) &&
       (value.decision !== 'unscorable' ||
         (value.report !== undefined && value.report.score === undefined)),
   );
@@ -75,9 +75,19 @@ export function matchesPrivateEmailCrsPolicy(
   return (
     policy.scopeType === 'project' &&
     policy.scopeId === currentGroup &&
-    policy.version === assessment.policyVersion &&
-    digestActionApprovalArguments(policy) === assessment.policyDigest
+    digestPrivateEmailCrsPolicy(policy) === assessment.policyDigest
   );
+}
+
+function digestPrivateEmailCrsPolicy(policy: ActionPolicy): string {
+  return digestActionApprovalArguments({
+    scopeType: policy.scopeType,
+    scopeId: policy.scopeId,
+    humanReviewThreshold: policy.humanReviewThreshold,
+    financialWeight: policy.financialWeight,
+    factorWeights: policy.factorWeights,
+    amountPoints: policy.amountPoints,
+  });
 }
 
 /** Adapter for the existing Project CRS engine. Inputs must be resolved server-side. */
@@ -86,7 +96,6 @@ export function createScopedEmailCrsAssessor<T extends { tenantId: string }>(dep
   readPolicies: (tenantId: string, groupId: string) => Promise<ActionPolicy[]>;
   assessContent: (content: T) => Promise<{
     factors?: CrsFactors;
-    quotation: 'yes' | 'no' | 'unknown';
   }>;
 }): (content: T) => Promise<PrivateEmailCrsResult> {
   return async (content: T): Promise<PrivateEmailCrsResult> => {
@@ -105,17 +114,15 @@ export function createScopedEmailCrsAssessor<T extends { tenantId: string }>(dep
     const binding = {
       policyGroupId: groupId,
       policyVersion: policy?.version ?? null,
-      policyDigest: policy ? digestActionApprovalArguments(policy) : null,
+      policyDigest: policy ? digestPrivateEmailCrsPolicy(policy) : null,
     };
-    let evaluated: Awaited<ReturnType<typeof deps.assessContent>> = { quotation: 'unknown' };
+    let evaluated: Awaited<ReturnType<typeof deps.assessContent>> = {};
     if (policy) {
       try {
         evaluated = await deps.assessContent(content);
-        if (!['yes', 'no', 'unknown'].includes(evaluated.quotation))
-          evaluated = { quotation: 'unknown' };
       } catch {
-        // An unavailable classifier can require review, but can never authorize automation.
-        evaluated = { quotation: 'unknown' };
+        // An unavailable classifier cannot authorize automation without a CRS score.
+        evaluated = {};
       }
     }
     const scope = { scopeType: 'project' as const, scopeId: groupId };
@@ -123,7 +130,6 @@ export function createScopedEmailCrsAssessor<T extends { tenantId: string }>(dep
       factors: evaluated.factors,
       scopes: [scope],
       policies,
-      mandatoryApproval: evaluated.quotation === 'unknown',
     });
     const [currentGroup, currentPolicies] = await Promise.all([
       deps.resolveProjectGroup(content),
@@ -140,7 +146,6 @@ export function createScopedEmailCrsAssessor<T extends { tenantId: string }>(dep
         score: assessment.score,
         threshold: assessment.threshold,
       }),
-      quotation: evaluated.quotation,
       ...binding,
     };
   };

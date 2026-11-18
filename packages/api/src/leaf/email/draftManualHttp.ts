@@ -92,7 +92,6 @@ export function createManualDraftRouter(deps: {
           parsed.data.draft,
           parsed.data.revision,
           parsed.data.edit,
-          req,
         );
         if (!result.ok) {
           let status = 422;
@@ -101,12 +100,7 @@ export function createManualDraftRouter(deps: {
           res.status(status).json({ code: result.code });
           return;
         }
-        res.json({
-          ticket: result.ticket,
-          ...(result.assessment.report?.score !== undefined && {
-            score: result.assessment.report.score,
-          }),
-        });
+        res.json({ ticket: result.ticket });
       } catch (error) {
         res.status(safeError(error)).json({ code: 'EMAIL_DRAFT_REVIEW_UNAVAILABLE' });
       }

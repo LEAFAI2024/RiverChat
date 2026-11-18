@@ -341,10 +341,7 @@ function ManualDraft({
         }}
       />
       {(!reviewMatches || review.isFetching) && (
-        <p role="status">{localize('com_ui_email_checking_draft')}</p>
-      )}
-      {reviewMatches && review.data?.score !== undefined && (
-        <p>{localize('com_ui_email_crs_score', { score: review.data.score })}</p>
+        <p role="status">{localize('com_ui_email_preparing_draft')}</p>
       )}
       {review.isError && <Alert variant="warning">{localize('com_ui_email_review_failed')}</Alert>}
       {send.isError && <Alert variant="warning">{localize('com_ui_email_send_uncertain')}</Alert>}

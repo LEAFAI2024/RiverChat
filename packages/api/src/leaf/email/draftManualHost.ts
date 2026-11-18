@@ -1,18 +1,14 @@
 import { createHash } from 'node:crypto';
-import type { ActionPolicy, PrivateEmailDraftPreview } from 'librechat-data-provider';
+import type { PrivateEmailDraftPreview } from 'librechat-data-provider';
 import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
 import type { PrivateEmailSentPreview } from 'librechat-data-provider';
-import type { Request } from 'express';
 import type { ManualDraftPlan, ManualDraftScope } from './draftManualSend';
 import type { createPrivateEmailDraftSource } from './draftSource';
 import type { createPrivateEmailSendProvider } from './sendHost';
 import type { ManualDraftJournal } from './draftManualJournal';
-import type { PrivateEmailCrsAssessment } from './sendCrs';
-import type { PrivateDraftContents } from './draftParse';
 import { createManualDraftSendService, parseManualDraftPlan } from './draftManualSend';
 import { createManualDraftReviewVault } from './draftManualVault';
 import { createManualDraftJournal } from './draftManualJournal';
-import { matchesPrivateEmailCrsPolicy } from './sendCrs';
 import { parsePrivateDraftMime } from './draftParse';
 import { editPrivateDraftMime } from './draftEdit';
 
@@ -40,17 +36,6 @@ export function createManualDraftHost(deps: {
     work: () => Promise<T>,
   ) => Promise<T>;
   authorize: (scope: ManualDraftScope, draft: PrivateEmailDraftPreview) => Promise<boolean>;
-  resolveGroup: (
-    scope: ManualDraftScope,
-    draft: PrivateEmailDraftPreview,
-  ) => Promise<string | null>;
-  readPolicies: (scope: ManualDraftScope, groupId: string) => Promise<ActionPolicy[]>;
-  assess: (
-    scope: ManualDraftScope,
-    draft: PrivateEmailDraftPreview,
-    contents: PrivateDraftContents,
-    request?: Request,
-  ) => Promise<PrivateEmailCrsAssessment>;
   connectionFor: (
     scope: ManualDraftScope,
     draft: PrivateEmailDraftPreview,
@@ -82,13 +67,7 @@ export function createManualDraftHost(deps: {
     if (!current.ok) return false;
     const edited = editPrivateDraftMime(current.mime, plan.sourceRevision, plan.edit);
     if (!edited.ok || edited.revision !== plan.mimeHash || !edited.mime.equals(mime)) return false;
-    const group = await deps.resolveGroup(plan.scope, plan.draft);
-    if (!group || group !== plan.assessment.policyGroupId) return false;
-    const policies = await deps.readPolicies(plan.scope, group);
-    return (
-      matchesPrivateEmailCrsPolicy(plan.assessment, group, policies) &&
-      (await deps.authorize(plan.scope, plan.draft))
-    );
+    return (await deps.authorize(plan.scope, plan.draft)) === true;
   };
   const journal = createManualDraftJournal({
     key: deps.key,
@@ -99,7 +78,6 @@ export function createManualDraftHost(deps: {
   const service = createManualDraftSendService({
     authorize: deps.authorize,
     revalidate,
-    assess: deps.assess,
     issueReview: async (plan) => {
       const current = await revalidate(plan.scope, plan.draft, plan.sourceRevision);
       if (!current.ok) throw new Error('EMAIL_DRAFT_REVIEW_UNAVAILABLE');

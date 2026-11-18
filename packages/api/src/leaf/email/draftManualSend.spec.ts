@@ -25,15 +25,6 @@ const source = buildPrivateDraftMime({
   ],
 });
 const revision = createHash('sha256').update(source).digest('hex');
-const assessment = {
-  decision: 'requires_approval' as const,
-  quotation: 'yes' as const,
-  policyVersion: 1,
-  policyGroupId: 'project',
-  policyDigest: 'a'.repeat(64),
-  report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 9, threshold: 16 },
-};
-
 function setup() {
   let saved:
     | Parameters<Parameters<typeof createManualDraftSendService>[0]['issueReview']>[0]
@@ -51,7 +42,6 @@ function setup() {
   const service = createManualDraftSendService({
     authorize,
     revalidate,
-    assess: jest.fn().mockResolvedValue(assessment),
     issueReview: async (plan) => {
       saved = plan;
       return 'ticket';
@@ -80,7 +70,7 @@ function setup() {
 test('review never sends; an explicit user decision sends once with the original attachment', async () => {
   const f = setup();
   const reviewed = await f.service.review(scope, draft, revision, edit);
-  expect(reviewed).toEqual({ ok: true, ticket: 'ticket', assessment });
+  expect(reviewed).toEqual({ ok: true, ticket: 'ticket' });
   expect(f.send).not.toHaveBeenCalled();
   expect(await f.service.send(scope, 'ticket')).toEqual({ ok: true, status: 'accepted' });
   expect(f.send).toHaveBeenCalledTimes(1);

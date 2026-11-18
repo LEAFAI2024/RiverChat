@@ -170,7 +170,11 @@ export function bindPrivateEmailNativeApproval(
     prepareReview: (
       input: ReviewInput,
       signal?: AbortSignal,
-    ) => Promise<{ review: ReviewResult; expectation: PrivateEmailApprovalExpectation | null }>;
+    ) => Promise<{
+      review: ReviewResult;
+      expectation: PrivateEmailApprovalExpectation | null;
+      crsAssessment?: NonNullable<PrivateEmailStoredReview['crsAssessment']>;
+    }>;
     onDenied?: HookCallback<'PermissionDenied'>;
   },
 ): void {
@@ -224,7 +228,12 @@ export function bindPrivateEmailNativeApproval(
 
       const argumentsDigest = digestActionApprovalArguments(input.toolInput);
       try {
-        await deps.store.recordReview({ ...scope, toolCallId: input.toolUseId, argumentsDigest });
+        await deps.store.recordReview({
+          ...scope,
+          toolCallId: input.toolUseId,
+          argumentsDigest,
+          ...(result.crsAssessment && { crsAssessment: result.crsAssessment }),
+        });
       } catch {
         return { decision: 'deny', reason: 'EMAIL_SEND_APPROVAL_UNAVAILABLE' };
       }

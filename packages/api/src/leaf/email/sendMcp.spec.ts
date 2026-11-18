@@ -18,7 +18,7 @@ const invocation = {
   toolCall: { id: 'call-1' },
   configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: JSON.stringify(['response', 5]) },
 };
-const report = { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 10, threshold: 16 };
+const report = { reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD', score: 17, threshold: 16 };
 const sent = {
   folder: 'Sent',
   uid: '42',
@@ -46,9 +46,7 @@ it('registers an authenticated send tool without accepting caller-owned mailbox 
       name: 'private_email_send',
       annotations: { readOnlyHint: false, destructiveHint: true },
     });
-    expect(listed.tools[0].description).toContain(
-      'CRS_MANDATORY_APPROVAL describes the pre-send gate',
-    );
+    expect(listed.tools[0].description).toContain('If the CRS score exceeds the threshold');
     expect(listed.tools[0].description).toContain(
       'After an accepted send, reply only with a brief confirmation',
     );
@@ -57,7 +55,7 @@ it('registers an authenticated send tool without accepting caller-owned mailbox 
       { type: 'text', text: 'EMAIL_SEND_ACCEPTED' },
       {
         type: 'text',
-        text: 'CRS result: approval required · score 10 · review threshold 16',
+        text: 'CRS result: approval required · score 17 · review threshold 16',
       },
     ]);
     expect(JSON.stringify(result.content)).not.toContain('CRS_MANDATORY_APPROVAL');
@@ -92,7 +90,7 @@ it('passes server SDK invocation coordinates and preserves an uncertain outcome'
     send: jest.fn().mockResolvedValue({ ok: false, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' }),
   };
   const assistant = createPrivateEmailAssistantSendTool(port, 'project', 'conversation');
-  expect(assistant.description).toContain('CRS_MANDATORY_APPROVAL describes the pre-send gate');
+  expect(assistant.description).toContain('If the CRS score exceeds the threshold');
   expect(assistant.description).toContain(
     'After an accepted send, reply only with a brief confirmation',
   );
@@ -170,7 +168,7 @@ it('carries verified archive coordinates through the SDK into the accepted assis
   );
   expect(result.status).toBe('success');
   expect(String(result.content)).toContain(
-    'EMAIL_SEND_ACCEPTED\nCRS result: approval required · score 10 · review threshold 16',
+    'EMAIL_SEND_ACCEPTED\nCRS result: approval required · score 17 · review threshold 16',
   );
   expect(String(result.content)).not.toContain('CRS_MANDATORY_APPROVAL');
   expect(String(result.content)).not.toContain('EMAIL_SEND_APPROVAL_REQUIRED');

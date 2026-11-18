@@ -13,7 +13,6 @@ export type PrivateEmailSendContext = {
   /** Host-owned response identity used by the native approval registry. */
   response: object;
   assessContent: (content: PrivateEmailSendContent) => Promise<{
-    quotation: 'yes' | 'no' | 'unknown';
     factors?: CrsFactors;
   }>;
 };

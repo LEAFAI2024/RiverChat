@@ -2,6 +2,7 @@ import {
   createPrivateEmailSendIntentVault,
   createPrivateEmailSendIntentRevalidator,
 } from './sendIntent';
+import type { ActionPolicy } from 'librechat-data-provider';
 import { digestActionApprovalArguments } from '../../actionGovernance/approval';
 import { parsePrivateEmailSendContent } from './sendApproval';
 
@@ -39,11 +40,19 @@ const content = parsePrivateEmailSendContent({
 });
 const assessment = {
   decision: 'requires_approval' as const,
-  quotation: 'yes' as const,
   policyVersion: 1,
   policyGroupId: '764',
   policyDigest: 'c'.repeat(64),
 };
+const crsPolicyDigest = (policy: ActionPolicy) =>
+  digestActionApprovalArguments({
+    scopeType: policy.scopeType,
+    scopeId: policy.scopeId,
+    humanReviewThreshold: policy.humanReviewThreshold,
+    financialWeight: policy.financialWeight,
+    factorWeights: policy.factorWeights,
+    amountPoints: policy.amountPoints,
+  });
 it('stores private intent ciphertext and restores only for the exact reservation', () => {
   const vault = createPrivateEmailSendIntentVault(Buffer.alloc(32, 7));
   const sealed = vault.seal(scope, content, assessment);
@@ -67,7 +76,7 @@ it('rejects another owner content before persisting', () => {
 
 it('revalidates current ownership and detects policy changes before grant consumption', async () => {
   const vault = createPrivateEmailSendIntentVault(Buffer.alloc(32, 7));
-  const policy = {
+  const policyInput = {
     scopeType: 'project' as const,
     scopeId: '764',
     version: 1,
@@ -92,11 +101,11 @@ it('revalidates current ownership and detects policy changes before grant consum
   };
   const sealed = vault.seal(scope, content, {
     ...assessment,
-    policyDigest: digestActionApprovalArguments(policy),
+    policyDigest: crsPolicyDigest(policyInput),
   });
   const readIntent = jest.fn().mockResolvedValue(sealed);
   const authorizeWrite = jest.fn().mockResolvedValue(true);
-  const readPolicies = jest.fn().mockResolvedValue([policy]);
+  const readPolicies = jest.fn().mockResolvedValue([policyInput]);
   const authorizeReviewMode = jest.fn().mockResolvedValue(true);
   const check = createPrivateEmailSendIntentRevalidator({
     vault,
@@ -110,7 +119,9 @@ it('revalidates current ownership and detects policy changes before grant consum
   authorizeReviewMode.mockResolvedValue(false);
   await expect(check(scope)).resolves.toBe(false);
   authorizeReviewMode.mockResolvedValue(true);
-  readPolicies.mockResolvedValue([{ ...policy, mandatoryApproval: true }]);
+  readPolicies.mockResolvedValue([{ ...policyInput, mandatoryApproval: true }]);
+  await expect(check(scope)).resolves.toBe(true);
+  readPolicies.mockResolvedValue([{ ...policyInput, humanReviewThreshold: 15 }]);
   await expect(check(scope)).resolves.toBe(false);
   authorizeWrite.mockResolvedValue(false);
   readPolicies.mockClear();

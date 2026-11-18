@@ -16,9 +16,7 @@ import type { PrivateEmailAssistantPort } from './assistantTools';
 import type { createDraftStorageReader } from './draftStorage';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { LeafPrivateEmailHostOptions } from './runtime';
-import type { PrivateEmailCrsAssessment } from './sendCrs';
 import type { ManualDraftScope } from './draftManualSend';
-import type { PrivateDraftContents } from './draftParse';
 import type { PrivateEmailActor } from './private';
 import {
   ActionApprovalError,
@@ -59,9 +57,7 @@ import { createRoundcubeDeadlineFetch } from './hostOptions';
 import { getApprovalTtlMs } from '../../agents/checkpointer';
 import { createPrivateEmailSendProvider } from './sendHost';
 import { openPrivateEmailBundle } from './credentialBundle';
-import { createManualDraftRiskHost } from './draftRiskHost';
 import { createManualDraftHost } from './draftManualHost';
-import { createManualDraftCrsAssessor } from './draftCrs';
 import { createPrivateEmailDraftHost } from './draftHost';
 import { buildPrivateEmailSendMime } from './sendMime';
 import { createDraftLocalOpener } from './draftLocal';
@@ -96,16 +92,7 @@ export type PrivateEmailSenderDependencies = {
   openStorage?: Storage['openStorage'];
   loadConfig: () => Promise<AppConfig>;
   /** Optional until the hosting runtime supplies a configured evaluator and review lifetime. */
-  manualDraft?: {
-    reviewLifetimeMs: number;
-    assess: (
-      scope: ManualDraftScope,
-      draft: PrivateEmailDraftPreview,
-      contents: PrivateDraftContents,
-      request?: Request,
-    ) => Promise<PrivateEmailCrsAssessment>;
-  };
-  manualRisk?: Parameters<typeof createManualDraftRiskHost>[0];
+  manualDraft?: { reviewLifetimeMs: number };
 };
 
 /** Assemble the actual request sender and the durable redemption side from the same stores. */
@@ -689,7 +676,7 @@ export function createPrivateEmailSender(
         issue: draftRead.issue,
       })
     : undefined;
-  if (draftSource && (deps.manualDraft || deps.manualRisk)) {
+  if (draftSource) {
     const manualScope = (scope: ManualDraftScope, draft: PrivateEmailDraftPreview): Scope => ({
       ...scope,
       projectId: draft.projectId,
@@ -697,21 +684,9 @@ export function createPrivateEmailSender(
       mailboxId: draft.mailboxId,
       mailboxRevision: draft.mailboxRevision,
     });
-    const manualDraft =
-      deps.manualDraft ??
-      (deps.manualRisk && {
-        reviewLifetimeMs: getApprovalTtlMs(undefined),
-        assess: createManualDraftCrsAssessor({
-          resolveGroup: (scope, draft) => deps.resolveGroup(manualScope(scope, draft)),
-          readPolicies: (scope, groupId) =>
-            deps.runAsOwner(scope, () => readPolicies(scope.tenantId, groupId)),
-          classify: createManualDraftRiskHost(deps.manualRisk),
-        }),
-      });
-    if (!manualDraft) throw new Error('EMAIL_DRAFT_REVIEW_UNAVAILABLE');
     manualHost = createManualDraftHost({
       key,
-      reviewLifetimeMs: manualDraft.reviewLifetimeMs,
+      reviewLifetimeMs: deps.manualDraft?.reviewLifetimeMs ?? getApprovalTtlMs(undefined),
       now: Date.now,
       source: draftSource,
       journal: deps.journal,
@@ -722,10 +697,6 @@ export function createPrivateEmailSender(
           (await authorizeDraft(manualScope(scope, draft)))
         );
       },
-      resolveGroup: (scope, draft) => deps.resolveGroup(manualScope(scope, draft)),
-      readPolicies: (scope, groupId) =>
-        deps.runAsOwner(scope, () => readPolicies(scope.tenantId, groupId)),
-      assess: manualDraft.assess,
       connectionFor: (scope, draft, from) =>
         connectionFor({
           ...scope,

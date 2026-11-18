@@ -26,7 +26,21 @@ const receipt = expectation.extend({
   decision: z.enum(['approve', 'reject']),
   recordedAt: z.string().datetime({ offset: true }),
 });
-const reviewSchema = expectation.extend({ toolCallId: id, argumentsDigest: hash });
+const crsAssessment = z.strictObject({
+  decision: z.enum(['auto_execute', 'requires_approval', 'blocked', 'unscorable']),
+  report: z
+    .strictObject({
+      reasonCode: z.string().max(128).regex(/^CRS_[A-Z0-9_]+$/),
+      score: z.number().int().nonnegative().safe().optional(),
+      threshold: z.number().int().nonnegative().safe().optional(),
+    })
+    .optional(),
+});
+const reviewSchema = expectation.extend({
+  toolCallId: id,
+  argumentsDigest: hash,
+  crsAssessment: crsAssessment.optional(),
+});
 const reviewIdentitySchema = expectation
   .pick({ tenantId: true, userId: true, responseMessageId: true, generationCreatedAt: true })
   .extend({ toolCallId: id });
@@ -51,6 +65,10 @@ export type PrivateEmailStoredApproval = PrivateEmailApprovalScope & {
 export type PrivateEmailStoredReview = PrivateEmailApprovalScope & {
   toolCallId: string;
   argumentsDigest: string;
+  crsAssessment?: {
+    decision: 'auto_execute' | 'requires_approval' | 'blocked' | 'unscorable';
+    report?: { reasonCode: string; score?: number; threshold?: number };
+  };
 };
 export type PrivateEmailReviewIdentity = Pick<
   PrivateEmailApprovalScope,

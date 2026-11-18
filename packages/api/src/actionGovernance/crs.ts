@@ -30,12 +30,11 @@ export interface CrsAssessment {
   policyVersions: { scopeType: ActionPolicyScopeType; scopeId: string; version: number }[];
 }
 
-/** Combines overlapping scope rules conservatively: every scope must allow automation. */
+/** Combines overlapping scope scores conservatively using the strictest threshold and weights. */
 export function assessCrsAction(input: {
   factors?: CrsFactors;
   scopes: CrsPolicyScope[];
   policies: ActionPolicy[];
-  mandatoryApproval?: boolean;
   /** A user may require review in addition to the project policy. */
   userRequiresReview?: boolean;
 }): CrsAssessment {
@@ -106,40 +105,10 @@ export function assessCrsAction(input: {
     return { decision: 'unscorable', reasonCode: 'CRS_SCORE_OVERFLOW', threshold, policyVersions };
   }
 
-  if (input.mandatoryApproval || selectedPolicies.some((policy) => policy.mandatoryApproval)) {
-    return {
-      decision: 'requires_approval',
-      reasonCode: 'CRS_MANDATORY_APPROVAL',
-      score,
-      threshold,
-      breakdown: input.factors,
-      policyVersions,
-    };
-  }
-  if (input.factors.financialLevel >= 4) {
-    return {
-      decision: 'requires_approval',
-      reasonCode: 'CRS_FINANCIAL_APPROVAL_REQUIRED',
-      score,
-      threshold,
-      breakdown: input.factors,
-      policyVersions,
-    };
-  }
   if (score > threshold) {
     return {
       decision: 'requires_approval',
       reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD',
-      score,
-      threshold,
-      breakdown: input.factors,
-      policyVersions,
-    };
-  }
-  if (selectedPolicies.some((policy) => !policy.automaticExecutionEnabled)) {
-    return {
-      decision: 'requires_approval',
-      reasonCode: 'CRS_AUTOMATION_DISABLED',
       score,
       threshold,
       breakdown: input.factors,

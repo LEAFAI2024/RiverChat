@@ -20,14 +20,6 @@ const plan: ManualDraftPlan = {
   sourceRevision: 'a'.repeat(64),
   mimeHash: createHash('sha256').update(mime).digest('hex'),
   edit: { to: ['person@example.test'], cc: [], subject: 'Test', text: 'Body' },
-  assessment: {
-    decision: 'requires_approval',
-    quotation: 'yes',
-    policyVersion: 1,
-    policyGroupId: 'project',
-    policyDigest: 'c'.repeat(64),
-    report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 9, threshold: 16 },
-  },
 };
 let mongo: MongoMemoryServer;
 beforeAll(async () => {

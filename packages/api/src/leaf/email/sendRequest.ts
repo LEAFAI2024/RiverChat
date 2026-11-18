@@ -6,6 +6,7 @@ import type { PrivateEmailAssistantPort } from './assistantTools';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { PrivateEmailSendContext } from './hostTypes';
 import type { PrivateEmailActor } from './private';
+import type { PrivateEmailCrsAssessment } from './sendCrs';
 import {
   digestActionApprovalArguments,
   hasConsumedActionApproval,
@@ -22,6 +23,7 @@ import { parsePrivateEmailSendContent } from './sendApproval';
 import { createPrivateEmailSendService } from './sendService';
 import { parsePrivateEmailSendToolInput } from './sendMcp';
 import { describePrivateEmailCrsReport } from './report';
+import { privateEmailCrsAssessmentSchema } from './sendCrs';
 
 /** Create one sender port bound to one authenticated request and one private chat context. */
 export function createPrivateEmailSendRequestPort(deps: {
@@ -168,6 +170,12 @@ export function createPrivateEmailSendRequestPort(deps: {
         return {
           review: plan.approvalRequired ? { decision: 'ask', reason } : { decision: 'allow' },
           expectation,
+          ...(expectation && {
+            crsAssessment: {
+              decision: plan.assessment.decision,
+              ...(plan.assessment.report && { report: plan.assessment.report }),
+            },
+          }),
         };
       },
     });
@@ -240,6 +248,33 @@ export function createPrivateEmailSendRequestPort(deps: {
           snapshot.toolCall.id,
         );
         if (receipt?.toolName === privateEmailSendActionToolName) {
+          const reviewIdentity = {
+            tenantId: actor.tenantId,
+            userId: actor.userId,
+            responseMessageId: receipt.assistantMessageId,
+            generationCreatedAt: receipt.runEpoch,
+            toolCallId: receipt.toolCallId,
+          };
+          const loadReviewedAssessment = async (
+            expectedDigest: string,
+          ): Promise<PrivateEmailCrsAssessment | null> => {
+            try {
+              const reviewed = await deps.store.readReview(reviewIdentity);
+              if (
+                !reviewed ||
+                reviewed.approvalDigest !== expectedDigest
+              )
+                return null;
+              return privateEmailCrsAssessmentSchema.parse({
+                ...(reviewed.crsAssessment ?? { decision: 'requires_approval' }),
+                policyVersion: reviewed.policyVersion,
+                policyGroupId: reviewed.policyGroupId,
+                policyDigest: reviewed.policyDigest,
+              });
+            } catch {
+              return null;
+            }
+          };
           if (receipt.decision === 'edit') {
             if (
               !receipt.emailOriginalText ||
@@ -261,35 +296,64 @@ export function createPrivateEmailSendRequestPort(deps: {
                 snapshot,
                 signal,
               );
-              const plan = await sendService.prepareReviewPlan(
+              const originalAssessment = await loadReviewedAssessment(originalDigest);
+              if (!originalAssessment) return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
+              const editedDigest = await sendService.prepareApprovalDigest(
                 content,
                 actor.sessionId,
                 snapshot,
                 signal,
               );
+              // Choosing Edit is explicit user authorization to send the edited message.
+              // Keep the original policy binding for the approval receipt, but do not rescore.
+              const explicitUserApproval: PrivateEmailCrsAssessment = {
+                decision: 'requires_approval',
+                policyVersion: originalAssessment.policyVersion,
+                policyGroupId: originalAssessment.policyGroupId,
+                policyDigest: originalAssessment.policyDigest,
+              };
               await createPrivateEmailDecisionRecorder(deps.store)(receipt, {
                 tenantId: actor.tenantId,
                 userId: actor.userId,
                 projectId: deps.context.projectId,
                 conversationId: deps.context.conversationId,
                 mailboxId,
-                approvalDigest: plan.digest,
+                approvalDigest: editedDigest,
                 originalDigest,
                 generation: {
                   responseMessageId: receipt.assistantMessageId,
                   generationCreatedAt: receipt.runEpoch,
                 },
-                policyVersion: plan.assessment.policyVersion,
-                policyGroupId: plan.assessment.policyGroupId,
-                policyDigest: plan.assessment.policyDigest,
+                policyVersion: originalAssessment.policyVersion,
+                policyGroupId: originalAssessment.policyGroupId,
+                policyDigest: originalAssessment.policyDigest,
+              });
+              return sendService(content, actor.sessionId, snapshot, signal, true, {
+                digest: editedDigest,
+                assessment: explicitUserApproval,
               });
             } catch {
               return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
             }
-            return sendService(content, actor.sessionId, snapshot, signal, true);
           }
           if (receipt.decision === 'reject') return { ok: false, code: 'EMAIL_SEND_CANCELLED' };
-          return sendService(content, actor.sessionId, snapshot, signal, true);
+          try {
+            const digest = await sendService.prepareApprovalDigest(
+              content,
+              actor.sessionId,
+              snapshot,
+              signal,
+            );
+            const assessment = await loadReviewedAssessment(digest);
+            if (!assessment || assessment.decision === 'auto_execute')
+              return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
+            return sendService(content, actor.sessionId, snapshot, signal, true, {
+              digest,
+              assessment,
+            });
+          } catch {
+            return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
+          }
         }
         return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
       }

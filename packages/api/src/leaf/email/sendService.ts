@@ -49,7 +49,7 @@ type Dependencies = {
   ) => Promise<boolean>;
   /** Produces the exact MIME and preview from the same authorized server-owned content. */
   prepareMime: (content: PrivateEmailSendContent, operationId: string) => Promise<Buffer>;
-  /** Uses the current Project CRS policy and a server-owned quotation assessment. */
+  /** Uses the current Project CRS policy and a server-owned assessment. */
   assess: (content: PrivateEmailSendContent) => Promise<Assessment>;
   /** Checks persisted human approval for the exact MIME and envelope digest. */
   hasApproval: (
@@ -133,6 +133,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     const hex = bytes.toString('hex');
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   };
+  const preparedAssessments = new Map<string, Assessment>();
   const buildPlan = async (
     input: unknown,
     sessionId: string,
@@ -183,6 +184,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     invocation: unknown,
     signal?: AbortSignal,
     resumedFromReview = false,
+    reviewed?: { digest: string; assessment: Assessment },
   ) => {
     let plan: Awaited<ReturnType<typeof buildPlan>>;
     try {
@@ -243,15 +245,31 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       return { ok: false as const, code: 'EMAIL_SEND_CONFLICT' as const };
     if (previous !== 'absent')
       return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
-    let assessed: Awaited<ReturnType<typeof assessPlan>>;
-    try {
-      assessed = await assessPlan(plan);
-    } catch {
-      return { ok: false as const, code: 'EMAIL_SEND_POLICY_DENIED' as const };
+    let assessment: Assessment;
+    if (reviewed) {
+      if (reviewed.digest !== digest) {
+        return { ok: false as const, code: 'EMAIL_SEND_APPROVAL_REQUIRED' as const };
+      }
+      try {
+        assessment = privateEmailCrsAssessmentSchema.parse(reviewed.assessment);
+      } catch {
+        return { ok: false as const, code: 'EMAIL_SEND_APPROVAL_REQUIRED' as const };
+      }
+    } else {
+      const prepared = preparedAssessments.get(digest);
+      if (prepared) {
+        preparedAssessments.delete(digest);
+        assessment = prepared;
+      } else {
+        try {
+          assessment = (await assessPlan(plan)).assessment;
+        } catch {
+          return { ok: false as const, code: 'EMAIL_SEND_POLICY_DENIED' as const };
+        }
+      }
     }
-    const { assessment } = assessed;
-    // A policy or classifier change cannot turn an already-reviewed proposal into a bypass.
-    const approvalRequired = assessed.approvalRequired || resumedFromReview;
+    // A resumed proposal stays approval-gated even if its original score was below threshold.
+    const approvalRequired = assessment.decision !== 'auto_execute' || resumedFromReview;
     if (approvalRequired && (await deps.hasApproval(content, digest, assessment)) !== true)
       return { ok: false as const, code: 'EMAIL_SEND_APPROVAL_REQUIRED' as const };
     const state = await deps.journal.reserve(reservation);
@@ -395,6 +413,8 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     ) {
       const plan = await assessPlan(await buildPlan(input, sessionId, invocation, signal));
       if (signal?.aborted) throw new Error('EMAIL_SEND_CANCELLED');
+      if (preparedAssessments.size >= 32) preparedAssessments.clear();
+      preparedAssessments.set(plan.digest, plan.assessment);
       return plan;
     },
   });

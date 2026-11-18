@@ -80,7 +80,8 @@ function setup(
     ...assessment,
     digest: expectation.approvalDigest,
     assessment: {
-      report: { reasonCode: 'CRS_MANDATORY_APPROVAL', score: 0, threshold: 16 },
+      decision: 'requires_approval',
+      report: { reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD', score: 17, threshold: 16 },
       policyVersion: expectation.policyVersion,
       policyGroupId: expectation.policyGroupId,
       policyDigest: expectation.policyDigest,
@@ -98,7 +99,7 @@ function setup(
     projectId: actor.projectId,
     conversationId: actor.conversationId,
     response,
-    assessContent: jest.fn().mockResolvedValue({ quotation: 'no' }),
+    assessContent: jest.fn().mockResolvedValue({}),
   };
   const resolveContent = jest.fn().mockResolvedValue(resolvedContent);
   const port: PrivateEmailSendAssistantPort = createPrivateEmailSendRequestPort({
@@ -162,7 +163,7 @@ test.each([
   expect(send).not.toHaveBeenCalled();
 });
 
-test('native approval preparation binds quotation review to the trusted owner and server plan', async () => {
+test('native approval preparation persists the CRS decision with the trusted proposal', async () => {
   const { port, response, prepareReviewPlan, store } = setup(content, {
     approvalRequired: true,
   });
@@ -182,7 +183,7 @@ test('native approval preparation binds quotation review to the trusted owner an
 
   expect(reviewed).toMatchObject({
     decision: 'ask',
-    reason: 'CRS score 0 · review threshold 16 · CRS_MANDATORY_APPROVAL',
+    reason: 'CRS score 17 · review threshold 16 · CRS_SCORE_ABOVE_THRESHOLD',
     allowedDecisions: ['approve', 'reject', 'edit'],
   });
   expect(prepareReviewPlan).toHaveBeenCalledWith(
@@ -200,6 +201,10 @@ test('native approval preparation binds quotation review to the trusted owner an
       mailboxId: content.mailboxId,
       approvalDigest: expectation.approvalDigest,
       toolCallId: 'email-call-1',
+      crsAssessment: {
+        decision: 'requires_approval',
+        report: { reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD', score: 17, threshold: 16 },
+      },
     }),
   );
 });

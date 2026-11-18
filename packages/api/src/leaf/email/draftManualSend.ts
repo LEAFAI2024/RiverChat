@@ -10,11 +10,7 @@ import type {
   PrivateEmailSentReference,
   PrivateEmailSentPreview,
 } from 'librechat-data-provider';
-import type { Request } from 'express';
-import type { PrivateEmailCrsAssessment } from './sendCrs';
-import type { PrivateDraftContents } from './draftParse';
 import type { PrivateEmailActor } from './private';
-import { privateEmailCrsAssessmentSchema } from './sendCrs';
 import { parsePrivateDraftMime } from './draftParse';
 import { editPrivateDraftMime } from './draftEdit';
 
@@ -25,7 +21,6 @@ export type ManualDraftPlan = {
   sourceRevision: string;
   edit: PrivateEmailDraftEdit;
   mimeHash: string;
-  assessment: PrivateEmailCrsAssessment;
 };
 const identifier = z
   .string()
@@ -67,7 +62,6 @@ const planSchema: z.ZodType<ManualDraftPlan> = z.strictObject({
   sourceRevision: z.string().regex(/^[a-f0-9]{64}$/),
   edit: editSchema,
   mimeHash: z.string().regex(/^[a-f0-9]{64}$/),
-  assessment: privateEmailCrsAssessmentSchema,
 });
 
 export function parseManualDraftPlan(value: unknown): ManualDraftPlan | undefined {
@@ -81,8 +75,6 @@ function freezePlan(plan: ManualDraftPlan): ManualDraftPlan {
   Object.freeze(plan.edit.to);
   Object.freeze(plan.edit.cc);
   Object.freeze(plan.edit);
-  if (plan.assessment.report) Object.freeze(plan.assessment.report);
-  Object.freeze(plan.assessment);
   return Object.freeze(plan);
 }
 
@@ -90,7 +82,7 @@ type Snapshot =
   | { ok: true; mime: Buffer }
   | { ok: false; code: 'EMAIL_DRAFT_STALE' | 'EMAIL_DRAFT_DENIED' };
 type ReviewResult =
-  | { ok: true; ticket: string; assessment: PrivateEmailCrsAssessment }
+  | { ok: true; ticket: string }
   | { ok: false; code: 'EMAIL_DRAFT_STALE' | 'EMAIL_DRAFT_DENIED' | 'EMAIL_DRAFT_INVALID' };
 type SendResult =
   | { ok: true; status: 'accepted'; sent?: PrivateEmailSentPreview }
@@ -112,13 +104,6 @@ export function createManualDraftSendService(deps: {
     draft: PrivateEmailDraftPreview,
     revision: string,
   ) => Promise<Snapshot>;
-  /** Host must verify the request and resolve model credentials from server-owned context. */
-  assess: (
-    scope: ManualDraftScope,
-    draft: PrivateEmailDraftPreview,
-    contents: PrivateDraftContents,
-    request?: Request,
-  ) => Promise<PrivateEmailCrsAssessment>;
   issueReview: (plan: Readonly<ManualDraftPlan>) => Promise<string>;
   readReview: (scope: ManualDraftScope, ticket: string) => Promise<unknown>;
   lookup: (
@@ -166,9 +151,9 @@ export function createManualDraftSendService(deps: {
     if (!source.ok) return source;
     const result = editPrivateDraftMime(source.mime, revision, edit);
     if (!result.ok) return result;
-    const contents = parsePrivateDraftMime(result.mime);
-    if (!contents) return { ok: false as const, code: 'EMAIL_DRAFT_INVALID' as const };
-    return { ok: true as const, mime: result.mime, contents };
+    if (!parsePrivateDraftMime(result.mime))
+      return { ok: false as const, code: 'EMAIL_DRAFT_INVALID' as const };
+    return { ok: true as const, mime: result.mime };
   };
   return {
     async review(
@@ -176,7 +161,6 @@ export function createManualDraftSendService(deps: {
       draft: PrivateEmailDraftPreview,
       revision: string,
       edit: PrivateEmailDraftEdit,
-      request?: Request,
     ): Promise<ReviewResult> {
       const input = z
         .strictObject({
@@ -195,9 +179,6 @@ export function createManualDraftSendService(deps: {
       ({ scope, draft, revision, edit } = input.data);
       const loaded = await load(scope, draft, revision, edit);
       if (!loaded.ok) return loaded;
-      const assessment = privateEmailCrsAssessmentSchema.parse(
-        await deps.assess(scope, draft, loaded.contents, request),
-      );
       if (!(await deps.authorize(scope, draft))) return { ok: false, code: 'EMAIL_DRAFT_DENIED' };
       const plan: ManualDraftPlan = freezePlan(
         planSchema.parse({
@@ -206,12 +187,11 @@ export function createManualDraftSendService(deps: {
           sourceRevision: revision,
           edit: { ...edit, to: [...edit.to], cc: [...edit.cc] },
           mimeHash: hash(loaded.mime),
-          assessment,
         }),
       );
       const ticket = await deps.issueReview(plan);
       if (typeof ticket !== 'string' || !ticket) throw new Error('EMAIL_DRAFT_REVIEW_ISSUE_FAILED');
-      return { ok: true, ticket, assessment };
+      return { ok: true, ticket };
     },
     async send(scope: ManualDraftScope, ticket: string): Promise<SendResult> {
       const actor = scopeSchema.safeParse(scope);

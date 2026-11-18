@@ -131,7 +131,7 @@ const cases: { name: string; factors: CrsFactors; score: number }[] = [
 ];
 
 describe('CRS V1 assessment', () => {
-  it('keeps two Project policies and their historical versions separate', () => {
+  it('keeps scopes separate and ignores non-CRS policy flags', () => {
     const projectA = { ...policies[0], scopeType: 'project' as const, scopeId: 'A', version: 2 };
     const projectB = { ...projectA, scopeId: 'B', mandatoryApproval: true, version: 8 };
     expect(
@@ -152,7 +152,7 @@ describe('CRS V1 assessment', () => {
         policies: [projectA, projectB],
       }),
     ).toMatchObject({
-      decision: 'requires_approval',
+      decision: 'auto_execute',
       score: 6,
       policyVersions: [{ scopeId: 'B', version: 8 }],
     });
@@ -165,14 +165,11 @@ describe('CRS V1 assessment', () => {
     ).toBe(9);
   });
 
-  it('does not let a high threshold or zero financial weight bypass formal financial approval', () => {
+  it('uses monetary factors only as part of the CRS score', () => {
     const policy = { ...policies[0], humanReviewThreshold: 1000, financialWeight: 0 };
     expect(
       assessCrsAction({ factors: cases[4].factors, scopes: [policy], policies: [policy] }),
-    ).toMatchObject({
-      decision: 'requires_approval',
-      reasonCode: 'CRS_FINANCIAL_APPROVAL_REQUIRED',
-    });
+    ).toMatchObject({ decision: 'auto_execute', score: 8, threshold: 1000 });
   });
 
   it('rejects ambiguous duplicate policy scopes', () => {
@@ -221,7 +218,7 @@ describe('CRS V1 assessment', () => {
     });
   });
 
-  it('uses the stricter threshold and mandatory approval across matching scopes', () => {
+  it('uses the strictest CRS threshold across matching scopes', () => {
     const strictPolicies = policies.map((policy, index) => ({
       ...policy,
       humanReviewThreshold: index === 1 ? 5 : policy.humanReviewThreshold,
@@ -230,12 +227,12 @@ describe('CRS V1 assessment', () => {
     const result = assessCrsAction({ factors: cases[0].factors, scopes, policies: strictPolicies });
     expect(result).toMatchObject({
       decision: 'requires_approval',
-      reasonCode: 'CRS_MANDATORY_APPROVAL',
+      reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD',
       threshold: 5,
     });
   });
 
-  it('does not let an enabled policy override a disabled scope policy', () => {
+  it('ignores the legacy automatic-execution flag', () => {
     const disabledPolicies = policies.map((policy, index) =>
       index === 0 ? { ...policy, automaticExecutionEnabled: false } : policy,
     );
@@ -244,9 +241,6 @@ describe('CRS V1 assessment', () => {
       scopes,
       policies: disabledPolicies,
     });
-    expect(result).toMatchObject({
-      decision: 'requires_approval',
-      reasonCode: 'CRS_AUTOMATION_DISABLED',
-    });
+    expect(result).toMatchObject({ decision: 'auto_execute', score: 6, threshold: 16 });
   });
 });
