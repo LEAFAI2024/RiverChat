@@ -513,6 +513,7 @@
 
   async function completeSelectedText() {
     var plainText = await selectedText();
+    if (!plainText) return '';
     try {
       var htmlText = await selectedHtmlText();
       return htmlText.length > plainText.length ? htmlText : plainText;
@@ -657,7 +658,6 @@
       // Capture after the drag ends so Word/slide context cannot stay on an intermediate range.
       window.Asc.plugin.attachEditorEvent('onExternalMouseUp', scheduleCapture);
     }
-    window.Asc.plugin.attachEditorEvent('onTargetPositionChanged', scheduleCapture);
   };
 
   window.Asc.plugin.onDestroy = function () {
@@ -674,7 +674,6 @@
     } else {
       window.Asc.plugin.detachEditorEvent('onExternalMouseUp');
     }
-    window.Asc.plugin.detachEditorEvent('onTargetPositionChanged');
   };
 
   window.Asc.plugin.button = function () {};

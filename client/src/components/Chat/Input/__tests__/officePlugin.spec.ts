@@ -82,13 +82,9 @@ function createPlugin(
       if (method === 'GetSelectedText' && readSelection) {
         readSelection(callback);
       } else {
-        callback(
-          method === 'GetSelectedText'
-            ? currentSelection
-            : method === 'GetSelectedContent'
-              ? selectedContent
-              : (fileHtml ?? ''),
-        );
+        if (method === 'GetSelectedText') callback(currentSelection);
+        else if (method === 'GetSelectedContent') callback(selectedContent);
+        else callback(fileHtml ?? '');
       }
     },
     callCommand(
@@ -211,7 +207,7 @@ function createPlugin(
   const init = plugin.init;
   if (typeof init !== 'function') throw new Error('ONLYOFFICE plugin init was not loaded');
   init();
-  if (!spreadsheet && captureAfterInit) selectionChanged?.();
+  if (!spreadsheet && captureAfterInit) editorEvents.get('onExternalMouseUp')?.();
 
   return {
     messages,
@@ -266,7 +262,7 @@ function createPlugin(
 }
 
 describe('ONLYOFFICE editor plugin document context', () => {
-  it('waits for a Word target change before capturing the editor selection', async () => {
+  it('does not read the Word selection while the user is moving the cursor', async () => {
     const instance = createPlugin(
       'Selected paragraph',
       undefined,
@@ -283,6 +279,12 @@ describe('ONLYOFFICE editor plugin document context', () => {
     ).toBe(false);
 
     instance.moveSelection();
+    await instance.capture();
+    expect(instance.messages.some((message) => message.type === 'LEAF_OFFICE_SELECTION')).toBe(
+      false,
+    );
+
+    instance.fireEditorEvent('onExternalMouseUp');
     await instance.capture();
 
     const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
@@ -301,7 +303,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
     expect(initialSelection?.selection).toMatchObject({ selectedText: 'LEAF Sma' });
 
     instance.setSelectedText('LEAF Smart Community');
-    instance.moveSelection();
+    instance.fireEditorEvent('onExternalMouseUp');
     await instance.capture();
 
     instance.setSelectedText(finalSelection);
@@ -584,6 +586,13 @@ describe('ONLYOFFICE editor plugin document context', () => {
     const instance = createPlugin(
       '',
       '<html><head><style>.private{}</style></head><body><p>Current document text</p><script>ignored()</script></body></html>',
+      undefined,
+      undefined,
+      true,
+      'word',
+      false,
+      true,
+      '<p>Current document text</p>',
     );
 
     await instance.capture();
@@ -593,6 +602,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
     );
     expect(selectionMessages).toHaveLength(1);
     expect(selectionMessages[0].context).toContain('Document content:\nCurrent document text');
+    expect(selectionMessages[0].context).not.toContain('Selected content');
     expect(selectionMessages[0].context).not.toContain('ignored()');
   });
 
@@ -666,7 +676,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
     });
 
     instance.fireCapture();
-    instance.moveSelection();
+    instance.fireEditorEvent('onExternalMouseUp');
     instance.fireCapture();
     expect(pendingReads).toHaveLength(2);
 
@@ -804,7 +814,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
     const target = instance.messages.find(
       (message) => message.type === 'LEAF_OFFICE_SELECTION',
     )?.selection;
-    instance.moveSelection();
+    instance.fireEditorEvent('onExternalMouseUp');
     const result = await instance.apply({
       type: 'apply',
       requestId: 'apply-stale-revision',
@@ -833,7 +843,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
       target,
       text: 'Replacement',
     });
-    instance.moveSelection();
+    instance.fireEditorEvent('onExternalMouseUp');
     if (!finishRead) throw new Error('Expected editor selection read');
     finishRead('Selected text');
     expect(await result).toMatchObject({ accepted: false, code: 'SELECTION_REVISION_CHANGED' });

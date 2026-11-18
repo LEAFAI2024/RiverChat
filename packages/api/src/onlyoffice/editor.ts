@@ -109,7 +109,11 @@ export function createOnlyOfficeEditorConfig(
   let browserOrigin: string;
   try {
     const browserUrl = new URL(input.browserRiverChatUrl);
-    if (!['http:', 'https:'].includes(browserUrl.protocol) || browserUrl.username || browserUrl.password) {
+    if (
+      !['http:', 'https:'].includes(browserUrl.protocol) ||
+      browserUrl.username ||
+      browserUrl.password
+    ) {
       throw new Error('invalid');
     }
     browserOrigin = browserUrl.origin;
@@ -142,7 +146,7 @@ export function createOnlyOfficeEditorConfig(
         autostart: [RIVERCHAT_OFFICE_PLUGIN],
         disable: [ONLYOFFICE_AI_TOOLS_PLUGIN],
         pluginsData: [
-          new URL('/assets/onlyoffice/riverchat/config.json?v=1.0.1', browserOrigin).toString(),
+          new URL('/assets/onlyoffice/riverchat/config.json?v=1.0.3', browserOrigin).toString(),
         ],
         options: {
           [RIVERCHAT_OFFICE_PLUGIN]: {

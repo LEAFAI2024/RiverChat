@@ -42,7 +42,7 @@ describe('createOnlyOfficeEditorConfig', () => {
     expect(config.editorConfig.plugins).toMatchObject({
       autostart: ['asc.{E71C9500-3E85-4A99-8E2B-9D6F47A2B0D4}'],
       disable: ['asc.{9DC93CDB-B576-4F0C-B55E-FCC9C48DD007}'],
-      pluginsData: ['http://127.0.0.1:33090/assets/onlyoffice/riverchat/config.json?v=1.0.1'],
+      pluginsData: ['http://127.0.0.1:33090/assets/onlyoffice/riverchat/config.json?v=1.0.3'],
       options: {
         'asc.{E71C9500-3E85-4A99-8E2B-9D6F47A2B0D4}': {
           sessionId: 'session-1',
