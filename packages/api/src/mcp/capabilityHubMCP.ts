@@ -351,12 +351,15 @@ export async function callCapabilityHubMCPTool(input: {
   }
   let authorization: Awaited<ReturnType<typeof input.runtime.authorize>>;
   try {
+    // Browser UI runs are server-owned and survive the generation invoking this tool.
+    const runId =
+      input.runtime.browserRunSource === 'browser_ui' ? input.runtime.runId : input.runId;
     authorization = await input.runtime.authorize({
       serverName: input.serverName,
       config: input.serverConfig,
       binding: input.binding,
       operation: input.operation,
-      ...(input.runId != null && { runId: input.runId }),
+      ...(runId != null && { runId }),
       ...(typeof actionKind === 'string' && { actionKind }),
       ...(typeof sessionId === 'string' && { sessionId }),
       ...(input.signal != null && { signal: input.signal }),
