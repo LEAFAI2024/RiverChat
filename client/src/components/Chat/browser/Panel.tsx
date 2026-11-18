@@ -120,7 +120,7 @@ export function BrowserViewerPanel({
   const [controlStatus, setControlStatus] = useState<ControlStatus>('waiting');
   const lastConfirmedControlStatus = useRef<Exclude<ControlStatus, 'requesting'>>('waiting');
   const [needsUserMessage, setNeedsUserMessage] = useState('');
-  const [url, setUrl] = useState('');
+  const [url, setUrl] = useState('https://duckduckgo.com/');
   const [pageUrl, setPageUrl] = useState('');
   const [reply, setReply] = useState('');
   const [formError, setFormError] = useState('');
@@ -475,7 +475,6 @@ export function BrowserViewerPanel({
     autoStarted.current = true;
     starting.current = true;
     setStartInFlight(true);
-    setUrl('https://duckduckgo.com/');
     setStatus('loading');
     void Promise.resolve(startRef.current('https://duckduckgo.com/'))
       .then((ok) => {
