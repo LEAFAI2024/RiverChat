@@ -4,10 +4,55 @@ import { beginBrowserUiRun, closeBrowserUiRun, resolveBrowserUiRun } from './bro
 jest.mock('./capabilityHubRuntime', () => ({
   createCapabilityHubMCPRuntime: ({ runId }: { runId: string }) => ({
     runId,
+    hasClosedBrowserSession: jest.fn().mockReturnValue(false),
     endRun: jest.fn().mockResolvedValue(undefined),
   }),
 }));
 jest.mock('./viewerRegistry', () => ({ registerBrowserViewerRuntime: () => jest.fn() }));
+
+it('creates a new run after the prior browser is confirmed closed', async () => {
+  const owner = { tenantId: 'tenant', actorId: 'user', conversationId: 'closed-chat' };
+  const beginRun = jest
+    .fn()
+    .mockResolvedValueOnce({
+      decision: 'allow',
+      source: 'browser_ui',
+      runId: 'closed-run',
+      policyRevision: 'policy',
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    })
+    .mockResolvedValueOnce({
+      decision: 'allow',
+      source: 'browser_ui',
+      runId: 'replacement-run',
+      policyRevision: 'policy',
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+  const composition = {
+    port: { beginRun },
+    createCleanupSignal: () => new AbortController().signal,
+  } as unknown as CapabilityHubMCPComposition;
+  const input = {
+    ...owner,
+    composition,
+    initialize: async () => ({}),
+    signal: new AbortController().signal,
+  };
+  try {
+    await beginBrowserUiRun({ ...input, requestId: 'open' });
+    const old = resolveBrowserUiRun({ ...owner, runId: 'closed-run' })!;
+    (old.hasClosedBrowserSession as jest.Mock).mockReturnValue(true);
+    await expect(beginBrowserUiRun({ ...input, requestId: 'reopen' })).resolves.toMatchObject({
+      runId: 'replacement-run',
+    });
+    expect(resolveBrowserUiRun({ ...owner, runId: 'closed-run' })).toBeUndefined();
+    expect(old.endRun).toHaveBeenCalled();
+    expect(beginRun).toHaveBeenCalledTimes(2);
+  } finally {
+    closeBrowserUiRun({ ...owner, runId: 'replacement-run' });
+    closeBrowserUiRun({ ...owner, runId: 'closed-run' });
+  }
+});
 
 it('shares one opening across repeated requests even when the first requester leaves', async () => {
   const beginRun = jest.fn().mockResolvedValue({

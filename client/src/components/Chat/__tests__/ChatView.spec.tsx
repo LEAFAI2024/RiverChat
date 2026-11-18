@@ -170,6 +170,7 @@ describe('ChatView Browser panel workspace', () => {
   });
 
   test('keeps the Browser panel open when its first message creates a conversation', async () => {
+    const attach = jest.spyOn(dataService, 'attachBrowserRun').mockResolvedValue(undefined);
     const view = render(
       <>
         <SeedBrowserViewer conversationId="new" browserRunId="run-1" />
@@ -188,7 +189,7 @@ describe('ChatView Browser panel workspace', () => {
     });
     view.rerender(
       <>
-        <SeedBrowserViewer conversationId="new" />
+        <SeedBrowserViewer conversationId="new" browserRunId="run-1" />
         <ChatViewHarness messagesQuery={{ data: [], isLoading: false, isFetching: false }} />
       </>,
     );
@@ -199,7 +200,11 @@ describe('ChatView Browser panel workspace', () => {
         'created-conversation',
       ),
     );
-    expect(screen.getByTestId('browser-panel')).toHaveAttribute('data-browser-run-id', 'run-1');
+    await waitFor(() =>
+      expect(screen.getByTestId('browser-panel')).toHaveAttribute('data-browser-run-id', 'run-1'),
+    );
+    expect(attach).toHaveBeenCalledWith('run-1', 'created-conversation');
+    attach.mockRestore();
   });
 
   test('keeps the panel visible when directly opening the Browser fails', async () => {
@@ -218,10 +223,7 @@ describe('ChatView Browser panel workspace', () => {
     fireEvent.click(await screen.findByTestId('start-browser'));
 
     await waitFor(() =>
-      expect(beginBrowserRun).toHaveBeenCalledWith(
-        { url: 'https://example.com' },
-        expect.any(AbortSignal),
-      ),
+      expect(beginBrowserRun).toHaveBeenCalledWith({ url: 'https://example.com' }),
     );
     expect(screen.getByTestId('browser-panel')).toBeInTheDocument();
     expect(store.get(browserViewerStateAtom)).toEqual({ conversationId: 'new' });

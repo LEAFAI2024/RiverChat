@@ -15,6 +15,7 @@ function renderPanel(
   onReplyToAssistant = jest.fn(() => true),
   browserRunId?: string,
   onClose = jest.fn(),
+  onEndSession?: () => Promise<void>,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -27,6 +28,7 @@ function renderPanel(
         userId="test-user"
         createdAt={createdAt}
         onClose={onClose}
+        onEndSession={onEndSession}
         onStartBrowser={onStartBrowser}
         onReplyToAssistant={onReplyToAssistant}
       />
@@ -46,11 +48,22 @@ describe('BrowserViewerPanel', () => {
     });
   });
 
-  it('offers the close action directly in the footer', () => {
+  it('hides the viewer without ending the browser session', () => {
     const onClose = jest.fn();
     renderPanel(null, undefined, undefined, 'browser-run-1', onClose);
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_hide' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the viewer available when ending its browser fails', async () => {
+    const onClose = jest.fn();
+    const onEnd = jest.fn().mockRejectedValue(new Error('cleanup failed'));
+    renderPanel(null, undefined, undefined, 'browser-run-1', onClose, onEnd);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    await screen.findByText('com_ui_browser_viewer_end_error');
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId('browser-viewer-frame')).toBeInTheDocument();
   });
 
   it('saves the actual page reported by the viewer for the signed-in user', async () => {
@@ -115,7 +128,41 @@ describe('BrowserViewerPanel', () => {
     expect(JSON.parse(localStorage.getItem('leaf-browser-bookmarks:test-user')!)).toEqual([
       { url: 'https://example.com/page', title: 'Current page' },
     ]);
-    expect(screen.getByText('com_ui_browser_bookmark_saved')).toBeInTheDocument();
+    const bookmark = screen.getByRole('button', { name: 'com_ui_browser_bookmark_add' });
+    expect(bookmark).toHaveAttribute('aria-pressed', 'true');
+    expect(bookmark).toHaveClass('text-link');
+    expect(screen.queryByText('com_ui_browser_bookmark_saved')).not.toBeInTheDocument();
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:location',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+            url: 'https://example.com/page',
+          },
+        }),
+      ),
+    );
+    expect(bookmark).toHaveAttribute('aria-pressed', 'true');
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:location',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+            url: 'https://example.com/another',
+          },
+        }),
+      ),
+    );
+    expect(bookmark).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('browser-viewer-start-url')).toHaveValue(
+      'https://example.com/another',
+    );
   });
 
   it('keeps the last viewer visible under a failure message after connecting', async () => {

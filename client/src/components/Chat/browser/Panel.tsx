@@ -88,6 +88,7 @@ export function BrowserViewerPanel({
   userId,
   createdAt,
   onClose,
+  onEndSession,
   onStartBrowser,
   onReplyToAssistant,
 }: {
@@ -97,6 +98,7 @@ export function BrowserViewerPanel({
   userId?: string;
   createdAt: number | null;
   onClose: () => void;
+  onEndSession?: () => Promise<void>;
   onStartBrowser: (url: string, replaceEndedRun?: boolean) => boolean | Promise<boolean>;
   onReplyToAssistant: (message: string) => boolean;
 }) {
@@ -107,6 +109,7 @@ export function BrowserViewerPanel({
   const lastConfirmedControlStatus = useRef<Exclude<ControlStatus, 'requesting'>>('waiting');
   const [needsUserMessage, setNeedsUserMessage] = useState('');
   const [url, setUrl] = useState('');
+  const [pageUrl, setPageUrl] = useState('');
   const [reply, setReply] = useState('');
   const [formError, setFormError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -120,6 +123,8 @@ export function BrowserViewerPanel({
   const pendingControl = useRef<{ action: 'takeover' | 'return-control'; requestId: string }>();
   const [controlError, setControlError] = useState(false);
   const [streamDisconnected, setStreamDisconnected] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const [endError, setEndError] = useState(false);
   const [menuPage, setMenuPage] = useState<MenuPage | null>(null);
   const [bookmarks, setBookmarks] = useState<SavedBookmark[]>([]);
   const [bookmarkStatus, setBookmarkStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
@@ -128,7 +133,7 @@ export function BrowserViewerPanel({
   const bookmarkRequest = useRef<string>();
   const bookmarkTimeout = useRef<number>();
   const bookmarkKey = userId ? `leaf-browser-bookmarks:${userId}` : undefined;
-  useEffect(() => {}, [browserRunId, createdAt]);
+  const isBookmarked = bookmarks.some((bookmark) => bookmark.url === pageUrl);
   useEffect(() => {
     setBookmarks([]);
     if (!bookmarkKey) return;
@@ -228,6 +233,12 @@ export function BrowserViewerPanel({
       if (finished) return;
       finished = true;
       controller.abort();
+      access.current = undefined;
+      pendingControl.current = undefined;
+      window.clearTimeout(controlTimeout.current);
+      lastConfirmedControlStatus.current = 'waiting';
+      setControlStatus('waiting');
+      setStreamDisconnected(true);
       setStatus(nextStatus);
     };
     const connect = () => {
@@ -290,11 +301,16 @@ export function BrowserViewerPanel({
         fail();
         setStatus('error');
       } else if (
+        access.current &&
+        event.data?.sessionId === access.current.sessionId &&
+        event.data.type === 'leaf-browser-viewer:ended'
+      ) {
+        fail('ended');
+      } else if (
         event.data?.type === 'leaf-browser-viewer:connected' &&
         access.current &&
         event.data.sessionId === access.current.sessionId
       ) {
-        finished = true;
         window.clearTimeout(timeout);
         setStatus('connected');
       } else if (
@@ -320,6 +336,19 @@ export function BrowserViewerPanel({
           event.data.type === 'leaf-browser-viewer:stream-live')
       ) {
         setStreamDisconnected(event.data.type === 'leaf-browser-viewer:stream-disconnected');
+      } else if (
+        event.data?.type === 'leaf-browser-viewer:location' &&
+        access.current &&
+        event.data.sessionId === access.current.sessionId
+      ) {
+        try {
+          const location = browserAddress(event.data.url);
+          setUrl(location);
+          setPageUrl(location);
+          setBookmarkStatus('idle');
+        } catch {
+          /* Ignore invalid remote locations. */
+        }
       } else if (
         event.data?.type === 'leaf-browser-viewer:page-info-result' &&
         access.current &&
@@ -356,6 +385,8 @@ export function BrowserViewerPanel({
             ...existing.filter((entry) => entry.url !== event.data.url),
           ];
           localStorage.setItem(bookmarkKey, JSON.stringify(next));
+          setPageUrl(event.data.url);
+          setUrl(event.data.url);
           setBookmarks(next);
           setBookmarkStatus('saved');
         } catch {
@@ -616,9 +647,14 @@ export function BrowserViewerPanel({
           title={localize('com_ui_browser_bookmark_add')}
           disabled={!bookmarkKey || status !== 'connected' || bookmarkStatus === 'saving'}
           onClick={saveBookmark}
-          className="text-text-primary rounded p-1 disabled:cursor-not-allowed"
+          aria-pressed={isBookmarked}
+          className={
+            isBookmarked
+              ? 'text-link rounded p-1 disabled:cursor-not-allowed'
+              : 'text-text-primary rounded p-1 disabled:cursor-not-allowed'
+          }
         >
-          <Star size={17} />
+          <Star size={17} fill={isBookmarked ? 'currentColor' : 'none'} />
         </button>
         <button
           type="button"
@@ -635,17 +671,12 @@ export function BrowserViewerPanel({
           {formError || localize('com_ui_browser_viewer_initial_navigation_error')}
         </p>
       )}
-      {bookmarkStatus === 'saved' && (
-        <p className="text-text-secondary px-4 py-1 text-xs" role="status">
-          {localize('com_ui_browser_bookmark_saved')}
-        </p>
-      )}
       {bookmarkStatus === 'error' && (
         <p className="text-status-error px-4 py-1 text-xs" role="alert">
           {localize('com_ui_browser_bookmark_error')}
         </p>
       )}
-      <div className="relative min-h-0 min-w-0 flex-1 bg-black">
+      <div className="bg-avatar-edge relative min-h-0 min-w-0 flex-1">
         {viewer && (browserRunId != null || createdAt != null) && (
           <iframe
             key={browserRunId}
@@ -798,9 +829,37 @@ export function BrowserViewerPanel({
             onClick={onClose}
             className="min-h-11 justify-self-end"
           >
-            {localize('com_ui_browser_viewer_close')}
+            {localize('com_ui_hide')}
           </Button>
         </div>
+        {onEndSession && (
+          <button
+            type="button"
+            disabled={ending}
+            className="text-text-secondary hover:text-status-error-strong self-end rounded px-2 py-1 text-xs disabled:cursor-wait"
+            onClick={async () => {
+              if (ending) return;
+              setEnding(true);
+              setEndError(false);
+              try {
+                await onEndSession();
+              } catch {
+                setEndError(true);
+              } finally {
+                setEnding(false);
+              }
+            }}
+          >
+            {localize(
+              ending ? 'com_ui_browser_viewer_ending_session' : 'com_ui_browser_viewer_end_session',
+            )}
+          </button>
+        )}
+        {endError && (
+          <p role="alert" className="text-status-error text-xs">
+            {localize('com_ui_browser_viewer_end_error')}
+          </p>
+        )}
         <p
           className="text-text-secondary min-w-0 text-center text-xs"
           role="status"

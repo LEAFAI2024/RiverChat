@@ -66,6 +66,15 @@ export function beginBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
   input.signal.throwIfAborted();
   if (!input.initialize && !input.bindToConversation) return createBrowserUiRun(input);
   const key = scopeKey(input);
+  for (const run of runs.values()) {
+    if (
+      run.bound &&
+      scopeKey(run) === key &&
+      (Date.parse(run.leaseExpiresAt) <= Date.now() || run.runtime.hasClosedBrowserSession())
+    ) {
+      expireIn(run, 'revoked', run.createCleanupSignal);
+    }
+  }
   const existing = bindings.get(key);
   if (existing) return existing;
   const unconfirmed = [...runs.values()].find((run) => run.bound && scopeKey(run) === key);

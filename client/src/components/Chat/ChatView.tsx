@@ -167,6 +167,13 @@ function ChatView({
     setBrowserViewerConversation(null);
     setBrowserWorkspaceOpen(false);
   }, [setBrowserViewerConversation, setBrowserWorkspaceOpen]);
+  const endBrowserSession = useCallback(async () => {
+    const runId = browserViewerState?.browserRunId;
+    if (!runId) throw new Error('BROWSER_RUN_UNAVAILABLE');
+    await dataService.closeBrowserRun(runId);
+    setBrowserViewerState((current) => (current?.browserRunId === runId ? null : current));
+    setBrowserWorkspaceOpen(false);
+  }, [browserViewerState?.browserRunId, setBrowserViewerState, setBrowserWorkspaceOpen]);
   const browserMessageSender = useRef<((text: string, browserRunId?: string) => boolean) | null>(
     null,
   );
@@ -622,6 +629,9 @@ function ChatView({
                                       : (browserCreatedAt ?? null)
                                   }
                                   onClose={closeBrowserViewer}
+                                  onEndSession={
+                                    browserViewerState?.browserRunId ? endBrowserSession : undefined
+                                  }
                                   onStartBrowser={startBrowser}
                                   browserRunId={browserViewerState?.browserRunId}
                                   initialNavigationFailed={
