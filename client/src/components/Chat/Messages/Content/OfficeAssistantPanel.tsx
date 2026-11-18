@@ -1,4 +1,12 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Button } from '@librechat/client';
 import { ChevronDown, ChevronLeft, MessageCircle, Send } from 'lucide-react';
 import {
@@ -283,6 +291,13 @@ export default function OfficeAssistantPanel({
     }
     return [...savedMessages, ...messages];
   }, [applyReceiptKey, historyMessages, messages]);
+  const messageListRef = useRef<HTMLDivElement>(null);
+  const latestVisibleMessageId = visibleMessages.at(-1)?.id;
+  useLayoutEffect(() => {
+    const messageList = messageListRef.current;
+    if (!messageList) return;
+    messageList.scrollTop = messageList.scrollHeight;
+  }, [latestVisibleMessageId]);
   const [status, setStatus] = useState<
     'idle' | 'sending' | 'waiting' | 'checking' | 'send-error' | 'send-timeout' | 'reply-timeout'
   >('idle');
@@ -807,7 +822,12 @@ export default function OfficeAssistantPanel({
           <ChevronDown className="hidden size-4 md:block" aria-hidden="true" />
         </Button>
       </header>
-      <div className="flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite">
+      <div
+        ref={messageListRef}
+        data-testid="office-assistant-messages"
+        className="flex-1 space-y-3 overflow-y-auto p-3"
+        aria-live="polite"
+      >
         {recoveryError && <p role="alert">{localize('com_ui_onlyoffice_assistant_save_failed')}</p>}
         {!connected && (
           <p className="text-text-secondary text-sm" role="status">
@@ -860,7 +880,7 @@ export default function OfficeAssistantPanel({
                 (onOpenEditor && message.originalWordSelection) ||
                 message.id === 'filex-recovery') && (
                 <div className="mt-2 flex gap-2">
-                  {message.applyStatus === 'applied' ? (
+                  {message.applyStatus === 'applied' && (
                     <div className="flex flex-col gap-1">
                       {message.saveStatus !== 'saved' && message.saveStatus !== 'recovered' && (
                         <Button
@@ -931,11 +951,13 @@ export default function OfficeAssistantPanel({
                         </span>
                       )}
                     </div>
-                  ) : !applyReady && onOpenEditor ? (
+                  )}
+                  {message.applyStatus !== 'applied' && !applyReady && onOpenEditor && (
                     <Button type="button" size="sm" variant="outline" onClick={onOpenEditor}>
                       {localize('com_ui_onlyoffice_assistant_open_editor_to_apply')}
                     </Button>
-                  ) : (
+                  )}
+                  {message.applyStatus !== 'applied' && (applyReady || !onOpenEditor) && (
                     <Button
                       type="button"
                       size="sm"

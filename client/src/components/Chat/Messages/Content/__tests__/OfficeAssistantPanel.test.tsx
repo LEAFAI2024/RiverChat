@@ -1338,3 +1338,69 @@ it('keeps a saved agent reply when its message id extends the local request id',
 
   expect(screen.getByText('The saved reply is still available.')).toBeInTheDocument();
 });
+
+it('follows the newest Office chat message without moving on updates to existing messages', () => {
+  const documentUrl = `${window.location.origin}/office-preview?path=Checklist.docx`;
+  const createHistoryPair = (index: number, answer: string): TMessage[] => [
+    {
+      messageId: `office-request-${index}`,
+      isCreatedByUser: true,
+      text: `Question ${index}\n\n[File: Checklist.docx]\n\n📄 [Checklist.docx](${documentUrl})`,
+    } as TMessage,
+    {
+      messageId: `office-reply-${index}`,
+      parentMessageId: `office-request-${index}`,
+      isCreatedByUser: false,
+      text: answer,
+    } as TMessage,
+  ];
+  const panelProps = {
+    conversationId: 'conversation-scroll-history',
+    fileName: 'Checklist.docx',
+    context: '',
+    connected: true,
+    target: null,
+    applyReady: false,
+    onApply: jest.fn(),
+  };
+  const firstPair = createHistoryPair(1, 'Answer 1');
+  const originalScrollHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    'scrollHeight',
+  );
+  let scrollHeight = 900;
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+    configurable: true,
+    get: () => scrollHeight,
+  });
+
+  try {
+    const view = render(<OfficeAssistantPanel {...panelProps} historyMessages={firstPair} />);
+    const messageList = screen.getByTestId('office-assistant-messages');
+    expect(messageList.scrollTop).toBe(900);
+
+    messageList.scrollTop = 24;
+    view.rerender(
+      <OfficeAssistantPanel
+        {...panelProps}
+        historyMessages={[{ ...firstPair[0] }, { ...firstPair[1], text: 'Updated answer 1' }]}
+      />,
+    );
+    expect(messageList.scrollTop).toBe(24);
+
+    scrollHeight = 1400;
+    view.rerender(
+      <OfficeAssistantPanel
+        {...panelProps}
+        historyMessages={[...firstPair, ...createHistoryPair(2, 'Answer 2')]}
+      />,
+    );
+    expect(messageList.scrollTop).toBe(1400);
+  } finally {
+    if (originalScrollHeight) {
+      Object.defineProperty(HTMLElement.prototype, 'scrollHeight', originalScrollHeight);
+    } else {
+      delete (HTMLElement.prototype as Partial<HTMLElement>).scrollHeight;
+    }
+  }
+});
