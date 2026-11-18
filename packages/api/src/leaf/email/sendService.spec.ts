@@ -99,6 +99,31 @@ describe('private email send service candidate', () => {
     });
   }
 
+  it('reports a missing trusted execution scope before scoring or dispatch', async () => {
+    const send = jest.fn();
+    const service = retryService(send);
+
+    await tenantStorage.run(owner, async () => {
+      await expect(
+        service(content, session, { toolCall: { id: 'call-without-scope' } }),
+      ).resolves.toEqual({ ok: false, code: 'EMAIL_SEND_EXECUTION_CONTEXT_INVALID' });
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('reports an invalid session before scoring or dispatch', async () => {
+    const send = jest.fn();
+    const service = retryService(send);
+
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, 'invalid-session', operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_SESSION_INVALID',
+      });
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('releases a definite pre-dispatch failure so the same instruction can retry without duplicate delivery', async () => {
     let failPreflight = true;
     let delivered = 0;

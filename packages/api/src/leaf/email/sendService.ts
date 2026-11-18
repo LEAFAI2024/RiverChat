@@ -155,8 +155,8 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     const invocationSnapshot = snapshotPrivateDraftInvocation(invocation);
     const parsed = parsePrivateEmailSendContent(input);
     const content = freezeContent(parsed);
-    if (!/^[a-f0-9]{64}$/.test(sessionId) || !invocationSnapshot)
-      throw new Error('EMAIL_SEND_INVALID');
+    if (!/^[a-f0-9]{64}$/.test(sessionId)) throw new Error('EMAIL_SEND_SESSION_INVALID');
+    if (!invocationSnapshot) throw new Error('EMAIL_SEND_EXECUTION_CONTEXT_INVALID');
     if (signal?.aborted || (await deps.authorize(content, sessionId)) !== true)
       throw new Error('EMAIL_SEND_ACCESS_DENIED');
     const resolved = await resolveOperation(
@@ -176,7 +176,8 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     );
     const { operationId, instruction } = resolved;
     const prepared = await deps.prepareMime(content, operationId);
-    if (!Buffer.isBuffer(prepared) || prepared.length === 0) throw new Error('EMAIL_SEND_INVALID');
+    if (!Buffer.isBuffer(prepared) || prepared.length === 0)
+      throw new Error('EMAIL_SEND_MIME_INVALID');
     const mime = Buffer.from(prepared);
     const digest = digestPrivateEmailSendApproval(content, mime);
     return { content, operationId, mime, digest, invocationSnapshot, instruction };
@@ -208,7 +209,13 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       plan = await buildPlan(input, sessionId, invocation, signal);
     } catch (error) {
       if (error instanceof Error && error.message === 'EMAIL_SEND_INVALID')
-        return { ok: false as const, code: 'EMAIL_SEND_INVALID' as const };
+        return { ok: false as const, code: 'EMAIL_SEND_PLAN_INVALID' as const };
+      if (error instanceof Error && error.message === 'EMAIL_SEND_SESSION_INVALID')
+        return { ok: false as const, code: 'EMAIL_SEND_SESSION_INVALID' as const };
+      if (error instanceof Error && error.message === 'EMAIL_SEND_EXECUTION_CONTEXT_INVALID')
+        return { ok: false as const, code: 'EMAIL_SEND_EXECUTION_CONTEXT_INVALID' as const };
+      if (error instanceof Error && error.message === 'EMAIL_SEND_MIME_INVALID')
+        return { ok: false as const, code: 'EMAIL_SEND_MIME_INVALID' as const };
       if (error instanceof Error && error.message === 'EMAIL_SEND_ACCESS_DENIED')
         return { ok: false as const, code: 'EMAIL_SEND_ACCESS_DENIED' as const };
       throw error;
