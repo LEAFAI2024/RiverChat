@@ -952,7 +952,14 @@ function createCapabilityHubProvider(
       }
       let deadlineAt: string;
       if (lease.renewal?.request.renewalId === request.renewalId) {
-        if (JSON.stringify(lease.renewal.request) !== JSON.stringify(request)) {
+        const previous = lease.renewal.request;
+        if (
+          Object.keys(previous).some(
+            (key) =>
+              previous[key as keyof CapabilityHubBrowserRunRenewalRequest] !==
+              request[key as keyof CapabilityHubBrowserRunRenewalRequest],
+          )
+        ) {
           return deny('CAPABILITY_CONTEXT_REQUIRED');
         }
         deadlineAt = lease.renewal.deadlineAt;

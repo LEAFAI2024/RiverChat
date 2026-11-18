@@ -117,7 +117,19 @@ describe('Capability Hub Browser UI runs', () => {
       decision: 'deny',
     });
     const first = await renew(context, request, control);
-    const retry = await renew(context, request, control);
+    const retry = await renew(
+      context,
+      {
+        expectedPolicyRevision: request.expectedPolicyRevision,
+        expectedLeaseExpiresAt: request.expectedLeaseExpiresAt,
+        sessionId,
+        sourceRevision,
+        sourceRef,
+        renewalId: request.renewalId,
+        version: 1,
+      },
+      control,
+    );
     if (first.decision !== 'allow' || retry.decision !== 'allow') throw Error('Expected renewal');
     expect(first.leaseExpiresAt).toBe(new Date(clock + 60 * 60_000).toISOString());
     expect(retry.leaseExpiresAt).toBe(first.leaseExpiresAt);
