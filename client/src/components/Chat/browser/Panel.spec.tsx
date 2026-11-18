@@ -110,6 +110,45 @@ describe('BrowserViewerPanel', () => {
     expect(screen.getByText('com_ui_browser_bookmark_saved')).toBeInTheDocument();
   });
 
+  it('keeps the last viewer visible under a failure message after connecting', async () => {
+    renderPanel(null, undefined, undefined, 'browser-run-1');
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.load(frame);
+    await waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'leaf-browser-viewer:connect' }),
+        new URL(viewerUrl).origin,
+      ),
+    );
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:connected',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          },
+        }),
+      ),
+    );
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:stream-failed',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          },
+        }),
+      ),
+    );
+    expect(screen.getByTestId('browser-viewer-frame')).toBe(frame);
+    expect(screen.getByRole('alert')).toHaveClass('bg-black/60');
+  });
+
   afterEach(() => {
     cleanup();
     jest.restoreAllMocks();

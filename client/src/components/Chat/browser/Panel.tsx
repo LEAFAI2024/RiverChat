@@ -100,6 +100,7 @@ export function BrowserViewerPanel({
   const localize = useLocalize();
   const frame = useRef<HTMLIFrameElement>(null);
   const [status, setStatus] = useState<PanelStatus>('loading');
+  const [hasViewerFrame, setHasViewerFrame] = useState(false);
   const [controlStatus, setControlStatus] = useState<ControlStatus>('waiting');
   const lastConfirmedControlStatus = useRef<Exclude<ControlStatus, 'requesting'>>('waiting');
   const [needsUserMessage, setNeedsUserMessage] = useState('');
@@ -125,6 +126,9 @@ export function BrowserViewerPanel({
   const bookmarkRequest = useRef<string>();
   const bookmarkTimeout = useRef<number>();
   const bookmarkKey = userId ? `leaf-browser-bookmarks:${userId}` : undefined;
+  useEffect(() => {
+    setHasViewerFrame(false);
+  }, [browserRunId, createdAt]);
   useEffect(() => {
     setBookmarks([]);
     if (!bookmarkKey) return;
@@ -281,6 +285,7 @@ export function BrowserViewerPanel({
       ) {
         finished = true;
         window.clearTimeout(timeout);
+        setHasViewerFrame(true);
         setStatus('connected');
       } else if (
         event.data?.type === 'leaf-browser-viewer:status' &&
@@ -636,7 +641,7 @@ export function BrowserViewerPanel({
         )}
         {status !== 'connected' && (
           <div
-            className="bg-surface-primary/95 text-text-secondary absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm"
+            className={`${hasViewerFrame ? 'bg-black/60 text-white' : 'bg-surface-primary/95 text-text-secondary'} absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm`}
             role={status === 'error' ? 'alert' : 'status'}
           >
             <p>{statusCopy}</p>
