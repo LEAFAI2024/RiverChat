@@ -978,7 +978,7 @@ async function runHubMessageForSavedAgent(selector, pointer) {
         if (workloadId !== 'riverchat-social-api' || messageId !== message.id) return null;
         const [current, saved] = await Promise.all([
           getPlatformAgent(selector.tenantId, selector.agentId),
-          scoped(route.ownerUserId, selector.tenantId, () =>
+          withSocialOwnerNativeScope(route.ownerUserId, selector.tenantId, () =>
             db.getMessage({ user: route.ownerUserId, messageId: chatMessageId }),
           ),
         ]);

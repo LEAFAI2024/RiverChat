@@ -514,6 +514,15 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     recipientPrincipalType: 'agent',
   };
   const ownerUserId = '507f1f77bcf86cd799439011';
+  const erasureAuthority = require('~/server/services/UserErasureAuthority');
+  const leaf = require('~/server/services/leaf');
+  const previousErasureImplementation = erasureAuthority.getMockImplementation();
+  const previousNativeUserImplementation = leaf.findNativeUser.getMockImplementation();
+  erasureAuthority.mockImplementation(async () => ({ kind: 'absent' }));
+  leaf.findNativeUser.mockImplementation(async () => ({
+    _id: ownerUserId,
+    provider: 'leaf',
+  }));
   const responseMessageId = 'c2dc889e-b29e-4e8d-99b2-73502ac9b381';
   const route = {
     tenantId: 'tenant',
@@ -554,7 +563,6 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
   mockAttempts.findRoute.mockResolvedValue(route);
   mockDb.getConvo.mockImplementation(async (user, conversationId) => ({
     user,
-    tenantId: 'tenant',
     agent_id: conversationId === 'master-chat' ? 'master' : 'staff',
   }));
   mockDb.getAgent.mockImplementation(async ({ id }) => ({
@@ -572,7 +580,13 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
   const chatMessageId = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}-${digest.slice(16, 20)}-${digest.slice(20, 32)}`;
   let saved;
   mockDb.getMessage.mockImplementation(async ({ user, messageId }) => {
-    if (user === ownerUserId && messageId === chatMessageId) return saved ?? null;
+    const scope = require('@librechat/data-schemas').tenantStorage.getStore();
+    if (
+      user === ownerUserId &&
+      messageId === chatMessageId &&
+      scope?.nativeDataScope?.kind === 'absent'
+    )
+      return saved ?? null;
     return null;
   });
   mockDb.saveMessage.mockImplementation(async (context, input) => {
@@ -589,11 +603,11 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     expect(result).toMatchObject({ status: 'received', connectorReceipt: 'confirmed' });
     expect(saved).toMatchObject({
       conversationId: 'staff-chat',
-      tenantId: 'tenant',
       isCreatedByUser: false,
       sender: 'agent:master',
       text: message.body,
     });
+    expect(saved).not.toHaveProperty('tenantId');
     expect(mockDb.appendConvoMessageReference).toHaveBeenCalledWith(
       ownerUserId,
       'staff-chat',
@@ -646,6 +660,8 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
   } finally {
     if (oldPrivateKey === undefined) delete process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY;
     else process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = oldPrivateKey;
+    erasureAuthority.mockImplementation(previousErasureImplementation);
+    leaf.findNativeUser.mockImplementation(previousNativeUserImplementation);
   }
 });
 
