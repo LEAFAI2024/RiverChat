@@ -479,6 +479,15 @@
     });
   }
 
+  function selectionType() {
+    return new Promise(function (resolve, reject) {
+      window.Asc.plugin.executeMethod('GetSelectionType', [], function (result) {
+        if (typeof result !== 'string') reject(new Error('SELECTION_READ_FAILED'));
+        else resolve(result);
+      });
+    });
+  }
+
   function selectedHtmlText() {
     return new Promise(function (resolve, reject) {
       window.Asc.plugin.executeMethod('GetSelectedContent', [{ type: 'html' }], function (result) {
@@ -512,8 +521,9 @@
   }
 
   async function completeSelectedText() {
+    var type = await selectionType();
+    if (type !== 'text') return '';
     var plainText = await selectedText();
-    if (!plainText) return '';
     try {
       var htmlText = await selectedHtmlText();
       return htmlText.length > plainText.length ? htmlText : plainText;

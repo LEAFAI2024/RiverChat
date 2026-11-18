@@ -18,9 +18,9 @@ import {
 import OfficeAssistantPanel from '~/components/Chat/Messages/Content/OfficeAssistantPanel';
 import { AgentsMapContext, useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import OnlyOfficeEditor from '~/components/Chat/Messages/Content/OnlyOfficeEditor';
+import { useGetEndpointsQuery, useGetMessagesByConvoId } from '~/data-provider';
 import { AuthPending, useAuthContext } from '~/hooks/AuthContext';
 import { OfficeChatHost } from '~/hooks/Chat/OfficeChatHost';
-import { useGetEndpointsQuery } from '~/data-provider';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import { useOfficeStaff } from './useOfficeStaff';
 import { useLocalize } from '~/hooks';
@@ -219,6 +219,9 @@ function OnlyOfficeWorkspaceContent() {
     ? (agentsMap?.[staffBinding.agentId]?.avatar?.filepath ?? null)
     : null;
   const assistantConversationId = isFilex ? (staffBinding?.conversationId ?? '') : conversationId;
+  const { data: assistantHistoryMessages } = useGetMessagesByConvoId(assistantConversationId, {
+    enabled: Boolean(assistantConversationId),
+  });
   const persistSavedDocument = useCallback(
     async (messageId: string, savedPath: string) => {
       if (!isFilex || !assistantConversationId || !chatIsCurrent()) return;
@@ -453,6 +456,7 @@ function OnlyOfficeWorkspaceContent() {
           <OfficeAssistantPanel
             key={`${chatIdentity}:${assistantConversationId}`}
             conversationId={assistantConversationId}
+            historyMessages={assistantHistoryMessages}
             fileName={fileName}
             agentAvatarUrl={agentAvatarUrl}
             context={officeContext}

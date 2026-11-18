@@ -32,6 +32,7 @@ function createPlugin(
   pasteFailure = false,
   captureAfterInit = true,
   selectedContent = '',
+  currentSelectionType?: 'none' | 'text' | 'drawing' | 'slide',
 ) {
   const messages: Array<Record<string, unknown>> = [];
   let currentSelection = selection;
@@ -81,6 +82,8 @@ function createPlugin(
       }
       if (method === 'GetSelectedText' && readSelection) {
         readSelection(callback);
+      } else if (method === 'GetSelectionType') {
+        callback(currentSelectionType ?? (currentSelection || readSelection ? 'text' : 'none'));
       } else {
         if (method === 'GetSelectedText') callback(currentSelection);
         else if (method === 'GetSelectedContent') callback(selectedContent);
@@ -318,14 +321,29 @@ describe('ONLYOFFICE editor plugin document context', () => {
     expect(selection?.context).toContain(finalSelection);
   });
 
-  it('uses the fuller selected table content when plain selection text is incomplete', async () => {
-    const tableHtml =
-      '<table><tr><td>Part A</td></tr><tr><td>1. Company overview</td></tr>' +
-      '<tr><td>8. Visitor Management System</td></tr>' +
-      '<tr><td>9. Additional Requirement</td></tr>' +
-      '<tr><td>10. Hardware Integration, Installation, Testing &amp; Labor</td></tr></table>';
+  it('reads the selected table content when the editor returns no plain selection text', async () => {
+    const tableRows = [
+      'Part A — Company &amp; Proposal Overview',
+      '1. Company &amp; Platform Overview',
+      '2. Platform Core Focus',
+      '3. Proposal Objective',
+      'Part B — Commercial Package, Subscription &amp; Fees',
+      '4. LEAF PMS Pricing, Early Bird Package &amp; Fee Arrangement',
+      'Part C — LEAF AI PMS Service Scope',
+      '5. LEAF AI Property Management System Service Scope',
+      'Part D — Customer Onboarding &amp; Testing Arrangement',
+      '6. Customer Onboarding &amp; Setup Flow',
+      '7. Testing Period &amp; Post-Testing Arrangement',
+      'Part E — VMS, Hardware &amp; Additional Cost',
+      '8. Visitor Management System',
+      '9. Additional Requirement',
+      '10. Hardware Integration, Installation, Testing &amp; Labor',
+    ];
+    const tableHtml = `<table>${tableRows
+      .map((row) => `<tr><td>${row}</td></tr>`)
+      .join('')}</table>`;
     const instance = createPlugin(
-      '8. Visitor Management System\n9. Additional Requirement\n10. Hardware Integration',
+      '',
       undefined,
       undefined,
       undefined,
@@ -334,6 +352,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
       false,
       true,
       tableHtml,
+      'text',
     );
 
     await instance.capture();
@@ -347,6 +366,9 @@ describe('ONLYOFFICE editor plugin document context', () => {
     expect(selection?.selection).toMatchObject({
       selectedText: expect.stringContaining('1. Company overview'),
     });
+    expect((selection?.selection as { selectedText: string }).selectedText).toContain(
+      '10. Hardware Integration, Installation, Testing & Labor',
+    );
   });
 
   it('attaches the cell values and formulas for a 70-cell selection', async () => {
@@ -678,6 +700,8 @@ describe('ONLYOFFICE editor plugin document context', () => {
     instance.fireCapture();
     instance.fireEditorEvent('onExternalMouseUp');
     instance.fireCapture();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(pendingReads).toHaveLength(2);
 
     pendingReads[1]('Latest selection');

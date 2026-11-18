@@ -146,7 +146,7 @@ export function createOnlyOfficeEditorConfig(
         autostart: [RIVERCHAT_OFFICE_PLUGIN],
         disable: [ONLYOFFICE_AI_TOOLS_PLUGIN],
         pluginsData: [
-          new URL('/assets/onlyoffice/riverchat/config.json?v=1.0.3', browserOrigin).toString(),
+          new URL('/assets/onlyoffice/riverchat/config.json?v=1.0.4', browserOrigin).toString(),
         ],
         options: {
           [RIVERCHAT_OFFICE_PLUGIN]: {
