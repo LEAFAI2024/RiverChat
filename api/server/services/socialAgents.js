@@ -863,7 +863,13 @@ async function runHubMessageForSavedAgent(selector, pointer) {
         senderAgentId: route.route.senderAgentId,
         sessionHash: route.route.leafSessionHash,
       };
-      const parentMessageId = await getSocialContinuationHead(proof);
+      let parentMessageId;
+      try {
+        parentMessageId = await getSocialContinuationHead(proof);
+      } catch (error) {
+        logSocialReceiveStageFailure('resolve_continuation_head', error);
+        throw error;
+      }
       try {
         receiveParentMessageId = await scoped(route.ownerUserId, selector.tenantId, () =>
           authorizedAttempts.pinReceiveParent({

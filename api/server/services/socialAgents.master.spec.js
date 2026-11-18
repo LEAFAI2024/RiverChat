@@ -644,6 +644,17 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
       },
     });
     route.receiveParentMessageId = undefined;
+    const headFailure = new Error('SOCIAL_CHAT_BUSY');
+    mockDb.getMessages.mockRejectedValueOnce(headFailure);
+    await expect(
+      require('./socialAgents').runHubMessageForSavedAgent(
+        { tenantId: 'tenant', agentId: 'staff' },
+        message.id,
+      ),
+    ).rejects.toBe(headFailure);
+    expect(mockLogger.error).toHaveBeenLastCalledWith(
+      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=resolve_continuation_head code=SOCIAL_CHAT_BUSY',
+    );
     const privateFailure = new Error('private-message-body and private diagnostic');
     mockAttempts.pinReceiveParent.mockRejectedValueOnce(privateFailure);
     await expect(
