@@ -896,60 +896,87 @@ describe('private email send service candidate', () => {
     });
   });
 
-  it('sends an explicitly user-directed email without scoring it as automation', async () => {
-    const assess = jest.fn(async () => ({
-      decision: 'requires_approval' as const,
-      policyVersion: 1,
-      policyGroupId: '764',
-      policyDigest: 'a'.repeat(64),
-    }));
-    const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
-      await dispatch.beforeDispatch();
-      return 'accepted';
-    });
-    const authorizeAndBegin: Parameters<
-      typeof createPrivateEmailSendService
-    >[0]['authorizeAndBegin'] = async (reservation) => {
-      await journal.markDispatch(reservation);
-      return true;
-    };
-    const authorizeAndBeginSpy = jest.fn(authorizeAndBegin);
-    const service = createPrivateEmailSendService({
-      ...generation,
-      resolveUserInstruction: async () => sendInstruction('explicit-send', true),
-      journal,
-      send,
-      authorize: async () => true,
-      prepareMime: async (item, operationId) =>
-        buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
-      assess,
-      hasApproval: async () => false,
-      authorizeAndBegin: authorizeAndBeginSpy,
-    });
-
-    await tenantStorage.run(owner, async () => {
-      const review = await service.prepareReviewPlan(content, session, operation);
-      expect(review).toMatchObject({ approvalRequired: false });
-      expect(review.assessment).toBeUndefined();
-      expect(assess).not.toHaveBeenCalled();
-      await expect(service(content, session, operation)).resolves.toEqual({
+  it.each([
+    {
+      name: 'low-risk',
+      assessment: {
+        decision: 'auto_execute' as const,
+        report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 2, threshold: 16 },
+      },
+      expected: {
         ok: true,
         status: 'sent',
+        report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 2, threshold: 16 },
+      },
+      approvalRequired: false,
+    },
+    {
+      name: 'high-risk',
+      assessment: {
+        decision: 'requires_approval' as const,
+        report: { reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD', score: 20, threshold: 16 },
+      },
+      expected: { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' },
+      approvalRequired: true,
+    },
+  ])(
+    'applies CRS to an explicitly user-directed $name email',
+    async ({ assessment, expected, approvalRequired }) => {
+      const assess = jest.fn(async () => ({
+        ...assessment,
+        policyVersion: 1,
+        policyGroupId: '764',
+        policyDigest: 'a'.repeat(64),
+      }));
+      const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+        await dispatch.beforeDispatch();
+        return 'accepted';
       });
-      expect(assess).not.toHaveBeenCalled();
-      expect(send).toHaveBeenCalledTimes(1);
-      expect(authorizeAndBeginSpy).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.anything(),
-        false,
-        expect.objectContaining({
-          kind: 'direct_user',
-          instruction: sendInstruction('explicit-send', true),
-        }),
-        expect.anything(),
-      );
-    });
-  });
+      const authorizeAndBegin: Parameters<
+        typeof createPrivateEmailSendService
+      >[0]['authorizeAndBegin'] = async (reservation) => {
+        await journal.markDispatch(reservation);
+        return true;
+      };
+      const authorizeAndBeginSpy = jest.fn(authorizeAndBegin);
+      const service = createPrivateEmailSendService({
+        ...generation,
+        resolveUserInstruction: async () => sendInstruction('explicit-send', true),
+        journal,
+        send,
+        authorize: async () => true,
+        prepareMime: async (item, operationId) =>
+          buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
+        assess,
+        hasApproval: async () => false,
+        authorizeAndBegin: authorizeAndBeginSpy,
+      });
+
+      await tenantStorage.run(owner, async () => {
+        const review = await service.prepareReviewPlan(content, session, operation);
+        expect(review.approvalRequired).toBe(approvalRequired);
+        expect(review.assessment?.report).toEqual(assessment.report);
+        expect(assess).toHaveBeenCalledTimes(1);
+        await expect(service(content, session, operation)).resolves.toEqual(expected);
+        expect(assess).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(approvalRequired ? 0 : 1);
+        if (approvalRequired) expect(authorizeAndBeginSpy).not.toHaveBeenCalled();
+        else {
+          expect(authorizeAndBeginSpy).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.anything(),
+            false,
+            expect.objectContaining({
+              kind: 'crs',
+              instruction: sendInstruction('explicit-send', true),
+              assessment: expect.objectContaining({ report: assessment.report }),
+            }),
+            expect.anything(),
+          );
+        }
+      });
+    },
+  );
 
   it('rejects a real generation cancelled before dispatch', async () => {
     const manager = new GenerationJobManagerClass();

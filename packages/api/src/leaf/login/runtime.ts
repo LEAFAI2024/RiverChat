@@ -62,6 +62,7 @@ import type { CommunityToolPort } from '../work/community-tools';
 import type { LeafWorkAssistantSummary } from '../work/service';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
 import type { VoiceInputRepository } from '../../voice/input';
+import type { FilexOperations } from '../filex/operations';
 import type { LeafTenantContextStorage } from './session';
 import type { ServerRequest } from '../../types/http';
 import type { ComposerFileLookup } from './composer';
@@ -195,6 +196,7 @@ import { WorkOrderSearchService } from '../workorders/search';
 import { describeWorkOrderCapability } from '../work/catalog';
 import { createRcAdminWriteRouter } from '../rc/writeRouter';
 import { createSpecialConversationHandler } from './special';
+import { createFilexOperations } from '../filex/operations';
 import { ContactProfileReader } from '../contacts/profiles';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import { withFreshCapability } from '../rc/freshCapability';
@@ -527,6 +529,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     ReturnType<ReturnType<typeof createLeafPrivateEmailRuntime>['admitFirstTurn']>
   > | null>;
 } {
+  let filexOperations: FilexOperations | undefined;
   if (options.env.LEAF_LOGIN_ENABLED !== 'true') {
     return {
       resolveSocialGroupScope: async () => null,
@@ -2418,19 +2421,38 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
               | undefined;
             requireFilexConversationGroup(scope, groupId);
           };
+          const dependencies: FilexDependencies = {
+            getConfig,
+            resolvePrincipal: resolveFilexPrincipal,
+            authorizeFilexRole,
+            isFilexProjectEnabled,
+            isProjectMember: isFilexProjectMember,
+            logError: () => options.reportFailure('FILEX_UNAVAILABLE'),
+          };
+          const operations = (filexOperations ??= createFilexOperations(dependencies));
           const filexTools = createFilexCapabilityTools({
             request: actor,
             authorizeGroup: authorizeFilexGroup,
             resolvers: capabilityResolvers,
             maxResultChars: filexConfig.maxToolResultChars,
             parseDocument: parseFilexDocument,
-            dependencies: {
-              getConfig,
-              resolvePrincipal: resolveFilexPrincipal,
-              authorizeFilexRole,
-              isFilexProjectEnabled,
-              isProjectMember: isFilexProjectMember,
-              logError: () => options.reportFailure('FILEX_UNAVAILABLE'),
+            dependencies,
+            operations,
+            invokeAction: async (operation, input) => {
+              await authorizeFilexGroup(input.groupId);
+              if (operation === 'status') {
+                if (input.operationId === undefined)
+                  throw new FoundationError('FILEX_INVALID_REQUEST');
+                return operations.status(actor, input.groupId, input.operationId);
+              }
+              if (res.locals.leafFilexWriteApproval !== true)
+                throw new FoundationError('FILEX_WRITE_APPROVAL_REQUIRED');
+              if (input.path === undefined) throw new FoundationError('FILEX_INVALID_REQUEST');
+              return operations.execute(actor, input.groupId, operation, {
+                path: input.path,
+                ...(input.target === undefined ? {} : { target: input.target }),
+                ...(input.name === undefined ? {} : { name: input.name }),
+              });
             },
           });
           res.locals.leafRemoteTools = [...(res.locals.leafRemoteTools ?? []), ...filexTools];

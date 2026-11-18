@@ -234,7 +234,12 @@ const toolConfig = {
 };
 
 it('discovers draft and send schemas without writing or consuming approval', async () => {
-  const { resolvers, draftPort, sendPort } = writeSetup();
+  const { resolvers, draftPort, sendPort, tools } = writeSetup();
+  const draftTool = tools.find((entry) => entry.name === 'leaf_private_email_draft');
+  const sendTool = tools.find((entry) => entry.name === 'leaf_private_email_send');
+  expect(draftTool?.description).toContain('only when the user explicitly wants it kept unsent');
+  expect(draftTool?.description).toContain('use leaf_private_email_send');
+  expect(sendTool?.description).toContain('including requests to write or draft an email');
   expect(resolvers.size).toBe(5);
   await expect(resolvers.get(privateEmailDraftCreateCapabilityId)?.('123')).resolves.toMatchObject({
     id: privateEmailDraftCreateCapabilityId,

@@ -182,12 +182,10 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     return { content, operationId, mime, digest, invocationSnapshot, instruction };
   };
   type AssessedPlan = Awaited<ReturnType<typeof buildPlan>> & {
-    assessment: Assessment | undefined;
+    assessment: Assessment;
     approvalRequired: boolean;
   };
   const assessPlan = async (plan: Awaited<ReturnType<typeof buildPlan>>): Promise<AssessedPlan> => {
-    if (plan.instruction.directUserAuthorization)
-      return { ...plan, assessment: undefined, approvalRequired: false };
     const assessment = Object.freeze(
       privateEmailCrsAssessmentSchema.parse(await deps.assess(plan.content)),
     );
@@ -279,8 +277,6 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       if (prepared) {
         preparedAssessments.delete(digest);
         assessment = prepared;
-      } else if (instruction.directUserAuthorization) {
-        assessment = undefined;
       } else {
         try {
           assessment = (await assessPlan(plan)).assessment;
@@ -290,19 +286,13 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       }
     }
     // A resumed proposal stays approval-gated even if its original score was below threshold.
-    if (!instruction.directUserAuthorization && !assessment)
-      return { ok: false as const, code: 'EMAIL_SEND_POLICY_DENIED' as const };
-    let authorization: PrivateEmailSendDispatchAuthorization;
-    if (instruction.directUserAuthorization) {
-      authorization = { kind: 'direct_user', instruction };
-    } else if (assessment) {
-      authorization = { kind: 'crs', instruction, assessment };
-    } else {
-      return { ok: false as const, code: 'EMAIL_SEND_POLICY_DENIED' as const };
-    }
-    const approvalRequired =
-      !instruction.directUserAuthorization &&
-      (assessment?.decision !== 'auto_execute' || resumedFromReview);
+    if (!assessment) return { ok: false as const, code: 'EMAIL_SEND_POLICY_DENIED' as const };
+    const authorization: PrivateEmailSendDispatchAuthorization = {
+      kind: 'crs',
+      instruction,
+      assessment,
+    };
+    const approvalRequired = assessment.decision !== 'auto_execute' || resumedFromReview;
     if (
       approvalRequired &&
       (!assessment || (await deps.hasApproval(content, digest, assessment)) !== true)

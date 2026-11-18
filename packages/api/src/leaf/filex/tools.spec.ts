@@ -45,8 +45,12 @@ function setup() {
       });
     if (url.searchParams.get('action') === 'preview')
       return new Response('abcdefghij', { headers: { 'content-type': 'text/plain' } });
-    if (url.pathname === '/api/files/manager' && url.searchParams.get('action') === 'index')
+    if (url.pathname === '/api/files/manager' && url.searchParams.get('action') === 'index') {
+      const path = url.searchParams.get('path');
+      if (path === 'Documents://764/reports')
+        return Response.json({ dirname: 'Documents://764/reports', files: [] });
       return Response.json({ dirname: 'Documents://764', files: [entry] });
+    }
     throw new Error('UNEXPECTED_PROVIDER_REQUEST');
   });
   const deps: FilexDependencies = {
@@ -71,7 +75,7 @@ function setup() {
   return { deps, req, config, entry, fetcher, read: createFilexAssistantReader(deps, () => req) };
 }
 
-it('exposes only the four FileX read tools and resolves the configured project endpoint directly', async () => {
+it('exposes the FileX read tools and resolves the configured project endpoint directly', async () => {
   const t = setup();
   const tools = createFilexAssistantTools(t.read, 64000);
   expect(tools.map(({ name }) => name)).toEqual([
@@ -79,7 +83,10 @@ it('exposes only the four FileX read tools and resolves the configured project e
     'leaf_filex_search',
     'leaf_filex_info',
     'leaf_filex_read',
+    'leaf_filex_open_folder',
   ]);
+  expect(tools[0].description).toContain('markdownLink');
+  expect(tools[1].description).toContain('markdownLink');
   const listing = JSON.parse(String(await tools[0].invoke({ groupId: '764', path: '' })));
   expect(listing.data).toEqual(
     expect.objectContaining({
@@ -89,6 +96,25 @@ it('exposes only the four FileX read tools and resolves the configured project e
   );
   expect(listing.data.entries[0].openUrl).toBe(
     '/files/open?projectId=764&resourceId=company%3A1&path=report.txt&fileName=report.txt',
+  );
+  expect(listing.data.entries[0].markdownLink).toBe(
+    '[report.txt](</files/open?projectId=764&resourceId=company%3A1&path=report.txt&fileName=report.txt>)',
+  );
+  const folder = JSON.parse(String(await tools[4].invoke({ groupId: '764', path: '' })));
+  expect(folder.data.openUrl).toBe(
+    '/files/open?projectId=764&resourceId=company%3A1&path=&fileName=Documents&kind=folder',
+  );
+  expect(folder.data.markdownLink).toBe(
+    '[Documents](</files/open?projectId=764&resourceId=company%3A1&path=&fileName=Documents&kind=folder>)',
+  );
+  const nested = await t.read('open_folder', { groupId: '764', path: 'reports' });
+  expect(nested).toEqual(
+    expect.objectContaining({
+      path: 'reports',
+      type: 'dir',
+      openUrl:
+        '/files/open?projectId=764&resourceId=company%3A1&path=reports&fileName=reports&kind=folder',
+    }),
   );
 });
 
@@ -102,7 +128,13 @@ it('searches the native API with the proxy identity, validates confinement and r
   expect(result).toEqual(
     expect.objectContaining({
       returnedCount: 1,
-      entries: [expect.objectContaining({ path: 'report.txt' })],
+      entries: [
+        expect.objectContaining({
+          path: 'report.txt',
+          markdownLink:
+            '[report.txt](</files/open?projectId=764&resourceId=company%3A1&path=report.txt&fileName=report.txt>)',
+        }),
+      ],
     }),
   );
   const call = t.fetcher.mock.calls.find(([url]) => url.pathname === '/api/files/search');
@@ -407,7 +439,10 @@ it('limits concurrent parent verification and keeps output order', async () => {
     });
   });
   await expect(t.read('search', { groupId: '764', query: 'report' })).resolves.toMatchObject({
-    entries: Array.from({ length: 7 }, (_, i) => ({ path: `f${i}/report.txt` })),
+    entries: Array.from({ length: 7 }, (_, i) => ({
+      path: `f${i}/report.txt`,
+      openUrl: `/files/open?projectId=764&resourceId=company%3A1&path=f${i}%2Freport.txt&fileName=report.txt`,
+    })),
   });
   expect(maximum).toBe(2);
   expect(active).toBe(0);

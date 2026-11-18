@@ -18,13 +18,11 @@ export type PrivateEmailSendInstruction = {
   directUserAuthorization: boolean;
 };
 
-export type PrivateEmailSendDispatchAuthorization =
-  | { kind: 'direct_user'; instruction: PrivateEmailSendInstruction }
-  | {
-      kind: 'crs';
-      instruction?: PrivateEmailSendInstruction;
-      assessment: PrivateEmailCrsAssessment;
-    };
+export type PrivateEmailSendDispatchAuthorization = {
+  kind: 'crs';
+  instruction?: PrivateEmailSendInstruction;
+  assessment: PrivateEmailCrsAssessment;
+};
 
 function isBackgroundGeneration(
   job: NonNullable<Awaited<ReturnType<GenerationJobManagerClass['getJob']>>>,

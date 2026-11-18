@@ -43,6 +43,7 @@ function renderFilexOpen(search: string) {
   const router = createMemoryRouter(
     [
       { path: '/files/open', element: <FilexOpen /> },
+      { path: '/files', element: <div data-testid="filex-workspace" /> },
       { path: '/office-preview', element: <div data-testid="office-preview" /> },
       { path: '/c/new', element: <div data-testid="new-chat" /> },
     ],
@@ -55,6 +56,19 @@ function renderFilexOpen(search: string) {
 beforeEach(() => {
   mockAuthState.isAuthenticated = true;
   mockAuthState.user = { id: 'user-1' };
+});
+
+it('opens the verified project folder in the native FileX workspace', async () => {
+  const router = renderFilexOpen(
+    '?projectId=764&resourceId=hillcrest%3A2&path=Reports%2F2026&fileName=2026&kind=folder',
+  );
+
+  expect(await screen.findByTestId('filex-workspace')).toBeInTheDocument();
+  const target = new URLSearchParams(router.state.location.search);
+  expect(router.state.location.pathname).toBe('/files');
+  expect(target.get('projectId')).toBe('764');
+  expect(target.get('resourceId')).toBe('hillcrest:2');
+  expect(target.get('path')).toBe('Reports/2026');
 });
 
 it('opens an authenticated image or text preview for the supplied project and revision', () => {

@@ -32,6 +32,15 @@ export default function FilexOpen() {
     );
   }
 
+  if (target.directory) {
+    const folderParams = new URLSearchParams({
+      projectId: target.projectId,
+      resourceId: target.resourceId,
+      path: target.path,
+    });
+    return <Navigate to={`/files?${folderParams.toString()}`} replace />;
+  }
+
   if (officeFile.test(target.fileName) || officeFile.test(target.path)) {
     const officeParams = new URLSearchParams({
       sourceKind: 'filex',

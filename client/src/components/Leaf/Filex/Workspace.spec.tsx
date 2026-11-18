@@ -10,6 +10,7 @@ let mockReady = true;
 let mockOpenedPath = 'Documents://764/report.txt';
 let mockOpenedName = 'report.txt';
 let mockConversationId = '';
+let mockRouteSearch = '';
 let mockWrappedEvent = false;
 let mockContextError = false;
 let mockLocked = false;
@@ -48,7 +49,11 @@ jest.mock('~/data-provider/Leaf/hooks', () => ({
 }));
 jest.mock('react-router-dom', () => ({
   useSearchParams: () => [
-    new URLSearchParams(mockConversationId ? `conversationId=${mockConversationId}` : ''),
+    new URLSearchParams(
+      [mockRouteSearch, mockConversationId ? `conversationId=${mockConversationId}` : '']
+        .filter(Boolean)
+        .join('&'),
+    ),
   ],
 }));
 // FileManager is intentionally mocked: this suite covers host configuration and
@@ -124,6 +129,7 @@ beforeEach(() => {
   mockOpenedPath = 'Documents://764/report.txt';
   mockOpenedName = 'report.txt';
   mockConversationId = '';
+  mockRouteSearch = '';
   mockWrappedEvent = false;
   mockContextError = false;
   mockLocked = false;
@@ -161,6 +167,15 @@ it('opens the single configured FileX endpoint without a connection selector', a
       expect.any(AbortSignal),
     ),
   );
+});
+
+it('opens the linked folder under the exact authorized project and resource revision', async () => {
+  mockRouteSearch = 'projectId=764&resourceId=company%3A1&path=Reports%2F2026';
+  mount();
+
+  await screen.findByTestId('native-filex');
+  expect(dataService.getFilexNativeSession).toHaveBeenCalledWith('764');
+  expect(configuration().initialPath).toBe('Documents://764/Reports/2026');
 });
 
 it('shows a retry when loading the project FileX endpoint fails transiently', async () => {

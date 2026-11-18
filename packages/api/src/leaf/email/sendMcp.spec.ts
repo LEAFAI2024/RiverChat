@@ -46,7 +46,14 @@ it('registers an authenticated send tool without accepting caller-owned mailbox 
       name: 'private_email_send',
       annotations: { readOnlyHint: false, destructiveHint: true },
     });
-    expect(listed.tools[0].description).toContain('If the CRS score exceeds the threshold');
+    expect(listed.tools[0].description).toContain(
+      'score at or below the threshold may send automatically',
+    );
+    expect(listed.tools[0].description).toContain('including requests to write or draft an email');
+    expect(listed.tools[0].description).toContain('Assess every outgoing email with CRS once');
+    expect(listed.tools[0].description).toContain(
+      'user authorization allows the send request but does not bypass CRS',
+    );
     expect(listed.tools[0].description).toContain(
       'After an accepted send, reply only with a brief confirmation',
     );
@@ -89,7 +96,12 @@ it('passes server SDK invocation coordinates and preserves an uncertain outcome'
     send: jest.fn().mockResolvedValue({ ok: false, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' }),
   };
   const assistant = createPrivateEmailAssistantSendTool(port, 'project', 'conversation');
-  expect(assistant.description).toContain('If the CRS score exceeds the threshold');
+  expect(assistant.description).toContain('score at or below the threshold may send automatically');
+  expect(assistant.description).toContain('including requests to write or draft an email');
+  expect(assistant.description).toContain('Assess every outgoing email with CRS once');
+  expect(assistant.description).toContain(
+    'user authorization allows the send request but does not bypass CRS',
+  );
   expect(assistant.description).toContain(
     'After an accepted send, reply only with a brief confirmation',
   );

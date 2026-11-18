@@ -186,9 +186,23 @@ afterEach(() => {
 });
 
 test('focus recheck announces access verification and hides saved contacts after denial', async () => {
+  jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return { height: this.hasAttribute('aria-busy') ? 432 : 0 } as DOMRect;
+  });
   const get = jest.spyOn(axios, 'get').mockResolvedValue({ data: snapshot });
   mount();
   await screen.findByRole('button', { name: /Legal Person/ });
+  const residentLookup = screen.getByRole('heading', {
+    name: translation.com_ui_contacts_residents_title,
+  });
+  const managementContacts = screen.getByRole('heading', {
+    name: translation.com_ui_contacts_community_management_title,
+  });
+  expect(
+    residentLookup.compareDocumentPosition(managementContacts) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   let deny!: (reason: Error) => void;
   get.mockImplementation(
     () =>
@@ -201,6 +215,8 @@ test('focus recheck announces access verification and hides saved contacts after
     focusManager.setFocused(true);
   });
   await screen.findByText(english.com_ui_contacts_community_rechecking);
+  expect(managementContacts.closest('section')).toHaveStyle({ minHeight: '432px' });
+  expect(residentLookup).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /Legal Person/ })).not.toBeInTheDocument();
   expect(screen.queryByText(english.com_ui_contacts_community_empty)).not.toBeInTheDocument();
   const denied = new AxiosError('Forbidden');

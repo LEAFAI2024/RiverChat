@@ -43,6 +43,7 @@ export interface FilexOpenTarget {
   resourceId: string;
   path: string;
   fileName: string;
+  directory: boolean;
 }
 
 function hasControlCharacters(value: string): boolean {
@@ -69,10 +70,12 @@ export function parseFilexOpenUrl(openUrl: string): FilexOpenTarget | null {
   const resourceIds = url.searchParams.getAll('resourceId');
   const paths = url.searchParams.getAll('path');
   const fileNames = url.searchParams.getAll('fileName');
-  const knownParameters = new Set(['projectId', 'resourceId', 'path', 'fileName']);
+  const kinds = url.searchParams.getAll('kind');
+  const knownParameters = new Set(['projectId', 'resourceId', 'path', 'fileName', 'kind']);
   const path = paths[0];
   const pathSegments = path?.split('/') ?? [];
   const fileName = fileNames[0];
+  const directory = kinds[0] === 'folder';
   if (
     [...url.searchParams.keys()].some((key) => !knownParameters.has(key)) ||
     projectIds.length !== 1 ||
@@ -80,21 +83,23 @@ export function parseFilexOpenUrl(openUrl: string): FilexOpenTarget | null {
     resourceIds.length !== 1 ||
     !/^[A-Za-z0-9_-]+:[1-9]\d*$/.test(resourceIds[0]) ||
     paths.length !== 1 ||
-    !path ||
+    (kinds.length > 1 || (kinds.length === 1 && !directory)) ||
+    (path === '' && !directory) ||
+    path === undefined ||
     path.length > 1024 ||
     path.startsWith('/') ||
     path.startsWith('//') ||
     path.includes('//') ||
     path.includes('\\') ||
     hasControlCharacters(path) ||
-    pathSegments.some((segment) => !segment || segment === '.' || segment === '..') ||
+    (path !== '' && pathSegments.some((segment) => !segment || segment === '.' || segment === '..')) ||
     fileNames.length !== 1 ||
     !fileName ||
     fileName.length > 255 ||
     fileName.includes('/') ||
     fileName.includes('\\') ||
     hasControlCharacters(fileName) ||
-    fileName !== pathSegments[pathSegments.length - 1]
+    (path !== '' && fileName !== pathSegments[pathSegments.length - 1])
   )
     return null;
 
@@ -103,6 +108,7 @@ export function parseFilexOpenUrl(openUrl: string): FilexOpenTarget | null {
     resourceId: resourceIds[0],
     path,
     fileName,
+    directory,
   };
 }
 
@@ -129,5 +135,6 @@ export function resolveFilexOpenUrl(openUrl: string, basePath = ''): string | nu
     path: target.path,
     fileName: target.fileName,
   });
+  if (target.directory) query.set('kind', 'folder');
   return `${prefix}/files/open?${query.toString()}`;
 }

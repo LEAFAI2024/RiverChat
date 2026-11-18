@@ -41,6 +41,12 @@ export type {
 } from './filex/tools';
 export { createFilexNativeHandlers } from './filex/native';
 export { createFilexUploadHandlers } from './filex/upload';
+export { createFilexOperations } from './filex/operations';
+export type {
+  FilexOperationOutcome,
+  FilexOperationKind,
+  FilexOperations,
+} from './filex/operations';
 export { createFilexRealtimeHandlers, createFilexRealtimeAuthenticator } from './filex/realtime';
 export { resolvePrivateEmailAdmissionContext } from './email/preflight';
 

@@ -28,32 +28,13 @@ export function createPrivateEmailSendAuthority(deps: {
   authorizeReviewMode?: (content: Content, approvalRequired: boolean) => Promise<boolean>;
 }): Begin {
   return async (reservation, content, approvalRequired, authorization, invocation) => {
-    if (authorization.kind === 'direct_user') {
-      const { instruction } = authorization;
-      if (
-        approvalRequired ||
-        instruction.directUserAuthorization !== true ||
-        !(await deps.authorizeWrite(content, reservation.sessionId)) ||
-        !(await deps.verifyInvocation(reservation, invocation)) ||
-        !(await deps.verifyDirectInstruction(content, instruction))
-      )
-        return false;
-      try {
-        await deps.authorizeCapability();
-      } catch {
-        return false;
-      }
-      const sealed = deps.intentVault.seal(reservation, content, authorization);
-      await deps.markDispatch(reservation, sealed);
-      try {
-        await deps.authorizeCapability();
-      } catch {
-        await deps.cancelBeforeProviderCall(reservation);
-        throw new Error('EMAIL_SEND_ACCESS_DENIED');
-      }
-      return true;
-    }
     const { assessment } = authorization;
+    const instruction = authorization.instruction;
+    if (
+      instruction?.directUserAuthorization === true &&
+      !(await deps.verifyDirectInstruction(content, instruction))
+    )
+      return false;
     const required = assessment.decision !== 'auto_execute';
     if (required && !approvalRequired) return false;
     if (deps.authorizeReviewMode && !(await deps.authorizeReviewMode(content, approvalRequired)))

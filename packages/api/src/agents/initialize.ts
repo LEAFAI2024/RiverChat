@@ -172,6 +172,7 @@ import { resolveNativeOwnerTenantId } from '~/middleware/tenant';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
+import { hasFilexWriteApproval } from '../leaf/filex/approval';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
 import { isFatalAgentInitializationError } from './errors';
@@ -2624,6 +2625,11 @@ export async function initializeAgent(
       appendAdditionalInstructions(agent, personalContactCardInstructions);
     }
     if (typeof res.locals.leafCapabilityHubPort === 'function') {
+      const hasFilexTools =
+        Array.isArray(res.locals.leafRemoteTools) &&
+        res.locals.leafRemoteTools.some((availableTool: StructuredToolInterface) =>
+          availableTool.name.startsWith('leaf_filex_'),
+        );
       workTools.push(
         createWorkCatalogTool(
           res.locals.leafCapabilityHubPort as LeafCapabilityHubPort,
@@ -2639,6 +2645,12 @@ export async function initializeAgent(
         appendAdditionalInstructions(
           agent,
           'For a LEAF-backed request, use leaf_capability_hub with an exact Group ID from the current authorized LEAF conversation scope and capabilityId "list" to discover Hub capabilities. Request a returned capability ID when you need its contract, then invoke the matching available LEAF tool; use tool_search if that tool is deferred. If no Hub capability matches, check available LEAF tools before concluding the operation is unavailable. The hub only discovers capabilities and never performs the requested operation. Do not guess Group IDs or claim an operation succeeded without its tool result.',
+        );
+      }
+      if (hasFilexTools) {
+        appendAdditionalInstructions(
+          agent,
+          'Route project document and FileX archive requests through the available leaf_filex tools. For every entry returned by leaf_filex_list or leaf_filex_search, copy its server-generated markdownLink verbatim; do not omit results, write plain filenames, or invent URLs. Use leaf_filex_open_folder for a verified folder link. Use delete only for an exact item the user explicitly requested, and report it deleted only after FileX operation status confirms it moved to Trash.',
         );
       }
     }
@@ -2711,6 +2723,7 @@ export async function initializeAgent(
         policy?.enabled === true &&
         remoteWriteNames.every((name) => policy.ask?.includes(name)) &&
         /^\/api\/agents\/chat\//.test(req.originalUrl);
+      res.locals.leafFilexWriteApproval = hasFilexWriteApproval(policy, req.originalUrl);
       workTools.push(...res.locals.leafRemoteTools);
     }
     structuredTools.push(...workTools);

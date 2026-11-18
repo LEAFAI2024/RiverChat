@@ -1,4 +1,5 @@
 import { configSchema } from 'librechat-data-provider';
+import type { FilexOperationOutcome, FilexOperations } from './operations';
 import type { FilexActorRequest, FilexDependencies } from '../filex';
 import type { CapabilityResolver } from '../capabilities/catalog';
 import { bindLeafExecutionTools, resolveLeafExecutionTools } from '../work/execution-tools';
@@ -55,9 +56,9 @@ function setup() {
   return { dependencies, resolvers, authorizeGroup, tools };
 }
 
-it('discovers four real schemas after verifying the authorized project', async () => {
+it('discovers five real schemas after verifying the authorized project', async () => {
   const t = setup();
-  expect(t.resolvers.size).toBe(4);
+  expect(t.resolvers.size).toBe(5);
   for (const resolve of t.resolvers.values()) {
     const descriptor = await resolve('764');
     expect(descriptor).toEqual(
@@ -71,6 +72,53 @@ it('discovers four real schemas after verifying the authorized project', async (
     expect(JSON.stringify(descriptor)).not.toMatch(/tokenEnv|serverUrl|Authorization/);
   }
   expect(t.dependencies.fetcher).not.toHaveBeenCalled();
+});
+
+it('registers scoped write and status tools only when the runtime supplies the operation service', async () => {
+  const t = setup();
+  const outcome: FilexOperationOutcome = { status: 'pending', operationId: 7 };
+  const operations: FilexOperations = {
+    execute: jest.fn().mockResolvedValue(outcome),
+    status: jest.fn().mockResolvedValue(outcome),
+  };
+  const invokeAction = jest.fn().mockResolvedValue(outcome);
+  const tools = createFilexCapabilityTools({
+    dependencies: t.dependencies,
+    request: { user: { _id: 'employee', role: 'USER' } } as unknown as FilexActorRequest,
+    authorizeGroup: t.authorizeGroup,
+    resolvers: t.resolvers,
+    maxResultChars: 64000,
+    parseDocument: jest.fn(),
+    operations,
+    invokeAction,
+  });
+  expect(tools.map(({ name }) => name)).toEqual(
+    expect.arrayContaining([
+      'leaf_filex_copy',
+      'leaf_filex_move',
+      'leaf_filex_delete',
+      'leaf_filex_create_folder',
+      'leaf_filex_operation_status',
+    ]),
+  );
+  const copy = tools.find(({ name }) => name === 'leaf_filex_copy')!;
+  expect(
+    JSON.parse(String(await copy.invoke({ groupId: '764', path: 'report.txt', target: '' }))),
+  ).toEqual({
+    success: true,
+    data: outcome,
+  });
+  expect(invokeAction).toHaveBeenCalledWith('copy', {
+    groupId: '764',
+    path: 'report.txt',
+    target: '',
+  });
+  await expect(t.resolvers.get('rc.filex.documents.copy')!('764')).resolves.toEqual(
+    expect.objectContaining({
+      id: 'rc.filex.documents.copy',
+      verification: 'human_approval_and_provider_identity_acl_rechecked_on_invocation',
+    }),
+  );
 });
 
 it.each([undefined, [], ['764', '315'], ['315']])(

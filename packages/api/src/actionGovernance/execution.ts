@@ -107,8 +107,7 @@ export class WhatsAppActionExecution {
 
   /** Rechecks only the saved Project policy revision; approval resume never calls the scorer. */
   async assertCurrentPolicy(plan: WhatsAppPreparedAction): Promise<void> {
-    if (plan.identity.toolName !== 'leaf_company_whatsapp_send' || plan.directUserAuthorization)
-      return;
+    if (plan.identity.toolName !== 'leaf_company_whatsapp_send') return;
     let policies: ActionPolicy[];
     try {
       policies = await this.dependencies.policies.getActionPoliciesForScopes({
@@ -202,15 +201,13 @@ export class WhatsAppActionExecution {
           const accountId = plan.input.accountId;
           if (typeof accountId !== 'string' || !accountId.trim())
             throw new FoundationError('WHATSAPP_REVIEW_SCOPE_INVALID');
-          if (!plan.directUserAuthorization) {
-            const reviewMode = await this.dependencies.lockReviewMode(client, {
-              tenantId: plan.source.tenantId,
-              userId: plan.source.userId,
-              accountId,
-            });
-            if (reviewMode === 'manual_review' && approvalStatus !== 'approved')
-              throw this.reviewChanged('review_mode_fenced');
-          }
+          const reviewMode = await this.dependencies.lockReviewMode(client, {
+            tenantId: plan.source.tenantId,
+            userId: plan.source.userId,
+            accountId,
+          });
+          if (reviewMode === 'manual_review' && approvalStatus !== 'approved')
+            throw this.reviewChanged('review_mode_fenced');
         }
         await enqueue(
           client,
@@ -290,7 +287,7 @@ export class WhatsAppActionExecution {
       throw new FoundationError('WHATSAPP_ACTION_TOOL_INVALID');
     const [existing, policies] = await Promise.all([
       this.dependencies.outbox.get({ ...scope(source), eventId: plannedEventId(actionId) }),
-      sending && !directUserAuthorization
+      sending
         ? this.dependencies.policies.getActionPoliciesForScopes({
             tenantId: source.tenantId,
             scopes: [{ scopeType: 'project', scopeId: source.projectId }],
@@ -320,21 +317,14 @@ export class WhatsAppActionExecution {
         const accountId = normalized.accountId;
         if (typeof accountId !== 'string' || !accountId.trim())
           throw new FoundationError('WHATSAPP_REVIEW_SCOPE_INVALID');
-        if (!directUserAuthorization) {
-          const mode = await this.dependencies.reviewMode({
-            tenantId: source.tenantId,
-            userId: source.userId,
-            accountId,
-          });
-          if (mode === 'manual_review' && prior.event.approvalStatus === 'not_required') {
-            await this.recordTerminal(
-              prior,
-              'blocked',
-              'WHATSAPP_ACTION_REVIEW_CHANGED',
-              undefined,
-            );
-            throw this.reviewChanged('review_mode_fenced');
-          }
+        const mode = await this.dependencies.reviewMode({
+          tenantId: source.tenantId,
+          userId: source.userId,
+          accountId,
+        });
+        if (mode === 'manual_review' && prior.event.approvalStatus === 'not_required') {
+          await this.recordTerminal(prior, 'blocked', 'WHATSAPP_ACTION_REVIEW_CHANGED', undefined);
+          throw this.reviewChanged('review_mode_fenced');
         }
       }
       return prior;
@@ -344,18 +334,16 @@ export class WhatsAppActionExecution {
       const accountId = normalized.accountId;
       if (typeof accountId !== 'string' || !accountId.trim())
         throw new FoundationError('WHATSAPP_REVIEW_SCOPE_INVALID');
-      if (!directUserAuthorization) {
-        userRequiresReview =
-          (await this.dependencies.reviewMode({
-            tenantId: source.tenantId,
-            userId: source.userId,
-            accountId,
-          })) === 'manual_review';
-      }
+      userRequiresReview =
+        (await this.dependencies.reviewMode({
+          tenantId: source.tenantId,
+          userId: source.userId,
+          accountId,
+        })) === 'manual_review';
     }
     let factors: CrsFactors | undefined;
     let scoreUnavailable = false;
-    if (sending && policy && !directUserAuthorization) {
+    if (sending && policy) {
       try {
         factors = crsScoring
           ? (await crsScoring.score(normalized, crsScoring.signal))?.factors
@@ -365,21 +353,19 @@ export class WhatsAppActionExecution {
         scoreUnavailable = true;
       }
     }
-    const assessment =
-      sending && !directUserAuthorization
-        ? assessCrsAction({
-            factors,
-            scopes: [{ scopeType: 'project', scopeId: source.projectId }],
-            policies,
-            userRequiresReview,
-          })
-        : undefined;
+    const assessment = sending
+      ? assessCrsAction({
+          factors,
+          scopes: [{ scopeType: 'project', scopeId: source.projectId }],
+          policies,
+          userRequiresReview,
+        })
+      : undefined;
     const finalAssessment =
       scoreUnavailable && assessment
         ? { ...assessment, decision: 'unscorable' as const, reasonCode: 'CRS_SCORE_UNAVAILABLE' }
         : assessment;
-    const reviewRequired =
-      sending && !directUserAuthorization && finalAssessment?.decision !== 'auto_execute';
+    const reviewRequired = sending && finalAssessment?.decision !== 'auto_execute';
     const raw = actionEvent({
       source,
       actionId,
@@ -495,7 +481,7 @@ export class WhatsAppActionExecution {
     const metadata = readActionPlanMetadata(event.executionEvidence);
     if (!metadata.ok) throw new FoundationError(metadata.error.code);
     const directUserAuthorization = metadata.value.directUserAuthorization === true;
-    if (event.toolName === 'leaf_company_whatsapp_send' && !directUserAuthorization && !event.crs)
+    if (event.toolName === 'leaf_company_whatsapp_send' && !event.crs)
       throw new FoundationError('WHATSAPP_ACTION_PLAN_INVALID');
     if (
       (input.imageFileId !== undefined &&

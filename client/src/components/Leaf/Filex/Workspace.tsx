@@ -33,6 +33,20 @@ function openOfficeWorkspace(selection: FileSelection, conversationId?: string):
   window.open(url.toString(), '_blank', 'noopener,noreferrer');
 }
 
+function initialFolderPath(rootPath: string, relativePath: string | null): string | null {
+  if (relativePath == null || relativePath === '') return rootPath;
+  if (
+    relativePath.length > 1024 ||
+    relativePath.startsWith('/') ||
+    relativePath.includes('\\') ||
+    relativePath.includes('//') ||
+    /[\u0000-\u001f\u007f]/.test(relativePath) ||
+    relativePath.split('/').some((segment) => !segment || segment === '.' || segment === '..')
+  )
+    return null;
+  return `${rootPath.replace(/\/+$/, '')}/${relativePath}`;
+}
+
 /** Native FileX UI, backed by RiverChat authentication and the project's confined proxy identity. */
 export default function FilexWorkspace() {
   const localize = useLocalize();
@@ -51,6 +65,9 @@ export default function FilexWorkspace() {
     applyAccountDensity('compact');
   }, []);
   const conversationId = params.get('conversationId') ?? undefined;
+  const requestedProjectId = params.get('projectId');
+  const requestedPath = params.get('path');
+  const requestedResourceId = params.get('resourceId');
   const bound = !!conversationId && conversationId !== 'new';
   const context = useLeafContext(user?.id ?? '');
   const roomQuery = useLeafConversationRoom(
@@ -59,14 +76,27 @@ export default function FilexWorkspace() {
     !!context.data && !context.locked,
   );
   const room = bound ? roomQuery.data : context.data?.room;
-  const groupId = room?.type === 'single' ? room.groupIds[0] : undefined;
+  const roomGroupId = room?.type === 'single' ? room.groupIds[0] : undefined;
+  const requestedGroup = requestedProjectId
+    ? context.data?.groups.find((item) => item.groupId === requestedProjectId)
+    : undefined;
+  const requestedGroupMatchesRoom = !bound || roomGroupId === requestedProjectId;
+  const invalidFolderTarget =
+    requestedProjectId != null && (!requestedGroup || !requestedGroupMatchesRoom);
+  const groupId = requestedProjectId
+    ? invalidFolderTarget
+      ? undefined
+      : requestedProjectId
+    : roomGroupId;
   const group = context.data?.groups.find((item) => item.groupId === groupId);
   useEffect(() => {
     setFailed(false);
     setSelection(null);
   }, [groupId, user?.id]);
   const ready =
-    !!group?.snapshot && ['FRESH', 'CACHED'].includes(group.state) && room?.state === 'READY';
+    !!group?.snapshot &&
+    ['FRESH', 'CACHED'].includes(group.state) &&
+    (requestedProjectId != null || room?.state === 'READY');
   const session = useQuery(
     [QueryKeys.filexNativeSession, user?.id, groupId],
     () => {
@@ -87,6 +117,9 @@ export default function FilexWorkspace() {
     },
   );
   const activeSession = session.data?.status === 'ready' ? session.data : undefined;
+  const requestedInitialPath = activeSession
+    ? initialFolderPath(activeSession.rootPath, requestedPath)
+    : null;
   const uploadCapability = useQuery(
     [QueryKeys.filexUploadCapability, user?.id, groupId, activeSession?.resourceId],
     ({ signal }) => {
@@ -235,7 +268,7 @@ export default function FilexWorkspace() {
         },
       },
       rootPath: activeSession.rootPath,
-      initialPath: activeSession.rootPath,
+      initialPath: requestedInitialPath ?? activeSession.rootPath,
       // The confined floor includes the storage name; both panes must qualify it once.
       multiStorageRoot: true,
       pathPersist: 'none',
@@ -253,7 +286,19 @@ export default function FilexWorkspace() {
       sideNav: false,
       trashVisible: false,
     };
-  }, [activeSession, groupId, token, user, canUpload]);
+  }, [activeSession, groupId, token, user, canUpload, requestedInitialPath]);
+  if (invalidFolderTarget || (requestedPath != null && activeSession && !requestedInitialPath))
+    return (
+      <Alert variant="error" className="m-4">
+        {localize('com_ui_filex_open_invalid')}
+      </Alert>
+    );
+  if (requestedResourceId && activeSession && activeSession.resourceId !== requestedResourceId)
+    return (
+      <Alert variant="error" className="m-4">
+        {localize('com_ui_filex_open_invalid')}
+      </Alert>
+    );
   if (context.locked || context.isError || (bound && roomQuery.isError))
     return (
       <Alert variant="error" className="m-4">
