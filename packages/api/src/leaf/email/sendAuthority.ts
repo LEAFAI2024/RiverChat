@@ -1,11 +1,13 @@
 import type { ActionPolicy } from 'librechat-data-provider';
 import type { createPrivateEmailSendIntentVault } from './sendIntent';
+import type { PrivateEmailSendInstruction } from './sendInstruction';
 import type { createPrivateEmailSendService } from './sendService';
+import type { PrivateEmailCrsAssessment } from './sendCrs';
 import { matchesPrivateEmailCrsPolicy } from './sendCrs';
 
 type Begin = Parameters<typeof createPrivateEmailSendService>[0]['authorizeAndBegin'];
 type Content = Parameters<Begin>[1];
-type Assessment = Parameters<Begin>[3];
+type Assessment = Readonly<PrivateEmailCrsAssessment>;
 type Reservation = Parameters<Begin>[0];
 
 /** Compose the last host authority check and persist the encrypted plan with the dispatch CAS. */
@@ -16,12 +18,42 @@ export function createPrivateEmailSendAuthority(deps: {
   resolveProjectGroup: (content: Content) => Promise<string | null>;
   readPolicies: (tenantId: string, groupId: string) => Promise<ActionPolicy[]>;
   consumeApproval: (content: Content, digest: string, assessment: Assessment) => Promise<boolean>;
+  verifyDirectInstruction: (
+    content: Content,
+    instruction: PrivateEmailSendInstruction,
+  ) => Promise<boolean>;
   intentVault: ReturnType<typeof createPrivateEmailSendIntentVault>;
   markDispatch: (reservation: Reservation, sealedIntent: string) => Promise<void>;
   cancelBeforeProviderCall: (reservation: Reservation) => Promise<void>;
   authorizeReviewMode?: (content: Content, approvalRequired: boolean) => Promise<boolean>;
 }): Begin {
-  return async (reservation, content, approvalRequired, assessment, invocation) => {
+  return async (reservation, content, approvalRequired, authorization, invocation) => {
+    if (authorization.kind === 'direct_user') {
+      const { instruction } = authorization;
+      if (
+        approvalRequired ||
+        instruction.directUserAuthorization !== true ||
+        !(await deps.authorizeWrite(content, reservation.sessionId)) ||
+        !(await deps.verifyInvocation(reservation, invocation)) ||
+        !(await deps.verifyDirectInstruction(content, instruction))
+      )
+        return false;
+      try {
+        await deps.authorizeCapability();
+      } catch {
+        return false;
+      }
+      const sealed = deps.intentVault.seal(reservation, content, authorization);
+      await deps.markDispatch(reservation, sealed);
+      try {
+        await deps.authorizeCapability();
+      } catch {
+        await deps.cancelBeforeProviderCall(reservation);
+        throw new Error('EMAIL_SEND_ACCESS_DENIED');
+      }
+      return true;
+    }
+    const { assessment } = authorization;
     const required = assessment.decision !== 'auto_execute';
     if (required && !approvalRequired) return false;
     if (deps.authorizeReviewMode && !(await deps.authorizeReviewMode(content, approvalRequired)))
@@ -32,13 +64,7 @@ export function createPrivateEmailSendAuthority(deps: {
     if (groupId !== assessment.policyGroupId) return false;
     const policies = await deps.readPolicies(content.tenantId, groupId);
     if (!matchesPrivateEmailCrsPolicy(assessment, groupId, policies)) return false;
-    const sealed = deps.intentVault.seal(reservation, content, {
-      decision: assessment.decision,
-      ...(assessment.report && { report: assessment.report }),
-      policyVersion: assessment.policyVersion,
-      policyGroupId: assessment.policyGroupId,
-      policyDigest: assessment.policyDigest,
-    });
+    const sealed = deps.intentVault.seal(reservation, content, authorization);
     if (approvalRequired && !(await deps.consumeApproval(content, reservation.digest, assessment)))
       return false;
     // Revalidate the request's Hub resolver after policy/approval awaits and before dispatch CAS.

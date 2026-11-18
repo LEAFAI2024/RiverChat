@@ -16,4 +16,8 @@ export interface WhatsAppActionRun {
   createdAt: number;
   status: string;
   whatsAppActionRun?: boolean;
+  scheduleId?: string;
+  agentEventDeliveryKey?: string;
+  agentEventInvocationKey?: string;
+  agentEventDetachedActionProducerRequired?: boolean;
 }

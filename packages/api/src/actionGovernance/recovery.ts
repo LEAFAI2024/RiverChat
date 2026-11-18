@@ -27,6 +27,7 @@ export const actionPlanMetadata = z
     nativeTenantId: z.string().min(1).nullable(),
     generationTenantId: z.string().min(1).nullable(),
     photoEvidence: actionPhotoEvidence.optional(),
+    directUserAuthorization: z.boolean().optional(),
   })
   .strict();
 

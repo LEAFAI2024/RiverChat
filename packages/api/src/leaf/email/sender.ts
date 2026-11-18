@@ -8,7 +8,6 @@ import type { createPrivateEmailSendJournal } from '@librechat/data-schemas';
 import type { createPrivateDraftJournal } from '@librechat/data-schemas';
 import type { PrivateEmailDraftPreview } from 'librechat-data-provider';
 import type { PrivateEmailSentPreview } from 'librechat-data-provider';
-import type { Request } from 'express';
 import type { GenerationJobManagerClass } from '../../stream/GenerationJobManager';
 import type { PrivateEmailDraftHost, PrivateEmailSendHost } from './hostTypes';
 import type { PrivateEmailApprovalExpectation } from './sendApprovalHost';
@@ -26,6 +25,10 @@ import {
   privateEmailSendActionToolName,
 } from '../../actionGovernance/approval';
 import {
+  createPrivateEmailDirectInstructionVerifier,
+  createPrivateEmailSendInstructionResolver,
+} from './sendInstruction';
+import {
   createPrivateDraftGenerationVerifier,
   createPrivateDraftContextOperationResolver,
 } from './draftInvocation';
@@ -42,7 +45,6 @@ import {
   createPrivateEmailWriteAccess,
   createPrivateEmailSendWriteAuthorization,
 } from './writeAccess';
-import { createPrivateEmailSendInstructionResolver } from './sendInstruction';
 import { createPrivateEmailDecisionRecorder } from './sendNativeApproval';
 import { createPrivateDraftReadAuthority } from './draftReadAuthority';
 import { createPrivateEmailApprovalHost } from './sendApprovalHost';
@@ -127,6 +129,16 @@ export function createPrivateEmailSender(
     hkdfSync('sha256', deps.host.sourceReferenceKey, '', 'leaf-email-send-runtime-v1', 32),
   );
   const intentVault = createPrivateEmailSendIntentVault(key);
+  const verifyDirectInstruction = (
+    content: PrivateEmailSendContent,
+    instruction: Parameters<ReturnType<typeof createPrivateEmailDirectInstructionVerifier>>[1],
+  ) =>
+    createPrivateEmailDirectInstructionVerifier({
+      userId: content.userId,
+      nativeTenantId: instruction.nativeTenantId ?? undefined,
+      sources: deps.sources,
+      generation: deps.generation,
+    })(content, instruction);
   const readPolicies = (tenantId: string, groupId: string) =>
     deps.policies.getActionPoliciesForScopes({
       tenantId,
@@ -258,6 +270,7 @@ export function createPrivateEmailSender(
           resolveProjectGroup: (content) =>
             deps.resolveGroup(scopeFor(content, reservation.sessionId)),
           readPolicies,
+          authorizeDirectInstruction: verifyDirectInstruction,
           authorizeReviewMode: async (content, assessment) =>
             (await reviewMode(content)) !== 'manual_review' ||
             assessment.decision !== 'auto_execute',
@@ -540,8 +553,14 @@ export function createPrivateEmailSender(
         const { sentCopy, sealedIntent, attemptId } = evidence;
         if (!sealedIntent) return { sentCopy };
         try {
-          const { assessment } = intentVault.open({ ...r, attemptId }, sealedIntent);
-          return { sentCopy, report: assessment.report, policyGroupId: assessment.policyGroupId };
+          const { authorization } = intentVault.open({ ...r, attemptId }, sealedIntent);
+          return authorization.kind === 'crs'
+            ? {
+                sentCopy,
+                report: authorization.assessment.report,
+                policyGroupId: authorization.assessment.policyGroupId,
+              }
+            : { sentCopy };
         } catch {
           // A legacy or unverifiable intent cannot establish the original assessment.
           return { sentCopy };
@@ -644,6 +663,7 @@ export function createPrivateEmailSender(
             resolveProjectGroup: resolveGroup,
             readPolicies: requestPolicies,
             consumeApproval: approval.consumeApproval,
+            verifyDirectInstruction,
             intentVault,
             verifyInvocation: async (reservation, invocation) => {
               await createPrivateDraftContextOperationResolver(key, verifyGeneration)(invocation, {

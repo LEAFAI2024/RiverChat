@@ -20,10 +20,17 @@ const operation = {
   toolCall: { id: 'call-1' },
   configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: JSON.stringify(['response-1', 123]) },
 };
+const sendInstruction = (instructionMessageId: string, directUserAuthorization = false) => ({
+  instructionMessageId,
+  assistantMessageId: 'response-1',
+  runEpoch: 123,
+  nativeTenantId: null,
+  directUserAuthorization,
+});
 const generation = {
   operationKey: Buffer.alloc(32, 9),
   verifyGeneration: async () => true,
-  resolveUserInstruction: async () => 'user-instruction-1',
+  resolveUserInstruction: async () => sendInstruction('user-instruction-1'),
 };
 const content = {
   ...owner,
@@ -254,6 +261,7 @@ describe('private email send service candidate', () => {
         authorizeCapability: async () => undefined,
         authorizeWrite: async () => true,
         verifyInvocation: async () => true,
+        verifyDirectInstruction: async () => true,
         resolveProjectGroup: async () => '764',
         readPolicies: async () => [policy],
         consumeApproval: async (_item, digest) => {
@@ -333,6 +341,7 @@ describe('private email send service candidate', () => {
         authorizeCapability: async () => undefined,
         authorizeWrite: async () => true,
         verifyInvocation: async () => true,
+        verifyDirectInstruction: async () => true,
         resolveProjectGroup: async () => policy.scopeId,
         readPolicies: async () => [policy],
         consumeApproval: async (_item, digest) => {
@@ -387,7 +396,8 @@ describe('private email send service candidate', () => {
       hasApproval: async () => false,
       // Synthetic host: the real consumer must independently re-read the current policy.
       authorizeAndBegin: async (reservation, _item, _required, assessed) => {
-        if (assessed.policyDigest !== currentPolicyDigest) return false;
+        if (assessed.kind !== 'crs' || assessed.assessment.policyDigest !== currentPolicyDigest)
+          return false;
         await journal.markDispatch(reservation);
         return true;
       },
@@ -459,6 +469,7 @@ describe('private email send service candidate', () => {
         authorizeCapability,
         authorizeWrite: async () => true,
         verifyInvocation: async () => true,
+        verifyDirectInstruction: async () => true,
         resolveProjectGroup: async () => '764',
         readPolicies: async () => {
           signalPolicyReadStarted();
@@ -555,6 +566,7 @@ describe('private email send service candidate', () => {
         authorizeCapability,
         authorizeWrite: async () => true,
         verifyInvocation: async () => true,
+        verifyDirectInstruction: async () => true,
         resolveProjectGroup: async () => '764',
         readPolicies: async () => [policy],
         consumeApproval: async () => false,
@@ -592,7 +604,7 @@ describe('private email send service candidate', () => {
     });
     const service = createPrivateEmailSendService({
       ...generation,
-      resolveUserInstruction: async () => instructionId,
+      resolveUserInstruction: async () => sendInstruction(instructionId),
       journal,
       send,
       authorize: async () => true,
@@ -676,7 +688,7 @@ describe('private email send service candidate', () => {
     });
     const service = createPrivateEmailSendService({
       ...generation,
-      resolveUserInstruction: async () => instructionId,
+      resolveUserInstruction: async () => sendInstruction(instructionId),
       journal,
       send,
       authorize: async () => true,
@@ -837,7 +849,7 @@ describe('private email send service candidate', () => {
     const hasApproval = jest.fn().mockResolvedValue(false);
     const service = createPrivateEmailSendService({
       ...generation,
-      resolveUserInstruction: async (_invocation, item) => item.subject,
+      resolveUserInstruction: async (_invocation, item) => sendInstruction(item.subject),
       journal,
       send,
       hasApproval,
@@ -881,6 +893,61 @@ describe('private email send service candidate', () => {
         }),
       ).resolves.toEqual({ ok: true, status: 'sent' });
       expect(delivered).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('sends an explicitly user-directed email without scoring it as automation', async () => {
+    const assess = jest.fn(async () => ({
+      decision: 'requires_approval' as const,
+      policyVersion: 1,
+      policyGroupId: '764',
+      policyDigest: 'a'.repeat(64),
+    }));
+    const send = jest.fn().mockImplementation(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      return 'accepted';
+    });
+    const authorizeAndBegin: Parameters<
+      typeof createPrivateEmailSendService
+    >[0]['authorizeAndBegin'] = async (reservation) => {
+      await journal.markDispatch(reservation);
+      return true;
+    };
+    const authorizeAndBeginSpy = jest.fn(authorizeAndBegin);
+    const service = createPrivateEmailSendService({
+      ...generation,
+      resolveUserInstruction: async () => sendInstruction('explicit-send', true),
+      journal,
+      send,
+      authorize: async () => true,
+      prepareMime: async (item, operationId) =>
+        buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
+      assess,
+      hasApproval: async () => false,
+      authorizeAndBegin: authorizeAndBeginSpy,
+    });
+
+    await tenantStorage.run(owner, async () => {
+      const review = await service.prepareReviewPlan(content, session, operation);
+      expect(review).toMatchObject({ approvalRequired: false });
+      expect(review.assessment).toBeUndefined();
+      expect(assess).not.toHaveBeenCalled();
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: true,
+        status: 'sent',
+      });
+      expect(assess).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(authorizeAndBeginSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        false,
+        expect.objectContaining({
+          kind: 'direct_user',
+          instruction: sendInstruction('explicit-send', true),
+        }),
+        expect.anything(),
+      );
     });
   });
 

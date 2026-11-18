@@ -126,6 +126,7 @@ function setup(unscoped = false) {
     execution,
     scoreCrs: undefined as WhatsAppCrsScorer | undefined,
     photoSendEnabled: jest.fn(async () => true),
+    isBackgroundRun: jest.fn(async () => true),
     assertCapability: jest.fn(async () => undefined),
     read,
     send,
@@ -893,6 +894,33 @@ it('uses the request-scoped general CRS scorer for outgoing WhatsApp content', a
   ).resolves.toMatchObject({ status: 'sent', approvalStatus: 'not_required' });
   expect(scoreCrs).toHaveBeenCalledTimes(1);
   expect(scoreCrs.mock.calls[0][0]).toMatchObject({ text: input.text });
+  expect(state.send).toHaveBeenCalledTimes(1);
+});
+it('treats the exact current user turn as send authorization without CRS review', async () => {
+  const state = setup();
+  state.options.isBackgroundRun.mockResolvedValue(false);
+  const scoreCrs = jest.fn();
+  state.options.scoreCrs = scoreCrs;
+  const getPolicies = jest.spyOn(state.dependencies.policies, 'getActionPoliciesForScopes');
+  const name = 'leaf_company_whatsapp_send';
+  const input = { ...raw, text: 'The repair is complete. Thank you.' };
+  const reviewed = await state.review(name, input);
+
+  await expect(
+    state.invoke(
+      'send',
+      whatsappActionInputs.send.parse(reviewed),
+      { ...state.call, toolName: name },
+      10000,
+    ),
+  ).resolves.toMatchObject({ status: 'sent', approvalStatus: 'not_required' });
+
+  const planned = [...state.events.values()].find((event) => event.eventType === 'action_planned');
+  expect(scoreCrs).not.toHaveBeenCalled();
+  expect(getPolicies).not.toHaveBeenCalled();
+  expect(state.dependencies.reviewMode).not.toHaveBeenCalled();
+  expect(planned?.crs).toBeUndefined();
+  expect(JSON.parse(planned!.executionEvidence!)).toMatchObject({ directUserAuthorization: true });
   expect(state.send).toHaveBeenCalledTimes(1);
 });
 it('records human edits and sends the exact confirmed text without rescoring or policy rechecks', async () => {

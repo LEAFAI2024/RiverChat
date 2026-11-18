@@ -181,6 +181,7 @@ async function setup(
   sentCopy?: { folder: string; uid: string; uidValidity: string },
   afterApproval?: () => Promise<void>,
   manual = false,
+  background = true,
 ) {
   let delivered = 0;
   let switchModeBeforeRedeem = false;
@@ -387,7 +388,10 @@ async function setup(
   });
   const job = await runAsOwner(owner, () =>
     manager.createJob('conversation', owner.userId, 'conversation', {
-      initialMetadata: { responseMessageId: 'response' },
+      initialMetadata: {
+        responseMessageId: 'response',
+        ...(background && { scheduleId: 'synthetic-schedule' }),
+      },
     }),
   );
   const app = express();
@@ -873,6 +877,17 @@ it('returns the same authorized Sent reference after acceptance and on retry wit
     .set('x-test-user', 'another-user')
     .send({ subject: 'Merry Christmas', callId: 'other' });
   expect(other.body).toEqual({ ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' });
+  expect(f.count()).toBe(1);
+});
+
+it('sends a message explicitly authorized in the current chat without invoking CRS', async () => {
+  const f = await setup(false, false, 'project', undefined, undefined, false, false);
+  const result = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Thanks for visiting', callId: 'chat-authorized' });
+  if (f.error()) throw f.error();
+  expect(result.body).toEqual({ ok: true, status: 'sent' });
+  expect(f.assessedRecipients).toEqual([]);
   expect(f.count()).toBe(1);
 });
 

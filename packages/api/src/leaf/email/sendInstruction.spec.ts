@@ -118,7 +118,13 @@ it('uses the same owned instruction after native approval resumes its exact gene
     generation: { getJob },
     sources: { resolveOwnedNativeUserInstruction: read },
   });
-  await expect(resolve(invocation, content)).resolves.toBe(identity.instructionMessageId);
+  await expect(resolve(invocation, content)).resolves.toEqual({
+    instructionMessageId: identity.instructionMessageId,
+    assistantMessageId: identity.assistantMessageId,
+    runEpoch: 123,
+    nativeTenantId: content.tenantId,
+    directUserAuthorization: false,
+  });
   getJob.mockResolvedValueOnce({ ...job, createdAt: 999 });
   await expect(resolve(invocation, content)).rejects.toThrow('EMAIL_SEND_INSTRUCTION_INVALID');
   expect(read).toHaveBeenCalledTimes(1);
@@ -133,13 +139,32 @@ it('resolves the exact persisted owned instruction from the response and source 
     instruction: { messageId: 'human-1', text: 'Hi', createdAt: 'now' },
     nativeScope: { kind: 'tenant', tenantId: 'native' },
   });
+  const job = {
+    streamId: identity.conversationId,
+    status: 'running',
+    abortController: new AbortController(),
+    createdAt: 123,
+    metadata: {
+      userId: identity.userId,
+      conversationId: identity.conversationId,
+      tenantId: 'tenant',
+      responseMessageId: identity.assistantMessageId,
+    },
+  };
   const resolve = createPrivateEmailSendInstructionResolver({
     response,
     userId: 'user',
     nativeTenantId: 'native',
     sources: { resolveOwnedNativeUserInstruction: read },
+    generation: { getJob: jest.fn().mockResolvedValue(job) },
   });
-  await expect(resolve(invocation, content)).resolves.toBe('human-1');
+  await expect(resolve(invocation, content)).resolves.toEqual({
+    instructionMessageId: 'human-1',
+    assistantMessageId: identity.assistantMessageId,
+    runEpoch: 123,
+    nativeTenantId: 'native',
+    directUserAuthorization: true,
+  });
   expect(read).toHaveBeenCalledWith({
     nativeTenantId: 'native',
     userId: 'user',
@@ -161,6 +186,7 @@ it('rejects missing persistence, wrong owner, response, conversation or source t
     userId: 'user',
     nativeTenantId: 'native',
     sources: { resolveOwnedNativeUserInstruction: read },
+    generation: { getJob: jest.fn() },
   });
   await expect(resolve(invocation, content)).rejects.toThrow('EMAIL_SEND_INSTRUCTION_INVALID');
   bindActionPersistence(response, Promise.resolve(persisted));

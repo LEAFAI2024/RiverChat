@@ -2,6 +2,10 @@ import { z } from 'zod';
 import { createHmac, randomUUID } from 'node:crypto';
 import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
 import type { PrivateEmailSentReference } from 'librechat-data-provider';
+import type {
+  PrivateEmailSendDispatchAuthorization,
+  PrivateEmailSendInstruction,
+} from './sendInstruction';
 import type { PrivateEmailCrsAssessment as Assessment } from './sendCrs';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { RoundcubeSendOutcome } from './sendTransport';
@@ -40,7 +44,7 @@ type Dependencies = {
   resolveUserInstruction: (
     invocation: unknown,
     content: PrivateEmailSendContent,
-  ) => Promise<string>;
+  ) => Promise<PrivateEmailSendInstruction>;
   /** Trusted host derives the content from current session, Project, mailbox and file evidence. */
   authorize: (
     content: PrivateEmailSendContent,
@@ -62,7 +66,7 @@ type Dependencies = {
     reservation: PrivateEmailSendReservation,
     content: PrivateEmailSendContent,
     approvalRequired: boolean,
-    assessment: Readonly<Assessment>,
+    authorization: Readonly<PrivateEmailSendDispatchAuthorization>,
     invocation: unknown,
   ) => Promise<boolean>;
   /** Sends exactly the supplied MIME bytes and envelope; an exception means unknown outcome. */
@@ -102,23 +106,28 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     operationKey,
     deps.verifyGeneration,
   );
-  const resolveOperationId = async (
+  const resolveOperation = async (
     invocation: unknown,
     context: Parameters<typeof verifyInvocation>[1],
     content: PrivateEmailSendContent,
-  ): Promise<string> => {
+  ): Promise<{ operationId: string; instruction: PrivateEmailSendInstruction }> => {
     await verifyInvocation(invocation, context);
-    const instruction = z
+    const instruction = await deps.resolveUserInstruction(invocation, content);
+    const instructionMessageId = z
       .string()
       .min(1)
       .max(256)
       .refine((value) => value === value.trim() && !/\p{Cc}/u.test(value))
-      .parse(await deps.resolveUserInstruction(invocation, content));
+      .parse(instruction.instructionMessageId);
     const bytes = createHmac('sha256', operationKey)
       .update(
         JSON.stringify([
           'private-email-send-intent-v1',
-          instruction,
+          instructionMessageId,
+          instruction.assistantMessageId,
+          instruction.runEpoch,
+          instruction.nativeTenantId,
+          instruction.directUserAuthorization,
           content.tenantId,
           content.userId,
           content.projectId,
@@ -131,7 +140,10 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     bytes[6] = (bytes[6] & 0x0f) | 0x80;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     const hex = bytes.toString('hex');
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    return {
+      operationId: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
+      instruction,
+    };
   };
   const preparedAssessments = new Map<string, Assessment>();
   const buildPlan = async (
@@ -147,7 +159,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       throw new Error('EMAIL_SEND_INVALID');
     if (signal?.aborted || (await deps.authorize(content, sessionId)) !== true)
       throw new Error('EMAIL_SEND_ACCESS_DENIED');
-    const operationId = await resolveOperationId(
+    const resolved = await resolveOperation(
       invocationSnapshot,
       {
         actor: {
@@ -162,13 +174,20 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       },
       content,
     );
+    const { operationId, instruction } = resolved;
     const prepared = await deps.prepareMime(content, operationId);
     if (!Buffer.isBuffer(prepared) || prepared.length === 0) throw new Error('EMAIL_SEND_INVALID');
     const mime = Buffer.from(prepared);
     const digest = digestPrivateEmailSendApproval(content, mime);
-    return { content, operationId, mime, digest, invocationSnapshot };
+    return { content, operationId, mime, digest, invocationSnapshot, instruction };
   };
-  const assessPlan = async (plan: Awaited<ReturnType<typeof buildPlan>>) => {
+  type AssessedPlan = Awaited<ReturnType<typeof buildPlan>> & {
+    assessment: Assessment | undefined;
+    approvalRequired: boolean;
+  };
+  const assessPlan = async (plan: Awaited<ReturnType<typeof buildPlan>>): Promise<AssessedPlan> => {
+    if (plan.instruction.directUserAuthorization)
+      return { ...plan, assessment: undefined, approvalRequired: false };
     const assessment = Object.freeze(
       privateEmailCrsAssessmentSchema.parse(await deps.assess(plan.content)),
     );
@@ -196,7 +215,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
         return { ok: false as const, code: 'EMAIL_SEND_ACCESS_DENIED' as const };
       throw error;
     }
-    const { content, operationId, mime, digest, invocationSnapshot } = plan;
+    const { content, operationId, mime, digest, invocationSnapshot, instruction } = plan;
     const reservation = Object.freeze({
       tenantId: content.tenantId,
       userId: content.userId,
@@ -245,7 +264,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       return { ok: false as const, code: 'EMAIL_SEND_CONFLICT' as const };
     if (previous !== 'absent')
       return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
-    let assessment: Assessment;
+    let assessment: Assessment | undefined;
     if (reviewed) {
       if (reviewed.digest !== digest) {
         return { ok: false as const, code: 'EMAIL_SEND_APPROVAL_REQUIRED' as const };
@@ -260,6 +279,8 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       if (prepared) {
         preparedAssessments.delete(digest);
         assessment = prepared;
+      } else if (instruction.directUserAuthorization) {
+        assessment = undefined;
       } else {
         try {
           assessment = (await assessPlan(plan)).assessment;
@@ -269,8 +290,23 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       }
     }
     // A resumed proposal stays approval-gated even if its original score was below threshold.
-    const approvalRequired = assessment.decision !== 'auto_execute' || resumedFromReview;
-    if (approvalRequired && (await deps.hasApproval(content, digest, assessment)) !== true)
+    if (!instruction.directUserAuthorization && !assessment)
+      return { ok: false as const, code: 'EMAIL_SEND_POLICY_DENIED' as const };
+    let authorization: PrivateEmailSendDispatchAuthorization;
+    if (instruction.directUserAuthorization) {
+      authorization = { kind: 'direct_user', instruction };
+    } else if (assessment) {
+      authorization = { kind: 'crs', instruction, assessment };
+    } else {
+      return { ok: false as const, code: 'EMAIL_SEND_POLICY_DENIED' as const };
+    }
+    const approvalRequired =
+      !instruction.directUserAuthorization &&
+      (assessment?.decision !== 'auto_execute' || resumedFromReview);
+    if (
+      approvalRequired &&
+      (!assessment || (await deps.hasApproval(content, digest, assessment)) !== true)
+    )
       return { ok: false as const, code: 'EMAIL_SEND_APPROVAL_REQUIRED' as const };
     const state = await deps.journal.reserve(reservation);
     if (state === 'sent') {
@@ -292,9 +328,9 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       }
     };
     if (signal?.aborted) return release('EMAIL_SEND_CANCELLED');
-    let currentId: string;
+    let current: Awaited<ReturnType<typeof resolveOperation>>;
     try {
-      currentId = await resolveOperationId(
+      current = await resolveOperation(
         invocationSnapshot,
         {
           actor: {
@@ -312,7 +348,11 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     } catch {
       return release('EMAIL_SEND_ACCESS_DENIED');
     }
-    if (currentId !== operationId) return release('EMAIL_SEND_ACCESS_DENIED');
+    if (
+      current.operationId !== operationId ||
+      JSON.stringify(current.instruction) !== JSON.stringify(instruction)
+    )
+      return release('EMAIL_SEND_ACCESS_DENIED');
     if (signal?.aborted) return release('EMAIL_SEND_CANCELLED');
     let begun = false;
     let callbackUsed = false;
@@ -331,7 +371,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
             reservation,
             content,
             approvalRequired,
-            assessment,
+            authorization,
             invocationSnapshot,
           )) === true;
       } catch (error) {
@@ -383,7 +423,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     return {
       ok: true as const,
       status: 'sent' as const,
-      ...(assessment.report ? { report: assessment.report } : {}),
+      ...(assessment?.report ? { report: assessment.report } : {}),
       ...(sent
         ? {
             sent: {
@@ -413,8 +453,10 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     ) {
       const plan = await assessPlan(await buildPlan(input, sessionId, invocation, signal));
       if (signal?.aborted) throw new Error('EMAIL_SEND_CANCELLED');
-      if (preparedAssessments.size >= 32) preparedAssessments.clear();
-      preparedAssessments.set(plan.digest, plan.assessment);
+      if (plan.assessment) {
+        if (preparedAssessments.size >= 32) preparedAssessments.clear();
+        preparedAssessments.set(plan.digest, plan.assessment);
+      }
       return plan;
     },
   });

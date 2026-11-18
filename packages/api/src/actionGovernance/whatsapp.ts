@@ -12,6 +12,30 @@ import { ActionDelivery } from './delivery';
 
 export type { WhatsAppActionRun, WhatsAppActionGenerationPort } from './generation';
 
+/** Reads trusted generation metadata to separate a live user-directed send from automation. */
+export async function isBackgroundWhatsAppRun(
+  generation: WhatsAppActionGenerationPort,
+  identity: WhatsAppExecutionIdentity,
+): Promise<boolean> {
+  const job = await generation.getJobStore().getJob(identity.conversationId);
+  if (
+    !job ||
+    job.streamId !== identity.conversationId ||
+    job.createdAt !== identity.runEpoch ||
+    job.userId !== identity.userId ||
+    job.tenantId !== identity.generationTenantId ||
+    job.conversationId !== identity.conversationId ||
+    job.responseMessageId !== identity.assistantMessageId
+  )
+    throw new FoundationError('WHATSAPP_ACTION_GENERATION_MISMATCH');
+  return (
+    job.scheduleId != null ||
+    job.agentEventDeliveryKey != null ||
+    job.agentEventInvocationKey != null ||
+    job.agentEventDetachedActionProducerRequired === true
+  );
+}
+
 /** No SQL access: safe to invoke while the assigned sender holds its transaction client. */
 export async function assertWhatsAppActionRunReady(
   generation: WhatsAppActionGenerationPort,
@@ -74,6 +98,7 @@ export interface WhatsAppActionGovernance {
   ensureReady: () => Promise<void>;
   markRun: (identity: WhatsAppExecutionIdentity) => Promise<void>;
   assertRunReady: (identity: WhatsAppExecutionIdentity) => Promise<void>;
+  isBackgroundRun: (identity: WhatsAppExecutionIdentity) => Promise<boolean>;
   terminalHandler: (job: WhatsAppActionRun) => Promise<void>;
   close: () => Promise<void>;
 }
@@ -259,6 +284,8 @@ export function createWhatsAppActionGovernance(options: {
     markRun,
     assertRunReady: (identity: WhatsAppExecutionIdentity) =>
       assertWhatsAppActionRunReady(options.generation, identity),
+    isBackgroundRun: (identity: WhatsAppExecutionIdentity) =>
+      isBackgroundWhatsAppRun(options.generation, identity),
     terminalHandler,
     close: async () => {
       stopped = true;

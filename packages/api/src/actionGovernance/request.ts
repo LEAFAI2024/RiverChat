@@ -78,6 +78,8 @@ export interface WhatsAppActionRequestDependencies {
   assertCapability: (groupId: string, context?: CapabilityResolutionContext) => Promise<void>;
   /** Persists the generation marker, checking the exact epoch and terminal state. */
   markRun: (identity: WhatsAppExecutionIdentity) => Promise<void>;
+  /** Reads trusted schedule/event markers from the exact server-owned generation. */
+  isBackgroundRun: (identity: WhatsAppExecutionIdentity) => Promise<boolean>;
   /** Redis/native generation check only; called while the sender owns its SQL client. */
   assertRunReady: (identity: WhatsAppExecutionIdentity) => Promise<void>;
   read: (
@@ -226,6 +228,11 @@ export function bindWhatsAppActionRequest(
     let source: ActionInstructionSource;
     const turn = resolveActionTurn(response, userId);
     if (turn.ok) {
+      if (
+        turn.value.assistantMessageId !== identity.assistantMessageId ||
+        turn.value.conversationId !== identity.conversationId
+      )
+        throw new FoundationError('WHATSAPP_ACTION_SOURCE_MISMATCH');
       const saved = await turn.value.waitForPersistence();
       if (!saved.ok) throw new FoundationError(saved.error.code);
       source = await readSource(
@@ -261,6 +268,8 @@ export function bindWhatsAppActionRequest(
         digestActionApprovalArguments(source) !== digestActionApprovalArguments(approved.source))
     )
       throw new FoundationError('WHATSAPP_ACTION_SOURCE_CHANGED');
+    const directUserAuthorization =
+      operation === 'send' && turn.ok && !(await options.isBackgroundRun(identity));
     if (reviewing && approved?.approval?.decision === 'reject') {
       planned.set(call.toolCallId, approved);
       return approved;
@@ -319,6 +328,7 @@ export function bindWhatsAppActionRequest(
         { ...input },
         photo?.evidence,
         options.scoreCrs ? { score: options.scoreCrs, signal } : undefined,
+        directUserAuthorization,
       ));
     if (approved && Boolean(approved.photoEvidence) !== Boolean(photo))
       throw new FoundationError('WHATSAPP_ACTION_PHOTO_EVIDENCE_INVALID');
@@ -410,19 +420,28 @@ export function bindWhatsAppActionRequest(
         // The SDK first verifies the original reviewed proposal, then applies the human edit.
         // Rewriting it to the approved text here would invalidate that proposal comparison.
         return { decision: 'allow', reason: 'HUMAN_CONFIRMED_DRAFT' };
+      let reason: string;
+      if (plan.directUserAuthorization) {
+        reason = 'DIRECT_USER_INSTRUCTION_AUTHORIZED';
+      } else if (plan.assessment?.decision === 'auto_execute') {
+        reason = plan.assessment.reasonCode;
+      } else {
+        reason =
+          serializeWhatsAppOutboundPresentation(
+            await presentOutbound(
+              plan,
+              { status: 'awaiting_approval', reference: plan.actionId },
+              String(plan.input.accountId),
+              String(plan.input.chatId),
+            ),
+          ) ?? 'WHATSAPP_CRS_REVIEW_REQUIRED';
+      }
       return {
-        decision: plan.assessment?.decision === 'auto_execute' ? 'allow' : 'ask',
-        reason:
-          plan.assessment?.decision === 'auto_execute'
-            ? plan.assessment.reasonCode
-            : (serializeWhatsAppOutboundPresentation(
-                await presentOutbound(
-                  plan,
-                  { status: 'awaiting_approval', reference: plan.actionId },
-                  String(plan.input.accountId),
-                  String(plan.input.chatId),
-                ),
-              ) ?? 'WHATSAPP_CRS_REVIEW_REQUIRED'),
+        decision:
+          plan.directUserAuthorization || plan.assessment?.decision === 'auto_execute'
+            ? 'allow'
+            : 'ask',
+        reason,
         updatedInput: plan.input,
         allowedDecisions: ['approve', 'reject', 'edit'],
       };
@@ -431,7 +450,11 @@ export function bindWhatsAppActionRequest(
   return async (operation, input, invocation, maxResultChars, signal) => {
     const plan = await prepare(operation, input, invocation);
     let approval: 'approved' | 'not_required' = plan.approval ? 'approved' : 'not_required';
-    if (operation === 'send' && plan.assessment?.decision !== 'auto_execute') {
+    if (
+      operation === 'send' &&
+      !plan.directUserAuthorization &&
+      plan.assessment?.decision !== 'auto_execute'
+    ) {
       resolveActionApproval(response, {
         ...plan.identity,
         tenantId: options.nativeTenantId,
@@ -443,7 +466,7 @@ export function bindWhatsAppActionRequest(
       if (context) {
         if (operation === 'send') {
           await options.assertCapability(input.groupId, context);
-          if (!plan.approval && !completedSends.has(plan.actionId))
+          if (!plan.approval && !plan.directUserAuthorization && !completedSends.has(plan.actionId))
             await execution.assertCurrentPolicy(plan);
         }
         const generation = resolveActionApprovalGeneration(response, userId);
@@ -465,7 +488,12 @@ export function bindWhatsAppActionRequest(
       const current = await prepare(operation, input, invocation);
       if (current.actionId !== plan.actionId || current.policyVersion !== plan.policyVersion)
         throw execution.reviewChanged('reprepared_action_changed');
-      if (operation === 'send' && !current.approval && !completedSends.has(plan.actionId))
+      if (
+        operation === 'send' &&
+        !current.approval &&
+        !current.directUserAuthorization &&
+        !completedSends.has(plan.actionId)
+      )
         await execution.assertCurrentPolicy(current);
     };
     await assertReady();

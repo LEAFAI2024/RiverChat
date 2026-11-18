@@ -310,6 +310,7 @@ test('edited native approval sends once and durably reports the original instruc
             };
           },
           markRun: active.markRun,
+          isBackgroundRun: active.isBackgroundRun,
           assertRunReady: active.assertRunReady,
           read: async () => {
             throw new Error('READ_NOT_PART_OF_THIS_SEND_CASE');

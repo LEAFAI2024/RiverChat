@@ -148,44 +148,53 @@ export function createPrivateEmailSendRequestPort(deps: {
           invocation,
           signal,
         );
-        const expectation: PrivateEmailApprovalExpectation | null = plan.approvalRequired
-          ? {
-              tenantId: current.actor.tenantId,
-              userId: current.actor.userId,
-              projectId: deps.context.projectId,
-              conversationId: deps.context.conversationId,
-              mailboxId: current.mailboxId,
-              approvalDigest: plan.digest,
-              generation: {
-                responseMessageId: generation.assistantMessageId,
-                generationCreatedAt: generation.runEpoch,
-              },
-              policyVersion: plan.assessment.policyVersion,
-              policyGroupId: plan.assessment.policyGroupId,
-              policyDigest: plan.assessment.policyDigest,
-            }
-          : null;
-        const reason =
-          describePrivateEmailCrsReport(plan.assessment.report) ?? 'EMAIL_SEND_APPROVAL_REQUIRED';
+        const assessment = plan.assessment;
+        if (plan.approvalRequired && !assessment)
+          return {
+            review: { decision: 'deny', reason: 'EMAIL_SEND_POLICY_DENIED' },
+            expectation: null,
+          };
+        const expectation: PrivateEmailApprovalExpectation | null =
+          plan.approvalRequired && assessment
+            ? {
+                tenantId: current.actor.tenantId,
+                userId: current.actor.userId,
+                projectId: deps.context.projectId,
+                conversationId: deps.context.conversationId,
+                mailboxId: current.mailboxId,
+                approvalDigest: plan.digest,
+                generation: {
+                  responseMessageId: generation.assistantMessageId,
+                  generationCreatedAt: generation.runEpoch,
+                },
+                policyVersion: assessment.policyVersion,
+                policyGroupId: assessment.policyGroupId,
+                policyDigest: assessment.policyDigest,
+              }
+            : null;
+        const reason = assessment
+          ? (describePrivateEmailCrsReport(assessment.report) ?? 'EMAIL_SEND_APPROVAL_REQUIRED')
+          : 'EMAIL_SEND_USER_INSTRUCTION_AUTHORIZED';
         return {
           review: plan.approvalRequired ? { decision: 'ask', reason } : { decision: 'allow' },
           expectation,
-          ...(expectation && {
-            crsAssessment: {
-              decision: plan.assessment.decision,
-              ...(plan.assessment.report && {
-                report: {
-                  reasonCode: plan.assessment.report.reasonCode,
-                  ...(plan.assessment.report.score !== undefined && {
-                    score: plan.assessment.report.score,
-                  }),
-                  ...(plan.assessment.report.threshold !== undefined && {
-                    threshold: plan.assessment.report.threshold,
-                  }),
-                },
-              }),
-            },
-          }),
+          ...(expectation &&
+            assessment && {
+              crsAssessment: {
+                decision: assessment.decision,
+                ...(assessment.report && {
+                  report: {
+                    reasonCode: assessment.report.reasonCode,
+                    ...(assessment.report.score !== undefined && {
+                      score: assessment.report.score,
+                    }),
+                    ...(assessment.report.threshold !== undefined && {
+                      threshold: assessment.report.threshold,
+                    }),
+                  },
+                }),
+              },
+            }),
         };
       },
     });

@@ -55,9 +55,10 @@ const crsPolicyDigest = (policy: ActionPolicy) =>
   });
 it('stores private intent ciphertext and restores only for the exact reservation', () => {
   const vault = createPrivateEmailSendIntentVault(Buffer.alloc(32, 7));
-  const sealed = vault.seal(scope, content, assessment);
+  const authorization = { kind: 'crs' as const, assessment };
+  const sealed = vault.seal(scope, content, authorization);
   expect(sealed).not.toContain('Sensitive');
-  expect(vault.open(scope, sealed)).toEqual({ content, assessment });
+  expect(vault.open(scope, sealed)).toEqual({ content, authorization });
   for (const changed of [
     { ...scope, userId: 'other' },
     { ...scope, attemptId: 'other' },
@@ -69,9 +70,9 @@ it('stores private intent ciphertext and restores only for the exact reservation
 });
 it('rejects another owner content before persisting', () => {
   const vault = createPrivateEmailSendIntentVault(Buffer.alloc(32, 7));
-  expect(() => vault.seal(scope, { ...content, userId: 'other' }, assessment)).toThrow(
-    'EMAIL_SEND_INTENT_SCOPE_MISMATCH',
-  );
+  expect(() =>
+    vault.seal(scope, { ...content, userId: 'other' }, { kind: 'crs', assessment }),
+  ).toThrow('EMAIL_SEND_INTENT_SCOPE_MISMATCH');
 });
 
 it('revalidates current ownership and detects policy changes before grant consumption', async () => {
@@ -98,8 +99,11 @@ it('revalidates current ownership and detects policy changes before grant consum
     updatedAt: '2026-11-08T00:00:00.000Z',
   };
   const sealed = vault.seal(scope, content, {
-    ...assessment,
-    policyDigest: crsPolicyDigest(policyInput),
+    kind: 'crs',
+    assessment: {
+      ...assessment,
+      policyDigest: crsPolicyDigest(policyInput),
+    },
   });
   const readIntent = jest.fn().mockResolvedValue(sealed);
   const authorizeWrite = jest.fn().mockResolvedValue(true);
