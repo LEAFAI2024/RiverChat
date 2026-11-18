@@ -43,6 +43,7 @@ export function createSocialChatMessageWriter(deps: {
     hubMessageId: string;
     body: string;
     sender: string;
+    nativeDataScope?: { kind: 'absent' } | { kind: 'tenant'; tenantId: string };
   }): Promise<void> => {
     if (
       [
@@ -64,24 +65,27 @@ export function createSocialChatMessageWriter(deps: {
     const parentMessageId = existing
       ? (existing.parentMessageId ?? null)
       : await deps.getParent(input.userId, input.conversationId);
-    const saved = await deps.saveMessage(
-      { userId: input.userId },
-      {
-        messageId,
-        conversationId: input.conversationId,
-        tenantId: input.tenantId,
-        parentMessageId,
-        isCreatedByUser: false,
-        sender: input.sender,
-        text: input.body,
-      },
-      { insertOnly: true },
-    );
+    let storedTenantId: string | undefined = input.tenantId;
+    if (input.nativeDataScope?.kind === 'tenant') {
+      storedTenantId = input.nativeDataScope.tenantId;
+    } else if (input.nativeDataScope?.kind === 'absent') {
+      storedTenantId = undefined;
+    }
+    const message = {
+      messageId,
+      conversationId: input.conversationId,
+      ...(storedTenantId !== undefined && { tenantId: storedTenantId }),
+      parentMessageId,
+      isCreatedByUser: false,
+      sender: input.sender,
+      text: input.body,
+    };
+    const saved = await deps.saveMessage({ userId: input.userId }, message, { insertOnly: true });
     if (
       !saved?._id ||
       saved.messageId !== messageId ||
       saved.conversationId !== input.conversationId ||
-      saved.tenantId !== input.tenantId ||
+      saved.tenantId !== storedTenantId ||
       String(saved.user) !== input.userId ||
       saved.parentMessageId !== parentMessageId ||
       saved.isCreatedByUser !== false ||

@@ -1,4 +1,4 @@
-import { createMasterChatReceiver } from './masterReceive';
+import { createMasterChatReceiveHost, createMasterChatReceiver } from './masterReceive';
 
 type ReceiverInput = Parameters<ReturnType<typeof createMasterChatReceiver>>[0];
 
@@ -66,4 +66,32 @@ it('does not write if the binding does not match the message or current authoriz
   authorize.mockResolvedValue(false);
   await expect(receive(input)).rejects.toThrow('SOCIAL_MASTER_RECEIVE_UNAUTHORIZED');
   expect(persist).not.toHaveBeenCalled();
+});
+
+it('accepts legacy native conversations only when the injected native-scope authority confirms them', async () => {
+  const write = jest.fn(async () => undefined);
+  const getConversation = jest
+    .fn()
+    .mockResolvedValueOnce({ user: 'owner', agent_id: 'master' })
+    .mockResolvedValueOnce({ user: 'owner', agent_id: 'staff' });
+  const receive = createMasterChatReceiveHost({
+    findRoute: async () => accepted,
+    inScope: async (_userId, _tenantId, fn) => fn(),
+    getConversation,
+    isConversationInScope: (conversation) => conversation?.tenantId === undefined,
+    isActive: async () => true,
+    notBanned: async () => true,
+    authorizeBinding: async () => true,
+    getJob: async () => undefined,
+    write,
+  });
+
+  await expect(receive(input)).resolves.toEqual({ status: 'complete' });
+  expect(write).toHaveBeenCalledWith(
+    expect.objectContaining({
+      tenantId: 'tenant',
+      userId: 'owner',
+      conversationId: 'staff-chat',
+    }),
+  );
 });

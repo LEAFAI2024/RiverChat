@@ -98,6 +98,7 @@ export function createMasterChatReceiveHost(deps: {
   findRoute: Parameters<typeof createMasterChatReceiver>[0]['findRoute'];
   inScope: <T>(userId: string | null, tenantId: string, fn: () => Promise<T>) => Promise<T>;
   getConversation: (userId: string, id: string) => Promise<Room>;
+  isConversationInScope?: (conversation: Room, tenantId: string) => boolean;
   isActive: (userId: string) => Promise<boolean>;
   notBanned: (userId: string) => Promise<boolean>;
   authorizeBinding: (input: {
@@ -154,8 +155,14 @@ export function createMasterChatReceiveHost(deps: {
           !target.isArchived &&
           String(source.user) === record.ownerUserId &&
           String(target.user) === record.ownerUserId &&
-          source.tenantId === record.tenantId &&
-          target.tenantId === record.tenantId &&
+          (
+            deps.isConversationInScope ??
+            ((conversation, tenantId) => conversation?.tenantId === tenantId)
+          )(source, record.tenantId) &&
+          (
+            deps.isConversationInScope ??
+            ((conversation, tenantId) => conversation?.tenantId === tenantId)
+          )(target, record.tenantId) &&
           source.agent_id === route.senderAgentId &&
           target.agent_id === route.recipientAgentId
         );

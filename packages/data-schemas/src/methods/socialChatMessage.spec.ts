@@ -138,3 +138,54 @@ it('stores one real message and one conversation reference after a retry', async
     await server.stop();
   }
 });
+
+it('keeps legacy native chat messages unscoped while the Hub identity remains tenant scoped', async () => {
+  const server = await MongoMemoryServer.create();
+  try {
+    Object.assign(mongoose.models, createModels(mongoose));
+    await mongoose.connect(server.getUri());
+    const messages = createMessageMethods(mongoose);
+    const conversations = createConversationMethods(mongoose, {
+      getMessages: messages.getMessages,
+      deleteMessages: messages.deleteMessages,
+      searchMessages: jest.fn(),
+    });
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = randomUUID();
+    await tenantStorage.run(
+      { tenantId: 'hub-identity', userId, nativeDataScope: { kind: 'absent' } },
+      async () => {
+        await mongoose.models.Conversation.create({
+          user: userId,
+          conversationId,
+          endpoint: 'agents',
+        });
+        const write = createSocialChatMessageWriter({
+          getMessage: messages.getMessage,
+          getParent: async () => null,
+          saveMessage: messages.saveMessage,
+          appendReference: conversations.appendConvoMessageReference,
+        });
+        await write({
+          tenantId: 'hub-identity',
+          nativeDataScope: { kind: 'absent' },
+          userId,
+          conversationId,
+          hubMessageId: 'hub-legacy-1',
+          body: 'preserve the exact Hub body',
+          sender: 'agent:master',
+        });
+        const rows = await messages.getMessages({ user: userId, conversationId });
+        expect(rows).toHaveLength(1);
+        expect(rows[0].tenantId).toBeUndefined();
+        expect(rows[0].text).toBe('preserve the exact Hub body');
+        const conversation = await conversations.getConvo(userId, conversationId);
+        expect(conversation).toBeTruthy();
+        expect(conversation?.tenantId).toBeUndefined();
+      },
+    );
+  } finally {
+    await mongoose.disconnect();
+    await server.stop();
+  }
+});

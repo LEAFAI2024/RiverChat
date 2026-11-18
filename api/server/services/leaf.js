@@ -174,7 +174,13 @@ const socialSessionResolver = createSocialSessionResolver({
   resolveSession: async () => {
     throw new Error('SOCIAL_SESSION_BRIDGE_UNAVAILABLE');
   },
-  tenantId: resolveNativeRequestTenantId,
+  tenantId: (req) => {
+    const socialTenantId = process.env.SOCIAL_TENANT_ID || process.env.LEAF_TENANT_ID;
+    const userTenantId = req.user?.tenantId;
+    return socialTenantId && (userTenantId == null || userTenantId === socialTenantId)
+      ? socialTenantId
+      : undefined;
+  },
   authorize: (proof) => getSocialContinuationHost().authorizeSession(proof),
 });
 

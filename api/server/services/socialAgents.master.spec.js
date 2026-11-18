@@ -41,6 +41,9 @@ jest.mock('~/server/services/Agents/triggers', () => ({
   registerSocialAgentService: jest.fn(),
 }));
 jest.mock('~/server/middleware', () => ({ checkBan: jest.fn() }));
+jest.mock('~/server/services/UserErasureAuthority', () =>
+  jest.fn(async () => ({ kind: 'tenant', tenantId: 'tenant' })),
+);
 jest.mock('~/server/services/leaf', () => ({
   findNativeUser: jest.fn(async (id) => ({ _id: id, provider: 'leaf', tenantId: 'tenant' })),
   checkBan: jest.fn(),
@@ -51,7 +54,8 @@ jest.mock('~/server/services/leaf', () => ({
 jest.mock('@librechat/data-schemas', () => ({
   AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1: 'social_agent_hub_v1',
   runAsSystem: (fn) => fn(),
-  tenantStorage: { run: (_scope, fn) => fn() },
+  tenantStorage: new (require('node:async_hooks').AsyncLocalStorage)(),
+  createUserErasurePrincipalReader: () => async (id) => ({ id, provider: 'leaf' }),
   createSocialReplyAttemptMethods: () => mockAttempts,
   createSocialChatMessageWriter: jest.requireActual(
     '../../../packages/data-schemas/src/methods/socialChatMessage',
@@ -456,6 +460,39 @@ it('synthetic direct fire triggers the saved Agent and records internal ACK with
     if (previousPrivateKey === undefined) delete process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY;
     else process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = previousPrivateKey;
   }
+});
+
+it('authorizes legacy LEAF chats without stored tenant fields only in the configured tenant', async () => {
+  const ownerUserId = '507f1f77bcf86cd799439011';
+  const leaf = require('~/server/services/leaf');
+  require('~/server/services/UserErasureAuthority').mockResolvedValueOnce({ kind: 'absent' });
+  leaf.findNativeUser.mockResolvedValueOnce({ _id: ownerUserId, provider: 'leaf' });
+  mockDb.getConvo.mockImplementation(async (user, conversationId) => ({
+    user,
+    conversationId,
+    agent_id: conversationId === 'master-chat' ? 'master' : 'staff',
+  }));
+
+  const proof = {
+    tenantId: 'tenant',
+    ownerUserId,
+    conversationId: 'staff-chat',
+    sourceConversationId: 'master-chat',
+    agentId: 'staff',
+    senderAgentId: 'master',
+    sessionHash: 'a'.repeat(64),
+  };
+  const { authorizeSocialContinuation } = require('./socialAgents');
+
+  await expect(authorizeSocialContinuation(proof)).resolves.toBe(true);
+
+  mockDb.getConvo.mockImplementation(async (user, conversationId) => ({
+    user,
+    conversationId,
+    tenantId: 'another-tenant',
+    agent_id: conversationId === 'master-chat' ? 'master' : 'staff',
+  }));
+  await expect(authorizeSocialContinuation(proof)).resolves.toBe(false);
 });
 
 it('persists a routed Hub message in the recipient Agent chat before its connector receipt', async () => {

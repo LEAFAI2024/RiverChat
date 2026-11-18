@@ -4,11 +4,13 @@ const { Constants } = require('librechat-data-provider');
 const {
   runAsSystem,
   tenantStorage,
+  createUserErasurePrincipalReader,
   AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
   createSocialAgentPrincipalMethods,
   createSocialReplyAttemptMethods,
   createSocialChatMessageWriter,
 } = require('@librechat/data-schemas');
+const resolveNativeScope = require('~/server/services/UserErasureAuthority');
 const {
   createPlatformSocialAgentProvisioner,
   withSocialSendStage,
@@ -42,6 +44,7 @@ const {
 } = require('~/server/services/Agents/triggers');
 
 const configuredTenantId = process.env.SOCIAL_TENANT_ID || process.env.LEAF_TENANT_ID;
+const readNativePrincipal = createUserErasurePrincipalReader(mongoose);
 const hubTimeoutMs = Number(process.env.OPENIM_REQUEST_TIMEOUT_MS ?? '10000');
 // This user ID is only private AgentTrigger execution/idempotency context. The
 // Hub and OpenIM principals and signed claims remain ownerless saved Agent IDs.
@@ -464,6 +467,31 @@ function scoped(userId, tenantId, fn) {
   return runAsSystem(() => tenantStorage.run({ tenantId, ...(userId ? { userId } : {}) }, fn));
 }
 
+async function withSocialOwnerNativeScope(userId, identityTenantId, fn) {
+  const principal = await readNativePrincipal(userId);
+  if (!principal || principal.id !== userId || principal.provider !== 'leaf')
+    throw new Error('SOCIAL_NATIVE_PRINCIPAL_UNVERIFIED');
+  const nativeDataScope = await resolveNativeScope(userId, principal.tenantId);
+  return tenantStorage.run({ tenantId: identityTenantId, userId, nativeDataScope }, async () =>
+    fn(nativeDataScope),
+  );
+}
+
+function isConversationInSocialNativeScope(conversation, identityTenantId) {
+  if (!conversation || tenantStorage.getStore()?.tenantId !== identityTenantId) return false;
+  const scope = tenantStorage.getStore()?.nativeDataScope;
+  if (scope?.kind === 'absent') return conversation.tenantId === undefined;
+  return scope?.kind === 'tenant' && conversation.tenantId === scope.tenantId;
+}
+
+function belongsToConfiguredSocialTenant(record, tenantId) {
+  return (
+    tenantId === configuredTenantId &&
+    record != null &&
+    (record.tenantId === undefined || record.tenantId === tenantId)
+  );
+}
+
 const socialProofLoader = createSocialProofLoader({
   getDelivery: (deliveryKey) => getAgentTriggerDelivery(deliveryKey),
   fetchMessage: async (tenantId, agentId, messageId) => {
@@ -519,79 +547,83 @@ async function loadSocialContinuationProof(envelope, context) {
 
 async function authorizeSocialContinuation(proof) {
   const leaf = require('~/server/services/leaf');
-  const [user, target, source] = await Promise.all([
-    leaf.findNativeUser(proof.ownerUserId),
-    scoped(null, proof.tenantId, () => db.getConvo(proof.ownerUserId, proof.conversationId)),
-    scoped(null, proof.tenantId, () => db.getConvo(proof.ownerUserId, proof.sourceConversationId)),
-  ]);
-  if (
-    !user ||
-    String(user._id ?? user.id) !== proof.ownerUserId ||
-    user.provider !== 'leaf' ||
-    String(user.tenantId) !== proof.tenantId ||
-    !(await canReceiveSocialForUser(leaf.checkBan, proof.ownerUserId)) ||
-    !target ||
-    !source ||
-    String(target.user) !== proof.ownerUserId ||
-    String(source.user) !== proof.ownerUserId ||
-    target.tenantId !== proof.tenantId ||
-    source.tenantId !== proof.tenantId ||
-    target.isArchived ||
-    source.isArchived ||
-    target.agent_id !== proof.agentId ||
-    source.agent_id !== proof.senderAgentId
-  )
-    return false;
-  const request = { user: { ...user.toObject?.(), id: proof.ownerUserId } };
-  if (
-    !(await leaf.canUseSpecialAgent(request, proof.agentId, (name) =>
-      leaf.readRoleForRequest(request, name),
-    ))
-  )
-    return false;
-  return leaf.verifySocialPinnedChat({
-    tenantId: proof.tenantId,
-    ownerUserId: proof.ownerUserId,
-    userId: proof.ownerUserId,
-    sourceConversationId: proof.sourceConversationId,
-    senderAgentId: proof.senderAgentId,
-    recipientAgentId: proof.agentId,
-    conversationId: proof.conversationId,
-    sessionHash: proof.sessionHash,
+  return withSocialOwnerNativeScope(proof.ownerUserId, proof.tenantId, async () => {
+    const [user, target, source] = await Promise.all([
+      leaf.findNativeUser(proof.ownerUserId),
+      db.getConvo(proof.ownerUserId, proof.conversationId),
+      db.getConvo(proof.ownerUserId, proof.sourceConversationId),
+    ]);
+    if (
+      !user ||
+      String(user._id ?? user.id) !== proof.ownerUserId ||
+      user.provider !== 'leaf' ||
+      !belongsToConfiguredSocialTenant(user, proof.tenantId) ||
+      !(await canReceiveSocialForUser(leaf.checkBan, proof.ownerUserId)) ||
+      !target ||
+      !source ||
+      String(target.user) !== proof.ownerUserId ||
+      String(source.user) !== proof.ownerUserId ||
+      !isConversationInSocialNativeScope(target, proof.tenantId) ||
+      !isConversationInSocialNativeScope(source, proof.tenantId) ||
+      target.isArchived ||
+      source.isArchived ||
+      target.agent_id !== proof.agentId ||
+      source.agent_id !== proof.senderAgentId
+    )
+      return false;
+    const request = { user: { ...user.toObject?.(), id: proof.ownerUserId } };
+    if (
+      !(await leaf.canUseSpecialAgent(request, proof.agentId, (name) =>
+        leaf.readRoleForRequest(request, name),
+      ))
+    )
+      return false;
+    return leaf.verifySocialPinnedChat({
+      tenantId: proof.tenantId,
+      ownerUserId: proof.ownerUserId,
+      userId: proof.ownerUserId,
+      sourceConversationId: proof.sourceConversationId,
+      senderAgentId: proof.senderAgentId,
+      recipientAgentId: proof.agentId,
+      conversationId: proof.conversationId,
+      sessionHash: proof.sessionHash,
+    });
   });
 }
 
 async function getSocialContinuationHead(proof) {
-  const [conversation, messages] = await Promise.all([
-    scoped(proof.ownerUserId, proof.tenantId, () =>
+  return withSocialOwnerNativeScope(proof.ownerUserId, proof.tenantId, async (nativeDataScope) => {
+    const [conversation, messages] = await Promise.all([
       db.getConvo(proof.ownerUserId, proof.conversationId),
-    ),
-    scoped(proof.ownerUserId, proof.tenantId, () =>
       db.getMessages(
         { user: proof.ownerUserId, conversationId: proof.conversationId },
         'messageId parentMessageId',
       ),
-    ),
-  ]);
-  const authoritativeHeadId =
-    conversation && conversation.lastResponseIsManual !== true
-      ? conversation.lastResponseMessageId
-      : undefined;
-  const head = findSingleSocialChatHead(messages, authoritativeHeadId);
-  if (head === proof.userMessageId) {
-    const saved = await scoped(proof.ownerUserId, proof.tenantId, () =>
-      db.getMessage({ user: proof.ownerUserId, messageId: proof.userMessageId }),
-    );
-    if (
-      !saved ||
-      saved.conversationId !== proof.conversationId ||
-      saved.parentMessageId !== proof.parentMessageId ||
-      saved.text !== proof.body ||
-      saved.sender !== `agent:${proof.senderAgentId}`
-    )
-      throw new Error('SOCIAL_CHAT_MESSAGE_CONFLICT');
-  }
-  return head ?? Constants.NO_PARENT;
+    ]);
+    if (!isConversationInSocialNativeScope(conversation, proof.tenantId))
+      throw new Error('SOCIAL_CHAT_CONVERSATION_UNAVAILABLE');
+    const authoritativeHeadId =
+      conversation.lastResponseIsManual !== true ? conversation.lastResponseMessageId : undefined;
+    const head = findSingleSocialChatHead(messages, authoritativeHeadId);
+    if (head === proof.userMessageId) {
+      const saved = await db.getMessage({
+        user: proof.ownerUserId,
+        messageId: proof.userMessageId,
+      });
+      if (
+        !saved ||
+        saved.conversationId !== proof.conversationId ||
+        saved.parentMessageId !== proof.parentMessageId ||
+        saved.text !== proof.body ||
+        saved.sender !== `agent:${proof.senderAgentId}` ||
+        (nativeDataScope.kind === 'absent'
+          ? saved.tenantId !== undefined
+          : saved.tenantId !== nativeDataScope.tenantId)
+      )
+        throw new Error('SOCIAL_CHAT_MESSAGE_CONFLICT');
+    }
+    return head ?? Constants.NO_PARENT;
+  });
 }
 
 registerSocialContinuationHost({
@@ -835,21 +867,29 @@ async function runHubMessageForSavedAgent(selector, pointer) {
           route: current.route,
         };
       },
-      inScope: (userId, tenantId, operation) => scoped(userId, tenantId, operation),
+      inScope: (userId, tenantId, operation) =>
+        userId
+          ? withSocialOwnerNativeScope(userId, tenantId, operation)
+          : scoped(null, tenantId, operation),
       getConversation: (userId, conversationId) => db.getConvo(userId, conversationId),
+      isConversationInScope: isConversationInSocialNativeScope,
       isActive: async (userId) => {
         const user = await leaf.findNativeUser(userId);
         return !!(
           user &&
           String(user._id ?? user.id) === userId &&
           user.provider === 'leaf' &&
-          String(user.tenantId) === selector.tenantId
+          belongsToConfiguredSocialTenant(user, selector.tenantId)
         );
       },
       notBanned: (userId) => canReceiveSocialForUser(leaf.checkBan, userId),
       authorizeBinding: async (binding) => {
         const user = await leaf.findNativeUser(binding.ownerUserId);
-        if (!user || user.provider !== 'leaf' || String(user.tenantId) !== binding.tenantId)
+        if (
+          !user ||
+          user.provider !== 'leaf' ||
+          !belongsToConfiguredSocialTenant(user, binding.tenantId)
+        )
           return false;
         const request = { user: { ...user.toObject?.(), id: binding.ownerUserId } };
         if (
@@ -870,12 +910,18 @@ async function runHubMessageForSavedAgent(selector, pointer) {
         });
       },
       getJob: (conversationId) => GenerationJobManager.getJob(conversationId),
-      write: createSocialChatMessageWriter({
-        getMessage: db.getMessage,
-        getParent: async () => receiveParentMessageId,
-        saveMessage: db.saveMessage,
-        appendReference: db.appendConvoMessageReference,
-      }),
+      write: async (input) => {
+        const writeMessage = createSocialChatMessageWriter({
+          getMessage: db.getMessage,
+          getParent: async () => receiveParentMessageId,
+          saveMessage: db.saveMessage,
+          appendReference: db.appendConvoMessageReference,
+        });
+        return writeMessage({
+          ...input,
+          nativeDataScope: tenantStorage.getStore()?.nativeDataScope,
+        });
+      },
     });
     const received = await receive({
       tenantId: selector.tenantId,
@@ -892,7 +938,7 @@ async function runHubMessageForSavedAgent(selector, pointer) {
       .update(JSON.stringify([selector.tenantId, route.ownerUserId, message.id]))
       .digest('hex');
     const chatMessageId = `${persistedMessageId.slice(0, 8)}-${persistedMessageId.slice(8, 12)}-${persistedMessageId.slice(12, 16)}-${persistedMessageId.slice(16, 20)}-${persistedMessageId.slice(20, 32)}`;
-    const stored = await scoped(route.ownerUserId, selector.tenantId, () =>
+    const stored = await withSocialOwnerNativeScope(route.ownerUserId, selector.tenantId, () =>
       db.getMessage({ user: route.ownerUserId, messageId: chatMessageId }),
     );
     if (
