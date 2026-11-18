@@ -1,5 +1,9 @@
-import { AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1, logger, tenantStorage } from '@librechat/data-schemas';
 import { Constants, EModelEndpoint } from 'librechat-data-provider';
+import {
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+  logger,
+  tenantStorage,
+} from '@librechat/data-schemas';
 import type { CodeApprovalMode, TFile, TReasoningOverride } from 'librechat-data-provider';
 import type { ScheduledMCPIdentity } from 'librechat-data-provider';
 import type {
@@ -54,6 +58,8 @@ export type AgentTriggerContinuePreparation =
       scheduleMCPIdentity?: ScheduledMCPIdentity;
       input: string;
       parentMessageId: string;
+      /** Stable user row identity for a trusted Social inbound turn. */
+      userMessageId?: string;
       expectedPredecessorCreatedAt?: number;
       /** Complete user-turn context for internal continuations that must start
        * a fresh ordinary Agent turn rather than inject into an existing run. */
@@ -148,7 +154,9 @@ export interface AgentTriggerContinueResult {
 }
 
 export type AgentTriggerExecutionResult =
-  AgentTriggerContinueResult | AgentTriggerFireResult | AgentTriggerSteerResult;
+  | AgentTriggerContinueResult
+  | AgentTriggerFireResult
+  | AgentTriggerSteerResult;
 
 export interface AgentTriggerExecutionHostDeps {
   /** Trusted root URL for this LibreChat server. */
@@ -772,6 +780,9 @@ async function startRun(
           }),
           ...(readyPreparation?.reasoningOverride != null && {
             reasoningOverride: readyPreparation.reasoningOverride,
+          }),
+          ...(readyPreparation?.userMessageId != null && {
+            overrideUserMessageId: readyPreparation.userMessageId,
           }),
           isContinued: false,
           isRegenerate: false,

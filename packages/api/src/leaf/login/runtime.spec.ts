@@ -216,6 +216,8 @@ async function createWorkRuntimeFixture(
     whatsappUpdateAllowed?: boolean;
     actionGovernance?: ActionGovernanceDependencies;
     findNativeUser?: LeafRuntimeOptions['findNativeUser'];
+    canUseSpecialAgent?: LeafRuntimeOptions['canUseSpecialAgent'];
+    getOwnedConversation?: LeafRuntimeOptions['getOwnedConversation'];
     reportFailure?: jest.Mock;
     voiceBootstrapError?: Error;
     systemWorkSyncError?: Error;
@@ -619,6 +621,8 @@ async function createWorkRuntimeFixture(
     ...(options.getFilexRuntimeConfig
       ? { getFilexRuntimeConfig: options.getFilexRuntimeConfig }
       : {}),
+    canUseSpecialAgent: options.canUseSpecialAgent,
+    getOwnedConversation: options.getOwnedConversation,
     reportFailure,
   });
 
@@ -680,6 +684,81 @@ async function createWorkRuntimeFixture(
     workPushBootstrap,
   };
 }
+
+it('binds a Social send to the current user and rechecks the pinned chat on receipt', async () => {
+  const canUseSpecialAgent = jest.fn(async () => true);
+  const fixture = await createWorkRuntimeFixture(() => true, {
+    canUseSpecialAgent,
+    getOwnedConversation: async () => true,
+  });
+  const sourceConversationId = randomUUID();
+  const targetConversationId = randomUUID();
+  const room = { type: 'single' as const, groupIds: ['901'] };
+  const get = jest.spyOn(LeafConversationStore.prototype, 'get').mockResolvedValue({
+    ...room,
+    state: 'READY',
+    updatedAt: new Date().toISOString(),
+  });
+  const master = jest
+    .spyOn(LeafConversationStore.prototype, 'resolveMasterBinding')
+    .mockResolvedValue({ isMaster: true, agentId: 'master' });
+  const target = jest
+    .spyOn(LeafConversationStore.prototype, 'agentConversation')
+    .mockResolvedValue(targetConversationId);
+  const session = jest
+    .spyOn(LeafLoginBridge.prototype, 'resolveSessionReference')
+    .mockResolvedValue(fixture.request.cookies[LEAF_SESSION_COOKIE]);
+  const input = {
+    sourceConversationId,
+    tenantId: 'runtime-test-tenant',
+    senderAgentId: 'master',
+    recipientAgentId: 'staff',
+  };
+  try {
+    const binding = await fixture.runtime.resolveSocialPinnedChat(fixture.request, input);
+    expect(binding).toEqual({
+      userId: 'authenticated-river-user-42',
+      conversationId: targetConversationId,
+      sessionHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(target).toHaveBeenCalledWith(
+      expect.objectContaining({ riverUserId: binding?.userId }),
+      'staff',
+      room,
+    );
+    if (!binding) throw new Error('Expected an authorized binding');
+    await expect(fixture.runtime.verifySocialPinnedChat({ ...input, ...binding })).resolves.toBe(
+      true,
+    );
+    target.mockResolvedValue(randomUUID());
+    await expect(fixture.runtime.verifySocialPinnedChat({ ...input, ...binding })).resolves.toBe(
+      false,
+    );
+    await expect(
+      fixture.runtime.resolveSocialPinnedChat(fixture.request, { ...input, tenantId: 'other' }),
+    ).resolves.toBeNull();
+    await expect(
+      fixture.runtime.resolveSocialPinnedChat(fixture.request, {
+        ...input,
+        senderAgentId: 'other',
+      }),
+    ).resolves.toBeNull();
+    session.mockRejectedValue(new FoundationError('SESSION_INVALID'));
+    await expect(fixture.runtime.verifySocialPinnedChat({ ...input, ...binding })).rejects.toThrow(
+      'SESSION_INVALID',
+    );
+    canUseSpecialAgent.mockResolvedValue(false);
+    await expect(
+      fixture.runtime.resolveSocialPinnedChat(fixture.request, input),
+    ).resolves.toBeNull();
+  } finally {
+    session.mockRestore();
+    target.mockRestore();
+    master.mockRestore();
+    get.mockRestore();
+    await fixture.dispose();
+  }
+});
 
 describe('report generation source API runtime configuration', () => {
   it('registers the source API in the Capability Hub and still checks Group scope', async () => {

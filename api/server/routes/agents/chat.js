@@ -137,6 +137,17 @@ if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
             agentId,
             permission === 'edit' ? PermissionBits.EDIT : PermissionBits.VIEW,
           ),
+        resolveChatBinding: async (recipientAgentId) => {
+          const sourceConversationId = req.body?.conversationId;
+          if (typeof sourceConversationId !== 'string') return null;
+          const binding = await require('~/server/services/leaf').resolveSocialPinnedChat(req, {
+            tenantId,
+            sourceConversationId,
+            senderAgentId,
+            recipientAgentId,
+          });
+          return binding && { ...binding, sourceConversationId };
+        },
         send: (input) => socialAgents.sendHubMessageFromSavedAgent(input),
       });
       res.locals.leafMessengerHubSendAgentId = senderAgentId;

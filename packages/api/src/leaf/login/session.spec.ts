@@ -10,6 +10,7 @@ import { getLeafRequestSessionId, prepareLeafRequestSession as prepareSession } 
 import { createLeafNativeSessionIssuer, createSystemScopedNativeUserLookup } from './session';
 import { nativePrincipalGuard, resolveNativeRequestTenantId } from '../../middleware/tenant';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
+import { generateSocialContinuationToken } from '../../crypto/jwt';
 import { LeafFoundation, hash } from '../foundation/service';
 import { LEAF_SESSION_COOKIE } from './http';
 import { LeafLoginBridge } from './bridge';
@@ -296,6 +297,40 @@ describe('request-only LEAF session binding', () => {
       if (change === 'claim') req.body.agentContinuationAdmission.claimId = 'other-claim';
       if (change === 'trigger') Object.assign(req, { _isAgentTrigger: false });
       expect(getLeafRequestSessionId(req)).toBeUndefined();
+    },
+  );
+
+  it.each(['text', 'parent', 'token'])(
+    'invalidates a Social continuation after %s changes during session resolution',
+    async (change) => {
+      const originalSecret = process.env.JWT_SECRET;
+      process.env.JWT_SECRET = 'social-session-test-secret';
+      try {
+        const req = request();
+        req.body.text = 'the exact inbound text';
+        req.body.parentMessageId = 'pinned-parent';
+        req.headers['x-lc-agent-trigger'] = '1';
+        req.headers.authorization = `Bearer ${generateSocialContinuationToken(
+          '507f191e810c19729de860ea',
+          {
+            agentId: 'agent-target',
+            deliveryKey: 'admission',
+            claimToken: 'claim-token',
+          },
+        )}`;
+        await expect(
+          prepareLeafRequestSession(req, async () => {
+            if (change === 'text') req.body.text = 'changed text';
+            if (change === 'parent') req.body.parentMessageId = 'changed-parent';
+            if (change === 'token') req.headers.authorization = 'Bearer changed';
+            return sessionId;
+          }),
+        ).rejects.toThrow('SESSION_INVALID');
+        expect(getLeafRequestSessionId(req)).toBeUndefined();
+      } finally {
+        if (originalSecret === undefined) delete process.env.JWT_SECRET;
+        else process.env.JWT_SECRET = originalSecret;
+      }
     },
   );
 

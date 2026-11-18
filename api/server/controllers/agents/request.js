@@ -2523,6 +2523,16 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
 
       try {
         const onStart = (userMsg, respMsgId, _isNewConvo) => {
+          const socialContinuation = req._socialContinuationProof;
+          if (
+            socialContinuation &&
+            socialContinuation.conversationId === conversationId &&
+            socialContinuation.parentMessageId === userMsg.parentMessageId &&
+            socialContinuation.senderAgentId
+          ) {
+            userMsg.sender = `agent:${socialContinuation.senderAgentId}`;
+            userMsg.isUserSubmitted = false;
+          }
           userMessage = userMsg;
           liveResponseMessageId = respMsgId;
 

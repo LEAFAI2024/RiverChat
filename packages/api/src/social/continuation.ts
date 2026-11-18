@@ -20,7 +20,19 @@ type SocialProof = {
   sourceConversationId: string;
   senderAgentId: string;
   sessionHash: string;
+  userMessageId: string;
 };
+
+export function getSocialInboundMessageId(
+  tenantId: string,
+  ownerUserId: string,
+  hubMessageId: string,
+) {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([tenantId, ownerUserId, hubMessageId]))
+    .digest('hex');
+  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-${digest.slice(12, 16)}-${digest.slice(16, 20)}-${digest.slice(20, 32)}`;
+}
 
 /** Rechecks durable route and the current target immediately before dispatch. */
 export function createSocialContinueResolver(deps: {
@@ -55,6 +67,8 @@ export function createSocialContinueResolver(deps: {
       !proof.sourceConversationId ||
       !proof.senderAgentId ||
       !/^[a-f0-9]{64}$/.test(proof.sessionHash) ||
+      proof.userMessageId !==
+        getSocialInboundMessageId(proof.tenantId, proof.ownerUserId, proof.hubMessageId) ||
       !(await deps.authorize(Object.freeze({ ...proof })))
     ) {
       throw new AgentTriggerExecutionError('Social continuation is not authorized.', {
@@ -73,7 +87,8 @@ export function createSocialContinueResolver(deps: {
         code: 'SOCIAL_CONTINUATION_BUSY',
       });
     }
-    if ((await deps.currentHead(proof)) !== proof.parentMessageId) {
+    const currentHead = await deps.currentHead(proof);
+    if (currentHead !== proof.parentMessageId && currentHead !== proof.userMessageId) {
       throw new AgentTriggerExecutionError('The target branch changed.', {
         mode: 'continue',
         certainty: 'definite',
@@ -81,7 +96,16 @@ export function createSocialContinueResolver(deps: {
         code: 'SOCIAL_CONTINUATION_BRANCH_CHANGED',
       });
     }
-    return { status: 'ready' as const, input: proof.body, parentMessageId: proof.parentMessageId };
+    return {
+      status: 'ready' as const,
+      input: proof.body,
+      parentMessageId: proof.parentMessageId,
+      userMessageId: getSocialInboundMessageId(
+        proof.tenantId,
+        proof.ownerUserId,
+        proof.hubMessageId,
+      ),
+    };
   };
 }
 

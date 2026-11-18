@@ -2,6 +2,7 @@ import type { TenantContext } from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type { NativeLeafUser } from './provision';
 import type { LeafHttpOptions } from './http';
+import { getSocialContinuationClaim } from '../../crypto/jwt';
 import { FoundationError } from '../foundation/types';
 import { LEAF_SESSION_COOKIE } from './http';
 
@@ -89,10 +90,17 @@ export async function prepareLeafRequestSession(
   if (req.cookies?.[LEAF_SESSION_COOKIE] !== undefined || sessions.has(req)) {
     return getLeafRequestSessionId(req);
   }
+  const readSocialContinuation = () =>
+    getSocialContinuationClaim({
+      headers: req.headers,
+      _isAgentTrigger: '_isAgentTrigger' in req && req._isAgentTrigger === true,
+    });
+  const socialContinuation = readSocialContinuation();
   if (
     !('_isAgentTrigger' in req) ||
     req._isAgentTrigger !== true ||
-    req.body?.agentContinuationAdmission?.source !== 'agent-queued-turn'
+    (req.body?.agentContinuationAdmission?.source !== 'agent-queued-turn' &&
+      socialContinuation == null)
   ) {
     return undefined;
   }
@@ -104,6 +112,9 @@ export async function prepareLeafRequestSession(
   const clientRequestId: unknown = body?.clientRequestId;
   const admission: unknown = body?.agentContinuationAdmission;
   const admissionIdentity = JSON.stringify(admission);
+  const authorization = req.headers.authorization;
+  const text: unknown = body?.text;
+  const parentMessageId: unknown = body?.parentMessageId;
   const unchanged = () =>
     principalUnchanged() &&
     authority.readNativeTenant() === tenantId &&
@@ -114,7 +125,20 @@ export async function prepareLeafRequestSession(
     req.body?.agent_id === agentId &&
     req.body?.clientRequestId === clientRequestId &&
     req.body?.agentContinuationAdmission === admission &&
-    JSON.stringify(req.body?.agentContinuationAdmission) === admissionIdentity;
+    JSON.stringify(req.body?.agentContinuationAdmission) === admissionIdentity &&
+    (socialContinuation == null ||
+      (req.headers.authorization === authorization &&
+        req.body?.text === text &&
+        req.body?.parentMessageId === parentMessageId &&
+        (() => {
+          const current = readSocialContinuation();
+          return (
+            current?.userId === socialContinuation.userId &&
+            current.agentId === socialContinuation.agentId &&
+            current.deliveryKey === socialContinuation.deliveryKey &&
+            current.claimToken === socialContinuation.claimToken
+          );
+        })()));
   const sessionId = await resolve();
   if (sessionId === undefined) return undefined;
   if (!unchanged() || !/^[a-f0-9]{64}$/.test(sessionId)) {
