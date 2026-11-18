@@ -739,6 +739,11 @@ function createCapabilityHubProvider(
       tenantId: string;
       actorId: string;
       conversationId?: string;
+      conversationBinding?: {
+        conversationId: string;
+        leaseExpiresAt: string;
+        policyRevision: string;
+      };
       hardDeadline: number;
       renewal?: { request: CapabilityHubBrowserRunRenewalRequest; deadlineAt: string };
     }
@@ -898,6 +903,85 @@ function createCapabilityHubProvider(
         decision: 'allow',
         runId: lease.runId,
         source: 'browser_ui',
+        leaseExpiresAt: lease.leaseExpiresAt,
+        policyRevision: authority.policyRevision,
+      };
+    },
+    async bindBrowserRunConversation(context, request, control) {
+      validateContext(context, control, now);
+      const deny = (code: 'CAPABILITY_CONTEXT_REQUIRED' | 'CAPABILITY_RUN_REVOKED') => ({
+        decision: 'deny' as const,
+        code,
+        policyRevision: authority.policyRevision,
+      });
+      if (
+        context.source !== 'browser_ui' ||
+        context.actor.kind !== 'user' ||
+        request.version !== 1 ||
+        request.expectedConversationId !== null ||
+        typeof request.conversationId !== 'string' ||
+        !request.conversationId.trim() ||
+        request.conversationId !== request.conversationId.trim() ||
+        request.conversationId.length > 256 ||
+        context.conversationId !== request.conversationId ||
+        request.expectedPolicyRevision !== authority.policyRevision
+      ) {
+        return deny('CAPABILITY_CONTEXT_REQUIRED');
+      }
+      const lease = [...browserRunLeases.values()].find(
+        (candidate) =>
+          candidate.runId === context.runId &&
+          candidate.tenantId === context.tenantId &&
+          candidate.actorId === context.actor.id,
+      );
+      if (
+        !lease ||
+        endedBrowserRuns.has(runIdentityKey(context)) ||
+        Date.parse(lease.leaseExpiresAt) <= now() ||
+        request.expectedLeaseExpiresAt !== lease.leaseExpiresAt
+      )
+        return deny('CAPABILITY_RUN_REVOKED');
+      const hasLiveSource = [...browserRuns.values()].some(
+        (state) =>
+          state.registration.tenantId === context.tenantId &&
+          state.actor.kind === context.actor.kind &&
+          state.actor.id === context.actor.id &&
+          state.runId === context.runId &&
+          state.source === 'browser_ui' &&
+          state.openOutcome === 'success' &&
+          !state.ended &&
+          !state.closed &&
+          sources.get(sourceKey(context.tenantId, state.registration.sourceRef))?.enabled === true,
+      );
+      if (!hasLiveSource) return deny('CAPABILITY_RUN_REVOKED');
+      if (lease.conversationId != null) {
+        const receipt = lease.conversationBinding;
+        if (
+          lease.conversationId !== request.conversationId ||
+          !receipt ||
+          receipt.conversationId !== request.conversationId ||
+          receipt.leaseExpiresAt !== request.expectedLeaseExpiresAt ||
+          receipt.policyRevision !== request.expectedPolicyRevision
+        )
+          return deny('CAPABILITY_CONTEXT_REQUIRED');
+      } else {
+        // Update the same begin-request index's scope too. An old unbound begin retry
+        // must not recover this run as though it were still unbound.
+        const scope: unknown[] = JSON.parse(lease.scope);
+        scope[3] = request.conversationId;
+        lease.scope = JSON.stringify(scope);
+        lease.conversationId = request.conversationId;
+        lease.conversationBinding = {
+          conversationId: request.conversationId,
+          leaseExpiresAt: lease.leaseExpiresAt,
+          policyRevision: authority.policyRevision,
+        };
+      }
+      return {
+        decision: 'allow',
+        version: 1,
+        runId: context.runId,
+        conversationId: lease.conversationId,
         leaseExpiresAt: lease.leaseExpiresAt,
         policyRevision: authority.policyRevision,
       };

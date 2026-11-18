@@ -43,6 +43,132 @@ describe('Capability Hub Browser UI runs', () => {
     return { provider, sourceRef, sourceRevision: 'browser-source-v1' };
   };
 
+  it('CAS-binds an unbound run once and keeps begin and renewal scope consistent', async () => {
+    let clock = 1_700_000_000_000;
+    const { provider, sourceRef, sourceRevision } = createProvider(() => clock);
+    const control = { signal: new AbortController().signal };
+    const owner = { tenantId: 'tenant-1', actor: { kind: 'user' as const, id: 'user-1' } };
+    const begin = { ...owner, requestId: 'initial-unbound-begin' };
+    const run = await provider.port.beginRun(begin, control);
+    if (run.decision !== 'allow') throw Error('Expected run');
+    const context = {
+      ...owner,
+      requestId: 'open-unbound',
+      runId: run.runId,
+      source: 'browser_ui' as const,
+    };
+    const open = await provider.port.authorize(
+      context,
+      {
+        sourceRef,
+        sourceRevision,
+        runId: run.runId,
+        capabilityId: 'rc.browser.session.open',
+        capabilityRevision: '1',
+        action: 'open',
+      },
+      control,
+    );
+    if (open.decision !== 'allow') throw Error('Expected open');
+    await provider.port.recordOutcome(
+      context,
+      {
+        sourceRef,
+        authorizationId: open.authorizationId,
+        capabilityId: 'rc.browser.session.open',
+        action: 'open',
+        decision: 'allow',
+        outcome: 'success',
+      },
+      control,
+    );
+    const sessionId = 'b4f8d179-8ed2-4b14-9af9-dc5dd3cff321';
+    await provider.port.authorize(
+      { ...context, requestId: 'status-unbound' },
+      {
+        sourceRef,
+        sourceRevision,
+        runId: run.runId,
+        sessionId,
+        capabilityId: 'rc.browser.session.status.read',
+        capabilityRevision: '1',
+        action: 'read',
+      },
+      control,
+    );
+    const boundContext = { ...context, conversationId: 'verified-conversation' };
+    const request = {
+      version: 1 as const,
+      conversationId: boundContext.conversationId,
+      expectedConversationId: null,
+      expectedLeaseExpiresAt: run.leaseExpiresAt,
+      expectedPolicyRevision: run.policyRevision,
+    };
+    const bind = provider.port.bindBrowserRunConversation!;
+    for (const foreign of [
+      { ...boundContext, tenantId: 'foreign' },
+      { ...boundContext, actor: { kind: 'user' as const, id: 'foreign' } },
+      { ...boundContext, runId: 'foreign' },
+      { ...boundContext, conversationId: 'foreign' },
+    ]) {
+      expect(await bind(foreign, request, control)).toMatchObject({ decision: 'deny' });
+    }
+    expect(
+      await bind(boundContext, { ...request, expectedPolicyRevision: 'stale' }, control),
+    ).toMatchObject({ decision: 'deny' });
+    expect(
+      await bind(
+        boundContext,
+        { ...request, expectedLeaseExpiresAt: new Date(clock + 1000).toISOString() },
+        control,
+      ),
+    ).toMatchObject({ decision: 'deny' });
+    const accepted = await bind(boundContext, request, control);
+    expect(accepted).toMatchObject({
+      decision: 'allow',
+      runId: run.runId,
+      conversationId: request.conversationId,
+    });
+    expect(await bind(boundContext, request, control)).toEqual(accepted);
+    expect(
+      await bind(
+        { ...boundContext, conversationId: 'other-chat' },
+        { ...request, conversationId: 'other-chat' },
+        control,
+      ),
+    ).toMatchObject({ decision: 'deny' });
+    expect(await provider.port.beginRun(begin, control)).toMatchObject({ decision: 'deny' });
+    expect(
+      await provider.port.beginRun({ ...begin, conversationId: request.conversationId }, control),
+    ).toMatchObject({ decision: 'allow', runId: run.runId });
+    clock += 30 * 60_000;
+    const renewal = {
+      version: 1 as const,
+      renewalId: 'bound-renewal',
+      sourceRef,
+      sourceRevision,
+      sessionId,
+      expectedLeaseExpiresAt: run.leaseExpiresAt,
+      expectedPolicyRevision: run.policyRevision,
+    };
+    expect(await provider.port.renewBrowserRun!(context, renewal, control)).toMatchObject({
+      decision: 'deny',
+    });
+    expect(
+      await provider.port.renewBrowserRun!(
+        { ...boundContext, conversationId: 'other-chat' },
+        renewal,
+        control,
+      ),
+    ).toMatchObject({ decision: 'deny' });
+    expect(await provider.port.renewBrowserRun!(boundContext, renewal, control)).toMatchObject({
+      decision: 'allow',
+    });
+    expect(await bind(boundContext, request, control)).toMatchObject({ decision: 'deny' });
+    await provider.port.endRun(boundContext, { reason: 'revoked' }, control);
+    expect(await bind(boundContext, request, control)).toMatchObject({ decision: 'deny' });
+  });
+
   it('renews only a live owner-bound session, with CAS and fresh signed retry grants', async () => {
     let clock = 1_700_000_000_000;
     const { provider, sourceRef, sourceRevision } = createProvider(() => clock);

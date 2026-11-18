@@ -90,6 +90,26 @@ export type CapabilityHubBrowserRunRenewalDecision =
     }
   | { decision: 'deny'; code: CapabilityErrorCode; policyRevision?: string };
 
+/** Server-only first binding, after the caller freshly verifies conversation access. */
+export type CapabilityHubBrowserConversationBindingRequest = {
+  version: 1;
+  conversationId: string;
+  expectedConversationId: null;
+  expectedLeaseExpiresAt: string;
+  expectedPolicyRevision: string;
+};
+
+export type CapabilityHubBrowserConversationBindingDecision =
+  | {
+      decision: 'allow';
+      version: 1;
+      runId: string;
+      conversationId: string;
+      leaseExpiresAt: string;
+      policyRevision: string;
+    }
+  | { decision: 'deny'; code: CapabilityErrorCode; policyRevision?: string };
+
 /** Runtime identity needed to bind a Hub source alias to one effective MCP source. */
 export type CapabilitySourceIdentity = {
   source: MCPServerSource;
@@ -224,6 +244,13 @@ export interface CapabilityHubPort {
     request: CapabilityHubBrowserRunRenewalRequest,
     control: CapabilityExecutionControl,
   ): Promise<CapabilityHubBrowserRunRenewalDecision>;
+  /** Never expose as a model tool or public route. Context must be authenticated server scope;
+   * the caller must freshly confirm this actor can access the target conversation first. */
+  bindBrowserRunConversation?(
+    context: CapabilityExecutionContext,
+    request: CapabilityHubBrowserConversationBindingRequest,
+    control: CapabilityExecutionControl,
+  ): Promise<CapabilityHubBrowserConversationBindingDecision>;
   listAvailable(
     context: CapabilityExecutionContext,
     control: CapabilityExecutionControl,
