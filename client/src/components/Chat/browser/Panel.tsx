@@ -41,7 +41,7 @@ function isViewerAccess(value: ViewerAccess): boolean {
   );
 }
 
-function addressOrSearch(input: string): string {
+function browserAddress(input: string): string {
   const text = input.trim();
   if (!text) throw new Error('empty');
   if (
@@ -62,7 +62,7 @@ function addressOrSearch(input: string): string {
       throw new Error('invalid address');
     return parsed.href;
   }
-  return `https://duckduckgo.com/?q=${encodeURIComponent(text)}`;
+  throw new Error('invalid address');
 }
 
 export function BrowserViewerPanel({
@@ -97,6 +97,9 @@ export function BrowserViewerPanel({
   const access = useRef<ViewerAccess>();
   const connectViewer = useRef<() => void>(() => undefined);
   const controlTimeout = useRef<number>();
+  const pendingControl = useRef<'takeover' | 'return-control'>();
+  const [controlError, setControlError] = useState(false);
+  const [streamDisconnected, setStreamDisconnected] = useState(false);
   const config = useQuery({
     queryKey: [QueryKeys.browserViewer],
     queryFn: ({ signal }) => dataService.getBrowserViewerConfig(signal),
@@ -147,6 +150,9 @@ export function BrowserViewerPanel({
 
   useEffect(() => {
     access.current = undefined;
+    pendingControl.current = undefined;
+    setControlError(false);
+    setStreamDisconnected(false);
     setControlStatus('waiting');
     lastConfirmedControlStatus.current = 'waiting';
     if (config.isLoading) {
@@ -215,6 +221,13 @@ export function BrowserViewerPanel({
       if (event.data?.type === 'leaf-browser-viewer:ready') {
         connect();
       } else if (
+        access.current &&
+        event.data?.sessionId === access.current.sessionId &&
+        event.data.type === 'leaf-browser-viewer:stream-failed'
+      ) {
+        fail();
+        setStatus('error');
+      } else if (
         event.data?.type === 'leaf-browser-viewer:connected' &&
         access.current &&
         event.data.sessionId === access.current.sessionId
@@ -228,10 +241,9 @@ export function BrowserViewerPanel({
         event.data.sessionId === access.current.sessionId &&
         ['assistant', 'working', 'waiting', 'needs_user', 'human'].includes(event.data.status)
       ) {
-        window.clearTimeout(controlTimeout.current);
         const nextStatus = event.data.status as Exclude<ControlStatus, 'requesting'>;
         lastConfirmedControlStatus.current = nextStatus;
-        setControlStatus(nextStatus);
+        if (!pendingControl.current) setControlStatus(nextStatus);
         setNeedsUserMessage(
           nextStatus === 'needs_user' &&
             typeof event.data.message === 'string' &&
@@ -240,12 +252,22 @@ export function BrowserViewerPanel({
             : '',
         );
       } else if (
+        access.current &&
+        event.data?.sessionId === access.current.sessionId &&
+        (event.data.type === 'leaf-browser-viewer:stream-disconnected' ||
+          event.data.type === 'leaf-browser-viewer:stream-live')
+      ) {
+        setStreamDisconnected(event.data.type === 'leaf-browser-viewer:stream-disconnected');
+      } else if (
         event.data?.type === 'leaf-browser-viewer:control-result' &&
         access.current &&
         event.data.sessionId === access.current.sessionId &&
         (event.data.action === 'takeover' || event.data.action === 'return-control')
       ) {
+        if (pendingControl.current && pendingControl.current !== event.data.action) return;
+        pendingControl.current = undefined;
         window.clearTimeout(controlTimeout.current);
+        setControlError(!event.data.ok);
         if (event.data.action === 'takeover') {
           if (event.data.ok) {
             lastConfirmedControlStatus.current = 'human';
@@ -309,7 +331,7 @@ export function BrowserViewerPanel({
     setFormError('');
     let target: string;
     try {
-      target = addressOrSearch(url);
+      target = browserAddress(url);
     } catch {
       setFormError(localize('com_ui_browser_viewer_invalid_url'));
       return;
@@ -340,16 +362,19 @@ export function BrowserViewerPanel({
   };
 
   const requestControl = () => {
-    if (!viewer || !access.current || status !== 'connected') return;
+    if (!viewer || !access.current || status !== 'connected' || pendingControl.current) return;
     const action = controlStatus === 'human' ? 'return-control' : 'takeover';
+    pendingControl.current = action;
+    setControlError(false);
     setControlStatus('requesting');
     frame.current?.contentWindow?.postMessage(
       { type: `leaf-browser-viewer:${action}`, sessionId: access.current.sessionId },
       viewer.origin,
     );
     controlTimeout.current = window.setTimeout(() => {
-      lastConfirmedControlStatus.current = 'waiting';
-      setControlStatus('waiting');
+      pendingControl.current = undefined;
+      setControlStatus(lastConfirmedControlStatus.current);
+      setControlError(true);
     }, 15_000);
   };
 
@@ -359,10 +384,24 @@ export function BrowserViewerPanel({
       aria-label={localize('com_ui_browser_viewer_title')}
       data-testid="browser-viewer-panel"
     >
-      <header className="border-border-light flex h-12 shrink-0 items-center justify-between border-b px-4">
-        <h2 className="text-text-primary truncate text-sm font-semibold">
-          {localize('com_ui_browser_viewer_title')}
-        </h2>
+      <header className="border-border-light flex h-10 shrink-0 items-center justify-between gap-2 border-b px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="text-text-primary text-sm font-semibold">
+            {localize('com_ui_browser_viewer_title')}
+          </h2>
+          {status === 'connected' && (
+            <span
+              className="text-text-secondary inline-flex items-center gap-1.5 truncate text-xs"
+              role="status"
+            >
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${streamDisconnected ? 'bg-file-code' : 'bg-file-sheet'}`}
+                aria-hidden="true"
+              />
+              {streamDisconnected ? localize(statusCopyKeys.connecting) : statusCopy}
+            </span>
+          )}
+        </div>
         <Button
           variant="ghost"
           size="sm"
@@ -373,7 +412,7 @@ export function BrowserViewerPanel({
         </Button>
       </header>
       <form
-        className="border-border-light flex shrink-0 gap-2 border-b px-4 py-2"
+        className="border-border-light flex shrink-0 items-center gap-1.5 border-b px-3 py-1"
         onSubmit={handleStart}
       >
         <label className="sr-only" htmlFor="browser-viewer-start-url">
@@ -385,8 +424,8 @@ export function BrowserViewerPanel({
           required
           value={url}
           onChange={(event) => setUrl(event.target.value)}
-          placeholder={localize('com_ui_browser_viewer_url_placeholder')}
-          className="border-border-medium bg-surface-primary text-text-primary focus:border-border-heavy focus:ring-ring-primary min-h-11 min-w-0 flex-1 rounded-md border px-3 py-2 focus:ring-1"
+          placeholder="example.com"
+          className="border-border-medium bg-surface-primary text-text-primary focus:border-border-heavy focus:ring-ring-primary h-7 min-w-0 flex-1 rounded-md border px-2 text-xs focus:ring-1"
           data-testid="browser-viewer-start-url"
         />
         <Button type="submit" variant="outline" size="sm">
@@ -405,7 +444,7 @@ export function BrowserViewerPanel({
             ref={frame}
             title={localize('com_ui_browser_viewer_title')}
             src={viewer.href}
-            className="h-full w-full border-0"
+            className="absolute inset-0 h-full w-full border-0"
             allow="clipboard-read; clipboard-write"
             data-testid="browser-viewer-frame"
             onLoad={() => {
@@ -440,8 +479,8 @@ export function BrowserViewerPanel({
           </div>
         )}
       </div>
-      <footer className="border-border-light bg-surface-primary flex shrink-0 flex-col gap-3 border-t px-5 py-3">
-        <div className="flex justify-end">
+      <footer className="border-border-light bg-surface-primary flex shrink-0 flex-col items-center gap-1.5 border-t px-3 py-2">
+        <div className="flex justify-center">
           <Button
             variant="outline"
             size="sm"
@@ -457,12 +496,17 @@ export function BrowserViewerPanel({
           </Button>
         </div>
         <p
-          className="text-text-secondary min-w-0 text-sm"
+          className="text-text-secondary min-w-0 text-center text-xs"
           role="status"
           data-testid="browser-control-status"
         >
           {controlCopy}
         </p>
+        {controlError && (
+          <p className="text-status-error text-xs" role="alert">
+            {localize('com_ui_browser_viewer_control_error')}
+          </p>
+        )}
         {controlStatus === 'needs_user' && (
           <div className="flex flex-col gap-2">
             {needsUserMessage && (

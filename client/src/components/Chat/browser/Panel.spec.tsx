@@ -124,8 +124,7 @@ describe('BrowserViewerPanel', () => {
   it.each([
     ['leaf.com.my', 'https://leaf.com.my/'],
     ['http://example.com/path', 'http://example.com/path'],
-    ['nearby coffee', 'https://duckduckgo.com/?q=nearby%20coffee'],
-  ])('opens or searches for %s', async (input, expected) => {
+  ])('opens %s', async (input, expected) => {
     const onStartBrowser = jest.fn(() => true);
     renderPanel(null, onStartBrowser, undefined, 'browser-run-1');
     const address = await screen.findByTestId('browser-viewer-start-url');
@@ -134,15 +133,20 @@ describe('BrowserViewerPanel', () => {
     await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith(expected));
   });
 
-  it('rejects dangerous URL schemes', async () => {
-    const onStartBrowser = jest.fn(() => true);
-    renderPanel(null, onStartBrowser, undefined, 'browser-run-1');
-    const address = await screen.findByTestId('browser-viewer-start-url');
-    fireEvent.change(address, { target: { value: 'javascript:alert(1)' } });
-    fireEvent.submit(address.closest('form')!);
-    expect(onStartBrowser).not.toHaveBeenCalled();
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_browser_viewer_invalid_url');
-  });
+  it.each(['javascript:alert(1)', 'nearby coffee'])(
+    'rejects invalid addresses: %s',
+    async (value) => {
+      const onStartBrowser = jest.fn(() => true);
+      renderPanel(null, onStartBrowser, undefined, 'browser-run-1');
+      const address = await screen.findByTestId('browser-viewer-start-url');
+      fireEvent.change(address, { target: { value } });
+      fireEvent.submit(address.closest('form')!);
+      expect(onStartBrowser).not.toHaveBeenCalled();
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'com_ui_browser_viewer_invalid_url',
+      );
+    },
+  );
 
   it('keeps the panel open and shows an error when starting the Browser task fails', async () => {
     const onStartBrowser = jest.fn(() => false);
