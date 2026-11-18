@@ -1,5 +1,5 @@
-import { MemoryRouter } from 'react-router-dom';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import CalendarPage from './CalendarPage';
 
 let mockAllowed = true;
@@ -43,4 +43,43 @@ it('does not render the Calendar layout when role access is denied', () => {
   );
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
   expect(screen.queryByText('com_ui_nextcloud_data_not_connected')).toBeNull();
+});
+
+it('returns to the previous in-app page from the mobile header', () => {
+  window.history.replaceState({ idx: 1 }, '');
+  function CurrentPath() {
+    return <p>{useLocation().pathname}</p>;
+  }
+
+  render(
+    <MemoryRouter initialEntries={['/c/previous', '/nextcloud/calendar']} initialIndex={1}>
+      <Routes>
+        <Route path="/c/previous" element={<CurrentPath />} />
+        <Route path="/c/new" element={<CurrentPath />} />
+        <Route path="/nextcloud/calendar" element={<CalendarPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_back' }));
+  expect(screen.getByText('/c/previous')).toBeInTheDocument();
+});
+
+it('returns to chat when Calendar is opened without an in-app history entry', () => {
+  window.history.replaceState({ idx: 0 }, '');
+  function CurrentPath() {
+    return <p>{useLocation().pathname}</p>;
+  }
+
+  render(
+    <MemoryRouter initialEntries={['/nextcloud/calendar']}>
+      <Routes>
+        <Route path="/c/new" element={<CurrentPath />} />
+        <Route path="/nextcloud/calendar" element={<CalendarPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_back' }));
+  expect(screen.getByText('/c/new')).toBeInTheDocument();
 });

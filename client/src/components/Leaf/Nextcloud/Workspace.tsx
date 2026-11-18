@@ -1,6 +1,6 @@
 import { CalendarDays } from 'lucide-react';
-import { useLocation } from 'react-router-dom';
 import { Alert, Button } from '@librechat/client';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { WorkspaceConnection } from './WorkspacePrimitives';
@@ -48,6 +48,7 @@ export default function NextcloudWorkspace({
 } = {}) {
   const location = useLocation();
   const localize = useLocalize();
+  const navigate = useNavigate();
   const { roles, user, roleLoadFailed, retryRoles } = useAuthContext();
   const app = getAppForPath(location.pathname);
   const { data: startupConfig, isLoading, isError, refetch } = useGetStartupConfig();
@@ -118,9 +119,23 @@ export default function NextcloudWorkspace({
     connectionVariant: configuredUrl && !isSecureNextcloudUrl(configuredUrl) ? 'error' : 'warning',
   };
 
+  const handleBack = () => {
+    const historyIndex = window.history.state?.idx;
+    if (typeof historyIndex === 'number' && historyIndex > 0) {
+      navigate(-1);
+      return;
+    }
+    navigate('/c/new');
+  };
+
   return (
     <main className="flex h-full min-h-0 flex-col">
-      <WorkspaceHeader title={app.titleKey} icon={AppIcon} localize={localize} />
+      <WorkspaceHeader
+        title={app.titleKey}
+        icon={AppIcon}
+        localize={localize}
+        onBack={handleBack}
+      />
       {children ? (
         children(connection)
       ) : (
