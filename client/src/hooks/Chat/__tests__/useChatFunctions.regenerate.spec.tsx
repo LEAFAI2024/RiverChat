@@ -290,6 +290,21 @@ describe('useChatFunctions ask', () => {
   });
 
   it.each([EModelEndpoint.agents, EModelEndpoint.openAI])(
+    'carries the browser run through a normal %s ask into the request payload',
+    (endpoint) => {
+      const { result, setSubmission } = renderAsk([], 'conversation-1', { endpoint });
+      act(() => {
+        result.current.ask(
+          { text: 'Read the current browser page' },
+          { browserRunId: 'browser-run-1' },
+        );
+      });
+      const submission = setSubmission.mock.calls.at(-1)?.[0] as TSubmission;
+      expect(createPayload(submission).payload.browserRunId).toBe('browser-run-1');
+    },
+  );
+
+  it.each([EModelEndpoint.agents, EModelEndpoint.openAI])(
     'binds the optimistic %s response before publishing its messages',
     (endpoint) => {
       /* The helper renders under its own Jotai store; the hook writes there. */

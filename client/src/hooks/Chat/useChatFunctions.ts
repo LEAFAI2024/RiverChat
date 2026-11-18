@@ -270,6 +270,7 @@ export default function useChatFunctions({
       overrideRecoverySteerId,
       overrideExpectedPredecessorCreatedAt,
       overrideQueuedMessageOrigin,
+      browserRunId,
     } = {},
   ) => {
     text = text.trim();
@@ -460,6 +461,7 @@ export default function useChatFunctions({
         overrideRecoverySteerId,
         overrideExpectedPredecessorCreatedAt,
         overrideQueuedMessageOrigin,
+        browserRunId,
       },
       conversationId,
       index,
