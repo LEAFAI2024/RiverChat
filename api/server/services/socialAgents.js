@@ -562,13 +562,22 @@ async function authorizeSocialContinuation(proof) {
 }
 
 async function getSocialContinuationHead(proof) {
-  const messages = await scoped(proof.ownerUserId, proof.tenantId, () =>
-    db.getMessages(
-      { user: proof.ownerUserId, conversationId: proof.conversationId },
-      'messageId parentMessageId',
+  const [conversation, messages] = await Promise.all([
+    scoped(proof.ownerUserId, proof.tenantId, () =>
+      db.getConvo(proof.ownerUserId, proof.conversationId),
     ),
-  );
-  const head = findSingleSocialChatHead(messages);
+    scoped(proof.ownerUserId, proof.tenantId, () =>
+      db.getMessages(
+        { user: proof.ownerUserId, conversationId: proof.conversationId },
+        'messageId parentMessageId',
+      ),
+    ),
+  ]);
+  const authoritativeHeadId =
+    conversation && conversation.lastResponseIsManual !== true
+      ? conversation.lastResponseMessageId
+      : undefined;
+  const head = findSingleSocialChatHead(messages, authoritativeHeadId);
   if (head === proof.userMessageId) {
     const saved = await scoped(proof.ownerUserId, proof.tenantId, () =>
       db.getMessage({ user: proof.ownerUserId, messageId: proof.userMessageId }),

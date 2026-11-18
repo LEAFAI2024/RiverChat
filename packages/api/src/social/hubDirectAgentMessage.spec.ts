@@ -215,6 +215,35 @@ it('uses a unique persisted chat head and refuses to guess between branches', ()
   ).toThrow('SOCIAL_CHAT_BUSY');
 });
 
+it('continues only the explicitly stamped branch when older history has other leaves', () => {
+  const messages = [
+    { messageId: 'root', parentMessageId: null },
+    { messageId: 'old-branch-a', parentMessageId: 'root' },
+    { messageId: 'old-branch-b', parentMessageId: 'root' },
+    { messageId: 'visible-reply', parentMessageId: 'root' },
+  ];
+
+  expect(findSingleSocialChatHead(messages, 'visible-reply')).toBe('visible-reply');
+  expect(() => findSingleSocialChatHead(messages)).toThrow('SOCIAL_CHAT_BUSY');
+});
+
+it('fails closed if the stamped branch is missing or branches again', () => {
+  expect(() =>
+    findSingleSocialChatHead([{ messageId: 'root', parentMessageId: null }], 'missing'),
+  ).toThrow('SOCIAL_CHAT_BUSY');
+  expect(() =>
+    findSingleSocialChatHead(
+      [
+        { messageId: 'root', parentMessageId: null },
+        { messageId: 'reply', parentMessageId: 'root' },
+        { messageId: 'incoming-a', parentMessageId: 'reply' },
+        { messageId: 'incoming-b', parentMessageId: 'reply' },
+      ],
+      'reply',
+    ),
+  ).toThrow('SOCIAL_CHAT_BUSY');
+});
+
 it('runs the user ban guard for background receipt and fails closed', async () => {
   await expect(canReceiveSocialForUser((_req, _res, next) => next(), 'owner')).resolves.toBe(true);
   await expect(
@@ -365,7 +394,7 @@ it('defers a busy Staff chat and refuses a revoked owner before writing', async 
   await expect(receive(input)).rejects.toThrow('SOCIAL_MASTER_RECEIVE_UNAUTHORIZED');
   expect(write).toHaveBeenCalledTimes(1);
   getJob.mockRejectedValueOnce(new Error('temporary database failure'));
-  await expect(receive(input)).resolves.toEqual({ status: 'pending' });
+  await expect(receive(input)).rejects.toThrow('temporary database failure');
   expect(write).toHaveBeenCalledTimes(1);
 });
 

@@ -53,10 +53,31 @@ type Room = {
 /** Do not guess which branch a user selected when persisted history has multiple leaves. */
 export function findSingleSocialChatHead(
   messages: ReadonlyArray<{ messageId?: string; parentMessageId?: string | null }>,
+  authoritativeHeadId?: string,
 ): string | null {
   if (!messages.length) return null;
   const ids = new Set(messages.map((item) => item.messageId));
   if (ids.size !== messages.length || ids.has(undefined)) throw new Error('SOCIAL_CHAT_BUSY');
+  if (authoritativeHeadId) {
+    if (!ids.has(authoritativeHeadId)) throw new Error('SOCIAL_CHAT_BUSY');
+    const children = new Map<string, string[]>();
+    for (const item of messages) {
+      if (!item.parentMessageId) continue;
+      const siblings = children.get(item.parentMessageId) ?? [];
+      siblings.push(item.messageId!);
+      children.set(item.parentMessageId, siblings);
+    }
+    let head = authoritativeHeadId;
+    const seen = new Set([head]);
+    while (true) {
+      const next = children.get(head) ?? [];
+      if (next.length > 1) throw new Error('SOCIAL_CHAT_BUSY');
+      if (next.length === 0) return head;
+      head = next[0];
+      if (seen.has(head)) throw new Error('SOCIAL_CHAT_BUSY');
+      seen.add(head);
+    }
+  }
   const parents = new Set(messages.map((item) => item.parentMessageId));
   const leaves = messages.filter((item) => !parents.has(item.messageId));
   if (leaves.length !== 1 || !leaves[0].messageId) throw new Error('SOCIAL_CHAT_BUSY');
