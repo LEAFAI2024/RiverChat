@@ -24,7 +24,7 @@ type ViewerAccess = {
   expiresAt: string;
   accessMode: 'read_only' | 'interactive';
 };
-type PanelStatus = 'idle' | 'loading' | 'connecting' | 'connected' | 'error';
+type PanelStatus = 'idle' | 'loading' | 'connecting' | 'connected' | 'error' | 'ended';
 type ControlStatus = 'waiting' | 'assistant' | 'working' | 'needs_user' | 'human' | 'requesting';
 type MenuPage = 'menu' | 'bookmarks' | 'history' | 'passwords' | 'settings';
 type SavedBookmark = { url: string; title: string };
@@ -34,6 +34,7 @@ const statusCopyKeys: Record<PanelStatus, TranslationKeys> = {
   connecting: 'com_ui_browser_viewer_connecting',
   connected: 'com_ui_browser_viewer_connected',
   error: 'com_ui_browser_viewer_error',
+  ended: 'com_ui_browser_viewer_session_ended',
 };
 const controlCopyKeys: Record<ControlStatus, TranslationKeys> = {
   waiting: 'com_ui_browser_viewer_control_waiting',
@@ -83,6 +84,7 @@ function browserAddress(input: string): string {
 export function BrowserViewerPanel({
   conversationId,
   browserRunId,
+  initialNavigationFailed,
   userId,
   createdAt,
   onClose,
@@ -91,10 +93,11 @@ export function BrowserViewerPanel({
 }: {
   conversationId: string;
   browserRunId?: string;
+  initialNavigationFailed?: boolean;
   userId?: string;
   createdAt: number | null;
   onClose: () => void;
-  onStartBrowser: (url: string) => boolean | Promise<boolean>;
+  onStartBrowser: (url: string, replaceEndedRun?: boolean) => boolean | Promise<boolean>;
   onReplyToAssistant: (message: string) => boolean;
 }) {
   const localize = useLocalize();
@@ -115,7 +118,7 @@ export function BrowserViewerPanel({
   const access = useRef<ViewerAccess>();
   const connectViewer = useRef<() => void>(() => undefined);
   const controlTimeout = useRef<number>();
-  const pendingControl = useRef<'takeover' | 'return-control'>();
+  const pendingControl = useRef<{ action: 'takeover' | 'return-control'; requestId: string }>();
   const [controlError, setControlError] = useState(false);
   const [streamDisconnected, setStreamDisconnected] = useState(false);
   const [menuPage, setMenuPage] = useState<MenuPage | null>(null);
@@ -224,11 +227,11 @@ export function BrowserViewerPanel({
     let retryTimer: number | undefined;
     setStatus('loading');
 
-    const fail = () => {
+    const fail = (nextStatus: 'error' | 'ended' = 'error') => {
       if (finished) return;
       finished = true;
       controller.abort();
-      setStatus('error');
+      setStatus(nextStatus);
     };
     const connect = () => {
       if (finished) return;
@@ -262,11 +265,15 @@ export function BrowserViewerPanel({
             if (!finished) retryTimer = window.setTimeout(connect, 1000);
             return;
           }
+          if (response?.status === 410 && response.data?.code === 'BROWSER_SESSION_ENDED') {
+            fail('ended');
+            return;
+          }
           fail();
         });
     };
     connectViewer.current = connect;
-    const timeout = window.setTimeout(fail, 30_000);
+    const timeout = window.setTimeout(() => fail(), 30_000);
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== viewer.origin || event.source !== frame.current?.contentWindow) return;
       if (event.data?.type === 'leaf-browser-viewer:ready') {
@@ -364,7 +371,13 @@ export function BrowserViewerPanel({
         event.data.sessionId === access.current.sessionId &&
         (event.data.action === 'takeover' || event.data.action === 'return-control')
       ) {
-        if (pendingControl.current && pendingControl.current !== event.data.action) return;
+        const pending = pendingControl.current;
+        if (
+          !pending ||
+          pending.action !== event.data.action ||
+          pending.requestId !== event.data.requestId
+        )
+          return;
         pendingControl.current = undefined;
         window.clearTimeout(controlTimeout.current);
         setControlError(!event.data.ok);
@@ -442,7 +455,10 @@ export function BrowserViewerPanel({
     }
     starting.current = true;
     try {
-      if (!(await onStartBrowser(target))) {
+      const opened = await (status === 'ended'
+        ? onStartBrowser(target, true)
+        : onStartBrowser(target));
+      if (!opened) {
         setFormError(localize('com_ui_browser_viewer_error'));
         return;
       }
@@ -468,18 +484,19 @@ export function BrowserViewerPanel({
   const requestControl = () => {
     if (!viewer || !access.current || status !== 'connected' || pendingControl.current) return;
     const action = controlStatus === 'human' ? 'return-control' : 'takeover';
-    pendingControl.current = action;
+    const requestId = crypto.randomUUID();
+    pendingControl.current = { action, requestId };
     setControlError(false);
     setControlStatus('requesting');
     frame.current?.contentWindow?.postMessage(
-      { type: `leaf-browser-viewer:${action}`, sessionId: access.current.sessionId },
+      { type: `leaf-browser-viewer:${action}`, sessionId: access.current.sessionId, requestId },
       viewer.origin,
     );
     controlTimeout.current = window.setTimeout(() => {
       pendingControl.current = undefined;
       setControlStatus(lastConfirmedControlStatus.current);
       setControlError(true);
-    }, 15_000);
+    }, 125_000);
   };
 
   const navigateControl = (action: 'back' | 'forward' | 'reload' | 'home') => {
@@ -617,9 +634,9 @@ export function BrowserViewerPanel({
           {'⋯'}
         </button>
       </header>
-      {formError && (
+      {(formError || initialNavigationFailed) && (
         <p className="text-status-error px-4 py-1 text-sm" role="alert">
-          {formError}
+          {formError || localize('com_ui_browser_viewer_initial_navigation_error')}
         </p>
       )}
       {bookmarkStatus === 'saved' && (
@@ -635,6 +652,7 @@ export function BrowserViewerPanel({
       <div className="relative min-h-0 min-w-0 flex-1 bg-black">
         {viewer && (browserRunId != null || createdAt != null) && (
           <iframe
+            key={browserRunId}
             ref={frame}
             title={localize('com_ui_browser_viewer_title')}
             src={viewer.href}

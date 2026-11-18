@@ -196,11 +196,12 @@ const browserViewerHandler = createBrowserViewerHandler({
   getRoleByName,
 });
 const browserUiViewerHandler = createBrowserUiViewerHandler({ getRoleByName });
-const { openBrowserUiRun } = require('~/server/services/BrowserUiOpen');
+const { openBrowserUiRun, stopBrowserUiRun } = require('~/server/services/BrowserUiOpen');
 const browserUiRunHandler = createBrowserUiRunHandler({
   getRoleByName,
   getConversation: getConvo,
   openBrowser: openBrowserUiRun,
+  stopBrowser: stopBrowserUiRun,
 });
 router.get('/chat/browser-viewer', chatConfigMiddleware, browserViewerHandler);
 router.post('/chat/browser-viewer', chatConfigMiddleware, (req, res, next) => {

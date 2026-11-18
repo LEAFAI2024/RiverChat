@@ -411,10 +411,17 @@ describe('BrowserViewerPanel', () => {
     });
     await waitFor(() =>
       expect(postMessage).toHaveBeenCalledWith(
-        { type: 'leaf-browser-viewer:takeover', sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75' },
+        {
+          type: 'leaf-browser-viewer:takeover',
+          sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          requestId: expect.any(String),
+        },
         new URL(viewerUrl).origin,
       ),
     );
+    const takeover = postMessage.mock.calls.find(
+      ([data]) => data.type === 'leaf-browser-viewer:takeover',
+    )?.[0];
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
@@ -423,6 +430,7 @@ describe('BrowserViewerPanel', () => {
           data: {
             type: 'leaf-browser-viewer:control-result',
             action: 'takeover',
+            requestId: takeover.requestId,
             sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
             ok: true,
           },
@@ -435,6 +443,10 @@ describe('BrowserViewerPanel', () => {
     expect(screen.getByTestId('browser-control-status')).toHaveTextContent(
       'com_ui_browser_viewer_control_human',
     );
+    fireEvent.click(screen.getByTestId('browser-takeover-button'));
+    const release = postMessage.mock.calls.find(
+      ([data]) => data.type === 'leaf-browser-viewer:return-control',
+    )?.[0];
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
@@ -443,6 +455,7 @@ describe('BrowserViewerPanel', () => {
           data: {
             type: 'leaf-browser-viewer:control-result',
             action: 'return-control',
+            requestId: takeover.requestId,
             sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
             ok: false,
           },
@@ -450,7 +463,7 @@ describe('BrowserViewerPanel', () => {
       );
     });
     expect(screen.getByTestId('browser-control-status')).toHaveTextContent(
-      'com_ui_browser_viewer_control_human',
+      'com_ui_browser_viewer_control_requesting',
     );
     act(() => {
       window.dispatchEvent(
@@ -460,6 +473,7 @@ describe('BrowserViewerPanel', () => {
           data: {
             type: 'leaf-browser-viewer:control-result',
             action: 'return-control',
+            requestId: release.requestId,
             sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
             ok: false,
             errorCode: 'CONTROL_STATUS_UNAVAILABLE',

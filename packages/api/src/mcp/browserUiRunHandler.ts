@@ -10,6 +10,7 @@ import { beginBrowserUiRun, closeBrowserUiRun, resolveBrowserUiRun } from './bro
 const beginSchema = z
   .object({
     conversationId: z.string().min(1).max(256).optional(),
+    attachRunId: z.string().min(1).max(256).optional(),
     url: z
       .string()
       .url()
@@ -37,10 +38,12 @@ export function createBrowserUiRunHandler(dependencies: {
   openBrowser?: (
     req: ServerRequest,
     runId: string,
-    url: string,
+    url: string | undefined,
     signal: AbortSignal,
   ) => Promise<void>;
+  stopBrowser?: (req: ServerRequest, runId: string, signal: AbortSignal) => Promise<void>;
 }) {
+  const pendingStops = new Map<string, Promise<boolean>>();
   return async (req: ServerRequest, res: Response): Promise<void> => {
     const local = req.config?.config.capabilityHub?.localPoc;
     const composition = req.app?.locals?.capabilityHubMCPComposition as
@@ -75,17 +78,32 @@ export function createBrowserUiRunHandler(dependencies: {
           return;
         }
         const runId = parsedParams.data.runId;
-        const closed = closeBrowserUiRun({
-          runId,
-          tenantId: req.user.tenantId,
-          actorId: req.user.id,
-        });
-        res.status(closed ? 204 : 404).end();
+        const owner = { runId, tenantId: req.user.tenantId, actorId: req.user.id };
+        if (!resolveBrowserUiRun(owner)) {
+          res.status(404).end();
+          return;
+        }
+        let stop = pendingStops.get(runId);
+        if (!stop) {
+          stop = (async () => {
+            if (!dependencies.stopBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
+            const signal = AbortSignal.timeout(30_000);
+            await dependencies.stopBrowser(req, runId, signal);
+            return closeBrowserUiRun(owner);
+          })().finally(() => pendingStops.delete(runId));
+          pendingStops.set(runId, stop);
+        }
+        const closed = await stop;
+        if (!controller.signal.aborted) res.status(closed ? 204 : 404).end();
         return;
       }
       const parsed = beginSchema.safeParse(req.body ?? {});
       const requestId = randomUUID();
       if (!parsed.success) {
+        res.status(400).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+        return;
+      }
+      if (parsed.data.attachRunId && (!parsed.data.conversationId || parsed.data.url)) {
         res.status(400).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
         return;
       }
@@ -97,7 +115,17 @@ export function createBrowserUiRunHandler(dependencies: {
         res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
         return;
       }
-      if (req.params?.runId) {
+      if (parsed.data.attachRunId) {
+        const attached = resolveBrowserUiRun({
+          runId: parsed.data.attachRunId,
+          tenantId: req.user.tenantId,
+          actorId: req.user.id,
+          conversationId: parsed.data.conversationId,
+        });
+        res.status(attached ? 204 : 404).end();
+        return;
+      }
+      if (req.params && Object.prototype.hasOwnProperty.call(req.params, 'runId')) {
         const params = closeSchema.safeParse(req.params);
         if (!params.success || !parsed.data.url || !dependencies.openBrowser) {
           res.status(400).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
@@ -124,24 +152,20 @@ export function createBrowserUiRunHandler(dependencies: {
         actorId: req.user.id,
         conversationId: parsed.data.conversationId,
         signal: controller.signal,
+        initialize: parsed.data.url
+          ? async (runId, runSignal) => {
+              if (!dependencies.openBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
+              await dependencies.openBrowser(req, runId, undefined, runSignal);
+              try {
+                await dependencies.openBrowser(req, runId, parsed.data.url, runSignal);
+                return {};
+              } catch {
+                runSignal.throwIfAborted();
+                return { initialNavigationFailed: true };
+              }
+            }
+          : undefined,
       });
-      if (parsed.data.url) {
-        try {
-          if (!dependencies.openBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
-          await dependencies.openBrowser(req, run.runId, parsed.data.url, controller.signal);
-        } catch (error) {
-          closeBrowserUiRun({
-            runId: run.runId,
-            tenantId: req.user.tenantId,
-            actorId: req.user.id,
-          });
-          throw error;
-        }
-      }
-      if (controller.signal.aborted) {
-        closeBrowserUiRun({ runId: run.runId, tenantId: req.user.tenantId, actorId: req.user.id });
-        return;
-      }
       if (!controller.signal.aborted) res.status(201).json(run);
     } catch {
       if (!controller.signal.aborted) res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });

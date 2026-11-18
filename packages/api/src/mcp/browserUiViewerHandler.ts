@@ -3,8 +3,9 @@ import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
+import { closeBrowserUiRun, resolveBrowserUiRun } from './browserUiRunRegistry';
 import { createBrowserUiViewerService } from './browserUiViewerService';
-import { resolveBrowserUiRun } from './browserUiRunRegistry';
+import { BrowserViewerExchangeError } from './browserUiViewerExchange';
 
 const requestSchema = z
   .object({
@@ -49,12 +50,22 @@ export function createBrowserUiViewerHandler(dependencies: {
       res.status(400).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
       return;
     }
-    const runtime = resolveBrowserUiRun({
+    const scope = {
       runId: parsed.data.browserRunId,
       tenantId: req.user.tenantId,
       actorId: req.user.id,
-    });
-    if (runtime && !runtime.getActiveViewerSession()) {
+    };
+    const runtime = resolveBrowserUiRun(scope);
+    if (!runtime) {
+      res.status(410).json({ code: 'BROWSER_SESSION_ENDED' });
+      return;
+    }
+    if (runtime.hasClosedBrowserSession()) {
+      closeBrowserUiRun(scope);
+      res.status(410).json({ code: 'BROWSER_SESSION_ENDED' });
+      return;
+    }
+    if (!runtime.getActiveViewerSession()) {
       res.status(409).json({ code: 'BROWSER_SESSION_PENDING' });
       return;
     }
@@ -75,8 +86,17 @@ export function createBrowserUiViewerHandler(dependencies: {
         signal: controller.signal,
       });
       if (!controller.signal.aborted) res.json(result);
-    } catch {
-      if (!controller.signal.aborted) res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (
+        error instanceof BrowserViewerExchangeError &&
+        error.message === 'BROWSER_SESSION_ENDED'
+      ) {
+        closeBrowserUiRun(scope);
+        res.status(410).json({ code: 'BROWSER_SESSION_ENDED' });
+        return;
+      }
+      res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
     } finally {
       res.removeListener('close', onClose);
     }

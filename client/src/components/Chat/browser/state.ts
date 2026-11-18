@@ -1,7 +1,12 @@
 import { atom } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 
-export type BrowserViewerState = { conversationId: string; browserRunId?: string; hidden?: boolean };
+export type BrowserViewerState = {
+  conversationId: string;
+  browserRunId?: string;
+  hidden?: boolean;
+  initialNavigationFailed?: boolean;
+};
 
 /** The active chat-hosted Browser panel. */
 export const browserViewerStateAtom = atom<BrowserViewerState | null>(null);
@@ -27,7 +32,10 @@ export const browserViewerConversationAtom = atom(
       (current.conversationId === conversationId || current.conversationId === Constants.NEW_CONVO);
     set(browserViewerStateAtom, {
       conversationId,
-      ...(shouldPreserveRun && { browserRunId: current.browserRunId }),
+      ...(shouldPreserveRun && {
+        browserRunId: current.browserRunId,
+        initialNavigationFailed: current.initialNavigationFailed,
+      }),
       hidden: false,
     });
   },

@@ -247,7 +247,8 @@ export function createCapabilityHubBrowserDispatch(input: {
   ) => Promise<unknown>;
 }): CapabilityHubMCPDispatch {
   let browserTransport:
-    Awaited<ReturnType<CapabilityHubMCPRuntime['getBrowserConnection']>> | undefined;
+    | Awaited<ReturnType<CapabilityHubMCPRuntime['getBrowserConnection']>>
+    | undefined;
   return async (request) => {
     const scheduler = input.getScheduler ? await input.getScheduler() : input.scheduler;
     if (scheduler) {
@@ -303,6 +304,22 @@ export async function callCapabilityHubMCPTool(input: {
       throw error;
     }
     throw new CapabilityHubError('CAPABILITY_ACTION_UNMAPPED');
+  }
+
+  if (input.operation === 'browser_open' && input.runtime.browserRunSource === 'browser_ui') {
+    const existing = input.runtime.getActiveViewerSession();
+    if (existing?.sourceRef === input.binding.sourceRef) {
+      const statusBinding = selectCapabilityHubBinding(input.bindings, 'browser_status');
+      if (statusBinding?.sourceRef !== existing.sourceRef) {
+        throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+      }
+      return callCapabilityHubMCPTool({
+        ...input,
+        operation: 'browser_status',
+        arguments: { session_id: existing.sessionId },
+        binding: statusBinding,
+      });
+    }
   }
 
   let actionKind: string | undefined;

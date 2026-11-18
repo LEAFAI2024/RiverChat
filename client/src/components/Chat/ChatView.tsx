@@ -150,10 +150,20 @@ function ChatView({
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
   const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
   const setBrowserWorkspaceOpen = useSetAtom(browserWorkspaceOpenAtom);
-  const browserOpenController = useRef<AbortController>();
-  useEffect(() => () => browserOpenController.current?.abort(), [conversationId]);
+  const browserNavigation = useRef<AbortController>();
+  const pendingBrowserOpens = useRef(
+    new Map<
+      string,
+      Promise<
+        Pick<
+          Awaited<ReturnType<typeof dataService.beginBrowserRun>>,
+          'runId' | 'initialNavigationFailed'
+        >
+      >
+    >(),
+  );
+  useEffect(() => () => browserNavigation.current?.abort(), [conversationId]);
   const closeBrowserViewer = useCallback(() => {
-    browserOpenController.current?.abort();
     setBrowserViewerConversation(null);
     setBrowserWorkspaceOpen(false);
   }, [setBrowserViewerConversation, setBrowserWorkspaceOpen]);
@@ -172,53 +182,59 @@ function ChatView({
     [],
   );
   const startBrowser = useCallback(
-    async (url: string) => {
+    async (url: string, replaceEndedRun = false) => {
       const activeConversation = conversationId ?? Constants.NEW_CONVO;
-      const controller = new AbortController();
-      browserOpenController.current = controller;
-      let runId: string;
-      try {
-        if (
-          browserViewerState?.browserRunId &&
-          browserViewerState.conversationId === activeConversation
-        ) {
+      const conversation =
+        activeConversation === Constants.NEW_CONVO ? {} : { conversationId: activeConversation };
+      if (
+        !replaceEndedRun &&
+        browserViewerState?.browserRunId &&
+        browserViewerState.conversationId === activeConversation
+      ) {
+        if (browserNavigation.current) return false;
+        const controller = new AbortController();
+        browserNavigation.current = controller;
+        try {
           await dataService.navigateBrowserRun(
             browserViewerState.browserRunId,
-            {
-              url,
-              ...(activeConversation !== Constants.NEW_CONVO && {
-                conversationId: activeConversation,
-              }),
-            },
+            { ...conversation, url },
             controller.signal,
           );
+          setBrowserViewerState((current) =>
+            current && current.browserRunId === browserViewerState.browserRunId
+              ? { ...current, initialNavigationFailed: undefined }
+              : current,
+          );
           return !controller.signal.aborted;
-        }
-        const run = await dataService.beginBrowserRun(
-          {
-            ...(activeConversation !== Constants.NEW_CONVO && {
-              conversationId: activeConversation,
-            }),
-            url,
-          },
-          controller.signal,
-        );
-        runId = run.runId;
-        if (controller.signal.aborted) {
-          await dataService.closeBrowserRun(runId);
+        } catch {
           return false;
+        } finally {
+          browserNavigation.current = undefined;
         }
+      }
+      const pending = pendingBrowserOpens.current;
+      let opening = pending.get(activeConversation);
+      if (!opening) {
+        opening = dataService.beginBrowserRun({ ...conversation, url });
+        pending.set(activeConversation, opening);
+      }
+      try {
+        const run = await opening;
+        setBrowserViewerState((current) =>
+          current?.conversationId === activeConversation
+            ? {
+                ...current,
+                browserRunId: run.runId,
+                initialNavigationFailed: run.initialNavigationFailed,
+              }
+            : current,
+        );
+        return true;
       } catch {
         return false;
       } finally {
-        if (browserOpenController.current === controller) browserOpenController.current = undefined;
+        if (pending.get(activeConversation) === opening) pending.delete(activeConversation);
       }
-      setBrowserViewerState({
-        conversationId: activeConversation,
-        browserRunId: runId,
-        hidden: false,
-      });
-      return true;
     },
     [
       browserViewerState?.browserRunId,
@@ -238,14 +254,47 @@ function ChatView({
     ) {
       return;
     }
+    const draftOpen = pendingBrowserOpens.current.get(Constants.NEW_CONVO);
+    const draftRun = browserViewerState?.browserRunId;
+    if (draftOpen || draftRun) {
+      const existing =
+        draftOpen ??
+        Promise.resolve({
+          runId: draftRun!,
+          initialNavigationFailed: browserViewerState?.initialNavigationFailed,
+        });
+      const attaching = existing.then(async (run) => {
+        await dataService.attachBrowserRun(run.runId, conversationId);
+        return run;
+      });
+      pendingBrowserOpens.current.set(conversationId, attaching);
+      const pending = pendingBrowserOpens.current;
+      void attaching
+        .then(
+          (run) =>
+            setBrowserViewerState((current) =>
+              current?.conversationId === conversationId
+                ? {
+                    ...current,
+                    browserRunId: run.runId,
+                    initialNavigationFailed: run.initialNavigationFailed,
+                  }
+                : current,
+            ),
+          () => undefined,
+        )
+        .finally(() => {
+          if (pending.get(conversationId) === attaching) pending.delete(conversationId);
+        });
+    }
     setBrowserViewerState({
       conversationId,
-      browserRunId: browserViewerState?.browserRunId,
       hidden: browserViewerState?.hidden,
     });
   }, [
     browserViewerState?.browserRunId,
     browserViewerState?.hidden,
+    browserViewerState?.initialNavigationFailed,
     conversationId,
     index,
     openBrowserConversation,
@@ -565,10 +614,19 @@ function ChatView({
                               {browserViewerOpen && (
                                 <BrowserViewerPanel
                                   conversationId={conversationId ?? Constants.NEW_CONVO}
-                                  createdAt={browserCreatedAt ?? null}
+                                  createdAt={
+                                    pendingBrowserOpens.current.has(
+                                      conversationId ?? Constants.NEW_CONVO,
+                                    )
+                                      ? null
+                                      : (browserCreatedAt ?? null)
+                                  }
                                   onClose={closeBrowserViewer}
                                   onStartBrowser={startBrowser}
                                   browserRunId={browserViewerState?.browserRunId}
+                                  initialNavigationFailed={
+                                    browserViewerState?.initialNavigationFailed
+                                  }
                                   userId={user?.id}
                                   onReplyToAssistant={(text) =>
                                     sendBrowserMessage(text, browserViewerState?.browserRunId)

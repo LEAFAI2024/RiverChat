@@ -8,14 +8,27 @@ type BrowserUiRun = {
   tenantId: string;
   actorId: string;
   conversationId?: string;
+  bound: boolean;
   leaseExpiresAt: string;
+  policyRevision: string;
   controller: AbortController;
   timer: ReturnType<typeof setTimeout>;
   createCleanupSignal: CapabilityHubMCPComposition['createCleanupSignal'];
   unregisterViewer: () => void;
 };
 
+type BrowserUiRunReceipt = {
+  runId: string;
+  leaseExpiresAt: string;
+  policyRevision: string;
+  initialNavigationFailed?: boolean;
+};
+type BrowserUiRunScope = Pick<BrowserUiRun, 'tenantId' | 'actorId' | 'conversationId'>;
+
 const runs = new Map<string, BrowserUiRun>();
+const bindings = new Map<string, Promise<BrowserUiRunReceipt>>();
+const scopeKey = ({ tenantId, actorId, conversationId }: BrowserUiRunScope) =>
+  JSON.stringify([tenantId, actorId, conversationId ?? null]);
 
 function expireIn(
   run: BrowserUiRun,
@@ -24,6 +37,7 @@ function expireIn(
 ): void {
   if (runs.get(run.runtime.runId) !== run) return;
   runs.delete(run.runtime.runId);
+  if (run.bound) bindings.delete(scopeKey(run));
   clearTimeout(run.timer);
   run.controller.abort();
   run.unregisterViewer();
@@ -33,15 +47,39 @@ function expireIn(
   });
 }
 
-/** Starts a Browser-owned run using the Hub's run ID and lease. */
-export async function beginBrowserUiRun(input: {
+type BeginInput = {
   composition: CapabilityHubMCPComposition;
   requestId: string;
   tenantId: string;
   actorId: string;
   conversationId?: string;
   signal: AbortSignal;
-}): Promise<{ runId: string; leaseExpiresAt: string; policyRevision: string }> {
+  bindToConversation?: boolean;
+  initialize?: (
+    runId: string,
+    signal: AbortSignal,
+  ) => Promise<{ initialNavigationFailed?: boolean }>;
+};
+
+/** Browser creation belongs to the authenticated scope, including while the first Viewer is gone. */
+export function beginBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceipt> {
+  input.signal.throwIfAborted();
+  if (!input.initialize && !input.bindToConversation) return createBrowserUiRun(input);
+  const key = scopeKey(input);
+  const existing = bindings.get(key);
+  if (existing) return existing;
+  const unconfirmed = [...runs.values()].find((run) => run.bound && scopeKey(run) === key);
+  const operation = unconfirmed
+    ? initializeBrowserUiRun(unconfirmed, input.initialize)
+    : createBrowserUiRun(input);
+  bindings.set(key, operation);
+  void operation.catch(() => {
+    if (bindings.get(key) === operation) bindings.delete(key);
+  });
+  return operation;
+}
+
+async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceipt> {
   const { composition } = input;
   const request = {
     requestId: input.requestId,
@@ -49,8 +87,8 @@ export async function beginBrowserUiRun(input: {
     actor: { kind: 'user' as const, id: input.actorId },
     ...(input.conversationId && { conversationId: input.conversationId }),
   };
-  const decision = await composition.port.beginRun(request, { signal: input.signal });
-  input.signal.throwIfAborted();
+  const controller = new AbortController();
+  const decision = await composition.port.beginRun(request, { signal: controller.signal });
   if (decision.decision !== 'allow') throw new Error(decision.code);
   const expiry = Date.parse(decision.leaseExpiresAt);
   if (
@@ -62,18 +100,7 @@ export async function beginBrowserUiRun(input: {
   ) {
     throw new Error('CAPABILITY_AUTHORITY_UNAVAILABLE');
   }
-  const existing = runs.get(decision.runId);
-  if (existing) {
-    if (existing.tenantId !== input.tenantId || existing.actorId !== input.actorId) {
-      throw new Error('CAPABILITY_CONTEXT_REQUIRED');
-    }
-    return {
-      runId: decision.runId,
-      leaseExpiresAt: existing.leaseExpiresAt,
-      policyRevision: decision.policyRevision,
-    };
-  }
-  const controller = new AbortController();
+  if (runs.has(decision.runId)) throw new Error('CAPABILITY_CONTEXT_REQUIRED');
   const runtime = createCapabilityHubMCPRuntime({
     port: composition.port,
     resolveSourceRevision: composition.resolveSourceRevision,
@@ -94,7 +121,9 @@ export async function beginBrowserUiRun(input: {
     tenantId: input.tenantId,
     actorId: input.actorId,
     conversationId: input.conversationId,
+    bound: Boolean(input.initialize || input.bindToConversation),
     leaseExpiresAt: decision.leaseExpiresAt,
+    policyRevision: decision.policyRevision,
     controller,
     createCleanupSignal: composition.createCleanupSignal,
     timer: setTimeout(() => expireIn(run, 'lease_expired', composition.createCleanupSignal), delay),
@@ -102,11 +131,26 @@ export async function beginBrowserUiRun(input: {
   } as BrowserUiRun;
   run.unregisterViewer = registerBrowserViewerRuntime(runtime, controller.signal);
   runs.set(runtime.runId, run);
-  return {
-    runId: runtime.runId,
-    leaseExpiresAt: decision.leaseExpiresAt,
-    policyRevision: decision.policyRevision,
-  };
+  return initializeBrowserUiRun(run, input.initialize);
+}
+
+async function initializeBrowserUiRun(run: BrowserUiRun, initialize: BeginInput['initialize']) {
+  const { runtime, controller, leaseExpiresAt, policyRevision } = run;
+  try {
+    const initialized = await initialize?.(runtime.runId, controller.signal);
+    controller.signal.throwIfAborted();
+    return {
+      runId: runtime.runId,
+      leaseExpiresAt,
+      policyRevision,
+      ...initialized,
+    };
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'BROWSER_OPEN_RESULT_UNCONFIRMED') {
+      expireIn(run, 'revoked', run.createCleanupSignal);
+    }
+    throw error;
+  }
 }
 
 /** Browser run IDs select server-owned state; the authenticated owner is always checked. */
@@ -125,6 +169,15 @@ export function resolveBrowserUiRun(input: {
   if (run.tenantId !== input.tenantId || run.actorId !== input.actorId) return undefined;
   if (input.conversationId) {
     if (run.conversationId && run.conversationId !== input.conversationId) return undefined;
+    if (!run.conversationId && run.bound) {
+      const previous = scopeKey(run);
+      const next = scopeKey({ ...run, conversationId: input.conversationId });
+      const operation = bindings.get(previous);
+      if (!operation || bindings.has(next)) return undefined;
+      run.conversationId = input.conversationId;
+      bindings.set(next, operation);
+      bindings.delete(previous);
+    }
     run.conversationId ??= input.conversationId;
   }
   return run.runtime;

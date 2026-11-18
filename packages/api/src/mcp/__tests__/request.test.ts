@@ -130,6 +130,20 @@ describe('MCP runtime request body', () => {
     });
   });
 
+  it('preserves the shared browser run across the chat-to-MCP request projection', () => {
+    expect(
+      createMCPRuntimeRequestBody({
+        messageId: 'response-1',
+        conversationId: 'conversation-1',
+        browserRunId: 'browser-run-1',
+      }),
+    ).toEqual({
+      messageId: 'response-1',
+      conversationId: 'conversation-1',
+      browserRunId: 'browser-run-1',
+    });
+  });
+
   it('uses the root-turn parent sentinel for an explicit root parent', () => {
     expect(
       createMCPRuntimeRequestBody({

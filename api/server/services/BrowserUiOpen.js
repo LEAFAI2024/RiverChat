@@ -9,13 +9,13 @@ const {
   getOrCreateCoordinatedBrowserScheduler,
   isMCPDomainAllowed,
 } = require('@librechat/api');
-const { CacheKeys, resolveMCPAppsPolicy } = require('librechat-data-provider');
+const { CacheKeys } = require('librechat-data-provider');
 const { getMCPManager, getMCPServersRegistry, getFlowStateManager } = require('~/config');
 const { getLogStores } = require('~/cache');
 const { resolveConfigServers } = require('./MCP');
 
 /** Open a user-owned Browser run through the configured Hub source. */
-async function openBrowserUiRun(req, runId, url, signal) {
+async function executeBrowserUiOperation(req, runId, signal, { url, close = false }) {
   const composition = req.app.locals.capabilityHubMCPComposition;
   const user = req.user;
   const runtime = resolveBrowserUiRun({ runId, tenantId: user.tenantId, actorId: user.id });
@@ -45,18 +45,8 @@ async function openBrowserUiRun(req, runId, url, signal) {
   )
     throw new Error('BROWSER_RUN_UNAVAILABLE');
   const manager = getMCPManager();
-  const cfg = req.config;
-  const mcpApps = resolveMCPAppsPolicy(
-    cfg?.mcpSettings?.apps,
-    undefined,
-    cfg?.mcpAppSandbox?.maxPersistedAppBytes,
-    cfg?.mcpAppSandbox?.maxAdmissionRequestsPerMinute,
-    cfg?.mcpAppSandbox?.url,
-    cfg?.mcpAppSandbox?.maxActiveViews,
-    cfg?.mcpAppSandbox?.maxActionPreviewChars,
-    cfg?.mcpAppSandbox?.operationLimits,
-  );
   const flowManager = getFlowStateManager(getLogStores(CacheKeys.FLOWS));
+  let openingDispatched = false;
   const invoke = async (operation, args) => {
     const schema = manifest.tools.find((tool) => tool.name === operation)?.inputSchema;
     const selected = await resolveCapabilityHubMCPTool({
@@ -76,7 +66,6 @@ async function openBrowserUiRun(req, runId, url, signal) {
         serverConfig,
         binding: selected.binding,
         user,
-        mcpApps,
         options: composition.browserSchedulerOptions,
         cleanupSignal: composition.createCleanupSignal,
         failJob: async () => {
@@ -112,6 +101,7 @@ async function openBrowserUiRun(req, runId, url, signal) {
           browserTransport,
         }) => {
           let raw;
+          if (name === 'browser_open') openingDispatched = true;
           await manager.callTool({
             user,
             serverName,
@@ -120,7 +110,6 @@ async function openBrowserUiRun(req, runId, url, signal) {
             toolArguments,
             flowManager,
             provider: 'openai',
-            mcpApps,
             options: { signal: callSignal },
             capabilityGrant,
             browserTransport,
@@ -135,12 +124,24 @@ async function openBrowserUiRun(req, runId, url, signal) {
     });
   };
   let sessionId = runtime.getActiveViewerSession()?.sessionId;
+  if (close) {
+    if (sessionId) await invoke('browser_close', { session_id: sessionId });
+    return;
+  }
   if (!sessionId) {
-    const opened = await invoke('browser_open', { task_id: randomUUID() });
+    let opened;
+    try {
+      opened = await invoke('browser_open', { task_id: runId });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!openingDispatched) throw error;
+      throw new Error('BROWSER_OPEN_RESULT_UNCONFIRMED');
+    }
     if (opened?.isError) throw new Error('BROWSER_RUN_UNAVAILABLE');
     sessionId = runtime.getActiveViewerSession()?.sessionId;
   }
   if (!sessionId) throw new Error('BROWSER_RUN_UNAVAILABLE');
+  if (url === undefined) return;
   const navigated = await invoke('browser_act', {
     session_id: sessionId,
     action_id: randomUUID(),
@@ -149,4 +150,10 @@ async function openBrowserUiRun(req, runId, url, signal) {
   if (navigated?.isError) throw new Error('BROWSER_RUN_UNAVAILABLE');
 }
 
-module.exports = { openBrowserUiRun };
+const openBrowserUiRun = (req, runId, url, signal) =>
+  executeBrowserUiOperation(req, runId, signal, { url });
+
+const stopBrowserUiRun = (req, runId, signal) =>
+  executeBrowserUiOperation(req, runId, signal, { close: true });
+
+module.exports = { openBrowserUiRun, stopBrowserUiRun };

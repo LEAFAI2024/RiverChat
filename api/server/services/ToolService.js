@@ -81,6 +81,8 @@ const {
   withCapabilityHubBrowserCatalog,
   addCapabilityHubBrowserTools,
   excludeHubBrowserServers,
+  beginBrowserUiRun,
+  isCapabilityHubMCPToolOperation,
   resolveBrowserUiRun,
 } = require('@librechat/api');
 const {
@@ -108,6 +110,7 @@ const {
   defaultAgentCapabilities,
   validateAndParseOpenAPISpec,
   resolveMCPAppsPolicy,
+  normalizeServerName,
 } = require('librechat-data-provider');
 const {
   createActionTool,
@@ -2280,13 +2283,54 @@ async function loadToolsForExecution({
   capabilityHubJobSignal,
 }) {
   const appConfig = req.config;
-  const browserUiRunId = (requestBody ?? req?.body)?.browserRunId;
+  const runtimeRequestBody = requestBody ?? req.body;
+  const browserScope = {
+    tenantId: req?.user?.tenantId ?? getTenantId(),
+    actorId: req?.user?.id,
+    conversationId: req?.resolvedConversation?.conversationId ?? conversationId,
+  };
+  let browserUiRunId = runtimeRequestBody?.browserRunId;
+  const composition = req.app?.locals?.capabilityHubMCPComposition;
+  const browserServers = composition?.listBrowserServers?.(browserScope.tenantId) ?? [];
+  const wantsManagedBrowser =
+    capabilityHubSource === 'chat' &&
+    toolNames?.some((name) => {
+      const [operation, server] = splitMCPToolKey(name, browserServers);
+      return (
+        isCapabilityHubMCPToolOperation(operation) &&
+        browserServers.some(
+          (candidate) => normalizeServerName(candidate) === normalizeServerName(server),
+        )
+      );
+    });
+  if (
+    !browserUiRunId &&
+    wantsManagedBrowser &&
+    appConfig?.config?.capabilityHub?.localPoc?.enabled === true
+  ) {
+    const allowed = await checkToolRolePermission({
+      req,
+      user: req.user,
+      permissionType: PermissionTypes.BROWSER,
+      getRoleByName,
+      context: 'loadToolsForExecution',
+    });
+    if (!allowed || !browserScope.conversationId || !capabilityHubRunId || !signal) {
+      throw new Error('CAPABILITY_CONTEXT_REQUIRED');
+    }
+    const run = await beginBrowserUiRun({
+      ...browserScope,
+      composition,
+      requestId: req.requestId ?? req.id ?? capabilityHubRunId,
+      signal,
+      bindToConversation: true,
+    });
+    browserUiRunId = run.runId;
+  }
   const capabilityHubRuntime = browserUiRunId
     ? resolveBrowserUiRun({
+        ...browserScope,
         runId: browserUiRunId,
-        tenantId: req?.user?.tenantId ?? getTenantId(),
-        actorId: req?.user?.id,
-        conversationId: req?.resolvedConversation?.conversationId ?? conversationId,
       })
     : getOrCreateCapabilityHubMCPRuntime({
         locals: res?.locals,
@@ -2309,7 +2353,6 @@ async function loadToolsForExecution({
   const allLoadedTools = [];
   allLoadedTools.push(...resolveLeafExecutionTools(res, req.user?.provider, agent?.id, toolNames));
   allLoadedTools.push(...resolveTencentMemoryTools(res, agent?.id, toolNames, executionContext));
-  const runtimeRequestBody = requestBody ?? req.body;
   const mcpRequestScopedConnections = requestScopedConnections ?? getMCPRequestContext(req, res);
   const configurable = {
     userMCPAuthMap,

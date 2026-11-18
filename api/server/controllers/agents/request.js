@@ -1807,6 +1807,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     const mcpRequestBody = createMCPRuntimeRequestBody({
       messageId: preallocatedResponseMessageId,
       conversationId: effectiveConversationId,
+      browserRunId: req.body.browserRunId,
       codeEnvironmentMode: req.body.codeEnvironmentMode,
       codeWorkspaces: resolveRunCodeWorkspaces({
         conversationId: effectiveConversationId,
@@ -2183,6 +2184,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     const normalizedMCPRequestBody = createMCPRuntimeRequestBody({
       messageId: mcpRequestBody.messageId,
       conversationId: mcpRequestBody.conversationId,
+      browserRunId: mcpRequestBody.browserRunId,
       codeEnvironmentMode: req.body.codeEnvironmentMode,
       codeWorkspaces: req.body.codeWorkspaces,
       ...(Object.prototype.hasOwnProperty.call(mcpRequestBody, 'parentMessageId') && {

@@ -1,5 +1,6 @@
 import axios from 'axios';
 import type { BrowserViewerRuntime } from './viewerRegistry';
+import { BrowserViewerExchangeError } from './browserUiViewerExchange';
 import { createSSRFSafeAgents } from '~/auth/agent';
 import { isMCPDomainAllowed } from '~/auth/domain';
 
@@ -52,6 +53,16 @@ export function createBrowserViewerClient(options: {
       });
       if (response.status !== (grant ? 201 : 200)) throw new Error('BROWSER_VIEWER_UNAVAILABLE');
       return response.data as Record<string, unknown>;
+    } catch (error) {
+      if (
+        grant &&
+        axios.isAxiosError<{ error?: string }>(error) &&
+        ((error.response?.status === 404 && error.response.data?.error === 'SESSION_NOT_FOUND') ||
+          (error.response?.status === 410 && error.response.data?.error === 'SESSION_NOT_RUNNING'))
+      ) {
+        throw new BrowserViewerExchangeError('BROWSER_SESSION_ENDED');
+      }
+      throw error;
     } finally {
       agents.httpAgent.destroy();
       agents.httpsAgent.destroy();

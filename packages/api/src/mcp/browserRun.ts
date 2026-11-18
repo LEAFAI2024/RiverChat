@@ -1,4 +1,3 @@
-import type { TMCPAppsPolicy } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
 import type {
   BrowserTransportSchedulerDependencies,
@@ -11,7 +10,6 @@ import type { ParsedServerConfig } from './types';
 import type { MCPManager } from './MCPManager';
 import { BrowserRunTerminalCoordinator } from './browserRunTerminalCoordinator';
 import { BrowserRunTransportScheduler } from './browserTransportScheduler';
-import { resolveMCPClientCapabilityProfile } from './capabilities';
 import { quiesceMCPRequestContext } from './request';
 
 type Connection = ReturnType<CapabilityHubMCPRuntime['createBrowserConnection']>;
@@ -28,7 +26,6 @@ export function createCapabilityHubBrowserScheduler(input: {
   serverConfig: ParsedServerConfig;
   binding: CapabilityBinding;
   user: IUser;
-  mcpApps?: TMCPAppsPolicy;
   options: BrowserTransportSchedulerOptions;
   lifecycle: Lifecycle;
 }): BrowserRunTransportScheduler<Connection> {
@@ -64,7 +61,6 @@ export function createCapabilityHubBrowserScheduler(input: {
             user: input.user,
             browserTransport: connection,
             signal: control.signal,
-            mcpApps: input.mcpApps,
           });
           return connection;
         } catch (error) {
@@ -73,6 +69,7 @@ export function createCapabilityHubBrowserScheduler(input: {
         }
       },
       dispose: async (_scope, session) => quiesceMCPRequestContext(session.connection.connections),
+      retryActiveRenewal: runtime.browserRunSource === 'browser_ui',
       endRun: async () => {
         throw new Error('CAPABILITY_CLEANUP_FAILED');
       },
@@ -87,7 +84,7 @@ export function createCoordinatedBrowserScheduler(
   input: Omit<Parameters<typeof createCapabilityHubBrowserScheduler>[0], 'lifecycle'> & {
     failJob: BrowserRunTerminalCoordinatorDependencies['failJob'];
     cleanupSignal: (reason: CapabilityRunEndReason) => AbortSignal;
-    reportFailure: () => void;
+    reportFailure: (error: unknown) => void;
     closeForSuspend: Lifecycle['closeForSuspend'];
   },
 ): BrowserRunTransportScheduler<Connection> {
@@ -96,6 +93,7 @@ export function createCoordinatedBrowserScheduler(
     lifecycle: {
       closeForSuspend: input.closeForSuspend,
       onFailure: (_scope, error) => {
+        input.reportFailure(error);
         void coordinator.notifyJobFailure(error).catch(input.reportFailure);
       },
       coordinateRunEnd: async (_scope, reason) => {
@@ -119,8 +117,6 @@ type SchedulerEntry = {
   sourceRef: string;
   serverName: string;
   sourceRevision: string;
-  capabilityProfile: ReturnType<typeof resolveMCPClientCapabilityProfile>;
-  appsPolicy: string;
   scheduler: Promise<BrowserRunTransportScheduler<Connection>>;
 };
 const runSchedulers = new WeakMap<CapabilityHubMCPRuntime, SchedulerEntry>();
@@ -131,19 +127,15 @@ export function getOrCreateCoordinatedBrowserScheduler(
 ): Promise<BrowserRunTransportScheduler<Connection>> {
   input.runtime.assertBrowserBinding(input.serverName, input.serverConfig, input.binding);
   const revision = input.runtime.getBrowserSourceRevision(input.serverName, input.serverConfig);
-  const capabilityProfile = resolveMCPClientCapabilityProfile(input.mcpApps);
-  const appsPolicy = JSON.stringify(input.mcpApps ?? null);
   const existing = runSchedulers.get(input.runtime);
   if (existing) {
     if (
       existing.sourceRef !== input.binding.sourceRef ||
       existing.serverName !== input.serverName ||
       existing.sourceRevision !== revision ||
-      existing.capabilityProfile !== capabilityProfile ||
-      existing.appsPolicy !== appsPolicy ||
       input.runtime.browserRunScope.actor.id !== input.user.id
     ) {
-      return Promise.reject(new Error('CAPABILITY_CONTEXT_REQUIRED'));
+      return Promise.reject(new Error('BROWSER_TRANSPORT_SCOPE_MISMATCH'));
     }
     return existing.scheduler;
   }
@@ -156,8 +148,6 @@ export function getOrCreateCoordinatedBrowserScheduler(
     sourceRef: input.binding.sourceRef,
     serverName: input.serverName,
     sourceRevision: revision,
-    capabilityProfile,
-    appsPolicy,
     scheduler: started,
   });
   return started;
@@ -171,16 +161,30 @@ export function createBrowserSchedulerProvider(input: {
   serverConfig: ParsedServerConfig;
   binding: CapabilityBinding;
   user?: IUser | null;
-  mcpApps?: TMCPAppsPolicy;
   options?: BrowserTransportSchedulerOptions;
   streamId?: string | null;
   jobCreatedAt?: number;
   cleanupSignal?: (reason: CapabilityRunEndReason) => AbortSignal;
   failJob: (streamId: string, createdAt: number) => Promise<boolean>;
-  reportFailure: () => void;
+  reportFailure: (error: unknown) => void;
 }): () => Promise<BrowserRunTransportScheduler<Connection>> {
   return async () => {
     const { user, options, streamId, jobCreatedAt, cleanupSignal } = input;
+    if (input.runtime.browserRunSource === 'browser_ui') {
+      if (!user || !options || !cleanupSignal) {
+        throw new Error('BROWSER_SHARED_TRANSPORT_CONFIGURATION_REQUIRED');
+      }
+      return getOrCreateCoordinatedBrowserScheduler({
+        ...input,
+        user,
+        options,
+        cleanupSignal,
+        failJob: async () => undefined,
+        closeForSuspend: async () => {
+          throw new Error('CAPABILITY_CLEANUP_FAILED');
+        },
+      });
+    }
     if (
       !user ||
       !options ||

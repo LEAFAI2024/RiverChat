@@ -15,18 +15,21 @@ export function createMCPRuntimeRequestBody({
   messageId,
   conversationId,
   parentMessageId,
+  browserRunId,
   codeEnvironmentMode,
   codeWorkspaces,
 }: {
   messageId: string;
   conversationId: string;
   parentMessageId?: string | null;
+  browserRunId?: MCPRuntimeRequestBody['browserRunId'];
   codeEnvironmentMode?: MCPRuntimeRequestBody['codeEnvironmentMode'];
   codeWorkspaces?: MCPRuntimeRequestBody['codeWorkspaces'];
 }): MCPRuntimeRequestBody {
   return {
     messageId,
     conversationId,
+    ...(browserRunId !== undefined && { browserRunId }),
     ...(codeEnvironmentMode !== undefined && { codeEnvironmentMode }),
     ...(codeWorkspaces !== undefined && { codeWorkspaces }),
     ...(parentMessageId !== undefined && {

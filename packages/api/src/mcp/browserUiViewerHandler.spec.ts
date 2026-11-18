@@ -44,6 +44,7 @@ describe('createBrowserUiViewerHandler', () => {
   it('reports a pending session only for an owned Browser run that has not opened yet', async () => {
     jest.spyOn(browserUiRunRegistry, 'resolveBrowserUiRun').mockReturnValue({
       getActiveViewerSession: () => undefined,
+      hasClosedBrowserSession: () => false,
     } as ReturnType<typeof browserUiRunRegistry.resolveBrowserUiRun>);
     const { response, json, status } = makeResponse();
     const handler = createBrowserUiViewerHandler({

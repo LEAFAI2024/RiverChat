@@ -123,9 +123,15 @@ export const exchangeBrowserViewer = (
 export const beginBrowserRun = (
   input: { conversationId?: string; url?: string },
   signal?: AbortSignal,
-): Promise<{ runId: string; leaseExpiresAt: string; policyRevision: string }> =>
-  request.post(endpoints.browserRun(), input, { signal });
+): Promise<{
+  runId: string;
+  leaseExpiresAt: string;
+  policyRevision: string;
+  initialNavigationFailed?: boolean;
+}> => request.post(endpoints.browserRun(), input, { signal });
 export const closeBrowserRun = (runId: string) => request.delete(endpoints.browserRun(runId));
+export const attachBrowserRun = (runId: string, conversationId: string) =>
+  request.post(endpoints.browserRun(), { attachRunId: runId, conversationId });
 export const navigateBrowserRun = (
   runId: string,
   input: { url: string; conversationId?: string },

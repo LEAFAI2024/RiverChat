@@ -112,6 +112,8 @@ export type BrowserTransportSchedulerDependencies<TConnection> = {
   ) => Promise<void>;
   /** Notifies the server-owned job lifecycle that this run must fail closed. */
   onFailure: (scope: BrowserRunTransportScope, error: BrowserTransportSchedulerError) => void;
+  /** A user-owned Browser session can remain alive while its MCP transport is unavailable. */
+  retryActiveRenewal?: boolean;
   /** Joins this source to one job-owned terminal operation when the run has a coordinator. */
   coordinateRunEnd?: (
     scope: BrowserRunTransportScope,
@@ -277,6 +279,14 @@ export class BrowserRunTransportScheduler<TConnection> {
       session: BrowserTransportConnection<TConnection>,
     ) => Promise<T>,
   ): Promise<T> {
+    if (
+      this.dependencies.retryActiveRenewal &&
+      this.state === 'active' &&
+      this.current &&
+      Date.parse(this.current.session.expiresAt) <= this.now()
+    ) {
+      await this.refresh();
+    }
     if (this.state !== 'active' || !this.current || this.current.disposed) {
       throw new BrowserTransportSchedulerError('BROWSER_TRANSPORT_RUN_ENDED');
     }
@@ -526,7 +536,12 @@ export class BrowserRunTransportScheduler<TConnection> {
     try {
       await work;
     } catch (error) {
-      if (this.state !== 'ending' && this.state !== 'suspending' && this.state !== 'ended') {
+      if (
+        this.state !== 'ending' &&
+        this.state !== 'suspending' &&
+        this.state !== 'ended' &&
+        !(this.dependencies.retryActiveRenewal && this.state === 'active' && this.current)
+      ) {
         this.failClosed(this.toSchedulerError(error, 'BROWSER_TRANSPORT_ISSUE_FAILED'));
       }
       throw error;

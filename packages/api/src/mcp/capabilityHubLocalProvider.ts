@@ -1057,7 +1057,17 @@ function createCapabilityHubProvider(
         }
         if (browser) {
           if (request.action === 'open') {
-            if (request.sessionId != null || (runState != null && !runState.closed)) {
+            const replayUnconfirmed =
+              context.source === 'browser_ui' &&
+              runState?.source === 'browser_ui' &&
+              !runState.ended &&
+              !runState.closed &&
+              runState.sessionId == null &&
+              runState.openOutcome !== 'success';
+            if (
+              request.sessionId != null ||
+              (runState != null && !runState.closed && !replayUnconfirmed)
+            ) {
               return {
                 decision: 'deny',
                 code: 'CAPABILITY_DENIED',
@@ -1076,15 +1086,16 @@ function createCapabilityHubProvider(
                 policyRevision: authority.policyRevision,
               };
             }
-            runState = {
-              registration: cloneRegistration(registration),
-              actor: { ...context.actor },
-              source: context.source,
-              runId: context.runId,
-              openAuthorized: true,
-              ended: false,
-              closed: false,
-            };
+            if (!replayUnconfirmed)
+              runState = {
+                registration: cloneRegistration(registration),
+                actor: { ...context.actor },
+                source: context.source,
+                runId: context.runId,
+                openAuthorized: true,
+                ended: false,
+                closed: false,
+              };
           } else {
             if (
               !runState ||
@@ -1389,7 +1400,9 @@ function createCapabilityHubProvider(
       if (pending?.sourceRef != null) {
         const state = browserRuns.get(runSourceKey(context, pending.sourceRef));
         if (state && outcome.action === 'open') {
-          state.openOutcome = resolveOpenOutcome(outcome.outcome);
+          if (state.source !== 'browser_ui' || state.openOutcome !== 'success') {
+            state.openOutcome = resolveOpenOutcome(outcome.outcome);
+          }
         }
         if (state && outcome.action === 'close') {
           if (outcome.outcome === 'success' && isVerifiedCleanup(outcome.cleanup)) {

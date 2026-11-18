@@ -1459,7 +1459,8 @@ function createToolInstance({
           upstreamTokenProvider: capturedUpstreamTokenProvider,
           upstreamTokenProviderResolver: capturedUpstreamTokenProviderResolver,
           oboIdentityContext: capturedOboIdentityContext,
-          mcpApps: capturedMCPApps,
+          // Browser tools use one standard MCP transport regardless of the chat's app options.
+          mcpApps: capabilityHubBinding ? undefined : capturedMCPApps,
         });
 
       let formattedBrowserResult;
@@ -1487,15 +1488,17 @@ function createToolInstance({
                 serverConfig: capturedServerConfig,
                 binding: capabilityHubBinding,
                 user: effectiveUser,
-                mcpApps: capturedMCPApps,
                 options: res?.locals?.capabilityHubBrowserSchedulerOptions,
                 streamId,
                 jobCreatedAt,
                 cleanupSignal: res?.locals?.capabilityHubCleanupSignalFactory,
                 failJob: (id, epoch) =>
                   GenerationJobManager.completeJob(id, 'BROWSER_TRANSPORT_FAILED', epoch),
-                reportFailure: () =>
-                  logger.error('[MCP Capability Hub] Browser job termination failed'),
+                reportFailure: (error) =>
+                  logger.error('[MCP Capability Hub] Browser transport failed', {
+                    code: error?.code ?? 'BROWSER_TRANSPORT_CLEANUP_FAILED',
+                    causeCode: error?.cause?.code,
+                  }),
               }),
               dispatch: async ({
                 operation,

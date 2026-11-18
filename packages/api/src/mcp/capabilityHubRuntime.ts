@@ -632,6 +632,10 @@ export class CapabilityHubMCPRuntime {
     };
   }
 
+  public get browserRunSource(): CapabilityExecutionContext['source'] {
+    return this.context.source;
+  }
+
   /** Resolve the pinned source revision from the trusted server configuration. */
   public getBrowserSourceRevision(serverName: string, config: ParsedServerConfig): string {
     return this.sourceIdentity(serverName, config).sourceRevision;
@@ -1029,6 +1033,10 @@ export class CapabilityHubMCPRuntime {
     if (sessions.length !== 1) return undefined;
     const [sourceRef, sessionId] = sessions[0];
     return { sourceRef, sessionId };
+  }
+
+  public hasClosedBrowserSession(): boolean {
+    return this.closedSources.size > 0 && !this.getActiveViewerSession();
   }
 
   /** Resolve the server-owned source only for the still-active session. */

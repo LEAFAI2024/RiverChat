@@ -7,7 +7,9 @@ type ViewerAccessMode = 'read_only' | 'interactive';
 export class BrowserViewerExchangeError extends Error {
   constructor(
     code:
-      'BROWSER_VIEWER_UNAVAILABLE' | 'BROWSER_VIEWER_AUDIT_FAILED' = 'BROWSER_VIEWER_UNAVAILABLE',
+      | 'BROWSER_VIEWER_UNAVAILABLE'
+      | 'BROWSER_VIEWER_AUDIT_FAILED'
+      | 'BROWSER_SESSION_ENDED' = 'BROWSER_VIEWER_UNAVAILABLE',
   ) {
     super(code);
     this.name = 'BrowserViewerExchangeError';
@@ -121,7 +123,8 @@ export function createBrowserViewerExchange<TAudit>(dependencies: {
       }
       if (
         error instanceof BrowserViewerExchangeError &&
-        error.message === 'BROWSER_VIEWER_AUDIT_FAILED'
+        (error.message === 'BROWSER_VIEWER_AUDIT_FAILED' ||
+          error.message === 'BROWSER_SESSION_ENDED')
       ) {
         throw error;
       }

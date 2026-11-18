@@ -1,23 +1,19 @@
 import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
-import { createBrowserUiRunHandler } from './browserUiRunHandler';
 import { beginBrowserUiRun, closeBrowserUiRun, resolveBrowserUiRun } from './browserUiRunRegistry';
+import { createBrowserUiRunHandler } from './browserUiRunHandler';
 
 jest.mock('./browserUiRunRegistry', () => ({
-  beginBrowserUiRun: jest.fn().mockResolvedValue({
-    runId: 'browser-run-1',
-    leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
-    policyRevision: 'policy-v1',
-  }),
+  beginBrowserUiRun: jest.fn(),
   closeBrowserUiRun: jest.fn(),
   resolveBrowserUiRun: jest.fn(),
 }));
 
-function makeRequest() {
+function makeRequest(body: unknown = {}) {
   return {
     method: 'POST',
-    body: {},
+    body,
     id: 'request-1',
     user: { id: 'user-1', tenantId: 'tenant-1', role: 'USER' },
     config: { config: { capabilityHub: { localPoc: { enabled: true } } } },
@@ -39,7 +35,15 @@ function makeResponse() {
 }
 
 describe('createBrowserUiRunHandler permission gate', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.mocked(beginBrowserUiRun).mockImplementation(async ({ initialize }) => ({
+      runId: 'browser-run-1',
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      policyRevision: 'policy-v1',
+      ...(await initialize?.('browser-run-1', new AbortController().signal)),
+    }));
+  });
 
   it.each([
     ['missing role', null],
@@ -79,11 +83,18 @@ describe('createBrowserUiRunHandler permission gate', () => {
       getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
       openBrowser,
     });
-    const request = makeRequest();
-    request.body = { url: 'https://example.com/' };
+    const request = makeRequest({ url: 'https://example.com/' });
     const response = makeResponse();
     await handler(request, response);
-    expect(openBrowser).toHaveBeenCalledWith(
+    expect(openBrowser).toHaveBeenNthCalledWith(
+      1,
+      request,
+      'browser-run-1',
+      undefined,
+      expect.any(AbortSignal),
+    );
+    expect(openBrowser).toHaveBeenNthCalledWith(
+      2,
       request,
       'browser-run-1',
       'https://example.com/',
@@ -92,21 +103,34 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(response.status).toHaveBeenCalledWith(201);
   });
 
-  it('cleans up the run and reports failure when direct opening fails', async () => {
+  it('returns an error when the Engine does not open a session', async () => {
     const handler = createBrowserUiRunHandler({
       getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
       openBrowser: jest.fn().mockRejectedValue(new Error('offline')),
     });
-    const request = makeRequest();
-    request.body = { url: 'https://example.com/' };
+    const request = makeRequest({ url: 'https://example.com/' });
     const response = makeResponse();
     await handler(request, response);
-    expect(closeBrowserUiRun).toHaveBeenCalledWith({
-      runId: 'browser-run-1',
-      tenantId: 'tenant-1',
-      actorId: 'user-1',
-    });
     expect(response.status).toHaveBeenCalledWith(503);
+  });
+
+  it('returns the open run if only its first navigation fails', async () => {
+    const openBrowser = jest
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('navigation failed'));
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      openBrowser,
+    });
+    const request = makeRequest({ url: 'https://example.com/' });
+    const response = makeResponse();
+    await handler(request, response);
+    expect(closeBrowserUiRun).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(201);
+    expect(response.json).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: 'browser-run-1', initialNavigationFailed: true }),
+    );
   });
 
   it.each([false, true])('keeps an existing run after navigation (fails=%s)', async (fails) => {
@@ -118,9 +142,8 @@ describe('createBrowserUiRunHandler permission gate', () => {
       getConversation: jest.fn().mockResolvedValue({ conversationId: 'owned-chat' }),
       openBrowser,
     });
-    const request = makeRequest();
+    const request = makeRequest({ conversationId: 'owned-chat', url: 'https://example.com/next' });
     request.params = { runId: 'existing-run' };
-    request.body = { conversationId: 'owned-chat', url: 'https://example.com/next' };
     const activeRuntime = { getActiveViewerSession: () => ({ sessionId: 'existing-session' }) };
     jest
       .mocked(resolveBrowserUiRun)
@@ -155,8 +178,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
       getConversation: jest.fn().mockResolvedValue(null),
       openBrowser,
     });
-    const request = makeRequest();
-    request.body = { conversationId: 'other-chat', url: 'https://example.com/' };
+    const request = makeRequest({ conversationId: 'other-chat', url: 'https://example.com/' });
     const response = makeResponse();
     await handler(request, response);
     expect(response.status).toHaveBeenCalledWith(404);
