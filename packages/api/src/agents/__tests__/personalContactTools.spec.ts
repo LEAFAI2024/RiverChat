@@ -16,9 +16,10 @@ const candidate = {
 };
 
 function createAskQuestions(answer: string) {
-  const askQuestions: jest.MockedFunction<typeof askUserQuestions> = jest.fn(() => ({
-    answers: { save_role: answer },
-  }));
+  const askQuestions: jest.MockedFunction<typeof askUserQuestions> = jest.fn<
+    ReturnType<typeof askUserQuestions>,
+    Parameters<typeof askUserQuestions>
+  >(() => ({ answers: { save_role: answer } }));
   return askQuestions;
 }
 
