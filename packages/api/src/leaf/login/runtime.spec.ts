@@ -855,7 +855,18 @@ describe('FileX project access', () => {
     try {
       const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
       expect(tools.some(({ name }) => name === 'leaf_filex_resources')).toBe(false);
-      expect(tools.some(({ name }) => name === 'leaf_filex_list')).toBe(true);
+      expect(tools.map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          'leaf_filex_list',
+          'leaf_filex_search',
+          'leaf_filex_open_folder',
+          'leaf_filex_create_folder',
+          'leaf_filex_delete',
+          'leaf_filex_move',
+          'leaf_filex_copy',
+          'leaf_filex_operation_status',
+        ]),
+      );
     } finally {
       await fixture.dispose();
     }

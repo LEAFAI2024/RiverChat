@@ -4387,6 +4387,15 @@ export const configSchema = z.object({
       maxToolResultChars: z.number().int().min(256).max(262_144).default(64_000),
       /** Bounds native directory reads used to verify indexed assistant search hits. */
       assistantSearchConcurrency: z.number().int().min(1).max(8).default(4),
+      /** Bounds same-process FileX copy, move, and delete operation tracking. */
+      assistantPendingOperationLimit: z.number().int().min(1).max(1_000).default(100),
+      /** Same-process operation tracking lifetime; expired entries never imply success. */
+      assistantPendingOperationTtlMs: z
+        .number()
+        .int()
+        .min(60_000)
+        .max(86_400_000)
+        .default(3_600_000),
       /** Same-process, one-use relay tickets; replicas must route mint and upgrade to the same API. */
       realtimeTicketTtlMs: z.number().int().min(1_000).max(60_000).default(30_000),
       realtimeSessionTtlMs: z.number().int().min(30_000).max(300_000).default(300_000),
