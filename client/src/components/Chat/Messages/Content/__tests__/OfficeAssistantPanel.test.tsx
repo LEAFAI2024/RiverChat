@@ -1143,6 +1143,45 @@ it('restores Office chat history with a link to the original document', () => {
   );
 });
 
+it('keeps Office chat history beyond twelve messages visible', () => {
+  const documentUrl = `${window.location.origin}/office-preview?path=Checklist.docx`;
+  const historyMessages = Array.from({ length: 7 }, (_, index) => {
+    const requestId = `office-request-${index + 1}`;
+    return [
+      {
+        messageId: `${requestId}__0`,
+        isCreatedByUser: true,
+        text: `Question ${index + 1}\n\n[File: Checklist.docx]\n\n📄 [Checklist.docx](${documentUrl})`,
+      } as TMessage,
+      {
+        messageId: `office-reply-${index + 1}`,
+        parentMessageId: `${requestId}__0__0`,
+        isCreatedByUser: false,
+        text: `Answer ${index + 1}`,
+        createdAt: '2026-11-18T07:15:00.000Z',
+      } as TMessage,
+    ];
+  }).flat();
+
+  render(
+    <OfficeAssistantPanel
+      conversationId="conversation-long-history"
+      fileName="Checklist.docx"
+      historyMessages={historyMessages}
+      context=""
+      connected
+      target={null}
+      applyReady={false}
+      onApply={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText('Question 1')).toBeInTheDocument();
+  expect(screen.getByText('Answer 1')).toBeInTheDocument();
+  expect(screen.getByText('Question 7')).toBeInTheDocument();
+  expect(screen.getByText('Answer 7')).toBeInTheDocument();
+});
+
 it('keeps a saved agent reply when its message id extends the local request id', () => {
   const documentUrl = `${window.location.origin}/office-preview?path=Checklist.docx`;
   const submitOffice = jest.fn().mockReturnValue(true);

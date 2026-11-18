@@ -665,7 +665,8 @@
       window.Asc.plugin.attachEditorEvent('onChangeCurrentSheet', scheduleCapture);
       window.Asc.plugin.attachEditorEvent('onClick', scheduleCapture);
     } else {
-      // Capture after the drag ends so Word/slide context cannot stay on an intermediate range.
+      // This event fires when the document selection/caret target changes, including a drag.
+      window.Asc.plugin.attachEditorEvent('onTargetPositionChanged', scheduleCapture);
       window.Asc.plugin.attachEditorEvent('onExternalMouseUp', scheduleCapture);
     }
   };
@@ -682,6 +683,7 @@
       window.Asc.plugin.detachEditorEvent('onChangeCurrentSheet');
       window.Asc.plugin.detachEditorEvent('onClick');
     } else {
+      window.Asc.plugin.detachEditorEvent('onTargetPositionChanged');
       window.Asc.plugin.detachEditorEvent('onExternalMouseUp');
     }
   };

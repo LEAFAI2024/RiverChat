@@ -213,7 +213,7 @@ export default function OfficeAssistantPanel({
         createdAt: message.createdAt,
       });
     }
-    return [...savedMessages, ...messages].slice(-12);
+    return [...savedMessages, ...messages];
   }, [historyMessages, messages]);
   const [status, setStatus] = useState<
     'idle' | 'sending' | 'waiting' | 'checking' | 'send-error' | 'send-timeout' | 'reply-timeout'
@@ -327,7 +327,7 @@ export default function OfficeAssistantPanel({
               applyTarget: requestSnapshot?.target ?? null,
               applyContext: requestSnapshot?.context,
             },
-          ].slice(-12);
+          ];
         });
         setStatus('idle');
         setRecoveryStatus('idle');
@@ -406,20 +406,18 @@ export default function OfficeAssistantPanel({
       } else {
         channel?.postMessage(request);
       }
-      setMessages((current) =>
-        [
-          ...current,
-          {
-            id: requestId,
-            role: 'user' as const,
-            text: prompt,
-            documentName: fileName,
-            documentUrl: window.location.href,
-            applyTarget: requestTarget ? { ...requestTarget } : null,
-            applyContext: requestContext,
-          },
-        ].slice(-12),
-      );
+      setMessages((current) => [
+        ...current,
+        {
+          id: requestId,
+          role: 'user' as const,
+          text: prompt,
+          documentName: fileName,
+          documentUrl: window.location.href,
+          applyTarget: requestTarget ? { ...requestTarget } : null,
+          applyContext: requestContext,
+        },
+      ]);
     },
     [connected, context, conversationId, draft, fileName, status, target],
   );

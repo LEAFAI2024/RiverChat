@@ -210,7 +210,7 @@ function createPlugin(
   const init = plugin.init;
   if (typeof init !== 'function') throw new Error('ONLYOFFICE plugin init was not loaded');
   init();
-  if (!spreadsheet && captureAfterInit) editorEvents.get('onExternalMouseUp')?.();
+  if (!spreadsheet && captureAfterInit) editorEvents.get('onTargetPositionChanged')?.();
 
   return {
     messages,
@@ -265,7 +265,7 @@ function createPlugin(
 }
 
 describe('ONLYOFFICE editor plugin document context', () => {
-  it('does not read the Word selection while the user is moving the cursor', async () => {
+  it('waits for a document selection event before reading Word content', async () => {
     const instance = createPlugin(
       'Selected paragraph',
       undefined,
@@ -281,8 +281,6 @@ describe('ONLYOFFICE editor plugin document context', () => {
       instance.messages.some((message) => message.type === 'LEAF_OFFICE_SELECTION_INVALIDATED'),
     ).toBe(false);
 
-    instance.moveSelection();
-    await instance.capture();
     expect(instance.messages.some((message) => message.type === 'LEAF_OFFICE_SELECTION')).toBe(
       false,
     );
@@ -294,7 +292,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
     expect(selection?.selection).toMatchObject({ selectedText: 'Selected paragraph' });
   });
 
-  it('recaptures the final Word selection when the user releases the mouse', async () => {
+  it('recaptures the final Word selection when the document target position changes', async () => {
     const instance = createPlugin('LEAF Sma', undefined, undefined, undefined, true, 'word');
     const finalSelection =
       'LEAF Smart Community is an AI-driven Property Management and Visitor Management platform designed to support digital transformation.';
@@ -306,11 +304,11 @@ describe('ONLYOFFICE editor plugin document context', () => {
     expect(initialSelection?.selection).toMatchObject({ selectedText: 'LEAF Sma' });
 
     instance.setSelectedText('LEAF Smart Community');
-    instance.fireEditorEvent('onExternalMouseUp');
+    instance.fireEditorEvent('onTargetPositionChanged');
     await instance.capture();
 
     instance.setSelectedText(finalSelection);
-    instance.fireEditorEvent('onExternalMouseUp');
+    instance.fireEditorEvent('onTargetPositionChanged');
     await instance.capture();
 
     const selections = instance.messages.filter(

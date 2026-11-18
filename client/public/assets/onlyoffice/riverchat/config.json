@@ -1,7 +1,7 @@
 {
   "name": "LEAF Assistant",
   "guid": "asc.{E71C9500-3E85-4A99-8E2B-9D6F47A2B0D4}",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "baseUrl": "",
   "minVersion": "8.3.0",
   "variations": [
@@ -10,7 +10,7 @@
       "EditorsSupport": ["word", "cell", "slide"],
       "isDisplayedInViewer": false,
       "type": "system",
-      "url": "index.html?v=1.0.4"
+      "url": "index.html?v=1.0.5"
     }
   ]
 }
