@@ -422,6 +422,7 @@ function OnlyOfficeWorkspaceContent() {
                 messageId: response.messageId,
                 parentMessageId: requestId,
                 text,
+                createdAt: response.createdAt,
               });
             }}
           >

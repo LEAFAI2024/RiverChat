@@ -1105,15 +1105,16 @@ it('restores Office chat history with a link to the original document', () => {
   const savedDocumentUrl = `${window.location.origin}/office-preview?path=Edited_Checklist.xlsx`;
   const historyMessages = [
     {
-      messageId: 'office-request-1',
+      messageId: 'office-request-1__0',
       isCreatedByUser: true,
       text: `Revise this checklist.\n\n[File: [Checklist].xlsx]\n\n📄 [\\[Checklist\\].xlsx](${documentUrl})`,
     } as TMessage,
     {
       messageId: 'office-reply-1',
-      parentMessageId: 'office-request-1',
+      parentMessageId: 'office-request-1__0__0',
       isCreatedByUser: false,
       text: `Here is the revised checklist.\n\n📄 [Edited Checklist.xlsx](${savedDocumentUrl})`,
+      createdAt: '2026-11-18T07:15:00.000Z',
     } as TMessage,
   ];
   render(
@@ -1131,6 +1132,7 @@ it('restores Office chat history with a link to the original document', () => {
 
   expect(screen.getByText(/Revise this checklist\./)).toBeInTheDocument();
   expect(screen.getByText('Here is the revised checklist.')).toBeInTheDocument();
+  expect(document.querySelector('time')).toHaveAttribute('dateTime', '2026-11-18T07:15:00.000Z');
   expect(screen.getByRole('link', { name: '[Checklist].xlsx' })).toHaveAttribute(
     'href',
     documentUrl,

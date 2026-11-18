@@ -16,6 +16,7 @@ function createPlugin(
   editorType?: 'word' | 'slide',
   pasteFailure = false,
   captureAfterInit = true,
+  selectedContent = '',
 ) {
   const messages: Array<Record<string, unknown>> = [];
   let currentSelection = selection;
@@ -66,7 +67,13 @@ function createPlugin(
       if (method === 'GetSelectedText' && readSelection) {
         readSelection(callback);
       } else {
-        callback(method === 'GetSelectedText' ? currentSelection : (fileHtml ?? ''));
+        callback(
+          method === 'GetSelectedText'
+            ? currentSelection
+            : method === 'GetSelectedContent'
+              ? selectedContent
+              : (fileHtml ?? ''),
+        );
       }
     },
     callCommand(
@@ -292,6 +299,37 @@ describe('ONLYOFFICE editor plugin document context', () => {
     const selection = selections[selections.length - 1];
     expect(selection?.selection).toMatchObject({ selectedText: finalSelection });
     expect(selection?.context).toContain(finalSelection);
+  });
+
+  it('uses the fuller selected table content when plain selection text is incomplete', async () => {
+    const tableHtml =
+      '<table><tr><td>Part A</td></tr><tr><td>1. Company overview</td></tr>' +
+      '<tr><td>8. Visitor Management System</td></tr>' +
+      '<tr><td>9. Additional Requirement</td></tr>' +
+      '<tr><td>10. Hardware Integration, Installation, Testing &amp; Labor</td></tr></table>';
+    const instance = createPlugin(
+      '8. Visitor Management System\n9. Additional Requirement\n10. Hardware Integration',
+      undefined,
+      undefined,
+      undefined,
+      true,
+      'word',
+      false,
+      true,
+      tableHtml,
+    );
+
+    await instance.capture();
+
+    const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
+    expect(selection?.context).toContain('Part A\t');
+    expect(selection?.context).toContain('1. Company overview');
+    expect(selection?.context).toContain('8. Visitor Management System');
+    expect(selection?.context).toContain('9. Additional Requirement');
+    expect(selection?.context).toContain('10. Hardware Integration, Installation, Testing & Labor');
+    expect(selection?.selection).toMatchObject({
+      selectedText: expect.stringContaining('1. Company overview'),
+    });
   });
 
   it('attaches the cell values and formulas for a 70-cell selection', async () => {

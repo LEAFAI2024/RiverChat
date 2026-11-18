@@ -479,6 +479,48 @@
     });
   }
 
+  function selectedHtmlText() {
+    return new Promise(function (resolve, reject) {
+      window.Asc.plugin.executeMethod('GetSelectedContent', [{ type: 'html' }], function (result) {
+        if (typeof result !== 'string') {
+          reject(new Error('SELECTION_READ_FAILED'));
+          return;
+        }
+        if (!result) {
+          resolve('');
+          return;
+        }
+        var parsed = new DOMParser().parseFromString(result, 'text/html');
+        function read(node) {
+          if (node.nodeType === 3) return node.nodeValue || '';
+          if (node.nodeType !== 1) return '';
+          var tag = node.tagName.toLowerCase();
+          if (tag === 'br') return '\n';
+          var content = Array.prototype.map.call(node.childNodes, read).join('');
+          if (tag === 'td' || tag === 'th') return content + '\t';
+          if (tag === 'tr') return content.replace(/\t$/, '') + '\n';
+          if (tag === 'p' || tag === 'div') return content + '\n';
+          return content;
+        }
+        resolve(
+          read(parsed.body)
+            .replace(/[ \t]+\n/g, '\n')
+            .trim(),
+        );
+      });
+    });
+  }
+
+  async function completeSelectedText() {
+    var plainText = await selectedText();
+    try {
+      var htmlText = await selectedHtmlText();
+      return htmlText.length > plainText.length ? htmlText : plainText;
+    } catch (error) {
+      return plainText;
+    }
+  }
+
   function wholeDocumentText() {
     return new Promise(function (resolve, reject) {
       window.Asc.plugin.executeMethod('GetFileHTML', [], function (result) {
@@ -522,7 +564,7 @@
         return;
       }
 
-      var selected = await selectedText();
+      var selected = await completeSelectedText();
       var selectedTruncated = selected.length > 9000;
       var documentText = '';
       var isWholeDocumentTruncated = false;

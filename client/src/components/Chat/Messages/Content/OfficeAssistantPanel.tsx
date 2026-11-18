@@ -19,6 +19,7 @@ type OfficeMessage = {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  createdAt?: string;
   parentRequestId?: string;
   applyTarget?: OfficeSelectionTarget | null;
   applyContext?: string;
@@ -86,6 +87,15 @@ function getSaveActionKey(saveStatus: OfficeMessage['saveStatus']) {
   if (saveStatus === 'saving') return 'com_ui_onlyoffice_assistant_saving';
   if (saveStatus === 'unconfirmed') return 'com_ui_onlyoffice_assistant_check_status';
   return 'com_ui_onlyoffice_assistant_continue';
+}
+
+function formatOfficeTimestamp(createdAt?: string) {
+  if (!createdAt) return null;
+  const date = new Date(createdAt);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(
+    date,
+  );
 }
 
 interface OfficeAssistantPanelProps {
@@ -188,12 +198,18 @@ export default function OfficeAssistantPanel({
       if (
         message.isCreatedByUser !== false ||
         !message.parentMessageId ||
-        !officeRequestIds.has(message.parentMessageId) ||
+        (!officeRequestIds.has(message.parentMessageId) &&
+          !officeRequestIds.has(message.parentMessageId.split(Constants.COMMON_DIVIDER)[0])) ||
         !message.text
       ) {
         continue;
       }
-      savedMessages.push({ id: message.messageId, role: 'assistant', text: message.text });
+      savedMessages.push({
+        id: message.messageId,
+        role: 'assistant',
+        text: message.text,
+        createdAt: message.createdAt,
+      });
     }
     return [...savedMessages, ...messages].slice(-12);
   }, [historyMessages, messages]);
@@ -301,6 +317,10 @@ export default function OfficeAssistantPanel({
               id: payload.messageId as string,
               role: 'assistant' as const,
               text: payload.text as string,
+              createdAt:
+                typeof payload.createdAt === 'string'
+                  ? payload.createdAt
+                  : new Date().toISOString(),
               parentRequestId: payload.parentMessageId as string,
               applyTarget: requestSnapshot?.target ?? null,
               applyContext: requestSnapshot?.context,
@@ -697,6 +717,11 @@ export default function OfficeAssistantPanel({
             }
           >
             {message.role === 'assistant' ? renderOfficeMessageText(message.text) : message.text}
+            {message.role === 'assistant' && formatOfficeTimestamp(message.createdAt) && (
+              <time className="text-text-secondary mt-1 block text-xs" dateTime={message.createdAt}>
+                {formatOfficeTimestamp(message.createdAt)}
+              </time>
+            )}
             {message.role === 'user' && message.documentUrl && message.documentName && (
               <a
                 className="text-text-primary mt-2 flex items-center gap-2 underline"
