@@ -118,6 +118,39 @@ describe('Capability Hub Browser UI runs', () => {
       },
       control,
     );
+    clock += 1000;
+    const unboundRenewal = {
+      version: 1 as const,
+      renewalId: 'explicit-unbound-renewal',
+      sourceRef,
+      sourceRevision,
+      sessionId,
+      expectedLeaseExpiresAt: run.leaseExpiresAt,
+      expectedPolicyRevision: run.policyRevision,
+    };
+    expect(
+      await provider.port.renewBrowserRun!({ ...context, source: 'chat' }, unboundRenewal, control),
+    ).toMatchObject({ decision: 'deny' });
+    expect(
+      await provider.port.renewBrowserRun!(
+        { ...context, conversationId: 'invented-chat' },
+        unboundRenewal,
+        control,
+      ),
+    ).toMatchObject({ decision: 'deny' });
+    const unbound = await provider.port.renewBrowserRun!(context, unboundRenewal, control);
+    if (unbound.decision !== 'allow') throw Error('Expected exact unbound renewal');
+    const unboundClaims = JSON.parse(
+      Buffer.from(unbound.grant.split('.')[1], 'base64url').toString(),
+    );
+    expect(unboundClaims).toMatchObject({
+      run_source: 'browser_ui',
+      conversation_binding: 'unbound',
+      conversation_id: null,
+      session_id: sessionId,
+      run_id: run.runId,
+    });
+    run.leaseExpiresAt = unbound.leaseExpiresAt;
     const boundContext = { ...context, conversationId: 'verified-conversation' };
     const request = {
       version: 1 as const,

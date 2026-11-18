@@ -15,7 +15,11 @@ renewals do not reset it. Hide disconnects the Viewer stream and retains the
 browser; Close ends the browser after user confirmation.
 
 Before renewal, the server must freshly verify the owner's account, Browser use
-permission and conversation access. The Hub must authorize the exact live
+permission and, when bound, conversation access. Before a chat exists, the exact
+unbound `browser_ui` owner/run/session can renew using an explicit signed
+`conversation_binding: unbound` and `conversation_id: null`; no identifier is
+invented. A bound run cannot renew with unbound context, and renewal never binds
+or changes its conversation. The Hub must authorize the exact live
 run/source/session and expected lease. Engine acknowledges the same renewal ID
 and deadlines before runtime/registry deadlines and timers can advance. An
 uncertain acknowledgement is retried with the same renewal ID and a fresh signed

@@ -581,7 +581,9 @@ function createEphemeralSigner(issuer: string): {
         session_id: request.sessionId,
         source_ref: request.sourceRef,
         source_revision: request.sourceRevision,
-        conversation_id: context.conversationId,
+        run_source: 'browser_ui',
+        conversation_binding: context.conversationId == null ? 'unbound' : 'bound',
+        conversation_id: context.conversationId ?? null,
         request_id: context.requestId,
         policy_revision: policyRevision,
         renewal_id: request.renewalId,
@@ -1011,7 +1013,10 @@ function createCapabilityHubProvider(
         !request.renewalId?.trim() ||
         request.renewalId.length > 256 ||
         !request.sessionId?.trim() ||
-        !context.conversationId?.trim()
+        (context.conversationId != null &&
+          (!context.conversationId.trim() ||
+            context.conversationId !== context.conversationId.trim() ||
+            context.conversationId.length > 256))
       ) {
         return deny('CAPABILITY_CONTEXT_REQUIRED');
       }
