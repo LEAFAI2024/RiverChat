@@ -32,6 +32,11 @@ import {
   useFileMapContext,
   ComposerRestoreProvider,
 } from '~/Providers';
+import {
+  browserViewerConversationAtom,
+  browserViewerStateAtom,
+  browserWorkspaceOpenAtom,
+} from './browser/state';
 import { WorkSelectionProvider, useWorkSelection } from './Selection/context';
 import { masterConversationKey } from '~/data-provider/Leaf/masterBootstrap';
 import Footer, { useLandingFooter, useConfiguredFooter } from './Footer';
@@ -40,11 +45,6 @@ import { QueuedTurnPortalProvider } from './Steering/QueuedTurnPortal';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
 import ConversationStarters from './Input/ConversationStarters';
-import {
-  browserViewerConversationAtom,
-  browserViewerStateAtom,
-  browserWorkspaceOpenAtom,
-} from './browser/state';
 import { InteractionHost } from '~/components/InteractionHost';
 import { pendingApprovalActionFamily } from './approval/state';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
@@ -569,6 +569,7 @@ function ChatView({
                                   onClose={closeBrowserViewer}
                                   onStartBrowser={startBrowser}
                                   browserRunId={browserViewerState?.browserRunId}
+                                  userId={user?.id}
                                   onReplyToAssistant={(text) =>
                                     sendBrowserMessage(text, browserViewerState?.browserRunId)
                                   }

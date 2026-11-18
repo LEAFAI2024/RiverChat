@@ -12,6 +12,7 @@ import {
   KeyRound,
   RotateCw,
   Settings,
+  Star,
   X,
 } from 'lucide-react';
 import type { TranslationKeys } from '~/hooks/useLocalize';
@@ -26,6 +27,7 @@ type ViewerAccess = {
 type PanelStatus = 'idle' | 'loading' | 'connecting' | 'connected' | 'error';
 type ControlStatus = 'waiting' | 'assistant' | 'working' | 'needs_user' | 'human' | 'requesting';
 type MenuPage = 'menu' | 'bookmarks' | 'history' | 'passwords' | 'settings';
+type SavedBookmark = { url: string; title: string };
 const statusCopyKeys: Record<PanelStatus, TranslationKeys> = {
   idle: 'com_ui_browser_viewer_idle',
   loading: 'com_ui_browser_viewer_loading',
@@ -81,6 +83,7 @@ function browserAddress(input: string): string {
 export function BrowserViewerPanel({
   conversationId,
   browserRunId,
+  userId,
   createdAt,
   onClose,
   onStartBrowser,
@@ -88,6 +91,7 @@ export function BrowserViewerPanel({
 }: {
   conversationId: string;
   browserRunId?: string;
+  userId?: string;
   createdAt: number | null;
   onClose: () => void;
   onStartBrowser: (url: string) => boolean | Promise<boolean>;
@@ -114,6 +118,35 @@ export function BrowserViewerPanel({
   const [controlError, setControlError] = useState(false);
   const [streamDisconnected, setStreamDisconnected] = useState(false);
   const [menuPage, setMenuPage] = useState<MenuPage | null>(null);
+  const [bookmarks, setBookmarks] = useState<SavedBookmark[]>([]);
+  const [bookmarkStatus, setBookmarkStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
+    'idle',
+  );
+  const bookmarkRequest = useRef<string>();
+  const bookmarkTimeout = useRef<number>();
+  const bookmarkKey = userId ? `leaf-browser-bookmarks:${userId}` : undefined;
+  useEffect(() => {
+    setBookmarks([]);
+    if (!bookmarkKey) return;
+    try {
+      const raw = localStorage.getItem(bookmarkKey);
+      const entries: unknown = raw ? JSON.parse(raw) : [];
+      if (
+        !Array.isArray(entries) ||
+        !entries.every(
+          (entry) =>
+            entry &&
+            typeof entry.url === 'string' &&
+            typeof entry.title === 'string' &&
+            browserAddress(entry.url) === entry.url,
+        )
+      )
+        throw new Error('invalid bookmarks');
+      setBookmarks(entries);
+    } catch {
+      setBookmarkStatus('error');
+    }
+  }, [bookmarkKey]);
   const config = useQuery({
     queryKey: [QueryKeys.browserViewer],
     queryFn: ({ signal }) => dataService.getBrowserViewerConfig(signal),
@@ -273,6 +306,47 @@ export function BrowserViewerPanel({
       ) {
         setStreamDisconnected(event.data.type === 'leaf-browser-viewer:stream-disconnected');
       } else if (
+        event.data?.type === 'leaf-browser-viewer:page-info-result' &&
+        access.current &&
+        bookmarkRequest.current &&
+        event.data.sessionId === access.current.sessionId &&
+        event.data.requestId === bookmarkRequest.current
+      ) {
+        bookmarkRequest.current = undefined;
+        window.clearTimeout(bookmarkTimeout.current);
+        try {
+          if (
+            !bookmarkKey ||
+            event.data.error ||
+            typeof event.data.url !== 'string' ||
+            typeof event.data.title !== 'string' ||
+            browserAddress(event.data.url) !== event.data.url
+          )
+            throw new Error('invalid page');
+          const raw = localStorage.getItem(bookmarkKey);
+          const existing: unknown = raw ? JSON.parse(raw) : [];
+          if (
+            !Array.isArray(existing) ||
+            !existing.every(
+              (entry) =>
+                entry &&
+                typeof entry.url === 'string' &&
+                typeof entry.title === 'string' &&
+                browserAddress(entry.url) === entry.url,
+            )
+          )
+            throw new Error('invalid bookmarks');
+          const next = [
+            { url: event.data.url, title: event.data.title || event.data.url },
+            ...existing.filter((entry) => entry.url !== event.data.url),
+          ];
+          localStorage.setItem(bookmarkKey, JSON.stringify(next));
+          setBookmarks(next);
+          setBookmarkStatus('saved');
+        } catch {
+          setBookmarkStatus('error');
+        }
+      } else if (
         event.data?.type === 'leaf-browser-viewer:control-result' &&
         access.current &&
         event.data.sessionId === access.current.sessionId &&
@@ -315,10 +389,12 @@ export function BrowserViewerPanel({
       window.clearTimeout(timeout);
       window.clearTimeout(retryTimer);
       window.clearTimeout(controlTimeout.current);
+      window.clearTimeout(bookmarkTimeout.current);
+      bookmarkRequest.current = undefined;
       window.removeEventListener('message', onMessage);
       connectViewer.current = () => undefined;
     };
-  }, [config.isLoading, browserRunId, conversationId, createdAt, retry, viewer]);
+  }, [config.isLoading, browserRunId, conversationId, createdAt, retry, viewer, bookmarkKey]);
 
   const statusCopy = localize(statusCopyKeys[status]);
   const controlCopy = localize(controlCopyKeys[controlStatus]);
@@ -399,6 +475,54 @@ export function BrowserViewerPanel({
       viewer.origin,
     );
   };
+  const saveBookmark = () => {
+    if (
+      !viewer ||
+      !access.current ||
+      !bookmarkKey ||
+      status !== 'connected' ||
+      bookmarkRequest.current
+    )
+      return;
+    const requestId = crypto.randomUUID();
+    bookmarkRequest.current = requestId;
+    setBookmarkStatus('saving');
+    frame.current?.contentWindow?.postMessage(
+      { type: 'leaf-browser-viewer:page-info', sessionId: access.current.sessionId, requestId },
+      viewer.origin,
+    );
+    bookmarkTimeout.current = window.setTimeout(() => {
+      bookmarkRequest.current = undefined;
+      setBookmarkStatus('error');
+    }, 10_000);
+  };
+  const openBookmark = async (target: string) => {
+    if (!viewer || !access.current || streamDisconnected) {
+      setBookmarkStatus('error');
+      return;
+    }
+    if (controlStatus === 'human') {
+      frame.current?.contentWindow?.postMessage(
+        {
+          type: 'leaf-browser-viewer:navigate-url',
+          sessionId: access.current.sessionId,
+          url: target,
+        },
+        viewer.origin,
+      );
+    } else {
+      try {
+        if (!(await onStartBrowser(target))) {
+          setBookmarkStatus('error');
+          return;
+        }
+      } catch {
+        setBookmarkStatus('error');
+        return;
+      }
+    }
+    setMenuPage(null);
+  };
 
   return (
     <section
@@ -461,6 +585,16 @@ export function BrowserViewerPanel({
         </form>
         <button
           type="button"
+          aria-label={localize('com_ui_browser_bookmark_add')}
+          title={localize('com_ui_browser_bookmark_add')}
+          disabled={!bookmarkKey || status !== 'connected' || bookmarkStatus === 'saving'}
+          onClick={saveBookmark}
+          className="text-text-primary rounded p-1 disabled:cursor-not-allowed"
+        >
+          <Star size={17} />
+        </button>
+        <button
+          type="button"
           className="text-text-primary shrink-0 rounded px-2 text-xl"
           aria-label={localize('com_ui_browser_viewer_menu')}
           aria-expanded={menuPage !== null}
@@ -472,6 +606,16 @@ export function BrowserViewerPanel({
       {formError && (
         <p className="text-status-error px-4 py-1 text-sm" role="alert">
           {formError}
+        </p>
+      )}
+      {bookmarkStatus === 'saved' && (
+        <p className="text-text-secondary px-4 py-1 text-xs" role="status">
+          {localize('com_ui_browser_bookmark_saved')}
+        </p>
+      )}
+      {bookmarkStatus === 'error' && (
+        <p className="text-status-error px-4 py-1 text-xs" role="alert">
+          {localize('com_ui_browser_bookmark_error')}
         </p>
       )}
       <div className="relative min-h-0 min-w-0 flex-1 bg-black">
@@ -547,7 +691,7 @@ export function BrowserViewerPanel({
                 <X size={16} />
               </button>
             </div>
-            {menuPage === 'menu' ? (
+            {menuPage === 'menu' && (
               <div className="flex flex-col gap-1 overflow-auto p-2">
                 {(
                   [
@@ -576,7 +720,32 @@ export function BrowserViewerPanel({
                   {localize('com_ui_browser_viewer_close')}
                 </button>
               </div>
-            ) : (
+            )}
+            {menuPage === 'bookmarks' && (
+              <div className="overflow-auto p-4">
+                <p className="text-text-secondary mb-3 text-xs">
+                  {localize('com_ui_browser_bookmark_local')}
+                </p>
+                {bookmarks.length === 0 ? (
+                  <p className="text-text-secondary text-sm">
+                    {localize('com_ui_browser_bookmark_empty')}
+                  </p>
+                ) : (
+                  bookmarks.map((item) => (
+                    <button
+                      type="button"
+                      key={item.url}
+                      onClick={() => void openBookmark(item.url)}
+                      className="hover:bg-surface-hover block w-full rounded p-2 text-left text-sm"
+                    >
+                      <span className="block truncate">{item.title}</span>
+                      <span className="text-text-secondary block truncate text-xs">{item.url}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+            {menuPage !== 'menu' && menuPage !== 'bookmarks' && (
               <p className="text-text-secondary p-4 text-sm" role="status">
                 {localize('com_ui_browser_menu_not_available')}
               </p>

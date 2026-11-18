@@ -23,6 +23,7 @@ function renderPanel(
       <BrowserViewerPanel
         conversationId="conversation-1"
         browserRunId={browserRunId}
+        userId="test-user"
         createdAt={createdAt}
         onClose={jest.fn()}
         onStartBrowser={onStartBrowser}
@@ -34,6 +35,7 @@ function renderPanel(
 
 describe('BrowserViewerPanel', () => {
   beforeEach(() => {
+    localStorage.clear();
     jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({ viewerUrl });
     jest.spyOn(dataService, 'exchangeBrowserViewer').mockResolvedValue({
       viewerToken: 'a'.repeat(43),
@@ -41,6 +43,71 @@ describe('BrowserViewerPanel', () => {
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       accessMode: 'read_only',
     });
+  });
+
+  it('saves the actual page reported by the viewer for the signed-in user', async () => {
+    renderPanel(null, undefined, undefined, 'browser-run-1');
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.load(frame);
+    await waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'leaf-browser-viewer:connect' }),
+        new URL(viewerUrl).origin,
+      ),
+    );
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:connected',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          },
+        }),
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_bookmark_add' }));
+    const request = postMessage.mock.calls.find(
+      ([message]) => message.type === 'leaf-browser-viewer:page-info',
+    )?.[0];
+    expect(request).toBeDefined();
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://untrusted.example',
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:page-info-result',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+            requestId: request.requestId,
+            url: 'https://example.com/wrong',
+            title: 'Wrong',
+          },
+        }),
+      ),
+    );
+    expect(localStorage.getItem('leaf-browser-bookmarks:test-user')).toBeNull();
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:page-info-result',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+            requestId: request.requestId,
+            url: 'https://example.com/page',
+            title: 'Current page',
+          },
+        }),
+      ),
+    );
+    expect(JSON.parse(localStorage.getItem('leaf-browser-bookmarks:test-user')!)).toEqual([
+      { url: 'https://example.com/page', title: 'Current page' },
+    ]);
+    expect(screen.getByText('com_ui_browser_bookmark_saved')).toBeInTheDocument();
   });
 
   afterEach(() => {
