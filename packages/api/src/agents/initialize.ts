@@ -3278,10 +3278,7 @@ export async function initializeAgent(
       .map((toolDefinition) => toolDefinition.name),
   );
 
-  appendAdditionalInstructions(
-    agent,
-    browserOperationInstructions((toolDefinitions ?? []).map((tool) => tool.name)),
-  );
+  appendAdditionalInstructions(agent, browserOperationInstructions(toolDefinitions ?? []));
 
   const initializedAgent: InitializedAgent = {
     ...agent,

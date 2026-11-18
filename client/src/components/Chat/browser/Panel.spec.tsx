@@ -83,10 +83,27 @@ describe('BrowserViewerPanel', () => {
     const onEnd = jest.fn().mockRejectedValue(new Error('cleanup failed'));
     renderPanel(null, undefined, undefined, 'browser-run-1', onClose, onEnd);
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    expect(onEnd).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
     await screen.findByText('com_ui_browser_viewer_end_error');
     expect(onEnd).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByTestId('browser-viewer-frame')).toBeInTheDocument();
+  });
+
+  it('requires confirmation for Close and never for Hide', async () => {
+    const onClose = jest.fn();
+    const onEnd = jest.fn().mockResolvedValue(undefined);
+    renderPanel(null, undefined, undefined, 'browser-run-1', onClose, onEnd);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_hide' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onEnd).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    expect(onEnd).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
+    expect(onEnd).not.toHaveBeenCalled();
   });
 
   it('saves the actual page reported by the viewer for the signed-in user', async () => {

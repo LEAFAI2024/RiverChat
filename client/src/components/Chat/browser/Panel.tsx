@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button } from '@librechat/client';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
@@ -15,6 +14,17 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import {
+  Button,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogCancel,
+  AlertDialogAction,
+} from '@librechat/client';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import { useLocalize } from '~/hooks';
 
@@ -127,6 +137,8 @@ export function BrowserViewerPanel({
   const [streamDisconnected, setStreamDisconnected] = useState(false);
   const [ending, setEnding] = useState(false);
   const [endError, setEndError] = useState(false);
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [endedNoticeOpen, setEndedNoticeOpen] = useState(false);
   const [menuPage, setMenuPage] = useState<MenuPage | null>(null);
   const [bookmarks, setBookmarks] = useState<SavedBookmark[]>([]);
   const [bookmarkStatus, setBookmarkStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
@@ -242,6 +254,7 @@ export function BrowserViewerPanel({
       setControlStatus('waiting');
       setStreamDisconnected(true);
       setStatus(nextStatus);
+      if (nextStatus === 'ended') setEndedNoticeOpen(true);
     };
     const connect = () => {
       if (finished) return;
@@ -824,39 +837,82 @@ export function BrowserViewerPanel({
                 : 'com_ui_browser_viewer_takeover',
             )}
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onClose}
-            className="min-h-11 justify-self-end"
-          >
-            {localize('com_ui_hide')}
-          </Button>
-        </div>
-        {onEndSession && (
-          <button
-            type="button"
-            disabled={ending}
-            className="text-text-secondary hover:text-status-error-strong self-end rounded px-2 py-1 text-xs disabled:cursor-wait"
-            onClick={async () => {
-              if (ending) return;
-              setEnding(true);
-              setEndError(false);
-              try {
-                await onEndSession();
-              } catch {
-                setEndError(true);
-              } finally {
-                setEnding(false);
-              }
-            }}
-          >
-            {localize(
-              ending ? 'com_ui_browser_viewer_ending_session' : 'com_ui_browser_viewer_end_session',
+          <div className="flex items-center gap-2 justify-self-end">
+            {onEndSession && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={ending}
+                className="min-h-11"
+                onClick={() => setConfirmEnd(true)}
+              >
+                {localize(
+                  ending
+                    ? 'com_ui_browser_viewer_ending_session'
+                    : 'com_ui_browser_viewer_end_session',
+                )}
+              </Button>
             )}
-          </button>
-        )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onClose}
+              className="min-h-11 justify-self-end"
+            >
+              {localize('com_ui_hide')}
+            </Button>
+          </div>
+        </div>
+        <AlertDialog
+          open={confirmEnd || endedNoticeOpen}
+          onOpenChange={(open) => {
+            if (!open) {
+              setConfirmEnd(false);
+              setEndedNoticeOpen(false);
+            }
+          }}
+        >
+          <AlertDialogContent className="w-11/12 max-w-md">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {localize(
+                  confirmEnd ? 'com_ui_browser_close_confirm_title' : 'com_ui_browser_ended_title',
+                )}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {localize(
+                  confirmEnd
+                    ? 'com_ui_browser_close_confirm_description'
+                    : 'com_ui_browser_ended_description',
+                )}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{localize('com_ui_cancel')}</AlertDialogCancel>
+              {confirmEnd && (
+                <AlertDialogAction
+                  disabled={ending}
+                  onClick={async () => {
+                    if (ending || !onEndSession) return;
+                    setEnding(true);
+                    setEndError(false);
+                    try {
+                      await onEndSession();
+                    } catch {
+                      setEndError(true);
+                    } finally {
+                      setEnding(false);
+                    }
+                  }}
+                >
+                  {localize('com_ui_yes')}
+                </AlertDialogAction>
+              )}
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
         {endError && (
           <p role="alert" className="text-status-error text-xs">
             {localize('com_ui_browser_viewer_end_error')}
