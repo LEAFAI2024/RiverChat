@@ -1,3 +1,6 @@
+import { ContentTypes } from 'librechat-data-provider';
+import type { TMessage } from 'librechat-data-provider';
+
 export type OfficeSelectionTarget =
   | { kind: 'word' | 'presentation'; selectedText: string; captureRevision: number }
   | {
@@ -27,6 +30,17 @@ export type ReadOfficeSelection = () => Promise<{
 } | null>;
 export const MAX_OFFICE_APPLY_CHARS = 100_000;
 const MAX_SPREADSHEET_CELLS = 1000;
+
+export function getSavedMessageText(message: TMessage): string {
+  if (typeof message.text === 'string' && message.text.length > 0) return message.text;
+  return (message.content ?? [])
+    .flatMap((part) => {
+      if (part == null || part.type !== ContentTypes.TEXT) return [];
+      if (typeof part.text === 'string') return [part.text];
+      return typeof part.text?.value === 'string' ? [part.text.value] : [];
+    })
+    .join('');
+}
 
 export function buildOfficeRequestPrompt(
   prompt: string,

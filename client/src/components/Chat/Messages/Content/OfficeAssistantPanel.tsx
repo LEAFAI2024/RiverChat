@@ -11,7 +11,6 @@ import { Button } from '@librechat/client';
 import { ChevronDown, ChevronLeft, MessageCircle, Send } from 'lucide-react';
 import {
   Constants,
-  ContentTypes,
   OnlyOfficeForceSaveNoChangesError,
 } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
@@ -22,6 +21,7 @@ import {
   buildOfficeRequestPrompt,
   canApplyOfficeResponse,
   canApplyOfficeText,
+  getSavedMessageText,
   parseSpreadsheetResponse,
 } from './officeAssistant';
 import { OfficeFilexSaveUnconfirmedError } from './officeFilexSave';
@@ -136,17 +136,6 @@ function formatOfficeTimestamp(createdAt?: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(
     date,
   );
-}
-
-function getSavedMessageText(message: TMessage): string {
-  if (typeof message.text === 'string' && message.text.length > 0) return message.text;
-  return (message.content ?? [])
-    .flatMap((part) => {
-      if (part.type !== ContentTypes.TEXT) return [];
-      if (typeof part.text === 'string') return [part.text];
-      return typeof part.text?.value === 'string' ? [part.text.value] : [];
-    })
-    .join('');
 }
 
 interface OfficeAssistantPanelProps {
