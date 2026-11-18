@@ -10,6 +10,7 @@ import {
 } from 'librechat-data-provider';
 import type { CreateOnlyOfficeSessionInput } from 'librechat-data-provider';
 import type { OfficeApplyCommand, OfficeSelectionTarget } from './officeAssistant';
+import type { ReadOfficeSelection } from './officeAssistant';
 import {
   useFileDownload,
   useCreateOnlyOfficeSession,
@@ -43,6 +44,7 @@ interface OnlyOfficeEditorProps {
   mode: 'view' | 'edit';
   onOfficeContextChange?: (context: string) => void;
   onOfficeTargetChange?: (target: OfficeSelectionTarget | null) => void;
+  onReadSelectionReady?: (reader: ReadOfficeSelection | null) => void;
   onSaveHandlerReady?: (
     handler: (() => Promise<{ path: string; acknowledge: () => Promise<void> } | void>) | null,
   ) => void;
@@ -161,6 +163,7 @@ export default function OnlyOfficeEditor({
   fileName,
   mode,
   onOfficeContextChange,
+  onReadSelectionReady,
   onOfficeTargetChange,
   onSaveHandlerReady,
   onFilexSaveControlReady,
@@ -309,6 +312,10 @@ export default function OnlyOfficeEditor({
     // The plugin is served by RiverChat, inside the cross-origin Docs editor.
     const pluginOrigin = window.location.origin;
     const pendingApply = pendingApplyRef.current;
+    let capture: {
+      id: string;
+      finish: (value: Awaited<ReturnType<ReadOfficeSelection>>) => void;
+    } | null = null;
 
     const onOfficeSelection = (event: MessageEvent) => {
       const data = event.data as Record<string, unknown> | null;
@@ -334,15 +341,25 @@ export default function OnlyOfficeEditor({
         data.conversationId === conversationId &&
         event.ports.length === 1
       ) {
-        if (mode !== 'edit') {
-          event.ports[0].close();
-          return;
-        }
+        capture?.finish(null);
         officePortRef.current?.close();
         const port = event.ports[0];
         officePortRef.current = port;
         port.onmessage = (portEvent: MessageEvent) => {
           const result = portEvent.data as Record<string, unknown> | null;
+          if (capture && result?.type === 'capture-result' && result.requestId === capture.id) {
+            const { context, kind, selection } = result;
+            capture.finish(
+              typeof context === 'string' &&
+                context.length > 0 &&
+                context.length <= MAX_OFFICE_CONTEXT_CHARS &&
+                selection &&
+                typeof selection === 'object'
+                ? { context, target: parseOfficeTarget(kind, selection as Record<string, unknown>) }
+                : null,
+            );
+            return;
+          }
           if (
             result?.type !== 'apply-result' ||
             typeof result.requestId !== 'string' ||
@@ -359,6 +376,24 @@ export default function OnlyOfficeEditor({
           resolve(result.accepted);
         };
         port.start();
+        onReadSelectionReady?.(
+          () =>
+            new Promise((resolve) => {
+              capture?.finish(null);
+              const id = crypto.randomUUID();
+              const timer = window.setTimeout(() => capture?.finish(null), 3000);
+              capture = {
+                id,
+                finish: (value) => {
+                  window.clearTimeout(timer);
+                  capture = null;
+                  resolve(value);
+                },
+              };
+              port.postMessage({ type: 'capture', requestId: id });
+            }),
+        );
+        if (mode !== 'edit') return;
         onApplyHandlerReady?.(
           (command) =>
             new Promise((resolve) => {
@@ -429,6 +464,8 @@ export default function OnlyOfficeEditor({
       window.removeEventListener('message', onOfficeSelection);
       officePortRef.current?.close();
       officePortRef.current = null;
+      capture?.finish(null);
+      onReadSelectionReady?.(null);
       pendingApply.forEach((resolve) => resolve(false));
       pendingApply.clear();
       onApplyHandlerReady?.(null);
@@ -442,6 +479,7 @@ export default function OnlyOfficeEditor({
     onApplyHandlerReady,
     onOfficeContextChange,
     onOfficeTargetChange,
+    onReadSelectionReady,
   ]);
 
   useEffect(() => {

@@ -1,4 +1,5 @@
 import React from 'react';
+import { ContentTypes } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import {
@@ -1141,6 +1142,43 @@ it('restores Office chat history with a link to the original document', () => {
     'href',
     savedDocumentUrl,
   );
+});
+
+it('restores saved Office replies when message text is stored in content parts', () => {
+  const documentUrl = `${window.location.origin}/office-preview?path=Checklist.docx`;
+  render(
+    <OfficeAssistantPanel
+      conversationId="conversation-content-history"
+      fileName="Checklist.docx"
+      historyMessages={[
+        {
+          messageId: 'office-request-content__0',
+          isCreatedByUser: true,
+          content: [
+            {
+              type: ContentTypes.TEXT,
+              text: `Explain this document\n\n[File: Checklist.docx]\n\n📄 [Checklist.docx](${documentUrl})`,
+            },
+          ],
+        } as TMessage,
+        {
+          messageId: 'office-reply-content',
+          parentMessageId: 'office-request-content__0',
+          isCreatedByUser: false,
+          content: [{ type: ContentTypes.TEXT, text: 'The saved answer remains visible.' }],
+          createdAt: '2026-11-18T07:15:00.000Z',
+        } as TMessage,
+      ]}
+      context=""
+      connected
+      target={null}
+      applyReady={false}
+      onApply={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText('Explain this document')).toBeInTheDocument();
+  expect(screen.getByText('The saved answer remains visible.')).toBeInTheDocument();
 });
 
 it('keeps Office chat history beyond twelve messages visible', () => {

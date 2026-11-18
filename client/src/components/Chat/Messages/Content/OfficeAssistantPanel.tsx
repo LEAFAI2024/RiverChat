@@ -1,10 +1,15 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
 import { ChevronDown, ChevronLeft, MessageCircle, Send } from 'lucide-react';
-import { Constants, OnlyOfficeForceSaveNoChangesError } from 'librechat-data-provider';
+import {
+  Constants,
+  ContentTypes,
+  OnlyOfficeForceSaveNoChangesError,
+} from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { OfficeApplyCommand, OfficeSelectionTarget } from './officeAssistant';
 import type { OfficeChatRequest } from '~/hooks/Chat/OfficeChatHost';
+import type { ReadOfficeSelection } from './officeAssistant';
 import {
   buildOfficeRequestPrompt,
   canApplyOfficeResponse,
@@ -98,12 +103,24 @@ function formatOfficeTimestamp(createdAt?: string) {
   );
 }
 
+function getSavedMessageText(message: TMessage): string {
+  if (typeof message.text === 'string' && message.text.length > 0) return message.text;
+  return (message.content ?? [])
+    .flatMap((part) => {
+      if (part.type !== ContentTypes.TEXT) return [];
+      if (typeof part.text === 'string') return [part.text];
+      return typeof part.text?.value === 'string' ? [part.text.value] : [];
+    })
+    .join('');
+}
+
 interface OfficeAssistantPanelProps {
   conversationId: string;
   fileName: string;
   historyMessages?: TMessage[];
   agentAvatarUrl?: string | null;
   context: string;
+  readSelection?: ReadOfficeSelection;
   connected: boolean;
   target: OfficeSelectionTarget | null;
   applyReady: boolean;
@@ -128,6 +145,7 @@ export default function OfficeAssistantPanel({
   historyMessages = [],
   agentAvatarUrl,
   context,
+  readSelection,
   connected,
   target,
   applyReady,
@@ -166,11 +184,12 @@ export default function OfficeAssistantPanel({
         messageId.startsWith(`${localId}${Constants.COMMON_DIVIDER}`),
       );
     const savedRequests: SavedOfficeRequest[] = historyMessages.flatMap((message) => {
-      if (message.isCreatedByUser !== true || !message.messageId || !message.text) return [];
-      const documentLink = message.text.split('\n').map(parseOfficeDocumentLink).find(Boolean);
-      if (!documentLink || !message.text.includes('[File:')) return [];
-      const fileMarker = message.text.indexOf('\n\n[File:');
-      const prompt = (fileMarker < 0 ? message.text : message.text.slice(0, fileMarker)).trim();
+      const text = getSavedMessageText(message);
+      if (message.isCreatedByUser !== true || !message.messageId || !text) return [];
+      const documentLink = text.split('\n').map(parseOfficeDocumentLink).find(Boolean);
+      if (!documentLink || !text.includes('[File:')) return [];
+      const fileMarker = text.indexOf('\n\n[File:');
+      const prompt = (fileMarker < 0 ? text : text.slice(0, fileMarker)).trim();
       const requestId = message.messageId.split(Constants.COMMON_DIVIDER)[0];
       return [
         {
@@ -190,6 +209,7 @@ export default function OfficeAssistantPanel({
     const savedMessages: OfficeMessage[] = [];
     for (const message of historyMessages) {
       if (!message.messageId) continue;
+      const text = getSavedMessageText(message);
       if (message.isCreatedByUser === true) {
         if (localIdsInclude(message.messageId)) continue;
         const request = savedRequests.find((item) => item.id === message.messageId);
@@ -202,14 +222,14 @@ export default function OfficeAssistantPanel({
         !message.parentMessageId ||
         (!officeRequestIds.has(message.parentMessageId) &&
           !officeRequestIds.has(message.parentMessageId.split(Constants.COMMON_DIVIDER)[0])) ||
-        !message.text
+        !text
       ) {
         continue;
       }
       savedMessages.push({
         id: message.messageId,
         role: 'assistant',
-        text: message.text,
+        text,
         createdAt: message.createdAt,
       });
     }
@@ -352,22 +372,42 @@ export default function OfficeAssistantPanel({
     };
   }, [conversationId, onHostEventReady, usesHost]);
 
+  const readingSelection = useRef(false);
   const send = useCallback(
-    (retry?: { prompt: string; target: OfficeSelectionTarget | null; context: string }) => {
+    async (retry?: { prompt: string; target: OfficeSelectionTarget | null; context: string }) => {
       const prompt = retry?.prompt.trim() ?? draft.trim();
-      const requestTarget = retry ? retry.target : target;
-      const requestContext = (retry?.context ?? context).slice(0, MAX_OFFICE_CONTEXT_CHARS);
       const channel = channelRef.current;
       if (
         !connected ||
         !prompt ||
         (!channel && !submitOfficeRef.current) ||
         pendingRef.current !== null ||
+        readingSelection.current ||
         expectedReplyParentRef.current !== null ||
         status === 'sending' ||
         status === 'waiting'
       )
         return;
+      let selection = retry ?? { target, context };
+      if (!retry && readSelection) {
+        readingSelection.current = true;
+        setStatus('sending');
+        try {
+          const fresh = await readSelection();
+          if (!fresh) {
+            setStatus('send-error');
+            return;
+          }
+          selection = fresh;
+        } catch {
+          setStatus('send-error');
+          return;
+        } finally {
+          readingSelection.current = false;
+        }
+      }
+      const requestTarget = selection.target;
+      const requestContext = selection.context.slice(0, MAX_OFFICE_CONTEXT_CHARS);
       if (replyTimerRef.current !== null) window.clearTimeout(replyTimerRef.current);
       replyTimerRef.current = null;
       expectedReplyParentRef.current = null;
@@ -419,7 +459,7 @@ export default function OfficeAssistantPanel({
         },
       ]);
     },
-    [connected, context, conversationId, draft, fileName, status, target],
+    [connected, context, conversationId, draft, fileName, readSelection, status, target],
   );
 
   const requestSpreadsheetTsv = useCallback(
