@@ -78,6 +78,16 @@ describe('resolveFilexOpenUrl', () => {
     );
   });
 
+  it('accepts verified folder links, including the assigned root', () => {
+    const folderUrl =
+      '/files/open?projectId=764&resourceId=hillcrest%3A2&path=Reports&fileName=Reports&kind=folder';
+    const rootUrl =
+      '/files/open?projectId=764&resourceId=hillcrest%3A2&path=&fileName=Hillcrest&kind=folder';
+
+    expect(resolveFilexOpenUrl(folderUrl)).toBe(folderUrl);
+    expect(resolveFilexOpenUrl(rootUrl)).toBe(rootUrl);
+  });
+
   it.each([
     'https://attacker.example/files/open?projectId=764&resourceId=r1&path=a.txt&fileName=a.txt',
     '//attacker.example/files/open?projectId=764&resourceId=r1&path=a.txt&fileName=a.txt',
@@ -87,6 +97,9 @@ describe('resolveFilexOpenUrl', () => {
     '/files/open?projectId=764&resourceId=bad&path=a.txt&fileName=a.txt',
     '/files/open?projectId=764&resourceId=r1%3A1&path=reports%2Fa.txt&fileName=other.txt',
     '/files/open?projectId=764&resourceId=r1%3A1&path=a.txt&fileName=a.txt&token=secret',
+    '/files/open?projectId=764&resourceId=r1%3A1&path=a.txt&fileName=a.txt&kind=file',
+    '/files/open?projectId=764&resourceId=r1%3A1&path=&fileName=Documents',
+    '/files/open?projectId=764&resourceId=r1%3A1&path=Reports&fileName=Reports&kind=folder&kind=folder',
     `/files/open?projectId=764&resourceId=r1%3A1&path=${'a'.repeat(1025)}&fileName=${'a'.repeat(1025)}`,
     '/other/open?projectId=764&resourceId=r1%3A1&path=a.txt&fileName=a.txt',
   ])('rejects invalid or non-local targets: %s', (target) => {
