@@ -300,6 +300,32 @@ describe('BrowserViewerPanel', () => {
     expect(screen.queryByTestId('browser-viewer-frame')).not.toBeInTheDocument();
   });
 
+  it('navigates to the latest submitted address after an in-flight navigation settles', async () => {
+    let complete!: (opened: boolean) => void;
+    const first = new Promise<boolean>((resolve) => {
+      complete = resolve;
+    });
+    const onStartBrowser = jest.fn().mockReturnValueOnce(first).mockResolvedValue(true);
+    renderPanel(null, onStartBrowser, undefined, 'browser-run-1');
+    const address = await screen.findByTestId('browser-viewer-start-url');
+    for (const url of [
+      'https://example.com/',
+      'https://example.org/',
+      'https://en.wikipedia.org/wiki/Tea',
+    ]) {
+      fireEvent.change(address, { target: { value: url } });
+      fireEvent.submit(address.closest('form')!);
+    }
+    expect(onStartBrowser).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      complete(true);
+      await first;
+    });
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledTimes(2));
+    expect(onStartBrowser).toHaveBeenLastCalledWith('https://en.wikipedia.org/wiki/Tea');
+    expect(onStartBrowser).not.toHaveBeenCalledWith('https://example.org/');
+  });
+
   it('keeps the viewer mounted when opening and navigating the browser menu', async () => {
     renderPanel(null, undefined, undefined, 'browser-run-1');
     const viewer = await screen.findByTestId('browser-viewer-frame');

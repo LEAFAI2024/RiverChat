@@ -126,6 +126,8 @@ export function BrowserViewerPanel({
   const [formError, setFormError] = useState('');
   const [retry, setRetry] = useState(0);
   const starting = useRef(false);
+  const [startInFlight, setStartInFlight] = useState(false);
+  const [queuedUrl, setQueuedUrl] = useState<string>();
   const autoStarted = useRef(false);
   const startRef = useRef(onStartBrowser);
   startRef.current = onStartBrowser;
@@ -472,6 +474,7 @@ export function BrowserViewerPanel({
     if (status !== 'idle' || autoStarted.current || browserRunId || createdAt != null) return;
     autoStarted.current = true;
     starting.current = true;
+    setStartInFlight(true);
     setUrl('https://duckduckgo.com/');
     setStatus('loading');
     void Promise.resolve(startRef.current('https://duckduckgo.com/'))
@@ -481,12 +484,31 @@ export function BrowserViewerPanel({
       .catch(() => setStatus('error'))
       .finally(() => {
         starting.current = false;
+        setStartInFlight(false);
       });
   }, [status, browserRunId, createdAt]);
 
+  useEffect(() => {
+    if (!queuedUrl || startInFlight || !browserRunId) return;
+    const target = queuedUrl;
+    setQueuedUrl(undefined);
+    starting.current = true;
+    setStartInFlight(true);
+    void Promise.resolve()
+      .then(() => startRef.current(target))
+      .then((opened) => {
+        if (opened) setUrl(target);
+        else setFormError(localize('com_ui_browser_viewer_error'));
+      })
+      .catch(() => setFormError(localize('com_ui_browser_viewer_error')))
+      .finally(() => {
+        starting.current = false;
+        setStartInFlight(false);
+      });
+  }, [queuedUrl, startInFlight, browserRunId, localize]);
+
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (starting.current) return;
     setFormError('');
     let target: string;
     try {
@@ -495,7 +517,12 @@ export function BrowserViewerPanel({
       setFormError(localize('com_ui_browser_viewer_invalid_url'));
       return;
     }
+    if (starting.current) {
+      setQueuedUrl(target);
+      return;
+    }
     starting.current = true;
+    setStartInFlight(true);
     try {
       const opened = await (status === 'ended'
         ? onStartBrowser(target, true)
@@ -506,8 +533,11 @@ export function BrowserViewerPanel({
       }
       setUrl(target);
       if (!browserRunId && createdAt == null) setStatus('loading');
+    } catch {
+      setFormError(localize('com_ui_browser_viewer_error'));
     } finally {
       starting.current = false;
+      setStartInFlight(false);
     }
   };
 
