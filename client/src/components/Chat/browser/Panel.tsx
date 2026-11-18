@@ -641,7 +641,7 @@ export function BrowserViewerPanel({
         )}
         {status !== 'connected' && (
           <div
-            className={`${hasViewerFrame ? 'bg-black/60 text-white' : 'bg-surface-primary/95 text-text-secondary'} absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm`}
+            className={`border-border-light bg-surface-primary text-text-primary absolute top-1/2 left-1/2 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 rounded-xl border px-5 py-4 text-center text-sm shadow-lg ${hasViewerFrame ? 'z-10' : ''}`}
             role={status === 'error' ? 'alert' : 'status'}
           >
             <p>{statusCopy}</p>

@@ -146,7 +146,8 @@ describe('BrowserViewerPanel', () => {
       ),
     );
     expect(screen.getByTestId('browser-viewer-frame')).toBe(frame);
-    expect(screen.getByRole('alert')).toHaveClass('bg-black/60');
+    expect(screen.getByRole('alert')).toHaveClass('left-1/2', 'top-1/2');
+    expect(screen.getByRole('alert')).not.toHaveClass('inset-0');
   });
 
   afterEach(() => {
