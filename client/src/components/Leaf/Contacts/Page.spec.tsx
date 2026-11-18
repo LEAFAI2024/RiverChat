@@ -267,7 +267,8 @@ function mount({
       </I18nextProvider>
     </AuthContext.Provider>,
   );
-  if (area === 'riverchat') fireEvent.click(screen.getByRole('button', { name: 'RiverChat' }));
+  if (area === 'riverchat')
+    fireEvent.click(screen.getByRole('button', { name: 'LEAF AI Assistant' }));
   if (source === 'whatsapp')
     fireEvent.click(
       screen.getByRole('button', {

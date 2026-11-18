@@ -36,6 +36,7 @@ jest.mock('~/data-provider/Leaf/session', () => ({
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
 jest.mock('~/data-provider', () => ({
   useGetEndpointsQuery: (...args: unknown[]) => mockUseGetEndpointsQuery(...args),
+  useGetMessagesByConvoId: () => ({ data: [] }),
 }));
 jest.mock('~/hooks/Agents/useAgentsMap', () => ({
   __esModule: true,
