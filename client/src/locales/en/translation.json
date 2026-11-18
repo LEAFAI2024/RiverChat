@@ -2824,6 +2824,7 @@
   "com_ui_onlyoffice_assistant_input": "Message about this document",
   "com_ui_onlyoffice_assistant_placeholder": "Ask about this document…",
   "com_ui_onlyoffice_assistant_apply": "Apply to document",
+  "com_ui_onlyoffice_assistant_open_editor_to_apply": "Open editor to apply",
   "com_ui_onlyoffice_assistant_applying": "Applying…",
   "com_ui_onlyoffice_assistant_apply_failed": "The document selection changed or the editor could not apply this response. Select the target again and retry.",
   "com_ui_onlyoffice_assistant_spreadsheet_format": "This reply does not match the selected cells. Ask the assistant to return one tab-separated row for each selected row.",

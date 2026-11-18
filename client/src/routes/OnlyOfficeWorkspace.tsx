@@ -451,6 +451,7 @@ function OnlyOfficeWorkspaceContent() {
                 connected={view.status === 'ready'}
                 target={officeTarget}
                 applyReady={Boolean(applyHandler)}
+                onOpenEditor={mode === 'view' ? () => setMode('edit') : undefined}
                 onApply={async (command) => (applyHandler ? applyHandler(command) : false)}
                 onSave={saveHandler}
                 onDocumentSaved={persistSavedDocument}
@@ -477,6 +478,7 @@ function OnlyOfficeWorkspaceContent() {
             }
             target={officeTarget}
             applyReady={Boolean(applyHandler)}
+            onOpenEditor={mode === 'view' ? () => setMode('edit') : undefined}
             onApply={async (command) => (applyHandler ? applyHandler(command) : false)}
             onSave={saveHandler}
             onDocumentSaved={persistSavedDocument}

@@ -893,6 +893,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
       target,
       text: 'Replacement',
     });
+    await Promise.resolve();
     instance.fireEditorEvent('onExternalMouseUp');
     if (!finishRead) throw new Error('Expected editor selection read');
     finishRead('Selected text');

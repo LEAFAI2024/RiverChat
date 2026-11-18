@@ -151,70 +151,55 @@
         sendApplyResult(command.requestId, false, 'SELECTION_REQUIRED');
         return Promise.resolve();
       }
-      window.Asc.plugin.executeMethod(
-        'GetSelectedText',
-        [
-          {
-            Numbering: false,
-            Math: false,
-            TableCellSeparator: '\n',
-            TableRowSeparator: '\n',
-            ParaSeparator: '\n',
-            TabSymbol: '\t',
-            NewLineSeparator: '\n',
+      return completeSelectedText().then(function (currentText) {
+        if (target.captureRevision !== captureRevision) {
+          sendApplyResult(command.requestId, false, 'SELECTION_REVISION_CHANGED');
+          return;
+        }
+        if (currentText !== target.selectedText) {
+          sendApplyResult(command.requestId, false, 'SELECTION_CHANGED');
+          return;
+        }
+        if (editorType === 'word') {
+          window.Asc.plugin.executeMethod('PasteText', [command.text], function (result) {
+            sendApplyResult(
+              command.requestId,
+              result === true,
+              result === true ? 'APPLIED' : 'EDITOR_WRITE_FAILED',
+            );
+          });
+          return;
+        }
+        window.Asc.scope.leafOfficeEditorType = editorType;
+        queueCommand(
+          function () {
+            if (Asc.scope.leafOfficeEditorType === 'slide') {
+              Api.GetPresentation().CreateNewHistoryPoint();
+              return true;
+            }
+            return Api.GetDocument().CreateNewHistoryPoint();
           },
-        ],
-        function (currentText) {
-          if (target.captureRevision !== captureRevision) {
-            sendApplyResult(command.requestId, false, 'SELECTION_REVISION_CHANGED');
-            return;
-          }
-          if (currentText !== target.selectedText) {
-            sendApplyResult(command.requestId, false, 'SELECTION_CHANGED');
-            return;
-          }
-          if (editorType === 'word') {
+          false,
+          true,
+          function (checkpointCreated) {
+            if (target.captureRevision !== captureRevision) {
+              sendApplyResult(command.requestId, false, 'SELECTION_REVISION_CHANGED');
+              return;
+            }
+            if (checkpointCreated !== true) {
+              sendApplyResult(command.requestId, false, 'HISTORY_CHECKPOINT_FAILED');
+              return;
+            }
             window.Asc.plugin.executeMethod('PasteText', [command.text], function (result) {
-              sendApplyResult(
-                command.requestId,
-                result === true,
-                result === true ? 'APPLIED' : 'EDITOR_WRITE_FAILED',
-              );
+              if (result !== true) {
+                sendApplyResult(command.requestId, false, 'EDITOR_WRITE_FAILED');
+                return;
+              }
+              sendApplyResult(command.requestId, true, 'APPLIED');
             });
-            return;
-          }
-          window.Asc.scope.leafOfficeEditorType = editorType;
-          queueCommand(
-            function () {
-              if (Asc.scope.leafOfficeEditorType === 'slide') {
-                Api.GetPresentation().CreateNewHistoryPoint();
-                return true;
-              }
-              return Api.GetDocument().CreateNewHistoryPoint();
-            },
-            false,
-            true,
-            function (checkpointCreated) {
-              if (target.captureRevision !== captureRevision) {
-                sendApplyResult(command.requestId, false, 'SELECTION_REVISION_CHANGED');
-                return;
-              }
-              if (checkpointCreated !== true) {
-                sendApplyResult(command.requestId, false, 'HISTORY_CHECKPOINT_FAILED');
-                return;
-              }
-              window.Asc.plugin.executeMethod('PasteText', [command.text], function (result) {
-                if (result !== true) {
-                  sendApplyResult(command.requestId, false, 'EDITOR_WRITE_FAILED');
-                  return;
-                }
-                sendApplyResult(command.requestId, true, 'APPLIED');
-              });
-            },
-          );
-        },
-      );
-      return Promise.resolve();
+          },
+        );
+      });
     }
 
     if (editorType !== 'cell') {
