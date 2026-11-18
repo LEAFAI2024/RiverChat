@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { createNotebookModels, logger } from '@librechat/data-schemas';
+import { createNotebookModels, logger, runAsSystem } from '@librechat/data-schemas';
 import { calculateMaxToolResultChars, initializeModel, Providers } from '@librechat/agents';
 import {
   Tools,
@@ -29,8 +29,13 @@ import type {
   TUser,
   TurnFileConsumers,
 } from 'librechat-data-provider';
+import type {
+  AppConfig,
+  CalendarMethods,
+  IMongoFile,
+  FileOwnerScope,
+} from '@librechat/data-schemas';
 import type { GenericTool, LCToolRegistry, ToolMap, LCTool } from '@librechat/agents';
-import type { AppConfig, IMongoFile, FileOwnerScope } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, Response as ServerResponse } from 'express';
 import type { ClientOptions } from '@librechat/agents';
@@ -131,6 +136,10 @@ import {
   createTencentMemoryTools,
   tencentMemoryInstructions,
 } from '../memory/tencent/tools';
+import {
+  createCalendarAppointmentPort,
+  createCalendarAppointmentTool,
+} from '../leaf/calendar/assistant-tools';
 import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
@@ -1104,6 +1113,7 @@ export interface InitializeAgentParams {
  * getConvoFiles not yet in data-schemas but included here for consistency
  */
 export interface InitializeAgentDbMethods extends EndpointDbMethods {
+  createCalendarEvent?: CalendarMethods['createCalendarEvent'];
   /**
    * Names of every MCP server the user can reach (operator config + user DB).
    * Consulted by the legacy-key heal ONLY when a configured name needs
@@ -2583,6 +2593,28 @@ export async function initializeAgent(
             maxToolResultCharsResolved,
           )
         : [];
+    if (
+      req.user?.id &&
+      res &&
+      typeof db.createCalendarEvent === 'function' &&
+      res.locals.leafCalendarAppointmentEnabled === true
+    ) {
+      const authorizeCalendar = getLeafFeatureAuthorizer(res);
+      const calendarMethods = { createCalendarEvent: db.createCalendarEvent };
+      const calendarTool = createCalendarAppointmentTool(
+        createCalendarAppointmentPort(
+          calendarMethods,
+          { userId: req.user.id, tenantId: resolveNativeOwnerTenantId(user) },
+          authorizeCalendar,
+          runAsSystem,
+        ),
+      );
+      workTools.push(calendarTool);
+      appendAdditionalInstructions(
+        agent,
+        'When the user asks to add or schedule an appointment in RiverChat Calendar, use leaf_calendar_set_appointment. Ask for missing date, start/end time, or timezone instead of guessing. This creates a personal calendar event; it does not create or update a Task or Work Order.',
+      );
+    }
     const messengerHubSendPort = res.locals?.leafMessengerHubSendPort as
       | HubAgentSendPort
       | undefined;

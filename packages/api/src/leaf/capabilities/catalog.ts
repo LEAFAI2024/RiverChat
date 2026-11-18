@@ -4,6 +4,7 @@ import { FoundationError } from '../foundation/types';
 export const workOrderQueryCapabilityId = 'rc.work.work-order.query';
 export const reportGenerationCapabilityId = 'rc.work.report.generate';
 export const whatsappMessageSendCapabilityId = 'rc.whatsapp.message.send';
+export const calendarAppointmentCapabilityId = 'rc.calendar.personal.create';
 
 export interface CapabilityResolutionContext {
   /** Server-owned fresh authorization for the channel's dispatch boundary. */

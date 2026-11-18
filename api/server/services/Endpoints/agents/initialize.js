@@ -991,6 +991,7 @@ const initializeClientWithProvider = async ({
       checkPermission,
       logViolation,
       db: {
+        createCalendarEvent: db.createCalendarEvent,
         getProjectFiles: db.getProjectFiles,
         getFiles: db.getFiles,
         getUserKey: db.getUserKey,

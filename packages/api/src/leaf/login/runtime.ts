@@ -88,6 +88,12 @@ import {
   prepareLeafRequestSession,
 } from './session';
 import {
+  calendarAppointmentCapabilityId,
+  reportGenerationCapabilityId,
+  workOrderQueryCapabilityId,
+  whatsappMessageSendCapabilityId,
+} from '../capabilities/catalog';
+import {
   createPrivateEmailAiProjectCheck,
   createPrivateEmailConversationGroupCheck,
   createPrivateEmailSelectedGroupCheck,
@@ -106,11 +112,6 @@ import {
   createPersonalContactAssistantPort,
   isInteractiveResumableAgentRequest,
 } from '../contacts/personal';
-import {
-  reportGenerationCapabilityId,
-  workOrderQueryCapabilityId,
-  whatsappMessageSendCapabilityId,
-} from '../capabilities/catalog';
 import {
   createRcConversationVerifier,
   isRcNativeStorageOwner,
@@ -156,6 +157,7 @@ import { createAuthorizedWhatsAppConversationLinkResolver } from '../whatsapp/co
 import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 import { createFilexCapabilityTools, requireFilexConversationGroup } from '../filex/runtime';
 import { createPrivateEmailStatusRouter, privateEmailStatusNoStore } from '../email/status';
+import { createCalendarAppointmentCapabilityResolver } from '../calendar/assistant-tools';
 import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
@@ -1946,12 +1948,26 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     // Install only on the primary, authenticated conversation request. Each
     // invocation renews identity and permission; the model never receives keys.
     const workToolsEnabled = options.env.LEAF_WORK_ASSISTANT_TOOLS === 'true';
+    let calendarCreateAllowed = false;
+    try {
+      await authorizeFeature(PermissionTypes.LEAF_CALENDAR, Permissions.CREATE);
+      calendarCreateAllowed = true;
+    } catch (error) {
+      if (!(error instanceof FoundationError) || error.code !== 'LEAF_FEATURE_DENIED') throw error;
+    }
+    res.locals.leafCalendarAppointmentEnabled = calendarCreateAllowed;
     const capabilityScope =
-      workToolsEnabled || res.locals.leafPrivateEmailMcpPort
+      workToolsEnabled || res.locals.leafPrivateEmailMcpPort || calendarCreateAllowed
         ? installRequestCapabilityScope(res.locals, getWorkSessionId)
         : undefined;
     const capabilityResolvers = capabilityScope?.resolvers ?? new Map<string, CapabilityResolver>();
     if (!capabilityScope) res.locals.leafCapabilityResolvers = capabilityResolvers;
+    if (calendarCreateAllowed) {
+      capabilityResolvers.set(
+        calendarAppointmentCapabilityId,
+        createCalendarAppointmentCapabilityResolver(getWorkSessionId, authorizeFeature),
+      );
+    }
     if (workToolsEnabled) {
       if (options.env.LEAF_ALL_MCP_TOOLS === 'true' && options.env.LEAF_WORK_MCP_URL) {
         const remoteClient = new LeafRemoteClient(
