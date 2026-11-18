@@ -18,7 +18,7 @@ import {
 } from './disclosure';
 import { useLocalize, useProgress, useExpandCollapse, useLazyCollapseBody } from '~/hooks';
 import { ToolIcon, getToolIconType, isError, hasRenderableOutput } from './ToolOutput';
-import { browserViewerConversationAtom } from '~/components/Chat/browser/state';
+import { browserViewerAutoOpenAtom } from '~/components/Chat/browser/state';
 import { cn, getToolDisplayLabel, logger, openInNewTab } from '~/utils';
 import { isToolCallPreparing, useToolPreparation } from './preparation';
 import NotebookSavedLink from '~/components/Leaf/NotebookSavedLink';
@@ -76,7 +76,7 @@ export default function ToolCall({
 }) {
   const localize = useLocalize();
   const { conversationId } = useParams();
-  const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
+  const setBrowserViewerConversation = useSetAtom(browserViewerAutoOpenAtom);
   const [oauthError, setOAuthError] = useState<string | null>(null);
   const [oauthBinding, setOAuthBinding] = useState<'pending' | 'bound' | 'failed'>('pending');
 
