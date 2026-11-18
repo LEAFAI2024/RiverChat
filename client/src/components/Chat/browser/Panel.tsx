@@ -1,8 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ArrowLeft, ArrowRight, House, RotateCw } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bookmark,
+  ChevronRight,
+  Clock,
+  House,
+  KeyRound,
+  RotateCw,
+  Settings,
+  X,
+} from 'lucide-react';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import { useLocalize } from '~/hooks';
 
@@ -14,6 +25,7 @@ type ViewerAccess = {
 };
 type PanelStatus = 'idle' | 'loading' | 'connecting' | 'connected' | 'error';
 type ControlStatus = 'waiting' | 'assistant' | 'working' | 'needs_user' | 'human' | 'requesting';
+type MenuPage = 'menu' | 'bookmarks' | 'history' | 'passwords' | 'settings';
 const statusCopyKeys: Record<PanelStatus, TranslationKeys> = {
   idle: 'com_ui_browser_viewer_idle',
   loading: 'com_ui_browser_viewer_loading',
@@ -101,6 +113,7 @@ export function BrowserViewerPanel({
   const pendingControl = useRef<'takeover' | 'return-control'>();
   const [controlError, setControlError] = useState(false);
   const [streamDisconnected, setStreamDisconnected] = useState(false);
+  const [menuPage, setMenuPage] = useState<MenuPage | null>(null);
   const config = useQuery({
     queryKey: [QueryKeys.browserViewer],
     queryFn: ({ signal }) => dataService.getBrowserViewerConfig(signal),
@@ -446,19 +459,15 @@ export function BrowserViewerPanel({
             data-testid="browser-viewer-start-url"
           />
         </form>
-        <details className="relative shrink-0">
-          <summary
-            className="text-text-primary cursor-pointer list-none rounded px-2 text-xl"
-            aria-label={localize('com_ui_browser_viewer_menu')}
-          >
-            {'⋯'}
-          </summary>
-          <div className="bg-surface-primary border-border-light absolute top-full right-0 z-10 min-w-28 rounded-md border p-1 shadow-lg">
-            <Button variant="ghost" size="sm" onClick={onClose}>
-              {localize('com_ui_browser_viewer_close')}
-            </Button>
-          </div>
-        </details>
+        <button
+          type="button"
+          className="text-text-primary shrink-0 rounded px-2 text-xl"
+          aria-label={localize('com_ui_browser_viewer_menu')}
+          aria-expanded={menuPage !== null}
+          onClick={() => setMenuPage((page) => (page === null ? 'menu' : null))}
+        >
+          {'⋯'}
+        </button>
       </header>
       {formError && (
         <p className="text-status-error px-4 py-1 text-sm" role="alert">
@@ -505,6 +514,74 @@ export function BrowserViewerPanel({
               </Button>
             )}
           </div>
+        )}
+        {menuPage !== null && (
+          <aside
+            className="bg-surface-primary border-border-light text-text-primary absolute inset-y-0 right-0 z-20 flex w-[min(100%,320px)] flex-col border-l shadow-lg"
+            aria-label={localize('com_ui_browser_viewer_menu')}
+          >
+            <div className="border-border-light flex h-12 shrink-0 items-center gap-2 border-b px-3">
+              {menuPage !== 'menu' && (
+                <button
+                  type="button"
+                  aria-label={localize('com_ui_browser_menu_back')}
+                  onClick={() => setMenuPage('menu')}
+                  className="rounded p-2"
+                >
+                  <ArrowLeft size={16} />
+                </button>
+              )}
+              <h3 className="min-w-0 flex-1 text-sm font-semibold">
+                {localize(
+                  menuPage === 'menu'
+                    ? 'com_ui_browser_viewer_menu'
+                    : `com_ui_browser_menu_${menuPage}`,
+                )}
+              </h3>
+              <button
+                type="button"
+                aria-label={localize('com_ui_browser_menu_dismiss')}
+                onClick={() => setMenuPage(null)}
+                className="rounded p-2"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            {menuPage === 'menu' ? (
+              <div className="flex flex-col gap-1 overflow-auto p-2">
+                {(
+                  [
+                    ['bookmarks', Bookmark],
+                    ['history', Clock],
+                    ['passwords', KeyRound],
+                    ['settings', Settings],
+                  ] as const
+                ).map(([page, Icon]) => (
+                  <button
+                    type="button"
+                    key={page}
+                    onClick={() => setMenuPage(page)}
+                    className="hover:bg-surface-hover flex items-center gap-3 rounded-md px-3 py-3 text-left text-sm"
+                  >
+                    <Icon size={17} />
+                    <span className="flex-1">{localize(`com_ui_browser_menu_${page}`)}</span>
+                    <ChevronRight size={16} />
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="hover:bg-surface-hover mt-2 rounded-md px-3 py-3 text-left text-sm"
+                >
+                  {localize('com_ui_browser_viewer_close')}
+                </button>
+              </div>
+            ) : (
+              <p className="text-text-secondary p-4 text-sm" role="status">
+                {localize('com_ui_browser_menu_not_available')}
+              </p>
+            )}
+          </aside>
         )}
       </div>
       <footer className="border-border-light bg-surface-primary flex shrink-0 flex-col items-center gap-1.5 border-t px-3 py-2">

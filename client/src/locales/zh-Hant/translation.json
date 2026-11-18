@@ -1,4 +1,11 @@
 {
+  "com_ui_browser_menu_back": "返回瀏覽器選單",
+  "com_ui_browser_menu_dismiss": "關閉選單",
+  "com_ui_browser_menu_bookmarks": "書籤",
+  "com_ui_browser_menu_history": "瀏覽紀錄",
+  "com_ui_browser_menu_passwords": "密碼管理",
+  "com_ui_browser_menu_settings": "設定",
+  "com_ui_browser_menu_not_available": "這項功能目前尚未開放。",
   "chat_direction_left_to_right": "由左至右",
   "chat_direction_right_to_left": "由右至左",
   "com_a11y_ai_composing": "AI 仍在撰寫中",

@@ -58,6 +58,19 @@ describe('BrowserViewerPanel', () => {
     expect(screen.queryByTestId('browser-viewer-frame')).not.toBeInTheDocument();
   });
 
+  it('keeps the viewer mounted when opening and navigating the browser menu', async () => {
+    renderPanel(null, undefined, undefined, 'browser-run-1');
+    const viewer = await screen.findByTestId('browser-viewer-frame');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_menu' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_menu_passwords' }));
+    expect(screen.getByText('com_ui_browser_menu_not_available')).toBeInTheDocument();
+    expect(screen.getByTestId('browser-viewer-frame')).toBe(viewer);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_menu_back' }));
+    expect(screen.getByRole('button', { name: 'com_ui_browser_menu_history' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_menu_dismiss' }));
+    expect(screen.getByTestId('browser-viewer-frame')).toBe(viewer);
+  });
+
   it('keeps the reply field hidden until the Viewer reports a session-bound question', async () => {
     renderPanel(null, undefined, undefined, 'browser-run-1');
 
