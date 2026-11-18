@@ -1880,10 +1880,21 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       let errorType = 'Error';
       if (error instanceof TypeError) errorType = 'TypeError';
       else if (error instanceof RangeError) errorType = 'RangeError';
+      const lookupErrors = new Set([
+        'INVALID_RC_CONVERSATION_LOOKUP',
+        'AMBIGUOUS_RC_CONVERSATION_BINDING',
+        'INVALID_RC_CONVERSATION_BINDING',
+      ]);
+      const lookupError =
+        error instanceof Error && lookupErrors.has(error.message) ? error.message : 'other';
+      const conversationIdValid =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+          conversationId,
+        );
       reportFailureSafely(
         options.reportFailure,
         code === 'LEAF_CONVERSATION_SCOPE_FAILED'
-          ? `${code} stage=${scopeStage} type=${errorType}`
+          ? `${code} stage=${scopeStage} type=${errorType} lookup=${lookupError} uuid=${conversationIdValid}`
           : code,
       );
       res.setHeader('X-LibreChat-Generation-Protocol', String(protocol));
