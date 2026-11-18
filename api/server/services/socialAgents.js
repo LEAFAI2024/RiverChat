@@ -65,7 +65,7 @@ function logSocialReceiveStageFailure(stage, error) {
     error instanceof Error && socialReceiveErrorCodes.has(error.message)
       ? error.message
       : 'UNCLASSIFIED';
-  logger.error(`[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=${stage} code=${code}`);
+  logger.error(`[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=${stage} failure_code=${code}`);
 }
 
 // This user ID is only private AgentTrigger execution/idempotency context. The
