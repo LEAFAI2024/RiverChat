@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, UserRound } from 'lucide-react';
 import { Alert, Button, Input } from '@librechat/client';
 import { PermissionBits } from 'librechat-data-provider';
+import { ArrowLeft, Search, UserRound } from 'lucide-react';
+import { getAgentAvatarUrl, renderAgentAvatar } from '~/utils/agents';
 import { useListAgentsQuery } from '~/data-provider/Agents';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -10,7 +11,10 @@ export default function RiverChatAssistants() {
   const localize = useLocalize();
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
+  const [selectedAgentId, setSelectedAgentId] = useState<string>();
+  const selectedHeading = useRef<HTMLHeadingElement>(null);
   const query = useListAgentsQuery({ requiredPermission: PermissionBits.VIEW });
+  const selectedAgent = query.data?.data.find((agent) => agent.id === selectedAgentId);
   const items = useMemo(() => {
     const text = search.trim().toLocaleLowerCase();
     return (
@@ -21,6 +25,9 @@ export default function RiverChatAssistants() {
       ) ?? []
     );
   }, [query.data, search]);
+  useEffect(() => selectedHeading.current?.focus(), [selectedAgent?.id]);
+  const openAssistant = (agentId: string) =>
+    navigate(`/c/new?agent_id=${encodeURIComponent(agentId)}`);
   return (
     <main className="bg-surface-primary text-text-primary flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div className="border-border-light flex shrink-0 items-center gap-2 border-b p-3">
@@ -33,68 +40,107 @@ export default function RiverChatAssistants() {
           onChange={(event) => setSearch(event.target.value)}
         />
       </div>
-      <section
-        aria-label={localize('com_ui_contacts_riverchat_assistants')}
-        aria-busy={query.isFetching}
-        className="min-h-0 flex-1 overflow-y-auto p-2"
-      >
-        {query.isLoading && (
-          <p role="status" className="text-text-secondary p-4 text-sm">
-            {localize('com_ui_contacts_riverchat_loading')}
-          </p>
-        )}
-        {query.isError && (
-          <Alert variant="error" className="m-2">
-            <p>{localize('com_ui_contacts_riverchat_error')}</p>
-            <Button
-              variant="outline"
-              size="sm"
-              className="mt-2"
-              onClick={() => void query.refetch()}
-            >
-              {localize('com_ui_contacts_retry')}
-            </Button>
-          </Alert>
-        )}
-        {!query.isLoading && !query.isError && items.length === 0 && (
-          <p role="status" className="text-text-secondary p-4 text-sm">
-            {localize(
-              search.trim()
-                ? 'com_ui_contacts_riverchat_no_results'
-                : 'com_ui_contacts_riverchat_empty',
-            )}
-          </p>
-        )}
-        <ul className="space-y-1">
-          {items.map((agent) => (
-            <li key={agent.id}>
+      <div className="flex min-h-0 flex-1">
+        <section
+          aria-label={localize('com_ui_contacts_riverchat_assistants')}
+          aria-busy={query.isFetching}
+          className={`min-h-0 overflow-y-auto p-2 ${selectedAgent ? 'sm:border-border-light hidden w-full shrink-0 sm:block sm:w-80 sm:border-r' : 'w-full flex-1'}`}
+        >
+          {query.isLoading && (
+            <p role="status" className="text-text-secondary p-4 text-sm">
+              {localize('com_ui_contacts_riverchat_loading')}
+            </p>
+          )}
+          {query.isError && (
+            <Alert variant="error" className="m-2">
+              <p>{localize('com_ui_contacts_riverchat_error')}</p>
               <Button
-                variant="row-action"
-                size="row"
-                className="w-full justify-start text-left whitespace-normal"
-                onClick={() => {
-                  navigate(`/c/new?agent_id=${encodeURIComponent(agent.id)}`);
-                }}
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                onClick={() => void query.refetch()}
               >
-                <UserRound aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
-                <span className="min-w-0 flex-1">
-                  <span className="block break-words">
-                    {agent.name || localize('com_ui_contacts_name_unavailable')}
-                  </span>
-                  {typeof agent.description === 'string' && agent.description.length > 0 && (
-                    <span className="text-text-secondary block text-xs font-normal break-words">
-                      {agent.description}
-                    </span>
-                  )}
-                  <span className="text-text-secondary block text-xs font-normal">
-                    {localize('com_ui_contacts_riverchat_assistant_source')}
-                  </span>
-                </span>
+                {localize('com_ui_contacts_retry')}
               </Button>
-            </li>
-          ))}
-        </ul>
-      </section>
+            </Alert>
+          )}
+          {!query.isLoading && !query.isError && items.length === 0 && (
+            <p role="status" className="text-text-secondary p-4 text-sm">
+              {localize(
+                search.trim()
+                  ? 'com_ui_contacts_riverchat_no_results'
+                  : 'com_ui_contacts_riverchat_empty',
+              )}
+            </p>
+          )}
+          <ul className="space-y-1">
+            {items.map((agent) => (
+              <li key={agent.id}>
+                <Button
+                  variant="row-action"
+                  size="row"
+                  className="w-full justify-start text-left whitespace-normal"
+                  aria-pressed={agent.id === selectedAgent?.id}
+                  onClick={() => setSelectedAgentId(agent.id)}
+                >
+                  {getAgentAvatarUrl(agent) ? (
+                    renderAgentAvatar(agent, { size: 'xs', showBorder: false })
+                  ) : (
+                    <UserRound aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block break-words">
+                      {agent.name || localize('com_ui_contacts_name_unavailable')}
+                    </span>
+                    {typeof agent.description === 'string' && agent.description.length > 0 && (
+                      <span className="text-text-secondary block text-xs font-normal break-words">
+                        {agent.description}
+                      </span>
+                    )}
+                    <span className="text-text-secondary block text-xs font-normal">
+                      {localize('com_ui_contacts_riverchat_assistant_source')}
+                    </span>
+                  </span>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+        {selectedAgent && (
+          <section
+            aria-labelledby="contacts-assistant-detail-title"
+            className="min-h-0 min-w-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6"
+          >
+            <Button variant="ghost" onClick={() => setSelectedAgentId(undefined)}>
+              <ArrowLeft aria-hidden="true" className="size-4" />
+              {localize('com_ui_contacts_assistant_back')}
+            </Button>
+            <div className="space-y-4">
+              {renderAgentAvatar(selectedAgent, { size: 'lg' })}
+              <h2
+                id="contacts-assistant-detail-title"
+                ref={selectedHeading}
+                tabIndex={-1}
+                className="text-xl font-semibold break-words"
+              >
+                {selectedAgent.name || localize('com_ui_contacts_name_unavailable')}
+              </h2>
+              {typeof selectedAgent.description === 'string' &&
+                selectedAgent.description.length > 0 && (
+                  <p className="text-text-secondary break-words whitespace-pre-wrap">
+                    {selectedAgent.description}
+                  </p>
+                )}
+              <p className="text-text-secondary text-sm">
+                {localize('com_ui_contacts_riverchat_assistant_source')}
+              </p>
+            </div>
+            <Button onClick={() => openAssistant(selectedAgent.id)}>
+              {localize('com_ui_contacts_assistant_open')}
+            </Button>
+          </section>
+        )}
+      </div>
     </main>
   );
 }

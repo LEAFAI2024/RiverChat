@@ -87,7 +87,13 @@ export default function Detail({
         {!history.active && <p role="alert">{localize('com_ui_contacts_session_locked')}</p>}
         {history.active && history.error && (
           <Alert variant="error">
-            <p>{localize('com_ui_contacts_interactions_error')}</p>
+            <p>
+              {localize(
+                history.referenceError
+                  ? 'com_ui_contacts_interactions_source_error'
+                  : 'com_ui_contacts_interactions_error',
+              )}
+            </p>
             <Button
               variant="outline"
               size="sm"

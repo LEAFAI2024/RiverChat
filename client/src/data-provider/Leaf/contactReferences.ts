@@ -196,6 +196,7 @@ export function useContactReferences(
   return {
     active: readable,
     error,
+    referenceError: reference.error,
     link: error ? undefined : link,
     data: readable && !!link && !error ? interactions.data : undefined,
     isLoading: readable && (reference.isFetching || (!!link && interactions.isLoading)),
