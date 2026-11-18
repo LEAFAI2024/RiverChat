@@ -21,6 +21,7 @@ const {
   GenerationJobManager,
   resolveNativeRequestTenantId,
   createWorkspaceSessionResolver,
+  createSocialSessionResolver,
   createLeafFeatureAuthorizer,
   createNativeInstructionImageOpener,
   createPrivateEmailHostOptions,
@@ -30,6 +31,7 @@ const {
   createManualDraftAgentResolver,
   getAppConfigOptionsFromUser,
 } = require('@librechat/api');
+const { getSocialContinuationHost } = require('~/server/services/Agents/triggers');
 const {
   CacheKeys,
   SystemRoles,
@@ -103,6 +105,16 @@ const privateEmail = createPrivateEmailHostOptions({
     logger.error('[leaf-email] private mailbox connection failed', { stage, code }),
 });
 
+const socialSessionResolver = createSocialSessionResolver({
+  load: (userId, deliveryKey) =>
+    getSocialContinuationHost().loadSessionAdmission(userId, deliveryKey),
+  resolveSession: async () => {
+    throw new Error('SOCIAL_SESSION_BRIDGE_UNAVAILABLE');
+  },
+  tenantId: resolveNativeRequestTenantId,
+  authorize: (proof) => getSocialContinuationHost().authorizeSession(proof),
+});
+
 module.exports = createLeafRuntime({
   getNativeTenantId: resolveNativeRequestTenantId,
   resolveWorkspaceSession: createWorkspaceSessionResolver({
@@ -121,6 +133,10 @@ module.exports = createLeafRuntime({
       return true;
     },
   }),
+  resolveSocialSession: (request, bridge) =>
+    socialSessionResolver(request, (userId, sessionHash) =>
+      bridge.resolveSessionReference(userId, sessionHash),
+    ),
   actionGovernance: {
     store: createActionGovernanceMethods(mongoose),
     sources: createOwnedNativeUserInstructionMethods(mongoose),

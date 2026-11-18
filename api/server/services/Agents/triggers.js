@@ -10,8 +10,13 @@ const {
   BACKGROUND_TOOL_COMPLETION_SOURCE,
   createAgentQueuedTurnLifecycle,
   AGENT_QUEUED_TURN_SOURCE,
+  createSocialContinueResolver,
+  generateAgentTriggerToken,
+  generateSocialContinuationToken,
+  SOCIAL_CONTINUATION_SOURCE,
   GenerationJobManager,
 } = require('@librechat/api');
+const { AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 } = require('@librechat/data-schemas');
 const methods = require('~/models');
 const {
   createSocialModelResultReader,
@@ -95,6 +100,16 @@ const eventActorAdapter = createAgentEventContinueResolver({
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
 });
 let service;
+let socialContinuationHost;
+const registerSocialContinuationHost = (host) => {
+  if (socialContinuationHost && socialContinuationHost !== host)
+    throw new Error('SOCIAL_CONTINUATION_HOST_ALREADY_REGISTERED');
+  socialContinuationHost = host;
+};
+const getSocialContinuationHost = () => {
+  if (!socialContinuationHost) throw new Error('SOCIAL_CONTINUATION_HOST_UNAVAILABLE');
+  return socialContinuationHost;
+};
 const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
   methods,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
@@ -103,6 +118,18 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
   retireDelivery: (...args) => service.retire(...args),
   getDelivery: (...args) => service.getDelivery(...args),
 });
+const socialContinuationAdapter = createSocialContinueResolver({
+  loadProof: (envelope, context) => getSocialContinuationHost().loadProof(envelope, context),
+  authorize: (proof) => getSocialContinuationHost().authorize(proof),
+  currentHead: (proof) => getSocialContinuationHost().currentHead(proof),
+  isBusy: (conversationId) =>
+    GenerationJobManager.getJob(conversationId).then(
+      (job) =>
+        job?.status === 'running' ||
+        job?.status === 'requires_action' ||
+        job?.metadata?.terminalPersistencePending === true,
+    ),
+});
 
 service = createAgentTriggerService({
   methods,
@@ -110,6 +137,28 @@ service = createAgentTriggerService({
     GenerationJobManager.getAccountCleanupJobIdsForUser(userId, tenantId),
   ),
   isPrincipalActive: methods.isAgentTriggerPrincipalActive,
+  mintToken: (principal, envelope, context) => {
+    if (
+      envelope.mode === 'continue' &&
+      envelope.event.source.type === 'internal' &&
+      envelope.event.source.id === SOCIAL_CONTINUATION_SOURCE &&
+      context.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 &&
+      context.deliveryClaimToken
+    )
+      return generateSocialContinuationToken(principal.userId, {
+        agentId: envelope.target.agentId,
+        deliveryKey: context.idempotencyKey,
+        claimToken: context.deliveryClaimToken,
+      });
+    return generateAgentTriggerToken(
+      principal.userId,
+      '60s',
+      context.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 &&
+        envelope.mode === 'fire'
+        ? envelope.target.agentId
+        : undefined,
+    );
+  },
   supportsDetachedActionCompletion: () => GenerationJobManager.supportsDetachedAgentEventActions,
   subscribeGenerationSettled: (listener) => GenerationJobManager.onGenerationSettled(listener),
   settleSourceBeforeDeadLetter: queuedTurnLifecycle.settleBeforeDeadLetter,
@@ -119,6 +168,7 @@ service = createAgentTriggerService({
       [SUBAGENT_COMPLETION_SOURCE, subagentCompletionAdapter],
       [BACKGROUND_TOOL_COMPLETION_SOURCE, backgroundToolCompletionAdapter],
       [AGENT_QUEUED_TURN_SOURCE, queuedTurnLifecycle.prepareContinue],
+      [SOCIAL_CONTINUATION_SOURCE, socialContinuationAdapter],
     ]),
   }),
 });
@@ -141,6 +191,8 @@ const purgeAgentTriggerDeliveriesForUser = async (userId) => {
 
 module.exports = {
   initializeAgentTriggerService,
+  registerSocialContinuationHost,
+  getSocialContinuationHost,
   stopAgentTriggerService,
   dispatchAgentTrigger: service.dispatch,
   enqueueAgentTrigger: service.enqueue,

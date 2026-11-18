@@ -27,7 +27,10 @@ export function createSocialSessionResolver(deps: {
   }) => Promise<boolean>;
   now?: () => number;
 }) {
-  return async (req: Request): Promise<string | undefined> => {
+  return async (
+    req: Request,
+    resolveSession: (userId: string, sessionHash: string) => Promise<string> = deps.resolveSession,
+  ): Promise<string | undefined> => {
     const claim = getSocialContinuationClaim(req);
     const user = req.user as { id?: string; tenantId?: string } | undefined;
     const tenantId = deps.tenantId(req);
@@ -60,7 +63,7 @@ export function createSocialSessionResolver(deps: {
     });
     if (
       !proof ||
-      !loaded.route ||
+      !loaded.route?.route ||
       !(await deps.authorize({
         userId: claim.userId,
         tenantId,
@@ -72,7 +75,7 @@ export function createSocialSessionResolver(deps: {
       }))
     )
       return undefined;
-    const sessionId = await deps.resolveSession(claim.userId, proof.sessionHash);
+    const sessionId = await resolveSession(claim.userId, proof.sessionHash);
     const request = req as Request & {
       _socialContinuationProof?: SocialContinuationExecutionProof;
     };
@@ -84,6 +87,7 @@ export function createSocialSessionResolver(deps: {
         conversationId: req.body.conversationId,
         parentMessageId: req.body.parentMessageId,
         hubMessageId: proof.hubMessageId,
+        senderAgentId: loaded.route.route.senderAgentId,
       }),
       configurable: false,
       enumerable: false,

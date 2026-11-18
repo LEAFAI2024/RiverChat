@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { createHash, randomUUID } = require('node:crypto');
+const { Constants } = require('librechat-data-provider');
 const {
   runAsSystem,
   tenantStorage,
@@ -21,6 +22,10 @@ const {
   sendAgentReceipt,
   canReceiveSocialForUser,
   createMasterChatReceiveHost,
+  createSocialContinuation,
+  createSocialProofLoader,
+  getSocialInboundMessageId,
+  SOCIAL_CONTINUATION_SOURCE,
   findSingleSocialChatHead,
   GenerationJobManager,
   createAgentTriggerEnvelope,
@@ -33,6 +38,7 @@ const {
   enqueueAgentTrigger,
   getAgentTriggerDelivery,
   getSocialModelResult,
+  registerSocialContinuationHost,
 } = require('~/server/services/Agents/triggers');
 
 const configuredTenantId = process.env.SOCIAL_TENANT_ID || process.env.LEAF_TENANT_ID;
@@ -458,6 +464,145 @@ function scoped(userId, tenantId, fn) {
   return runAsSystem(() => tenantStorage.run({ tenantId, ...(userId ? { userId } : {}) }, fn));
 }
 
+const socialProofLoader = createSocialProofLoader({
+  getDelivery: (deliveryKey) => getAgentTriggerDelivery(deliveryKey),
+  fetchMessage: async (tenantId, agentId, messageId) => {
+    let source;
+    const message = await fetchHubMessageForSavedAgent(
+      { tenantId, agentId },
+      messageId,
+      (verified) => {
+        source = verified;
+      },
+    );
+    return source ? { message, source } : null;
+  },
+  findRoute: async (selector) => {
+    const methods = createSocialReplyAttemptMethods(
+      mongoose,
+      async (key) => key.tenantId === selector.tenantId,
+      async (candidate) => Object.keys(selector).every((key) => candidate[key] === selector[key]),
+    );
+    return scoped(null, selector.tenantId, () => methods.findRoute(selector));
+  },
+});
+
+async function loadSocialSessionAdmission(userId, deliveryKey) {
+  return socialProofLoader(userId, deliveryKey);
+}
+
+async function loadSocialContinuationProof(envelope, context) {
+  const admission = await socialProofLoader(envelope.principal.userId, context.idempotencyKey);
+  const route = admission?.route;
+  if (
+    !route?.route ||
+    route.receiveParentMessageId !== envelope.target.parentMessageId ||
+    route.route.targetConversationId !== envelope.target.conversationId ||
+    route.route.recipientAgentId !== envelope.target.agentId
+  )
+    return null;
+  return {
+    tenantId: route.tenantId,
+    ownerUserId: route.ownerUserId,
+    hubMessageId: route.messageId,
+    agentId: route.route.recipientAgentId,
+    conversationId: route.route.targetConversationId,
+    parentMessageId: route.receiveParentMessageId,
+    deliveryKey: context.idempotencyKey,
+    body: admission.canonicalBody,
+    sourceConversationId: route.route.sourceConversationId,
+    senderAgentId: route.route.senderAgentId,
+    sessionHash: route.route.leafSessionHash,
+    userMessageId: getSocialInboundMessageId(route.tenantId, route.ownerUserId, route.messageId),
+  };
+}
+
+async function authorizeSocialContinuation(proof) {
+  const leaf = require('~/server/services/leaf');
+  const [user, target, source] = await Promise.all([
+    leaf.findNativeUser(proof.ownerUserId),
+    scoped(null, proof.tenantId, () => db.getConvo(proof.ownerUserId, proof.conversationId)),
+    scoped(null, proof.tenantId, () => db.getConvo(proof.ownerUserId, proof.sourceConversationId)),
+  ]);
+  if (
+    !user ||
+    String(user._id ?? user.id) !== proof.ownerUserId ||
+    user.provider !== 'leaf' ||
+    String(user.tenantId) !== proof.tenantId ||
+    !(await canReceiveSocialForUser(leaf.checkBan, proof.ownerUserId)) ||
+    !target ||
+    !source ||
+    String(target.user) !== proof.ownerUserId ||
+    String(source.user) !== proof.ownerUserId ||
+    target.tenantId !== proof.tenantId ||
+    source.tenantId !== proof.tenantId ||
+    target.isArchived ||
+    source.isArchived ||
+    target.agent_id !== proof.agentId ||
+    source.agent_id !== proof.senderAgentId
+  )
+    return false;
+  const request = { user: { ...user.toObject?.(), id: proof.ownerUserId } };
+  if (
+    !(await leaf.canUseSpecialAgent(request, proof.agentId, (name) =>
+      leaf.readRoleForRequest(request, name),
+    ))
+  )
+    return false;
+  return leaf.verifySocialPinnedChat({
+    tenantId: proof.tenantId,
+    ownerUserId: proof.ownerUserId,
+    userId: proof.ownerUserId,
+    sourceConversationId: proof.sourceConversationId,
+    senderAgentId: proof.senderAgentId,
+    recipientAgentId: proof.agentId,
+    conversationId: proof.conversationId,
+    sessionHash: proof.sessionHash,
+  });
+}
+
+async function getSocialContinuationHead(proof) {
+  const messages = await scoped(proof.ownerUserId, proof.tenantId, () =>
+    db.getMessages(
+      { user: proof.ownerUserId, conversationId: proof.conversationId },
+      'messageId parentMessageId',
+    ),
+  );
+  const head = findSingleSocialChatHead(messages);
+  if (head === proof.userMessageId) {
+    const saved = await scoped(proof.ownerUserId, proof.tenantId, () =>
+      db.getMessage({ user: proof.ownerUserId, messageId: proof.userMessageId }),
+    );
+    if (
+      !saved ||
+      saved.conversationId !== proof.conversationId ||
+      saved.parentMessageId !== proof.parentMessageId ||
+      saved.text !== proof.body ||
+      saved.sender !== `agent:${proof.senderAgentId}`
+    )
+      throw new Error('SOCIAL_CHAT_MESSAGE_CONFLICT');
+  }
+  return head ?? Constants.NO_PARENT;
+}
+
+registerSocialContinuationHost({
+  loadProof: loadSocialContinuationProof,
+  authorize: authorizeSocialContinuation,
+  currentHead: getSocialContinuationHead,
+  loadSessionAdmission: loadSocialSessionAdmission,
+  authorizeSession: (proof) =>
+    authorizeSocialContinuation({
+      tenantId: proof.tenantId,
+      ownerUserId: proof.userId,
+      hubMessageId: proof.hubMessageId,
+      agentId: proof.agentId,
+      conversationId: proof.conversationId,
+      sourceConversationId: proof.route.route.sourceConversationId,
+      senderAgentId: proof.route.route.senderAgentId,
+      sessionHash: proof.sessionHash,
+    }),
+});
+
 function directCapabilityRequest({
   tenantId,
   agentId,
@@ -602,17 +747,70 @@ async function runHubMessageForSavedAgent(selector, pointer) {
       recipientAgentId: selector.agentId,
       responseMessageId: routeId,
     };
-    const authorizedAttempts = createSocialReplyAttemptMethods(
+    let authorizedAttempts;
+    authorizedAttempts = createSocialReplyAttemptMethods(
       mongoose,
       async (key) => key.tenantId === selector.tenantId,
       async (candidate) =>
         Object.keys(selectorForRoute).every((key) => candidate[key] === selectorForRoute[key]),
+      async (key, messageId, parentMessageId) => {
+        const current = await scoped(null, selector.tenantId, () =>
+          authorizedAttempts.findRoute(selectorForRoute),
+        );
+        if (
+          !current ||
+          current.tenantId !== key.tenantId ||
+          current.ownerUserId !== key.ownerUserId ||
+          current.deliveryId !== key.deliveryId ||
+          current.state !== 'accepted' ||
+          current.messageId !== messageId ||
+          !current.route
+        )
+          return false;
+        const proof = {
+          tenantId: current.tenantId,
+          ownerUserId: current.ownerUserId,
+          hubMessageId: messageId,
+          agentId: current.route.recipientAgentId,
+          conversationId: current.route.targetConversationId,
+          sourceConversationId: current.route.sourceConversationId,
+          senderAgentId: current.route.senderAgentId,
+          sessionHash: current.route.leafSessionHash,
+        };
+        return (
+          (await authorizeSocialContinuation(proof)) &&
+          (await getSocialContinuationHead(proof)) === parentMessageId
+        );
+      },
     );
     const route = await scoped(null, selector.tenantId, () =>
       authorizedAttempts.findRoute(selectorForRoute),
     );
     if (!route) return { message, status: 'pending', connectorReceipt: 'unconfirmed' };
     if (route.messageId !== message.id) throw new Error('HUB_AGENT_RUN_UNAUTHORIZED');
+    let receiveParentMessageId = route.receiveParentMessageId;
+    if (receiveParentMessageId === undefined) {
+      const proof = {
+        tenantId: route.tenantId,
+        ownerUserId: route.ownerUserId,
+        hubMessageId: message.id,
+        agentId: route.route.recipientAgentId,
+        conversationId: route.route.targetConversationId,
+        sourceConversationId: route.route.sourceConversationId,
+        senderAgentId: route.route.senderAgentId,
+        sessionHash: route.route.leafSessionHash,
+      };
+      const parentMessageId = await getSocialContinuationHead(proof);
+      receiveParentMessageId = await scoped(route.ownerUserId, selector.tenantId, () =>
+        authorizedAttempts.pinReceiveParent({
+          tenantId: route.tenantId,
+          ownerUserId: route.ownerUserId,
+          deliveryId: route.deliveryId,
+          messageId: message.id,
+          parentMessageId,
+        }),
+      );
+    }
     const leaf = require('~/server/services/leaf');
     const receive = createMasterChatReceiveHost({
       findRoute: async (candidate) => {
@@ -665,13 +863,7 @@ async function runHubMessageForSavedAgent(selector, pointer) {
       getJob: (conversationId) => GenerationJobManager.getJob(conversationId),
       write: createSocialChatMessageWriter({
         getMessage: db.getMessage,
-        getParent: async (userId, conversationId) => {
-          const messages = await db.getMessages(
-            { user: userId, conversationId },
-            'messageId parentMessageId',
-          );
-          return findSingleSocialChatHead(messages);
-        },
+        getParent: async () => receiveParentMessageId,
         saveMessage: db.saveMessage,
         appendReference: db.appendConvoMessageReference,
       }),
@@ -701,6 +893,22 @@ async function runHubMessageForSavedAgent(selector, pointer) {
       stored.sender !== `agent:${route.route.senderAgentId}`
     )
       throw new Error('SOCIAL_CHAT_MESSAGE_CONFLICT');
+    const continuation = createSocialContinuation({
+      tenantId: selector.tenantId,
+      ownerUserId: route.ownerUserId,
+      agentId: route.route.recipientAgentId,
+      conversationId: route.route.targetConversationId,
+      parentMessageId: receiveParentMessageId,
+      hubMessageId: message.id,
+      createdAt: message.createdAt,
+      body: message.body,
+    });
+    if (continuation.event.source.id !== SOCIAL_CONTINUATION_SOURCE)
+      throw new Error('SOCIAL_CONTINUATION_INVALID');
+    const queued = await enqueueAgentTrigger(continuation, {
+      orderingKey: `social-hub:${route.ownerUserId}:${route.route.targetConversationId}`,
+      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+    });
     const key = getHubOidcKey(process.env);
     if (!key || !process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY)
       throw new Error('HUB_DIRECT_RECEIPT_SIGNING_UNAVAILABLE');
@@ -753,7 +961,12 @@ async function runHubMessageForSavedAgent(selector, pointer) {
       timeoutMs: hubTimeoutMs,
       fetch: (url, init) => fetch(url, init),
     });
-    return { message, status: 'received', connectorReceipt: 'confirmed' };
+    return {
+      message,
+      deliveryKey: queued.deliveryKey,
+      status: 'received',
+      connectorReceipt: 'confirmed',
+    };
   }
 
   const executionUserId = String(target.savedAgent.author);
@@ -1075,6 +1288,10 @@ module.exports = {
   authorizeDirectAgentReceipt,
   createOpenIMSessionForSavedAgent,
   fetchHubMessageForSavedAgent,
+  loadSocialSessionAdmission,
+  loadSocialContinuationProof,
+  authorizeSocialContinuation,
+  getSocialContinuationHead,
   runHubMessageForSavedAgent,
   sendHubMessageFromSavedAgent,
 };

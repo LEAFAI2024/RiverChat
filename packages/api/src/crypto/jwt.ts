@@ -20,6 +20,7 @@ export type SocialContinuationExecutionProof = SocialContinuationClaim & {
   conversationId: string;
   parentMessageId: string;
   hubMessageId: string;
+  senderAgentId: string;
 };
 
 /**

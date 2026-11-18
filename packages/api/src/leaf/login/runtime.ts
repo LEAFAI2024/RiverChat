@@ -175,6 +175,7 @@ import { whatsappActionInputs } from '../whatsapp/action-tools';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
 import { LeafCompanyFormClient } from '../company-data/client';
+import { getSocialContinuationClaim } from '../../crypto/jwt';
 import { createLeafNativeUserProvisioner } from './provision';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
 import { WorkOrderSearchService } from '../workorders/search';
@@ -344,6 +345,10 @@ export interface LeafRuntimeOptions
   ) => Promise<unknown>;
   removeNewSpecialConversation?: (request: Request, id: string) => Promise<void>;
   resolveWorkspaceSession?: WorkspaceSessionResolver;
+  resolveSocialSession?: (
+    request: Request,
+    bridge: Pick<LeafLoginBridge, 'resolveSessionReference' | 'context'>,
+  ) => Promise<string | undefined>;
   canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
   findRolesByNames?: (names: string[], fields?: string | string[]) => Promise<IRole[]>;
@@ -1725,13 +1730,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       await ready;
       await prepareLeafRequestSession(
         req,
-        async () =>
-          options.resolveWorkspaceSession?.(
+        async () => {
+          if (getSocialContinuationClaim(req)) {
+            return options.resolveSocialSession?.(req, bridge);
+          }
+          return options.resolveWorkspaceSession?.(
             req,
             bridge,
             conversations,
             roleScope.withQueuedSession,
-          ),
+          );
+        },
         {
           capturePrincipal: () => nativePrincipalGuard(req),
           readNativeTenant: () => resolveNativeRequestTenantId(req),

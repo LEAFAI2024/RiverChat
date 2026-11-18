@@ -41,6 +41,20 @@ export {
 export { createSocialSessionHandler } from './social/handler';
 export { createSocialRoomHandler, createSocialRoomsListHandler } from './social/rooms-handler';
 export { createLeafRoomListAccess } from './social/roomListAccess';
+export {
+  createSocialContinuation,
+  createSocialContinueResolver,
+  getSocialInboundMessageId,
+} from './social/continuation';
+export { createSocialProofLoader } from './social/proof';
+export { createSocialSessionResolver } from './social/continuationSession';
+export {
+  generateAgentTriggerToken,
+  generateSocialContinuationToken,
+  AGENT_TRIGGER_SCOPE,
+  getSocialContinuationClaim,
+} from './crypto/jwt';
+export { SOCIAL_CONTINUATION_SOURCE } from './agents/triggers/envelope';
 export { getLeafRequestSessionId } from './leaf/login/session';
 export { captureIssuedNativeSession, recordIssuedNativeSession } from './auth/sessionCapture';
 

@@ -37,6 +37,7 @@ jest.mock('~/server/services/Agents/triggers', () => ({
   enqueueAgentTrigger: (...args) => mockEnqueueTrigger(...args),
   getAgentTriggerDelivery: (...args) => mockGetTriggerDelivery(...args),
   getSocialModelResult: jest.fn(),
+  registerSocialContinuationHost: jest.fn(),
   registerSocialAgentService: jest.fn(),
 }));
 jest.mock('~/server/middleware', () => ({ checkBan: jest.fn() }));
@@ -65,6 +66,9 @@ jest.mock('@librechat/api', () => ({
     .createMasterConversationSender,
   createSocialContinuation: jest.requireActual('../../../packages/api/src/social/continuation')
     .createSocialContinuation,
+  SOCIAL_CONTINUATION_SOURCE: jest.requireActual(
+    '../../../packages/api/src/agents/triggers/envelope',
+  ).SOCIAL_CONTINUATION_SOURCE,
   createAgentTriggerEnvelope: jest.requireActual(
     '../../../packages/api/src/agents/triggers/envelope',
   ).createAgentTriggerEnvelope,
@@ -477,6 +481,7 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
   const route = {
     tenantId: 'tenant',
     ownerUserId,
+    deliveryId: 'reply-delivery-id',
     state: 'accepted',
     messageId: message.id,
     route: {
@@ -488,6 +493,10 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
       leafSessionHash: 'a'.repeat(64),
     },
   };
+  mockAttempts.pinReceiveParent.mockImplementation(async ({ parentMessageId }) => {
+    route.receiveParentMessageId = parentMessageId;
+    return parentMessageId;
+  });
   const source = {
     messageId: message.id,
     recipientBinding: { principalId: 'staff' },
@@ -518,6 +527,7 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     tenantId: 'tenant',
   }));
   mockDb.getMessages.mockResolvedValue([]);
+  mockEnqueueTrigger.mockResolvedValue({ status: 'pending', deliveryKey: 'social-delivery-key' });
   const digest = require('node:crypto')
     .createHash('sha256')
     .update(JSON.stringify(['tenant', ownerUserId, message.id]))
@@ -563,6 +573,39 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     expect(mockSendAgentReceipt.mock.calls.map(([input]) => input.kind)).toEqual([
       'connector_persisted',
     ]);
+    expect(mockAttempts.pinReceiveParent).toHaveBeenCalledWith({
+      tenantId: 'tenant',
+      ownerUserId,
+      deliveryId: 'reply-delivery-id',
+      messageId: message.id,
+      parentMessageId: '00000000-0000-0000-0000-000000000000',
+    });
+    const firstContinuation = mockEnqueueTrigger.mock.calls[0][0];
+    expect(firstContinuation).toMatchObject({
+      mode: 'continue',
+      input: message.body,
+      target: {
+        agentId: 'staff',
+        conversationId: 'staff-chat',
+        parentMessageId: '00000000-0000-0000-0000-000000000000',
+      },
+    });
+    await require('./socialAgents').runHubMessageForSavedAgent(
+      { tenantId: 'tenant', agentId: 'staff' },
+      message.id,
+    );
+    expect(mockEnqueueTrigger).toHaveBeenCalledTimes(2);
+    expect(mockEnqueueTrigger.mock.calls[1][0]).toMatchObject({
+      input: message.body,
+      target: {
+        agentId: 'staff',
+        conversationId: 'staff-chat',
+        parentMessageId: '00000000-0000-0000-0000-000000000000',
+      },
+    });
+    expect(
+      require('@librechat/api').getAgentTriggerIdempotencyKey(mockEnqueueTrigger.mock.calls[1][0]),
+    ).toBe(require('@librechat/api').getAgentTriggerIdempotencyKey(firstContinuation));
   } finally {
     if (oldPrivateKey === undefined) delete process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY;
     else process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = oldPrivateKey;
@@ -608,6 +651,7 @@ it('does not persist or acknowledge a routed message when the recipient room aut
   mockAttempts.findRoute.mockResolvedValue({
     tenantId: 'tenant',
     ownerUserId,
+    deliveryId: 'reply-delivery-denied',
     state: 'accepted',
     messageId: message.id,
     route: {
@@ -636,4 +680,5 @@ it('does not persist or acknowledge a routed message when the recipient room aut
   expect(mockDb.saveMessage).not.toHaveBeenCalled();
   expect(mockDb.appendConvoMessageReference).not.toHaveBeenCalled();
   expect(mockSendAgentReceipt).not.toHaveBeenCalled();
+  expect(mockEnqueueTrigger).not.toHaveBeenCalled();
 });

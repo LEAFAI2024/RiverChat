@@ -1,4 +1,8 @@
-import { createSocialContinuation, createSocialContinueResolver } from './continuation';
+import {
+  createSocialContinuation,
+  createSocialContinueResolver,
+  getSocialInboundMessageId,
+} from './continuation';
 import { getAgentTriggerIdempotencyKey } from '../agents/triggers/envelope';
 
 const input = {
@@ -46,6 +50,7 @@ it('rechecks durable target, current authority, busy state and branch before dis
     sourceConversationId: 'master-chat',
     senderAgentId: 'master',
     sessionHash: 'a'.repeat(64),
+    userMessageId: getSocialInboundMessageId(input.tenantId, input.ownerUserId, input.hubMessageId),
   };
   const loadProof = jest.fn(async () => proof);
   const authorize = jest.fn(async () => true);
