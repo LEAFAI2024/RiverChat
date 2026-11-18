@@ -653,7 +653,7 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
       ),
     ).rejects.toBe(headFailure);
     expect(mockLogger.error).toHaveBeenLastCalledWith(
-      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=resolve_continuation_head failure_code=SOCIAL_CHAT_BUSY',
+      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=resolve_continuation_head failure_code=SOCIAL_CHAT_BUSY failure_type=OtherError',
     );
     const privateFailure = new Error('private-message-body and private diagnostic');
     mockAttempts.pinReceiveParent.mockRejectedValueOnce(privateFailure);
@@ -664,9 +664,60 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
       ),
     ).rejects.toBe(privateFailure);
     expect(mockLogger.error).toHaveBeenCalledWith(
-      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=pin_receive_parent failure_code=UNCLASSIFIED',
+      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=pin_receive_parent failure_code=UNCLASSIFIED failure_type=OtherError',
     );
     expect(JSON.stringify(mockLogger.error.mock.calls)).not.toContain('private-message-body');
+    const { ZodError } = require('zod');
+    const zodFailure = new ZodError([{ code: 'custom', path: [], message: 'private zod detail' }]);
+    mockAttempts.pinReceiveParent.mockRejectedValueOnce(zodFailure);
+    await expect(
+      require('./socialAgents').runHubMessageForSavedAgent(
+        { tenantId: 'tenant', agentId: 'staff' },
+        message.id,
+      ),
+    ).rejects.toBe(zodFailure);
+    expect(mockLogger.error).toHaveBeenLastCalledWith(
+      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=pin_receive_parent failure_code=UNCLASSIFIED failure_type=ZodError',
+    );
+    const { MongoServerError } = require('mongodb');
+    const mongoFailure = new MongoServerError({ message: 'private mongo detail' });
+    mockAttempts.pinReceiveParent.mockRejectedValueOnce(mongoFailure);
+    await expect(
+      require('./socialAgents').runHubMessageForSavedAgent(
+        { tenantId: 'tenant', agentId: 'staff' },
+        message.id,
+      ),
+    ).rejects.toBe(mongoFailure);
+    expect(mockLogger.error).toHaveBeenLastCalledWith(
+      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=pin_receive_parent failure_code=UNCLASSIFIED failure_type=MongoServerError',
+    );
+    const mongooseFailure = new (require('mongoose').Error)('private mongoose detail');
+    mockAttempts.pinReceiveParent.mockRejectedValueOnce(mongooseFailure);
+    await expect(
+      require('./socialAgents').runHubMessageForSavedAgent(
+        { tenantId: 'tenant', agentId: 'staff' },
+        message.id,
+      ),
+    ).rejects.toBe(mongooseFailure);
+    expect(mockLogger.error).toHaveBeenLastCalledWith(
+      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=pin_receive_parent failure_code=UNCLASSIFIED failure_type=MongooseError',
+    );
+    const nonErrorFailure = { message: 'private non-error detail' };
+    mockAttempts.pinReceiveParent.mockRejectedValueOnce(nonErrorFailure);
+    await expect(
+      require('./socialAgents').runHubMessageForSavedAgent(
+        { tenantId: 'tenant', agentId: 'staff' },
+        message.id,
+      ),
+    ).rejects.toBe(nonErrorFailure);
+    expect(mockLogger.error).toHaveBeenLastCalledWith(
+      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=pin_receive_parent failure_code=UNCLASSIFIED failure_type=NonError',
+    );
+    const loggedFailures = JSON.stringify(mockLogger.error.mock.calls);
+    expect(loggedFailures).not.toContain('private zod detail');
+    expect(loggedFailures).not.toContain('private mongo detail');
+    expect(loggedFailures).not.toContain('private mongoose detail');
+    expect(loggedFailures).not.toContain('private non-error detail');
     const knownFailure = new Error('SOCIAL_REPLY_FORBIDDEN');
     mockAttempts.pinReceiveParent.mockRejectedValueOnce(knownFailure);
     await expect(
@@ -676,14 +727,14 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
       ),
     ).rejects.toBe(knownFailure);
     expect(mockLogger.error).toHaveBeenLastCalledWith(
-      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=pin_receive_parent failure_code=SOCIAL_REPLY_FORBIDDEN',
+      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=pin_receive_parent failure_code=SOCIAL_REPLY_FORBIDDEN failure_type=OtherError',
     );
     expect(JSON.stringify(mockLogger.error.mock.calls)).not.toContain('private diagnostic');
     const { redactMessage } = jest.requireActual(
       '../../../packages/data-schemas/src/config/parsers',
     );
     expect(redactMessage(mockLogger.error.mock.calls.at(-1)[0])).toContain(
-      'failure_code=SOCIAL_REPLY_FORBIDDEN',
+      'failure_code=SOCIAL_REPLY_FORBIDDEN failure_type=OtherError',
     );
     await require('./socialAgents').runHubMessageForSavedAgent(
       { tenantId: 'tenant', agentId: 'staff' },

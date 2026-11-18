@@ -1,5 +1,7 @@
 const mongoose = require('mongoose');
 const { createHash, randomUUID } = require('node:crypto');
+const { MongoServerError } = require('mongodb');
+const { ZodError } = require('zod');
 const { Constants } = require('librechat-data-provider');
 const {
   runAsSystem,
@@ -65,7 +67,19 @@ function logSocialReceiveStageFailure(stage, error) {
     error instanceof Error && socialReceiveErrorCodes.has(error.message)
       ? error.message
       : 'UNCLASSIFIED';
-  logger.error(`[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=${stage} failure_code=${code}`);
+  let failureType = 'OtherError';
+  if (!(error instanceof Error)) {
+    failureType = 'NonError';
+  } else if (error instanceof ZodError) {
+    failureType = 'ZodError';
+  } else if (error instanceof MongoServerError) {
+    failureType = 'MongoServerError';
+  } else if (error instanceof mongoose.Error) {
+    failureType = 'MongooseError';
+  }
+  logger.error(
+    `[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=${stage} failure_code=${code} failure_type=${failureType}`,
+  );
 }
 
 // This user ID is only private AgentTrigger execution/idempotency context. The
