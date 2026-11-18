@@ -77,6 +77,50 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ runId: 'browser-run-1' }));
   });
 
+  it.each([true, false])(
+    'closes the UI registration after cleanup (already verified=%s)',
+    async (closed) => {
+      const stopBrowser = jest.fn().mockResolvedValue(undefined);
+      const handler = createBrowserUiRunHandler({
+        getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+        stopBrowser,
+      });
+      jest.mocked(resolveBrowserUiRun).mockReturnValue({
+        hasClosedBrowserSession: () => closed,
+      } as ReturnType<typeof resolveBrowserUiRun>);
+      jest.mocked(closeBrowserUiRun).mockReturnValue(true);
+      const request = makeRequest();
+      request.method = 'DELETE';
+      request.params = { runId: 'existing-run' };
+      const response = makeResponse();
+      await handler(request, response);
+      expect(stopBrowser).toHaveBeenCalledTimes(closed ? 0 : 1);
+      expect(closeBrowserUiRun).toHaveBeenCalledWith({
+        runId: 'existing-run',
+        tenantId: 'tenant-1',
+        actorId: 'user-1',
+      });
+      expect(response.status).toHaveBeenCalledWith(204);
+    },
+  );
+
+  it('keeps the run and reports failure when cleanup has not been verified', async () => {
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      stopBrowser: jest.fn().mockRejectedValue(new Error('BROWSER_CLEANUP_FAILED')),
+    });
+    jest.mocked(resolveBrowserUiRun).mockReturnValue({
+      hasClosedBrowserSession: () => false,
+    } as ReturnType<typeof resolveBrowserUiRun>);
+    const request = makeRequest();
+    request.method = 'DELETE';
+    request.params = { runId: 'existing-run' };
+    const response = makeResponse();
+    await handler(request, response);
+    expect(closeBrowserUiRun).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(503);
+  });
+
   it('opens the supplied URL in the user-owned run before returning it', async () => {
     const openBrowser = jest.fn().mockResolvedValue(undefined);
     const handler = createBrowserUiRunHandler({

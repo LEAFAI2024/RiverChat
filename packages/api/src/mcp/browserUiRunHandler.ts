@@ -79,13 +79,17 @@ export function createBrowserUiRunHandler(dependencies: {
         }
         const runId = parsedParams.data.runId;
         const owner = { runId, tenantId: req.user.tenantId, actorId: req.user.id };
-        if (!resolveBrowserUiRun(owner)) {
+        const runtime = resolveBrowserUiRun(owner);
+        if (!runtime) {
           res.status(404).end();
           return;
         }
         let stop = pendingStops.get(runId);
         if (!stop) {
           stop = (async () => {
+            // A successful MCP close already verified cleanup. Retire its UI
+            // registration without attempting another close on the ended source.
+            if (runtime.hasClosedBrowserSession()) return closeBrowserUiRun(owner);
             if (!dependencies.stopBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
             const signal = AbortSignal.timeout(30_000);
             await dependencies.stopBrowser(req, runId, signal);
