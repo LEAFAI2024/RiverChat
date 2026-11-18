@@ -1755,8 +1755,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     let rcStorageOwnerId: string | null | undefined;
     let rcCreationAttempted = false;
     let rcCreationToken: string | undefined;
+    let scopeStage = 'runtime-ready';
     try {
       await ready;
+      scopeStage = 'request-session';
       await prepareLeafRequestSession(
         req,
         async () => {
@@ -1777,12 +1779,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       );
       const sessionId = getLeafRequestSessionId(req);
       if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+      scopeStage = 'session-owner';
       const owner = await bridge.context(options.getNativeUserId(req), sessionId);
       rcOwner = owner;
       const rcId = req.get('X-LEAF-RC-ID');
       const rcVersion = req.get('X-LEAF-RC-VERSION');
       const hasBodyRcSelection = req.body?.leafRoom?.rcSelection !== undefined;
       const hasRcSelection = rcId !== undefined || rcVersion !== undefined || hasBodyRcSelection;
+      scopeStage = 'project-binding';
       const binding = await rcConversations.findBinding(owner.tenantId, conversationId);
       const admission = rcAdmission(isNew, !!binding, hasRcSelection);
       if (admission === 'verify') {
@@ -1824,12 +1828,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       ) {
         throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
       }
+      scopeStage = 'group-scope';
       res.locals.leafScope = await conversations.capture(
         owner,
         conversationId,
         isNew,
         req.body?.leafRoom,
       );
+      scopeStage = 'master-binding';
       const masterBinding = await conversations.resolveMasterBinding(owner, conversationId, {
         type: res.locals.leafScope.type,
         groupIds: res.locals.leafScope.groupIds,
@@ -1837,6 +1843,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       res.locals.leafMasterConversation = masterBinding.isMaster;
       res.locals.leafMasterAgentId = masterBinding.agentId;
       res.locals.leafMasterTenantId = owner.tenantId;
+      scopeStage = 'agent-binding';
       const specialAgentId = await conversations.resolveAgentBinding(owner, conversationId, {
         type: res.locals.leafScope.type,
         groupIds: res.locals.leafScope.groupIds,
@@ -1844,6 +1851,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       if (masterBinding.isMaster && specialAgentId)
         throw new FoundationError('CONVERSATION_SCOPE_CONFLICT');
       res.locals.leafSpecialAgentId = specialAgentId;
+      scopeStage = 'bind-group-context';
       bindLeafGroupIds(res.locals.leafScope.groupIds);
       return true;
     } catch (error) {
@@ -1864,7 +1872,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         }
       }
       const code = error instanceof FoundationError ? error.code : 'LEAF_CONVERSATION_SCOPE_FAILED';
-      reportFailureSafely(options.reportFailure, code);
+      reportFailureSafely(
+        options.reportFailure,
+        code === 'LEAF_CONVERSATION_SCOPE_FAILED' ? `${code} stage=${scopeStage}` : code,
+      );
       res.setHeader('X-LibreChat-Generation-Protocol', String(protocol));
       let status = 503;
       if (error instanceof FoundationError) status = code === 'SESSION_INVALID' ? 401 : 403;
