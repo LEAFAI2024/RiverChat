@@ -66,6 +66,7 @@ export function BrowserViewerPanel({
   const [reply, setReply] = useState('');
   const [formError, setFormError] = useState('');
   const [retry, setRetry] = useState(0);
+  const starting = useRef(false);
   const access = useRef<ViewerAccess>();
   const connectViewer = useRef<() => void>(() => undefined);
   const controlTimeout = useRef<number>();
@@ -87,7 +88,7 @@ export function BrowserViewerPanel({
     }) =>
       dataService.exchangeBrowserViewer(
         runId
-          ? { browserRunId: runId, conversationId }
+          ? { browserRunId: runId }
           : { streamId: conversationId, expectedCreatedAt: createdAt! },
         signal,
       ),
@@ -136,6 +137,7 @@ export function BrowserViewerPanel({
     const controller = new AbortController();
     let finished = false;
     let exchanging = false;
+    let retryTimer: number | undefined;
     setStatus('loading');
 
     const fail = () => {
@@ -146,6 +148,8 @@ export function BrowserViewerPanel({
     };
     const connect = () => {
       if (finished) return;
+      window.clearTimeout(retryTimer);
+      retryTimer = undefined;
       if (access.current) {
         frame.current?.contentWindow?.postMessage(
           { type: 'leaf-browser-viewer:connect', ...access.current },
@@ -166,7 +170,16 @@ export function BrowserViewerPanel({
             viewer.origin,
           );
         })
-        .catch(fail);
+        .catch((error: unknown) => {
+          const response = (error as { response?: { status?: number; data?: { code?: string } } })
+            ?.response;
+          if (response?.status === 409 && response.data?.code === 'BROWSER_SESSION_PENDING') {
+            exchanging = false;
+            if (!finished) retryTimer = window.setTimeout(connect, 1000);
+            return;
+          }
+          fail();
+        });
     };
     connectViewer.current = connect;
     const timeout = window.setTimeout(fail, 30_000);
@@ -237,6 +250,7 @@ export function BrowserViewerPanel({
       finished = true;
       controller.abort();
       window.clearTimeout(timeout);
+      window.clearTimeout(retryTimer);
       window.clearTimeout(controlTimeout.current);
       window.removeEventListener('message', onMessage);
       connectViewer.current = () => undefined;
@@ -248,6 +262,7 @@ export function BrowserViewerPanel({
 
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (starting.current) return;
     setFormError('');
     let parsedUrl: URL;
     try {
@@ -264,11 +279,16 @@ export function BrowserViewerPanel({
       setFormError(localize('com_ui_browser_viewer_invalid_url'));
       return;
     }
-    if (!(await onStartBrowser(parsedUrl.href))) {
-      setFormError(localize('com_ui_browser_viewer_send_error'));
-      return;
+    starting.current = true;
+    try {
+      if (!(await onStartBrowser(parsedUrl.href))) {
+        setFormError(localize('com_ui_browser_viewer_send_error'));
+        return;
+      }
+      setStatus('loading');
+    } finally {
+      starting.current = false;
     }
-    setStatus('loading');
   };
 
   const handleReply = (event: React.FormEvent<HTMLFormElement>) => {

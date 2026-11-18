@@ -4,6 +4,7 @@ import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
 import { createBrowserUiViewerService } from './browserUiViewerService';
+import { resolveBrowserUiRun } from './browserUiRunRegistry';
 
 const requestSchema = z
   .object({
@@ -46,6 +47,15 @@ export function createBrowserUiViewerHandler(dependencies: {
     const parsed = requestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
+      return;
+    }
+    const runtime = resolveBrowserUiRun({
+      runId: parsed.data.browserRunId,
+      tenantId: req.user.tenantId,
+      actorId: req.user.id,
+    });
+    if (runtime && !runtime.getActiveViewerSession()) {
+      res.status(409).json({ code: 'BROWSER_SESSION_PENDING' });
       return;
     }
     const controller = new AbortController();

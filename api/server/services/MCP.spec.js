@@ -1,5 +1,6 @@
 // Mock all dependencies - define mocks before imports
 const mockGetTenantId = jest.fn();
+const mockBrowserHub = { enabled: false, rawResults: [] };
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -34,6 +35,32 @@ jest.mock('@librechat/api', () => {
   return {
     ...actual,
     sendEvent: jest.fn(),
+    resolveCapabilityHubMCPTool: (...args) =>
+      mockBrowserHub.enabled
+        ? Promise.resolve({
+            binding: { sourceRef: 'browser-source' },
+            bindings: [],
+            parameters: { type: 'object', properties: {} },
+          })
+        : actual.resolveCapabilityHubMCPTool(...args),
+    createCapabilityHubBrowserDispatch: (input) =>
+      mockBrowserHub.enabled
+        ? (request) =>
+            input.dispatch({
+              ...request,
+              browserTransport: { connections: {}, resolveRequestHeaders: () => ({}) },
+            })
+        : actual.createCapabilityHubBrowserDispatch(input),
+    callCapabilityHubMCPTool: async (input) => {
+      if (!mockBrowserHub.enabled) return actual.callCapabilityHubMCPTool(input);
+      const raw = await input.dispatch({
+        operation: input.operation,
+        arguments: input.arguments,
+        signal: input.signal,
+      });
+      mockBrowserHub.rawResults.push(raw);
+      return raw;
+    },
     get isMCPDomainAllowed() {
       return mockIsMCPDomainAllowed;
     },
@@ -1660,6 +1687,67 @@ describe('User parameter passing tests', () => {
   });
 
   describe('createMCPTool', () => {
+    it.each([
+      [
+        'open',
+        { content: [{ type: 'text', text: '{"session_id":"session-1"}' }] },
+        ['opened', undefined],
+      ],
+      [
+        'error',
+        { isError: true, content: [{ type: 'text', text: 'CAPABILITY_DENIED' }] },
+        ['failed', undefined],
+      ],
+    ])(
+      'passes raw Browser %s result to Hub and formatted result to the Agent',
+      async (_name, raw, formatted) => {
+        mockBrowserHub.enabled = true;
+        mockBrowserHub.rawResults = [];
+        try {
+          const user = { id: 'browser-owner', role: 'USER', tenantId: 'tenant' };
+          require('~/models').getRoleByName.mockResolvedValue({
+            permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: true } },
+          });
+          const callTool = jest.fn(async ({ onBrowserToolResult }) => {
+            onBrowserToolResult(raw);
+            return formatted;
+          });
+          mockGetMCPManager.mockReturnValue({ callTool });
+          const toolKey = `browser_open${D}browser`;
+          const tool = await createMCPTool({
+            res: { write: jest.fn(), flush: jest.fn() },
+            user,
+            config: { type: 'streamable-http', url: 'https://browser.example.com/mcp' },
+            toolKey,
+            provider: 'openai',
+            userMCPAuthMap: {},
+            capabilityHubRuntime: { runId: 'run-1', getActiveViewerSession: () => undefined },
+            availableTools: {
+              [toolKey]: {
+                function: {
+                  description: 'Browser',
+                  parameters: { type: 'object', properties: {} },
+                },
+              },
+            },
+          });
+          const result = await tool._call({}, undefined, {
+            metadata: { thread_id: 'thread', run_id: 'run' },
+          });
+          expect(mockBrowserHub.rawResults).toEqual([raw]);
+          expect(result).toBe(formatted);
+          expect(callTool).toHaveBeenCalledWith(
+            expect.objectContaining({
+              onBrowserToolResult: expect.any(Function),
+              browserTransport: expect.any(Object),
+            }),
+          );
+        } finally {
+          mockBrowserHub.enabled = false;
+        }
+      },
+    );
+
     it('preserves the full MCP tuple for the Assistants required-action sink', async () => {
       const mockUser = { id: 'assistants-app-user', role: 'USER' };
       const mockRes = { write: jest.fn(), flush: jest.fn() };

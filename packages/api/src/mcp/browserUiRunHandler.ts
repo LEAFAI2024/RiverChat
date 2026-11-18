@@ -7,16 +7,45 @@ import type { CapabilityHubMCPComposition } from './capabilityHubRuntime';
 import type { ServerRequest } from '~/types';
 import { beginBrowserUiRun, closeBrowserUiRun } from './browserUiRunRegistry';
 
-const beginSchema = z.object({ conversationId: z.string().min(1).max(256).optional() }).strict();
+const beginSchema = z
+  .object({
+    conversationId: z.string().min(1).max(256).optional(),
+    url: z
+      .string()
+      .url()
+      .max(2048)
+      .refine((value) => {
+        try {
+          const url = new URL(value);
+          return (
+            (url.protocol === 'http:' || url.protocol === 'https:') &&
+            !url.username &&
+            !url.password
+          );
+        } catch {
+          return false;
+        }
+      })
+      .optional(),
+  })
+  .strict();
 const closeSchema = z.object({ runId: z.string().min(1).max(256) }).strict();
 
 export function createBrowserUiRunHandler(dependencies: {
   getRoleByName: (roleName: string) => Promise<IRole | null>;
+  getConversation?: (userId: string, conversationId: string) => Promise<unknown>;
+  openBrowser?: (
+    req: ServerRequest,
+    runId: string,
+    url: string,
+    signal: AbortSignal,
+  ) => Promise<void>;
 }) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
     const local = req.config?.config.capabilityHub?.localPoc;
     const composition = req.app?.locals?.capabilityHubMCPComposition as
-      CapabilityHubMCPComposition | undefined;
+      | CapabilityHubMCPComposition
+      | undefined;
     if (local?.enabled !== true || !composition || !req.user?.id || !req.user.tenantId) {
       res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
       return;
@@ -60,6 +89,14 @@ export function createBrowserUiRunHandler(dependencies: {
         res.status(400).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
         return;
       }
+      if (
+        parsed.data.conversationId &&
+        (!dependencies.getConversation ||
+          !(await dependencies.getConversation(req.user.id, parsed.data.conversationId)))
+      ) {
+        res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+        return;
+      }
       const run = await beginBrowserUiRun({
         composition,
         requestId,
@@ -68,6 +105,23 @@ export function createBrowserUiRunHandler(dependencies: {
         conversationId: parsed.data.conversationId,
         signal: controller.signal,
       });
+      if (parsed.data.url) {
+        try {
+          if (!dependencies.openBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
+          await dependencies.openBrowser(req, run.runId, parsed.data.url, controller.signal);
+        } catch (error) {
+          closeBrowserUiRun({
+            runId: run.runId,
+            tenantId: req.user.tenantId,
+            actorId: req.user.id,
+          });
+          throw error;
+        }
+      }
+      if (controller.signal.aborted) {
+        closeBrowserUiRun({ runId: run.runId, tenantId: req.user.tenantId, actorId: req.user.id });
+        return;
+      }
       if (!controller.signal.aborted) res.status(201).json(run);
     } catch {
       if (!controller.signal.aborted) res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });

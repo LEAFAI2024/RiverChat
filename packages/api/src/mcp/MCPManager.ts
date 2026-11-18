@@ -1517,11 +1517,14 @@ Please follow these instructions when using tools from the respective MCP server
     scheduledMCPInvocation,
     capabilityGrant,
     browserTransport,
+    onBrowserToolResult,
   }: {
     scheduledBearerInvocation?: ScheduledMCPBearerInvocation;
     scheduledMCPInvocation?: ScheduledMCPInvocation;
     /** One-use, server-issued grant for a single Browser MCP dispatch. */
     capabilityGrant?: string;
+    /** The Browser run needs protocol status and session data before model formatting. */
+    onBrowserToolResult?: (result: t.MCPToolCallResponse) => void;
     browserTransport?: {
       connections: t.RequestScopedMCPConnectionStore;
       resolveRequestHeaders: t.MCPRequestHeaderResolver;
@@ -1551,6 +1554,9 @@ Please follow these instructions when using tools from the respective MCP server
     onOAuthCredentialsChanging?: t.UserConnectionContext['onOAuthCredentialsChanging'];
     mcpApps?: TMCPAppsPolicy;
   }): Promise<t.FormattedToolResponse> {
+    if (onBrowserToolResult && !browserTransport) {
+      throw new Error('CAPABILITY_CONTEXT_REQUIRED');
+    }
     if (
       capabilityGrant != null &&
       (typeof capabilityGrant !== 'string' ||
@@ -2274,6 +2280,7 @@ Please follow these instructions when using tools from the respective MCP server
           resolvedAppResource = undefined;
         }
 
+        onBrowserToolResult?.(toolResult);
         return markMCPToolResultError(
           formatToolContent(
             toolResult,

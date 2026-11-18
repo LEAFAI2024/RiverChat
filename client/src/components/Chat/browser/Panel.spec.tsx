@@ -66,6 +66,48 @@ describe('BrowserViewerPanel', () => {
     expect(screen.queryByTestId('browser-viewer-user-reply')).not.toBeInTheDocument();
   });
 
+  it('retries a pending Browser session and connects once it opens', async () => {
+    const exchange = jest.mocked(dataService.exchangeBrowserViewer);
+    exchange.mockRejectedValueOnce({
+      response: { status: 409, data: { code: 'BROWSER_SESSION_PENDING' } },
+    });
+    renderPanel(null, undefined, undefined, 'browser-run-1');
+    fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+    await waitFor(() => expect(exchange).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    expect(screen.queryByText('com_ui_browser_viewer_error')).not.toBeInTheDocument();
+  });
+
+  it('cancels the scheduled retry when the Viewer becomes ready first', async () => {
+    const exchange = jest.mocked(dataService.exchangeBrowserViewer);
+    exchange.mockRejectedValueOnce({
+      response: { status: 409, data: { code: 'BROWSER_SESSION_PENDING' } },
+    });
+    renderPanel(null, undefined, undefined, 'browser-run-1');
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.load(frame);
+    await waitFor(() => expect(exchange).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: { type: 'leaf-browser-viewer:ready' },
+        }),
+      ),
+    );
+    await waitFor(() => expect(exchange).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
+    expect(exchange).toHaveBeenCalledTimes(2);
+    expect(postMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('starts a Browser task from the side panel through its supplied chat callback', async () => {
     const onStartBrowser = jest.fn(() => true);
     renderPanel(null, onStartBrowser);
@@ -124,7 +166,7 @@ describe('BrowserViewerPanel', () => {
     });
     await waitFor(() =>
       expect(dataService.exchangeBrowserViewer).toHaveBeenCalledWith(
-        { browserRunId: 'browser-run-1', conversationId: 'conversation-1' },
+        { browserRunId: 'browser-run-1' },
         expect.any(AbortSignal),
       ),
     );

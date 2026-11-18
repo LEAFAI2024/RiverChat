@@ -811,8 +811,8 @@ const createExpectedMCPToolsUnavailableError = (agentName, cause) => {
 const isBuiltInTool = (toolName) =>
   Boolean(
     manifestToolMap[toolName] ||
-    toolkits.some((t) => t.pluginKey === toolName) ||
-    nativeTools.has(toolName),
+      toolkits.some((t) => t.pluginKey === toolName) ||
+      nativeTools.has(toolName),
   );
 
 /**
@@ -2286,6 +2286,7 @@ async function loadToolsForExecution({
         runId: browserUiRunId,
         tenantId: req?.user?.tenantId ?? getTenantId(),
         actorId: req?.user?.id,
+        conversationId: req?.resolvedConversation?.conversationId ?? conversationId,
       })
     : getOrCreateCapabilityHubMCPRuntime({
         locals: res?.locals,
@@ -2302,6 +2303,9 @@ async function loadToolsForExecution({
         agentId: agent?.id,
         onCleanupError: (code) => logger.error(`[MCP Capability Hub] Run cleanup failed: ${code}`),
       });
+  if (browserUiRunId && (!conversationId || !capabilityHubRuntime)) {
+    throw new Error('CAPABILITY_CONTEXT_REQUIRED');
+  }
   const allLoadedTools = [];
   allLoadedTools.push(...resolveLeafExecutionTools(res, req.user?.provider, agent?.id, toolNames));
   allLoadedTools.push(...resolveTencentMemoryTools(res, agent?.id, toolNames, executionContext));

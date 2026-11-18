@@ -7,6 +7,7 @@ type BrowserUiRun = {
   runtime: CapabilityHubMCPRuntime;
   tenantId: string;
   actorId: string;
+  conversationId?: string;
   leaseExpiresAt: string;
   controller: AbortController;
   timer: ReturnType<typeof setTimeout>;
@@ -92,6 +93,7 @@ export async function beginBrowserUiRun(input: {
     runtime,
     tenantId: input.tenantId,
     actorId: input.actorId,
+    conversationId: input.conversationId,
     leaseExpiresAt: decision.leaseExpiresAt,
     controller,
     createCleanupSignal: composition.createCleanupSignal,
@@ -112,6 +114,7 @@ export function resolveBrowserUiRun(input: {
   runId: string;
   tenantId: string;
   actorId: string;
+  conversationId?: string;
 }): CapabilityHubMCPRuntime | undefined {
   const run = runs.get(input.runId);
   if (!run) return undefined;
@@ -120,6 +123,10 @@ export function resolveBrowserUiRun(input: {
     return undefined;
   }
   if (run.tenantId !== input.tenantId || run.actorId !== input.actorId) return undefined;
+  if (input.conversationId) {
+    if (run.conversationId && run.conversationId !== input.conversationId) return undefined;
+    run.conversationId ??= input.conversationId;
+  }
   return run.runtime;
 }
 

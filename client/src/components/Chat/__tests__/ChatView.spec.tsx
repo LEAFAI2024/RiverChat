@@ -202,13 +202,10 @@ describe('ChatView Browser panel workspace', () => {
     expect(screen.getByTestId('browser-panel')).toHaveAttribute('data-browser-run-id', 'run-1');
   });
 
-  test('keeps the panel visible with an error when the initial chat send is rejected', async () => {
-    const beginBrowserRun = jest.spyOn(dataService, 'beginBrowserRun').mockResolvedValue({
-      runId: 'run-1',
-      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
-      policyRevision: 'policy-1',
-    });
-    const closeBrowserRun = jest.spyOn(dataService, 'closeBrowserRun').mockResolvedValue(undefined);
+  test('keeps the panel visible when directly opening the Browser fails', async () => {
+    const beginBrowserRun = jest
+      .spyOn(dataService, 'beginBrowserRun')
+      .mockRejectedValue(new Error('unavailable'));
     const store = createStore();
     store.set(browserViewerStateAtom, { conversationId: 'new' });
     store.set(browserWorkspaceOpenAtom, true);
@@ -220,11 +217,15 @@ describe('ChatView Browser panel workspace', () => {
 
     fireEvent.click(await screen.findByTestId('start-browser'));
 
-    await waitFor(() => expect(closeBrowserRun).toHaveBeenCalledWith('run-1'));
+    await waitFor(() =>
+      expect(beginBrowserRun).toHaveBeenCalledWith(
+        { url: 'https://example.com' },
+        expect.any(AbortSignal),
+      ),
+    );
     expect(screen.getByTestId('browser-panel')).toBeInTheDocument();
-    expect(store.get(browserViewerStateAtom)).toEqual({ conversationId: 'new', hidden: false });
+    expect(store.get(browserViewerStateAtom)).toEqual({ conversationId: 'new' });
     beginBrowserRun.mockRestore();
-    closeBrowserRun.mockRestore();
   });
 
   test('closing Browser hides the panel and keeps its session without changing the route', async () => {
@@ -245,9 +246,13 @@ describe('ChatView Browser panel workspace', () => {
 
     fireEvent.click(screen.getByTestId('close-browser'));
 
-    await waitFor(() => expect(store.get(browserViewerStateAtom)).toEqual({
-      conversationId: 'new', browserRunId: 'run-1', hidden: true,
-    }));
+    await waitFor(() =>
+      expect(store.get(browserViewerStateAtom)).toEqual({
+        conversationId: 'new',
+        browserRunId: 'run-1',
+        hidden: true,
+      }),
+    );
     expect(store.get(browserWorkspaceOpenAtom)).toBe(false);
     expect(window.location.pathname).toBe('/c/new');
   });

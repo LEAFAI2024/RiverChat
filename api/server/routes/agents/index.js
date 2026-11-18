@@ -66,6 +66,7 @@ const {
   getFiles,
   getRoleByName,
   getMessages,
+  getConvo,
   saveMessage,
   saveConvo,
   getPersistedPrivateTextId,
@@ -195,7 +196,12 @@ const browserViewerHandler = createBrowserViewerHandler({
   getRoleByName,
 });
 const browserUiViewerHandler = createBrowserUiViewerHandler({ getRoleByName });
-const browserUiRunHandler = createBrowserUiRunHandler({ getRoleByName });
+const { openBrowserUiRun } = require('~/server/services/BrowserUiOpen');
+const browserUiRunHandler = createBrowserUiRunHandler({
+  getRoleByName,
+  getConversation: getConvo,
+  openBrowser: openBrowserUiRun,
+});
 router.get('/chat/browser-viewer', chatConfigMiddleware, browserViewerHandler);
 router.post('/chat/browser-viewer', chatConfigMiddleware, (req, res, next) => {
   if (req.body?.browserRunId) return browserUiViewerHandler(req, res, next);

@@ -34,6 +34,7 @@ import { isMCPDomainAllowed } from '~/auth/domain';
 import * as toolsChanged from '~/mcp/toolsChanged';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
+import { isMCPToolResultError } from '~/mcp/status';
 import * as graphUtils from '~/utils/graph';
 import { processMCPEnv } from '~/utils/env';
 
@@ -919,6 +920,49 @@ describe('MCPManager', () => {
 
       expect(updateActivity).not.toHaveBeenCalled();
       expect(manager.getConnectionStats().activityEntries).toBe(0);
+    });
+  });
+
+  describe('callTool - Browser protocol result', () => {
+    it.each([false, true])('preserves the raw Browser result when isError=%s', async (isError) => {
+      const text = isError ? 'BROWSER_RECOVERY_UNAVAILABLE' : 'Browser session opened';
+      const rawResult = {
+        content: [{ type: 'text', text }],
+        structuredContent: isError
+          ? { error: text }
+          : { session_id: 'browser-session', run_id: 'browser-run' },
+        isError,
+      };
+      const request = jest.fn().mockResolvedValue(rawResult);
+      const connection = {
+        capabilityProfile: STANDARD_MCP_CAPABILITY_PROFILE,
+        isConnected: jest.fn().mockResolvedValue(true),
+        setRequestHeaders: jest.fn(),
+        timeout: 30_000,
+        client: fakeClient(request),
+      } as unknown as MCPConnection;
+      const manager = new MCPManager();
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
+      const onBrowserToolResult = jest.fn();
+
+      const formatted = await manager.callTool({
+        user: { id: 'browser-user' } as IUser,
+        serverName: 'browser',
+        serverConfig: { type: 'streamable-http', url: 'https://browser.example.com/mcp' },
+        toolName: 'browser_open',
+        provider: 'openai',
+        flowManager: {} as Parameters<MCPManager['callTool']>[0]['flowManager'],
+        browserTransport: {
+          connections: createMCPRequestContext(),
+          resolveRequestHeaders: async () => ({ Authorization: 'Bearer test-transport' }),
+        },
+        onBrowserToolResult,
+      });
+
+      expect(onBrowserToolResult).toHaveBeenCalledTimes(1);
+      expect(onBrowserToolResult.mock.calls[0][0]).toBe(rawResult);
+      expect(formatted[0]).toBe(text);
+      expect(isMCPToolResultError(formatted)).toBe(isError);
     });
   });
 

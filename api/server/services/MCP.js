@@ -1241,9 +1241,16 @@ async function createMCPTool({
     }
     capabilityHubBinding = capabilityTool.binding;
     capabilityHubBindings = capabilityTool.bindings;
+    const existingSession = capabilityHubRuntime.getActiveViewerSession();
     toolEntry = {
       ...toolEntry,
-      function: { ...toolEntry.function, parameters: capabilityTool.parameters },
+      function: {
+        ...toolEntry.function,
+        parameters: capabilityTool.parameters,
+        ...(existingSession && {
+          description: `${toolEntry.function?.description ?? ''}\nAn existing browser session is already open. Use session_id ${existingSession.sessionId} with the Browser tools; do not open another session.`,
+        }),
+      },
     };
   }
 
@@ -1408,6 +1415,7 @@ function createToolInstance({
         callSignal,
         capabilityGrant,
         browserTransport,
+        onBrowserToolResult,
       }) =>
         mcpManager.callTool({
           scheduledBearerInvocation,
@@ -1420,6 +1428,7 @@ function createToolInstance({
           options: { signal: callSignal },
           ...(capabilityGrant != null && { capabilityGrant }),
           ...(browserTransport && { browserTransport }),
+          ...(onBrowserToolResult && { onBrowserToolResult }),
           user: effectiveUser,
           requestBody: config?.configurable?.requestBody ?? capturedRequestBody,
           requestScopedConnections:
@@ -1453,6 +1462,7 @@ function createToolInstance({
           mcpApps: capturedMCPApps,
         });
 
+      let formattedBrowserResult;
       const result = capabilityHubBinding
         ? await callCapabilityHubMCPTool({
             runtime: capabilityHubRuntime,
@@ -1487,20 +1497,29 @@ function createToolInstance({
                 reportFailure: () =>
                   logger.error('[MCP Capability Hub] Browser job termination failed'),
               }),
-              dispatch: ({
+              dispatch: async ({
                 operation,
                 arguments: callArguments,
                 signal,
                 capabilityGrant,
                 browserTransport,
-              }) =>
-                callMCPTool({
+                cleanup,
+              }) => {
+                let rawResult;
+                const formatted = await callMCPTool({
                   callToolName: operation,
                   callArguments,
                   callSignal: signal,
                   capabilityGrant,
                   browserTransport,
-                }),
+                  onBrowserToolResult: (value) => {
+                    rawResult = value;
+                  },
+                });
+                if (rawResult == null) throw new Error('CAPABILITY_CONTEXT_REQUIRED');
+                if (!cleanup) formattedBrowserResult = formatted;
+                return rawResult;
+              },
             }),
           })
         : await callMCPTool({
@@ -1508,7 +1527,7 @@ function createToolInstance({
             callArguments: toolArguments,
             callSignal: derivedSignal,
           });
-      return result;
+      return capabilityHubBinding ? formattedBrowserResult : result;
     } catch (error) {
       /** A user Stop aborts every in-flight call at once, and that rejection is
        *  the cancellation working, so it must not reach error-level operational

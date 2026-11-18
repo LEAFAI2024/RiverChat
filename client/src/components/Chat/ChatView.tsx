@@ -40,7 +40,11 @@ import { QueuedTurnPortalProvider } from './Steering/QueuedTurnPortal';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
 import ConversationStarters from './Input/ConversationStarters';
-import { browserViewerConversationAtom, browserViewerStateAtom, browserWorkspaceOpenAtom } from './browser/state';
+import {
+  browserViewerConversationAtom,
+  browserViewerStateAtom,
+  browserWorkspaceOpenAtom,
+} from './browser/state';
 import { InteractionHost } from '~/components/InteractionHost';
 import { pendingApprovalActionFamily } from './approval/state';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
@@ -146,7 +150,10 @@ function ChatView({
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
   const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
   const setBrowserWorkspaceOpen = useSetAtom(browserWorkspaceOpenAtom);
+  const browserOpenController = useRef<AbortController>();
+  useEffect(() => () => browserOpenController.current?.abort(), [conversationId]);
   const closeBrowserViewer = useCallback(() => {
+    browserOpenController.current?.abort();
     setBrowserViewerConversation(null);
     setBrowserWorkspaceOpen(false);
   }, [setBrowserViewerConversation, setBrowserWorkspaceOpen]);
@@ -167,27 +174,37 @@ function ChatView({
   const startBrowser = useCallback(
     async (url: string) => {
       const activeConversation = conversationId ?? Constants.NEW_CONVO;
+      const controller = new AbortController();
+      browserOpenController.current = controller;
       let runId: string;
       try {
-        const run = await dataService.beginBrowserRun({
-          ...(activeConversation !== Constants.NEW_CONVO && { conversationId: activeConversation }),
-        });
+        const run = await dataService.beginBrowserRun(
+          {
+            ...(activeConversation !== Constants.NEW_CONVO && {
+              conversationId: activeConversation,
+            }),
+            url,
+          },
+          controller.signal,
+        );
         runId = run.runId;
+        if (controller.signal.aborted) {
+          await dataService.closeBrowserRun(runId);
+          return false;
+        }
       } catch {
         return false;
+      } finally {
+        if (browserOpenController.current === controller) browserOpenController.current = undefined;
       }
-      setBrowserViewerState({ conversationId: activeConversation, browserRunId: runId, hidden: false });
-      const accepted = sendBrowserMessage(
-        `Open ${url} with the Browser tool. Keep this task active in this chat, and ask me here if you need more information or need me to take an action.`,
-        runId,
-      );
-      if (!accepted) {
-        void dataService.closeBrowserRun(runId).catch(() => undefined);
-        setBrowserViewerState({ conversationId: activeConversation, hidden: false });
-      }
-      return accepted;
+      setBrowserViewerState({
+        conversationId: activeConversation,
+        browserRunId: runId,
+        hidden: false,
+      });
+      return true;
     },
-    [conversationId, sendBrowserMessage, setBrowserViewerState],
+    [conversationId, setBrowserViewerState],
   );
   const browserViewerOpen =
     index === 0 && openBrowserConversation === (conversationId ?? Constants.NEW_CONVO);
@@ -505,7 +522,8 @@ function ChatView({
                                       onComposerFocusChange={setIsComposerFocused}
                                       onBrowserMessageSenderChange={registerBrowserMessageSender}
                                       browserRunId={
-                                        browserViewerState?.conversationId === (conversationId ?? Constants.NEW_CONVO)
+                                        browserViewerState?.conversationId ===
+                                        (conversationId ?? Constants.NEW_CONVO)
                                           ? browserViewerState.browserRunId
                                           : undefined
                                       }

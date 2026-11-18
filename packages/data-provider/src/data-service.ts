@@ -121,7 +121,7 @@ export const exchangeBrowserViewer = (
   accessMode: 'read_only' | 'interactive';
 }> => request.post(endpoints.browserViewer(), input, { signal });
 export const beginBrowserRun = (
-  input: { conversationId?: string },
+  input: { conversationId?: string; url?: string },
   signal?: AbortSignal,
 ): Promise<{ runId: string; leaseExpiresAt: string; policyRevision: string }> =>
   request.post(endpoints.browserRun(), input, { signal });

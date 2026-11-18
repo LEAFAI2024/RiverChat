@@ -2,7 +2,7 @@ import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
 import { createBrowserUiRunHandler } from './browserUiRunHandler';
-import { beginBrowserUiRun } from './browserUiRunRegistry';
+import { beginBrowserUiRun, closeBrowserUiRun } from './browserUiRunRegistry';
 
 jest.mock('./browserUiRunRegistry', () => ({
   beginBrowserUiRun: jest.fn().mockResolvedValue({
@@ -69,5 +69,57 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(beginBrowserUiRun).toHaveBeenCalledTimes(1);
     expect(response.status).toHaveBeenCalledWith(201);
     expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ runId: 'browser-run-1' }));
+  });
+
+  it('opens the supplied URL in the user-owned run before returning it', async () => {
+    const openBrowser = jest.fn().mockResolvedValue(undefined);
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      openBrowser,
+    });
+    const request = makeRequest();
+    request.body = { url: 'https://example.com/' };
+    const response = makeResponse();
+    await handler(request, response);
+    expect(openBrowser).toHaveBeenCalledWith(
+      request,
+      'browser-run-1',
+      'https://example.com/',
+      expect.any(AbortSignal),
+    );
+    expect(response.status).toHaveBeenCalledWith(201);
+  });
+
+  it('cleans up the run and reports failure when direct opening fails', async () => {
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      openBrowser: jest.fn().mockRejectedValue(new Error('offline')),
+    });
+    const request = makeRequest();
+    request.body = { url: 'https://example.com/' };
+    const response = makeResponse();
+    await handler(request, response);
+    expect(closeBrowserUiRun).toHaveBeenCalledWith({
+      runId: 'browser-run-1',
+      tenantId: 'tenant-1',
+      actorId: 'user-1',
+    });
+    expect(response.status).toHaveBeenCalledWith(503);
+  });
+
+  it('does not open a Browser against a conversation the user cannot access', async () => {
+    const openBrowser = jest.fn();
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getConversation: jest.fn().mockResolvedValue(null),
+      openBrowser,
+    });
+    const request = makeRequest();
+    request.body = { conversationId: 'other-chat', url: 'https://example.com/' };
+    const response = makeResponse();
+    await handler(request, response);
+    expect(response.status).toHaveBeenCalledWith(404);
+    expect(beginBrowserUiRun).not.toHaveBeenCalled();
+    expect(openBrowser).not.toHaveBeenCalled();
   });
 });

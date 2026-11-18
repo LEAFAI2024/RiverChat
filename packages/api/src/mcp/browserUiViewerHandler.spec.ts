@@ -2,6 +2,7 @@ import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
 import { createBrowserUiViewerHandler } from './browserUiViewerHandler';
+import * as browserUiRunRegistry from './browserUiRunRegistry';
 
 function makeRequest(overrides: { method?: string; enabled?: boolean; role?: string } = {}) {
   return {
@@ -38,6 +39,27 @@ function makeResponse() {
 }
 
 describe('createBrowserUiViewerHandler', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('reports a pending session only for an owned Browser run that has not opened yet', async () => {
+    jest.spyOn(browserUiRunRegistry, 'resolveBrowserUiRun').mockReturnValue({
+      getActiveViewerSession: () => undefined,
+    } as ReturnType<typeof browserUiRunRegistry.resolveBrowserUiRun>);
+    const { response, json, status } = makeResponse();
+    const handler = createBrowserUiViewerHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+    });
+    const request = makeRequest({ method: 'POST' });
+    request.body = { browserRunId: 'run-1' };
+    await handler(request, response);
+    expect(browserUiRunRegistry.resolveBrowserUiRun).toHaveBeenCalledWith({
+      runId: 'run-1',
+      tenantId: 'tenant-1',
+      actorId: 'user-1',
+    });
+    expect(status).toHaveBeenCalledWith(409);
+    expect(json).toHaveBeenCalledWith({ code: 'BROWSER_SESSION_PENDING' });
+  });
   it('returns configured Viewer URL to a role with browser access', async () => {
     const role = { permissions: { BROWSER: { USE: true } } } as unknown as IRole;
     const getRoleByName = jest.fn().mockResolvedValue(role);
