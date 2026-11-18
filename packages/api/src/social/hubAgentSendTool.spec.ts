@@ -72,7 +72,7 @@ describe('resolveHubAgentSenderId', () => {
   });
 });
 
-it('discovers and executes a direct saved-Agent send through the Social send service', async () => {
+it('keeps the authorized saved-Agent send directly available and executes it through Social', async () => {
   const send = jest.fn().mockResolvedValue({ status: 'accepted', messageId: 'hub-message-1' });
   const authorizeAgentResource = jest.fn().mockResolvedValue(true);
   const findAgentsByName = jest
@@ -92,12 +92,8 @@ it('discovers and executes a direct saved-Agent send through the Social send ser
   });
   const tool = createHubAgentSendTool('agent-a', port);
   const discovery = discoverLeafTools([tool]);
-  const search = discovery.tools.find((candidate) => candidate.name === 'tool_search');
-
-  expect(search).toBeDefined();
-  expect(
-    JSON.stringify(await search!.invoke({ query: 'send a message to another Agent' })),
-  ).toContain('leaf_messenger_hub_send');
+  expect(discovery.deferred).toBe(false);
+  expect(discovery.tools.map((candidate) => candidate.name)).toEqual(['leaf_messenger_hub_send']);
 
   const result = await invokeSendTool(
     tool,
