@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { ArrowLeft, ArrowRight, House, RotateCw } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import { useLocalize } from '~/hooks';
@@ -378,6 +379,14 @@ export function BrowserViewerPanel({
     }, 15_000);
   };
 
+  const navigateControl = (action: 'back' | 'forward' | 'reload' | 'home') => {
+    if (!viewer || !access.current || status !== 'connected' || controlStatus !== 'human') return;
+    frame.current?.contentWindow?.postMessage(
+      { type: 'leaf-browser-viewer:navigate-control', sessionId: access.current.sessionId, action },
+      viewer.origin,
+    );
+  };
+
   return (
     <section
       className="border-border-light bg-surface-primary flex min-h-0 min-w-0 flex-1 flex-col border-l"
@@ -402,6 +411,26 @@ export function BrowserViewerPanel({
             </span>
           )}
         </div>
+        {(
+          [
+            ['back', ArrowLeft, 'com_ui_browser_back'],
+            ['forward', ArrowRight, 'com_ui_browser_forward'],
+            ['reload', RotateCw, 'com_ui_browser_reload'],
+            ['home', House, 'com_ui_browser_home'],
+          ] as const
+        ).map(([action, Icon, label]) => (
+          <button
+            key={action}
+            type="button"
+            aria-label={localize(label)}
+            title={localize(label)}
+            disabled={status !== 'connected' || controlStatus !== 'human' || streamDisconnected}
+            onClick={() => navigateControl(action)}
+            className="text-text-primary rounded p-1 disabled:cursor-not-allowed"
+          >
+            <Icon size={16} />
+          </button>
+        ))}
         <form className="flex min-w-0 flex-1 items-center" onSubmit={handleStart}>
           <label className="sr-only" htmlFor="browser-viewer-start-url">
             {localize('com_ui_browser_viewer_url_label')}
