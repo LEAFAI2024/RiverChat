@@ -48,6 +48,7 @@ export function createCapabilityHubLocalBootstrap({
   app,
   appConfig,
   mode,
+  browserRunLeaseMs,
 }: {
   app: {
     locals: Record<string, unknown>;
@@ -68,6 +69,8 @@ export function createCapabilityHubLocalBootstrap({
       }
     | undefined;
   mode?: string;
+  /** Trusted process configuration for local acceptance; omitted keeps the one-hour default. */
+  browserRunLeaseMs?: number;
 }): Bootstrap {
   const hubSettings = appConfig?.config?.capabilityHub;
   const localTest = hubSettings?.localTest;
@@ -102,16 +105,22 @@ export function createCapabilityHubLocalBootstrap({
   }
   const runtimeMode = mode === 'development' || mode === 'test' ? mode : 'production';
   const provider = localPoc?.enabled
-    ? createCapabilityHubLocalPocProvider({
-        enabled: true,
-        profile: 'single-process-local',
-        maxOutcomeRecords: localPoc.maxOutcomeRecords,
-      })
-    : createCapabilityHubLocalTestProvider({
-        enabled: true,
-        maxOutcomeRecords: settings.maxOutcomeRecords,
-        runtimeMode,
-      });
+    ? createCapabilityHubLocalPocProvider(
+        {
+          enabled: true,
+          profile: 'single-process-local',
+          maxOutcomeRecords: localPoc.maxOutcomeRecords,
+        },
+        { browserRunLeaseMs },
+      )
+    : createCapabilityHubLocalTestProvider(
+        {
+          enabled: true,
+          maxOutcomeRecords: settings.maxOutcomeRecords,
+          runtimeMode,
+        },
+        { browserRunLeaseMs },
+      );
   app.get(provider.jwksPath, createCapabilityHubJwksHandler(provider));
   return {
     async initialize(getServerConfig: ResolveServer): Promise<void> {

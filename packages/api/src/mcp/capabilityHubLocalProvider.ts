@@ -47,6 +47,12 @@ const BROWSER_CLOSE_CAPABILITY_ID = 'rc.browser.session.close';
 
 type RuntimeMode = 'development' | 'test' | 'production';
 
+/** Process-owned configuration only; never read from a browser/tool request. */
+export type CapabilityHubLocalDependencies = {
+  now?: () => number;
+  browserRunLeaseMs?: number;
+};
+
 export type CapabilityHubLocalTestSettings = {
   enabled: boolean;
   maxOutcomeRecords: number;
@@ -667,7 +673,7 @@ function createEphemeralSigner(issuer: string): {
  */
 export function createCapabilityHubLocalTestProvider(
   settings: CapabilityHubLocalTestSettings,
-  dependencies: { now?: () => number } = {},
+  dependencies: CapabilityHubLocalDependencies = {},
 ): CapabilityHubLocalTestProvider {
   if (
     settings == null ||
@@ -697,7 +703,7 @@ export function createCapabilityHubLocalTestProvider(
  */
 export function createCapabilityHubLocalPocProvider(
   settings: CapabilityHubLocalPocSettings,
-  dependencies: { now?: () => number } = {},
+  dependencies: CapabilityHubLocalDependencies = {},
 ): CapabilityHubLocalTestProvider {
   if (
     settings == null ||
@@ -723,10 +729,19 @@ export function createCapabilityHubLocalPocProvider(
 function createCapabilityHubProvider(
   settings: { maxOutcomeRecords: number },
   authority: { issuer: string; policyRevision: string },
-  dependencies: { now?: () => number },
+  dependencies: CapabilityHubLocalDependencies,
 ): CapabilityHubLocalTestProvider {
   const signer = createEphemeralSigner(authority.issuer);
   const now = dependencies.now ?? Date.now;
+  const browserRunLeaseMs =
+    dependencies.browserRunLeaseMs ?? CAPABILITY_HUB_LOCAL_BROWSER_RUN_LEASE_SECONDS * 1000;
+  if (
+    !Number.isSafeInteger(browserRunLeaseMs) ||
+    browserRunLeaseMs < 1000 ||
+    browserRunLeaseMs > CAPABILITY_HUB_LOCAL_BROWSER_RUN_LEASE_SECONDS * 1000
+  ) {
+    throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
+  }
   const sources = new Map<string, StoredSourceRegistration>();
   const browserRuns = new Map<string, BrowserRunSource>();
   const endedBrowserRuns = new Set<string>();
@@ -878,10 +893,7 @@ function createCapabilityHubProvider(
         };
       }
       const currentTime = now();
-      const expiresAt = Math.min(
-        currentTime + CAPABILITY_HUB_LOCAL_BROWSER_RUN_LEASE_SECONDS * 1000,
-        deadline,
-      );
+      const expiresAt = Math.min(currentTime + browserRunLeaseMs, deadline);
       if (expiresAt <= currentTime) {
         return {
           decision: 'deny',
@@ -1050,10 +1062,7 @@ function createCapabilityHubProvider(
       } else {
         if (request.expectedLeaseExpiresAt !== lease.leaseExpiresAt)
           return deny('CAPABILITY_RUN_REVOKED');
-        const expiry = Math.min(
-          now() + CAPABILITY_HUB_LOCAL_BROWSER_RUN_LEASE_SECONDS * 1000,
-          lease.hardDeadline,
-        );
+        const expiry = Math.min(now() + browserRunLeaseMs, lease.hardDeadline);
         if (expiry <= Date.parse(lease.leaseExpiresAt)) return deny('CAPABILITY_RUN_REVOKED');
         deadlineAt = new Date(expiry).toISOString();
         lease.renewal = { request: { ...request }, deadlineAt };

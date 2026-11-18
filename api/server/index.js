@@ -262,6 +262,10 @@ const startServer = async () => {
     app,
     appConfig,
     mode: process.env.NODE_ENV,
+    browserRunLeaseMs:
+      process.env.CAPABILITY_HUB_LOCAL_BROWSER_RUN_LEASE_MS == null
+        ? undefined
+        : Number(process.env.CAPABILITY_HUB_LOCAL_BROWSER_RUN_LEASE_MS),
   });
   await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
   registerBackgroundTaskShutdown({

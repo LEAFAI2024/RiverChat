@@ -1,5 +1,59 @@
 import { configSchema } from 'librechat-data-provider';
-import { resolveBrowserTransportSchedulerOptions } from './capabilityHubBootstrap';
+import {
+  createCapabilityHubLocalBootstrap,
+  resolveBrowserTransportSchedulerOptions,
+} from './capabilityHubBootstrap';
+
+describe('local Hub lease configuration', () => {
+  it.each([undefined, 60_000, 3_600_000])(
+    'accepts a bounded process interval %s',
+    (browserRunLeaseMs) => {
+      expect(() =>
+        createCapabilityHubLocalBootstrap({
+          app: { locals: {}, get: jest.fn() },
+          appConfig: {
+            config: {
+              capabilityHub: {
+                localTest: {
+                  enabled: true,
+                  maxOutcomeRecords: 20,
+                  cleanupTimeoutMs: 1000,
+                  sources: [],
+                },
+              },
+            },
+          },
+          mode: 'test',
+          browserRunLeaseMs,
+        }),
+      ).not.toThrow();
+    },
+  );
+  it.each([0, 999, 3_600_001, Number.NaN])(
+    'fails closed for invalid interval %s',
+    (browserRunLeaseMs) => {
+      expect(() =>
+        createCapabilityHubLocalBootstrap({
+          app: { locals: {}, get: jest.fn() },
+          appConfig: {
+            config: {
+              capabilityHub: {
+                localTest: {
+                  enabled: true,
+                  maxOutcomeRecords: 20,
+                  cleanupTimeoutMs: 1000,
+                  sources: [],
+                },
+              },
+            },
+          },
+          mode: 'test',
+          browserRunLeaseMs,
+        }),
+      ).toThrow('CAPABILITY_AUTHORITY_UNAVAILABLE');
+    },
+  );
+});
 
 describe('resolveBrowserTransportSchedulerOptions', () => {
   it('uses schema defaults when sparse YAML omits browserTransport', () => {
