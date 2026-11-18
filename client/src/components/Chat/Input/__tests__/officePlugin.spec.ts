@@ -322,7 +322,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
     await instance.capture();
 
     const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
-    expect(selection?.context).toContain('Part A\t');
+    expect(selection?.context).toContain('Part A\n1. Company overview');
     expect(selection?.context).toContain('1. Company overview');
     expect(selection?.context).toContain('8. Visitor Management System');
     expect(selection?.context).toContain('9. Additional Requirement');
