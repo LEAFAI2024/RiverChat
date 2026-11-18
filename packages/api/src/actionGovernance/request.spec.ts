@@ -896,10 +896,23 @@ it('uses the request-scoped general CRS scorer for outgoing WhatsApp content', a
   expect(scoreCrs.mock.calls[0][0]).toMatchObject({ text: input.text });
   expect(state.send).toHaveBeenCalledTimes(1);
 });
-it('treats the exact current user turn as send authorization without CRS review', async () => {
+it('uses CRS for an explicitly requested low-risk send and sends below threshold', async () => {
   const state = setup();
   state.options.isBackgroundRun.mockResolvedValue(false);
-  const scoreCrs = jest.fn();
+  const scoreCrs = jest.fn(async () => ({
+    factors: {
+      risk: 0,
+      urgency: 0,
+      importance: 0,
+      sensitivity: 0,
+      financialLevel: 0,
+      exposure: 0,
+      contact: 0,
+      amount: 'A0' as const,
+      delayImpact: 0,
+      legalReputation: 0,
+    },
+  }));
   state.options.scoreCrs = scoreCrs;
   const getPolicies = jest.spyOn(state.dependencies.policies, 'getActionPoliciesForScopes');
   const name = 'leaf_company_whatsapp_send';
@@ -916,12 +929,59 @@ it('treats the exact current user turn as send authorization without CRS review'
   ).resolves.toMatchObject({ status: 'sent', approvalStatus: 'not_required' });
 
   const planned = [...state.events.values()].find((event) => event.eventType === 'action_planned');
-  expect(scoreCrs).not.toHaveBeenCalled();
-  expect(getPolicies).not.toHaveBeenCalled();
-  expect(state.dependencies.reviewMode).not.toHaveBeenCalled();
-  expect(planned?.crs).toBeUndefined();
+  expect(scoreCrs).toHaveBeenCalledTimes(1);
+  expect(getPolicies).toHaveBeenCalled();
+  expect(state.dependencies.reviewMode).toHaveBeenCalled();
+  expect(planned?.crs).toMatchObject({
+    score: 0,
+    threshold: 16,
+    reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED',
+  });
   expect(JSON.parse(planned!.executionEvidence!)).toMatchObject({ directUserAuthorization: true });
   expect(state.send).toHaveBeenCalledTimes(1);
+});
+it('requires approval for an explicitly requested WhatsApp message above the CRS threshold', async () => {
+  const state = setup();
+  state.options.isBackgroundRun.mockResolvedValue(false);
+  const scoreCrs = jest.fn(async () => ({
+    factors: {
+      risk: 1,
+      urgency: 4,
+      importance: 4,
+      sensitivity: 4,
+      financialLevel: 0,
+      exposure: 4,
+      contact: 0,
+      amount: 'A0' as const,
+      delayImpact: 0,
+      legalReputation: 0,
+    },
+  }));
+  state.options.scoreCrs = scoreCrs;
+  const name = 'leaf_company_whatsapp_send';
+  const result = await state.hooks[0].hook(
+    {
+      hook_event_name: 'PreToolUse',
+      toolName: name,
+      toolUseId: state.call.toolCallId,
+      toolInput: { ...raw, text: 'Please send this exact message.' },
+      runId: generation.assistantMessageId,
+      executingAgentId: 'agent',
+    },
+    new AbortController().signal,
+  );
+  const planned = [...state.events.values()].find((event) => event.eventType === 'action_planned');
+
+  expect(scoreCrs).toHaveBeenCalledTimes(1);
+  expect(result?.decision).toBe('ask');
+  expect(parseWhatsAppOutboundPresentation(result?.reason)?.assessment).toMatchObject({
+    score: 17,
+    threshold: 16,
+    reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD',
+  });
+  expect(planned?.approvalStatus).toBe('awaiting');
+  expect(planned?.crs).toMatchObject({ score: 17, threshold: 16 });
+  expect(state.send).not.toHaveBeenCalled();
 });
 it('records human edits and sends the exact confirmed text without rescoring or policy rechecks', async () => {
   const state = setup(true);

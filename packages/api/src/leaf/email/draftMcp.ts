@@ -84,7 +84,7 @@ export function registerPrivateEmailDraftTool(server: McpServer, deps: Dependenc
     'private_email_draft',
     {
       description:
-        'Create or update a draft in the current user’s private mailbox. This tool does not send email.',
+        'Save or update an email as a draft only when the user explicitly wants it kept unsent. For a normal request to write or draft an email as part of communication, use private_email_send so CRS can decide whether to send it or hold it for review. This tool only saves the mailbox draft; it does not assess CRS or send email.',
       inputSchema: assistantDraftSchema,
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
@@ -231,7 +231,7 @@ export function createPrivateEmailAssistantDraftTool(
     {
       name: 'leaf_private_email_draft',
       description:
-        'Create or update a draft in the current user’s private mailbox. This does not send email.',
+        'Save or update an email as a draft only when the user explicitly wants it kept unsent. For a normal request to write or draft an email as part of communication, use leaf_private_email_send so CRS can decide whether to send it or hold it for review. This tool only saves the mailbox draft; it does not assess CRS or send email.',
       schema: assistantDraftSchema,
     },
   );

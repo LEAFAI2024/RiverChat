@@ -100,6 +100,13 @@ it('revalidates current ownership and detects policy changes before grant consum
   };
   const sealed = vault.seal(scope, content, {
     kind: 'crs',
+    instruction: {
+      instructionMessageId: 'instruction-1',
+      assistantMessageId: 'assistant-1',
+      runEpoch: 123,
+      nativeTenantId: null,
+      directUserAuthorization: true,
+    },
     assessment: {
       ...assessment,
       policyDigest: crsPolicyDigest(policyInput),
@@ -109,15 +116,26 @@ it('revalidates current ownership and detects policy changes before grant consum
   const authorizeWrite = jest.fn().mockResolvedValue(true);
   const readPolicies = jest.fn().mockResolvedValue([policyInput]);
   const authorizeReviewMode = jest.fn().mockResolvedValue(true);
+  const authorizeDirectInstruction = jest.fn().mockResolvedValue(true);
   const check = createPrivateEmailSendIntentRevalidator({
     vault,
     readIntent,
     authorizeWrite,
     readPolicies,
     authorizeReviewMode,
+    authorizeDirectInstruction,
     resolveProjectGroup: async () => '764',
   });
   await expect(check(scope)).resolves.toBe(true);
+  expect(authorizeDirectInstruction).toHaveBeenCalledWith(
+    content,
+    expect.objectContaining({
+      directUserAuthorization: true,
+    }),
+  );
+  authorizeDirectInstruction.mockResolvedValue(false);
+  await expect(check(scope)).resolves.toBe(false);
+  authorizeDirectInstruction.mockResolvedValue(true);
   authorizeReviewMode.mockResolvedValue(false);
   await expect(check(scope)).resolves.toBe(false);
   authorizeReviewMode.mockResolvedValue(true);

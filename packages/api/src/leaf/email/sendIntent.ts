@@ -38,31 +38,19 @@ export function createPrivateEmailSendIntentVault(key: Buffer) {
       .union([
         z.strictObject({
           content: z.unknown(),
-          authorization: z.discriminatedUnion('kind', [
-            z.strictObject({
-              kind: z.literal('direct_user'),
-              instruction: z.object({
+          authorization: z.strictObject({
+            kind: z.literal('crs'),
+            instruction: z
+              .object({
                 instructionMessageId: z.string().min(1),
                 assistantMessageId: z.string().min(1),
                 runEpoch: z.number().int().positive().safe(),
-                nativeTenantId: z.string().nullable(),
-                directUserAuthorization: z.literal(true),
-              }),
-            }),
-            z.strictObject({
-              kind: z.literal('crs'),
-              instruction: z
-                .object({
-                  instructionMessageId: z.string().min(1),
-                  assistantMessageId: z.string().min(1),
-                  runEpoch: z.number().int().positive().safe(),
-                  nativeTenantId: z.string().nullable().default(null),
-                  directUserAuthorization: z.boolean(),
-                })
-                .optional(),
-              assessment: assessmentSchema,
-            }),
-          ]),
+                nativeTenantId: z.string().nullable().default(null),
+                directUserAuthorization: z.boolean(),
+              })
+              .optional(),
+            assessment: assessmentSchema,
+          }),
         }),
         z.strictObject({ content: z.unknown(), assessment: assessmentSchema }),
       ])
@@ -118,11 +106,13 @@ export function createPrivateEmailSendIntentRevalidator(deps: {
     if (sealed === null) return false;
     const { content, authorization } = deps.vault.open(reservation, sealed);
     if (!(await deps.authorizeWrite(content, reservation.sessionId))) return false;
-    if (authorization.kind === 'direct_user')
-      return (
-        authorization.instruction.directUserAuthorization === true &&
-        (await deps.authorizeDirectInstruction?.(content, authorization.instruction)) === true
-      );
+    const instruction = authorization.instruction;
+    if (
+      instruction?.directUserAuthorization === true &&
+      (await deps.authorizeDirectInstruction?.(content, instruction)) !== true
+    ) {
+      return false;
+    }
     const { assessment } = authorization;
     if (deps.authorizeReviewMode && !(await deps.authorizeReviewMode(content, assessment)))
       return false;

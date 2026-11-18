@@ -421,9 +421,7 @@ export function bindWhatsAppActionRequest(
         // Rewriting it to the approved text here would invalidate that proposal comparison.
         return { decision: 'allow', reason: 'HUMAN_CONFIRMED_DRAFT' };
       let reason: string;
-      if (plan.directUserAuthorization) {
-        reason = 'DIRECT_USER_INSTRUCTION_AUTHORIZED';
-      } else if (plan.assessment?.decision === 'auto_execute') {
+      if (plan.assessment?.decision === 'auto_execute') {
         reason = plan.assessment.reasonCode;
       } else {
         reason =
@@ -437,10 +435,7 @@ export function bindWhatsAppActionRequest(
           ) ?? 'WHATSAPP_CRS_REVIEW_REQUIRED';
       }
       return {
-        decision:
-          plan.directUserAuthorization || plan.assessment?.decision === 'auto_execute'
-            ? 'allow'
-            : 'ask',
+        decision: plan.assessment?.decision === 'auto_execute' ? 'allow' : 'ask',
         reason,
         updatedInput: plan.input,
         allowedDecisions: ['approve', 'reject', 'edit'],
@@ -450,11 +445,7 @@ export function bindWhatsAppActionRequest(
   return async (operation, input, invocation, maxResultChars, signal) => {
     const plan = await prepare(operation, input, invocation);
     let approval: 'approved' | 'not_required' = plan.approval ? 'approved' : 'not_required';
-    if (
-      operation === 'send' &&
-      !plan.directUserAuthorization &&
-      plan.assessment?.decision !== 'auto_execute'
-    ) {
+    if (operation === 'send' && plan.assessment?.decision !== 'auto_execute') {
       resolveActionApproval(response, {
         ...plan.identity,
         tenantId: options.nativeTenantId,
@@ -466,7 +457,7 @@ export function bindWhatsAppActionRequest(
       if (context) {
         if (operation === 'send') {
           await options.assertCapability(input.groupId, context);
-          if (!plan.approval && !plan.directUserAuthorization && !completedSends.has(plan.actionId))
+          if (!plan.approval && !completedSends.has(plan.actionId))
             await execution.assertCurrentPolicy(plan);
         }
         const generation = resolveActionApprovalGeneration(response, userId);
@@ -488,12 +479,7 @@ export function bindWhatsAppActionRequest(
       const current = await prepare(operation, input, invocation);
       if (current.actionId !== plan.actionId || current.policyVersion !== plan.policyVersion)
         throw execution.reviewChanged('reprepared_action_changed');
-      if (
-        operation === 'send' &&
-        !current.approval &&
-        !current.directUserAuthorization &&
-        !completedSends.has(plan.actionId)
-      )
+      if (operation === 'send' && !current.approval && !completedSends.has(plan.actionId))
         await execution.assertCurrentPolicy(current);
     };
     await assertReady();

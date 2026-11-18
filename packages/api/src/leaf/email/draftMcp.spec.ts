@@ -44,9 +44,11 @@ it('registers a writable, non-sending tool and uses server-owned mailbox context
     expect(list.tools).toEqual([
       expect.objectContaining({
         name: 'private_email_draft',
+        description: expect.stringContaining('only when the user explicitly wants it kept unsent'),
         annotations: expect.objectContaining({ readOnlyHint: false, destructiveHint: false }),
       }),
     ]);
+    expect(list.tools[0].description).toContain('does not assess CRS or send email');
     const result = await f.client.callTool({ name: 'private_email_draft', arguments: input });
     expect(result.content).toEqual([{ type: 'text', text: '{"uid":7,"uidValidity":42}' }]);
     expect(f.write).toHaveBeenCalledWith(

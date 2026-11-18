@@ -522,7 +522,7 @@ async function setup(
           if (req.body.unscorable === true) throw new Error('Synthetic classifier unavailable');
           return {
             factors: {
-              risk: 0,
+              risk: req.body.highRisk === true ? 20 : 0,
               urgency: 0,
               importance: 0,
               sensitivity: 0,
@@ -880,15 +880,30 @@ it('returns the same authorized Sent reference after acceptance and on retry wit
   expect(f.count()).toBe(1);
 });
 
-it('sends a message explicitly authorized in the current chat without invoking CRS', async () => {
+it('scores and automatically sends a low-risk message explicitly requested in the current chat', async () => {
   const f = await setup(false, false, 'project', undefined, undefined, false, false);
   const result = await request(f.app)
     .post('/send')
     .send({ subject: 'Thanks for visiting', callId: 'chat-authorized' });
   if (f.error()) throw f.error();
-  expect(result.body).toEqual({ ok: true, status: 'sent' });
-  expect(f.assessedRecipients).toEqual([]);
+  expect(result.body).toMatchObject({
+    ok: true,
+    status: 'sent',
+    report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 0, threshold: 16 },
+  });
+  expect(f.assessedRecipients).toEqual([['customer@example.test']]);
   expect(f.count()).toBe(1);
+});
+
+it('holds an explicitly requested high-risk email for user review', async () => {
+  const f = await setup(false, false, 'project', undefined, undefined, false, false);
+  const result = await request(f.app)
+    .post('/send')
+    .send({ subject: 'Sensitive terms', callId: 'chat-high-risk', highRisk: true });
+  if (f.error()) throw f.error();
+  expect(result.body).toMatchObject({ ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' });
+  expect(f.assessedRecipients).toEqual([['customer@example.test']]);
+  expect(f.count()).toBe(0);
 });
 
 it('does not automatically send a low-risk message when the mailbox owner requires review', async () => {
