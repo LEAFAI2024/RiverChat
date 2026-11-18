@@ -64,6 +64,32 @@ export type CapabilityHubBrowserRunDecision =
       policyRevision?: string;
     };
 
+/** A renewal continues one authorized browser; it never chooses or creates a session. */
+export type CapabilityHubBrowserRunRenewalRequest = {
+  version: 1;
+  renewalId: string;
+  sourceRef: string;
+  sourceRevision: string;
+  sessionId: string;
+  expectedLeaseExpiresAt: string;
+  expectedPolicyRevision: string;
+};
+
+export type CapabilityHubBrowserRunRenewalDecision =
+  | {
+      decision: 'allow';
+      version: 1;
+      renewalId: string;
+      runId: string;
+      sessionId: string;
+      previousLeaseExpiresAt: string;
+      leaseExpiresAt: string;
+      policyRevision: string;
+      /** Short-lived, exact-session Engine grant; not a Viewer or transport credential. */
+      grant: string;
+    }
+  | { decision: 'deny'; code: CapabilityErrorCode; policyRevision?: string };
+
 /** Runtime identity needed to bind a Hub source alias to one effective MCP source. */
 export type CapabilitySourceIdentity = {
   source: MCPServerSource;
@@ -155,7 +181,12 @@ export function browserViewerTicketCapability(
 }
 
 export type CapabilityRunEndReason =
-  'completed' | 'cancelled' | 'failed' | 'timed_out' | 'revoked' | 'lease_expired';
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+  | 'timed_out'
+  | 'revoked'
+  | 'lease_expired';
 
 export type CapabilityCleanupEvidence = {
   verified: boolean;
@@ -187,6 +218,12 @@ export interface CapabilityHubPort {
     request: CapabilityHubBrowserRunBeginRequest,
     control: CapabilityExecutionControl,
   ): Promise<CapabilityHubBrowserRunDecision>;
+  /** Unsupported providers must reject renewal explicitly; callers cannot extend a lease locally. */
+  renewBrowserRun?(
+    context: CapabilityExecutionContext,
+    request: CapabilityHubBrowserRunRenewalRequest,
+    control: CapabilityExecutionControl,
+  ): Promise<CapabilityHubBrowserRunRenewalDecision>;
   listAvailable(
     context: CapabilityExecutionContext,
     control: CapabilityExecutionControl,

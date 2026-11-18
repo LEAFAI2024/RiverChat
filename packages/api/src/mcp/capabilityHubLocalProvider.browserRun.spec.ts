@@ -43,6 +43,112 @@ describe('Capability Hub Browser UI runs', () => {
     return { provider, sourceRef, sourceRevision: 'browser-source-v1' };
   };
 
+  it('renews only a live owner-bound session, with CAS and fresh signed retry grants', async () => {
+    let clock = 1_700_000_000_000;
+    const { provider, sourceRef, sourceRevision } = createProvider(() => clock);
+    const control = { signal: new AbortController().signal };
+    const owner = {
+      tenantId: 'tenant-1',
+      actor: { kind: 'user' as const, id: 'user-1' },
+      conversationId: 'conversation-1',
+    };
+    const run = await provider.port.beginRun({ ...owner, requestId: 'begin' }, control);
+    if (run.decision !== 'allow') throw Error('Expected run');
+    const context = {
+      ...owner,
+      requestId: 'open',
+      runId: run.runId,
+      source: 'browser_ui' as const,
+    };
+    const open = await provider.port.authorize(
+      context,
+      {
+        sourceRef,
+        sourceRevision,
+        runId: run.runId,
+        capabilityId: 'rc.browser.session.open',
+        capabilityRevision: '1',
+        action: 'open',
+      },
+      control,
+    );
+    if (open.decision !== 'allow') throw Error('Expected open');
+    await provider.port.recordOutcome(
+      context,
+      {
+        sourceRef,
+        authorizationId: open.authorizationId,
+        capabilityId: 'rc.browser.session.open',
+        action: 'open',
+        decision: 'allow',
+        outcome: 'success',
+      },
+      control,
+    );
+    const sessionId = 'b4f8d179-8ed2-4b14-9af9-dc5dd3cff321';
+    await provider.port.authorize(
+      { ...context, requestId: 'status' },
+      {
+        sourceRef,
+        sourceRevision,
+        runId: run.runId,
+        sessionId,
+        capabilityId: 'rc.browser.session.status.read',
+        capabilityRevision: '1',
+        action: 'read',
+      },
+      control,
+    );
+    clock += 30 * 60_000;
+    const request = {
+      version: 1 as const,
+      renewalId: 'renewal-1',
+      sourceRef,
+      sourceRevision,
+      sessionId,
+      expectedLeaseExpiresAt: run.leaseExpiresAt,
+      expectedPolicyRevision: run.policyRevision,
+    };
+    const renew = provider.port.renewBrowserRun!;
+    expect(
+      await renew({ ...context, actor: { kind: 'user', id: 'foreign' } }, request, control),
+    ).toMatchObject({ decision: 'deny' });
+    expect(await renew({ ...context, conversationId: 'foreign' }, request, control)).toMatchObject({
+      decision: 'deny',
+    });
+    const first = await renew(context, request, control);
+    const retry = await renew(context, request, control);
+    if (first.decision !== 'allow' || retry.decision !== 'allow') throw Error('Expected renewal');
+    expect(first.leaseExpiresAt).toBe(new Date(clock + 60 * 60_000).toISOString());
+    expect(retry.leaseExpiresAt).toBe(first.leaseExpiresAt);
+    expect(retry.grant).not.toBe(first.grant);
+    const claims = JSON.parse(Buffer.from(first.grant.split('.')[1], 'base64url').toString());
+    expect(claims).toMatchObject({
+      aud: 'riverchat-browser-session-lifecycle',
+      lease_contract_version: 1,
+      previous_deadline_at: run.leaseExpiresAt,
+      lease_deadline_at: first.leaseExpiresAt,
+      session_id: sessionId,
+    });
+    expect(await renew(context, { ...request, renewalId: 'stale' }, control)).toMatchObject({
+      decision: 'deny',
+    });
+    expect(await renew(context, { ...request, sessionId: 'foreign' }, control)).toMatchObject({
+      decision: 'deny',
+    });
+    provider.setSourceEnabled('tenant-1', sourceRef, false);
+    expect(await renew(context, request, control)).toMatchObject({
+      decision: 'deny',
+      code: 'CAPABILITY_DISABLED',
+    });
+    provider.setSourceEnabled('tenant-1', sourceRef, true);
+    await provider.port.endRun(context, { reason: 'revoked' }, control);
+    expect(await renew(context, request, control)).toMatchObject({
+      decision: 'deny',
+      code: 'CAPABILITY_RUN_REVOKED',
+    });
+  });
+
   it('reuses the Hub run for an idempotent begin request in the same owner scope', async () => {
     const { provider } = createProvider(() => 1_700_000_000_000);
     const request = {

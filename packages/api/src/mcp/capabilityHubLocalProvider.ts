@@ -10,6 +10,7 @@ import type {
   CapabilityExecutionControl,
   CapabilityHubPort,
   CapabilityHubBrowserViewerTicketRequest,
+  CapabilityHubBrowserRunRenewalRequest,
   CapabilityHubSourceRevisionResolver,
   CapabilityOutcome,
   CapabilityRunEndReason,
@@ -501,6 +502,13 @@ function cloneOutcomeRecord(
 
 function createEphemeralSigner(issuer: string): {
   jwk: CapabilityHubRSAJWK;
+  signLeaseRenewal(
+    context: CapabilityExecutionContext,
+    request: CapabilityHubBrowserRunRenewalRequest,
+    deadlineAt: string,
+    policyRevision: string,
+    now: number,
+  ): string;
   signBrowserTransport(
     context: CapabilityExecutionContext,
     request: { sourceRef: string; sourceRevision: string },
@@ -553,6 +561,36 @@ function createEphemeralSigner(issuer: string): {
 
   return {
     jwk,
+    signLeaseRenewal(context, request, deadlineAt, policyRevision, now) {
+      const issuedAt = Math.floor(now / 1000);
+      return sign({
+        iss: issuer,
+        aud: 'riverchat-browser-session-lifecycle',
+        token_use: 'browser_session_lease_renewal_v1',
+        lease_contract_version: 1,
+        sub: context.runId,
+        tid: context.tenantId,
+        actor: context.actor,
+        run_id: context.runId,
+        session_id: request.sessionId,
+        source_ref: request.sourceRef,
+        source_revision: request.sourceRevision,
+        conversation_id: context.conversationId,
+        request_id: context.requestId,
+        policy_revision: policyRevision,
+        renewal_id: request.renewalId,
+        previous_deadline_at: request.expectedLeaseExpiresAt,
+        lease_deadline_at: deadlineAt,
+        capability_id: 'rc.browser.session.lease.renew',
+        capability_revision: '1',
+        action: 'renew',
+        scope: 'rc.browser.session.lease.renew',
+        jti: randomUUID(),
+        iat: issuedAt,
+        nbf: issuedAt,
+        exp: Math.min(issuedAt + 60, Math.floor(Date.parse(deadlineAt) / 1000)),
+      });
+    },
     signBrowserTransport(context, request, issuedAt, expiresAt, jti) {
       return sign({
         iss: issuer,
@@ -694,7 +732,16 @@ function createCapabilityHubProvider(
   const endedBrowserRuns = new Set<string>();
   const browserRunLeases = new Map<
     string,
-    { scope: string; runId: string; leaseExpiresAt: string }
+    {
+      scope: string;
+      runId: string;
+      leaseExpiresAt: string;
+      tenantId: string;
+      actorId: string;
+      conversationId?: string;
+      hardDeadline: number;
+      renewal?: { request: CapabilityHubBrowserRunRenewalRequest; deadlineAt: string };
+    }
   >();
   const pendingAuthorizations = new Map<string, PendingAuthorization[]>();
   const outcomes: CapabilityHubLocalOutcomeRecord[] = [];
@@ -841,6 +888,10 @@ function createCapabilityHubProvider(
         scope,
         runId: randomUUID(),
         leaseExpiresAt: new Date(expiresAt).toISOString(),
+        tenantId: request.tenantId,
+        actorId: request.actor.id,
+        conversationId: request.conversationId,
+        hardDeadline: deadline,
       };
       browserRunLeases.set(key, lease);
       return {
@@ -849,6 +900,90 @@ function createCapabilityHubProvider(
         source: 'browser_ui',
         leaseExpiresAt: lease.leaseExpiresAt,
         policyRevision: authority.policyRevision,
+      };
+    },
+    async renewBrowserRun(context, request, control) {
+      validateContext(context, control, now);
+      const deny = (
+        code: 'CAPABILITY_CONTEXT_REQUIRED' | 'CAPABILITY_RUN_REVOKED' | 'CAPABILITY_DISABLED',
+      ) => ({ decision: 'deny' as const, code, policyRevision: authority.policyRevision });
+      if (
+        context.source !== 'browser_ui' ||
+        context.actor.kind !== 'user' ||
+        request.version !== 1 ||
+        request.expectedPolicyRevision !== authority.policyRevision ||
+        !request.renewalId?.trim() ||
+        request.renewalId.length > 256 ||
+        !request.sessionId?.trim() ||
+        !context.conversationId?.trim()
+      ) {
+        return deny('CAPABILITY_CONTEXT_REQUIRED');
+      }
+      const lease = [...browserRunLeases.values()].find(
+        (candidate) =>
+          candidate.runId === context.runId &&
+          candidate.tenantId === context.tenantId &&
+          candidate.actorId === context.actor.id &&
+          candidate.conversationId === context.conversationId,
+      );
+      const state = browserRuns.get(runSourceKey(context, request.sourceRef));
+      const registration = sources.get(sourceKey(context.tenantId, request.sourceRef));
+      if (
+        !lease ||
+        !state ||
+        state.ended ||
+        state.closed ||
+        endedBrowserRuns.has(runIdentityKey(context)) ||
+        state.source !== 'browser_ui' ||
+        state.sessionId !== request.sessionId ||
+        state.openOutcome !== 'success' ||
+        Date.parse(lease.leaseExpiresAt) <= now()
+      ) {
+        return deny('CAPABILITY_RUN_REVOKED');
+      }
+      if (
+        !registration?.enabled ||
+        registration.sourceRevision !== request.sourceRevision ||
+        state.registration.sourceRevision !== request.sourceRevision ||
+        JSON.stringify(state.registration.sourceIdentity) !==
+          JSON.stringify(registration.sourceIdentity)
+      ) {
+        return deny('CAPABILITY_DISABLED');
+      }
+      let deadlineAt: string;
+      if (lease.renewal?.request.renewalId === request.renewalId) {
+        if (JSON.stringify(lease.renewal.request) !== JSON.stringify(request)) {
+          return deny('CAPABILITY_CONTEXT_REQUIRED');
+        }
+        deadlineAt = lease.renewal.deadlineAt;
+      } else {
+        if (request.expectedLeaseExpiresAt !== lease.leaseExpiresAt)
+          return deny('CAPABILITY_RUN_REVOKED');
+        const expiry = Math.min(
+          now() + CAPABILITY_HUB_LOCAL_BROWSER_RUN_LEASE_SECONDS * 1000,
+          lease.hardDeadline,
+        );
+        if (expiry <= Date.parse(lease.leaseExpiresAt)) return deny('CAPABILITY_RUN_REVOKED');
+        deadlineAt = new Date(expiry).toISOString();
+        lease.renewal = { request: { ...request }, deadlineAt };
+        lease.leaseExpiresAt = deadlineAt;
+      }
+      return {
+        decision: 'allow',
+        version: 1,
+        renewalId: request.renewalId,
+        runId: context.runId,
+        sessionId: request.sessionId,
+        previousLeaseExpiresAt: request.expectedLeaseExpiresAt,
+        leaseExpiresAt: deadlineAt,
+        policyRevision: authority.policyRevision,
+        grant: signer.signLeaseRenewal(
+          context,
+          request,
+          deadlineAt,
+          authority.policyRevision,
+          now(),
+        ),
       };
     },
     async listAvailable(context, control) {
