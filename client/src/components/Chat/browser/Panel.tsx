@@ -384,8 +384,8 @@ export function BrowserViewerPanel({
       aria-label={localize('com_ui_browser_viewer_title')}
       data-testid="browser-viewer-panel"
     >
-      <header className="border-border-light flex h-10 shrink-0 items-center justify-between gap-2 border-b px-3">
-        <div className="flex min-w-0 items-center gap-2">
+      <header className="border-border-light flex h-10 shrink-0 items-center gap-2 border-b px-3">
+        <div className="flex shrink-0 items-center gap-2">
           <h2 className="text-text-primary text-sm font-semibold">
             {localize('com_ui_browser_viewer_title')}
           </h2>
@@ -393,45 +393,44 @@ export function BrowserViewerPanel({
             <span
               className="text-text-secondary inline-flex items-center gap-1.5 truncate text-xs"
               role="status"
+              aria-label={streamDisconnected ? localize(statusCopyKeys.connecting) : statusCopy}
             >
               <span
                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${streamDisconnected ? 'bg-file-code' : 'bg-file-sheet'}`}
                 aria-hidden="true"
               />
-              {streamDisconnected ? localize(statusCopyKeys.connecting) : statusCopy}
             </span>
           )}
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label={localize('com_ui_browser_viewer_close')}
-          onClick={onClose}
-        >
-          {localize('com_ui_browser_viewer_close')}
-        </Button>
+        <form className="flex min-w-0 flex-1 items-center" onSubmit={handleStart}>
+          <label className="sr-only" htmlFor="browser-viewer-start-url">
+            {localize('com_ui_browser_viewer_url_label')}
+          </label>
+          <input
+            id="browser-viewer-start-url"
+            type="text"
+            required
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
+            placeholder="example.com"
+            className="border-border-medium bg-surface-primary text-text-primary focus:border-border-heavy focus:ring-ring-primary h-7 min-w-0 flex-1 rounded-md border px-2 text-xs focus:ring-1"
+            data-testid="browser-viewer-start-url"
+          />
+        </form>
+        <details className="relative shrink-0">
+          <summary
+            className="text-text-primary cursor-pointer list-none rounded px-2 text-xl"
+            aria-label={localize('com_ui_browser_viewer_menu')}
+          >
+            {'⋯'}
+          </summary>
+          <div className="bg-surface-primary border-border-light absolute top-full right-0 z-10 min-w-28 rounded-md border p-1 shadow-lg">
+            <Button variant="ghost" size="sm" onClick={onClose}>
+              {localize('com_ui_browser_viewer_close')}
+            </Button>
+          </div>
+        </details>
       </header>
-      <form
-        className="border-border-light flex shrink-0 items-center gap-1.5 border-b px-3 py-1"
-        onSubmit={handleStart}
-      >
-        <label className="sr-only" htmlFor="browser-viewer-start-url">
-          {localize('com_ui_browser_viewer_url_label')}
-        </label>
-        <input
-          id="browser-viewer-start-url"
-          type="text"
-          required
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-          placeholder="example.com"
-          className="border-border-medium bg-surface-primary text-text-primary focus:border-border-heavy focus:ring-ring-primary h-7 min-w-0 flex-1 rounded-md border px-2 text-xs focus:ring-1"
-          data-testid="browser-viewer-start-url"
-        />
-        <Button type="submit" variant="outline" size="sm">
-          {localize('com_ui_browser_viewer_start')}
-        </Button>
-      </form>
       {formError && (
         <p className="text-status-error px-4 py-1 text-sm" role="alert">
           {formError}
