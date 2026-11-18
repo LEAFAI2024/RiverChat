@@ -653,7 +653,7 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
       ),
     ).rejects.toBe(headFailure);
     expect(mockLogger.error).toHaveBeenLastCalledWith(
-      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=resolve_continuation_head code=SOCIAL_CHAT_BUSY',
+      '[Social] OPENIM_AGENT_RECEIVE_STAGE_FAILED stage=resolve_continuation_head failure_code=SOCIAL_CHAT_BUSY',
     );
     const privateFailure = new Error('private-message-body and private diagnostic');
     mockAttempts.pinReceiveParent.mockRejectedValueOnce(privateFailure);
