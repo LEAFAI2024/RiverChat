@@ -5,7 +5,7 @@ import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { CapabilityHubMCPComposition } from './capabilityHubRuntime';
 import type { ServerRequest } from '~/types';
-import { beginBrowserUiRun, closeBrowserUiRun } from './browserUiRunRegistry';
+import { beginBrowserUiRun, closeBrowserUiRun, resolveBrowserUiRun } from './browserUiRunRegistry';
 
 const beginSchema = z
   .object({
@@ -95,6 +95,26 @@ export function createBrowserUiRunHandler(dependencies: {
           !(await dependencies.getConversation(req.user.id, parsed.data.conversationId)))
       ) {
         res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+        return;
+      }
+      if (req.params?.runId) {
+        const params = closeSchema.safeParse(req.params);
+        if (!params.success || !parsed.data.url || !dependencies.openBrowser) {
+          res.status(400).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+          return;
+        }
+        const runtime = resolveBrowserUiRun({
+          runId: params.data.runId,
+          tenantId: req.user.tenantId,
+          actorId: req.user.id,
+          conversationId: parsed.data.conversationId,
+        });
+        if (!runtime?.getActiveViewerSession()) {
+          res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+          return;
+        }
+        await dependencies.openBrowser(req, params.data.runId, parsed.data.url, controller.signal);
+        if (!controller.signal.aborted) res.status(204).end();
         return;
       }
       const run = await beginBrowserUiRun({

@@ -155,6 +155,29 @@ describe('openBrowserUiRun', () => {
     );
   });
 
+  it('navigates a second URL in the same session without opening another session', async () => {
+    await openBrowserUiRun(req, runId, url, signal);
+    const nextUrl = 'https://example.com/next';
+    await expect(openBrowserUiRun(req, runId, nextUrl, signal)).resolves.toBeUndefined();
+
+    expect(callTool.mock.calls.map(([call]) => call.toolName)).toEqual([
+      'browser_open',
+      'browser_act',
+      'browser_act',
+    ]);
+    expect(callTool).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        toolArguments: {
+          session_id: sessionId,
+          action_id: expect.any(String),
+          action: { kind: 'navigate', url: nextUrl },
+        },
+        browserTransport,
+      }),
+    );
+  });
+
   it.each(['browser_open', 'browser_act'])('reports a raw %s tool failure', async (failedTool) => {
     callTool.mockImplementation(async ({ toolName, onBrowserToolResult }) => {
       onBrowserToolResult(

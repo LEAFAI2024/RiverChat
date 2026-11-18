@@ -126,6 +126,11 @@ export const beginBrowserRun = (
 ): Promise<{ runId: string; leaseExpiresAt: string; policyRevision: string }> =>
   request.post(endpoints.browserRun(), input, { signal });
 export const closeBrowserRun = (runId: string) => request.delete(endpoints.browserRun(runId));
+export const navigateBrowserRun = (
+  runId: string,
+  input: { url: string; conversationId?: string },
+  signal?: AbortSignal,
+) => request.post(`${endpoints.browserRun(runId)}/navigate`, input, { signal });
 import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
 import * as qt from './types/queuedTurns';

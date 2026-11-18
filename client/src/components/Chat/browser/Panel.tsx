@@ -41,6 +41,30 @@ function isViewerAccess(value: ViewerAccess): boolean {
   );
 }
 
+function addressOrSearch(input: string): string {
+  const text = input.trim();
+  if (!text) throw new Error('empty');
+  if (
+    /^[a-z][a-z0-9+.-]*:/i.test(text) &&
+    !/^https?:\/\//i.test(text) &&
+    !/^[^/:\s]+:\d+(?:[/?#]|$)/.test(text)
+  ) {
+    throw new Error('invalid scheme');
+  }
+  if (
+    !/\s/.test(text) &&
+    (/^https?:\/\//i.test(text) ||
+      /^[^/\s]+\.[^/\s]+/.test(text) ||
+      /^localhost(?::\d+)?(?:[/?#]|$)/i.test(text))
+  ) {
+    const parsed = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password)
+      throw new Error('invalid address');
+    return parsed.href;
+  }
+  return `https://duckduckgo.com/?q=${encodeURIComponent(text)}`;
+}
+
 export function BrowserViewerPanel({
   conversationId,
   browserRunId,
@@ -67,6 +91,9 @@ export function BrowserViewerPanel({
   const [formError, setFormError] = useState('');
   const [retry, setRetry] = useState(0);
   const starting = useRef(false);
+  const autoStarted = useRef(false);
+  const startRef = useRef(onStartBrowser);
+  startRef.current = onStartBrowser;
   const access = useRef<ViewerAccess>();
   const connectViewer = useRef<() => void>(() => undefined);
   const controlTimeout = useRef<number>();
@@ -260,32 +287,41 @@ export function BrowserViewerPanel({
   const statusCopy = localize(statusCopyKeys[status]);
   const controlCopy = localize(controlCopyKeys[controlStatus]);
 
+  useEffect(() => {
+    if (status !== 'idle' || autoStarted.current || browserRunId || createdAt != null) return;
+    autoStarted.current = true;
+    starting.current = true;
+    setUrl('https://duckduckgo.com/');
+    setStatus('loading');
+    void Promise.resolve(startRef.current('https://duckduckgo.com/'))
+      .then((ok) => {
+        if (!ok) setStatus('error');
+      })
+      .catch(() => setStatus('error'))
+      .finally(() => {
+        starting.current = false;
+      });
+  }, [status, browserRunId, createdAt]);
+
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (starting.current) return;
     setFormError('');
-    let parsedUrl: URL;
+    let target: string;
     try {
-      parsedUrl = new URL(url.trim());
+      target = addressOrSearch(url);
     } catch {
-      setFormError(localize('com_ui_browser_viewer_invalid_url'));
-      return;
-    }
-    if (
-      !['http:', 'https:'].includes(parsedUrl.protocol) ||
-      parsedUrl.username ||
-      parsedUrl.password
-    ) {
       setFormError(localize('com_ui_browser_viewer_invalid_url'));
       return;
     }
     starting.current = true;
     try {
-      if (!(await onStartBrowser(parsedUrl.href))) {
-        setFormError(localize('com_ui_browser_viewer_send_error'));
+      if (!(await onStartBrowser(target))) {
+        setFormError(localize('com_ui_browser_viewer_error'));
         return;
       }
-      setStatus('loading');
+      setUrl(target);
+      if (!browserRunId && createdAt == null) setStatus('loading');
     } finally {
       starting.current = false;
     }
@@ -336,6 +372,32 @@ export function BrowserViewerPanel({
           {localize('com_ui_browser_viewer_close')}
         </Button>
       </header>
+      <form
+        className="border-border-light flex shrink-0 gap-2 border-b px-4 py-2"
+        onSubmit={handleStart}
+      >
+        <label className="sr-only" htmlFor="browser-viewer-start-url">
+          {localize('com_ui_browser_viewer_url_label')}
+        </label>
+        <input
+          id="browser-viewer-start-url"
+          type="text"
+          required
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          placeholder={localize('com_ui_browser_viewer_url_placeholder')}
+          className="border-border-medium bg-surface-primary text-text-primary focus:border-border-heavy focus:ring-ring-primary min-h-11 min-w-0 flex-1 rounded-md border px-3 py-2 focus:ring-1"
+          data-testid="browser-viewer-start-url"
+        />
+        <Button type="submit" variant="outline" size="sm">
+          {localize('com_ui_browser_viewer_start')}
+        </Button>
+      </form>
+      {formError && (
+        <p className="text-status-error px-4 py-1 text-sm" role="alert">
+          {formError}
+        </p>
+      )}
       <div className="relative min-h-0 min-w-0 flex-1 bg-black">
         {viewer && (browserRunId != null || createdAt != null) && (
           <iframe
@@ -357,46 +419,17 @@ export function BrowserViewerPanel({
             className="bg-surface-primary/95 text-text-secondary absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm"
             role={status === 'error' ? 'alert' : 'status'}
           >
-            {status === 'idle' ? (
-              <div className="border-border-light bg-surface-primary text-text-primary w-full max-w-xl rounded-xl border p-6 text-left shadow-sm">
-                <h3 className="text-lg font-semibold">
-                  {localize('com_ui_browser_viewer_start_title')}
-                </h3>
-                <p className="text-text-secondary mt-2">
-                  {localize('com_ui_browser_viewer_start_description')}
-                </p>
-                <form className="mt-5 flex flex-col gap-3 sm:flex-row" onSubmit={handleStart}>
-                  <label className="sr-only" htmlFor="browser-viewer-start-url">
-                    {localize('com_ui_browser_viewer_url_label')}
-                  </label>
-                  <input
-                    id="browser-viewer-start-url"
-                    type="url"
-                    required
-                    value={url}
-                    onChange={(event) => setUrl(event.target.value)}
-                    placeholder={localize('com_ui_browser_viewer_url_placeholder')}
-                    className="border-border-medium bg-surface-primary text-text-primary focus:border-border-heavy focus:ring-ring-primary min-h-11 min-w-0 flex-1 rounded-md border px-3 py-2 focus:ring-1"
-                    data-testid="browser-viewer-start-url"
-                  />
-                  <Button type="submit" variant="outline" size="sm">
-                    {localize('com_ui_browser_viewer_start')}
-                  </Button>
-                </form>
-                {formError && (
-                  <p className="text-status-error mt-3 text-sm" role="alert">
-                    {formError}
-                  </p>
-                )}
-              </div>
-            ) : (
-              <p>{statusCopy}</p>
-            )}
+            <p>{statusCopy}</p>
             {status === 'error' && (
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => {
+                  if (!browserRunId && createdAt == null) {
+                    autoStarted.current = false;
+                    setStatus('idle');
+                    return;
+                  }
                   setStatus('loading');
                   setRetry((value) => value + 1);
                 }}

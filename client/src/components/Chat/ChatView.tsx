@@ -178,6 +178,22 @@ function ChatView({
       browserOpenController.current = controller;
       let runId: string;
       try {
+        if (
+          browserViewerState?.browserRunId &&
+          browserViewerState.conversationId === activeConversation
+        ) {
+          await dataService.navigateBrowserRun(
+            browserViewerState.browserRunId,
+            {
+              url,
+              ...(activeConversation !== Constants.NEW_CONVO && {
+                conversationId: activeConversation,
+              }),
+            },
+            controller.signal,
+          );
+          return !controller.signal.aborted;
+        }
         const run = await dataService.beginBrowserRun(
           {
             ...(activeConversation !== Constants.NEW_CONVO && {
@@ -204,7 +220,12 @@ function ChatView({
       });
       return true;
     },
-    [conversationId, setBrowserViewerState],
+    [
+      browserViewerState?.browserRunId,
+      browserViewerState?.conversationId,
+      conversationId,
+      setBrowserViewerState,
+    ],
   );
   const browserViewerOpen =
     index === 0 && openBrowserConversation === (conversationId ?? Constants.NEW_CONVO);

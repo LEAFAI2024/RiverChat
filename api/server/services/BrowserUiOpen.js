@@ -134,9 +134,12 @@ async function openBrowserUiRun(req, runId, url, signal) {
       }),
     });
   };
-  const opened = await invoke('browser_open', { task_id: randomUUID() });
-  if (opened?.isError) throw new Error('BROWSER_RUN_UNAVAILABLE');
-  const sessionId = runtime.getActiveViewerSession()?.sessionId;
+  let sessionId = runtime.getActiveViewerSession()?.sessionId;
+  if (!sessionId) {
+    const opened = await invoke('browser_open', { task_id: randomUUID() });
+    if (opened?.isError) throw new Error('BROWSER_RUN_UNAVAILABLE');
+    sessionId = runtime.getActiveViewerSession()?.sessionId;
+  }
   if (!sessionId) throw new Error('BROWSER_RUN_UNAVAILABLE');
   const navigated = await invoke('browser_act', {
     session_id: sessionId,

@@ -509,7 +509,7 @@ function MessagesViewContent({
               } as CSSProperties
             }
           >
-            <div ref={contentRef} className="flex flex-col pt-14 pb-9">
+            <div ref={contentRef} className="flex flex-col px-4 pt-14 pb-9 md:pr-20">
               {(olderMessages?.isLoadingOlder ||
                 olderMessages?.isLoadingNewer ||
                 olderMessages?.isLoadingLatest ||
