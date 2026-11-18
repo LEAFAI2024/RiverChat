@@ -197,7 +197,6 @@ describe('private email send service candidate', () => {
     const policy: ActionPolicy = {
       scopeType: 'project',
       scopeId: '764',
-      automaticExecutionEnabled: true,
       humanReviewThreshold: 16,
       financialWeight: 3,
       factorWeights: {
@@ -211,7 +210,6 @@ describe('private email send service candidate', () => {
         legalReputation: 1,
       },
       amountPoints: { A0: 0, A1: 2, A2: 4 },
-      mandatoryApproval: false,
       mandatoryReporting: true,
       version: 3,
       updatedBy: 'admin',
@@ -292,7 +290,6 @@ describe('private email send service candidate', () => {
     const policy: ActionPolicy = {
       scopeType: 'project',
       scopeId: '764',
-      automaticExecutionEnabled: true,
       humanReviewThreshold: 16,
       financialWeight: 3,
       factorWeights: {
@@ -306,7 +303,6 @@ describe('private email send service candidate', () => {
         legalReputation: 1,
       },
       amountPoints: { A0: 0, A1: 2, A2: 4 },
-      mandatoryApproval: false,
       mandatoryReporting: true,
       version: 3,
       updatedBy: 'admin',
@@ -409,7 +405,6 @@ describe('private email send service candidate', () => {
     const policy: ActionPolicy = {
       scopeType: 'project',
       scopeId: '764',
-      automaticExecutionEnabled: true,
       humanReviewThreshold: 16,
       financialWeight: 3,
       factorWeights: {
@@ -423,7 +418,6 @@ describe('private email send service candidate', () => {
         legalReputation: 1,
       },
       amountPoints: { A0: 0, A1: 2, A2: 4 },
-      mandatoryApproval: false,
       mandatoryReporting: true,
       version: 3,
       updatedBy: 'admin',
@@ -458,7 +452,7 @@ describe('private email send service candidate', () => {
         decision: 'auto_execute',
         policyVersion: 3,
         policyGroupId: '764',
-      policyDigest: scorePolicyDigest(policy),
+        policyDigest: scorePolicyDigest(policy),
       }),
       hasApproval: async () => false,
       authorizeAndBegin: createPrivateEmailSendAuthority({
@@ -500,7 +494,6 @@ describe('private email send service candidate', () => {
     const policy: ActionPolicy = {
       scopeType: 'project',
       scopeId: '764',
-      automaticExecutionEnabled: true,
       humanReviewThreshold: 16,
       financialWeight: 3,
       factorWeights: {
@@ -514,7 +507,6 @@ describe('private email send service candidate', () => {
         legalReputation: 1,
       },
       amountPoints: { A0: 0, A1: 2, A2: 4 },
-      mandatoryApproval: false,
       mandatoryReporting: true,
       version: 3,
       updatedBy: 'admin',
@@ -556,7 +548,7 @@ describe('private email send service candidate', () => {
         decision: 'auto_execute',
         policyVersion: 3,
         policyGroupId: '764',
-      policyDigest: scorePolicyDigest(policy),
+        policyDigest: scorePolicyDigest(policy),
       }),
       hasApproval: async () => false,
       authorizeAndBegin: createPrivateEmailSendAuthority({

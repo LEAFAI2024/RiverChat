@@ -734,12 +734,7 @@ it('allows a complete trusted low CRS assessment to send without a draft confirm
     tenantId: 'tenant',
     scopes: [{ scopeType: 'project', scopeId: '764' }],
   });
-  jest.spyOn(state.dependencies.policies, 'getActionPoliciesForScopes').mockResolvedValue(
-    policies.map((policy) => ({
-      ...policy,
-      automaticExecutionEnabled: true,
-    })),
-  );
+  jest.spyOn(state.dependencies.policies, 'getActionPoliciesForScopes').mockResolvedValue(policies);
   jest.mocked(state.dependencies.score).mockResolvedValue({
     risk: 1,
     urgency: 2,
@@ -868,9 +863,7 @@ it('uses the request-scoped general CRS scorer for outgoing WhatsApp content', a
     tenantId: 'tenant',
     scopes: [{ scopeType: 'project', scopeId: '764' }],
   });
-  jest
-    .spyOn(state.dependencies.policies, 'getActionPoliciesForScopes')
-    .mockResolvedValue(policies.map((policy) => ({ ...policy, automaticExecutionEnabled: true })));
+  jest.spyOn(state.dependencies.policies, 'getActionPoliciesForScopes').mockResolvedValue(policies);
   const scoreCrs = jest.fn(async (_input: Readonly<Record<string, unknown>>) => ({
     factors: {
       risk: 1,
@@ -1060,12 +1053,9 @@ it.each([
       tenantId: generation.tenantId,
       scopes: [{ scopeType: 'project', scopeId: raw.groupId }],
     });
-    jest.spyOn(state.dependencies.policies, 'getActionPoliciesForScopes').mockResolvedValue(
-      policies.map((policy) => ({
-        ...policy,
-        automaticExecutionEnabled: true,
-      })),
-    );
+    jest
+      .spyOn(state.dependencies.policies, 'getActionPoliciesForScopes')
+      .mockResolvedValue(policies);
     const factors = {
       risk: 1,
       urgency: risk === 17 ? 4 : 0,

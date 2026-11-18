@@ -189,7 +189,7 @@ describe('PendingToolApproval', () => {
           {
             name: 'leaf_private_email_send',
             tool_call_id: 'call-email',
-            description: 'CRS score 9 · review threshold 16 · CRS_MANDATORY_APPROVAL',
+            description: 'CRS score 9 · review threshold 16 · CRS_SCORE_ABOVE_THRESHOLD',
             arguments: {
               action: 'send',
               to: ['recipient@example.test'],

@@ -429,7 +429,9 @@ export function createActionGovernanceMethods(
     return rows.map((row) => ({
       current: policy(row),
       previous:
-        row.previous === null ? null : actionPolicyInputSchema.parse(storedJson(row.previous)),
+        row.previous === null
+          ? null
+          : actionPolicyInputSchema.strip().parse(storedJson(row.previous)),
     }));
   }
   return {

@@ -10,10 +10,7 @@ function getOutcome(reasonCode: string): PrivateEmailCrsOutcome {
   switch (reasonCode) {
     case 'CRS_AUTO_EXECUTION_ALLOWED':
       return 'auto';
-    case 'CRS_MANDATORY_APPROVAL':
     case 'CRS_SCORE_ABOVE_THRESHOLD':
-    case 'CRS_FINANCIAL_APPROVAL_REQUIRED':
-    case 'CRS_AUTOMATION_DISABLED':
     case 'CRS_USER_APPROVAL_REQUIRED':
       return 'approval';
     case 'CRS_POLICY_REQUIRED':

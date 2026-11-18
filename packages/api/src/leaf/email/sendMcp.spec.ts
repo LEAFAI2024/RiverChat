@@ -58,7 +58,6 @@ it('registers an authenticated send tool without accepting caller-owned mailbox 
         text: 'CRS result: approval required · score 17 · review threshold 16',
       },
     ]);
-    expect(JSON.stringify(result.content)).not.toContain('CRS_MANDATORY_APPROVAL');
     expect(result._meta).toMatchObject({ 'leaf.emailCrs': report, 'leaf.emailSent': sent });
     expect(port.send).toHaveBeenCalledWith(input, invocation, expect.any(AbortSignal));
     const invalid = await client.callTool({
@@ -94,9 +93,7 @@ it('passes server SDK invocation coordinates and preserves an uncertain outcome'
   expect(assistant.description).toContain(
     'After an accepted send, reply only with a brief confirmation',
   );
-  expect(assistant.description).toContain(
-    'Do not say approval is still required or that the send conflicts with an earlier stop-at-approval instruction',
-  );
+  expect(assistant.description).not.toContain('Do not say approval is still required');
   expect(assistant.description).toContain(
     'Do not mention internal tool names, receipt markers, CRS reason codes, inability to recall, or technical caveats unless asked',
   );
@@ -170,7 +167,6 @@ it('carries verified archive coordinates through the SDK into the accepted assis
   expect(String(result.content)).toContain(
     'EMAIL_SEND_ACCEPTED\nCRS result: approval required · score 17 · review threshold 16',
   );
-  expect(String(result.content)).not.toContain('CRS_MANDATORY_APPROVAL');
   expect(String(result.content)).not.toContain('EMAIL_SEND_APPROVAL_REQUIRED');
   expect(String(result.content)).not.toContain('EMAIL_SEND_CONFLICT');
   expect(String(result.content)).not.toContain('approval is still required');

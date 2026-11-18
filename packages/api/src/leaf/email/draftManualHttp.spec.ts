@@ -36,7 +36,7 @@ test('review does not send, and send is a distinct authenticated action', async 
     }),
   );
   const reviewed = await request(app).post('/manual/review').send(input).expect(200);
-  expect(reviewed.body).toEqual({ ticket: 'ticket', score: 9 });
+  expect(reviewed.body).toEqual({ ticket: 'ticket' });
   expect(service.send).not.toHaveBeenCalled();
   const sent = await request(app).post('/manual/send').send({ ticket: 'ticket' }).expect(200);
   expect(sent.body).toEqual({ status: 'accepted' });

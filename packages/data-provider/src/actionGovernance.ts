@@ -184,7 +184,6 @@ export const actionPolicyInputSchema = z
   .object({
     scopeType: actionPolicyScopeTypeSchema,
     scopeId: z.string().trim().min(1).max(256),
-    automaticExecutionEnabled: z.boolean(),
     humanReviewThreshold: z.number().int().safe().nonnegative(),
     financialWeight: z.number().int().safe().nonnegative(),
     factorWeights: z
@@ -206,7 +205,6 @@ export const actionPolicyInputSchema = z
         A2: z.number().int().safe().nonnegative(),
       })
       .strict(),
-    mandatoryApproval: z.boolean(),
     mandatoryReporting: z.literal(true),
   })
   .strict();
@@ -217,7 +215,8 @@ export const actionPolicySchema = actionPolicyInputSchema
     updatedBy: z.string().min(1),
     updatedAt: z.string().datetime({ offset: true }),
   })
-  .strict();
+  // Strip retired controls when reading stored policies from older releases.
+  .strip();
 export const actionPoliciesSchema = z.array(actionPolicySchema);
 
 const outboundDecisionSchema = z.enum([

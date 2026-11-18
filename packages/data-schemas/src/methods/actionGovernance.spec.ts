@@ -56,7 +56,6 @@ const append = (event: ActionLogItem, user = userId, tenant = tenantId) =>
 const policy: ActionPolicyInput = {
   scopeType: 'project',
   scopeId: '764',
-  automaticExecutionEnabled: false,
   humanReviewThreshold: 16,
   financialWeight: 3,
   factorWeights: {
@@ -70,7 +69,6 @@ const policy: ActionPolicyInput = {
     legalReputation: 1,
   },
   amountPoints: { A0: 0, A1: 2, A2: 4 },
-  mandatoryApproval: false,
   mandatoryReporting: true,
 };
 const save = (expectedVersion: number, input = policy) =>
@@ -213,7 +211,11 @@ test('reports require an existing matching terminal event for the actual attempt
   ).resolves.toMatchObject({ attempt: 2 });
 });
 test('manual requests preserve durable account/request scope without inventing conversation IDs', async () => {
-  const { conversationId, instructionMessageId, ...rest } = instruction();
+  const {
+    conversationId: _conversationId,
+    instructionMessageId: _instructionMessageId,
+    ...rest
+  } = instruction();
   const manual: ActionLogItem = {
     ...rest,
     instructionId: 'durable-request',
@@ -252,6 +254,27 @@ test('policy CAS stores exact old/new values, actor/time and immutable version h
   expect(await scoped(() => methods.listActionPolicies({ tenantId }))).toEqual([second]);
   expect(second.updatedBy).toBe(userId);
   expect(new Date(second.updatedAt).toISOString()).toBe(second.updatedAt);
+});
+test('legacy policy payload fields are ignored when reading and cannot return as active controls', async () => {
+  const saved = await save(0);
+  await policies.collection.updateOne(
+    { tenantId, scopeType: 'project', scopeId: '764', version: saved.version },
+    {
+      $set: {
+        payload: JSON.stringify({
+          ...saved,
+          automaticExecutionEnabled: false,
+          mandatoryApproval: true,
+        }),
+      },
+    },
+  );
+  const listed = await scoped(() => methods.listActionPolicies({ tenantId }));
+  expect(listed).toEqual([saved]);
+  const history = await scoped(() =>
+    methods.listActionPolicyVersions({ tenantId, scopeType: 'project', scopeId: '764' }),
+  );
+  expect(history).toEqual([{ previous: null, current: saved }]);
 });
 test('concurrent policy CAS allows one update and rejects stale writes without overwriting', async () => {
   await save(0);

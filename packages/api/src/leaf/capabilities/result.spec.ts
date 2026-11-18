@@ -3,7 +3,7 @@ import { presentOutboundResult } from './result';
 
 const assessment: CrsAssessment = {
   decision: 'requires_approval',
-  reasonCode: 'CRS_MANDATORY_APPROVAL',
+  reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD',
   score: 7,
   threshold: 7,
   policyVersions: [{ scopeType: 'project', scopeId: 'project-internal-id', version: 1 }],
@@ -35,7 +35,7 @@ it('presents real server assessment and authorized draft reference', async () =>
     linkAvailability: 'available',
     assessment: {
       decision: 'requires_approval',
-      reasonCode: 'CRS_MANDATORY_APPROVAL',
+      reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD',
       scopeTypes: ['project'],
       score: 7,
       threshold: 7,
@@ -70,7 +70,7 @@ it('distinguishes an actual zero score from a missing threshold', async () => {
       ...deps,
       assessment: {
         decision: 'requires_approval',
-        reasonCode: 'CRS_MANDATORY_APPROVAL',
+        reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD',
         score: 0,
         policyVersions: [],
       },

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { PrivateEmailDraftPreview } from 'librechat-data-provider';
 import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
+import type { PrivateEmailDraftPreview } from 'librechat-data-provider';
 import type { PrivateEmailSentPreview } from 'librechat-data-provider';
 import type { ManualDraftPlan, ManualDraftScope } from './draftManualSend';
 import type { createPrivateEmailDraftSource } from './draftSource';

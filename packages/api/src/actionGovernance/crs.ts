@@ -35,11 +35,7 @@ export function assessCrsAction(input: {
   factors?: CrsFactors;
   scopes: CrsPolicyScope[];
   policies: ActionPolicy[];
-  /** Email and WhatsApp outbound sends use the CRS score as their only risk gate. */
-  riskOnly?: boolean;
-  /** Preserve non-CRS governance requirements for other action types. */
-  mandatoryApproval?: boolean;
-  /** A user may require review in addition to the project policy. */
+  /** An explicit user preference may require review below the CRS threshold. */
   userRequiresReview?: boolean;
 }): CrsAssessment {
   if (
@@ -109,43 +105,10 @@ export function assessCrsAction(input: {
     return { decision: 'unscorable', reasonCode: 'CRS_SCORE_OVERFLOW', threshold, policyVersions };
   }
 
-  if (
-    !input.riskOnly &&
-    (input.mandatoryApproval || selectedPolicies.some((policy) => policy.mandatoryApproval))
-  ) {
-    return {
-      decision: 'requires_approval',
-      reasonCode: 'CRS_MANDATORY_APPROVAL',
-      score,
-      threshold,
-      breakdown: input.factors,
-      policyVersions,
-    };
-  }
-  if (!input.riskOnly && input.factors.financialLevel >= 4) {
-    return {
-      decision: 'requires_approval',
-      reasonCode: 'CRS_FINANCIAL_APPROVAL_REQUIRED',
-      score,
-      threshold,
-      breakdown: input.factors,
-      policyVersions,
-    };
-  }
   if (score > threshold) {
     return {
       decision: 'requires_approval',
       reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD',
-      score,
-      threshold,
-      breakdown: input.factors,
-      policyVersions,
-    };
-  }
-  if (!input.riskOnly && selectedPolicies.some((policy) => !policy.automaticExecutionEnabled)) {
-    return {
-      decision: 'requires_approval',
-      reasonCode: 'CRS_AUTOMATION_DISABLED',
       score,
       threshold,
       breakdown: input.factors,

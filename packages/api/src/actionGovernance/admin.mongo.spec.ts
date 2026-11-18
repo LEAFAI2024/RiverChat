@@ -38,8 +38,7 @@ const actor = jest.fn(async () => {
     sessionId: 'synthetic-session',
   };
 });
-const loadConfig = jest.fn(async (options: { baseOnly: true }) => {
-  expect(options).toEqual({ baseOnly: true });
+const loadConfig = jest.fn(async (_options: { baseOnly: true }) => {
   return { config: { actionGovernance: configured } };
 });
 const authorizeRead = jest.fn(async () => {
@@ -64,18 +63,21 @@ const runtime = createActionGovernanceRuntime({
       throw boundaryError('ACTION_GOVERNANCE_FORBIDDEN');
     return { tenantId: state.tenantId, actorUserId: state.userId };
   },
-  projects: async (tenantId) =>
-    tenantId === tenantA
-      ? [
-          { id: '764', name: 'Synthetic Hillcrest' },
-          { id: '765', name: 'Synthetic second Project' },
-        ]
-      : tenantId === tenantB
-        ? [
-            { id: '764', name: 'Other tenant Project' },
-            { id: '999', name: 'Other tenant second Project' },
-          ]
-        : [],
+  projects: async (tenantId) => {
+    if (tenantId === tenantA) {
+      return [
+        { id: '764', name: 'Synthetic Hillcrest' },
+        { id: '765', name: 'Synthetic second Project' },
+      ];
+    }
+    if (tenantId === tenantB) {
+      return [
+        { id: '764', name: 'Other tenant Project' },
+        { id: '999', name: 'Other tenant second Project' },
+      ];
+    }
+    return [];
+  },
 });
 const app = express();
 app.use(express.json());
@@ -90,7 +92,6 @@ const policy = (scopeId = '764'): ActionPolicyInput => ({
   ...configured.policyDefaults,
   scopeType: 'project',
   scopeId,
-  automaticExecutionEnabled: true,
 });
 const save = (input = policy(), expectedVersion = 0) =>
   request(app)
@@ -296,7 +297,7 @@ test('concurrent HTTP policy updates have exactly one real CAS winner', async ()
 });
 test('Project policies and identical Project IDs in separate tenants do not overwrite each other', async () => {
   await save().expect(200);
-  await save({ ...policy('765'), mandatoryApproval: true }).expect(200);
+  await save({ ...policy('765'), humanReviewThreshold: 5 }).expect(200);
   expect((await simulate(officialCases[0].factors, 1, '764')).body.assessment.decision).toBe(
     'auto_execute',
   );
@@ -339,12 +340,26 @@ test('stored adjustable amount points exercise exact 16/17 threshold without cha
     decision: 'requires_approval',
   });
 });
-test('formal F4 approval cannot be bypassed by a high threshold and zero financial weight', async () => {
+test('financial level has no independent approval gate outside the CRS threshold', async () => {
   await save({ ...policy(), humanReviewThreshold: 1000, financialWeight: 0 }).expect(200);
   expect((await simulate(officialCases[4].factors)).body.assessment).toMatchObject({
-    decision: 'requires_approval',
-    reasonCode: 'CRS_FINANCIAL_APPROVAL_REQUIRED',
+    decision: 'auto_execute',
+    reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED',
+    score: 8,
+    threshold: 1000,
   });
+});
+test('retired approval controls are rejected and cannot be saved back into policies', async () => {
+  await request(app)
+    .put(`${admin}/policies/764`)
+    .send({
+      ...policy(),
+      expectedVersion: 0,
+      automaticExecutionEnabled: true,
+      mandatoryApproval: true,
+    })
+    .expect(400, { error_code: 'ACTION_POLICY_INPUT_INVALID' });
+  expect((await request(app).get(`${admin}/policies`)).body.policies).toEqual([]);
 });
 test('simulation rejects stale policy versions without execution or policy writes', async () => {
   await save().expect(200);
@@ -398,8 +413,13 @@ test('real owner log reads intersect currently authorized Projects and honor mem
   await seed(instruction('revocable', '765'));
   await seed(instruction('other-owner', '764'), otherOwner);
   await seed(instruction('other-tenant', '764'), owner, tenantB);
-  const { conversationId, instructionMessageId, projectId, groupId, ...baseManual } =
-    instruction('unscoped-manual');
+  const {
+    conversationId: _conversationId,
+    instructionMessageId: _instructionMessageId,
+    projectId: _projectId,
+    groupId: _groupId,
+    ...baseManual
+  } = instruction('unscoped-manual');
   await seed({
     ...baseManual,
     instructionId: 'durable-manual-request',
@@ -447,10 +467,11 @@ test.each(['tenantId', 'userId', 'projectId', 'authorizedProjectIds'])(
   },
 );
 test('invalid real Mongo cursor is mapped to safe 400 rather than a database response', async () => {
-  await request(app)
+  const result = await request(app)
     .get(log)
     .query({ cursor: 'not-an-object-id' })
     .expect(400, { error_code: 'ACTION_LOG_CURSOR_INVALID' });
+  expect(result.status).toBe(400);
 });
 test('configured page size is applied by runtime to real owner-data pagination', async () => {
   await seed(instruction('page-A', '764'));

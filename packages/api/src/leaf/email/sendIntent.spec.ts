@@ -1,8 +1,8 @@
+import type { ActionPolicy } from 'librechat-data-provider';
 import {
   createPrivateEmailSendIntentVault,
   createPrivateEmailSendIntentRevalidator,
 } from './sendIntent';
-import type { ActionPolicy } from 'librechat-data-provider';
 import { digestActionApprovalArguments } from '../../actionGovernance/approval';
 import { parsePrivateEmailSendContent } from './sendApproval';
 
@@ -76,11 +76,10 @@ it('rejects another owner content before persisting', () => {
 
 it('revalidates current ownership and detects policy changes before grant consumption', async () => {
   const vault = createPrivateEmailSendIntentVault(Buffer.alloc(32, 7));
-  const policyInput = {
+  const policyInput: ActionPolicy = {
     scopeType: 'project' as const,
     scopeId: '764',
     version: 1,
-    automaticExecutionEnabled: true,
     humanReviewThreshold: 16,
     financialWeight: 3,
     factorWeights: {
@@ -94,7 +93,6 @@ it('revalidates current ownership and detects policy changes before grant consum
       legalReputation: 1,
     },
     amountPoints: { A0: 0, A1: 2, A2: 4 },
-    mandatoryApproval: false,
     mandatoryReporting: true,
     updatedBy: 'admin',
     updatedAt: '2026-11-08T00:00:00.000Z',
@@ -119,8 +117,6 @@ it('revalidates current ownership and detects policy changes before grant consum
   authorizeReviewMode.mockResolvedValue(false);
   await expect(check(scope)).resolves.toBe(false);
   authorizeReviewMode.mockResolvedValue(true);
-  readPolicies.mockResolvedValue([{ ...policyInput, mandatoryApproval: true }]);
-  await expect(check(scope)).resolves.toBe(true);
   readPolicies.mockResolvedValue([{ ...policyInput, humanReviewThreshold: 15 }]);
   await expect(check(scope)).resolves.toBe(false);
   authorizeWrite.mockResolvedValue(false);

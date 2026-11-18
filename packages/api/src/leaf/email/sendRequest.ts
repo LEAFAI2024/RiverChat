@@ -5,8 +5,8 @@ import type { PrivateEmailApprovalExpectation } from './sendApprovalHost';
 import type { PrivateEmailAssistantPort } from './assistantTools';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { PrivateEmailSendContext } from './hostTypes';
-import type { PrivateEmailActor } from './private';
 import type { PrivateEmailCrsAssessment } from './sendCrs';
+import type { PrivateEmailActor } from './private';
 import {
   digestActionApprovalArguments,
   hasConsumedActionApproval,
@@ -21,9 +21,9 @@ import {
 import { snapshotPrivateDraftInvocation } from './draftInvocation';
 import { parsePrivateEmailSendContent } from './sendApproval';
 import { createPrivateEmailSendService } from './sendService';
+import { privateEmailCrsAssessmentSchema } from './sendCrs';
 import { parsePrivateEmailSendToolInput } from './sendMcp';
 import { describePrivateEmailCrsReport } from './report';
-import { privateEmailCrsAssessmentSchema } from './sendCrs';
 
 /** Create one sender port bound to one authenticated request and one private chat context. */
 export function createPrivateEmailSendRequestPort(deps: {
@@ -173,7 +173,17 @@ export function createPrivateEmailSendRequestPort(deps: {
           ...(expectation && {
             crsAssessment: {
               decision: plan.assessment.decision,
-              ...(plan.assessment.report && { report: plan.assessment.report }),
+              ...(plan.assessment.report && {
+                report: {
+                  reasonCode: plan.assessment.report.reasonCode,
+                  ...(plan.assessment.report.score !== undefined && {
+                    score: plan.assessment.report.score,
+                  }),
+                  ...(plan.assessment.report.threshold !== undefined && {
+                    threshold: plan.assessment.report.threshold,
+                  }),
+                },
+              }),
             },
           }),
         };
@@ -260,11 +270,7 @@ export function createPrivateEmailSendRequestPort(deps: {
           ): Promise<PrivateEmailCrsAssessment | null> => {
             try {
               const reviewed = await deps.store.readReview(reviewIdentity);
-              if (
-                !reviewed ||
-                reviewed.approvalDigest !== expectedDigest
-              )
-                return null;
+              if (!reviewed || reviewed.approvalDigest !== expectedDigest) return null;
               return privateEmailCrsAssessmentSchema.parse({
                 ...(reviewed.crsAssessment ?? { decision: 'requires_approval' }),
                 policyVersion: reviewed.policyVersion,

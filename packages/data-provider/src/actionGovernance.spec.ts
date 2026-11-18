@@ -98,6 +98,30 @@ test('requires configured policy values rather than creating default scores', ()
     false,
   );
 });
+test('retired approval controls are rejected from saved policy inputs', () => {
+  const defaults = actionGovernanceConfigSchema.parse({}).policyDefaults;
+  expect(
+    actionPolicyInputSchema.safeParse({
+      ...defaults,
+      scopeType: 'project',
+      scopeId: '764',
+      automaticExecutionEnabled: true,
+      mandatoryApproval: true,
+    }).success,
+  ).toBe(false);
+});
+test('old policy defaults are stripped when loading configuration', () => {
+  const currentDefaults = actionGovernanceConfigSchema.parse({}).policyDefaults;
+  expect(
+    actionGovernanceConfigSchema.parse({
+      policyDefaults: {
+        ...currentDefaults,
+        automaticExecutionEnabled: false,
+        mandatoryApproval: true,
+      },
+    }).policyDefaults,
+  ).toEqual(currentDefaults);
+});
 test('photo sends stay disabled until the API rollout is explicitly complete', () => {
   expect(actionGovernanceConfigSchema.parse({}).whatsAppActions.photoSendEnabled).toBe(false);
   expect(

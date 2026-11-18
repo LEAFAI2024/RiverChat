@@ -10,7 +10,6 @@ const scopes = [
 
 const policies: ActionPolicy[] = scopes.map((scope) => ({
   ...scope,
-  automaticExecutionEnabled: true,
   humanReviewThreshold: 16,
   financialWeight: 3,
   factorWeights: {
@@ -24,7 +23,6 @@ const policies: ActionPolicy[] = scopes.map((scope) => ({
     legalReputation: 1,
   },
   amountPoints: { A0: 0, A1: 2, A2: 4 },
-  mandatoryApproval: false,
   mandatoryReporting: true,
   version: 1,
   updatedBy: 'admin-1',
@@ -131,9 +129,9 @@ const cases: { name: string; factors: CrsFactors; score: number }[] = [
 ];
 
 describe('CRS V1 assessment', () => {
-  it('keeps scopes separate and honors non-CRS approval policy for standard actions', () => {
+  it('keeps project scopes separate and uses the matching CRS threshold', () => {
     const projectA = { ...policies[0], scopeType: 'project' as const, scopeId: 'A', version: 2 };
-    const projectB = { ...projectA, scopeId: 'B', mandatoryApproval: true, version: 8 };
+    const projectB = { ...projectA, scopeId: 'B', humanReviewThreshold: 5, version: 8 };
     expect(
       assessCrsAction({
         factors: cases[0].factors,
@@ -165,44 +163,24 @@ describe('CRS V1 assessment', () => {
     ).toBe(9);
   });
 
-  it('keeps the direct financial-level gate for standard actions', () => {
+  it('uses CRS score and threshold even for high financial-level inputs', () => {
     const policy = { ...policies[0], humanReviewThreshold: 1000, financialWeight: 0 };
     expect(
       assessCrsAction({ factors: cases[4].factors, scopes: [policy], policies: [policy] }),
     ).toMatchObject({
-      decision: 'requires_approval',
-      reasonCode: 'CRS_FINANCIAL_APPROVAL_REQUIRED',
+      decision: 'auto_execute',
+      reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED',
       score: 8,
       threshold: 1000,
     });
   });
 
-  it('uses the CRS threshold as the only send risk gate for Email and WhatsApp', () => {
-    const policy = {
-      ...policies[0],
-      automaticExecutionEnabled: false,
-      mandatoryApproval: true,
-      humanReviewThreshold: 1000,
-      financialWeight: 0,
-    };
-    expect(
-      assessCrsAction({
-        factors: cases[4].factors,
-        scopes: [policy],
-        policies: [policy],
-        riskOnly: true,
-      }),
-    ).toMatchObject({ decision: 'auto_execute', score: 8, threshold: 1000 });
-  });
-
-  it('keeps explicit user review enabled for CRS-only send assessment', () => {
-    const policy = { ...policies[0], automaticExecutionEnabled: false, mandatoryApproval: true };
+  it('honors the user-selected review-all preference', () => {
     expect(
       assessCrsAction({
         factors: cases[0].factors,
-        scopes: [policy],
-        policies: [policy],
-        riskOnly: true,
+        scopes: [policies[0]],
+        policies: [policies[0]],
         userRequiresReview: true,
       }),
     ).toMatchObject({ decision: 'requires_approval', reasonCode: 'CRS_USER_REVIEW_SELECTED' });
@@ -264,23 +242,6 @@ describe('CRS V1 assessment', () => {
       decision: 'requires_approval',
       reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD',
       threshold: 5,
-    });
-  });
-
-  it('honors the automatic-execution flag for standard actions', () => {
-    const disabledPolicies = policies.map((policy, index) =>
-      index === 0 ? { ...policy, automaticExecutionEnabled: false } : policy,
-    );
-    const result = assessCrsAction({
-      factors: cases[0].factors,
-      scopes,
-      policies: disabledPolicies,
-    });
-    expect(result).toMatchObject({
-      decision: 'requires_approval',
-      reasonCode: 'CRS_AUTOMATION_DISABLED',
-      score: 6,
-      threshold: 16,
     });
   });
 });

@@ -31,7 +31,6 @@ const content = parsePrivateEmailSendContent({
 const policy: ActionPolicy = {
   scopeType: 'project',
   scopeId: '764',
-  automaticExecutionEnabled: true,
   humanReviewThreshold: 16,
   financialWeight: 3,
   factorWeights: {
@@ -45,7 +44,6 @@ const policy: ActionPolicy = {
     legalReputation: 1,
   },
   amountPoints: { A0: 0, A1: 2, A2: 4 },
-  mandatoryApproval: false,
   mandatoryReporting: true,
   version: 3,
   updatedBy: 'admin',
@@ -184,7 +182,7 @@ it('scores email content with CRS only and binds only the CRS scoring configurat
     matchesPrivateEmailCrsPolicy(
       { policyVersion: 3, policyGroupId: '764', policyDigest: scoreDigest(policy) },
       '764',
-      [{ ...policy, mandatoryApproval: true, automaticExecutionEnabled: false, version: 4 }],
+      [{ ...policy, version: 4 }],
     ),
   ).toBe(true);
   expect(
@@ -200,7 +198,11 @@ it('holds when the CRS policy or score is unavailable instead of inventing a low
   const resolveProjectGroup = jest.fn().mockResolvedValue('764');
   const readPolicies = jest.fn().mockResolvedValue([policy]);
   const assessContent = jest.fn().mockRejectedValue(new Error('Synthetic scorer unavailable'));
-  const assessor = createPrivateEmailCrsAssessor({ resolveProjectGroup, readPolicies, assessContent });
+  const assessor = createPrivateEmailCrsAssessor({
+    resolveProjectGroup,
+    readPolicies,
+    assessContent,
+  });
   await expect(assessor(content)).resolves.toMatchObject({
     decision: 'unscorable',
     report: { reasonCode: 'CRS_SCORE_REQUIRED' },

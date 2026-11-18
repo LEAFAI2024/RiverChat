@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import express from 'express';
 import { logger } from '@librechat/data-schemas';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { privateEmailDraftPreviewSchema } from 'librechat-data-provider';
 import type { PrivateEmailDraftPreview, PrivateEmailSentPreview } from 'librechat-data-provider';
 import type { Request, RequestHandler, Router } from 'express';
 import type { createManualDraftSendService } from './draftManualSend';
 import type { ManualDraftScope } from './draftManualSend';
 import { LeafFeatureError } from '../features/permissions';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { FoundationError } from '../foundation/types';
 
 /** The caller authenticates the human request; the service binds review and dispatch to that scope. */

@@ -20,7 +20,7 @@ it('reports accepted reviewed sends without exposing internal reason codes', () 
   ).toBe('CRS result: approval required · score 10 · review threshold 16');
   expect(
     describeAcceptedPrivateEmailCrsReport({
-      reasonCode: 'CRS_MANDATORY_APPROVAL',
+      reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD',
       score: 10,
       threshold: 16,
     }),
@@ -38,7 +38,7 @@ it('labels unavailable score, threshold, and decision without inventing values',
   expect(describePrivateEmailCrsReport({ reasonCode: 'CRS_SCORE_REQUIRED' })).toBe(
     'CRS could not score this email · CRS_SCORE_REQUIRED · review threshold unavailable',
   );
-  expect(describePrivateEmailCrsReport({ reasonCode: 'CRS_MANDATORY_APPROVAL', score: 9 })).toBe(
-    'CRS score 9 · review threshold unavailable · CRS_MANDATORY_APPROVAL',
+  expect(describePrivateEmailCrsReport({ reasonCode: 'CRS_RETIRED_REASON', score: 9 })).toBe(
+    'CRS score 9 · review threshold unavailable · CRS_RETIRED_REASON',
   );
 });

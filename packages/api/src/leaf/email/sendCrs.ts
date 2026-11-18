@@ -130,7 +130,6 @@ export function createScopedEmailCrsAssessor<T extends { tenantId: string }>(dep
       factors: evaluated.factors,
       scopes: [scope],
       policies,
-      riskOnly: true,
     });
     const [currentGroup, currentPolicies] = await Promise.all([
       deps.resolveProjectGroup(content),

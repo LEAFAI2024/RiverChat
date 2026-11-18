@@ -37,10 +37,7 @@ export function describeAcceptedPrivateEmailCrsReport(report?: PrivateEmailCrsRe
   if (report.reasonCode === 'CRS_AUTO_EXECUTION_ALLOWED') {
     decision = 'automatic';
   } else if (
-    report.reasonCode === 'CRS_MANDATORY_APPROVAL' ||
     report.reasonCode === 'CRS_SCORE_ABOVE_THRESHOLD' ||
-    report.reasonCode === 'CRS_FINANCIAL_APPROVAL_REQUIRED' ||
-    report.reasonCode === 'CRS_AUTOMATION_DISABLED' ||
     report.reasonCode === 'CRS_USER_APPROVAL_REQUIRED' ||
     report.reasonCode === 'CRS_POLICY_REQUIRED' ||
     report.reasonCode === 'CRS_SCORE_REQUIRED'

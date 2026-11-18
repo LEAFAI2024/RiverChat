@@ -305,7 +305,6 @@ it('executes send through the existing MCP tool with actual SDK invocation coord
     toolConfig,
   );
   expect(result.content).toBe('EMAIL_SEND_ACCEPTED\nCRS result unavailable');
-  expect(result.content).not.toContain('CRS_MANDATORY_APPROVAL');
   expect(sendPort.send).toHaveBeenCalledWith(
     sendInput,
     {

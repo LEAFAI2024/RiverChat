@@ -192,11 +192,7 @@ it('requires human review when the saved account preference is manual review', a
     tenantId: source.tenantId,
     scopes: [{ scopeType: 'project', scopeId: source.projectId }],
   });
-  jest
-    .mocked(dependencies.policies.getActionPoliciesForScopes)
-    .mockResolvedValue(
-      policies.map((savedPolicy) => ({ ...savedPolicy, automaticExecutionEnabled: true })),
-    );
+  jest.mocked(dependencies.policies.getActionPoliciesForScopes).mockResolvedValue(policies);
   jest.mocked(dependencies.reviewMode).mockResolvedValue('manual_review');
 
   const plan = await execution.prepare(identity, source, input, undefined, {
@@ -215,14 +211,11 @@ it('uses the CRS threshold as the only WhatsApp send risk gate', async () => {
     tenantId: source.tenantId,
     scopes: [{ scopeType: 'project', scopeId: source.projectId }],
   });
-  jest.mocked(dependencies.policies.getActionPoliciesForScopes).mockResolvedValue(
-    policies.map((savedPolicy) => ({
-      ...savedPolicy,
-      automaticExecutionEnabled: false,
-      mandatoryApproval: true,
-      humanReviewThreshold: 1000,
-    })),
-  );
+  jest
+    .mocked(dependencies.policies.getActionPoliciesForScopes)
+    .mockResolvedValue(
+      policies.map((savedPolicy) => ({ ...savedPolicy, humanReviewThreshold: 1000 })),
+    );
 
   const plan = await execution.prepare(identity, source, input, undefined, {
     score: async () => ({ factors: { ...lowRiskFactors, financialLevel: 4 } }),

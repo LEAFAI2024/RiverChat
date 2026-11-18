@@ -50,10 +50,7 @@ function ChatLocation() {
 
 beforeEach(() => {
   jest.mocked(getManualEmailDraftReceipts).mockReset().mockResolvedValue([]);
-  jest
-    .mocked(prepareManualEmailDraft)
-    .mockReset()
-    .mockResolvedValue({ ticket: 'reviewed-ticket' });
+  jest.mocked(prepareManualEmailDraft).mockReset().mockResolvedValue({ ticket: 'reviewed-ticket' });
   jest.mocked(sendManualEmailDraft).mockReset().mockResolvedValue({ status: 'accepted' });
 });
 
@@ -196,7 +193,7 @@ it('shows the verified CRS score beside a sent email and inside its preview', ()
   };
   const output = [
     'EMAIL_SEND_ACCEPTED',
-    'CRS score 9 · review threshold 16 · CRS_MANDATORY_APPROVAL',
+    'CRS score 9 · review threshold 16 · CRS_SCORE_ABOVE_THRESHOLD',
     formatPrivateEmailSentResult(reference),
   ].join('\n');
   render(

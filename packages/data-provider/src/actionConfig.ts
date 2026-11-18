@@ -19,24 +19,25 @@ export const actionGovernanceConfigSchema = z
   .object({
     logPageSize: z.number().int().min(1).max(100).default(50),
     whatsAppActions: whatsAppActionConfigSchema.default(() => whatsAppActionConfigSchema.parse({})),
-    policyDefaults: actionPolicyInputSchema.omit({ scopeType: true, scopeId: true }).default({
-      automaticExecutionEnabled: false,
-      humanReviewThreshold: 16,
-      financialWeight: 3,
-      factorWeights: {
-        risk: 1,
-        urgency: 1,
-        importance: 1,
-        sensitivity: 1,
-        exposure: 1,
-        contact: 1,
-        delayImpact: 1,
-        legalReputation: 1,
-      },
-      amountPoints: { A0: 0, A1: 2, A2: 4 },
-      mandatoryApproval: false,
-      mandatoryReporting: true,
-    }),
+    policyDefaults: actionPolicyInputSchema
+      .omit({ scopeType: true, scopeId: true })
+      .strip()
+      .default({
+        humanReviewThreshold: 16,
+        financialWeight: 3,
+        factorWeights: {
+          risk: 1,
+          urgency: 1,
+          importance: 1,
+          sensitivity: 1,
+          exposure: 1,
+          contact: 1,
+          delayImpact: 1,
+          legalReputation: 1,
+        },
+        amountPoints: { A0: 0, A1: 2, A2: 4 },
+        mandatoryReporting: true,
+      }),
   })
   .strict();
 

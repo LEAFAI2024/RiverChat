@@ -20,7 +20,6 @@ import {
   mergeActionApprovalHooks,
   bindConsumedActionApprovals,
   privateEmailSendActionToolName,
-  digestActionApprovalArguments,
 } from '../../actionGovernance/approval';
 import { createPrivateEmailCapabilities, privateEmailSendCapabilityId } from './capabilities';
 import { InMemoryEventTransport } from '../../stream/implementations/InMemoryEventTransport';
@@ -131,7 +130,6 @@ beforeEach(async () => {
       input: {
         scopeType: 'project',
         scopeId: '764',
-        automaticExecutionEnabled: true,
         humanReviewThreshold: 16,
         financialWeight: 3,
         factorWeights: {
@@ -145,7 +143,6 @@ beforeEach(async () => {
           legalReputation: 1,
         },
         amountPoints: { A0: 0, A1: 2, A2: 4 },
-        mandatoryApproval: false,
         mandatoryReporting: true,
       },
     });
@@ -1055,6 +1052,14 @@ it.each([
     });
     expect(retry.body).toEqual(approved.body);
     expect(f.count()).toBe(1);
+    const storedReview = await db.connection.db
+      ?.collection('private_email_send_reviews')
+      .findOne({ toolCallId: 'unscored-approved' });
+    expect(storedReview?.crsAssessment?.report).toEqual({
+      reasonCode,
+      ...(reasonCode === 'CRS_SCORE_REQUIRED' && { threshold: 16 }),
+    });
+    expect(storedReview?.crsAssessment?.report).not.toHaveProperty('score');
     const receipt = await db.connection.db?.collection('private_email_send_approvals').findOne({});
     expect(receipt?.consumed).toBe(true);
     expect(receipt?.policyVersion).toBe(missingPolicy ? null : 1);
@@ -1137,7 +1142,6 @@ it('keeps native quotation approval and durable no-resend through Hub-discovered
     status: 'success',
   });
   expect(approved.body.content).not.toContain('EMAIL_SEND_APPROVAL_REQUIRED');
-  expect(approved.body.content).not.toContain('CRS_MANDATORY_APPROVAL');
   expect(approved.body.content).not.toContain('EMAIL_SEND_CONFLICT');
   expect(approved.body.content).not.toContain('approval is still required');
   const retry = await request(f.app)
@@ -1169,7 +1173,6 @@ it('carries a reviewed quotation through Hub send to a private sent preview with
   expect(approved.body.content).toContain(
     'EMAIL_SEND_ACCEPTED\nCRS result: approval required · score 0 · review threshold 16',
   );
-  expect(approved.body.content).not.toContain('CRS_MANDATORY_APPROVAL');
   expect(approved.body.content).not.toContain('EMAIL_SEND_APPROVAL_REQUIRED');
   expect(approved.body.content).not.toContain('approval is still required');
   const preview = parsePrivateEmailSentResult(approved.body.content);
@@ -1239,7 +1242,7 @@ it('denies no-chat-folder sends when the separately authorized Group is revoked 
   expect(f.count()).toBe(0);
 });
 
-it('reassesses the final edited recipient and sends once after native approval', async () => {
+it('does not rescore a user-edited message after explicit native approval', async () => {
   const f = await setup();
   await runAsOwner(owner, () => mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'));
   const result = await request(f.app).post('/send').send({
@@ -1250,8 +1253,7 @@ it('reassesses the final edited recipient and sends once after native approval',
   });
   if (f.error()) throw f.error();
   expect(result.body).toMatchObject({ ok: true, status: 'sent' });
-  expect(f.assessedRecipients).toContainEqual(['customer@example.test']);
-  expect(f.assessedRecipients).toContainEqual(['edited@example.test']);
+  expect(f.assessedRecipients).toEqual([['customer@example.test']]);
   expect(f.count()).toBe(1);
 });
 
