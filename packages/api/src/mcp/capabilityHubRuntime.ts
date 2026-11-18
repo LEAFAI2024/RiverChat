@@ -5,6 +5,8 @@ import type {
   CapabilityErrorCode,
   CapabilityExecutionContext,
   CapabilityExecutionControl,
+  CapabilityHubBrowserRunRenewalRequest,
+  CapabilityHubBrowserRunRenewalDecision,
   CapabilityHubPort,
   CapabilityHubSourceRevisionResolver,
   CapabilityOutcome,
@@ -1033,6 +1035,109 @@ export class CapabilityHubMCPRuntime {
     if (sessions.length !== 1) return undefined;
     const [sourceRef, sessionId] = sessions[0];
     return { sourceRef, sessionId };
+  }
+
+  /** Resolve the currently registered source identity; callers cannot supply an endpoint. */
+  public getBrowserLeaseSource():
+    | { sourceRef: string; sourceRevision: string; sessionId: string }
+    | undefined {
+    const session = this.getActiveViewerSession();
+    const source = session && this.closeSessions.get(session.sourceRef);
+    if (!session || !source) return undefined;
+    this.assertBrowserBinding(source.serverName, source.serverConfig, source.binding);
+    return {
+      ...session,
+      sourceRevision: this.getBrowserSourceRevision(source.serverName, source.serverConfig),
+    };
+  }
+
+  /** Update both run context and operation control only after the Engine acknowledges the lease. */
+  public commitBrowserLease(expected: string, next: string): boolean {
+    if (
+      this.context.source !== 'browser_ui' ||
+      this.ended ||
+      this.control.signal.aborted ||
+      this.context.deadlineAt !== expected ||
+      this.control.deadlineAt !== expected ||
+      Date.parse(expected) <= Date.now() ||
+      !Number.isFinite(Date.parse(next)) ||
+      Date.parse(next) <= Date.parse(expected)
+    )
+      return false;
+    this.context.deadlineAt = next;
+    this.control.deadlineAt = next;
+    return true;
+  }
+
+  public async issueBrowserLeaseRenewal(
+    request: CapabilityHubBrowserRunRenewalRequest,
+    signal: AbortSignal,
+  ): Promise<CapabilityHubBrowserRunRenewalDecision> {
+    const source = this.getBrowserLeaseSource();
+    if (
+      this.context.source !== 'browser_ui' ||
+      !this.port.renewBrowserRun ||
+      !source ||
+      source.sourceRef !== request.sourceRef ||
+      source.sourceRevision !== request.sourceRevision ||
+      source.sessionId !== request.sessionId ||
+      this.context.deadlineAt !== request.expectedLeaseExpiresAt
+    )
+      throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
+    signal.throwIfAborted();
+    return this.trackTerminalWork(
+      this.port.renewBrowserRun({ ...this.context, requestId: request.renewalId }, request, {
+        signal,
+        deadlineAt: this.control.deadlineAt,
+      }),
+    );
+  }
+
+  /** Caller must freshly verify the owner's access to this conversation. */
+  public async bindBrowserConversation(
+    conversationId: string,
+    expectedLeaseExpiresAt: string,
+    expectedPolicyRevision: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (
+      this.context.source !== 'browser_ui' ||
+      this.ended ||
+      this.control.signal.aborted ||
+      !this.getActiveViewerSession() ||
+      !this.port.bindBrowserRunConversation ||
+      this.context.deadlineAt !== expectedLeaseExpiresAt ||
+      Date.parse(expectedLeaseExpiresAt) <= Date.now()
+    )
+      return false;
+    if (this.context.conversationId) return this.context.conversationId === conversationId;
+    const decision = await this.port.bindBrowserRunConversation(
+      { ...this.context, conversationId },
+      {
+        version: 1,
+        conversationId,
+        expectedConversationId: null,
+        expectedLeaseExpiresAt,
+        expectedPolicyRevision,
+      },
+      { signal, deadlineAt: expectedLeaseExpiresAt },
+    );
+    signal.throwIfAborted();
+    if (
+      decision.decision !== 'allow' ||
+      decision.version !== 1 ||
+      decision.runId !== this.runId ||
+      decision.conversationId !== conversationId ||
+      decision.leaseExpiresAt !== expectedLeaseExpiresAt ||
+      decision.policyRevision !== expectedPolicyRevision ||
+      this.ended ||
+      this.control.signal.aborted ||
+      this.context.deadlineAt !== expectedLeaseExpiresAt ||
+      (this.context.conversationId != null && this.context.conversationId !== conversationId)
+    )
+      return false;
+    this.context.conversationId = conversationId;
+    return true;
   }
 
   public hasClosedBrowserSession(): boolean {

@@ -3,7 +3,13 @@ import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
-import { closeBrowserUiRun, resolveBrowserUiRun } from './browserUiRunRegistry';
+import {
+  activateBrowserUiRenewal,
+  browserUiRunNeedsRenewal,
+  closeBrowserUiRun,
+  renewBrowserUiRun,
+  resolveBrowserUiRun,
+} from './browserUiRunRegistry';
 import { createBrowserUiViewerService } from './browserUiViewerService';
 import { BrowserViewerExchangeError } from './browserUiViewerExchange';
 
@@ -15,6 +21,11 @@ const requestSchema = z
 
 export function createBrowserUiViewerHandler(dependencies: {
   getRoleByName: (roleName: string) => Promise<IRole | null>;
+  reauthorizeOwner?: (
+    userId: string,
+    tenantId: string,
+    conversationId?: string,
+  ) => Promise<boolean>;
 }) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
     const local = req.config?.config.capabilityHub?.localPoc;
@@ -75,6 +86,29 @@ export function createBrowserUiViewerHandler(dependencies: {
     };
     res.once('close', onClose);
     try {
+      const actorId = req.user.id;
+      const tenantId = req.user.tenantId;
+      const reauthorize = async (signal: AbortSignal, conversationId?: string) => {
+        signal.throwIfAborted();
+        const permitted = dependencies.reauthorizeOwner
+          ? await dependencies.reauthorizeOwner(actorId, tenantId, conversationId)
+          : false;
+        signal.throwIfAborted();
+        return permitted;
+      };
+      const renewalOptions = {
+        ...scope,
+        allowedDomains: req.config?.mcpSettings?.allowedDomains,
+        allowedAddresses: req.config?.mcpSettings?.allowedAddresses,
+        reauthorize,
+      };
+      if (browserUiRunNeedsRenewal(scope)) {
+        if (!dependencies.reauthorizeOwner) throw new Error('BROWSER_RUN_UNAVAILABLE');
+        await renewBrowserUiRun({
+          ...renewalOptions,
+          signal: controller.signal,
+        });
+      }
       const exchange = createBrowserUiViewerService({
         allowedDomains: req.config?.mcpSettings?.allowedDomains,
         allowedAddresses: req.config?.mcpSettings?.allowedAddresses,
@@ -85,6 +119,7 @@ export function createBrowserUiViewerHandler(dependencies: {
         user: { id: req.user.id, tenantId: req.user.tenantId },
         signal: controller.signal,
       });
+      if (dependencies.reauthorizeOwner) activateBrowserUiRenewal(renewalOptions);
       if (!controller.signal.aborted) res.json(result);
     } catch (error) {
       if (controller.signal.aborted) return;

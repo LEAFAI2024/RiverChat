@@ -1,13 +1,20 @@
 import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
-import { beginBrowserUiRun, closeBrowserUiRun, resolveBrowserUiRun } from './browserUiRunRegistry';
+import {
+  beginBrowserUiRun,
+  bindBrowserUiRunConversation,
+  closeBrowserUiRun,
+  resolveBrowserUiRun,
+} from './browserUiRunRegistry';
 import { createBrowserUiRunHandler } from './browserUiRunHandler';
 
 jest.mock('./browserUiRunRegistry', () => ({
   beginBrowserUiRun: jest.fn(),
+  bindBrowserUiRunConversation: jest.fn(),
   closeBrowserUiRun: jest.fn(),
   resolveBrowserUiRun: jest.fn(),
+  waitForBrowserUiCleanup: jest.fn(),
 }));
 
 function makeRequest(body: unknown = {}) {
@@ -43,6 +50,38 @@ describe('createBrowserUiRunHandler permission gate', () => {
       policyRevision: 'policy-v1',
       ...(await initialize?.('browser-run-1', new AbortController().signal)),
     }));
+  });
+
+  it('checks conversation ownership before binding the existing browser', async () => {
+    const getConversation = jest.fn().mockResolvedValue({ conversationId: 'owned-chat' });
+    jest.mocked(bindBrowserUiRunConversation).mockResolvedValue(true);
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getConversation,
+    });
+    const response = makeResponse();
+    await handler(makeRequest({ conversationId: 'owned-chat', attachRunId: 'run' }), response);
+    expect(getConversation).toHaveBeenCalledWith('user-1', 'owned-chat');
+    expect(bindBrowserUiRunConversation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: 'run',
+        actorId: 'user-1',
+        tenantId: 'tenant-1',
+        conversationId: 'owned-chat',
+      }),
+    );
+    expect(response.status).toHaveBeenCalledWith(204);
+  });
+
+  it('does not bind when conversation access is denied', async () => {
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getConversation: jest.fn().mockResolvedValue(null),
+    });
+    const response = makeResponse();
+    await handler(makeRequest({ conversationId: 'other-chat', attachRunId: 'run' }), response);
+    expect(bindBrowserUiRunConversation).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(404);
   });
 
   it.each([

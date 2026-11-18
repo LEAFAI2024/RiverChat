@@ -35,10 +35,12 @@ const {
   createBrowserViewerHandler,
   createBrowserUiViewerHandler,
   createBrowserUiRunHandler,
+  isDisabledLeafPrincipal,
   isNewAgentChatRequest,
 } = require('@librechat/api');
 const { createSseStreamTelemetry } = require('@librechat/api/telemetry');
-const { logger } = require('@librechat/data-schemas');
+const { logger, runAsSystem } = require('@librechat/data-schemas');
+const { Permissions, PermissionTypes, SystemRoles } = require('librechat-data-provider');
 const {
   uaParser,
   checkBan,
@@ -65,6 +67,7 @@ const {
 } = require('~/server/controllers/agents/protocol');
 const {
   getFiles,
+  getUserById,
   getRoleByName,
   getMessages,
   getConvo,
@@ -196,7 +199,24 @@ const browserViewerHandler = createBrowserViewerHandler({
   getJob: (streamId) => GenerationJobManager.getJob(streamId),
   getRoleByName,
 });
-const browserUiViewerHandler = createBrowserUiViewerHandler({ getRoleByName });
+const browserUiViewerHandler = createBrowserUiViewerHandler({
+  getRoleByName,
+  reauthorizeOwner: async (userId, tenantId, conversationId) => {
+    const user = await runAsSystem(() =>
+      getUserById(userId, '-password -totpSecret -backupCodes +agentTriggerDeletionStartedAt'),
+    );
+    if (
+      !user ||
+      isDisabledLeafPrincipal(user) ||
+      user.agentTriggerDeletionStartedAt != null ||
+      String(user.tenantId) !== tenantId
+    )
+      return false;
+    const role = await getRoleByName(user.role || SystemRoles.USER);
+    if (role?.permissions?.[PermissionTypes.BROWSER]?.[Permissions.USE] !== true) return false;
+    return conversationId ? Boolean(await getConvo(userId, conversationId)) : true;
+  },
+});
 const { openBrowserUiRun, stopBrowserUiRun } = require('~/server/services/BrowserUiOpen');
 const browserUiRunHandler = createBrowserUiRunHandler({
   getRoleByName,

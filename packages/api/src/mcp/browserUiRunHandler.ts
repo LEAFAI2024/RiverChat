@@ -5,7 +5,13 @@ import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { CapabilityHubMCPComposition } from './capabilityHubRuntime';
 import type { ServerRequest } from '~/types';
-import { beginBrowserUiRun, closeBrowserUiRun, resolveBrowserUiRun } from './browserUiRunRegistry';
+import {
+  beginBrowserUiRun,
+  bindBrowserUiRunConversation,
+  closeBrowserUiRun,
+  resolveBrowserUiRun,
+  waitForBrowserUiCleanup,
+} from './browserUiRunRegistry';
 
 const beginSchema = z
   .object({
@@ -81,6 +87,15 @@ export function createBrowserUiRunHandler(dependencies: {
         const owner = { runId, tenantId: req.user.tenantId, actorId: req.user.id };
         const runtime = resolveBrowserUiRun(owner);
         if (!runtime) {
+          const cleanup = waitForBrowserUiCleanup(owner);
+          if (cleanup) {
+            try {
+              await cleanup;
+            } catch {
+              res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+              return;
+            }
+          }
           // Viewer refresh may already have retired a successfully closed run.
           // Only an owner-bound verified-close receipt makes this idempotent.
           res.status(closeBrowserUiRun(owner) ? 204 : 404).end();
@@ -122,11 +137,12 @@ export function createBrowserUiRunHandler(dependencies: {
         return;
       }
       if (parsed.data.attachRunId) {
-        const attached = resolveBrowserUiRun({
+        const attached = await bindBrowserUiRunConversation({
           runId: parsed.data.attachRunId,
           tenantId: req.user.tenantId,
           actorId: req.user.id,
-          conversationId: parsed.data.conversationId,
+          conversationId: parsed.data.conversationId!,
+          signal: controller.signal,
         });
         res.status(attached ? 204 : 404).end();
         return;
