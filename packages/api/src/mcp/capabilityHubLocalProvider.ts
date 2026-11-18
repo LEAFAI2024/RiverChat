@@ -564,6 +564,7 @@ function createEphemeralSigner(issuer: string): {
         source_ref: request.sourceRef,
         source_revision: request.sourceRevision,
         run_id: context.runId,
+        run_source: context.source,
         jti,
         iat: issuedAt,
         nbf: issuedAt,
@@ -572,10 +573,7 @@ function createEphemeralSigner(issuer: string): {
     },
     signGrant(context, request, policyRevision, now) {
       const issuedAt = Math.floor(now / 1000);
-      if (
-        isViewerTicketCapability(request.capabilityId) &&
-        request.action === 'issue'
-      ) {
+      if (isViewerTicketCapability(request.capabilityId) && request.action === 'issue') {
         return sign({
           iss: issuer,
           aud: CAPABILITY_HUB_BROWSER_VIEWER_AUDIENCE,
@@ -861,9 +859,7 @@ function createCapabilityHubProvider(
           .filter((source) => source.enabled && source.tenantId === context.tenantId)
           .flatMap((source) =>
             source.bindings
-              .filter(
-                (binding) => !isViewerTicketCapability(binding.id),
-              )
+              .filter((binding) => !isViewerTicketCapability(binding.id))
               .map(cloneBinding),
           ),
       };

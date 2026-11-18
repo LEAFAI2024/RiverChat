@@ -1,5 +1,5 @@
-import type { ParsedServerConfig } from '~/mcp/types';
 import type { CapabilityExecutionContext } from './capabilityHub';
+import type { ParsedServerConfig } from '~/mcp/types';
 import {
   createCapabilityHubBrowserBindings,
   createCapabilityHubLocalTestProvider,
@@ -76,6 +76,32 @@ describe('Capability Hub Browser UI runs', () => {
 
     expect(first.decision).toBe('allow');
     expect(retry).toMatchObject({ decision: 'deny', code: 'CAPABILITY_RUN_REVOKED' });
+  });
+
+  it('binds Browser UI ownership to the signed transport', async () => {
+    const { provider, sourceRef, sourceRevision } = createProvider(() => 1_700_000_000_000);
+    const control = { signal: new AbortController().signal };
+    const actor = { kind: 'user' as const, id: 'user-1' };
+    const run = await provider.port.beginRun(
+      { requestId: 'ui-run', tenantId: 'tenant-1', actor },
+      control,
+    );
+    if (run.decision !== 'allow') throw Error('Expected a Browser UI lease');
+    const transport = await provider.port.issueBrowserTransport(
+      {
+        requestId: 'transport',
+        tenantId: 'tenant-1',
+        actor,
+        runId: run.runId,
+        source: 'browser_ui',
+      },
+      { sourceRef, sourceRevision },
+      control,
+    );
+    if (transport.decision !== 'allow') throw Error('Expected a Browser transport');
+    const claims = JSON.parse(Buffer.from(transport.token.split('.')[1], 'base64url').toString());
+    expect(claims.run_source).toBe('browser_ui');
+    expect(claims.run_id).toBe(run.runId);
   });
 
   it.each(['browser_ui', 'chat'] as const)(
