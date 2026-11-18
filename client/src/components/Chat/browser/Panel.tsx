@@ -274,6 +274,13 @@ export function BrowserViewerPanel({
       } else if (
         access.current &&
         event.data?.sessionId === access.current.sessionId &&
+        event.data.type === 'leaf-browser-viewer:credential-required'
+      ) {
+        setStatus('connecting');
+        setRetry((value) => value + 1);
+      } else if (
+        access.current &&
+        event.data?.sessionId === access.current.sessionId &&
         event.data.type === 'leaf-browser-viewer:stream-failed'
       ) {
         fail();

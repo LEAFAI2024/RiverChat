@@ -1,7 +1,9 @@
+type ComposerSubmitData = { text: string; browserRunId?: string };
+
 export type ComposerSubmitRoute = {
   answerMode: { active: boolean; submitText: (text: string) => boolean };
   steering: { duringRunActive: boolean; submitDuringRun: (text: string) => boolean };
-  submitMessage: (data: { text: string }) => false | void;
+  submitMessage: (data: ComposerSubmitData) => false | void;
   reset: () => void;
 };
 
@@ -15,7 +17,7 @@ export type ComposerSubmitRoute = {
  */
 export function submitFromComposer(
   route: ComposerSubmitRoute,
-  data: { text: string },
+  data: ComposerSubmitData,
 ): false | void {
   if (route.answerMode.active && route.answerMode.submitText(data.text)) {
     return;

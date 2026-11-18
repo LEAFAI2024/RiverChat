@@ -17,6 +17,15 @@ describe('submitFromComposer', () => {
     expect(r.steering.submitDuringRun).not.toHaveBeenCalled();
   });
 
+  it('passes the active browser run to a new assistant turn', () => {
+    const r = route();
+    submitFromComposer(r, { text: 'read this page', browserRunId: 'browser-run-1' });
+    expect(r.submitMessage).toHaveBeenCalledWith({
+      text: 'read this page',
+      browserRunId: 'browser-run-1',
+    });
+  });
+
   it('answers the paused run before any send or steer routing', () => {
     const r = route({
       answerMode: { active: true, submitText: jest.fn(() => true) },

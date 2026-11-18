@@ -154,6 +154,42 @@ describe('BrowserViewerPanel', () => {
     await waitFor(() => expect(postMessage).toHaveBeenCalledTimes(2));
   });
 
+  it('renews access only for the connected viewer and keeps the same frame', async () => {
+    renderPanel(null, undefined, undefined, 'browser-run-1');
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    fireEvent.load(frame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+    const sessionId = '9be132f1-9543-4978-87b2-4a34ca6c3f75';
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: { type: 'leaf-browser-viewer:connected', sessionId },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://untrusted.example',
+          source: frame.contentWindow,
+          data: { type: 'leaf-browser-viewer:credential-required', sessionId },
+        }),
+      );
+    });
+    expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1);
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: { type: 'leaf-browser-viewer:credential-required', sessionId },
+        }),
+      ),
+    );
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('browser-viewer-frame')).toBe(frame);
+  });
+
   afterEach(() => {
     cleanup();
     jest.restoreAllMocks();
